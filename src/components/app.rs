@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use crate::state::{AppState, LayerPanel, MainView, MicMode, SpectrogramDisplay};
+use crate::state::{AppState, LayerPanel, MainView, MicMode, SpectrogramDisplay, StatusLevel};
 use crate::audio::playback;
 use crate::audio::microphone;
 use crate::components::file_sidebar::FileSidebar;
@@ -72,7 +72,13 @@ pub fn App() -> impl IntoView {
                 }
             });
             let _ = wasm_bindgen_futures::JsFuture::from(p).await;
-            microphone::resolve_auto_mode(&state).await;
+            for attempt in 0..3 {
+                let resolved = microphone::resolve_auto_mode(&state).await;
+                state.push_debug_log(format!("Auto resolve startup attempt {} -> {:?}", attempt + 1, resolved));
+                if resolved == MicMode::RawUsb {
+                    break;
+                }
+            }
         });
     }
 
@@ -81,6 +87,7 @@ pub fn App() -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             use crate::tauri_bridge::tauri_invoke;
             let mut was_connected = false;
+            let mut auto_resolve_attempted_for_current_attach = false;
             loop {
                 // Sleep 3 seconds
                 let p = js_sys::Promise::new(&mut |resolve, _| {
@@ -89,11 +96,6 @@ pub fn App() -> impl IntoView {
                     }
                 });
                 let _ = wasm_bindgen_futures::JsFuture::from(p).await;
-
-                // Skip polling when mic is active (recording/listening)
-                if state.mic_listening.get_untracked() || state.mic_recording.get_untracked() {
-                    continue;
-                }
 
                 // Poll USB status via Kotlin plugin
                 let status = match tauri_invoke("plugin:usb-audio|checkUsbStatus",
@@ -109,15 +111,33 @@ pub fn App() -> impl IntoView {
                 let product_name = js_sys::Reflect::get(&status, &JsValue::from_str("productName"))
                     .ok().and_then(|v| v.as_string()).unwrap_or_else(|| "USB Audio".into());
 
+                if let Ok(debug_events_js) = js_sys::Reflect::get(&status, &JsValue::from_str("debugEvents")) {
+                    let debug_events = js_sys::Array::from(&debug_events_js);
+                    for i in 0..debug_events.length() {
+                        if let Some(line) = debug_events.get(i).as_string() {
+                            state.push_debug_log(format!("android: {}", line));
+                        }
+                    }
+                }
+
                 // Update USB connected state
                 state.mic_usb_connected.set(is_connected);
+
+                if !is_connected {
+                    auto_resolve_attempted_for_current_attach = false;
+                }
 
                 // Handle hotplug events
                 if let Some(event) = last_event {
                     if event == "attached" && !was_connected {
+                        auto_resolve_attempted_for_current_attach = false;
                         if state.mic_mode.get_untracked() == MicMode::Auto {
                             state.show_info_toast(format!("USB mic detected: {}", product_name));
-                            microphone::resolve_auto_mode(&state).await;
+                            if !state.mic_listening.get_untracked() && !state.mic_recording.get_untracked() {
+                                let resolved = microphone::resolve_auto_mode(&state).await;
+                                state.push_debug_log(format!("Auto resolve attach event -> {:?}", resolved));
+                                auto_resolve_attempted_for_current_attach = true;
+                            }
                         }
                     } else if event == "detached" && was_connected {
                         if state.mic_mode.get_untracked() == MicMode::Auto {
@@ -125,6 +145,19 @@ pub fn App() -> impl IntoView {
                             state.show_info_toast("USB mic disconnected, using native audio");
                         }
                     }
+                }
+
+                // Proactive auto-resolution even when no explicit hotplug event was consumed.
+                // Only attempt once per connected period to avoid repeated permission prompts.
+                if is_connected
+                    && state.mic_mode.get_untracked() == MicMode::Auto
+                    && !auto_resolve_attempted_for_current_attach
+                    && !state.mic_listening.get_untracked()
+                    && !state.mic_recording.get_untracked()
+                {
+                    let resolved = microphone::resolve_auto_mode(&state).await;
+                    state.push_debug_log(format!("Auto resolve poll -> {:?}", resolved));
+                    auto_resolve_attempted_for_current_attach = true;
                 }
 
                 was_connected = is_connected;
@@ -291,7 +324,36 @@ pub fn App() -> impl IntoView {
             }}
             <MainArea />
             <RightSidebar />
+            <StatusToastHost />
             {move || state.xc_browser_open.get().then(|| view! { <XcBrowser /> })}
+        </div>
+    }
+}
+
+#[component]
+fn StatusToastHost() -> impl IntoView {
+    let state = expect_context::<AppState>();
+
+    view! {
+        <div class="status-toast-global">
+            {move || state.status_message.get().map(|msg| {
+                let state2 = state;
+                wasm_bindgen_futures::spawn_local(async move {
+                    let p = js_sys::Promise::new(&mut |resolve, _| {
+                        if let Some(w) = web_sys::window() {
+                            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 3000);
+                        }
+                    });
+                    wasm_bindgen_futures::JsFuture::from(p).await.ok();
+                    state2.status_message.set(None);
+                });
+                let cls = if state.status_level.get_untracked() == StatusLevel::Info {
+                    "status-toast status-toast-info"
+                } else {
+                    "status-toast"
+                };
+                view! { <span class=cls>{msg}</span> }
+            })}
         </div>
     }
 }

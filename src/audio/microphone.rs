@@ -65,6 +65,15 @@ thread_local! {
 
 use crate::tauri_bridge::{get_tauri_internals, tauri_invoke, tauri_invoke_no_args};
 
+const LIVE_FFT_SIZE: usize = 256;
+const LIVE_HOP_SIZE: usize = 64;
+
+fn debug_log(state: &AppState, message: impl Into<String>) {
+    let msg = message.into();
+    log::info!("{}", msg);
+    state.push_debug_log(msg);
+}
+
 /// Request Android RECORD_AUDIO runtime permission via Tauri plugin.
 /// Call this when the user selects "Browser" mic mode on Tauri (Android).
 /// Returns true if granted, false if denied or not on Android.
@@ -72,6 +81,7 @@ pub async fn request_audio_permission_tauri(state: &AppState) -> bool {
     if !state.is_tauri {
         return true; // Not needed on web
     }
+    debug_log(state, "Android permission: requesting RECORD_AUDIO");
     match tauri_invoke("plugin:usb-audio|requestAudioPermission",
         &js_sys::Object::new().into()).await {
         Ok(result) => {
@@ -79,11 +89,15 @@ pub async fn request_audio_permission_tauri(state: &AppState) -> bool {
                 .ok().and_then(|v| v.as_bool()).unwrap_or(false);
             if !granted {
                 state.show_error_toast("Microphone permission denied");
+                debug_log(state, "Android permission: RECORD_AUDIO denied");
+            } else {
+                debug_log(state, "Android permission: RECORD_AUDIO granted");
             }
             granted
         }
         Err(e) => {
             log::warn!("requestAudioPermission failed (may not be Android): {}", e);
+            state.push_debug_log(format!("Android permission request failed: {}", e));
             true // Non-fatal on desktop Tauri
         }
     }
@@ -140,6 +154,14 @@ pub async fn query_cpal_supported_rates(state: &AppState) {
 
 /// Query mic info without opening the mic. Populates device name/type signals.
 pub async fn query_mic_info(state: &AppState) {
+    query_mic_info_inner(state, false).await;
+}
+
+pub async fn query_mic_info_with_permissions(state: &AppState) {
+    query_mic_info_inner(state, true).await;
+}
+
+async fn query_mic_info_inner(state: &AppState, allow_permission_requests: bool) {
     if !state.is_tauri {
         return;
     }
@@ -167,14 +189,65 @@ pub async fn query_mic_info(state: &AppState) {
                     if is_audio {
                         let name = js_sys::Reflect::get(&dev, &JsValue::from_str("productName"))
                             .ok().and_then(|v| v.as_string()).unwrap_or_else(|| "USB Audio".into());
+                        let device_name = js_sys::Reflect::get(&dev, &JsValue::from_str("deviceName"))
+                            .ok().and_then(|v| v.as_string()).unwrap_or_default();
+                        let has_permission = js_sys::Reflect::get(&dev, &JsValue::from_str("hasPermission"))
+                            .ok().and_then(|v| v.as_bool()).unwrap_or(false);
+
                         state.mic_device_name.set(Some(name));
                         state.mic_connection_type.set(Some("USB".to_string()));
                         state.mic_usb_connected.set(true);
+
+                        let mut can_query_detail = has_permission;
+                        if !can_query_detail && allow_permission_requests && !device_name.is_empty() {
+                            let perm_args = js_sys::Object::new();
+                            js_sys::Reflect::set(&perm_args, &JsValue::from_str("deviceName"), &JsValue::from_str(&device_name)).ok();
+                            if let Ok(result) = tauri_invoke("plugin:usb-audio|requestUsbPermission", &perm_args.into()).await {
+                                can_query_detail = js_sys::Reflect::get(&result, &JsValue::from_str("granted"))
+                                    .ok().and_then(|v| v.as_bool()).unwrap_or(false);
+                                if !can_query_detail {
+                                    state.show_info_toast("USB mic permission denied; using available info");
+                                }
+                            }
+                        }
+
+                        if can_query_detail && !device_name.is_empty() {
+                            let info_args = js_sys::Object::new();
+                            js_sys::Reflect::set(&info_args, &JsValue::from_str("deviceName"), &JsValue::from_str(&device_name)).ok();
+                            if let Ok(info) = tauri_invoke("plugin:usb-audio|getUsbDeviceInfo", &info_args.into()).await {
+                                let rates_arr = js_sys::Reflect::get(&info, &JsValue::from_str("sampleRates"))
+                                    .ok().map(|v| js_sys::Array::from(&v)).unwrap_or_else(|| js_sys::Array::new());
+                                let mut max_rate = 0u32;
+                                for j in 0..rates_arr.length() {
+                                    if let Some(rate) = rates_arr.get(j).as_f64() {
+                                        max_rate = max_rate.max(rate as u32);
+                                    }
+                                }
+                                if max_rate > 0 {
+                                    state.mic_cap_sample_rate.set(Some(max_rate));
+                                }
+
+                                let eps = js_sys::Reflect::get(&info, &JsValue::from_str("endpoints"))
+                                    .ok().map(|v| js_sys::Array::from(&v)).unwrap_or_else(|| js_sys::Array::new());
+                                let mut max_bits = 0u16;
+                                for j in 0..eps.length() {
+                                    let ep = eps.get(j);
+                                    let bits = js_sys::Reflect::get(&ep, &JsValue::from_str("bitResolution"))
+                                        .ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as u16;
+                                    max_bits = max_bits.max(bits);
+                                }
+                                if max_bits > 0 {
+                                    state.mic_cap_bits_per_sample.set(Some(max_bits));
+                                }
+                            }
+                        }
                         return;
                     }
                 }
             }
             state.mic_usb_connected.set(false);
+            state.mic_cap_sample_rate.set(None);
+            state.mic_cap_bits_per_sample.set(None);
         }
         MicMode::Cpal | MicMode::Auto => {
             // Query cpal default device info
@@ -203,11 +276,30 @@ pub async fn query_mic_info(state: &AppState) {
                         if let Some(ranges) = js_sys::Reflect::get(&dev, &JsValue::from_str("sample_rate_ranges")).ok() {
                             let ranges = js_sys::Array::from(&ranges);
                             let mut max_rate: u32 = 0;
+                            let mut max_bits: u16 = 0;
                             for j in 0..ranges.length() {
                                 let range = ranges.get(j);
                                 let rmax = js_sys::Reflect::get(&range, &JsValue::from_str("max"))
                                     .ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
                                 if rmax > max_rate { max_rate = rmax; }
+                                let fmt = js_sys::Reflect::get(&range, &JsValue::from_str("format"))
+                                    .ok().and_then(|v| v.as_string()).unwrap_or_default();
+                                let bits = if fmt.contains("F32") || fmt.contains("I32") {
+                                    32
+                                } else if fmt.contains("I24") {
+                                    24
+                                } else if fmt.contains("I16") {
+                                    16
+                                } else {
+                                    0
+                                };
+                                max_bits = max_bits.max(bits);
+                            }
+                            if max_rate > 0 {
+                                state.mic_cap_sample_rate.set(Some(max_rate));
+                            }
+                            if max_bits > 0 {
+                                state.mic_cap_bits_per_sample.set(Some(max_bits));
                             }
                             // Only set if mic isn't currently open (don't overwrite active rate)
                             if state.mic_sample_rate.get_untracked() == 0 && max_rate > 0 {
@@ -241,6 +333,7 @@ pub async fn query_mic_info(state: &AppState) {
 /// Resolve Auto mode to either RawUsb or Cpal based on USB device availability.
 /// Requests USB permission proactively if a USB audio device is found.
 pub async fn resolve_auto_mode(state: &AppState) -> MicMode {
+    debug_log(state, "Auto mode: checking USB devices");
     // Check for USB audio devices
     let devices_result = tauri_invoke("plugin:usb-audio|listUsbDevices",
         &js_sys::Object::new().into()).await;
@@ -275,6 +368,7 @@ pub async fn resolve_auto_mode(state: &AppState) -> MicMode {
             if has_permission {
                 state.mic_effective_mode.set(MicMode::RawUsb);
                 state.show_info_toast(format!("USB mic: {}", product_name));
+                debug_log(state, format!("Auto mode resolved -> Raw USB ({})", product_name));
                 return MicMode::RawUsb;
             }
 
@@ -290,13 +384,16 @@ pub async fn resolve_auto_mode(state: &AppState) -> MicMode {
                         if granted {
                             state.mic_effective_mode.set(MicMode::RawUsb);
                             state.show_info_toast(format!("USB mic: {}", product_name));
+                            debug_log(state, format!("Auto mode permission granted -> Raw USB ({})", product_name));
                             return MicMode::RawUsb;
                         } else {
                             state.show_info_toast("USB permission denied, using native audio");
+                            debug_log(state, "Auto mode: USB permission denied; fallback native");
                         }
                     }
                     Err(e) => {
                         log::warn!("USB permission request failed: {}", e);
+                        state.push_debug_log(format!("Auto mode: USB permission request failed: {}", e));
                     }
                 }
             }
@@ -308,6 +405,7 @@ pub async fn resolve_auto_mode(state: &AppState) -> MicMode {
 
     state.mic_usb_connected.set(false);
     state.mic_effective_mode.set(MicMode::Cpal);
+    debug_log(state, "Auto mode resolved -> Native audio");
     MicMode::Cpal
 }
 
@@ -350,6 +448,14 @@ async fn ensure_mic_open_web(state: &AppState) -> bool {
         return true;
     }
 
+    if state.is_tauri {
+        let granted = request_audio_permission_tauri(state).await;
+        if !granted {
+            state.show_error_toast("Audio permission denied");
+            return false;
+        }
+    }
+
     let window = match web_sys::window() {
         Some(w) => w,
         None => {
@@ -362,7 +468,7 @@ async fn ensure_mic_open_web(state: &AppState) -> bool {
         Ok(md) => md,
         Err(e) => {
             log::error!("No media devices: {:?}", e);
-            state.status_message.set(Some("Microphone not available on this device".into()));
+            state.show_error_toast("Microphone not available on this device");
             return false;
         }
     };
@@ -379,7 +485,7 @@ async fn ensure_mic_open_web(state: &AppState) -> bool {
         Ok(p) => p,
         Err(e) => {
             log::error!("getUserMedia failed: {:?}", e);
-            state.status_message.set(Some("Microphone not available".into()));
+            state.show_error_toast("Microphone not available");
             return false;
         }
     };
@@ -388,7 +494,7 @@ async fn ensure_mic_open_web(state: &AppState) -> bool {
         Ok(s) => s,
         Err(e) => {
             log::error!("Mic permission denied: {:?}", e);
-            state.status_message.set(Some("Microphone permission denied".into()));
+            state.show_error_toast("Microphone permission denied");
             return false;
         }
     };
@@ -405,7 +511,7 @@ async fn ensure_mic_open_web(state: &AppState) -> bool {
         Ok(c) => c,
         Err(e) => {
             log::error!("Failed to create AudioContext: {:?}", e);
-            state.status_message.set(Some("Failed to initialize audio".into()));
+            state.show_error_toast("Failed to initialize audio");
             return false;
         }
     };
@@ -417,6 +523,7 @@ async fn ensure_mic_open_web(state: &AppState) -> bool {
 
     let sample_rate = ctx.sample_rate() as u32;
     state.mic_sample_rate.set(sample_rate);
+    state.mic_cap_sample_rate.set(Some(sample_rate));
     state.mic_device_name.set(Some("Browser microphone".into()));
     state.mic_connection_type.set(None);
     let source = match ctx.create_media_stream_source(&stream) {
@@ -582,7 +689,7 @@ async fn ensure_mic_open_tauri(state: &AppState) -> bool {
         Ok(v) => v,
         Err(e) => {
             log::warn!("Native mic failed ({}), falling back to Web Audio", e);
-            state.status_message.set(Some(format!("Native mic unavailable: {}", e)));
+            state.show_error_toast(format!("Native mic unavailable: {}", e));
             return ensure_mic_open_web(state).await;
         }
     };
@@ -621,6 +728,8 @@ async fn ensure_mic_open_tauri(state: &AppState) -> bool {
 
     state.mic_sample_rate.set(sample_rate);
     state.mic_bits_per_sample.set(bits_per_sample);
+    state.mic_cap_sample_rate.set(Some(sample_rate));
+    state.mic_cap_bits_per_sample.set(Some(bits_per_sample));
     state.mic_device_name.set(Some(device_name.clone()));
     // Classify connection type from device name
     let conn_type = if device_name.to_lowercase().contains("usb") {
@@ -707,7 +816,7 @@ async fn ensure_mic_open_tauri(state: &AppState) -> bool {
     tauri_listen("mic-audio-chunk", chunk_handler);
 
     TAURI_MIC_OPEN.with(|o| *o.borrow_mut() = true);
-    log::info!("Native mic opened: {} at {} Hz, {}-bit", device_name, sample_rate, bits_per_sample);
+    debug_log(state, format!("Mic open native: {} @ {} Hz {}-bit", device_name, sample_rate, bits_per_sample));
     true
 }
 
@@ -735,7 +844,7 @@ async fn close_mic_tauri(state: &AppState) {
     state.mic_sample_rate.set(0);
     state.mic_samples_recorded.set(0);
     state.mic_bits_per_sample.set(16);
-    log::info!("Native mic closed");
+    debug_log(state, "Mic closed native");
 }
 
 async fn maybe_close_mic_tauri(state: &AppState) {
@@ -939,16 +1048,16 @@ fn finalize_recording_tauri(result: JsValue, state: AppState) {
     } else {
         // No live file — create a new one (fallback)
         name_check = filename.clone();
-        let total_cols = if audio_for_stft.samples.len() >= 2048 {
-            (audio_for_stft.samples.len() - 2048) / 512 + 1
+        let total_cols = if audio_for_stft.samples.len() >= LIVE_FFT_SIZE {
+            (audio_for_stft.samples.len() - LIVE_FFT_SIZE) / LIVE_HOP_SIZE + 1
         } else {
             0
         };
         let placeholder_spec = SpectrogramData {
             columns: Vec::new().into(),
             total_columns: total_cols,
-            freq_resolution: sample_rate as f64 / 2048.0,
-            time_resolution: 512.0 / sample_rate as f64,
+            freq_resolution: sample_rate as f64 / LIVE_FFT_SIZE as f64,
+            time_resolution: LIVE_HOP_SIZE as f64 / sample_rate as f64,
             max_freq: sample_rate as f64 / 2.0,
             sample_rate,
         };
@@ -993,7 +1102,7 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
         Ok(v) => v,
         Err(e) => {
             log::warn!("USB device listing failed: {}", e);
-            state.status_message.set(Some(format!("USB: {}", e)));
+            state.show_error_toast(format!("USB: {}", e));
             return false;
         }
     };
@@ -1022,7 +1131,7 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
     let device_name = match audio_device_name {
         Some(n) => n,
         None => {
-            state.status_message.set(Some("No USB audio device found".into()));
+            state.show_error_toast("No USB audio device found");
             return false;
         }
     };
@@ -1037,12 +1146,12 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
                 let granted = js_sys::Reflect::get(&result, &JsValue::from_str("granted"))
                     .ok().and_then(|v| v.as_bool()).unwrap_or(false);
                 if !granted {
-                    state.status_message.set(Some("USB permission denied".into()));
+                    state.show_error_toast("USB permission denied");
                     return false;
                 }
             }
             Err(e) => {
-                state.status_message.set(Some(format!("USB permission error: {}", e)));
+                state.show_error_toast(format!("USB permission error: {}", e));
                 return false;
             }
         }
@@ -1059,7 +1168,7 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
     let device_info = match tauri_invoke("plugin:usb-audio|openUsbDevice", &open_args.into()).await {
         Ok(v) => v,
         Err(e) => {
-            state.status_message.set(Some(format!("USB open failed: {}", e)));
+            state.show_error_toast(format!("USB open failed: {}", e));
             return false;
         }
     };
@@ -1073,6 +1182,8 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
         .ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
     let sample_rate = js_sys::Reflect::get(&device_info, &JsValue::from_str("sampleRate"))
         .ok().and_then(|v| v.as_f64()).unwrap_or(384000.0) as u32;
+    let bit_resolution = js_sys::Reflect::get(&device_info, &JsValue::from_str("bitResolution"))
+        .ok().and_then(|v| v.as_f64()).unwrap_or(16.0) as u16;
     let num_channels = js_sys::Reflect::get(&device_info, &JsValue::from_str("numChannels"))
         .ok().and_then(|v| v.as_f64()).unwrap_or(1.0) as u32;
     let product_name = js_sys::Reflect::get(&device_info, &JsValue::from_str("productName"))
@@ -1083,7 +1194,7 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
         .ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
 
     if fd < 0 || endpoint_address == 0 || max_packet_size == 0 {
-        state.status_message.set(Some("USB device: invalid fd or endpoint".into()));
+        state.show_error_toast("USB device: invalid fd or endpoint");
         return false;
     }
 
@@ -1109,7 +1220,7 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
     match tauri_invoke("usb_start_stream", &stream_args.into()).await {
         Ok(_) => {}
         Err(e) => {
-            state.status_message.set(Some(format!("USB stream failed: {}", e)));
+            state.show_error_toast(format!("USB stream failed: {}", e));
             // Close the Kotlin connection on failure
             let _ = tauri_invoke("plugin:usb-audio|closeUsbDevice",
                 &js_sys::Object::new().into()).await;
@@ -1118,14 +1229,16 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
     }
 
     state.mic_sample_rate.set(sample_rate);
-    state.mic_bits_per_sample.set(16);
+    state.mic_bits_per_sample.set(bit_resolution);
+    state.mic_cap_sample_rate.set(Some(sample_rate));
+    state.mic_cap_bits_per_sample.set(Some(bit_resolution));
 
     // Setup HET playback AudioContext (same as cpal mode)
     let het_ctx = match AudioContext::new() {
         Ok(c) => c,
         Err(e) => {
             log::error!("Failed to create HET AudioContext: {:?}", e);
-            state.status_message.set(Some("Failed to initialize audio output".into()));
+            state.show_error_toast("Failed to initialize audio output");
             return false;
         }
     };
@@ -1193,7 +1306,7 @@ async fn ensure_mic_open_usb(state: &AppState) -> bool {
     USB_MIC_OPEN.with(|o| *o.borrow_mut() = true);
     state.mic_device_name.set(Some(product_name.clone()));
     state.mic_connection_type.set(Some("USB (Raw)".to_string()));
-    log::info!("USB mic opened: {} at {} Hz", product_name, sample_rate);
+    debug_log(state, format!("Mic open raw USB: {} @ {} Hz {}-bit", product_name, sample_rate, bit_resolution));
     true
 }
 
@@ -1224,7 +1337,7 @@ async fn close_mic_usb(state: &AppState) {
     state.mic_sample_rate.set(0);
     state.mic_samples_recorded.set(0);
     state.mic_bits_per_sample.set(16);
-    log::info!("USB mic closed");
+    debug_log(state, "Mic closed raw USB");
 }
 
 async fn maybe_close_mic_usb(state: &AppState) {
@@ -1325,6 +1438,7 @@ async fn effective_mode(state: &AppState) -> MicMode {
 /// Toggle live HET listening on/off.
 pub async fn toggle_listen(state: &AppState) {
     let mode = effective_mode(state).await;
+    state.push_debug_log(format!("toggle_listen using mode {:?}", mode));
     match mode {
         MicMode::RawUsb if state.is_tauri => toggle_listen_usb(state).await,
         MicMode::Cpal if state.is_tauri => toggle_listen_tauri(state).await,
@@ -1345,6 +1459,7 @@ pub async fn toggle_listen(state: &AppState) {
 /// Toggle recording on/off. When stopping, finalizes the recording.
 pub async fn toggle_record(state: &AppState) {
     let mode = effective_mode(state).await;
+    state.push_debug_log(format!("toggle_record using mode {:?}", mode));
     match mode {
         MicMode::RawUsb if state.is_tauri => toggle_record_usb(state).await,
         MicMode::Cpal if state.is_tauri => toggle_record_tauri(state).await,
@@ -1599,14 +1714,7 @@ fn start_live_recording(state: &AppState, sample_rate: u32) -> usize {
         },
     };
 
-    // Use rate-adaptive FFT sizes matching spawn_live_processing_loop
-    let (live_fft, live_hop) = if sample_rate >= 192_000 {
-        (256.0, 64.0)
-    } else if sample_rate >= 96_000 {
-        (512.0, 128.0)
-    } else {
-        (1024.0, 256.0)
-    };
+    let (live_fft, live_hop) = (LIVE_FFT_SIZE as f64, LIVE_HOP_SIZE as f64);
     let placeholder_spec = SpectrogramData {
         columns: Arc::new(Vec::new()),
         total_columns: 0,
@@ -1641,15 +1749,7 @@ fn start_live_recording(state: &AppState, sample_rate: u32) -> usize {
 fn spawn_live_processing_loop(state: AppState, file_index: usize, sample_rate: u32) {
     use crate::canvas::{spectral_store, tile_cache::{self, TILE_COLS}};
 
-    // Rate-adaptive FFT: smaller windows at high sample rates for better
-    // temporal resolution and lower CPU cost during live recording.
-    let (fft_size, hop_size): (usize, usize) = if sample_rate >= 192_000 {
-        (256, 64)
-    } else if sample_rate >= 96_000 {
-        (512, 128)
-    } else {
-        (1024, 256)
-    };
+    let (fft_size, hop_size): (usize, usize) = (LIVE_FFT_SIZE, LIVE_HOP_SIZE);
     const PROCESS_INTERVAL_MS: i32 = 100;
 
     wasm_bindgen_futures::spawn_local(async move {
@@ -1661,7 +1761,7 @@ fn spawn_live_processing_loop(state: AppState, file_index: usize, sample_rate: u
         spectral_store::ensure_capacity(file_index, 0);
 
         loop {
-            // Wait ~200ms
+            // Wait ~100ms
             let p = js_sys::Promise::new(&mut |resolve, _| {
                 if let Some(w) = web_sys::window() {
                     let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
@@ -1764,7 +1864,7 @@ fn spawn_live_processing_loop(state: AppState, file_index: usize, sample_rate: u
                 tile_cache::yield_to_browser().await;
 
                 // Phase 3: Render tiles (after yielding)
-                for tile_idx in tw.first_tile..tw.last_tile {
+                for tile_idx in tw.first_tile..=tw.last_tile {
                     let tile_start = tile_idx * TILE_COLS;
                     let tile_end = tile_start + TILE_COLS;
                     if tile_end <= tw.total_cols {
@@ -1797,7 +1897,9 @@ fn spawn_live_processing_loop(state: AppState, file_index: usize, sample_rate: u
                         let visible_time = visible_cols * time_res;
                         // Keep recording edge at ~80% of viewport
                         let target_scroll = (recording_time - visible_time * 0.8).max(0.0);
-                        state.scroll_offset.set(target_scroll);
+                        let current = state.scroll_offset.get_untracked();
+                        let smoothed = current + (target_scroll - current) * 0.35;
+                        state.scroll_offset.set(smoothed.max(0.0));
                     }
                 }
             }
@@ -1974,16 +2076,16 @@ fn finalize_recording(samples: Vec<f32>, sample_rate: u32, state: AppState) {
     let name_for_save = name.clone();
     let is_tauri = state.is_tauri;
 
-    let total_cols = if audio.samples.len() >= 2048 {
-        (audio.samples.len() - 2048) / 512 + 1
+    let total_cols = if audio.samples.len() >= LIVE_FFT_SIZE {
+        (audio.samples.len() - LIVE_FFT_SIZE) / LIVE_HOP_SIZE + 1
     } else {
         0
     };
     let placeholder_spec = SpectrogramData {
         columns: Vec::new().into(),
         total_columns: total_cols,
-        freq_resolution: sample_rate as f64 / 2048.0,
-        time_resolution: 512.0 / sample_rate as f64,
+        freq_resolution: sample_rate as f64 / LIVE_FFT_SIZE as f64,
+        time_resolution: LIVE_HOP_SIZE as f64 / sample_rate as f64,
         max_freq: sample_rate as f64 / 2.0,
         sample_rate,
     };
@@ -2043,8 +2145,8 @@ fn spawn_spectrogram_computation(
         });
         JsFuture::from(yield_promise).await.ok();
 
-        const FFT_SIZE: usize = 2048;
-        const HOP_SIZE: usize = 512;
+        const FFT_SIZE: usize = LIVE_FFT_SIZE;
+        const HOP_SIZE: usize = LIVE_HOP_SIZE;
         const CHUNK_COLS: usize = 32;
 
         let total_cols = if audio.samples.len() >= FFT_SIZE {

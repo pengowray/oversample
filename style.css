@@ -622,6 +622,34 @@ body.sidebar-resizing {
     white-space: nowrap;
 }
 
+.debug-log-box {
+    padding: 4px 16px 8px;
+}
+
+.debug-log-empty {
+    font-size: 11px;
+    color: #666;
+    border: 1px solid #333;
+    border-radius: 4px;
+    padding: 8px;
+}
+
+.debug-log-text {
+    margin: 0;
+    max-height: 280px;
+    overflow: auto;
+    border: 1px solid #333;
+    border-radius: 4px;
+    padding: 8px;
+    background: #141414;
+    color: #aab;
+    font-size: 11px;
+    line-height: 1.35;
+    user-select: text;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 .setting-slider-row {
     display: flex;
     align-items: center;
@@ -1558,6 +1586,15 @@ body.sidebar-resizing {
     background: rgba(180, 150, 40, 0.9);
     border: 1px solid rgba(220, 190, 60, 0.6);
     color: #ffe;
+}
+
+.status-toast-global {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 5000;
+    pointer-events: none;
 }
 
 /* ── Layer panels (shared popover style) ────────────────────────────────── */

@@ -67,6 +67,16 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile private var lastUsbEvent: String? = null  // "attached" or "detached"
     @Volatile private var lastUsbProductName: String? = null
     @Volatile private var lastUsbDeviceName: String? = null
+    private val debugEvents = mutableListOf<String>()
+
+    private fun pushDebugEvent(message: String) {
+        synchronized(debugEvents) {
+            debugEvents.add(message)
+            if (debugEvents.size > 200) {
+                debugEvents.removeAt(0)
+            }
+        }
+    }
 
     companion object {
         const val REQUEST_AUDIO_PERMISSION = 1001
@@ -89,11 +99,13 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
                 val granted = device != null && usbManager.hasPermission(device)
 
                 if (granted && device != null) {
+                    pushDebugEvent("usb-permission: granted ${device.deviceName}")
                     val result = JSObject()
                     result.put("granted", true)
                     result.put("deviceName", device.deviceName)
                     invoke.resolve(result)
                 } else {
+                    pushDebugEvent("usb-permission: denied")
                     val result = JSObject()
                     result.put("granted", false)
                     invoke.resolve(result)
@@ -127,6 +139,7 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
             }
             val productName = device?.productName ?: "USB Audio"
             Log.i(TAG, "USB audio device $action: $productName")
+            pushDebugEvent("usb-hotplug: $action $productName")
 
             // Store event for polling via checkUsbStatus command
             lastUsbEvent = action
@@ -168,9 +181,11 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun requestAudioPermission(invoke: Invoke) {
         Log.i(TAG, "requestAudioPermission: checking RECORD_AUDIO")
+        pushDebugEvent("record-audio: checking")
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED) {
             Log.i(TAG, "requestAudioPermission: already granted")
+            pushDebugEvent("record-audio: already granted")
             val result = JSObject()
             result.put("granted", true)
             invoke.resolve(result)
@@ -178,6 +193,7 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         Log.i(TAG, "requestAudioPermission: requesting from user")
+        pushDebugEvent("record-audio: requesting")
         pendingAudioPermissionInvoke = invoke
         ActivityCompat.requestPermissions(
             activity,
@@ -195,6 +211,7 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
         val invoke = pendingAudioPermissionInvoke
         if (invoke == null) {
             Log.w(TAG, "handlePermissionResult: no pending invoke")
+            pushDebugEvent("record-audio: no pending invoke")
             return
         }
         pendingAudioPermissionInvoke = null
@@ -202,6 +219,7 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
         val granted = grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
         Log.i(TAG, "handlePermissionResult: granted=$granted")
+        pushDebugEvent("record-audio: result granted=$granted")
         val result = JSObject()
         result.put("granted", granted)
         invoke.resolve(result)
@@ -234,6 +252,15 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
             lastUsbProductName = null
             lastUsbDeviceName = null
         }
+
+        val debugArray = JSONArray()
+        synchronized(debugEvents) {
+            for (line in debugEvents) {
+                debugArray.put(line)
+            }
+            debugEvents.clear()
+        }
+        result.put("debugEvents", debugArray)
 
         invoke.resolve(result)
     }
@@ -284,15 +311,18 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun requestUsbPermission(invoke: Invoke) {
         val args = invoke.parseArgs(RequestPermissionArgs::class.java)
+        pushDebugEvent("usb-permission: request ${args.deviceName}")
         val usbManager = activity.getSystemService(Context.USB_SERVICE) as UsbManager
         val device = usbManager.deviceList[args.deviceName]
 
         if (device == null) {
+            pushDebugEvent("usb-permission: device not found ${args.deviceName}")
             invoke.reject("Device not found: ${args.deviceName}")
             return
         }
 
         if (usbManager.hasPermission(device)) {
+            pushDebugEvent("usb-permission: already granted ${args.deviceName}")
             val result = JSObject()
             result.put("granted", true)
             result.put("deviceName", device.deviceName)

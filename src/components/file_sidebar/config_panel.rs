@@ -60,6 +60,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
             _ => MicMode::Browser,
         };
         state.mic_mode.set(mode);
+        state.push_debug_log(format!("Mic mode selected: {:?}", mode));
         // Query actual supported rates when switching to cpal
         if (mode == MicMode::Cpal || mode == MicMode::Auto) && state.is_tauri {
             spawn_local(async move {
@@ -103,7 +104,9 @@ pub(super) fn ConfigPanel() -> impl IntoView {
     // Re-query mic info when USB connection status changes
     if is_tauri {
         Effect::new(move |_| {
-            let _usb = state.mic_usb_connected.get(); // subscribe to USB changes
+            let _usb = state.mic_usb_connected.get();
+            let _mode = state.mic_mode.get();
+            let _effective = state.mic_effective_mode.get();
             spawn_local(async move {
                 crate::audio::microphone::query_mic_info(&state).await;
             });
@@ -197,13 +200,26 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                         >"500 kHz"</option>
                     </select>
                 </div>
+                <div class="setting-row">
+                    <span class="setting-label">"Mic info"</span>
+                    <button
+                        class="setting-button"
+                        on:click=move |_| {
+                            spawn_local(async move {
+                                crate::audio::microphone::query_mic_info_with_permissions(&state).await;
+                            });
+                        }
+                    >"Request / Refresh"</button>
+                </div>
                 // Mic info display
                 {move || {
                     let name = state.mic_device_name.get();
                     let conn = state.mic_connection_type.get();
-                    let sr = state.mic_sample_rate.get();
-                    let bits = state.mic_bits_per_sample.get();
-                    let has_info = name.is_some() || sr > 0;
+                    let active_sr = state.mic_sample_rate.get();
+                    let active_bits = state.mic_bits_per_sample.get();
+                    let cap_sr = state.mic_cap_sample_rate.get();
+                    let cap_bits = state.mic_cap_bits_per_sample.get();
+                    let has_info = name.is_some() || active_sr > 0 || cap_sr.is_some();
                     if !has_info { return None; }
                     Some(view! {
                         <div class="mic-info">
@@ -219,22 +235,40 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                                     <span class="mic-info-value">{c}</span>
                                 </div>
                             })}
-                            {(sr > 0).then(|| view! {
+                            {(active_sr > 0).then(|| view! {
                                 <div class="mic-info-row">
-                                    <span class="mic-info-label">"Rate"</span>
+                                    <span class="mic-info-label">"Active rate"</span>
                                     <span class="mic-info-value">{
-                                        if sr >= 1000 {
-                                            format!("{} kHz", sr / 1000)
+                                        if active_sr >= 1000 {
+                                            format!("{} kHz", active_sr / 1000)
                                         } else {
-                                            format!("{} Hz", sr)
+                                            format!("{} Hz", active_sr)
                                         }
                                     }</span>
                                 </div>
                             })}
-                            {(bits > 0).then(|| view! {
+                            {(active_sr > 0 && active_bits > 0).then(|| view! {
                                 <div class="mic-info-row">
-                                    <span class="mic-info-label">"Depth"</span>
-                                    <span class="mic-info-value">{format!("{}-bit", bits)}</span>
+                                    <span class="mic-info-label">"Active depth"</span>
+                                    <span class="mic-info-value">{format!("{}-bit", active_bits)}</span>
+                                </div>
+                            })}
+                            {cap_sr.map(|sr| view! {
+                                <div class="mic-info-row">
+                                    <span class="mic-info-label">"Capability"</span>
+                                    <span class="mic-info-value">{
+                                        if sr >= 1000 {
+                                            format!("up to {} kHz", sr / 1000)
+                                        } else {
+                                            format!("up to {} Hz", sr)
+                                        }
+                                    }</span>
+                                </div>
+                            })}
+                            {cap_bits.map(|bits| view! {
+                                <div class="mic-info-row">
+                                    <span class="mic-info-label">"Cap depth"</span>
+                                    <span class="mic-info-value">{format!("up to {}-bit", bits)}</span>
                                 </div>
                             })}
                         </div>

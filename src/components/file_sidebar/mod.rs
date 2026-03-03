@@ -1,5 +1,6 @@
 mod files_panel;
 mod config_panel;
+mod debug_panel;
 pub mod settings_panel;
 pub mod analysis;
 pub mod metadata_panel;
@@ -22,9 +23,10 @@ pub(crate) use metadata_panel::MetadataPanel;
 pub(crate) use harmonics::HarmonicsPanel;
 pub(crate) use notch_panel::NotchPanel;
 pub(crate) use pulse_panel::PulsePanel;
+pub(crate) use debug_panel::DebugLogPanel;
 pub(crate) use loading::{load_named_bytes, fetch_demo_index, load_single_demo};
 
-fn copy_to_clipboard(text: &str) {
+pub(crate) fn copy_to_clipboard(text: &str) {
     if let Some(window) = web_sys::window() {
         let clipboard = window.navigator().clipboard();
         let _ = clipboard.write_text(text);

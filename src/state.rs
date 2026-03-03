@@ -61,6 +61,7 @@ pub enum RightSidebarTab {
     Harmonics,
     Notch,
     Pulses,
+    Debug,
 }
 
 impl RightSidebarTab {
@@ -73,6 +74,7 @@ impl RightSidebarTab {
             Self::Harmonics => "Harmonics (beta)",
             Self::Notch => "Noise Filter",
             Self::Pulses => "Pulses",
+            Self::Debug => "Debug",
         }
     }
 
@@ -84,6 +86,7 @@ impl RightSidebarTab {
         Self::Harmonics,
         Self::Notch,
         Self::Pulses,
+        Self::Debug,
     ];
 }
 
@@ -506,6 +509,10 @@ pub struct AppState {
     pub mic_device_name: RwSignal<Option<String>>,
     /// Connection type: "USB", "Internal", "Bluetooth", etc.
     pub mic_connection_type: RwSignal<Option<String>>,
+    /// Best known capability sample rate for current device/mode.
+    pub mic_cap_sample_rate: RwSignal<Option<u32>>,
+    /// Best known capability bit depth for current device/mode.
+    pub mic_cap_bits_per_sample: RwSignal<Option<u16>>,
     /// Whether a USB audio device is currently connected.
     pub mic_usb_connected: RwSignal<bool>,
     /// What Auto mode resolved to (Cpal or RawUsb). Ignored when mode is not Auto.
@@ -514,6 +521,8 @@ pub struct AppState {
     // Transient status message (e.g. permission errors)
     pub status_message: RwSignal<Option<String>>,
     pub status_level: RwSignal<StatusLevel>,
+    /// In-app debug log entries for troubleshooting (copyable from sidebar).
+    pub debug_log_entries: RwSignal<Vec<String>>,
 
     // Platform detection
     pub is_mobile: RwSignal<bool>,
@@ -714,10 +723,13 @@ impl AppState {
             mic_timer_tick: RwSignal::new(0),
             mic_device_name: RwSignal::new(None),
             mic_connection_type: RwSignal::new(None),
+            mic_cap_sample_rate: RwSignal::new(None),
+            mic_cap_bits_per_sample: RwSignal::new(None),
             mic_usb_connected: RwSignal::new(false),
             mic_effective_mode: RwSignal::new(if detect_tauri() { MicMode::Cpal } else { MicMode::Browser }),
             status_message: RwSignal::new(None),
             status_level: RwSignal::new(StatusLevel::Error),
+            debug_log_entries: RwSignal::new(Vec::new()),
             is_mobile: RwSignal::new(detect_mobile()),
             is_tauri: detect_tauri(),
             xc_browser_open: RwSignal::new(false),
@@ -779,13 +791,45 @@ impl AppState {
     }
 
     pub fn show_info_toast(&self, msg: impl Into<String>) {
+        let msg = msg.into();
         self.status_level.set(StatusLevel::Info);
-        self.status_message.set(Some(msg.into()));
+        self.status_message.set(Some(msg.clone()));
+        self.push_debug_log(format!("INFO: {}", msg));
     }
 
     pub fn show_error_toast(&self, msg: impl Into<String>) {
+        let msg = msg.into();
         self.status_level.set(StatusLevel::Error);
-        self.status_message.set(Some(msg.into()));
+        self.status_message.set(Some(msg.clone()));
+        self.push_debug_log(format!("ERROR: {}", msg));
+    }
+
+    pub fn push_debug_log(&self, message: impl Into<String>) {
+        let now = js_sys::Date::new_0();
+        let ts = format!(
+            "{:02}:{:02}:{:02}",
+            now.get_hours(),
+            now.get_minutes(),
+            now.get_seconds()
+        );
+        let line = format!("[{}] {}", ts, message.into());
+        self.debug_log_entries.update(|entries| {
+            entries.push(line);
+            if entries.len() > 400 {
+                let drop_n = entries.len() - 400;
+                entries.drain(0..drop_n);
+            }
+        });
+    }
+
+    pub fn clear_debug_log(&self) {
+        self.debug_log_entries.set(Vec::new());
+    }
+
+    pub fn debug_log_text(&self) -> String {
+        self.debug_log_entries
+            .get_untracked()
+            .join("\n")
     }
 
     /// Temporarily suspend follow-cursor so the user can scroll freely.
