@@ -19,6 +19,9 @@ fn DspFilterRow(
     playback_active: Signal<bool>,
     /// Whether 'custom' is available (greyed out if false)
     custom_available: bool,
+    /// Whether 'auto' is available (greyed out if false)
+    #[prop(default = true)]
+    auto_available: bool,
 ) -> impl IntoView {
     let modes = DisplayFilterMode::ALL;
 
@@ -28,7 +31,9 @@ fn DspFilterRow(
             <div class="dsp-filter-seg">
                 {modes.iter().copied().map(|mode| {
                     let is_custom = mode == DisplayFilterMode::Custom;
-                    let disabled = is_custom && !custom_available;
+                    let is_auto = mode == DisplayFilterMode::Auto;
+                    let disabled = (is_custom && !custom_available) || (is_auto && !auto_available);
+                    let is_same = mode == DisplayFilterMode::Same;
                     view! {
                         <button
                             class=move || {
@@ -48,6 +53,11 @@ fn DspFilterRow(
                             }
                         >
                             {mode.short_label()}
+                            {is_same.then(|| view! {
+                                <span class=move || {
+                                    if playback_active.get() { "sam-dot active" } else { "sam-dot inactive" }
+                                }></span>
+                            })}
                         </button>
                     }
                 }).collect_view()}
@@ -81,17 +91,25 @@ pub fn DisplayFilterButton() -> impl IntoView {
     });
 
     let right_class = Signal::derive(move || {
-        if is_open.get() { "layer-btn combo-btn-right open" } else { "layer-btn combo-btn-right" }
+        let dim = if !enabled.get() { " dim" } else { "" };
+        if is_open.get() {
+            if dim.is_empty() { "layer-btn combo-btn-right open" } else { "layer-btn combo-btn-right dim open" }
+        } else {
+            if dim.is_empty() { "layer-btn combo-btn-right" } else { "layer-btn combo-btn-right dim" }
+        }
     });
 
     let left_click = Callback::new(move |_: web_sys::MouseEvent| {
         enabled.update(|v| *v = !*v);
     });
 
-    // Summary: count of non-Off stages, or "off" when master is disabled
+    // Left value is always "DSP"; the category label "with" sits above it
+    let left_value = Signal::derive(|| "DSP".to_string());
+
+    // Right side: "OFF" when disabled, count when enabled
     let right_value = Signal::derive(move || {
         if !enabled.get() {
-            return "off".to_string();
+            return "OFF".to_string();
         }
         let count = [
             state.display_filter_eq.get(),
@@ -118,14 +136,11 @@ pub fn DisplayFilterButton() -> impl IntoView {
     let show_nr_custom = Signal::derive(move || {
         enabled.get() && state.display_filter_nr.get() == DisplayFilterMode::Custom
     });
-    let show_gain_custom = Signal::derive(move || {
-        enabled.get() && state.display_filter_gain.get() == DisplayFilterMode::Custom
-    });
 
     view! {
         <ComboButton
-            left_label="DSP"
-            left_value=Signal::derive(|| String::new())
+            left_label="with"
+            left_value=left_value
             left_click=left_click
             left_class=left_class
             right_value=right_value
@@ -153,9 +168,9 @@ pub fn DisplayFilterButton() -> impl IntoView {
             </div>
 
             <DspFilterRow label="EQ" signal=state.display_filter_eq playback_active=eq_active custom_available=false />
-            <DspFilterRow label="Notch" signal=state.display_filter_notch playback_active=notch_active custom_available=false />
+            <DspFilterRow label="Notch" signal=state.display_filter_notch playback_active=notch_active custom_available=false auto_available=false />
             <DspFilterRow label="NR" signal=state.display_filter_nr playback_active=nr_active custom_available=true />
-            <DspFilterRow label="Xform" signal=state.display_filter_transform playback_active=transform_active custom_available=false />
+            <DspFilterRow label="Xform" signal=state.display_filter_transform playback_active=transform_active custom_available=false auto_available=false />
             <DspFilterRow label="Gain" signal=state.display_filter_gain playback_active=gain_active custom_available=true />
 
             // Custom NR section
@@ -180,36 +195,6 @@ pub fn DisplayFilterButton() -> impl IntoView {
                                 on:dblclick=move |_| strength.set(0.8)
                             />
                             <span class="dsp-custom-value">{move || format!("{:.2}", strength.get())}</span>
-                        </div>
-                    </div>
-                }
-            })}
-
-            // Custom Gain section
-            {move || show_gain_custom.get().then(|| {
-                let gain = state.display_custom_gain_db;
-                view! {
-                    <div class="dsp-custom-section">
-                        <div class="dsp-custom-title">"Display Gain"</div>
-                        <div class="dsp-custom-slider-row">
-                            <input
-                                type="range"
-                                class="setting-range"
-                                min="-40" max="40" step="1"
-                                prop:value=move || gain.get().to_string()
-                                on:input=move |ev: web_sys::Event| {
-                                    let target = ev.target().unwrap();
-                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                    if let Ok(v) = input.value().parse::<f32>() {
-                                        gain.set(v);
-                                    }
-                                }
-                                on:dblclick=move |_| gain.set(0.0)
-                            />
-                            <span class="dsp-custom-value">{move || {
-                                let v = gain.get();
-                                if v >= 0.0 { format!("+{:.0} dB", v) } else { format!("{:.0} dB", v) }
-                            }}</span>
                         </div>
                     </div>
                 }
@@ -242,12 +227,15 @@ pub fn DisplayFilterButton() -> impl IntoView {
                     <span class="dsp-custom-value">{move || {
                         let dsp_on = state.display_filter_enabled.get();
                         let gain_mode = state.display_filter_gain.get();
+                        let boost = state.display_gain_boost.get();
                         if dsp_on && gain_mode == DisplayFilterMode::Off {
                             "off".to_string()
-                        } else if state.display_auto_gain.get() {
-                            "auto".to_string()
+                        } else if dsp_on && gain_mode == DisplayFilterMode::Auto {
+                            if boost.abs() < 0.5 { "auto".to_string() }
+                            else { format!("a{:+.0}", boost) }
                         } else if dsp_on && gain_mode == DisplayFilterMode::Same {
-                            "same".to_string()
+                            if boost.abs() < 0.5 { "same".to_string() }
+                            else { format!("={:+.0}", boost) }
                         } else {
                             format!("{:+.0} dB", state.spect_gain_db.get())
                         }
@@ -315,7 +303,6 @@ pub fn DisplayFilterButton() -> impl IntoView {
                             state.display_filter_transform.set(DisplayFilterMode::Off);
                             state.display_filter_gain.set(DisplayFilterMode::Auto);
                             state.display_nr_strength.set(0.8);
-                            state.display_custom_gain_db.set(0.0);
                         }
                     >"Reset"</button>
                 </div>

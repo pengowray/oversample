@@ -301,7 +301,28 @@ pub fn Spectrogram() -> impl IntoView {
         state.tile_ready_signal.update(|n| *n = n.wrapping_add(1));
     });
 
-    // Effect 2c: clear reassignment tile cache when toggle changes
+    // Effect 2c: clear magnitude tiles when display transform toggles or its params change while active
+    {
+        let prev_xform = RwSignal::new(false);
+        Effect::new(move || {
+            let xform_on = state.display_transform.get();
+            let _mode = state.playback_mode.get();
+            let _het = state.het_frequency.get();
+            let _het_cut = state.het_cutoff.get();
+            let _te = state.te_factor.get();
+            let _ps = state.ps_factor.get();
+            let _pv = state.pv_factor.get();
+            let _zc = state.zc_factor.get();
+            // Clear tiles when transform is active (param changed), or was just toggled off
+            if xform_on || prev_xform.get_untracked() {
+                crate::canvas::tile_cache::clear_all_tiles();
+                state.tile_ready_signal.update(|n| *n = n.wrapping_add(1));
+            }
+            prev_xform.set(xform_on);
+        });
+    }
+
+    // Effect 2d: clear reassignment tile cache when toggle changes
     Effect::new(move || {
         let _reassign = state.reassign_enabled.get();
         crate::canvas::tile_cache::clear_reassign_cache();
@@ -383,7 +404,6 @@ pub fn Spectrogram() -> impl IntoView {
         let _dsp_notch = state.display_filter_notch.get();
         let _dsp_gain = state.display_filter_gain.get();
         let _dsp_nr_strength = state.display_nr_strength.get();
-        let _dsp_gain_db = state.display_custom_gain_db.get();
         let _dsp_auto_floor = state.display_auto_noise_floor.get();
         let _dsp_transform = state.display_transform.get();
         let annotation_store = state.annotation_store.get();
@@ -484,11 +504,14 @@ pub fn Spectrogram() -> impl IntoView {
             fixed_ref_db
         };
 
+        // Extra dB boost from Auto/Same gain modes (computed in app.rs Effect)
+        let display_boost = state.display_gain_boost.get();
+
         let display_settings = SpectDisplaySettings {
             floor_db: spect_floor,
             range_db: spect_range,
             gamma: spect_gamma,
-            gain_db: spect_gain - ref_db,
+            gain_db: spect_gain - ref_db + display_boost,
         };
 
         // During recording, clip the canvas so partial tiles don't show black padding.
@@ -784,15 +807,26 @@ pub fn Spectrogram() -> impl IntoView {
                 ff_handles_active: spec_hover.is_some() || spec_drag.is_some(),
             };
 
+            let xform_on = state.display_transform.get_untracked();
+            // When xform is on, adjust marker state for right-side labels
+            let marker_state = if xform_on {
+                FreqMarkerState {
+                    mouse_in_label_area: mouse_freq.is_some() && mouse_cx > (display_w as f64 - LABEL_AREA_WIDTH),
+                    ..marker_state
+                }
+            } else {
+                marker_state
+            };
             spectrogram_renderer::draw_freq_markers(
                 &ctx,
                 min_freq,
                 max_freq,
                 display_h as f64,
                 display_w as f64,
-                shift_mode,
+                if xform_on { FreqShiftMode::None } else { shift_mode },
                 &marker_state,
                 het_cutoff,
+                xform_on,
             );
 
             // Time scale along the bottom edge
@@ -802,6 +836,11 @@ pub fn Spectrogram() -> impl IntoView {
                     .map(|ms| crate::canvas::time_markers::ClockTimeConfig {
                         recording_start_epoch_ms: ms,
                     });
+                let time_scale = if xform_on && playback_mode == PlaybackMode::TimeExpansion && te_factor.abs() > 1.0 {
+                    te_factor.abs()
+                } else {
+                    1.0
+                };
                 spectrogram_renderer::draw_time_markers(
                     &ctx,
                     scroll,
@@ -811,6 +850,7 @@ pub fn Spectrogram() -> impl IntoView {
                     duration,
                     clock_cfg,
                     state.show_clock_time.get(),
+                    time_scale,
                 );
             }
 
@@ -840,8 +880,8 @@ pub fn Spectrogram() -> impl IntoView {
                 );
             }
 
-            // FF overlay (dim outside focus range)
-            if ff_hi > ff_lo {
+            // FF overlay (dim outside focus range) — skip in xform view
+            if ff_hi > ff_lo && !xform_on {
                 spectrogram_renderer::draw_ff_overlay(
                     &ctx,
                     ff_lo, ff_hi,
@@ -851,8 +891,8 @@ pub fn Spectrogram() -> impl IntoView {
                 );
             }
 
-            // HET overlay (cyan lines on top, no dimming)
-            if show_het {
+            // HET overlay (cyan lines on top, no dimming) — skip in xform view
+            if show_het && !xform_on {
                 let het_interactive = !het_freq_auto || !het_cutoff_auto;
                 spectrogram_renderer::draw_het_overlay(
                     &ctx,
@@ -1220,26 +1260,6 @@ pub fn Spectrogram() -> impl IntoView {
     let on_mousedown = move |ev: MouseEvent| {
         if ev.button() != 0 { return; }
 
-        // Click on the time axis area (bottom 16px) toggles clock time display
-        if let Some(canvas_el) = canvas_ref.get() {
-            let canvas: &HtmlCanvasElement = canvas_el.as_ref();
-            let rect = canvas.get_bounding_client_rect();
-            let px_y = ev.client_y() as f64 - rect.top();
-            let px_x = ev.client_x() as f64 - rect.left();
-            let ch = rect.height();
-            if px_y > ch - 16.0 && px_x > LABEL_AREA_WIDTH {
-                // Only toggle if recording start time is available
-                let has_clock = state.current_file()
-                    .and_then(|f| f.recording_start_epoch_ms())
-                    .is_some();
-                if has_clock {
-                    state.show_clock_time.update(|v| *v = !*v);
-                    ev.prevent_default();
-                    return;
-                }
-            }
-        }
-
         // Check for spec handle drag first (FF or HET — takes priority over tool)
         if let Some(handle) = state.spec_hover_handle.get_untracked() {
             state.spec_drag_handle.set(Some(handle));
@@ -1248,9 +1268,9 @@ pub fn Spectrogram() -> impl IntoView {
             return;
         }
 
-        // Check for axis drag (left axis frequency range selection)
+        // Check for axis drag (left axis frequency range selection) — disabled in xform view
         if let Some((px_x, _, _, freq)) = mouse_to_xtf(&ev) {
-            if px_x < LABEL_AREA_WIDTH {
+            if px_x < LABEL_AREA_WIDTH && !state.display_transform.get_untracked() {
                 let snap = if ev.shift_key() { 10_000.0 } else { 5_000.0 };
                 let snapped = (freq / snap).round() * snap;
                 axis_drag_raw_start.set(freq);

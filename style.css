@@ -1732,7 +1732,16 @@ body.sidebar-resizing {
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     line-height: 1.2;
+}
+
+.combo-btn-text {
+    display: grid;
+    grid-template-rows: 9px 16px;
+    align-items: end;
+    justify-items: center;
+    min-height: 25px;
 }
 
 .layer-btn-category {
@@ -1741,18 +1750,20 @@ body.sidebar-resizing {
     letter-spacing: 0.8px;
     text-transform: uppercase;
     opacity: 0.55;
-    line-height: 1.1;
+    line-height: 1;
+    min-height: 9px;
 }
 
 .layer-btn-value {
-    font-size: 11px;
+    font-size: 15px;
     font-weight: 700;
-    line-height: 1.2;
+    line-height: 1;
+    color: #ddd;
 }
 
-.combo-btn-left .layer-btn-value {
-    font-size: 15px;
-    color: #ddd;
+/* Don't force uppercase on combo-left categories (e.g. "with" for DSP) */
+.combo-btn-left .layer-btn-category {
+    text-transform: none;
 }
 
 /* ── Combo button (split toggle + dropdown) ──────────────────────────── */
@@ -1765,20 +1776,34 @@ body.sidebar-resizing {
 .combo-btn-left {
     border-top-right-radius: 0;
     border-bottom-right-radius: 0;
+    min-height: 42px;
 }
 
 .combo-btn-right {
+    position: relative;
     border-top-left-radius: 0;
     border-bottom-left-radius: 0;
     border-left: none;
     flex-direction: row;
     align-items: center;
-    gap: 3px;
-    padding: 4px 7px 5px;
+    justify-content: center;
+    padding: 4px 18px 5px 7px;
     min-width: 0;
+    min-height: 42px;
+}
+
+.combo-btn-right.dim .layer-btn-value {
+    opacity: 0.55;
+}
+
+.combo-btn-right .combo-btn-text {
+    justify-items: end;
 }
 
 .combo-btn-arrow {
+    position: absolute;
+    right: 7px;
+    bottom: 7px;
     font-size: 9px;
     opacity: 0.55;
     line-height: 1;
@@ -1836,9 +1861,14 @@ body.sidebar-resizing {
 
 .bottom-toolbar.mobile .layer-btn {
     padding: 6px 12px 7px;
-    min-height: 44px;
+    min-height: 48px;
     font-size: 13px;
     justify-content: center;
+}
+
+.bottom-toolbar.mobile .combo-btn-text {
+    grid-template-rows: 10px 19px;
+    min-height: 29px;
 }
 
 .bottom-toolbar.mobile .layer-btn-category {
@@ -1846,16 +1876,17 @@ body.sidebar-resizing {
 }
 
 .bottom-toolbar.mobile .layer-btn-value {
-    font-size: 13px;
-}
-
-.bottom-toolbar.mobile .combo-btn-left .layer-btn-value {
     font-size: 19px;
 }
 
 .bottom-toolbar.mobile .combo-btn-right {
-    padding: 6px 10px 7px;
-    min-height: 44px;
+    padding: 6px 22px 7px 10px;
+    min-height: 48px;
+}
+
+.bottom-toolbar.mobile .combo-btn-arrow {
+    right: 10px;
+    bottom: 9px;
 }
 
 .bottom-toolbar.mobile .combo-btn-arrow {
@@ -3259,6 +3290,22 @@ body.sidebar-resizing {
 
 .dsp-filter-indicator.inactive {
     background: #333;
+}
+
+.sam-dot {
+    display: inline-block;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    margin-left: 2px;
+    vertical-align: middle;
+}
+.sam-dot.active {
+    background: #6da;
+    box-shadow: 0 0 3px rgba(102, 221, 170, 0.6);
+}
+.sam-dot.inactive {
+    background: #555;
 }
 
 .dsp-filter-indicator-header {

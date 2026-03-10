@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use crate::state::{AppState, DisplayFilterMode, FileSettings, GainMode, LayerPanel, MainView, MicMode, PlayStartMode, PlaybackMode, SpectrogramDisplay};
+use crate::state::{AppState, DisplayFilterMode, FftMode, FileSettings, GainMode, LayerPanel, MainView, MicMode, PlayStartMode, PlaybackMode, SpectrogramDisplay};
 use crate::audio::playback;
 use crate::audio::microphone;
 use crate::components::file_sidebar::FileSidebar;
@@ -218,7 +218,9 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         let enabled = state.display_filter_enabled.get();
         if !enabled {
-            return; // leave existing display_* signals alone when DSP panel is off
+            // Clear xform when DSP panel is turned off
+            state.display_transform.set(false);
+            return; // leave other display_* signals alone when DSP panel is off
         }
 
         // EQ
@@ -254,20 +256,108 @@ pub fn App() -> impl IntoView {
         };
         state.display_transform.set(xform_on);
 
-        // Gain
-        let gain_auto = match state.display_filter_gain.get() {
-            DisplayFilterMode::Off => false,
-            DisplayFilterMode::Auto => true,
-            DisplayFilterMode::Same => matches!(state.gain_mode.get(), GainMode::AutoPeak | GainMode::Adaptive),
-            DisplayFilterMode::Custom => false, // manual slider control
+        // Gain — compute display_gain_boost (dB) and display_auto_gain
+        let gain_filter = state.display_filter_gain.get();
+        let (gain_auto, boost) = match gain_filter {
+            DisplayFilterMode::Off => (false, 0.0),
+            DisplayFilterMode::Auto => {
+                // Peak-normalize: boost quiet files so peak → −3 dBFS
+                let auto_db = state.compute_auto_gain() as f32;
+                (true, auto_db)
+            }
+            DisplayFilterMode::Same => {
+                // Mirror whatever the playback gain pipeline does
+                let manual = state.gain_db.get() as f32;
+                match state.gain_mode.get() {
+                    GainMode::Off => (false, 0.0),
+                    GainMode::Manual => (false, manual),
+                    GainMode::AutoPeak => {
+                        let auto_db = state.compute_auto_gain() as f32;
+                        (true, auto_db + manual)
+                    }
+                    GainMode::Adaptive => {
+                        let auto_db = state.compute_auto_gain() as f32;
+                        (true, auto_db + manual)
+                    }
+                }
+            }
+            DisplayFilterMode::Custom => (false, 0.0), // manual slider control
         };
         state.display_auto_gain.set(gain_auto);
+        state.display_gain_boost.set(boost);
 
         // When Gain is Off, zero out the display gain offset
-        if state.display_filter_gain.get() == DisplayFilterMode::Off {
+        if gain_filter == DisplayFilterMode::Off {
             state.spect_gain_db.set(0.0);
         }
     });
+
+    // Auto-zoom frequency range when xform view toggles on/off or params change.
+    {
+        let prev_xform = RwSignal::new(false);
+        Effect::new(move |_| {
+            let xform_on = state.display_transform.get();
+            // Subscribe to mode and factor signals so we re-zoom when they change
+            let mode = state.playback_mode.get();
+            let _te = state.te_factor.get();
+            let _ps = state.ps_factor.get();
+            let _pv = state.pv_factor.get();
+            let _zc = state.zc_factor.get();
+            let _het_cut = state.het_cutoff.get();
+            let was_on = prev_xform.get_untracked();
+            prev_xform.set(xform_on);
+
+            if xform_on && !was_on {
+                // Save current freq range before auto-zoom
+                state.xform_saved_min_freq.set(Some(state.min_display_freq.get_untracked()));
+                state.xform_saved_max_freq.set(Some(state.max_display_freq.get_untracked()));
+            }
+
+            if xform_on {
+                // Compute output max frequency
+                let files = state.files.get_untracked();
+                let file_max = state.current_file_index.get_untracked()
+                    .and_then(|i| files.get(i))
+                    .map(|f| f.spectrogram.max_freq)
+                    .unwrap_or(96_000.0);
+                let output_max = match mode {
+                    PlaybackMode::Normal => file_max,
+                    PlaybackMode::Heterodyne => {
+                        let cutoff = state.het_cutoff.get_untracked();
+                        (cutoff * 2.0).min(file_max)
+                    }
+                    PlaybackMode::TimeExpansion => {
+                        let f = state.te_factor.get_untracked();
+                        if f.abs() > 1.0 { file_max / f.abs() } else { file_max }
+                    }
+                    PlaybackMode::PitchShift => {
+                        let f = state.ps_factor.get_untracked();
+                        if f.abs() > 1.0 { file_max / f.abs() } else { file_max }
+                    }
+                    PlaybackMode::PhaseVocoder => {
+                        let f = state.pv_factor.get_untracked();
+                        if f.abs() > 1.0 { file_max / f.abs() } else { file_max }
+                    }
+                    PlaybackMode::ZeroCrossing => {
+                        let f = state.zc_factor.get_untracked();
+                        if f > 1.0 { file_max / f } else { file_max }
+                    }
+                };
+                state.min_display_freq.set(Some(0.0));
+                state.max_display_freq.set(Some(output_max));
+            } else if !xform_on && was_on {
+                // Restore saved freq range
+                if let Some(saved_min) = state.xform_saved_min_freq.get_untracked() {
+                    state.min_display_freq.set(saved_min);
+                }
+                if let Some(saved_max) = state.xform_saved_max_freq.get_untracked() {
+                    state.max_display_freq.set(saved_max);
+                }
+                state.xform_saved_min_freq.set(None);
+                state.xform_saved_max_freq.set(None);
+            }
+        });
+    }
 
     // Auto-learn display noise floor when NR is Auto/Custom and a file is loaded.
     // Re-triggers when file changes or NR mode changes to Auto/Custom.
@@ -768,7 +858,7 @@ fn MainViewButton() -> impl IntoView {
         if is_open.get() { "layer-btn combo-btn-left open" } else { "layer-btn combo-btn-left" }
     });
     let right_class = Signal::derive(move || {
-        if is_open.get() { "layer-btn combo-btn-right open" } else { "layer-btn combo-btn-right" }
+        if is_open.get() { "layer-btn combo-btn-right dim open" } else { "layer-btn combo-btn-right dim" }
     });
 
     let left_click = Callback::new(move |_: web_sys::MouseEvent| {
@@ -780,7 +870,8 @@ fn MainViewButton() -> impl IntoView {
         });
     });
 
-    let right_value = Signal::derive(move || state.main_view.get().short_label().to_string());
+    let left_value = Signal::derive(move || state.main_view.get().short_label().to_string());
+    let right_value = Signal::derive(move || "View".to_string());
 
     let toggle_menu = Callback::new(move |()| {
         toggle_panel(&state, LayerPanel::MainView);
@@ -795,8 +886,8 @@ fn MainViewButton() -> impl IntoView {
 
     view! {
         <ComboButton
-            left_label="View"
-            left_value=Signal::derive(|| String::new())
+            left_label=""
+            left_value=left_value
             left_click=left_click
             left_class=left_class
             right_value=right_value
@@ -818,6 +909,63 @@ fn MainViewButton() -> impl IntoView {
                     </button>
                 }
             }).collect_view()}
+            // FFT size selector (when Spectrogram is active)
+            {move || (state.main_view.get() == MainView::Spectrogram).then(|| {
+                view! {
+                    <hr />
+                    <div class="layer-panel-title">"FFT Size"</div>
+                    <select
+                        class="setting-select"
+                        style="margin: 4px 8px; width: calc(100% - 16px);"
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let select: web_sys::HtmlSelectElement = target.unchecked_into();
+                            let val = select.value();
+                            let mode = match val.as_str() {
+                                "a512" => FftMode::Adaptive(512),
+                                "a1024" => FftMode::Adaptive(1024),
+                                "a2048" => FftMode::Adaptive(2048),
+                                _ => {
+                                    if let Ok(v) = val.parse::<usize>() {
+                                        FftMode::Single(v)
+                                    } else {
+                                        return;
+                                    }
+                                }
+                            };
+                            state.spect_fft_mode.set(mode);
+                        }
+                    >
+                        {move || {
+                            let current = state.spect_fft_mode.get();
+                            let options: [(&str, &str); 10] = [
+                                ("128", "128"),
+                                ("256", "256"),
+                                ("512", "512"),
+                                ("1024", "1024"),
+                                ("2048", "2048"),
+                                ("4096", "4096"),
+                                ("8192", "8192"),
+                                ("a512", "Adaptive 512"),
+                                ("a1024", "Adaptive 1024"),
+                                ("a2048", "Adaptive 2048"),
+                            ];
+                            options.into_iter().map(|(value, label)| {
+                                let is_selected = match (value, current) {
+                                    ("a512", FftMode::Adaptive(512)) => true,
+                                    ("a1024", FftMode::Adaptive(1024)) => true,
+                                    ("a2048", FftMode::Adaptive(2048)) => true,
+                                    (v, FftMode::Single(sz)) => v.parse::<usize>().ok() == Some(sz),
+                                    _ => false,
+                                };
+                                let v = value.to_string();
+                                let l = label.to_string();
+                                view! { <option value={v} selected=move || is_selected>{l}</option> }
+                            }).collect::<Vec<_>>()
+                        }}
+                    </select>
+                }
+            })}
             // Flow algorithm options (when Flow is active)
             {move || (state.main_view.get() == MainView::Flow).then(|| {
                 view! {
