@@ -220,6 +220,70 @@ async fn persist_project_yaml(state: AppState, project_key: String, yaml: String
     }
 }
 
+async fn load_project_yaml(state: AppState, project_key: &str) -> Result<Option<String>, String> {
+    if state.is_tauri {
+        crate::tauri_bridge::read_central_project(project_key).await
+    } else {
+        crate::opfs::load_project_from_opfs(project_key).await
+    }
+}
+
+fn match_project_file_by_identity<'a>(project: &'a BatProject, identity: &FileIdentity) -> Option<&'a BatProjectFile> {
+    let mut best: Option<(&BatProjectFile, crate::annotations::MatchConfidence)> = None;
+    for project_file in &project.files {
+        let confidence = project_file.annotation_set.file_identity.match_confidence(identity);
+        if confidence > crate::annotations::MatchConfidence::None {
+            match best {
+                Some((_, best_confidence)) if confidence <= best_confidence => {}
+                _ => best = Some((project_file, confidence)),
+            }
+        }
+    }
+    best.map(|(project_file, _)| project_file)
+}
+
+pub async fn load_annotations_from_active_project(
+    state: AppState,
+    file_idx: usize,
+    identity: FileIdentity,
+) -> Result<bool, String> {
+    use leptos::prelude::GetUntracked;
+
+    let Some(project_key) = active_project_key(state) else {
+        return Ok(false);
+    };
+
+    let Some(yaml) = load_project_yaml(state, &project_key).await? else {
+        return Ok(false);
+    };
+
+    let project = yaml_serde::from_str::<BatProject>(&yaml)
+        .map_err(|e| format!("Project parse error for {project_key}: {e}"))?;
+
+    let Some(project_file) = match_project_file_by_identity(&project, &identity) else {
+        return Ok(false);
+    };
+
+    let already_has = state.annotation_store.get_untracked()
+        .sets.get(file_idx)
+        .and_then(|s| s.as_ref())
+        .is_some();
+    if !already_has {
+        crate::opfs::apply_loaded_annotation_set(state, file_idx, project_file.annotation_set.clone());
+        if state.current_project_name.get_untracked().is_none() || state.current_project_shared_settings.get_untracked().is_none() {
+            set_active_project(
+                state,
+                project.name.clone(),
+                Some(project_key),
+                Some(project.shared_settings.clone()),
+                project.merge_log.clone(),
+            );
+        }
+    }
+
+    Ok(true)
+}
+
 pub fn save_active_project_snapshot(state: AppState) {
     let Some(project_key) = active_project_key(state) else { return };
     let Ok(project) = build_project_snapshot(state) else { return };
@@ -437,7 +501,7 @@ pub fn import_project(state: AppState) {
 
 pub fn open_saved_project(state: AppState, project_key: String) {
     wasm_bindgen_futures::spawn_local(async move {
-        match crate::tauri_bridge::read_central_project(&project_key).await {
+        match load_project_yaml(state, &project_key).await {
             Ok(Some(text)) => match yaml_serde::from_str::<BatProject>(&text) {
                 Ok(project) => import_project_with_rehydration(state, project, Some(project_key)),
                 Err(e) => state.show_error_toast(format!("Project parse error: {e}")),

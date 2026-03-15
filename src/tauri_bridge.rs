@@ -72,6 +72,28 @@ pub async fn read_native_file_bytes(path: &str) -> Result<Vec<u8>, String> {
     Ok(js_sys::Uint8Array::new(&array_buffer).to_vec())
 }
 
+pub async fn read_sidecar(path: &str) -> Result<Option<String>, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("path"), &JsValue::from_str(path))
+        .map_err(|e| format!("set path: {:?}", e))?;
+    let result = tauri_invoke("read_sidecar", &args.into()).await?;
+    if result.is_null() || result.is_undefined() {
+        return Ok(None);
+    }
+    Ok(result.as_string())
+}
+
+pub async fn read_central_annotations(file_key: &str) -> Result<Option<String>, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("fileKey"), &JsValue::from_str(file_key))
+        .map_err(|e| format!("set fileKey: {:?}", e))?;
+    let result = tauri_invoke("read_central_annotations", &args.into()).await?;
+    if result.is_null() || result.is_undefined() {
+        return Ok(None);
+    }
+    Ok(result.as_string())
+}
+
 pub async fn write_central_project(project_key: &str, yaml: &str) -> Result<(), String> {
     let args = js_sys::Object::new();
     js_sys::Reflect::set(&args, &JsValue::from_str("projectKey"), &JsValue::from_str(project_key))
