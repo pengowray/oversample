@@ -495,6 +495,14 @@ fn AnnotationsList() -> impl IntoView {
         crate::batproj::import_project(state);
     };
 
+    let on_project_extract_batm = move |_: web_sys::MouseEvent| {
+        crate::batproj::extract_project_sidecars(state);
+    };
+
+    let on_project_delete_batm = move |_: web_sys::MouseEvent| {
+        crate::batproj::delete_project_sidecars(state);
+    };
+
     let on_group = move |_: web_sys::MouseEvent| {
         group_selected(state);
     };
@@ -647,6 +655,24 @@ fn AnnotationsList() -> impl IntoView {
                 on:click=on_project_import
             >
                 "Import .batproj"
+            </button>
+        </div>
+        <div class="setting-row" style="gap: 4px;">
+            <button
+                class="sidebar-btn"
+                style="flex: 1;"
+                on:click=on_project_extract_batm
+                disabled=move || state.current_project_key.get().is_none() && state.current_project_name.get().is_none()
+            >
+                "Extract .batm"
+            </button>
+            <button
+                class="sidebar-btn"
+                style="flex: 1;"
+                on:click=on_project_delete_batm
+                disabled=move || state.current_project_key.get().is_none() && state.current_project_name.get().is_none()
+            >
+                "Delete .batm"
             </button>
         </div>
     }

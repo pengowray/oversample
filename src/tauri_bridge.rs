@@ -94,6 +94,38 @@ pub async fn read_central_annotations(file_key: &str) -> Result<Option<String>, 
     Ok(result.as_string())
 }
 
+pub async fn write_sidecar(path: &str, yaml: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("path"), &JsValue::from_str(path))
+        .map_err(|e| format!("set path: {:?}", e))?;
+    js_sys::Reflect::set(&args, &JsValue::from_str("yaml"), &JsValue::from_str(yaml))
+        .map_err(|e| format!("set yaml: {:?}", e))?;
+    tauri_invoke("write_sidecar", &args.into()).await.map(|_| ())
+}
+
+pub async fn write_central_annotations(file_key: &str, yaml: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("fileKey"), &JsValue::from_str(file_key))
+        .map_err(|e| format!("set fileKey: {:?}", e))?;
+    js_sys::Reflect::set(&args, &JsValue::from_str("yaml"), &JsValue::from_str(yaml))
+        .map_err(|e| format!("set yaml: {:?}", e))?;
+    tauri_invoke("write_central_annotations", &args.into()).await.map(|_| ())
+}
+
+pub async fn delete_sidecar(path: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("path"), &JsValue::from_str(path))
+        .map_err(|e| format!("set path: {:?}", e))?;
+    tauri_invoke("delete_sidecar", &args.into()).await.map(|_| ())
+}
+
+pub async fn delete_central_annotations(file_key: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("fileKey"), &JsValue::from_str(file_key))
+        .map_err(|e| format!("set fileKey: {:?}", e))?;
+    tauri_invoke("delete_central_annotations", &args.into()).await.map(|_| ())
+}
+
 pub async fn write_central_project(project_key: &str, yaml: &str) -> Result<(), String> {
     let args = js_sys::Object::new();
     js_sys::Reflect::set(&args, &JsValue::from_str("projectKey"), &JsValue::from_str(project_key))

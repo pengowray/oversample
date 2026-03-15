@@ -325,6 +325,31 @@ fn write_central_annotations(app: tauri::AppHandle, file_key: String, yaml: Stri
 }
 
 #[tauri::command]
+fn delete_sidecar(path: String) -> Result<(), String> {
+    let sidecar = format!("{}.batm", path);
+    match std::fs::remove_file(&sidecar) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed to delete sidecar: {e}")),
+    }
+}
+
+#[tauri::command]
+fn delete_central_annotations(app: tauri::AppHandle, file_key: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("annotations");
+    let path = dir.join(format!("{}.batm", file_key));
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed to delete annotations: {e}")),
+    }
+}
+
+#[tauri::command]
 fn write_central_project(app: tauri::AppHandle, project_key: String, yaml: String) -> Result<(), String> {
     let dir = app
         .path()
@@ -675,8 +700,10 @@ pub fn run() {
             delete_noise_preset,
             read_sidecar,
             write_sidecar,
+            delete_sidecar,
             read_central_annotations,
             write_central_annotations,
+            delete_central_annotations,
             write_central_project,
             read_central_project,
             find_projects_for_file,

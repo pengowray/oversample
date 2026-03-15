@@ -78,10 +78,6 @@ pub(super) fn FilesPanel() -> impl IntoView {
     let related_projects: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
 
     Effect::new(move |_| {
-        if !state.is_tauri {
-            related_projects.set(Vec::new());
-            return;
-        }
         let current = current_idx.get();
         let files_now = files.get();
         let Some(idx) = current else {
@@ -92,13 +88,13 @@ pub(super) fn FilesPanel() -> impl IntoView {
             related_projects.set(Vec::new());
             return;
         };
-        let filename = file.identity.as_ref()
-            .map(|id| id.filename.clone())
-            .unwrap_or_else(|| file.name.clone());
-        let source_path = file.identity.as_ref().and_then(|id| id.file_path.clone());
+        let Some(identity) = file.identity.clone() else {
+            related_projects.set(Vec::new());
+            return;
+        };
         let current_project = state.current_project_key.get();
         spawn_local(async move {
-            match crate::tauri_bridge::find_projects_for_file(&filename, source_path.as_deref()).await {
+            match crate::batproj::find_related_projects_for_identity(state, &identity).await {
                 Ok(mut projects) => {
                     if let Some(active) = current_project {
                         projects.retain(|p| p != &active);

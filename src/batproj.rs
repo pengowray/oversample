@@ -242,6 +242,35 @@ fn match_project_file_by_identity<'a>(project: &'a BatProject, identity: &FileId
     best.map(|(project_file, _)| project_file)
 }
 
+pub async fn find_related_projects_for_identity(
+    state: AppState,
+    identity: &FileIdentity,
+) -> Result<Vec<String>, String> {
+    let mut related = if state.is_tauri {
+        crate::tauri_bridge::find_projects_for_file(&identity.filename, identity.file_path.as_deref()).await?
+    } else {
+        let mut matches = Vec::new();
+        for project_key in crate::opfs::list_projects_from_opfs().await? {
+            let Some(yaml) = load_project_yaml(state, &project_key).await? else {
+                continue;
+            };
+            match yaml_serde::from_str::<BatProject>(&yaml) {
+                Ok(project) => {
+                    if match_project_file_by_identity(&project, identity).is_some() {
+                        matches.push(project_key);
+                    }
+                }
+                Err(e) => log::warn!("Project parse error during OPFS lookup for {project_key}: {e}"),
+            }
+        }
+        matches
+    };
+
+    related.sort();
+    related.dedup();
+    Ok(related)
+}
+
 pub async fn load_annotations_from_active_project(
     state: AppState,
     file_idx: usize,
@@ -292,6 +321,141 @@ pub fn save_active_project_snapshot(state: AppState) {
         if let Err(e) = persist_project_yaml(state, project_key, yaml).await {
             log::warn!("Failed to save project: {e}");
         }
+    });
+}
+
+fn loaded_annotation_sets(state: AppState) -> Vec<AnnotationSet> {
+    let files = state.files.get_untracked();
+    let store = state.annotation_store.get_untracked();
+    files.iter().enumerate().map(|(idx, file)| {
+        annotation_set_for_file(
+            file,
+            store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
+        )
+    }).collect()
+}
+
+fn central_annotation_key(identity: &FileIdentity) -> String {
+    crate::opfs::opfs_key(identity)
+        .trim_end_matches(".batm")
+        .to_string()
+}
+
+async fn write_annotation_set_to_sidecar(state: AppState, set: &AnnotationSet) -> Result<(), String> {
+    let yaml = yaml_serde::to_string(set).map_err(|e| format!("Serialize error: {e}"))?;
+    if state.is_tauri {
+        if let Some(path) = set.file_identity.file_path.as_deref() {
+            crate::tauri_bridge::write_sidecar(path, &yaml).await
+        } else {
+            crate::tauri_bridge::write_central_annotations(&central_annotation_key(&set.file_identity), &yaml).await
+        }
+    } else {
+        crate::opfs::opfs_save(&crate::opfs::opfs_key(&set.file_identity), &yaml).await
+    }
+}
+
+async fn delete_annotation_sidecars_for_identity(state: AppState, identity: &FileIdentity) -> Result<(), String> {
+    if state.is_tauri {
+        if let Some(path) = identity.file_path.as_deref() {
+            crate::tauri_bridge::delete_sidecar(path).await?;
+        }
+        crate::tauri_bridge::delete_central_annotations(&central_annotation_key(identity)).await?;
+        return Ok(());
+    }
+
+    let mut keys = vec![crate::opfs::opfs_key(identity)];
+    if identity.spot_hash_b3.is_some() {
+        if let Some(ref legacy) = identity.legacy_spot_hash {
+            let legacy_key = format!("{}.batm", legacy);
+            if !keys.contains(&legacy_key) {
+                keys.push(legacy_key);
+            }
+        }
+    }
+    let fallback = format!(
+        "{}_{}.batm",
+        identity.filename.chars()
+            .map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+            .collect::<String>(),
+        identity.file_size
+    );
+    if !keys.contains(&fallback) {
+        keys.push(fallback);
+    }
+    for key in keys {
+        if let Err(e) = crate::opfs::opfs_delete(&key).await {
+            log::debug!("Ignoring OPFS sidecar delete error for {key}: {e}");
+        }
+    }
+    Ok(())
+}
+
+pub fn extract_project_sidecars(state: AppState) {
+    if active_project_key(state).is_none() {
+        state.show_error_toast("No active project");
+        return;
+    }
+    let sets = loaded_annotation_sets(state);
+    if sets.is_empty() {
+        state.show_error_toast("No loaded files to extract");
+        return;
+    }
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut exported = 0usize;
+        for set in &sets {
+            match write_annotation_set_to_sidecar(state, set).await {
+                Ok(()) => exported += 1,
+                Err(e) => log::warn!("Failed to extract sidecar for {}: {e}", set.file_identity.filename),
+            }
+        }
+        if exported == 0 {
+            state.show_error_toast("No sidecars were extracted");
+            return;
+        }
+        append_active_project_log(
+            state,
+            "batm-extracted",
+            None,
+            Some(format!("Extracted standalone .batm sidecars for {exported} loaded files")),
+        );
+        state.show_info_toast(format!("Extracted .batm sidecars for {exported} loaded files"));
+    });
+}
+
+pub fn delete_project_sidecars(state: AppState) {
+    if active_project_key(state).is_none() {
+        state.show_error_toast("No active project");
+        return;
+    }
+    let identities: Vec<FileIdentity> = loaded_annotation_sets(state)
+        .into_iter()
+        .map(|set| set.file_identity)
+        .collect();
+    if identities.is_empty() {
+        state.show_error_toast("No loaded files to clean up");
+        return;
+    }
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut deleted = 0usize;
+        for identity in &identities {
+            match delete_annotation_sidecars_for_identity(state, identity).await {
+                Ok(()) => deleted += 1,
+                Err(e) => log::warn!("Failed to delete sidecar for {}: {e}", identity.filename),
+            }
+        }
+        if deleted == 0 {
+            state.show_error_toast("No standalone .batm sidecars were deleted");
+            return;
+        }
+        append_active_project_log(
+            state,
+            "batm-deleted",
+            None,
+            Some(format!("Deleted standalone .batm sidecars for {deleted} loaded files")),
+        );
+        state.show_info_toast(format!("Deleted standalone .batm sidecars for {deleted} loaded files"));
     });
 }
 

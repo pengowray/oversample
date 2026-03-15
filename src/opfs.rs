@@ -136,6 +136,67 @@ pub async fn load_project_from_opfs(key: &str) -> Result<Option<String>, String>
     Ok(text.as_string())
 }
 
+pub async fn list_projects_from_opfs() -> Result<Vec<String>, String> {
+    let dir = get_opfs_projects_dir().await?;
+    let dir_js = wasm_bindgen::JsValue::from(dir.clone());
+    let keys_fn = js_sys::Reflect::get(&dir_js, &wasm_bindgen::JsValue::from_str("keys"))
+        .map_err(|e| format!("OPFS keys lookup: {e:?}"))?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "OPFS keys is not a function".to_string())?;
+    let iterator = keys_fn
+        .call0(&dir_js)
+        .map_err(|e| format!("OPFS keys call: {e:?}"))?;
+    let next_fn = js_sys::Reflect::get(&iterator, &wasm_bindgen::JsValue::from_str("next"))
+        .map_err(|e| format!("OPFS iterator next lookup: {e:?}"))?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "OPFS iterator next is not a function".to_string())?;
+
+    let mut keys = Vec::new();
+    loop {
+        let promise = next_fn
+            .call0(&iterator)
+            .map_err(|e| format!("OPFS iterator next call: {e:?}"))?
+            .dyn_into::<js_sys::Promise>()
+            .map_err(|_| "OPFS iterator next did not return a Promise".to_string())?;
+        let step = JsFuture::from(promise)
+            .await
+            .map_err(|e| format!("OPFS iterator next await: {e:?}"))?;
+        let done = js_sys::Reflect::get(&step, &wasm_bindgen::JsValue::from_str("done"))
+            .map_err(|e| format!("OPFS iterator done read: {e:?}"))?
+            .as_bool()
+            .unwrap_or(false);
+        if done {
+            break;
+        }
+        let value = js_sys::Reflect::get(&step, &wasm_bindgen::JsValue::from_str("value"))
+            .map_err(|e| format!("OPFS iterator value read: {e:?}"))?;
+        if let Some(key) = value.as_string() {
+            keys.push(key);
+        }
+    }
+
+    keys.sort();
+    Ok(keys)
+}
+
+pub async fn opfs_delete(key: &str) -> Result<(), String> {
+    let dir = get_opfs_dir().await?;
+    let dir_js = wasm_bindgen::JsValue::from(dir);
+    let remove_fn = js_sys::Reflect::get(&dir_js, &wasm_bindgen::JsValue::from_str("removeEntry"))
+        .map_err(|e| format!("OPFS removeEntry lookup: {e:?}"))?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "OPFS removeEntry is not a function".to_string())?;
+    let promise = remove_fn
+        .call1(&dir_js, &wasm_bindgen::JsValue::from_str(key))
+        .map_err(|e| format!("OPFS removeEntry call: {e:?}"))?
+        .dyn_into::<js_sys::Promise>()
+        .map_err(|_| "OPFS removeEntry did not return a Promise".to_string())?;
+    JsFuture::from(promise)
+        .await
+        .map_err(|e| format!("OPFS removeEntry await: {e:?}"))?;
+    Ok(())
+}
+
 /// Load annotation YAML from OPFS. Returns None if file doesn't exist.
 pub async fn opfs_load(key: &str) -> Result<Option<String>, String> {
     let dir = get_opfs_dir().await?;
