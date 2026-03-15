@@ -239,7 +239,9 @@ pub(super) fn FilesPanel() -> impl IntoView {
                 } else {
                     let is_tauri = state.is_tauri;
                     let names: Vec<String> = file_vec.iter().map(|f| f.name.clone()).collect();
-                    let groups = file_groups::compute_file_groupings(&file_vec);
+                    let _project_metadata = state.current_project_file_metadata.get();
+                    let groups = crate::batproj::compute_file_groupings_for_state(state, &file_vec);
+                    let effective_start_times = crate::batproj::effective_recording_start_times(state, &file_vec);
                     let active_group_key: Option<String> = current_idx.get()
                         .and_then(|idx| groups.get(idx))
                         .and_then(|g| g.highlight_group_key())
@@ -247,7 +249,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
 
                     // Compute sorted display order
                     let sort_mode = state.file_sort_mode.get();
-                    let sorted_indices = compute_sorted_indices(&file_vec, sort_mode, &names, &groups);
+                    let sorted_indices = compute_sorted_indices(&file_vec, sort_mode, &names, &groups, &effective_start_times);
 
                     let items: Vec<_> = sorted_indices.iter().map(|&i| {
                         let f = &file_vec[i];
@@ -539,6 +541,7 @@ fn compute_sorted_indices(
     mode: FileSortMode,
     names: &[String],
     groups: &[file_groups::FileGrouping],
+    effective_start_times: &[Option<f64>],
 ) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..files.len()).collect();
 
@@ -552,7 +555,11 @@ fn compute_sorted_indices(
             .entry(cluster_key.clone())
             .and_modify(|cur| *cur = (*cur).min(file.add_order))
             .or_insert(file.add_order);
-        let date_key = file.recording_start_epoch_ms().or(file.last_modified_ms).unwrap_or(f64::MAX);
+        let date_key = effective_start_times.get(idx)
+            .copied()
+            .flatten()
+            .or(file.last_modified_ms)
+            .unwrap_or(f64::MAX);
         cluster_anchor_date
             .entry(cluster_key)
             .and_modify(|cur| *cur = cur.min(date_key))
@@ -594,8 +601,8 @@ fn compute_sorted_indices(
         }
         FileSortMode::ByDate => {
             indices.sort_by(|&a, &b| {
-                let da = files[a].last_modified_ms.unwrap_or(f64::MAX);
-                let db = files[b].last_modified_ms.unwrap_or(f64::MAX);
+                let da = effective_start_times.get(a).copied().flatten().or(files[a].last_modified_ms).unwrap_or(f64::MAX);
+                let db = effective_start_times.get(b).copied().flatten().or(files[b].last_modified_ms).unwrap_or(f64::MAX);
                 da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
             });
         }

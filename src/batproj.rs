@@ -3,7 +3,6 @@ use wasm_bindgen::JsCast;
 use leptos::prelude::{GetUntracked, Set, Update};
 
 use crate::annotations::{generate_uuid, now_iso8601, AnnotationSet, FileIdentity};
-use crate::components::file_sidebar::file_groups;
 use crate::state::{AppState, LoadedFile};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -42,6 +41,14 @@ pub struct BatProjectFile {
     pub track_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub recording_key: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveProjectFileMetadata {
+    pub entry_id: String,
+    pub file_identity: FileIdentity,
+    pub date_override_epoch_ms: Option<f64>,
+    pub date_adjust_secs: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,12 +114,126 @@ fn source_path_for_file(file: &LoadedFile, set: &AnnotationSet) -> Option<String
     })
 }
 
+fn project_file_metadata_from_project(project: &BatProject) -> Vec<ActiveProjectFileMetadata> {
+    project.files.iter().map(|file| ActiveProjectFileMetadata {
+        entry_id: file.entry_id.clone(),
+        file_identity: file.annotation_set.file_identity.clone(),
+        date_override_epoch_ms: file.date_override_epoch_ms,
+        date_adjust_secs: file.date_adjust_secs,
+    }).collect()
+}
+
+fn match_project_metadata_by_identity<'a>(
+    metadata: &'a [ActiveProjectFileMetadata],
+    identity: &FileIdentity,
+) -> Option<&'a ActiveProjectFileMetadata> {
+    let mut best: Option<(&ActiveProjectFileMetadata, crate::annotations::MatchConfidence)> = None;
+    for entry in metadata {
+        let confidence = entry.file_identity.match_confidence(identity);
+        if confidence > crate::annotations::MatchConfidence::None {
+            match best {
+                Some((_, best_confidence)) if confidence <= best_confidence => {}
+                _ => best = Some((entry, confidence)),
+            }
+        }
+    }
+    best.map(|(entry, _)| entry)
+}
+
+fn match_project_metadata_index(
+    metadata: &[ActiveProjectFileMetadata],
+    identity: &FileIdentity,
+) -> Option<usize> {
+    match_project_metadata_by_identity(metadata, identity)
+        .and_then(|entry| metadata.iter().position(|candidate| candidate.entry_id == entry.entry_id))
+}
+
+fn loaded_project_file_metadata(state: AppState) -> Vec<ActiveProjectFileMetadata> {
+    let files = state.files.get_untracked();
+    let store = state.annotation_store.get_untracked();
+    files.iter().enumerate().map(|(idx, file)| {
+        let set = annotation_set_for_file(
+            file,
+            store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
+        );
+        ActiveProjectFileMetadata {
+            entry_id: generate_uuid(),
+            file_identity: set.file_identity,
+            date_override_epoch_ms: None,
+            date_adjust_secs: None,
+        }
+    }).collect()
+}
+
+pub fn active_project_metadata_for_file(
+    state: AppState,
+    file: &LoadedFile,
+) -> Option<ActiveProjectFileMetadata> {
+    let identity = fallback_identity(file);
+    let metadata = state.current_project_file_metadata.get_untracked();
+    match_project_metadata_by_identity(&metadata, &identity).cloned()
+}
+
+pub fn effective_recording_start_epoch_ms_for_file(
+    state: AppState,
+    file: &LoadedFile,
+) -> Option<f64> {
+    let base = file.recording_start_epoch_ms();
+    let metadata = active_project_metadata_for_file(state, file);
+    if let Some(override_ms) = metadata.as_ref().and_then(|entry| entry.date_override_epoch_ms) {
+        return Some(override_ms);
+    }
+    if let Some(adjust_secs) = metadata.as_ref().and_then(|entry| entry.date_adjust_secs) {
+        return base.map(|ms| ms + adjust_secs * 1000.0);
+    }
+    base
+}
+
+pub fn effective_recording_start_info_for_file(
+    state: AppState,
+    file: &LoadedFile,
+) -> Option<(f64, String)> {
+    let base = file.recording_start_info();
+    let metadata = active_project_metadata_for_file(state, file);
+    if let Some(override_ms) = metadata.as_ref().and_then(|entry| entry.date_override_epoch_ms) {
+        return Some((override_ms, "Project date override".to_string()));
+    }
+    if let Some(adjust_secs) = metadata.as_ref().and_then(|entry| entry.date_adjust_secs) {
+        let (base_ms, base_source) = base?;
+        return Some((
+            base_ms + adjust_secs * 1000.0,
+            format!("Project date adjustment ({adjust_secs:+.1}s) from {base_source}"),
+        ));
+    }
+    base.map(|(ms, source)| (ms, source.to_string()))
+}
+
+pub fn effective_recording_start_times(state: AppState, files: &[LoadedFile]) -> Vec<Option<f64>> {
+    files.iter()
+        .map(|file| effective_recording_start_epoch_ms_for_file(state, file))
+        .collect()
+}
+
+pub fn compute_file_groupings_for_state(
+    state: AppState,
+    files: &[LoadedFile],
+) -> Vec<crate::components::file_sidebar::file_groups::FileGrouping> {
+    if state.current_project_file_metadata.get_untracked().is_empty()
+        && state.current_project_key.get_untracked().is_none()
+        && state.current_project_name.get_untracked().is_none()
+    {
+        return crate::components::file_sidebar::file_groups::compute_file_groupings(files);
+    }
+    let start_times = effective_recording_start_times(state, files);
+    crate::components::file_sidebar::file_groups::compute_file_groupings_with_start_times(files, &start_times)
+}
+
 pub fn derive_project_name(state: AppState) -> String {
     let files = state.files.get_untracked();
     if files.is_empty() {
         return format!("Project {}", now_iso8601().replace(':', "-"));
     }
-    let groups = file_groups::compute_file_groupings(&files);
+    let groups = compute_file_groupings_for_state(state, &files);
     let mut recording_keys: Vec<String> = groups.iter().filter_map(|g| g.recording_key.clone()).collect();
     recording_keys.sort();
     recording_keys.dedup();
@@ -153,8 +274,9 @@ pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
         project.shared_settings = shared;
     }
     project.merge_log = state.current_project_merge_log.get_untracked();
-    let groups = file_groups::compute_file_groupings(&files);
+    let groups = compute_file_groupings_for_state(state, &files);
     let store = state.annotation_store.get_untracked();
+    let existing_metadata = state.current_project_file_metadata.get_untracked();
 
     for (idx, file) in files.iter().enumerate() {
         let set = annotation_set_for_file(
@@ -162,12 +284,13 @@ pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
             store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
         );
         let grouping = groups.get(idx).cloned().unwrap_or_default();
+        let metadata = match_project_metadata_by_identity(&existing_metadata, &set.file_identity);
         project.files.push(BatProjectFile {
-            entry_id: generate_uuid(),
+            entry_id: metadata.map(|entry| entry.entry_id.clone()).unwrap_or_else(generate_uuid),
             annotation_set: set.clone(),
             source_path: source_path_for_file(file, &set),
-            date_override_epoch_ms: None,
-            date_adjust_secs: None,
+            date_override_epoch_ms: metadata.and_then(|entry| entry.date_override_epoch_ms),
+            date_adjust_secs: metadata.and_then(|entry| entry.date_adjust_secs),
             sequence_family: grouping.sequence.as_ref().map(|s| s.family_key.clone()),
             sequence_index: grouping.sequence.as_ref().map(|s| s.member_index),
             gap_from_previous_secs: grouping.sequence.as_ref().and_then(|s| s.gap_from_previous_secs),
@@ -186,11 +309,13 @@ pub fn set_active_project(
     key: Option<String>,
     shared_settings: Option<BatProjectSharedSettings>,
     merge_log: Vec<BatProjectMergeLogEntry>,
+    file_metadata: Vec<ActiveProjectFileMetadata>,
 ) {
     state.current_project_name.set(name);
     state.current_project_key.set(key);
     state.current_project_shared_settings.set(shared_settings);
     state.current_project_merge_log.set(merge_log);
+    state.current_project_file_metadata.set(file_metadata);
 }
 
 pub fn append_active_project_log(
@@ -210,6 +335,58 @@ pub fn append_active_project_log(
             note,
         });
     });
+}
+
+fn update_current_file_project_metadata(
+    state: AppState,
+    mutator: impl FnOnce(&mut ActiveProjectFileMetadata),
+) -> Result<(), String> {
+    if active_project_key(state).is_none() {
+        return Err("No active project".to_string());
+    }
+    let idx = state.current_file_index.get_untracked().ok_or_else(|| "No file selected".to_string())?;
+    let file = state.files.get_untracked()
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| "Current file is no longer loaded".to_string())?;
+    let identity = fallback_identity(&file);
+    let current_metadata = state.current_project_file_metadata.get_untracked();
+    let existing_index = match_project_metadata_index(&current_metadata, &identity);
+    state.current_project_file_metadata.update(|entries| {
+        if let Some(index) = existing_index {
+            mutator(&mut entries[index]);
+        } else {
+            let mut entry = ActiveProjectFileMetadata {
+                entry_id: generate_uuid(),
+                file_identity: identity,
+                date_override_epoch_ms: None,
+                date_adjust_secs: None,
+            };
+            mutator(&mut entry);
+            entries.push(entry);
+        }
+    });
+    save_active_project_snapshot(state);
+    Ok(())
+}
+
+pub fn set_current_file_date_override(state: AppState, value: Option<f64>) -> Result<(), String> {
+    update_current_file_project_metadata(state, |entry| {
+        entry.date_override_epoch_ms = value;
+    })
+}
+
+pub fn set_current_file_date_adjust_secs(state: AppState, value: Option<f64>) -> Result<(), String> {
+    update_current_file_project_metadata(state, |entry| {
+        entry.date_adjust_secs = value;
+    })
+}
+
+pub fn clear_current_file_date_settings(state: AppState) -> Result<(), String> {
+    update_current_file_project_metadata(state, |entry| {
+        entry.date_override_epoch_ms = None;
+        entry.date_adjust_secs = None;
+    })
 }
 
 async fn persist_project_yaml(state: AppState, project_key: String, yaml: String) -> Result<(), String> {
@@ -306,6 +483,7 @@ pub async fn load_annotations_from_active_project(
                 Some(project_key),
                 Some(project.shared_settings.clone()),
                 project.merge_log.clone(),
+                project_file_metadata_from_project(&project),
             );
         }
     }
@@ -479,6 +657,7 @@ pub fn start_project_from_loaded_files(state: AppState) {
             source: None,
             note: Some("Created from currently loaded files".to_string()),
         }],
+        loaded_project_file_metadata(state),
     );
     save_active_project_snapshot(state);
     state.show_info_toast(format!("Project started: {name}"));
@@ -614,6 +793,7 @@ pub fn apply_imported_project(
         project_key,
         Some(project.shared_settings.clone()),
         project.merge_log.clone(),
+        project_file_metadata_from_project(&project),
     );
     save_active_project_snapshot(state);
 

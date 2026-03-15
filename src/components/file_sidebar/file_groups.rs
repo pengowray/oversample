@@ -232,9 +232,17 @@ fn apply_sequence_cluster(indices: &[usize], parsed: &[ParsedFileInfo], groups: 
     }
 }
 
-/// Compute file grouping and sequence metadata from loaded files.
-pub fn compute_file_groupings(files: &[LoadedFile]) -> Vec<FileGrouping> {
-    let parsed: Vec<ParsedFileInfo> = files.iter().map(build_parsed_info).collect();
+pub fn compute_file_groupings_with_start_times(
+    files: &[LoadedFile],
+    start_times: &[Option<f64>],
+) -> Vec<FileGrouping> {
+    let parsed: Vec<ParsedFileInfo> = files.iter().enumerate().map(|(idx, file)| {
+        let mut info = build_parsed_info(file);
+        if let Some(start_epoch_ms) = start_times.get(idx).copied().flatten() {
+            info.start_epoch_ms = Some(start_epoch_ms);
+        }
+        info
+    }).collect();
     let mut groups: Vec<FileGrouping> = parsed.iter().map(|info| FileGrouping {
         recording_key: info.recording_key.clone(),
         recording_number: info.recording_number,
@@ -291,4 +299,10 @@ pub fn compute_file_groupings(files: &[LoadedFile]) -> Vec<FileGrouping> {
     }
 
     groups
+}
+
+/// Compute file grouping and sequence metadata from loaded files.
+pub fn compute_file_groupings(files: &[LoadedFile]) -> Vec<FileGrouping> {
+    let start_times: Vec<Option<f64>> = files.iter().map(|file| file.recording_start_epoch_ms()).collect();
+    compute_file_groupings_with_start_times(files, &start_times)
 }

@@ -426,7 +426,7 @@ pub fn App() -> impl IntoView {
 
                 // Save to the outgoing file and all files in its sequence group
                 let files_snapshot = state.files.get_untracked();
-                let groups = crate::components::file_sidebar::file_groups::compute_file_groupings(&files_snapshot);
+                let groups = crate::batproj::compute_file_groupings_for_state(state, &files_snapshot);
                 let group_key = groups.get(oi)
                     .and_then(|g| g.settings_group_key())
                     .map(|key| key.to_string());
