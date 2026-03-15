@@ -509,6 +509,13 @@ pub fn Spectrogram() -> impl IntoView {
                 );
             }
 
+            crate::sequence_timeline::draw_sequence_join_hints(
+                &ctx,
+                display_w as f64,
+                display_h as f64,
+                crate::sequence_timeline::sequence_for_current_file(state).as_ref(),
+            );
+
             // Pulse detection overlay
             if pulse_overlay && !detected_pulses.is_empty() {
                 spectrogram_renderer::draw_pulses(

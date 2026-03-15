@@ -12,6 +12,7 @@ pub mod file_identity;
 pub mod format_time;
 pub mod opfs;
 pub mod batproj;
+pub mod sequence_timeline;
 
 use leptos::prelude::*;
 use components::app::App;

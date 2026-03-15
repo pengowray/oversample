@@ -431,6 +431,13 @@ pub fn OverviewPanel() -> impl IntoView {
                 1.0,
             );
         }
+
+        crate::sequence_timeline::draw_sequence_join_hints(
+            &ctx,
+            w as f64,
+            h as f64,
+            crate::sequence_timeline::sequence_for_current_file(state).as_ref(),
+        );
     });
 
     // ── Mouse handlers ────────────────────────────────────────────────────────

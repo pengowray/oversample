@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 use crate::types::AudioData;
 use crate::state::{AppState, Selection, PlaybackMode};
 use crate::audio::streaming_playback::{self, PlaybackParams};
@@ -7,6 +8,7 @@ use std::cell::RefCell;
 thread_local! {
     static PLAYHEAD_HANDLE: RefCell<Option<i32>> = RefCell::new(None);
     static REPLAY_TIMER: RefCell<Option<i32>> = RefCell::new(None);
+    static SEQUENCE_TIMER: RefCell<Option<i32>> = RefCell::new(None);
 }
 
 fn cancel_replay_timer() {
@@ -17,8 +19,166 @@ fn cancel_replay_timer() {
     });
 }
 
+fn cancel_sequence_timer() {
+    SEQUENCE_TIMER.with(|t| {
+        if let Some(handle) = t.borrow_mut().take() {
+            let _ = web_sys::window().unwrap().clear_timeout_with_handle(handle);
+        }
+    });
+}
+
+fn finish_playback(state: &AppState) {
+    state.scroll_offset.set(state.pre_play_scroll.get_untracked());
+    state.is_playing.set(false);
+    if !state.bookmarks.get_untracked().is_empty() {
+        state.show_bookmark_popup.set(true);
+        let state_bm = *state;
+        let cb = wasm_bindgen::closure::Closure::once(move || {
+            state_bm.show_bookmark_popup.set(false);
+        });
+        let _ = web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                6000,
+            );
+        cb.forget();
+    }
+}
+
+fn playback_speed_for_mode(state: &AppState) -> f64 {
+    let te_factor = state.te_factor.get_untracked();
+    match state.playback_mode.get_untracked() {
+        PlaybackMode::TimeExpansion => {
+            let abs_f = te_factor.abs().max(1.0);
+            if te_factor > 0.0 { 1.0 / abs_f } else { abs_f }
+        }
+        _ => 1.0,
+    }
+}
+
+fn start_file_stream_at(
+    state: &AppState,
+    file_index: usize,
+    start_secs: f64,
+) -> Option<(f64, f64)> {
+    let files = state.files.get_untracked();
+    let file = files.get(file_index)?;
+    let sr = file.audio.sample_rate;
+    let total = file.audio.source.total_samples() as usize;
+    let start_secs = start_secs.max(0.0).min(file.audio.duration_secs);
+    let start_sample = ((start_secs * sr as f64) as usize).min(total);
+    let end_sample = total;
+    if end_sample <= start_sample {
+        return None;
+    }
+
+    let params = snapshot_params(state, None, sr);
+    let channel_view = state.channel_view.get_untracked();
+    let _ = streaming_playback::start_stream(
+        file.audio.source.clone(),
+        channel_view,
+        sr,
+        start_sample,
+        end_sample,
+        params,
+    )?;
+
+    let play_duration = (end_sample - start_sample) as f64 / sr as f64;
+    let playback_speed = playback_speed_for_mode(state);
+    Some((play_duration, playback_speed))
+}
+
+fn sequence_playback_supported(state: &AppState, sequence: &crate::sequence_timeline::SequenceContext) -> bool {
+    let files = state.files.get_untracked();
+    let Some(first) = files.get(sequence.members[0].file_index) else { return false; };
+    let sample_rate = first.audio.sample_rate;
+    sequence.members.iter().all(|member| {
+        files.get(member.file_index)
+            .map(|file| file.audio.sample_rate == sample_rate)
+            .unwrap_or(false)
+    })
+}
+
+fn play_sequence_member(
+    state: AppState,
+    sequence: crate::sequence_timeline::SequenceContext,
+    member_pos: usize,
+    start_secs: f64,
+) {
+    let Some(member) = sequence.members.get(member_pos).cloned() else {
+        finish_playback(&state);
+        return;
+    };
+
+    state.current_file_index.set(Some(member.file_index));
+    state.playhead_time.set(start_secs.max(0.0));
+
+    let Some((play_duration, playback_speed)) = start_file_stream_at(&state, member.file_index, start_secs) else {
+        finish_playback(&state);
+        return;
+    };
+
+    let gap_after_secs = sequence.members.get(member_pos + 1)
+        .and_then(|next| next.gap_from_previous_secs)
+        .unwrap_or(0.0)
+        .max(0.0);
+    let has_next = member_pos + 1 < sequence.members.len();
+    let state_for_complete = state;
+    let sequence_for_complete = sequence.clone();
+    start_playhead(
+        state,
+        start_secs,
+        play_duration,
+        playback_speed,
+        Some(Box::new(move || {
+            if has_next {
+                let delay_ms = ((gap_after_secs / playback_speed) * 1000.0).max(0.0).round() as i32;
+                let state_for_timer = state_for_complete;
+                let sequence_for_timer = sequence_for_complete.clone();
+                let cb = wasm_bindgen::closure::Closure::once(move || {
+                    play_sequence_member(state_for_timer, sequence_for_timer, member_pos + 1, 0.0);
+                });
+                let handle = web_sys::window()
+                    .unwrap()
+                    .set_timeout_with_callback_and_timeout_and_arguments_0(
+                        cb.as_ref().unchecked_ref(),
+                        delay_ms,
+                    )
+                    .unwrap_or(0);
+                cb.forget();
+                SEQUENCE_TIMER.with(|t| {
+                    *t.borrow_mut() = Some(handle);
+                });
+            } else {
+                finish_playback(&state_for_complete);
+            }
+        })),
+    );
+}
+
+fn try_play_sequence_from_current(state: &AppState, start_secs: f64, from_sequence_start: bool) -> bool {
+    if state.selection.get_untracked().is_some() {
+        return false;
+    }
+    let Some(sequence) = crate::sequence_timeline::sequence_for_current_file(*state) else {
+        return false;
+    };
+    if !sequence.has_multiple_members() || !sequence_playback_supported(state, &sequence) {
+        return false;
+    }
+    let member_pos = if from_sequence_start { 0 } else { sequence.current_member_pos };
+    let start_secs = if from_sequence_start { 0.0 } else { start_secs };
+    stop(state);
+    state.pre_play_scroll.set(state.scroll_offset.get_untracked());
+    state.is_playing.set(true);
+    play_sequence_member(*state, sequence, member_pos, start_secs);
+    true
+}
+
 pub fn stop(state: &AppState) {
     cancel_replay_timer();
+    cancel_sequence_timer();
     cancel_playhead();
     streaming_playback::stop_stream();
     // Restore scroll to pre-play position when stopping
@@ -30,6 +190,10 @@ pub fn stop(state: &AppState) {
 /// Used for live parameter switching — mode, gain, filter, etc.
 pub fn replay_live(state: &AppState) {
     if !state.is_playing.get_untracked() { return; }
+
+    if try_play_sequence_from_current(state, state.playhead_time.get_untracked(), false) {
+        return;
+    }
 
     let current_time = state.playhead_time.get_untracked();
     cancel_playhead();
@@ -68,16 +232,7 @@ pub fn replay_live(state: &AppState) {
     };
 
     // Compute correct playback speed for the current mode
-    let te_factor = state.te_factor.get_untracked();
-    let playback_speed = match state.playback_mode.get_untracked() {
-        PlaybackMode::TimeExpansion => {
-            let abs_f = te_factor.abs().max(1.0);
-            if te_factor > 0.0 { 1.0 / abs_f } else { abs_f }
-        }
-        _ => 1.0,
-    };
-
-    start_playhead(state.clone(), current_time, remaining_duration, playback_speed);
+    start_playhead(state.clone(), current_time, remaining_duration, playback_speed_for_mode(state), None);
 }
 
 /// Debounced version of `replay_live()`. Coalesces rapid signal changes
@@ -106,6 +261,10 @@ pub fn schedule_replay_live(state: &AppState) {
 /// Play from the very start of the current file (ignores selection).
 pub fn play_from_start(state: &AppState) {
     let pre = state.scroll_offset.get_untracked();
+    if try_play_sequence_from_current(state, 0.0, true) {
+        state.pre_play_scroll.set(pre);
+        return;
+    }
     stop(state);
     state.pre_play_scroll.set(pre);
     state.selection.set(None);
@@ -118,6 +277,10 @@ pub fn play_from_start(state: &AppState) {
 pub fn play_from_here(state: &AppState) {
     let pre = state.scroll_offset.get_untracked();
     let start_secs = state.play_from_here_time.get_untracked();
+    if try_play_sequence_from_current(state, start_secs, false) {
+        state.pre_play_scroll.set(pre);
+        return;
+    }
     stop(state);
     state.pre_play_scroll.set(pre);
     play_from_time(state, start_secs);
@@ -126,6 +289,9 @@ pub fn play_from_here(state: &AppState) {
 
 /// Play from a specific time offset in the current file.
 pub fn play_from_time(state: &AppState, start_secs: f64) {
+    if try_play_sequence_from_current(state, start_secs, false) {
+        return;
+    }
     let files = state.files.get_untracked();
     let idx = state.current_file_index.get_untracked();
     let Some(file) = idx.and_then(|i| files.get(i)) else { return };
@@ -152,21 +318,15 @@ pub fn play_from_time(state: &AppState, start_secs: f64) {
     ) else { return };
 
     let play_duration = (end_sample - start_sample) as f64 / sr as f64;
-    let te_factor = state.te_factor.get_untracked();
-    let playback_speed = match state.playback_mode.get_untracked() {
-        PlaybackMode::TimeExpansion => {
-            let abs_f = te_factor.abs().max(1.0);
-            if te_factor > 0.0 { 1.0 / abs_f } else { abs_f }
-        }
-        _ => 1.0,
-    };
-
     state.is_playing.set(true);
     state.playhead_time.set(start_secs);
-    start_playhead(state.clone(), start_secs, play_duration, playback_speed);
+    start_playhead(state.clone(), start_secs, play_duration, playback_speed_for_mode(state), None);
 }
 
 pub fn play(state: &AppState) {
+    if try_play_sequence_from_current(state, 0.0, false) {
+        return;
+    }
     stop(state);
 
     let files = state.files.get_untracked();
@@ -193,19 +353,10 @@ pub fn play(state: &AppState) {
         params,
     ) else { return };
 
-    let te_factor = state.te_factor.get_untracked();
-    let playback_speed = match state.playback_mode.get_untracked() {
-        PlaybackMode::TimeExpansion => {
-            let abs_f = te_factor.abs().max(1.0);
-            if te_factor > 0.0 { 1.0 / abs_f } else { abs_f }
-        }
-        _ => 1.0,
-    };
-
     state.pre_play_scroll.set(state.scroll_offset.get_untracked());
     state.is_playing.set(true);
     state.playhead_time.set(play_start_time);
-    start_playhead(state.clone(), play_start_time, play_duration, playback_speed);
+    start_playhead(state.clone(), play_start_time, play_duration, playback_speed_for_mode(state), None);
 }
 
 /// Returns (start_sample, end_sample) for the current selection or full file.
@@ -306,7 +457,13 @@ pub(crate) fn apply_gain(samples: &mut [f32], gain_db: f64) {
 }
 
 /// Animate the playhead using requestAnimationFrame
-fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64) {
+fn start_playhead(
+    state: AppState,
+    start_time: f64,
+    duration: f64,
+    speed: f64,
+    on_complete: Option<Box<dyn FnOnce()>>,
+) {
     let window = web_sys::window().unwrap();
     let perf = window.performance().unwrap();
     let anim_start = perf.now();
@@ -318,6 +475,8 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64) {
     let cb: Rc<RefCell<Option<wasm_bindgen::closure::Closure<dyn FnMut()>>>> =
         Rc::new(RefCell::new(None));
     let cb_clone = cb.clone();
+    let on_complete = Rc::new(RefCell::new(on_complete));
+    let on_complete_cb = on_complete.clone();
 
     *cb.borrow_mut() = Some(wasm_bindgen::closure::Closure::new(move || {
         if !state.is_playing.get_untracked() {
@@ -331,22 +490,10 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64) {
 
         if current >= end_time {
             state.playhead_time.set(end_time);
-            state.scroll_offset.set(state.pre_play_scroll.get_untracked());
-            state.is_playing.set(false);
-            // Show bookmark popup briefly if any bookmarks were made during playback
-            if !state.bookmarks.get_untracked().is_empty() {
-                state.show_bookmark_popup.set(true);
-                let state_bm = state.clone();
-                let cb = wasm_bindgen::closure::Closure::once(move || {
-                    state_bm.show_bookmark_popup.set(false);
-                });
-                let _ = web_sys::window()
-                    .unwrap()
-                    .set_timeout_with_callback_and_timeout_and_arguments_0(
-                        cb.as_ref().unchecked_ref(),
-                        6000,
-                    );
-                cb.forget();
+            if let Some(callback) = on_complete_cb.borrow_mut().take() {
+                callback();
+            } else {
+                finish_playback(&state);
             }
             return;
         }

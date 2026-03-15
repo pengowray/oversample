@@ -226,6 +226,13 @@ pub fn Waveform() -> impl IntoView {
                 );
             }
 
+            crate::sequence_timeline::draw_sequence_join_hints(
+                &ctx,
+                display_w as f64,
+                display_h as f64,
+                crate::sequence_timeline::sequence_for_current_file(state).as_ref(),
+            );
+
             // Draw "play here" marker when not playing
             if !is_playing && canvas_tool == CanvasTool::Hand {
                 let visible_time = (display_w as f64 / zoom) * file.spectrogram.time_resolution;
