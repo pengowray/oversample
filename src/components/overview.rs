@@ -72,41 +72,23 @@ fn get_canvas_ctx(canvas: &HtmlCanvasElement) -> Option<CanvasRenderingContext2d
         .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
 }
 
-/// Blit a PreviewImage (RGBA) to the entire canvas at full width.
-/// Also draws a viewport highlight rect (matching both time AND freq range of the main view)
-/// and bookmark/playhead dots.
-fn draw_overview_spectrogram(
+fn draw_preview_into_rect(
     ctx: &CanvasRenderingContext2d,
-    canvas: &HtmlCanvasElement,
     preview: &PreviewImage,
-    scroll_offset: f64,       // main view left edge, seconds
-    zoom: f64,                // main view zoom (px per spectrogram column)
-    spec_time_res: f64,       // seconds per full-FFT spectrogram column (for viewport width)
-    total_duration: f64,      // total file duration in seconds (from audio, always correct)
-    main_canvas_width: f64,   // actual pixel width of main spectrogram canvas
-    main_freq_crop_lo: f64,   // 0..1: low fraction of Nyquist shown in main view
-    main_freq_crop_hi: f64,   // 0..1: high fraction of Nyquist shown in main view
-    bookmarks: &[(f64,)],
     overview_freq_crop: f64,  // 0..1: fraction shown in the overview itself
-    ff_range: Option<(f64, f64)>, // FF range as (lo_frac, hi_frac) of Nyquist
+    dx: f64,
+    dw: f64,
+    dh: f64,
 ) {
-    let cw = canvas.width() as f64;
-    let ch = canvas.height() as f64;
-
-    ctx.set_fill_style_str("#000");
-    ctx.fill_rect(0.0, 0.0, cw, ch);
-
-    if preview.width == 0 || preview.height == 0 {
+    if preview.width == 0 || preview.height == 0 || dw <= 0.5 || dh <= 0.5 {
         return;
     }
 
-    // Vertical crop: show overview_freq_crop fraction of the image (low-to-mid freqs hidden)
     let ofc = overview_freq_crop.clamp(0.01, 1.0);
     let full_h = preview.height as f64;
     let src_y = full_h * (1.0 - ofc);
     let src_h = full_h * ofc;
 
-    // Blit via temporary canvas (ImageData → drawImage for scaling)
     let clamped = Clamped(&preview.pixels[..]);
     let image_data = ImageData::new_with_u8_clamped_array_and_sh(
         clamped, preview.width, preview.height,
@@ -118,26 +100,40 @@ fn draw_overview_spectrogram(
                 &tmp,
                 0.0, src_y,
                 preview.width as f64, src_h,
-                0.0, 0.0,
-                cw, ch,
+                dx, 0.0,
+                dw, dh,
             );
         }
     }
+}
 
-    // Convert to px/sec using the true audio duration (not preview columns × FFT hop)
-    if total_duration <= 0.0 { return; }
+fn draw_overview_spectrogram_overlay(
+    ctx: &CanvasRenderingContext2d,
+    canvas: &HtmlCanvasElement,
+    scroll_offset: f64,
+    zoom: f64,
+    spec_time_res: f64,
+    total_duration: f64,
+    main_canvas_width: f64,
+    main_freq_crop_lo: f64,
+    main_freq_crop_hi: f64,
+    bookmarks: &[(f64,)],
+    overview_freq_crop: f64,
+    ff_range: Option<(f64, f64)>,
+) {
+    let cw = canvas.width() as f64;
+    let ch = canvas.height() as f64;
+    if total_duration <= 0.0 {
+        return;
+    }
+
+    let ofc = overview_freq_crop.clamp(0.01, 1.0);
     let px_per_sec = cw / total_duration;
-
-    // ── Viewport highlight rect ───────────────────────────────────────────────
-    // Horizontal: scroll_offset (left edge) + visible time
-    // visible_time = (canvas_px / zoom) * spec_time_res  (zoom = px per FFT column)
     let visible_cols = main_canvas_width / zoom.max(0.001);
     let visible_time = visible_cols * spec_time_res;
     let vp_x = (scroll_offset * px_per_sec).max(0.0);
     let vp_w = (visible_time * px_per_sec).max(2.0);
 
-    // Vertical: map main view freq range into the overview's freq coordinate space.
-    // overview y=0 → top freq (ofc * Nyquist), y=ch → 0 Hz.
     let vp_y1 = (ch * (1.0 - main_freq_crop_hi / ofc)).clamp(0.0, ch);
     let vp_y2 = (ch * (1.0 - main_freq_crop_lo / ofc)).clamp(0.0, ch);
     let vp_h = vp_y2 - vp_y1;
@@ -171,40 +167,78 @@ fn draw_overview_spectrogram(
             let _ = ctx.fill();
         }
     }
-
 }
 
-fn draw_overview_waveform(
+fn draw_waveform_into_rect(
     ctx: &CanvasRenderingContext2d,
-    canvas: &HtmlCanvasElement,
     samples: &[f32],
     sample_rate: u32,
     time_resolution: f64,
+    gain_db: f64,
+    dx: f64,
+    dw: f64,
+    dh: f64,
+) {
+    if samples.is_empty() || dw <= 0.5 || dh <= 0.5 {
+        return;
+    }
+
+    let total_duration = samples.len() as f64 / sample_rate as f64;
+    if total_duration <= 0.0 {
+        return;
+    }
+    let total_cols = total_duration / time_resolution;
+    if total_cols <= 0.0 {
+        return;
+    }
+    let seg_w = dw.ceil().max(1.0) as u32;
+    let seg_h = dh.ceil().max(1.0) as u32;
+    let wv_zoom = dw / total_cols;
+    if let Some((tmp, tc)) = get_overview_tmp_canvas(seg_w, seg_h) {
+        tmp.set_width(seg_w);
+        tmp.set_height(seg_h);
+        tc.set_fill_style_str("#000");
+        tc.fill_rect(0.0, 0.0, dw, dh);
+        waveform_renderer::draw_waveform(
+            &tc, samples, sample_rate,
+            0.0,
+            wv_zoom,
+            time_resolution,
+            dw, dh,
+            None,
+            gain_db,
+            total_duration,
+            0,
+        );
+        let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+            &tmp,
+            0.0,
+            0.0,
+            dw,
+            dh,
+            dx,
+            0.0,
+            dw,
+            dh,
+        );
+    }
+}
+
+fn draw_overview_waveform_overlay(
+    ctx: &CanvasRenderingContext2d,
+    canvas: &HtmlCanvasElement,
     scroll_offset: f64,
     zoom: f64,
+    time_resolution: f64,
+    total_duration: f64,
     main_canvas_width: f64,
     bookmarks: &[(f64,)],
-    gain_db: f64,
 ) {
     let cw = canvas.width() as f64;
     let ch = canvas.height() as f64;
-    if samples.is_empty() { return; }
-
-    // Draw full file at zoom = 1 column per pixel
-    let total_duration = samples.len() as f64 / sample_rate as f64;
-    let total_cols = total_duration / time_resolution;
-    let wv_zoom = cw / total_cols;
-    waveform_renderer::draw_waveform(
-        ctx, samples, sample_rate,
-        0.0,
-        wv_zoom,
-        time_resolution,
-        cw, ch,
-        None,
-        gain_db,
-        total_duration,
-        0,
-    );
+    if total_duration <= 0.0 {
+        return;
+    }
     let px_per_sec = cw / total_duration;
     let visible_cols = main_canvas_width / zoom.max(0.001);
     let visible_time = visible_cols * time_resolution;
@@ -330,8 +364,6 @@ pub fn OverviewPanel() -> impl IntoView {
 
         let Some(i) = idx else { return };
         let Some(file) = files.get(i) else { return };
-        let render_scroll = crate::sequence_timeline::local_scroll_for_current(state, scroll);
-
         let bm_tuples: Vec<(f64,)> = bookmarks.iter().map(|b| (b.time,)).collect();
         let max_freq = if file.spectrogram.max_freq > 0.0 {
             file.spectrogram.max_freq
@@ -355,31 +387,75 @@ pub fn OverviewPanel() -> impl IntoView {
         } else {
             None
         };
+        let current_display_max = match freq_mode {
+            OverviewFreqMode::All => max_freq,
+            OverviewFreqMode::Human => 20_000.0f64.min(max_freq),
+            OverviewFreqMode::MatchMain => max_display_freq.unwrap_or(max_freq),
+        };
+        let current_overview_freq_crop = (current_display_max / max_freq).clamp(0.001, 1.0);
+        let sequence_timeline = crate::sequence_timeline::timeline_view_for_current(state);
+        let total_overview_duration = sequence_timeline.as_ref()
+            .map(|timeline| timeline.total_duration_secs)
+            .unwrap_or(file.audio.duration_secs);
 
         match overview_view {
             OverviewView::Spectrogram => {
-                // Prefer higher-resolution overview image when available,
-                // fall back to the fast 256×128 preview during loading.
-                let overview_src = file.overview_image.as_ref().or(file.preview.as_ref());
-                if let Some(preview) = overview_src {
-                    // Overview freq crop
-                    let display_max = match freq_mode {
-                        OverviewFreqMode::All => max_freq,
-                        OverviewFreqMode::Human => 20_000.0f64.min(max_freq),
-                        OverviewFreqMode::MatchMain => max_display_freq.unwrap_or(max_freq),
-                    };
-                    let overview_freq_crop = (display_max / max_freq).clamp(0.001, 1.0);
+                let mut drew_any = false;
+                if let Some(timeline) = sequence_timeline.as_ref() {
+                    for (member_pos, member) in timeline.sequence.members.iter().enumerate() {
+                        let Some(member_file) = files.get(member.file_index) else { continue; };
+                        let Some(preview) = member_file.overview_image.as_ref().or(member_file.preview.as_ref()) else { continue; };
+                        let member_max_freq = if member_file.spectrogram.max_freq > 0.0 {
+                            member_file.spectrogram.max_freq
+                        } else {
+                            member_file.audio.sample_rate as f64 / 2.0
+                        };
+                        let member_display_max = match freq_mode {
+                            OverviewFreqMode::All => member_max_freq,
+                            OverviewFreqMode::Human => 20_000.0f64.min(member_max_freq),
+                            OverviewFreqMode::MatchMain => max_display_freq.unwrap_or(member_max_freq).min(member_max_freq),
+                        };
+                        let member_overview_freq_crop = (member_display_max / member_max_freq).clamp(0.001, 1.0);
+                        let start_secs = timeline.sequence.member_offset_secs(member_pos);
+                        let dx = (start_secs / total_overview_duration) * w as f64;
+                        let dw = (member.duration_secs / total_overview_duration) * w as f64;
+                        draw_preview_into_rect(
+                            &ctx,
+                            preview,
+                            member_overview_freq_crop,
+                            dx,
+                            dw,
+                            h as f64,
+                        );
+                        drew_any = true;
+                    }
+                } else {
+                    if let Some(preview) = file.overview_image.as_ref().or(file.preview.as_ref()) {
+                        draw_preview_into_rect(
+                            &ctx,
+                            preview,
+                            current_overview_freq_crop,
+                            0.0,
+                            w as f64,
+                            h as f64,
+                        );
+                        drew_any = true;
+                    }
+                }
 
-                    draw_overview_spectrogram(
-                        &ctx, canvas, preview,
-                        render_scroll, zoom,
-                        file.spectrogram.time_resolution, // spec_time_res (for viewport width)
-                        file.audio.duration_secs,         // true total duration
+                if drew_any {
+                    draw_overview_spectrogram_overlay(
+                        &ctx,
+                        canvas,
+                        scroll,
+                        zoom,
+                        file.spectrogram.time_resolution,
+                        total_overview_duration,
                         main_canvas_w,
                         main_freq_crop_lo,
                         main_freq_crop_hi,
                         &bm_tuples,
-                        overview_freq_crop,
+                        current_overview_freq_crop,
                         ff_range,
                     );
                 } else {
@@ -393,30 +469,65 @@ pub fn OverviewPanel() -> impl IntoView {
                 }
             }
             OverviewView::Waveform => {
-                let ov_buf;
-                let ov_samples: &[f32] = match cv {
-                    crate::audio::source::ChannelView::MonoMix => &file.audio.samples,
-                    _ => {
-                        ov_buf = file.audio.source.read_region(cv, 0, file.audio.source.total_samples() as usize);
-                        &ov_buf
+                if let Some(timeline) = sequence_timeline.as_ref() {
+                    for (member_pos, member) in timeline.sequence.members.iter().enumerate() {
+                        let Some(member_file) = files.get(member.file_index) else { continue; };
+                        let dx = (timeline.sequence.member_offset_secs(member_pos) / total_overview_duration) * w as f64;
+                        let dw = (member.duration_secs / total_overview_duration) * w as f64;
+                        let member_buf;
+                        let member_samples: &[f32] = match cv {
+                            crate::audio::source::ChannelView::MonoMix => &member_file.audio.samples,
+                            _ => {
+                                member_buf = member_file.audio.source.read_region(cv, 0, member_file.audio.source.total_samples() as usize);
+                                &member_buf
+                            }
+                        };
+                        draw_waveform_into_rect(
+                            &ctx,
+                            member_samples,
+                            member_file.audio.sample_rate,
+                            member_file.spectrogram.time_resolution,
+                            gain_db,
+                            dx,
+                            dw,
+                            h as f64,
+                        );
                     }
-                };
-                draw_overview_waveform(
-                    &ctx, canvas,
-                    ov_samples,
-                    file.audio.sample_rate,
+                } else {
+                    let ov_buf;
+                    let ov_samples: &[f32] = match cv {
+                        crate::audio::source::ChannelView::MonoMix => &file.audio.samples,
+                        _ => {
+                            ov_buf = file.audio.source.read_region(cv, 0, file.audio.source.total_samples() as usize);
+                            &ov_buf
+                        }
+                    };
+                    draw_waveform_into_rect(
+                        &ctx,
+                        ov_samples,
+                        file.audio.sample_rate,
+                        file.spectrogram.time_resolution,
+                        gain_db,
+                        0.0,
+                        w as f64,
+                        h as f64,
+                    );
+                }
+                draw_overview_waveform_overlay(
+                    &ctx,
+                    canvas,
+                    scroll,
+                    zoom,
                     file.spectrogram.time_resolution,
-                    render_scroll, zoom,
+                    total_overview_duration,
                     main_canvas_w,
                     &bm_tuples,
-                    gain_db,
                 );
             }
         }
 
         // Time markers along the bottom edge (full file duration)
         {
-            let sequence_timeline = crate::sequence_timeline::timeline_view_for_current(state);
             let clock_cfg = sequence_timeline.as_ref()
                 .and_then(|timeline| timeline.sequence_start_epoch_ms)
                 .or_else(|| file.recording_start_epoch_ms())
@@ -424,11 +535,11 @@ pub fn OverviewPanel() -> impl IntoView {
                     recording_start_epoch_ms: ms,
                 });
             let marker_scroll = scroll;
-            let marker_duration = sequence_timeline.as_ref().map(|timeline| timeline.total_duration_secs).unwrap_or(file.audio.duration_secs);
+            let marker_duration = total_overview_duration;
             crate::canvas::time_markers::draw_time_markers(
                 &ctx,
                 marker_scroll,
-                file.audio.duration_secs,
+                total_overview_duration,
                 w as f64,
                 h as f64,
                 marker_duration,
@@ -641,11 +752,7 @@ pub fn OverviewPanel() -> impl IntoView {
                 class="playhead-dot"
                 style:left=move || {
                     let playhead = state.playhead_time.get();
-                    let files = state.files.get_untracked();
-                    let idx = state.current_file_index.get_untracked();
-                    let duration = idx.and_then(|i| files.get(i))
-                        .map(|f| f.audio.duration_secs)
-                        .unwrap_or(0.0);
+                    let duration = crate::sequence_timeline::effective_total_duration_for_current(state);
                     let pct = if duration > 0.0 {
                         (playhead / duration * 100.0).clamp(0.0, 100.0)
                     } else { 0.0 };
