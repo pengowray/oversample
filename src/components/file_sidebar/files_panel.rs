@@ -14,6 +14,100 @@ use super::file_groups;
 
 use super::loading::{read_and_load_file, DemoEntry, fetch_demo_index, load_single_demo};
 
+fn format_sequence_gap_label(gap_secs: f64) -> String {
+    if gap_secs.abs() <= 0.05 {
+        "joined".to_string()
+    } else if gap_secs > 0.0 {
+        format!("+{}", format_time::format_duration(gap_secs, 1))
+    } else {
+        format!("overlap {}", format_time::format_duration((-gap_secs).max(0.0), 1))
+    }
+}
+
+fn sequence_neighbor_text(
+    groups: &[file_groups::FileGrouping],
+    names: &[String],
+    project_membership: Option<&[bool]>,
+    file_index: usize,
+) -> (Option<String>, Option<String>) {
+    if project_membership.is_some_and(|membership| !membership.get(file_index).copied().unwrap_or(false)) {
+        return (None, None);
+    }
+    let Some(sequence) = groups.get(file_index).and_then(|group| group.sequence.as_ref()) else {
+        return (None, None);
+    };
+    let family_key = &sequence.family_key;
+    let prev = groups.iter().enumerate()
+        .find(|(idx, group)| {
+            group.sequence.as_ref().is_some_and(|seq| {
+                seq.family_key == *family_key
+                    && seq.member_index + 1 == sequence.member_index
+                    && project_membership.is_none_or(|membership| membership.get(*idx).copied().unwrap_or(false))
+            })
+        })
+        .map(|(idx, _)| {
+            let gap = sequence.gap_from_previous_secs.unwrap_or(0.0);
+            format!("Prev: {} ({})", names[idx], format_sequence_gap_label(gap))
+        });
+    let next = groups.iter().enumerate()
+        .find(|(idx, group)| {
+            group.sequence.as_ref().is_some_and(|seq| {
+                seq.family_key == *family_key
+                    && seq.member_index == sequence.member_index + 1
+                    && project_membership.is_none_or(|membership| membership.get(*idx).copied().unwrap_or(false))
+            })
+        })
+        .map(|(idx, group)| {
+            let gap = group.sequence.as_ref()
+                .and_then(|seq| seq.gap_from_previous_secs)
+                .unwrap_or(0.0);
+            format!("Next: {} ({})", names[idx], format_sequence_gap_label(gap))
+        });
+    (prev, next)
+}
+
+#[derive(Clone)]
+struct SequenceStripItem {
+    file_index: usize,
+    member_index: usize,
+    name: String,
+    gap_from_previous_secs: Option<f64>,
+}
+
+fn sequence_strip_items(
+    groups: &[file_groups::FileGrouping],
+    names: &[String],
+    project_membership: Option<&[bool]>,
+    file_index: usize,
+) -> Vec<SequenceStripItem> {
+    if project_membership.is_some_and(|membership| !membership.get(file_index).copied().unwrap_or(false)) {
+        return Vec::new();
+    }
+    let Some(sequence) = groups.get(file_index).and_then(|group| group.sequence.as_ref()) else {
+        return Vec::new();
+    };
+    let family_key = &sequence.family_key;
+    let mut items: Vec<_> = groups.iter().enumerate()
+        .filter_map(|(idx, group)| {
+            if project_membership.is_some_and(|membership| !membership.get(idx).copied().unwrap_or(false)) {
+                return None;
+            }
+            let seq = group.sequence.as_ref()?;
+            if seq.family_key != *family_key {
+                return None;
+            }
+            Some(SequenceStripItem {
+                file_index: idx,
+                member_index: seq.member_index,
+                name: names.get(idx).cloned().unwrap_or_default(),
+                gap_from_previous_secs: seq.gap_from_previous_secs,
+            })
+        })
+        .collect();
+    items.sort_by_key(|item| item.member_index);
+    items
+}
+
 #[component]
 pub(super) fn FilesPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -240,6 +334,12 @@ pub(super) fn FilesPanel() -> impl IntoView {
                     let is_tauri = state.is_tauri;
                     let names: Vec<String> = file_vec.iter().map(|f| f.name.clone()).collect();
                     let _project_metadata = state.current_project_file_metadata.get();
+                    let project_active = state.current_project_key.get().is_some() || state.current_project_name.get().is_some();
+                    let project_membership: Vec<bool> = if project_active {
+                        file_vec.iter().map(|file| crate::batproj::active_project_metadata_for_file(state, file).is_some()).collect()
+                    } else {
+                        Vec::new()
+                    };
                     let groups = crate::batproj::compute_file_groupings_for_state(state, &file_vec);
                     let effective_start_times = crate::batproj::effective_recording_start_times(state, &file_vec);
                     let active_group_key: Option<String> = current_idx.get()
@@ -259,11 +359,24 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         let preview = f.preview.clone();
                         let is_rec = f.is_recording;
                         let grouping = groups.get(i).cloned().unwrap_or_default();
+                        let in_project = project_active && crate::batproj::active_project_metadata_for_file(state, f).is_some();
                         let track_badge = grouping.track.clone();
                         let gap_badge = grouping.sequence.as_ref()
                             .and_then(|seq| seq.gap_from_previous_secs)
                             .filter(|gap| gap.abs() > 0.05)
                             .map(|gap| format!("+{}", format_time::format_duration(gap, 1)));
+                        let (prev_sequence_text, next_sequence_text) = sequence_neighbor_text(
+                            &groups,
+                            &names,
+                            if project_active { Some(&project_membership) } else { None },
+                            i,
+                        );
+                        let sequence_items = sequence_strip_items(
+                            &groups,
+                            &names,
+                            if project_active { Some(&project_membership) } else { None },
+                            i,
+                        );
                         let is_group_highlighted = grouping.highlight_group_key()
                             .map(|key| Some(key) == active_group_key.as_deref())
                             .unwrap_or(false);
@@ -282,7 +395,10 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                 playback::stop(&state);
                             }
                             tile_cache::clear_file(i);
+                            state.annotation_store.update(|store| store.remove(i));
+                            state.pulse_store.update(|store| store.remove(i));
                             state.files.update(|files| { files.remove(i); });
+                            state.selected_pulse_index.set(None);
                             state.current_file_index.update(|idx| {
                                 *idx = match *idx {
                                     Some(cur) if cur == i => {
@@ -329,6 +445,26 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                         } else {
                                             None
                                         }}
+                                        {if project_active {
+                                            Some(view! {
+                                                <span
+                                                    class=if in_project {
+                                                        "file-badge file-badge-project-in"
+                                                    } else {
+                                                        "file-badge file-badge-project-out"
+                                                    }
+                                                    title=if in_project {
+                                                        "This open file belongs to the active project"
+                                                    } else {
+                                                        "This file is open, but not part of the active project"
+                                                    }
+                                                >
+                                                    {if in_project { "[P]" } else { "[O]" }}
+                                                </span>
+                                            })
+                                        } else {
+                                            None
+                                        }}
                                         {track_badge.map(|ti| {
                                             let cls = if is_group_highlighted {
                                                 "file-badge file-badge-track highlighted"
@@ -362,11 +498,76 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     } else {
                                         None
                                     }}
-                                    <button class="file-item-close" on:click=on_close>"×"</button>
+                                    <button class="file-item-close" on:click=on_close title="Close file">"×"</button>
                                 </div>
                                 <div class="file-item-info">
                                     {format!("{:.1}s  {}kHz", dur, sr / 1000)}
                                 </div>
+                                {move || {
+                                    if !is_active() {
+                                        return None;
+                                    }
+                                    if prev_sequence_text.is_none() && next_sequence_text.is_none() && sequence_items.len() < 2 {
+                                        return None;
+                                    }
+                                    Some(view! {
+                                        <div class="file-sequence-links">
+                                            {prev_sequence_text.clone().map(|text| view! {
+                                                <div class="file-sequence-link">{text}</div>
+                                            })}
+                                            {next_sequence_text.clone().map(|text| view! {
+                                                <div class="file-sequence-link">{text}</div>
+                                            })}
+                                            {if sequence_items.len() >= 2 {
+                                                let strip_nodes: Vec<_> = sequence_items.iter().map(|item| {
+                                                    let target_index = item.file_index;
+                                                    let label = item.name.clone();
+                                                    let title = label.clone();
+                                                    let gap_label = item.gap_from_previous_secs.map(format_sequence_gap_label);
+                                                    let is_current = target_index == i;
+                                                    let state = state.clone();
+                                                    view! {
+                                                        <>
+                                                            {gap_label.map(|gap| view! {
+                                                                <div class="file-sequence-gap-label">{gap}</div>
+                                                            })}
+                                                            <button
+                                                                class=move || {
+                                                                    if is_current {
+                                                                        "file-sequence-node active"
+                                                                    } else {
+                                                                        "file-sequence-node"
+                                                                    }
+                                                                }
+                                                                on:click=move |ev: MouseEvent| {
+                                                                    ev.stop_propagation();
+                                                                    state.nav_history.set(vec![]);
+                                                                    state.nav_index.set(0);
+                                                                    state.bookmarks.set(vec![]);
+                                                                    let offset = crate::sequence_timeline::member_global_offset_for_file(state, target_index).unwrap_or(0.0);
+                                                                    state.scroll_offset.set(offset);
+                                                                    state.current_file_index.set(Some(target_index));
+                                                                }
+                                                                title=title
+                                                            >
+                                                                <span class="file-sequence-node-index">{item.member_index + 1}</span>
+                                                                <span class="file-sequence-node-name">{label}</span>
+                                                            </button>
+                                                        </>
+                                                    }
+                                                }).collect();
+                                                Some(view! {
+                                                    <div class="file-sequence-strip">
+                                                        <div class="file-sequence-strip-title">"Sequence"</div>
+                                                        <div class="file-sequence-strip-track">{strip_nodes}</div>
+                                                    </div>
+                                                })
+                                            } else {
+                                                None
+                                            }}
+                                        </div>
+                                    })
+                                }}
                             </div>
                         }
                     }).collect();

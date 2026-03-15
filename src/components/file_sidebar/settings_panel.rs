@@ -5,26 +5,6 @@ use crate::state::{AppState, FlowColorScheme, MainView, SpectrogramDisplay};
 use crate::dsp::zero_crossing::zero_crossing_frequency;
 use crate::annotations::{Annotation, AnnotationKind, AnnotationSet, Group, Region, generate_uuid, now_iso8601, build_annotation_tree, AnnotationNode, collect_descendants, renumber_children};
 
-fn format_datetime_local(epoch_ms: Option<f64>) -> String {
-    let Some(ms) = epoch_ms else { return String::new(); };
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
-    let year = date.get_full_year();
-    let month = date.get_month() + 1;
-    let day = date.get_date();
-    let hours = date.get_hours();
-    let minutes = date.get_minutes();
-    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}")
-}
-
-fn parse_datetime_local(value: &str) -> Option<f64> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parsed = js_sys::Date::parse(trimmed);
-    if parsed.is_nan() { None } else { Some(parsed) }
-}
-
 #[component]
 pub(crate) fn SpectrogramSettingsPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -507,22 +487,6 @@ fn AnnotationsList() -> impl IntoView {
         import_annotations(state);
     };
 
-    let on_project_export = move |_: web_sys::MouseEvent| {
-        crate::batproj::export_project(state);
-    };
-
-    let on_project_import = move |_: web_sys::MouseEvent| {
-        crate::batproj::import_project(state);
-    };
-
-    let on_project_extract_batm = move |_: web_sys::MouseEvent| {
-        crate::batproj::extract_project_sidecars(state);
-    };
-
-    let on_project_delete_batm = move |_: web_sys::MouseEvent| {
-        crate::batproj::delete_project_sidecars(state);
-    };
-
     let on_group = move |_: web_sys::MouseEvent| {
         group_selected(state);
     };
@@ -653,123 +617,6 @@ fn AnnotationsList() -> impl IntoView {
                 on:click=on_import
             >
                 "Import .batm"
-            </button>
-        </div>
-        <div class="setting-row" style="gap: 4px; align-items: center; padding: 0 8px; min-height: 18px; font-size: 11px; color: #8fa0b0;">
-            {move || state.current_project_name.get().map(|name| {
-                view! { <span>{format!("Project: {name}")}</span> }
-            })}
-        </div>
-        {move || {
-            let project_active = state.current_project_key.get().is_some() || state.current_project_name.get().is_some();
-            if !project_active {
-                return view! { <span></span> }.into_any();
-            }
-            let _project_file_metadata = state.current_project_file_metadata.get();
-            let Some(idx) = state.current_file_index.get() else {
-                return view! { <span></span> }.into_any();
-            };
-            let files = state.files.get();
-            let Some(file) = files.get(idx) else {
-                return view! { <span></span> }.into_any();
-            };
-            let project_meta = crate::batproj::active_project_metadata_for_file(state, file);
-            let override_value = project_meta.as_ref().and_then(|entry| entry.date_override_epoch_ms);
-            let adjust_value = project_meta.as_ref().and_then(|entry| entry.date_adjust_secs);
-            let effective_info = crate::batproj::effective_recording_start_info_for_file(state, file);
-
-            view! {
-                <div class="setting-group">
-                    <div class="setting-group-title">"Project Date"</div>
-                    <div class="setting-row" style="padding: 0 8px; font-size: 11px; color: #8fa0b0;">
-                        {match effective_info {
-                            Some((ms, source)) => format!("Effective: {} ({source})", format_datetime_local(Some(ms)).replace('T', " ")),
-                            None => "Effective: unavailable".to_string(),
-                        }}
-                    </div>
-                    <div class="setting-row" style="gap: 6px; align-items: center; padding: 0 8px;">
-                        <span class="setting-label" style="min-width: 84px;">"Override"</span>
-                        <input
-                            type="datetime-local"
-                            style="flex: 1; min-width: 0;"
-                            prop:value=move || format_datetime_local(override_value)
-                            on:change=move |ev: web_sys::Event| {
-                                let target = ev.target().unwrap();
-                                let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                if let Err(e) = crate::batproj::set_current_file_date_override(state, parse_datetime_local(&input.value())) {
-                                    state.show_error_toast(e);
-                                }
-                            }
-                        />
-                    </div>
-                    <div class="setting-row" style="gap: 6px; align-items: center; padding: 0 8px;">
-                        <span class="setting-label" style="min-width: 84px;">"Adjust secs"</span>
-                        <input
-                            type="number"
-                            style="flex: 1; min-width: 0;"
-                            step="0.1"
-                            prop:value=move || adjust_value.map(|v| format!("{v:.1}")).unwrap_or_default()
-                            on:change=move |ev: web_sys::Event| {
-                                let target = ev.target().unwrap();
-                                let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                let value = input.value();
-                                let parsed = if value.trim().is_empty() {
-                                    None
-                                } else {
-                                    value.parse::<f64>().ok()
-                                };
-                                if let Err(e) = crate::batproj::set_current_file_date_adjust_secs(state, parsed) {
-                                    state.show_error_toast(e);
-                                }
-                            }
-                        />
-                    </div>
-                    <div class="setting-row" style="gap: 4px; padding: 0 8px; justify-content: flex-end;">
-                        <button
-                            class="sidebar-btn"
-                            on:click=move |_| {
-                                if let Err(e) = crate::batproj::clear_current_file_date_settings(state) {
-                                    state.show_error_toast(e);
-                                }
-                            }
-                        >"Clear project date"</button>
-                    </div>
-                </div>
-            }.into_any()
-        }}
-        <div class="setting-row" style="gap: 4px;">
-            <button
-                class="sidebar-btn"
-                style="flex: 1;"
-                on:click=on_project_export
-                disabled=move || state.files.get().is_empty()
-            >
-                "Export .batproj"
-            </button>
-            <button
-                class="sidebar-btn"
-                style="flex: 1;"
-                on:click=on_project_import
-            >
-                "Import .batproj"
-            </button>
-        </div>
-        <div class="setting-row" style="gap: 4px;">
-            <button
-                class="sidebar-btn"
-                style="flex: 1;"
-                on:click=on_project_extract_batm
-                disabled=move || state.current_project_key.get().is_none() && state.current_project_name.get().is_none()
-            >
-                "Extract .batm"
-            </button>
-            <button
-                class="sidebar-btn"
-                style="flex: 1;"
-                on:click=on_project_delete_batm
-                disabled=move || state.current_project_key.get().is_none() && state.current_project_name.get().is_none()
-            >
-                "Delete .batm"
             </button>
         </div>
     }

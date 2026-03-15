@@ -153,7 +153,7 @@ pub fn Spectrogram() -> impl IntoView {
         let notch_enabled = state.notch_enabled.get();
         let notch_hovering = state.notch_hovering_band.get();
         let harmonic_suppression = state.notch_harmonic_suppression.get();
-        let detected_pulses = state.detected_pulses.get();
+        let pulse_store = state.pulse_store.get();
         let pulse_overlay = state.pulse_overlay_enabled.get();
         let selected_pulse = state.selected_pulse_index.get();
         let main_view = state.main_view.get();
@@ -271,6 +271,21 @@ pub fn Spectrogram() -> impl IntoView {
         let file_idx_val = idx.unwrap_or(0);
         let visible_time = (display_w as f64 / zoom) * time_res;
         let duration = file.map(|f| f.audio.duration_secs).unwrap_or(0.0);
+        let sequence_slices = crate::sequence_timeline::visible_slices_for_current(
+            state,
+            scroll,
+            visible_time,
+            display_w as f64,
+        );
+        let stitched_sequence = state.sequence_mode_enabled.get_untracked() && sequence_slices.len() > 1;
+        let current_sequence_offset = idx
+            .and_then(|file_index| crate::sequence_timeline::member_global_offset_for_file(state, file_index))
+            .unwrap_or(0.0);
+        let overlay_scroll = if state.sequence_mode_enabled.get_untracked() {
+            scroll
+        } else {
+            render_scroll
+        };
 
         // Compute reference dB level for mapping absolute-dB tile data to display.
         // When display_auto_gain is ON: peak-normalize using the file's running
@@ -319,7 +334,176 @@ pub fn Spectrogram() -> impl IntoView {
 
         // Step 1: Render base spectrogram.
         // Priority: flow tiles | normal tiles > pre_rendered > preview > black
-        let base_drawn = if flow_on && total_cols > 0 {
+        let base_drawn = if stitched_sequence {
+            let mut any_drawn = false;
+            let mut prev_end_x = 0.0;
+            for slice in sequence_slices.iter() {
+                let Some(slice_file) = files.get(slice.file_index) else { continue; };
+                let slice_time_res = slice_file.spectrogram.time_resolution;
+                let slice_total_cols = if slice_file.spectrogram.total_columns > 0 {
+                    slice_file.spectrogram.total_columns
+                } else {
+                    slice_file.spectrogram.columns.len()
+                };
+                let slice_duration = slice_file.audio.duration_secs;
+                let slice_scroll_col = slice.local_start_secs / slice_time_res;
+                let overlap_alpha = if slice.x_offset_px + 0.5 < prev_end_x { 0.68 } else { 1.0 };
+                prev_end_x = prev_end_x.max(slice.x_offset_px + slice.width_px);
+
+                let slice_ref_db = if display_auto_gain && slice_total_cols > 0 {
+                    use crate::canvas::spectral_store;
+                    let max_mag = spectral_store::get_max_magnitude(slice.file_index);
+                    if max_mag > 0.0 { 20.0 * max_mag.log10() } else { fixed_ref_db }
+                } else {
+                    fixed_ref_db
+                };
+                let slice_display_settings = SpectDisplaySettings {
+                    floor_db: spect_floor,
+                    range_db: spect_range,
+                    gamma: spect_gamma,
+                    gain_db: spect_gain - slice_ref_db + display_boost,
+                };
+
+                if flow_on && slice_total_cols > 0 {
+                    let ig = state.flow_intensity_gate.get_untracked();
+                    let mg = state.flow_gate.get_untracked();
+                    let op = 1.0_f32;
+                    let sg = state.flow_shift_gain.get_untracked();
+                    let cg = state.flow_color_gamma.get_untracked();
+                    let display = state.spectrogram_display.get_untracked();
+                    let algo = match display {
+                        SpectrogramDisplay::FlowOptical => FlowAlgo::Optical,
+                        SpectrogramDisplay::PhaseCoherence => FlowAlgo::PhaseCoherence,
+                        SpectrogramDisplay::FlowCentroid => FlowAlgo::Centroid,
+                        SpectrogramDisplay::FlowGradient => FlowAlgo::Gradient,
+                        SpectrogramDisplay::Phase => FlowAlgo::Phase,
+                    };
+                    let flow_scheme = state.flow_color_scheme.get_untracked();
+                    let drawn = spectrogram_renderer::blit_flow_tiles_viewport_segment(
+                        &ctx,
+                        slice.file_index,
+                        slice_total_cols,
+                        slice_scroll_col,
+                        zoom,
+                        freq_crop_lo,
+                        freq_crop_hi,
+                        &slice_display_settings,
+                        freq_adjustments.as_deref(),
+                        ig,
+                        mg,
+                        op,
+                        sg,
+                        cg,
+                        algo,
+                        flow_scheme,
+                        slice_file.preview.as_ref(),
+                        slice.local_start_secs,
+                        slice.visible_duration_secs,
+                        slice_duration,
+                        slice.x_offset_px,
+                        slice.width_px,
+                        display_h as f64,
+                        overlap_alpha,
+                    );
+                    crate::canvas::tile_scheduler::schedule_flow_tiles(
+                        state,
+                        slice.file_index,
+                        slice_total_cols,
+                        slice_scroll_col,
+                        zoom,
+                        slice.width_px,
+                        algo,
+                    );
+                    any_drawn |= drawn;
+                } else if slice_total_cols > 0 {
+                    let ideal_lod_for_source = crate::canvas::tile_cache::select_lod(zoom);
+                    let tile_source = if reassign_on && ideal_lod_for_source > 0 {
+                        spectrogram_renderer::TileSource::Reassigned
+                    } else {
+                        spectrogram_renderer::TileSource::Normal
+                    };
+                    let xform_on = state.display_transform.get_untracked();
+                    let preview_ref = if xform_on || decim_effective > 0 {
+                        None
+                    } else {
+                        slice_file.preview.as_ref()
+                    };
+                    let drawn = spectrogram_renderer::blit_tiles_viewport_segment(
+                        &ctx,
+                        slice.file_index,
+                        slice_total_cols,
+                        slice_scroll_col,
+                        zoom,
+                        freq_crop_lo,
+                        freq_crop_hi,
+                        colormap,
+                        &slice_display_settings,
+                        freq_adjustments.as_deref(),
+                        preview_ref,
+                        slice.local_start_secs,
+                        slice.visible_duration_secs,
+                        slice_duration,
+                        tile_source,
+                        slice.x_offset_px,
+                        slice.width_px,
+                        display_h as f64,
+                        overlap_alpha,
+                    );
+                    crate::canvas::tile_scheduler::schedule_normal_tiles(
+                        state,
+                        slice.file_index,
+                        slice_total_cols,
+                        slice_scroll_col,
+                        zoom,
+                        slice.width_px,
+                        slice_time_res,
+                        is_playing,
+                        reassign_on,
+                        &disposed,
+                    );
+                    any_drawn |= drawn;
+                } else if let Some(pre) = pre_rendered.with_untracked(|pr| pr.as_ref().map(|p| p as *const _)) {
+                    if slice.file_index == file_idx_val {
+                        pre_rendered.with_untracked(|pr| {
+                            if let Some(rendered) = pr {
+                                spectrogram_renderer::blit_viewport_segment(
+                                    &ctx,
+                                    rendered,
+                                    slice_scroll_col,
+                                    zoom,
+                                    freq_crop_lo,
+                                    freq_crop_hi,
+                                    colormap,
+                                    slice.x_offset_px,
+                                    slice.width_px,
+                                    display_h as f64,
+                                    overlap_alpha,
+                                );
+                            }
+                        });
+                        let _ = pre;
+                        any_drawn = true;
+                    }
+                } else if let Some(pv) = slice_file.preview.as_ref() {
+                    spectrogram_renderer::blit_preview_as_background_segment(
+                        &ctx,
+                        pv,
+                        slice.local_start_secs,
+                        slice.visible_duration_secs,
+                        slice_duration,
+                        freq_crop_lo,
+                        freq_crop_hi,
+                        colormap,
+                        slice.x_offset_px,
+                        slice.width_px,
+                        display_h as f64,
+                        overlap_alpha,
+                    );
+                    any_drawn = true;
+                }
+            }
+            any_drawn
+        } else if flow_on && total_cols > 0 {
             // Flow mode (includes phase coherence): composite dB+shift tiles at render time
             let ig = state.flow_intensity_gate.get_untracked();
             let mg = state.flow_gate.get_untracked();
@@ -413,7 +597,7 @@ pub fn Spectrogram() -> impl IntoView {
         }
 
         // Tile debug overlay (drawn on top of tiles, under other overlays)
-        if debug_tiles && total_cols > 0 {
+        if debug_tiles && total_cols > 0 && !stitched_sequence {
             spectrogram_renderer::draw_tile_debug_overlay(
                 &ctx, canvas, file_idx_val, total_cols, scroll_col, zoom,
                 state.spect_fft_mode.get_untracked().max_fft_size(), flow_on,
@@ -514,25 +698,51 @@ pub fn Spectrogram() -> impl IntoView {
                 );
             }
 
-            crate::sequence_timeline::draw_sequence_join_hints(
-                &ctx,
-                display_w as f64,
-                display_h as f64,
-                crate::sequence_timeline::sequence_for_current_file(state).as_ref(),
-            );
-
             // Pulse detection overlay
-            if pulse_overlay && !detected_pulses.is_empty() {
-                spectrogram_renderer::draw_pulses(
-                    &ctx,
-                    &detected_pulses,
-                    selected_pulse,
-                    render_scroll,
-                    time_res,
-                    zoom,
-                    display_w as f64,
-                    display_h as f64,
-                );
+            if pulse_overlay {
+                if state.sequence_mode_enabled.get_untracked() {
+                    let mut drawn_files = std::collections::HashSet::new();
+                    for slice in &sequence_slices {
+                        if !drawn_files.insert(slice.file_index) {
+                            continue;
+                        }
+                        let Some(Some(pulses)) = pulse_store.sets.get(slice.file_index) else {
+                            continue;
+                        };
+                        let slice_offset = crate::sequence_timeline::member_global_offset_for_file(state, slice.file_index)
+                            .unwrap_or(0.0);
+                        let slice_selected = if Some(slice.file_index) == idx {
+                            selected_pulse
+                        } else {
+                            None
+                        };
+                        spectrogram_renderer::draw_pulses_shifted(
+                            &ctx,
+                            pulses,
+                            slice_selected,
+                            slice_offset,
+                            overlay_scroll,
+                            time_res,
+                            zoom,
+                            display_w as f64,
+                            display_h as f64,
+                        );
+                    }
+                } else if let Some(file_idx_val) = idx {
+                    if let Some(Some(pulses)) = pulse_store.sets.get(file_idx_val) {
+                        spectrogram_renderer::draw_pulses_shifted(
+                            &ctx,
+                            pulses,
+                            selected_pulse,
+                            current_sequence_offset,
+                            overlay_scroll,
+                            time_res,
+                            zoom,
+                            display_w as f64,
+                            display_h as f64,
+                        );
+                    }
+                }
             }
 
             // Notch filter band markers
@@ -577,24 +787,26 @@ pub fn Spectrogram() -> impl IntoView {
 
             // Draw selection overlay
             if let Some(sel) = selection {
-                spectrogram_renderer::draw_selection(
+                spectrogram_renderer::draw_selection_shifted(
                     &ctx,
                     &sel,
+                    current_sequence_offset,
                     min_freq,
                     max_freq,
-                    scroll,
+                    overlay_scroll,
                     time_res,
                     zoom,
                     display_w as f64,
                     display_h as f64,
                 );
                 if dragging {
-                    spectrogram_renderer::draw_harmonic_shadows(
+                    spectrogram_renderer::draw_harmonic_shadows_shifted(
                         &ctx,
                         &sel,
+                        current_sequence_offset,
                         min_freq,
                         max_freq,
-                        render_scroll,
+                        overlay_scroll,
                         time_res,
                         zoom,
                         display_w as f64,
@@ -605,15 +817,41 @@ pub fn Spectrogram() -> impl IntoView {
 
             // Draw saved annotation selections (skip in xform view)
             if !xform_on {
-                if let Some(file_idx_val) = idx {
-                    if let Some(Some(set)) = annotation_store.sets.get(file_idx_val) {
-                        spectrogram_renderer::draw_annotations(
+                if state.sequence_mode_enabled.get_untracked() {
+                    let mut drawn_files = std::collections::HashSet::new();
+                    for slice in &sequence_slices {
+                        if !drawn_files.insert(slice.file_index) {
+                            continue;
+                        }
+                        let Some(Some(set)) = annotation_store.sets.get(slice.file_index) else {
+                            continue;
+                        };
+                        let slice_offset = crate::sequence_timeline::member_global_offset_for_file(state, slice.file_index)
+                            .unwrap_or(0.0);
+                        spectrogram_renderer::draw_annotations_shifted(
                             &ctx,
                             set,
                             &selected_annotation_ids,
-                            render_scroll,
+                            slice_offset,
+                            min_freq,
                             max_freq,
-                            scroll,
+                            overlay_scroll,
+                            time_res,
+                            zoom,
+                            display_w as f64,
+                            display_h as f64,
+                        );
+                    }
+                } else if let Some(file_idx_val) = idx {
+                    if let Some(Some(set)) = annotation_store.sets.get(file_idx_val) {
+                        spectrogram_renderer::draw_annotations_shifted(
+                            &ctx,
+                            set,
+                            &selected_annotation_ids,
+                            current_sequence_offset,
+                            min_freq,
+                            max_freq,
+                            overlay_scroll,
                             time_res,
                             zoom,
                             display_w as f64,

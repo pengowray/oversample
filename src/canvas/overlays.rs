@@ -580,6 +580,39 @@ pub fn draw_pulses(
     }
 }
 
+pub fn draw_pulses_shifted(
+    ctx: &CanvasRenderingContext2d,
+    pulses: &[crate::dsp::pulse_detect::DetectedPulse],
+    selected_index: Option<usize>,
+    time_offset_secs: f64,
+    scroll_offset: f64,
+    time_resolution: f64,
+    zoom: f64,
+    canvas_width: f64,
+    canvas_height: f64,
+) {
+    if pulses.is_empty() {
+        return;
+    }
+
+    let shifted: Vec<crate::dsp::pulse_detect::DetectedPulse> = pulses.iter().cloned().map(|mut pulse| {
+        pulse.start_time += time_offset_secs;
+        pulse.end_time += time_offset_secs;
+        pulse
+    }).collect();
+
+    draw_pulses(
+        ctx,
+        &shifted,
+        selected_index,
+        scroll_offset,
+        time_resolution,
+        zoom,
+        canvas_width,
+        canvas_height,
+    );
+}
+
 /// Draw selection rectangle overlay on spectrogram.
 pub fn draw_selection(
     ctx: &CanvasRenderingContext2d,
@@ -622,6 +655,37 @@ pub fn draw_selection(
     ctx.set_stroke_style_str("rgba(80, 160, 255, 0.7)");
     ctx.set_line_width(1.0);
     ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+pub fn draw_selection_shifted(
+    ctx: &CanvasRenderingContext2d,
+    selection: &Selection,
+    time_offset_secs: f64,
+    min_freq: f64,
+    max_freq: f64,
+    scroll_offset: f64,
+    time_resolution: f64,
+    zoom: f64,
+    canvas_width: f64,
+    canvas_height: f64,
+) {
+    let shifted = Selection {
+        time_start: selection.time_start + time_offset_secs,
+        time_end: selection.time_end + time_offset_secs,
+        freq_low: selection.freq_low,
+        freq_high: selection.freq_high,
+    };
+    draw_selection(
+        ctx,
+        &shifted,
+        min_freq,
+        max_freq,
+        scroll_offset,
+        time_resolution,
+        zoom,
+        canvas_width,
+        canvas_height,
+    );
 }
 
 /// Draw shadow selection boxes one octave higher and lower to highlight harmonics.
@@ -697,6 +761,37 @@ pub fn draw_harmonic_shadows(
 
     // Reset dash
     let _ = ctx.set_line_dash(&js_sys::Array::new());
+}
+
+pub fn draw_harmonic_shadows_shifted(
+    ctx: &CanvasRenderingContext2d,
+    selection: &Selection,
+    time_offset_secs: f64,
+    min_freq: f64,
+    max_freq: f64,
+    scroll_offset: f64,
+    time_resolution: f64,
+    zoom: f64,
+    canvas_width: f64,
+    canvas_height: f64,
+) {
+    let shifted = Selection {
+        time_start: selection.time_start + time_offset_secs,
+        time_end: selection.time_end + time_offset_secs,
+        freq_low: selection.freq_low,
+        freq_high: selection.freq_high,
+    };
+    draw_harmonic_shadows(
+        ctx,
+        &shifted,
+        min_freq,
+        max_freq,
+        scroll_offset,
+        time_resolution,
+        zoom,
+        canvas_width,
+        canvas_height,
+    );
 }
 
 /// Draw filter EQ band overlay on the spectrogram.
@@ -1088,4 +1183,39 @@ pub fn draw_annotations(
             let _ = ctx.fill_text(label, x0 + 3.0, y0 + 12.0);
         }
     }
+}
+
+pub fn draw_annotations_shifted(
+    ctx: &web_sys::CanvasRenderingContext2d,
+    annotation_set: &crate::annotations::AnnotationSet,
+    selected_ids: &[String],
+    time_offset_secs: f64,
+    min_freq: f64,
+    max_freq: f64,
+    scroll_offset: f64,
+    time_resolution: f64,
+    zoom: f64,
+    canvas_width: f64,
+    canvas_height: f64,
+) {
+    let mut shifted = annotation_set.clone();
+    for annotation in &mut shifted.annotations {
+        if let crate::annotations::AnnotationKind::Region(region) = &mut annotation.kind {
+            region.time_start += time_offset_secs;
+            region.time_end += time_offset_secs;
+        }
+    }
+
+    draw_annotations(
+        ctx,
+        &shifted,
+        selected_ids,
+        min_freq,
+        max_freq,
+        scroll_offset,
+        time_resolution,
+        zoom,
+        canvas_width,
+        canvas_height,
+    );
 }

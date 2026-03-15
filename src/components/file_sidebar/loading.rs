@@ -16,10 +16,26 @@ use super::streaming_load::{SilenceCheck, STREAMING_CHECK_SIZE, try_streaming_wa
 /// Files above this MUST use the streaming path; if streaming fails, they're rejected.
 const MAX_FILE_SIZE: f64 = 2_000_000_000.0;
 
+fn has_loaded_file_with_name_and_modified(state: AppState, name: &str, last_modified_ms: Option<f64>) -> bool {
+    state.files.get_untracked().iter().any(|loaded| {
+        loaded.name == name
+            && match (last_modified_ms, loaded.last_modified_ms) {
+                (Some(a), Some(b)) => (a - b).abs() < 1.0,
+                (None, _) => true,
+                _ => false,
+            }
+    })
+}
+
 pub(super) async fn read_and_load_file(file: File, state: AppState, load_id: u64) -> Result<(), String> {
     let name = file.name();
     let size = file.size();
     let last_modified_ms = Some(file.last_modified());
+
+    if has_loaded_file_with_name_and_modified(state, &name, last_modified_ms) {
+        state.show_info_toast(format!("{} is already open", name));
+        return Ok(());
+    }
 
     // Helper: set last_modified_ms and compute file identity on the most recently added file
     let name_for_identity = name.clone();
@@ -528,6 +544,11 @@ pub(crate) async fn fetch_demo_index() -> Result<Vec<DemoEntry>, String> {
 }
 
 pub(crate) async fn load_single_demo(entry: &DemoEntry, state: AppState, load_id: u64) -> Result<(), String> {
+    if has_loaded_file_with_name_and_modified(state, &entry.filename, None) {
+        state.show_info_toast(format!("{} is already open", entry.filename));
+        return Ok(());
+    }
+
     // Fetch XC metadata sidecar if available
     let xc_metadata = if let Some(meta_file) = &entry.metadata_file {
         let encoded = js_sys::encode_uri_component(meta_file);

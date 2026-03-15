@@ -35,24 +35,33 @@ pub(crate) fn PulsePanel() -> impl IntoView {
         }
 
         let ff_pair = (ff_lo, ff_hi);
+        let pulse_store = state.pulse_store.get();
+        let cached_pulses = idx
+            .and_then(|i| pulse_store.sets.get(i))
+            .and_then(|entry| entry.as_ref());
         // Already computed for this file + same FF range (trigger bypass: cache was cleared)
         if idx == last_computed_idx.get_untracked()
             && ff_pair == last_computed_ff.get_untracked()
-            && !state.detected_pulses.get_untracked().is_empty()
+            && cached_pulses.is_some()
         {
             return;
         }
 
         let file = idx.and_then(|i| files.get(i).cloned());
         let Some(file) = file else {
-            state.detected_pulses.set(Vec::new());
             state.pulse_detecting.set(false);
+            state.selected_pulse_index.set(None);
             last_computed_idx.set(None);
             return;
         };
 
         // Start detection
-        state.detected_pulses.set(Vec::new());
+        if let Some(file_idx) = idx {
+            state.pulse_store.update(|store| {
+                store.ensure_len(file_idx + 1);
+                store.sets[file_idx] = None;
+            });
+        }
         state.selected_pulse_index.set(None);
         state.pulse_detecting.set(true);
         last_computed_idx.set(idx);
@@ -83,7 +92,12 @@ pub(crate) fn PulsePanel() -> impl IntoView {
             let pulses = pulse_detect::detect_pulses(&audio, &spectrogram, &params);
 
             if compute_gen.get_untracked() != generation { return; }
-            state.detected_pulses.set(pulses);
+            if let Some(file_idx) = idx {
+                state.pulse_store.update(|store| {
+                    store.ensure_len(file_idx + 1);
+                    store.sets[file_idx] = Some(pulses);
+                });
+            }
             state.pulse_detecting.set(false);
         });
     });
@@ -93,8 +107,15 @@ pub(crate) fn PulsePanel() -> impl IntoView {
         // Force re-detection by clearing cache and bumping the trigger signal.
         // We do NOT set right_sidebar_tab here — that would remount the component
         // and reset all local slider values back to defaults.
+        if let Some(file_idx) = state.current_file_index.get_untracked() {
+            state.pulse_store.update(|store| {
+                store.ensure_len(file_idx + 1);
+                store.sets[file_idx] = None;
+            });
+        }
         last_computed_idx.set(None);
         last_computed_ff.set((0.0, 0.0));
+        state.selected_pulse_index.set(None);
         redetect_trigger.update(|t| *t += 1);
     };
 
@@ -110,7 +131,8 @@ pub(crate) fn PulsePanel() -> impl IntoView {
             let zoom = state.zoom_level.get_untracked();
             let time_res = file.spectrogram.time_resolution;
             let visible_time = (canvas_w / zoom) * time_res;
-            let target_scroll = (pulse.peak_time - visible_time / 2.0).max(0.0);
+            let pulse_time = crate::sequence_timeline::global_time_for_current(state, pulse.peak_time);
+            let target_scroll = (pulse_time - visible_time / 2.0).max(0.0);
             state.scroll_offset.set(target_scroll);
         }
     };
@@ -206,7 +228,9 @@ pub(crate) fn PulsePanel() -> impl IntoView {
                     }.into_any();
                 }
 
-                let pulses = state.detected_pulses.get();
+                let pulses = idx
+                    .and_then(|i| state.pulse_store.get().sets.get(i).cloned().flatten())
+                    .unwrap_or_default();
                 let selected = state.selected_pulse_index.get();
 
                 if pulses.is_empty() {

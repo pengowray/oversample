@@ -1,7 +1,4 @@
 use leptos::prelude::{GetUntracked, Set};
-use web_sys::CanvasRenderingContext2d;
-
-use crate::format_time;
 use crate::state::{AppState, LoadedFile};
 
 #[derive(Clone, Debug)]
@@ -27,19 +24,20 @@ pub struct SequenceTimelineView {
     pub sequence_start_epoch_ms: Option<f64>,
 }
 
+#[derive(Clone, Debug)]
+pub struct SequenceViewportSlice {
+    pub file_index: usize,
+    pub member_index: usize,
+    pub member_offset_secs: f64,
+    pub local_start_secs: f64,
+    pub visible_duration_secs: f64,
+    pub x_offset_px: f64,
+    pub width_px: f64,
+}
+
 impl SequenceContext {
     pub fn current_member(&self) -> &SequenceMember {
         &self.members[self.current_member_pos]
-    }
-
-    pub fn previous_gap_secs(&self) -> Option<f64> {
-        self.current_member().gap_from_previous_secs
-    }
-
-    pub fn next_gap_secs(&self) -> Option<f64> {
-        self.members
-            .get(self.current_member_pos + 1)
-            .and_then(|member| member.gap_from_previous_secs)
     }
 
     pub fn has_multiple_members(&self) -> bool {
@@ -120,47 +118,6 @@ pub fn sequence_for_file_index(
     })
 }
 
-pub fn draw_sequence_join_hints(
-    ctx: &CanvasRenderingContext2d,
-    canvas_width: f64,
-    canvas_height: f64,
-    sequence: Option<&SequenceContext>,
-) {
-    let Some(sequence) = sequence else { return; };
-    if !sequence.has_multiple_members() {
-        return;
-    }
-
-    let top = 18.0;
-    let bottom = (canvas_height - 18.0).max(top + 8.0);
-    ctx.set_line_width(1.0);
-    ctx.set_font("11px system-ui");
-    ctx.set_text_baseline("top");
-
-    if let Some(prev_gap) = sequence.previous_gap_secs() {
-        ctx.set_stroke_style_str("rgba(255, 215, 120, 0.55)");
-        ctx.begin_path();
-        ctx.move_to(1.0, top);
-        ctx.line_to(1.0, bottom);
-        ctx.stroke();
-        ctx.set_fill_style_str("rgba(255, 230, 170, 0.9)");
-        let label = format!("prev {}", format_time::format_duration(prev_gap.max(0.0), 1));
-        let _ = ctx.fill_text(&label, 6.0, 4.0);
-    }
-
-    if let Some(next_gap) = sequence.next_gap_secs() {
-        ctx.set_stroke_style_str("rgba(120, 220, 255, 0.55)");
-        ctx.begin_path();
-        ctx.move_to((canvas_width - 1.0).max(0.0), top);
-        ctx.line_to((canvas_width - 1.0).max(0.0), bottom);
-        ctx.stroke();
-        ctx.set_fill_style_str("rgba(180, 235, 255, 0.9)");
-        let label = format!("next {}", format_time::format_duration(next_gap.max(0.0), 1));
-        let approx_x = (canvas_width - 92.0).max(6.0);
-        let _ = ctx.fill_text(&label, approx_x, 4.0);
-    }
-}
-
 pub fn timeline_view_for_current(state: AppState) -> Option<SequenceTimelineView> {
     if !state.sequence_mode_enabled.get_untracked() {
         return None;
@@ -224,6 +181,63 @@ pub fn local_time_for_current(state: AppState, global_time_secs: f64) -> f64 {
 
 pub fn local_scroll_for_current(state: AppState, scroll_secs: f64) -> f64 {
     local_time_for_current(state, scroll_secs)
+}
+
+pub fn member_global_offset_for_file(state: AppState, file_index: usize) -> Option<f64> {
+    let files = state.files.get_untracked();
+    let sequence = sequence_for_file_index(state, &files, file_index)?;
+    Some(sequence.current_offset_secs())
+}
+
+pub fn visible_slices_for_current(
+    state: AppState,
+    scroll_secs: f64,
+    visible_time_secs: f64,
+    canvas_width: f64,
+) -> Vec<SequenceViewportSlice> {
+    if visible_time_secs <= 0.0 || canvas_width <= 0.0 {
+        return Vec::new();
+    }
+
+    let Some(timeline) = timeline_view_for_current(state) else {
+        let Some(file_index) = state.current_file_index.get_untracked() else {
+            return Vec::new();
+        };
+        return vec![SequenceViewportSlice {
+            file_index,
+            member_index: 0,
+            member_offset_secs: 0.0,
+            local_start_secs: scroll_secs.max(0.0),
+            visible_duration_secs: visible_time_secs,
+            x_offset_px: 0.0,
+            width_px: canvas_width,
+        }];
+    };
+
+    let view_end = scroll_secs + visible_time_secs;
+    let mut slices = Vec::new();
+    for (member_index, member) in timeline.sequence.members.iter().enumerate() {
+        let member_offset_secs = timeline.sequence.member_offset_secs(member_index);
+        let member_end_secs = member_offset_secs + member.duration_secs;
+        let overlap_start = scroll_secs.max(member_offset_secs);
+        let overlap_end = view_end.min(member_end_secs);
+        if overlap_end <= overlap_start {
+            continue;
+        }
+        let visible_duration_secs = overlap_end - overlap_start;
+        let x_offset_px = ((overlap_start - scroll_secs) / visible_time_secs) * canvas_width;
+        let width_px = (visible_duration_secs / visible_time_secs) * canvas_width;
+        slices.push(SequenceViewportSlice {
+            file_index: member.file_index,
+            member_index,
+            member_offset_secs,
+            local_start_secs: overlap_start - member_offset_secs,
+            visible_duration_secs,
+            x_offset_px,
+            width_px,
+        });
+    }
+    slices
 }
 
 pub fn sync_current_file_to_sequence_scroll(state: AppState) {

@@ -543,6 +543,14 @@ pub fn XcBrowser() -> impl IntoView {
                     return Err("read_file_bytes did not return ArrayBuffer".to_string());
                 };
 
+                let already_open = state.files.with_untracked(|files| {
+                    files.iter().any(|file| file.name == cached.filename)
+                });
+                if already_open {
+                    state.show_info_toast(format!("{} is already open", cached.filename));
+                    return Ok(());
+                }
+
                 // Use the standard loading pipeline (WASM-side decode, spectrogram, etc.)
                 let load_id = state.loading_start(&cached.filename);
                 let load_result = crate::components::file_sidebar::load_named_bytes(

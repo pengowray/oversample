@@ -455,6 +455,25 @@ pub struct UndoStack {
     pub redo: Vec<UndoEntry>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct PulseStore {
+    pub sets: Vec<Option<Vec<crate::dsp::pulse_detect::DetectedPulse>>>,
+}
+
+impl PulseStore {
+    pub fn ensure_len(&mut self, len: usize) {
+        while self.sets.len() < len {
+            self.sets.push(None);
+        }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.sets.len() {
+            self.sets.remove(index);
+        }
+    }
+}
+
 impl UndoStack {
     const MAX_SIZE: usize = 100;
 
@@ -513,6 +532,24 @@ pub enum FileSortMode {
     ByDate,
     ByDateGrouped,
     ByMetadataDate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum LeftSidebarTab {
+    #[default]
+    Files,
+    Project,
+    App,
+}
+
+impl LeftSidebarTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Files => "Files",
+            Self::Project => "Project",
+            Self::App => "App",
+        }
+    }
 }
 
 impl FileSortMode {
@@ -783,8 +820,8 @@ pub struct AppState {
     // Cursor time at mouse position (for bottom bar feedback)
     pub cursor_time: RwSignal<Option<f64>>,
 
-    // Left sidebar settings page
-    pub settings_page_open: RwSignal<bool>,
+    // Left sidebar tabs
+    pub left_sidebar_tab: RwSignal<LeftSidebarTab>,
 
     // User colormap preference (when not overridden by HFR/flow)
     pub colormap_preference: RwSignal<Colormap>,
@@ -815,7 +852,7 @@ pub struct AppState {
     pub noise_reduce_learning: RwSignal<bool>,
 
     // Pulse detection
-    pub detected_pulses: RwSignal<Vec<crate::dsp::pulse_detect::DetectedPulse>>,
+    pub pulse_store: RwSignal<PulseStore>,
     pub pulse_overlay_enabled: RwSignal<bool>,
     pub selected_pulse_index: RwSignal<Option<usize>>,
     pub pulse_detecting: RwSignal<bool>,
@@ -833,6 +870,7 @@ pub struct AppState {
     pub current_project_key: RwSignal<Option<String>>,
     pub current_project_shared_settings: RwSignal<Option<crate::batproj::BatProjectSharedSettings>>,
     pub current_project_merge_log: RwSignal<Vec<crate::batproj::BatProjectMergeLogEntry>>,
+    pub current_project_files: RwSignal<Vec<crate::batproj::BatProjectFile>>,
     pub current_project_file_metadata: RwSignal<Vec<crate::batproj::ActiveProjectFileMetadata>>,
     pub selected_annotation_ids: RwSignal<Vec<AnnotationId>>,
     /// Anchor for shift-click range selection in annotation tree.
@@ -1077,7 +1115,7 @@ impl AppState {
             axis_drag_start_freq: RwSignal::new(None),
             axis_drag_current_freq: RwSignal::new(None),
             cursor_time: RwSignal::new(None),
-            settings_page_open: RwSignal::new(false),
+            left_sidebar_tab: RwSignal::new(LeftSidebarTab::Files),
             colormap_preference: RwSignal::new(Colormap::Viridis),
             chroma_colormap: RwSignal::new(ChromaColormap::PitchClass),
             chroma_gain: RwSignal::new(1.0),
@@ -1097,7 +1135,7 @@ impl AppState {
             noise_reduce_floor: RwSignal::new(None),
             noise_reduce_learning: RwSignal::new(false),
 
-            detected_pulses: RwSignal::new(Vec::new()),
+            pulse_store: RwSignal::new(PulseStore::default()),
             pulse_overlay_enabled: RwSignal::new(true),
             selected_pulse_index: RwSignal::new(None),
             pulse_detecting: RwSignal::new(false),
@@ -1111,6 +1149,7 @@ impl AppState {
             current_project_key: RwSignal::new(None),
             current_project_shared_settings: RwSignal::new(None),
             current_project_merge_log: RwSignal::new(Vec::new()),
+            current_project_files: RwSignal::new(Vec::new()),
             current_project_file_metadata: RwSignal::new(Vec::new()),
             selected_annotation_ids: RwSignal::new(Vec::new()),
             last_clicked_annotation_id: RwSignal::new(None),

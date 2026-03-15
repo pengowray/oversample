@@ -534,11 +534,10 @@ pub fn OverviewPanel() -> impl IntoView {
                 .map(|ms| crate::canvas::time_markers::ClockTimeConfig {
                     recording_start_epoch_ms: ms,
                 });
-            let marker_scroll = scroll;
             let marker_duration = total_overview_duration;
             crate::canvas::time_markers::draw_time_markers(
                 &ctx,
-                marker_scroll,
+                0.0,
                 total_overview_duration,
                 w as f64,
                 h as f64,
@@ -548,13 +547,6 @@ pub fn OverviewPanel() -> impl IntoView {
                 1.0,
             );
         }
-
-        crate::sequence_timeline::draw_sequence_join_hints(
-            &ctx,
-            w as f64,
-            h as f64,
-            crate::sequence_timeline::sequence_for_current_file(state).as_ref(),
-        );
     });
 
     // ── Mouse handlers ────────────────────────────────────────────────────────

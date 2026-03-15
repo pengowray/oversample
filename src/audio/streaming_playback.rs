@@ -49,6 +49,7 @@ thread_local! {
     static STREAM_CTX: RefCell<Option<AudioContext>> = RefCell::new(None);
     /// Master gain node for fade-out on stop (avoids clicks).
     static STREAM_GAIN: RefCell<Option<web_sys::GainNode>> = RefCell::new(None);
+    static OVERLAY_GAINS: RefCell<Vec<web_sys::GainNode>> = RefCell::new(Vec::new());
     /// Monotonically increasing generation counter to detect stale streams.
     static STREAM_GEN: RefCell<u32> = RefCell::new(0);
 }
@@ -103,6 +104,7 @@ pub(crate) fn stop_stream() {
     // Take the gain node but keep the context alive for reuse.
     let gain = STREAM_GAIN.with(|g| g.borrow_mut().take());
     let ctx = STREAM_CTX.with(|c| c.borrow().clone());
+    let overlays = OVERLAY_GAINS.with(|g| std::mem::take(&mut *g.borrow_mut()));
 
     if let (Some(gain_node), Some(ref old_ctx)) = (gain, ctx) {
         let now = old_ctx.current_time();
@@ -114,12 +116,20 @@ pub(crate) fn stop_stream() {
         // The generation counter prevents the chunk loop from scheduling more.
         let _ = gain_node.disconnect();
     }
+
+    for overlay_gain in overlays {
+        let _ = overlay_gain.disconnect();
+    }
 }
 
 /// Returns true if streaming playback is currently active.
 #[allow(dead_code)]
 pub(crate) fn is_streaming() -> bool {
     STREAM_CTX.with(|c| c.borrow().is_some())
+}
+
+pub(crate) fn current_stream_time() -> Option<f64> {
+    STREAM_CTX.with(|c| c.borrow().as_ref().map(|ctx| ctx.current_time()))
 }
 
 /// Start streaming playback of a sample range.
@@ -203,6 +213,80 @@ pub(crate) fn start_stream(
     ));
 
     Some(final_rate)
+}
+
+pub(crate) fn schedule_overlay_segment(
+    source: Arc<dyn AudioSource>,
+    channel_view: ChannelView,
+    sample_rate: u32,
+    start_sample: usize,
+    end_sample: usize,
+    params: &PlaybackParams,
+    when: f64,
+) -> bool {
+    if end_sample <= start_sample {
+        return false;
+    }
+
+    let final_rate = match params.mode {
+        PlaybackMode::TimeExpansion => {
+            let abs_f = params.te_factor.abs().max(1.0);
+            let rate = if params.te_factor > 0.0 {
+                sample_rate as f64 / abs_f
+            } else {
+                sample_rate as f64 * abs_f
+            };
+            (rate as u32).clamp(8000, 384_000)
+        }
+        _ => sample_rate,
+    };
+
+    let Some(ctx) = STREAM_CTX.with(|c| c.borrow().clone()) else {
+        return false;
+    };
+    if (ctx.sample_rate() - final_rate as f32).abs() >= 1.0 {
+        return false;
+    }
+
+    let mut samples = source.read_region(channel_view, start_sample as u64, end_sample - start_sample);
+    if samples.is_empty() {
+        return false;
+    }
+    samples = apply_filters(&samples, sample_rate, params);
+    samples = apply_dsp_mode(&samples, sample_rate, params);
+
+    let mut gain_db = match params.gain_mode {
+        GainMode::Off => 0.0,
+        GainMode::Manual | GainMode::Adaptive => params.gain_db,
+        GainMode::AutoPeak => {
+            let peak = samples.iter().fold(0.0f32, |mx, s| mx.max(s.abs()));
+            if peak < 1e-10 {
+                params.gain_db
+            } else {
+                let peak_db = 20.0 * (peak as f64).log10();
+                (-3.0 - peak_db).min(60.0) + params.gain_db
+            }
+        }
+    };
+    if params.mode == PlaybackMode::PhaseVocoder {
+        gain_db += PV_MODE_BOOST_DB;
+    }
+    apply_gain(&mut samples, gain_db);
+
+    let gain_node = match ctx.create_gain() {
+        Ok(node) => node,
+        Err(_) => return false,
+    };
+    let _ = gain_node.connect_with_audio_node(&ctx.destination());
+    OVERLAY_GAINS.with(|g| g.borrow_mut().push(gain_node.clone()));
+    let param = gain_node.gain();
+    let _ = param.set_value_at_time(0.0, when);
+    let _ = param.linear_ramp_to_value_at_time(1.0, when + FADE_IN_MS / 1000.0);
+    let fade_out_start = (when + samples.len() as f64 / final_rate as f64 - FADE_IN_MS / 1000.0).max(when);
+    let _ = param.set_value_at_time(1.0, fade_out_start);
+    let _ = param.linear_ramp_to_value_at_time(0.0, fade_out_start + FADE_IN_MS / 1000.0);
+    schedule_buffer(&ctx, &gain_node, &samples, final_rate, when);
+    true
 }
 
 /// Async loop that processes and schedules audio chunks.

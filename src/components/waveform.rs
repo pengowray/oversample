@@ -116,25 +116,106 @@ pub fn Waveform() -> impl IntoView {
             .dyn_into::<CanvasRenderingContext2d>()
             .unwrap();
 
+        ctx.set_fill_style_str("#0a0a0a");
+        ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
+
         if let Some(file) = idx.and_then(|i| files.get(i)) {
             let sel_time = selection.map(|s| (s.time_start, s.time_end));
             let max_freq_khz = file.spectrogram.max_freq / 1000.0;
             let total_duration = file.audio.duration_secs;
             let sr = file.audio.sample_rate;
             let render_scroll = crate::sequence_timeline::local_scroll_for_current(state, scroll);
-
-            // Calculate visible sample range and read from source
             let visible_time = (display_w as f64 / zoom) * file.spectrogram.time_resolution;
-            let vis_start_time = render_scroll.max(0.0).min((total_duration - visible_time).max(0.0));
-            let vis_end_time = (vis_start_time + visible_time).min(total_duration);
-            // Add a small margin for edge rendering
-            let margin_samples = 64usize;
-            let region_start = ((vis_start_time * sr as f64) as usize).saturating_sub(margin_samples);
-            let region_end = ((vis_end_time * sr as f64) as usize) + margin_samples;
-            let region_len = region_end.saturating_sub(region_start);
-            let waveform_buf = file.audio.source.read_region(cv, region_start as u64, region_len);
+            let sequence_slices = crate::sequence_timeline::visible_slices_for_current(
+                state,
+                scroll,
+                visible_time,
+                display_w as f64,
+            );
+            let stitched_sequence = state.sequence_mode_enabled.get() && sequence_slices.len() > 1;
 
-            if mode == PlaybackMode::ZeroCrossing {
+            if stitched_sequence {
+                let margin_samples = 64usize;
+                for slice in sequence_slices {
+                    let Some(slice_file) = files.get(slice.file_index) else { continue; };
+                    let slice_sr = slice_file.audio.sample_rate;
+                    let slice_total_duration = slice_file.audio.duration_secs;
+                    let local_start = slice.local_start_secs.max(0.0).min(slice_total_duration);
+                    let local_end = (slice.local_start_secs + slice.visible_duration_secs).min(slice_total_duration);
+                    let region_start = ((local_start * slice_sr as f64) as usize).saturating_sub(margin_samples);
+                    let region_end = ((local_end * slice_sr as f64) as usize) + margin_samples;
+                    let region_len = region_end.saturating_sub(region_start);
+                    let waveform_buf = slice_file.audio.source.read_region(cv, region_start as u64, region_len);
+                    let selection_for_slice = if Some(slice.file_index) == idx { sel_time } else { None };
+
+                    if mode == PlaybackMode::ZeroCrossing {
+                        let bins_samples = slice_file.audio.source.read_region(
+                            cv,
+                            0,
+                            slice_file.audio.source.total_samples() as usize,
+                        );
+                        let bins = zc_rate_per_bin(
+                            &bins_samples,
+                            slice_sr,
+                            ZC_BIN_DURATION,
+                            state.filter_enabled.get_untracked(),
+                        );
+                        waveform_renderer::draw_zc_rate_segment(
+                            &ctx,
+                            &bins,
+                            ZC_BIN_DURATION,
+                            slice_total_duration,
+                            slice.local_start_secs,
+                            zoom,
+                            slice_file.spectrogram.time_resolution,
+                            display_h as f64,
+                            selection_for_slice,
+                            slice_file.spectrogram.max_freq / 1000.0,
+                            slice.x_offset_px,
+                            slice.width_px,
+                        );
+                    } else if hfr {
+                        let filtered_region = if !waveform_buf.is_empty() {
+                            let lp = cascaded_lowpass(&waveform_buf, state.ff_freq_lo.get_untracked(), slice_sr, 4);
+                            waveform_buf.iter().zip(lp.iter()).map(|(s, l)| s - l).collect::<Vec<f32>>()
+                        } else {
+                            Vec::new()
+                        };
+                        waveform_renderer::draw_waveform_hfr_segment(
+                            &ctx,
+                            &waveform_buf,
+                            &filtered_region,
+                            slice_sr,
+                            slice.local_start_secs,
+                            zoom,
+                            slice_file.spectrogram.time_resolution,
+                            display_h as f64,
+                            selection_for_slice,
+                            gain_db,
+                            slice_total_duration,
+                            region_start,
+                            slice.x_offset_px,
+                            slice.width_px,
+                        );
+                    } else {
+                        waveform_renderer::draw_waveform_segment(
+                            &ctx,
+                            &waveform_buf,
+                            slice_sr,
+                            slice.local_start_secs,
+                            zoom,
+                            slice_file.spectrogram.time_resolution,
+                            display_h as f64,
+                            selection_for_slice,
+                            gain_db,
+                            slice_total_duration,
+                            region_start,
+                            slice.x_offset_px,
+                            slice.width_px,
+                        );
+                    }
+                }
+            } else if mode == PlaybackMode::ZeroCrossing {
                 if let Some(bins) = zc_bins.get().as_ref() {
                     waveform_renderer::draw_zc_rate(
                         &ctx,
@@ -150,30 +231,54 @@ pub fn Waveform() -> impl IntoView {
                         max_freq_khz,
                     );
                 }
-            } else if hfr {
-                if let Some(filtered) = hfr_filtered.get().as_ref() {
-                    // For HFR overlay, also window the filtered samples to the visible region
-                    let filtered_region: Vec<f32> = if region_start < filtered.len() {
-                        let end = (region_start + region_len).min(filtered.len());
-                        filtered[region_start..end].to_vec()
+            } else {
+                let vis_start_time = render_scroll.max(0.0).min((total_duration - visible_time).max(0.0));
+                let vis_end_time = (vis_start_time + visible_time).min(total_duration);
+                let margin_samples = 64usize;
+                let region_start = ((vis_start_time * sr as f64) as usize).saturating_sub(margin_samples);
+                let region_end = ((vis_end_time * sr as f64) as usize) + margin_samples;
+                let region_len = region_end.saturating_sub(region_start);
+                let waveform_buf = file.audio.source.read_region(cv, region_start as u64, region_len);
+
+                if hfr {
+                    if let Some(filtered) = hfr_filtered.get().as_ref() {
+                        let filtered_region: Vec<f32> = if region_start < filtered.len() {
+                            let end = (region_start + region_len).min(filtered.len());
+                            filtered[region_start..end].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        waveform_renderer::draw_waveform_hfr(
+                            &ctx,
+                            &waveform_buf,
+                            &filtered_region,
+                            sr,
+                            render_scroll,
+                            zoom,
+                            file.spectrogram.time_resolution,
+                            display_w as f64,
+                            display_h as f64,
+                            sel_time,
+                            gain_db,
+                            total_duration,
+                            region_start,
+                        );
                     } else {
-                        Vec::new()
-                    };
-                    waveform_renderer::draw_waveform_hfr(
-                        &ctx,
-                        &waveform_buf,
-                        &filtered_region,
-                        sr,
-                        render_scroll,
-                        zoom,
-                        file.spectrogram.time_resolution,
-                        display_w as f64,
-                        display_h as f64,
-                        sel_time,
-                        gain_db,
-                        total_duration,
-                        region_start,
-                    );
+                        waveform_renderer::draw_waveform(
+                            &ctx,
+                            &waveform_buf,
+                            sr,
+                            render_scroll,
+                            zoom,
+                            file.spectrogram.time_resolution,
+                            display_w as f64,
+                            display_h as f64,
+                            sel_time,
+                            gain_db,
+                            total_duration,
+                            region_start,
+                        );
+                    }
                 } else {
                     waveform_renderer::draw_waveform(
                         &ctx,
@@ -189,22 +294,7 @@ pub fn Waveform() -> impl IntoView {
                         total_duration,
                         region_start,
                     );
-                }
-            } else {
-                waveform_renderer::draw_waveform(
-                    &ctx,
-                    &waveform_buf,
-                    sr,
-                        render_scroll,
-                    zoom,
-                    file.spectrogram.time_resolution,
-                    display_w as f64,
-                    display_h as f64,
-                    sel_time,
-                    gain_db,
-                    total_duration,
-                    region_start,
-                );
+                    }
             }
 
             // Time markers along the bottom edge
@@ -231,13 +321,6 @@ pub fn Waveform() -> impl IntoView {
                     1.0,
                 );
             }
-
-            crate::sequence_timeline::draw_sequence_join_hints(
-                &ctx,
-                display_w as f64,
-                display_h as f64,
-                crate::sequence_timeline::sequence_for_current_file(state).as_ref(),
-            );
 
             // Draw "play here" marker when not playing
             if !is_playing && canvas_tool == CanvasTool::Hand {

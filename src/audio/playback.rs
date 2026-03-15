@@ -130,13 +130,49 @@ fn play_sequence_member(
         .unwrap_or(0.0);
     let has_next = member_pos + 1 < sequence.members.len();
     if has_next {
-        let transition_ms = (((play_duration + gap_after_secs) / playback_speed) * 1000.0)
+        let next_start_secs = if gap_after_secs < 0.0 {
+            (-gap_after_secs).min(sequence.members[member_pos + 1].duration_secs)
+        } else {
+            0.0
+        };
+        if gap_after_secs < 0.0 {
+            if let Some(next_member) = sequence.members.get(member_pos + 1) {
+                let files = state.files.get_untracked();
+                if let Some(next_file) = files.get(next_member.file_index) {
+                    let overlap_secs = next_start_secs.min(play_duration).max(0.0);
+                    let when = streaming_playback::current_stream_time()
+                        .map(|now| now + ((play_duration + gap_after_secs) / playback_speed).max(0.0));
+                    if let Some(when) = when {
+                        let overlap_samples = ((overlap_secs * next_file.audio.sample_rate as f64) as usize)
+                            .min(next_file.audio.source.total_samples() as usize);
+                        if overlap_samples > 0 {
+                            let params = snapshot_params(&state, None, next_file.audio.sample_rate);
+                            let _ = streaming_playback::schedule_overlay_segment(
+                                next_file.audio.source.clone(),
+                                state.channel_view.get_untracked(),
+                                next_file.audio.sample_rate,
+                                0,
+                                overlap_samples,
+                                &params,
+                                when,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let transition_delay_secs = if gap_after_secs < 0.0 {
+            play_duration
+        } else {
+            play_duration + gap_after_secs
+        };
+        let transition_ms = (transition_delay_secs / playback_speed * 1000.0)
             .max(0.0)
             .round() as i32;
         let state_for_timer = state;
         let sequence_for_timer = sequence.clone();
         let cb = wasm_bindgen::closure::Closure::once(move || {
-            play_sequence_member(state_for_timer, sequence_for_timer, member_pos + 1, 0.0);
+            play_sequence_member(state_for_timer, sequence_for_timer, member_pos + 1, next_start_secs);
         });
         let handle = web_sys::window()
             .unwrap()

@@ -157,6 +157,46 @@ pub fn draw_waveform(
     draw_waveform_layer(ctx, samples, sample_rate, &vp, canvas_width, "#6a6", gain_linear);
 }
 
+pub fn draw_waveform_segment(
+    ctx: &CanvasRenderingContext2d,
+    samples: &[f32],
+    sample_rate: u32,
+    scroll_offset: f64,
+    zoom: f64,
+    time_resolution: f64,
+    canvas_height: f64,
+    selection: Option<(f64, f64)>,
+    gain_db: f64,
+    total_duration: f64,
+    region_start_sample: usize,
+    x_offset: f64,
+    segment_width: f64,
+) {
+    if segment_width <= 0.5 {
+        return;
+    }
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(x_offset, 0.0, segment_width, canvas_height);
+    ctx.clip();
+    let _ = ctx.translate(x_offset, 0.0);
+    draw_waveform(
+        ctx,
+        samples,
+        sample_rate,
+        scroll_offset,
+        zoom,
+        time_resolution,
+        segment_width,
+        canvas_height,
+        selection,
+        gain_db,
+        total_duration,
+        region_start_sample,
+    );
+    ctx.restore();
+}
+
 /// Draw dual waveform for HFR mode: original in dim color, bandpass-filtered overlay in bright cyan.
 pub fn draw_waveform_hfr(
     ctx: &CanvasRenderingContext2d,
@@ -192,6 +232,48 @@ pub fn draw_waveform_hfr(
     if !filtered_samples.is_empty() {
         draw_waveform_layer(ctx, filtered_samples, sample_rate, &vp, canvas_width, "#0cf", gain_linear);
     }
+}
+
+pub fn draw_waveform_hfr_segment(
+    ctx: &CanvasRenderingContext2d,
+    samples: &[f32],
+    filtered_samples: &[f32],
+    sample_rate: u32,
+    scroll_offset: f64,
+    zoom: f64,
+    time_resolution: f64,
+    canvas_height: f64,
+    selection: Option<(f64, f64)>,
+    gain_db: f64,
+    total_duration: f64,
+    region_start_sample: usize,
+    x_offset: f64,
+    segment_width: f64,
+) {
+    if segment_width <= 0.5 {
+        return;
+    }
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(x_offset, 0.0, segment_width, canvas_height);
+    ctx.clip();
+    let _ = ctx.translate(x_offset, 0.0);
+    draw_waveform_hfr(
+        ctx,
+        samples,
+        filtered_samples,
+        sample_rate,
+        scroll_offset,
+        zoom,
+        time_resolution,
+        segment_width,
+        canvas_height,
+        selection,
+        gain_db,
+        total_duration,
+        region_start_sample,
+    );
+    ctx.restore();
 }
 
 /// Draw a zero-crossing rate graph from pre-computed bins.
@@ -275,4 +357,42 @@ pub fn draw_zc_rate(
         }
         ctx.fill_rect(x, y, bar_w, bar_h);
     }
+}
+
+pub fn draw_zc_rate_segment(
+    ctx: &CanvasRenderingContext2d,
+    bins: &[(f64, bool)],
+    bin_duration: f64,
+    total_duration: f64,
+    scroll_offset: f64,
+    zoom: f64,
+    time_resolution: f64,
+    canvas_height: f64,
+    selection: Option<(f64, f64)>,
+    max_freq_khz: f64,
+    x_offset: f64,
+    segment_width: f64,
+) {
+    if segment_width <= 0.5 {
+        return;
+    }
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(x_offset, 0.0, segment_width, canvas_height);
+    ctx.clip();
+    let _ = ctx.translate(x_offset, 0.0);
+    draw_zc_rate(
+        ctx,
+        bins,
+        bin_duration,
+        total_duration,
+        scroll_offset,
+        zoom,
+        time_resolution,
+        segment_width,
+        canvas_height,
+        selection,
+        max_freq_khz,
+    );
+    ctx.restore();
 }

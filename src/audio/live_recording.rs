@@ -318,6 +318,8 @@ pub(crate) fn finalize_live_recording(samples: Vec<f32>, sample_rate: u32, state
 
     if samples.is_empty() {
         log::warn!("Empty recording, removing live file");
+        state.annotation_store.update(|store| store.remove(file_index));
+        state.pulse_store.update(|store| store.remove(file_index));
         state.files.update(|files| {
             if file_index < files.len() {
                 files.remove(file_index);

@@ -1,6 +1,7 @@
 pub(crate) mod file_groups;
 mod files_panel;
 mod config_panel;
+mod project_panel;
 pub mod settings_panel;
 pub mod analysis;
 pub mod metadata_panel;
@@ -17,10 +18,11 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use js_sys;
 use std::{cell::RefCell, rc::Rc};
-use crate::state::AppState;
+use crate::state::{AppState, LeftSidebarTab};
 
 use files_panel::FilesPanel;
 use config_panel::ConfigPanel;
+use project_panel::ProjectPanel;
 pub(crate) use settings_panel::{SpectrogramSettingsPanel, SelectionPanel};
 pub(crate) use analysis::AnalysisPanel as SidebarAnalysisPanel;
 pub(crate) use metadata_panel::MetadataPanel;
@@ -122,40 +124,36 @@ pub fn FileSidebar() -> impl IntoView {
                 } else {
                     None
                 }}
-                <div
-                    class=move || if state.settings_page_open.get() {
-                        "sidebar-header-label clickable"
-                    } else {
-                        "sidebar-header-label"
+                {[LeftSidebarTab::Files, LeftSidebarTab::Project, LeftSidebarTab::App].into_iter().map(|tab| {
+                    let label = tab.label();
+                    let icon = match tab {
+                        LeftSidebarTab::Files => None,
+                        LeftSidebarTab::Project => Some("\u{2699}"),
+                        LeftSidebarTab::App => Some("\u{2630}"),
+                    };
+                    view! {
+                        <button
+                            class=move || if state.left_sidebar_tab.get() == tab {
+                                "sidebar-tab active"
+                            } else {
+                                "sidebar-tab"
+                            }
+                            on:click=move |_| {
+                                state.left_sidebar_tab.set(tab);
+                            }
+                            title=label
+                        >
+                            {icon.map(|symbol| view! { <span class="sidebar-tab-icon">{symbol}</span> })}
+                            <span class="sidebar-tab-label">{label}</span>
+                        </button>
                     }
-                    on:click=move |_| {
-                        if state.settings_page_open.get() {
-                            state.settings_page_open.set(false);
-                        }
-                    }
-                    title=move || if state.settings_page_open.get() { "Back to files" } else { "" }
-                >
-                    {move || if state.settings_page_open.get() { "Settings" } else { "Files" }}
-                </div>
-                <button
-                    class=move || if state.settings_page_open.get() {
-                        "sidebar-settings-btn active"
-                    } else {
-                        "sidebar-settings-btn"
-                    }
-                    on:click=move |_| {
-                        state.settings_page_open.update(|open| *open = !*open);
-                    }
-                    title=move || if state.settings_page_open.get() { "Back to files" } else { "Settings" }
-                >
-                    {"\u{2699}"}
-                </button>
+                }).collect::<Vec<_>>()}
             </div>
             {move || {
-                if state.settings_page_open.get() {
-                    view! { <ConfigPanel /> }.into_any()
-                } else {
-                    view! { <FilesPanel /> }.into_any()
+                match state.left_sidebar_tab.get() {
+                    LeftSidebarTab::Files => view! { <FilesPanel /> }.into_any(),
+                    LeftSidebarTab::Project => view! { <ProjectPanel /> }.into_any(),
+                    LeftSidebarTab::App => view! { <ConfigPanel /> }.into_any(),
                 }
             }}
             {if !is_mobile {

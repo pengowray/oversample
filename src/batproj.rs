@@ -114,8 +114,38 @@ fn source_path_for_file(file: &LoadedFile, set: &AnnotationSet) -> Option<String
     })
 }
 
-fn project_file_metadata_from_project(project: &BatProject) -> Vec<ActiveProjectFileMetadata> {
-    project.files.iter().map(|file| ActiveProjectFileMetadata {
+fn project_file_from_loaded_file(
+    state: AppState,
+    idx: usize,
+    file: &LoadedFile,
+    existing_entry_id: Option<String>,
+    existing_date_override_epoch_ms: Option<f64>,
+    existing_date_adjust_secs: Option<f64>,
+) -> BatProjectFile {
+    let files = state.files.get_untracked();
+    let groups = compute_file_groupings_for_state(state, &files);
+    let store = state.annotation_store.get_untracked();
+    let set = annotation_set_for_file(
+        file,
+        store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
+    );
+    let grouping = groups.get(idx).cloned().unwrap_or_default();
+    BatProjectFile {
+        entry_id: existing_entry_id.unwrap_or_else(generate_uuid),
+        annotation_set: set.clone(),
+        source_path: source_path_for_file(file, &set),
+        date_override_epoch_ms: existing_date_override_epoch_ms,
+        date_adjust_secs: existing_date_adjust_secs,
+        sequence_family: grouping.sequence.as_ref().map(|s| s.family_key.clone()),
+        sequence_index: grouping.sequence.as_ref().map(|s| s.member_index),
+        gap_from_previous_secs: grouping.sequence.as_ref().and_then(|s| s.gap_from_previous_secs),
+        track_label: grouping.track.as_ref().map(|t| t.label.clone()),
+        recording_key: grouping.recording_key.clone(),
+    }
+}
+
+fn project_file_metadata_from_files(files: &[BatProjectFile]) -> Vec<ActiveProjectFileMetadata> {
+    files.iter().map(|file| ActiveProjectFileMetadata {
         entry_id: file.entry_id.clone(),
         file_identity: file.annotation_set.file_identity.clone(),
         date_override_epoch_ms: file.date_override_epoch_ms,
@@ -140,28 +170,10 @@ fn match_project_metadata_by_identity<'a>(
     best.map(|(entry, _)| entry)
 }
 
-fn match_project_metadata_index(
-    metadata: &[ActiveProjectFileMetadata],
-    identity: &FileIdentity,
-) -> Option<usize> {
-    match_project_metadata_by_identity(metadata, identity)
-        .and_then(|entry| metadata.iter().position(|candidate| candidate.entry_id == entry.entry_id))
-}
-
-fn loaded_project_file_metadata(state: AppState) -> Vec<ActiveProjectFileMetadata> {
+fn project_files_from_loaded_files(state: AppState) -> Vec<BatProjectFile> {
     let files = state.files.get_untracked();
-    let store = state.annotation_store.get_untracked();
     files.iter().enumerate().map(|(idx, file)| {
-        let set = annotation_set_for_file(
-            file,
-            store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
-        );
-        ActiveProjectFileMetadata {
-            entry_id: generate_uuid(),
-            file_identity: set.file_identity,
-            date_override_epoch_ms: None,
-            date_adjust_secs: None,
-        }
+        project_file_from_loaded_file(state, idx, file, None, None, None)
     }).collect()
 }
 
@@ -265,7 +277,8 @@ pub fn active_project_key(state: AppState) -> Option<String> {
 
 pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
     let files = state.files.get_untracked();
-    if files.is_empty() {
+    let has_active_project = active_project_key(state).is_some();
+    if files.is_empty() && !has_active_project {
         return Err("No files loaded".to_string());
     }
 
@@ -274,29 +287,25 @@ pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
         project.shared_settings = shared;
     }
     project.merge_log = state.current_project_merge_log.get_untracked();
-    let groups = compute_file_groupings_for_state(state, &files);
-    let store = state.annotation_store.get_untracked();
-    let existing_metadata = state.current_project_file_metadata.get_untracked();
-
-    for (idx, file) in files.iter().enumerate() {
-        let set = annotation_set_for_file(
-            file,
-            store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
-        );
-        let grouping = groups.get(idx).cloned().unwrap_or_default();
-        let metadata = match_project_metadata_by_identity(&existing_metadata, &set.file_identity);
-        project.files.push(BatProjectFile {
-            entry_id: metadata.map(|entry| entry.entry_id.clone()).unwrap_or_else(generate_uuid),
-            annotation_set: set.clone(),
-            source_path: source_path_for_file(file, &set),
-            date_override_epoch_ms: metadata.and_then(|entry| entry.date_override_epoch_ms),
-            date_adjust_secs: metadata.and_then(|entry| entry.date_adjust_secs),
-            sequence_family: grouping.sequence.as_ref().map(|s| s.family_key.clone()),
-            sequence_index: grouping.sequence.as_ref().map(|s| s.member_index),
-            gap_from_previous_secs: grouping.sequence.as_ref().and_then(|s| s.gap_from_previous_secs),
-            track_label: grouping.track.as_ref().map(|t| t.label.clone()),
-            recording_key: grouping.recording_key.clone(),
-        });
+    let active_files = state.current_project_files.get_untracked();
+    if active_files.is_empty() {
+        project.files = project_files_from_loaded_files(state);
+    } else {
+        project.files = active_files.iter().map(|project_file| {
+            match match_project_file_index(state, project_file)
+                .and_then(|idx| files.get(idx).map(|file| (idx, file)))
+            {
+                Some((idx, file)) => project_file_from_loaded_file(
+                    state,
+                    idx,
+                    file,
+                    Some(project_file.entry_id.clone()),
+                    project_file.date_override_epoch_ms,
+                    project_file.date_adjust_secs,
+                ),
+                None => project_file.clone(),
+            }
+        }).collect();
     }
 
     project.touch();
@@ -309,13 +318,14 @@ pub fn set_active_project(
     key: Option<String>,
     shared_settings: Option<BatProjectSharedSettings>,
     merge_log: Vec<BatProjectMergeLogEntry>,
-    file_metadata: Vec<ActiveProjectFileMetadata>,
+    project_files: Vec<BatProjectFile>,
 ) {
     state.current_project_name.set(name);
     state.current_project_key.set(key);
     state.current_project_shared_settings.set(shared_settings);
     state.current_project_merge_log.set(merge_log);
-    state.current_project_file_metadata.set(file_metadata);
+    state.current_project_files.set(project_files.clone());
+    state.current_project_file_metadata.set(project_file_metadata_from_files(&project_files));
 }
 
 pub fn append_active_project_log(
@@ -350,22 +360,106 @@ fn update_current_file_project_metadata(
         .cloned()
         .ok_or_else(|| "Current file is no longer loaded".to_string())?;
     let identity = fallback_identity(&file);
-    let current_metadata = state.current_project_file_metadata.get_untracked();
-    let existing_index = match_project_metadata_index(&current_metadata, &identity);
-    state.current_project_file_metadata.update(|entries| {
+    let current_files = state.current_project_files.get_untracked();
+    let existing_index = current_files.iter().position(|entry| {
+        entry.annotation_set.file_identity.match_confidence(&identity) > crate::annotations::MatchConfidence::None
+    });
+    state.current_project_files.update(|entries| {
         if let Some(index) = existing_index {
-            mutator(&mut entries[index]);
+            let entry = &mut entries[index];
+            let mut metadata = ActiveProjectFileMetadata {
+                entry_id: entry.entry_id.clone(),
+                file_identity: entry.annotation_set.file_identity.clone(),
+                date_override_epoch_ms: entry.date_override_epoch_ms,
+                date_adjust_secs: entry.date_adjust_secs,
+            };
+            mutator(&mut metadata);
+            entry.date_override_epoch_ms = metadata.date_override_epoch_ms;
+            entry.date_adjust_secs = metadata.date_adjust_secs;
         } else {
-            let mut entry = ActiveProjectFileMetadata {
+            let mut metadata = ActiveProjectFileMetadata {
                 entry_id: generate_uuid(),
-                file_identity: identity,
+                file_identity: identity.clone(),
                 date_override_epoch_ms: None,
                 date_adjust_secs: None,
             };
-            mutator(&mut entry);
-            entries.push(entry);
+            mutator(&mut metadata);
+            entries.push(project_file_from_loaded_file(
+                state,
+                idx,
+                &file,
+                Some(metadata.entry_id),
+                metadata.date_override_epoch_ms,
+                metadata.date_adjust_secs,
+            ));
         }
     });
+    let project_files = state.current_project_files.get_untracked();
+    state.current_project_file_metadata.set(project_file_metadata_from_files(&project_files));
+    save_active_project_snapshot(state);
+    Ok(())
+}
+
+pub fn current_file_in_active_project(state: AppState) -> bool {
+    let Some(idx) = state.current_file_index.get_untracked() else {
+        return false;
+    };
+    let files = state.files.get_untracked();
+    let Some(file) = files.get(idx) else {
+        return false;
+    };
+    let identity = fallback_identity(file);
+    state.current_project_files.get_untracked().iter().any(|entry| {
+        entry.annotation_set.file_identity.match_confidence(&identity) > crate::annotations::MatchConfidence::None
+    })
+}
+
+pub fn add_current_file_to_active_project(state: AppState) -> Result<(), String> {
+    if active_project_key(state).is_none() {
+        return Err("No active project".to_string());
+    }
+    if current_file_in_active_project(state) {
+        return Ok(());
+    }
+    let idx = state.current_file_index.get_untracked().ok_or_else(|| "No file selected".to_string())?;
+    let files = state.files.get_untracked();
+    let file = files.get(idx).ok_or_else(|| "Current file is no longer loaded".to_string())?;
+    state.current_project_files.update(|entries| {
+        entries.push(project_file_from_loaded_file(state, idx, file, None, None, None));
+    });
+    let project_files = state.current_project_files.get_untracked();
+    state.current_project_file_metadata.set(project_file_metadata_from_files(&project_files));
+    append_active_project_log(
+        state,
+        "project-file-added",
+        None,
+        Some(format!("Added {} to the active project", file.name)),
+    );
+    save_active_project_snapshot(state);
+    Ok(())
+}
+
+pub fn remove_current_file_from_active_project(state: AppState) -> Result<(), String> {
+    if active_project_key(state).is_none() {
+        return Err("No active project".to_string());
+    }
+    let idx = state.current_file_index.get_untracked().ok_or_else(|| "No file selected".to_string())?;
+    let files = state.files.get_untracked();
+    let file = files.get(idx).ok_or_else(|| "Current file is no longer loaded".to_string())?;
+    let identity = fallback_identity(file);
+    state.current_project_files.update(|entries| {
+        entries.retain(|entry| {
+            entry.annotation_set.file_identity.match_confidence(&identity) == crate::annotations::MatchConfidence::None
+        });
+    });
+    let project_files = state.current_project_files.get_untracked();
+    state.current_project_file_metadata.set(project_file_metadata_from_files(&project_files));
+    append_active_project_log(
+        state,
+        "project-file-removed",
+        None,
+        Some(format!("Removed {} from the active project", file.name)),
+    );
     save_active_project_snapshot(state);
     Ok(())
 }
@@ -483,7 +577,7 @@ pub async fn load_annotations_from_active_project(
                 Some(project_key),
                 Some(project.shared_settings.clone()),
                 project.merge_log.clone(),
-                project_file_metadata_from_project(&project),
+                project.files.clone(),
             );
         }
     }
@@ -657,7 +751,7 @@ pub fn start_project_from_loaded_files(state: AppState) {
             source: None,
             note: Some("Created from currently loaded files".to_string()),
         }],
-        loaded_project_file_metadata(state),
+        project_files_from_loaded_files(state),
     );
     save_active_project_snapshot(state);
     state.show_info_toast(format!("Project started: {name}"));
@@ -793,7 +887,7 @@ pub fn apply_imported_project(
         project_key,
         Some(project.shared_settings.clone()),
         project.merge_log.clone(),
-        project_file_metadata_from_project(&project),
+        project.files.clone(),
     );
     save_active_project_snapshot(state);
 

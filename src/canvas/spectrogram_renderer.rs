@@ -15,8 +15,10 @@ pub use crate::canvas::flow::{FlowAlgo, FlowData, compute_flow_data, composite_f
 pub use crate::canvas::overlays::{
     FreqShiftMode, FreqMarkerState,
     draw_freq_markers, draw_time_markers, draw_ff_overlay, draw_het_overlay,
-    draw_pulses, draw_selection, draw_harmonic_shadows, draw_filter_overlay,
-    pixel_to_time_freq, draw_notch_bands, draw_tile_debug_overlay, draw_annotations,
+    draw_pulses, draw_pulses_shifted, draw_selection, draw_selection_shifted,
+    draw_harmonic_shadows, draw_harmonic_shadows_shifted, draw_filter_overlay,
+    pixel_to_time_freq, draw_notch_bands, draw_tile_debug_overlay,
+    draw_annotations, draw_annotations_shifted,
 };
 
 /// Pre-rendered spectrogram image data.
@@ -422,6 +424,35 @@ pub fn blit_preview_as_background(
     );
 }
 
+pub fn blit_preview_as_background_segment(
+    ctx: &CanvasRenderingContext2d,
+    preview: &PreviewImage,
+    scroll_offset: f64,
+    visible_time: f64,
+    total_duration: f64,
+    freq_crop_lo: f64,
+    freq_crop_hi: f64,
+    colormap: ColormapMode,
+    x_offset: f64,
+    segment_width: f64,
+    canvas_height: f64,
+    alpha: f64,
+) {
+    draw_segment_canvas(ctx, x_offset, segment_width, canvas_height, alpha, |tmp, tmp_ctx| {
+        blit_preview_as_background(
+            tmp_ctx,
+            preview,
+            tmp,
+            scroll_offset,
+            visible_time,
+            total_duration,
+            freq_crop_lo,
+            freq_crop_hi,
+            colormap,
+        );
+    });
+}
+
 // ── Tile-based rendering ─────────────────────────────────────────────────────
 
 use crate::canvas::tile_cache::{self, TILE_COLS};
@@ -431,6 +462,9 @@ thread_local! {
     /// Reusable off-screen canvas for blitting tile ImageData.
     /// Avoids creating a new canvas element every frame for each tile.
     static TMP_CANVAS: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> =
+        const { RefCell::new(None) };
+    /// Dedicated off-screen canvas for stitched sequence spans.
+    static SEGMENT_CANVAS: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> =
         const { RefCell::new(None) };
 }
 
@@ -453,6 +487,60 @@ fn get_tmp_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingC
         *slot = Some((c.clone(), ctx.clone()));
         Some((c, ctx))
     })
+}
+
+fn get_segment_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+    SEGMENT_CANVAS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((ref c, ref ctx)) = *slot {
+            if c.width() >= w && c.height() >= h {
+                c.set_width(w);
+                c.set_height(h);
+                return Some((c.clone(), ctx.clone()));
+            }
+        }
+        let doc = web_sys::window()?.document()?;
+        let c = doc.create_element("canvas").ok()?
+            .dyn_into::<HtmlCanvasElement>().ok()?;
+        c.set_width(w);
+        c.set_height(h);
+        let ctx = c.get_context("2d").ok()??.dyn_into::<CanvasRenderingContext2d>().ok()?;
+        *slot = Some((c.clone(), ctx.clone()));
+        Some((c, ctx))
+    })
+}
+
+fn draw_segment_canvas(
+    ctx: &CanvasRenderingContext2d,
+    x_offset: f64,
+    segment_width: f64,
+    canvas_height: f64,
+    alpha: f64,
+    draw_fn: impl FnOnce(&HtmlCanvasElement, &CanvasRenderingContext2d),
+) {
+    if segment_width <= 0.5 || canvas_height <= 0.5 {
+        return;
+    }
+    let seg_w = segment_width.ceil().max(1.0) as u32;
+    let seg_h = canvas_height.ceil().max(1.0) as u32;
+    let Some((tmp, tmp_ctx)) = get_segment_canvas(seg_w, seg_h) else { return; };
+    tmp_ctx.set_fill_style_str("#000");
+    tmp_ctx.fill_rect(0.0, 0.0, seg_w as f64, seg_h as f64);
+    draw_fn(&tmp, &tmp_ctx);
+    ctx.save();
+    ctx.set_global_alpha(alpha);
+    let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+        &tmp,
+        0.0,
+        0.0,
+        seg_w as f64,
+        seg_h as f64,
+        x_offset,
+        0.0,
+        segment_width,
+        canvas_height,
+    );
+    ctx.restore();
 }
 
 /// Apply a colormap LUT to greyscale RGBA pixels in-place.
@@ -658,6 +746,51 @@ pub fn blit_tiles_viewport(
     any_drawn || preview.is_some()
 }
 
+pub fn blit_tiles_viewport_segment(
+    ctx: &CanvasRenderingContext2d,
+    file_idx: usize,
+    total_cols: usize,
+    scroll_col: f64,
+    zoom: f64,
+    freq_crop_lo: f64,
+    freq_crop_hi: f64,
+    colormap: ColormapMode,
+    display_settings: &SpectDisplaySettings,
+    freq_adjustments: Option<&[f32]>,
+    preview: Option<&PreviewImage>,
+    scroll_offset: f64,
+    visible_time: f64,
+    total_duration: f64,
+    tile_source: TileSource,
+    x_offset: f64,
+    segment_width: f64,
+    canvas_height: f64,
+    alpha: f64,
+) -> bool {
+    let mut drawn = false;
+    draw_segment_canvas(ctx, x_offset, segment_width, canvas_height, alpha, |tmp, tmp_ctx| {
+        drawn = blit_tiles_viewport(
+            tmp_ctx,
+            tmp,
+            file_idx,
+            total_cols,
+            scroll_col,
+            zoom,
+            freq_crop_lo,
+            freq_crop_hi,
+            colormap,
+            display_settings,
+            freq_adjustments,
+            preview,
+            scroll_offset,
+            visible_time,
+            total_duration,
+            tile_source,
+        );
+    });
+    drawn
+}
+
 /// Blit flow tiles from the flow tile cache (MV_CACHE).
 ///
 /// Flow tiles store already-colored RGBA pixels (2D colormap pre-applied),
@@ -804,6 +937,88 @@ pub fn blit_flow_tiles_viewport(
     );
 
     any_drawn || preview.is_some()
+}
+
+pub fn blit_flow_tiles_viewport_segment(
+    ctx: &CanvasRenderingContext2d,
+    file_idx: usize,
+    total_cols: usize,
+    scroll_col: f64,
+    zoom: f64,
+    freq_crop_lo: f64,
+    freq_crop_hi: f64,
+    display_settings: &SpectDisplaySettings,
+    freq_adjustments: Option<&[f32]>,
+    intensity_gate: f32,
+    flow_gate: f32,
+    opacity: f32,
+    shift_gain: f32,
+    color_gamma: f32,
+    algo: FlowAlgo,
+    scheme: FlowColorScheme,
+    preview: Option<&PreviewImage>,
+    scroll_offset: f64,
+    visible_time: f64,
+    total_duration: f64,
+    x_offset: f64,
+    segment_width: f64,
+    canvas_height: f64,
+    alpha: f64,
+) -> bool {
+    let mut drawn = false;
+    draw_segment_canvas(ctx, x_offset, segment_width, canvas_height, alpha, |tmp, tmp_ctx| {
+        drawn = blit_flow_tiles_viewport(
+            tmp_ctx,
+            tmp,
+            file_idx,
+            total_cols,
+            scroll_col,
+            zoom,
+            freq_crop_lo,
+            freq_crop_hi,
+            display_settings,
+            freq_adjustments,
+            intensity_gate,
+            flow_gate,
+            opacity,
+            shift_gain,
+            color_gamma,
+            algo,
+            scheme,
+            preview,
+            scroll_offset,
+            visible_time,
+            total_duration,
+        );
+    });
+    drawn
+}
+
+pub fn blit_viewport_segment(
+    ctx: &CanvasRenderingContext2d,
+    pre_rendered: &PreRendered,
+    scroll_col: f64,
+    zoom: f64,
+    freq_crop_lo: f64,
+    freq_crop_hi: f64,
+    colormap: ColormapMode,
+    x_offset: f64,
+    segment_width: f64,
+    canvas_height: f64,
+    alpha: f64,
+) {
+    draw_segment_canvas(ctx, x_offset, segment_width, canvas_height, alpha, |tmp, tmp_ctx| {
+        blit_viewport(
+            tmp_ctx,
+            pre_rendered,
+            tmp,
+            scroll_col,
+            zoom,
+            freq_crop_lo,
+            freq_crop_hi,
+            colormap,
+        );
+    });
 }
 
 /// Compute RGB for a chromagram flow pixel.
