@@ -507,29 +507,32 @@ impl ChromaColormap {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum FileSortMode {
     #[default]
+    GroupedThenAdded,
     AddOrder,
     ByName,
     ByDate,
+    ByDateGrouped,
     ByMetadataDate,
-    Grouped,
 }
 
 impl FileSortMode {
     pub const ALL: &[FileSortMode] = &[
+        Self::GroupedThenAdded,
         Self::AddOrder,
         Self::ByName,
         Self::ByDate,
+        Self::ByDateGrouped,
         Self::ByMetadataDate,
-        Self::Grouped,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::GroupedThenAdded => "Grouped then added",
             Self::AddOrder => "Added",
             Self::ByName => "Name",
             Self::ByDate => "Date",
+            Self::ByDateGrouped => "By date, grouped",
             Self::ByMetadataDate => "Meta date",
-            Self::Grouped => "Grouped",
         }
     }
 }

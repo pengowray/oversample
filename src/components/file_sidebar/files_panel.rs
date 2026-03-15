@@ -6,6 +6,7 @@ use crate::audio::playback;
 use crate::audio::microphone;
 use crate::audio::streaming_source;
 use crate::canvas::tile_cache;
+use crate::format_time;
 use crate::state::{AppState, FileSortMode, LoadedFile};
 use crate::types::PreviewImage;
 
@@ -202,11 +203,11 @@ pub(super) fn FilesPanel() -> impl IntoView {
                 } else {
                     let is_tauri = state.is_tauri;
                     let names: Vec<String> = file_vec.iter().map(|f| f.name.clone()).collect();
-                    let groups = file_groups::compute_file_groups(&names);
+                    let groups = file_groups::compute_file_groupings(&file_vec);
                     let active_group_key: Option<String> = current_idx.get()
                         .and_then(|idx| groups.get(idx))
-                        .and_then(|g| g.as_ref())
-                        .map(|ti| ti.group_key.clone());
+                        .and_then(|g| g.highlight_group_key())
+                        .map(|key| key.to_string());
 
                     // Compute sorted display order
                     let sort_mode = state.file_sort_mode.get();
@@ -219,9 +220,14 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         let sr = f.audio.sample_rate;
                         let preview = f.preview.clone();
                         let is_rec = f.is_recording;
-                        let track_badge = groups.get(i).cloned().flatten();
-                        let is_group_highlighted = track_badge.as_ref()
-                            .map(|ti| Some(&ti.group_key) == active_group_key.as_ref())
+                        let grouping = groups.get(i).cloned().unwrap_or_default();
+                        let track_badge = grouping.track.clone();
+                        let gap_badge = grouping.sequence.as_ref()
+                            .and_then(|seq| seq.gap_from_previous_secs)
+                            .filter(|gap| gap.abs() > 0.05)
+                            .map(|gap| format!("+{}", format_time::format_duration(gap, 1)));
+                        let is_group_highlighted = grouping.highlight_group_key()
+                            .map(|key| Some(key) == active_group_key.as_deref())
                             .unwrap_or(false);
                         let is_streaming = streaming_source::is_streaming(f.audio.source.as_ref());
                         let is_active = move || current_idx.get() == Some(i);
@@ -292,6 +298,14 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                                 "file-badge file-badge-track"
                                             };
                                             view! { <span class=cls>{format!("[{}]", ti.label)}</span> }
+                                        })}
+                                        {gap_badge.map(|gap| {
+                                            let cls = if is_group_highlighted {
+                                                "file-badge file-badge-gap highlighted"
+                                            } else {
+                                                "file-badge file-badge-gap"
+                                            };
+                                            view! { <span class=cls title="Gap since previous sequential file of the same track type">{gap}</span> }
                                         })}
                                         {if is_streaming {
                                             Some(view! { <span class="file-badge file-badge-streaming" title="Streaming (large file)">"[~]"</span> })
@@ -458,10 +472,52 @@ fn compute_sorted_indices(
     files: &[LoadedFile],
     mode: FileSortMode,
     names: &[String],
-    groups: &[Option<file_groups::TrackInfo>],
+    groups: &[file_groups::FileGrouping],
 ) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..files.len()).collect();
+
+    let mut cluster_anchor_add_order: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cluster_anchor_date: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for (idx, file) in files.iter().enumerate() {
+        let cluster_key = groups.get(idx)
+            .and_then(|g| g.recording_key.clone())
+            .unwrap_or_else(|| format!("file:{idx}"));
+        cluster_anchor_add_order
+            .entry(cluster_key.clone())
+            .and_modify(|cur| *cur = (*cur).min(file.add_order))
+            .or_insert(file.add_order);
+        let date_key = file.recording_start_epoch_ms().or(file.last_modified_ms).unwrap_or(f64::MAX);
+        cluster_anchor_date
+            .entry(cluster_key)
+            .and_modify(|cur| *cur = cur.min(date_key))
+            .or_insert(date_key);
+    }
+
+    let track_sort_key = |idx: usize| -> (u8, String) {
+        match groups.get(idx).and_then(|g| g.track.as_ref()) {
+            Some(track) => (0, track.label.clone()),
+            None => (1, names[idx].to_lowercase()),
+        }
+    };
+
     match mode {
+        FileSortMode::GroupedThenAdded => {
+            indices.sort_by(|&a, &b| {
+                let cluster_a = groups.get(a)
+                    .and_then(|g| g.recording_key.clone())
+                    .unwrap_or_else(|| format!("file:{a}"));
+                let cluster_b = groups.get(b)
+                    .and_then(|g| g.recording_key.clone())
+                    .unwrap_or_else(|| format!("file:{b}"));
+                cluster_anchor_add_order[&cluster_a]
+                    .cmp(&cluster_anchor_add_order[&cluster_b])
+                    .then_with(|| {
+                        groups[a].recording_number.cmp(&groups[b].recording_number)
+                    })
+                    .then_with(|| track_sort_key(a).cmp(&track_sort_key(b)))
+                    .then_with(|| names[a].to_lowercase().cmp(&names[b].to_lowercase()))
+            });
+        }
         FileSortMode::AddOrder => {
             indices.sort_by_key(|&i| files[i].add_order);
         }
@@ -477,6 +533,22 @@ fn compute_sorted_indices(
                 da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
             });
         }
+        FileSortMode::ByDateGrouped => {
+            indices.sort_by(|&a, &b| {
+                let cluster_a = groups.get(a)
+                    .and_then(|g| g.recording_key.clone())
+                    .unwrap_or_else(|| format!("file:{a}"));
+                let cluster_b = groups.get(b)
+                    .and_then(|g| g.recording_key.clone())
+                    .unwrap_or_else(|| format!("file:{b}"));
+                cluster_anchor_date[&cluster_a]
+                    .partial_cmp(&cluster_anchor_date[&cluster_b])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| groups[a].recording_number.cmp(&groups[b].recording_number))
+                    .then_with(|| track_sort_key(a).cmp(&track_sort_key(b)))
+                    .then_with(|| names[a].to_lowercase().cmp(&names[b].to_lowercase()))
+            });
+        }
         FileSortMode::ByMetadataDate => {
             indices.sort_by(|&a, &b| {
                 let ta = guano_timestamp(&files[a]).unwrap_or_default();
@@ -484,20 +556,7 @@ fn compute_sorted_indices(
                 ta.cmp(&tb)
             });
         }
-        FileSortMode::Grouped => {
-            indices.sort_by(|&a, &b| {
-                let ga = groups[a].as_ref().map(|ti| (&ti.group_key, &ti.label));
-                let gb = groups[b].as_ref().map(|ti| (&ti.group_key, &ti.label));
-                match (ga, gb) {
-                    (Some((gk_a, l_a)), Some((gk_b, l_b))) => {
-                        gk_a.cmp(gk_b).then_with(|| l_a.cmp(l_b))
-                    }
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => names[a].to_lowercase().cmp(&names[b].to_lowercase()),
-                }
-            });
-        }
     }
+
     indices
 }

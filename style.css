@@ -2186,6 +2186,18 @@ body.sidebar-resizing {
     color: #adf;
     background: #255080;
 }
+.file-badge-gap {
+    color: #8da66d;
+    background: #1d2416;
+}
+.file-badge-gap.highlighted {
+    color: #d5f0a6;
+    background: #314020;
+}
+.file-item.active .file-badge-gap {
+    color: #e5f7be;
+    background: #40552a;
+}
 .file-badge-streaming {
     color: #a90;
     background: #221800;

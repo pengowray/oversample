@@ -425,14 +425,16 @@ pub fn App() -> impl IntoView {
                 };
 
                 // Save to the outgoing file and all files in its sequence group
-                let names: Vec<String> = state.files.get_untracked().iter().map(|f| f.name.clone()).collect();
-                let groups = crate::components::file_sidebar::file_groups::compute_file_groups(&names);
-                let group_key = groups.get(oi).and_then(|g| g.as_ref()).map(|ti| ti.group_key.clone());
+                let files_snapshot = state.files.get_untracked();
+                let groups = crate::components::file_sidebar::file_groups::compute_file_groupings(&files_snapshot);
+                let group_key = groups.get(oi)
+                    .and_then(|g| g.settings_group_key())
+                    .map(|key| key.to_string());
 
                 state.files.update(|files| {
                     for (i, file) in files.iter_mut().enumerate() {
                         let dominated = i == oi || group_key.as_ref().is_some_and(|gk| {
-                            groups.get(i).and_then(|g| g.as_ref()).map(|ti| &ti.group_key) == Some(gk)
+                            groups.get(i).and_then(|g| g.settings_group_key()) == Some(gk.as_str())
                         });
                         if dominated {
                             file.settings = settings.clone();
