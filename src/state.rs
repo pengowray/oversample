@@ -915,6 +915,9 @@ pub struct AppState {
     // Timeline display: show wall-clock time instead of file-relative time
     pub show_clock_time: RwSignal<bool>,
 
+    // Explicit sequence playback / timeline mode
+    pub sequence_mode_enabled: RwSignal<bool>,
+
     // Layered frequency focus stack
     pub focus_stack: RwSignal<crate::focus_stack::FocusStack>,
 }
@@ -1161,6 +1164,7 @@ impl AppState {
             bat_book_last_clicked_id: RwSignal::new(None),
             bat_book_auto_focus: RwSignal::new(true),
             show_clock_time: RwSignal::new(false),
+            sequence_mode_enabled: RwSignal::new(false),
             focus_stack: RwSignal::new(crate::focus_stack::FocusStack::new()),
         };
 

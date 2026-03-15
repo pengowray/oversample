@@ -486,8 +486,10 @@ pub fn Spectrogram() -> impl IntoView {
 
             // Time scale along the bottom edge
             {
-                let clock_cfg = state.current_file()
-                    .and_then(|f| f.recording_start_epoch_ms())
+                let sequence_timeline = crate::sequence_timeline::timeline_view_for_current(state);
+                let clock_cfg = sequence_timeline.as_ref()
+                    .and_then(|timeline| timeline.sequence_start_epoch_ms)
+                    .or_else(|| state.current_file().and_then(|f| f.recording_start_epoch_ms()))
                     .map(|ms| crate::canvas::time_markers::ClockTimeConfig {
                         recording_start_epoch_ms: ms,
                     });
@@ -496,13 +498,15 @@ pub fn Spectrogram() -> impl IntoView {
                 } else {
                     1.0
                 };
+                let marker_scroll = scroll + sequence_timeline.as_ref().map(|timeline| timeline.current_offset_secs).unwrap_or(0.0);
+                let marker_duration = sequence_timeline.as_ref().map(|timeline| timeline.total_duration_secs).unwrap_or(duration);
                 spectrogram_renderer::draw_time_markers(
                     &ctx,
-                    scroll,
+                    marker_scroll,
                     visible_time,
                     display_w as f64,
                     display_h as f64,
-                    duration,
+                    marker_duration,
                     clock_cfg,
                     state.show_clock_time.get(),
                     time_scale,

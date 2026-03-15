@@ -19,6 +19,14 @@ pub struct SequenceContext {
     pub current_member_pos: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct SequenceTimelineView {
+    pub sequence: SequenceContext,
+    pub current_offset_secs: f64,
+    pub total_duration_secs: f64,
+    pub sequence_start_epoch_ms: Option<f64>,
+}
+
 impl SequenceContext {
     pub fn current_member(&self) -> &SequenceMember {
         &self.members[self.current_member_pos]
@@ -36,6 +44,32 @@ impl SequenceContext {
 
     pub fn has_multiple_members(&self) -> bool {
         self.members.len() > 1
+    }
+
+    pub fn member_offsets_secs(&self) -> Vec<f64> {
+        let mut offsets = Vec::with_capacity(self.members.len());
+        let mut current = 0.0;
+        for (index, member) in self.members.iter().enumerate() {
+            offsets.push(current);
+            if let Some(next) = self.members.get(index + 1) {
+                current += member.duration_secs + next.gap_from_previous_secs.unwrap_or(0.0);
+            }
+        }
+        offsets
+    }
+
+    pub fn current_offset_secs(&self) -> f64 {
+        self.member_offsets_secs()
+            .get(self.current_member_pos)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    pub fn total_duration_secs(&self) -> f64 {
+        let offsets = self.member_offsets_secs();
+        self.members.last().zip(offsets.last())
+            .map(|(member, offset)| offset + member.duration_secs)
+            .unwrap_or(0.0)
     }
 }
 
@@ -118,4 +152,24 @@ pub fn draw_sequence_join_hints(
         let approx_x = (canvas_width - 92.0).max(6.0);
         let _ = ctx.fill_text(&label, approx_x, 4.0);
     }
+}
+
+pub fn timeline_view_for_current(state: AppState) -> Option<SequenceTimelineView> {
+    if !state.sequence_mode_enabled.get_untracked() {
+        return None;
+    }
+    let idx = state.current_file_index.get_untracked()?;
+    let files = state.files.get_untracked();
+    let sequence = sequence_for_file_index(state, &files, idx)?;
+    let current_file = files.get(idx)?;
+    let current_offset_secs = sequence.current_offset_secs();
+    let total_duration_secs = sequence.total_duration_secs();
+    let sequence_start_epoch_ms = crate::batproj::effective_recording_start_epoch_ms_for_file(state, current_file)
+        .map(|ms| ms - current_offset_secs * 1000.0);
+    Some(SequenceTimelineView {
+        sequence,
+        current_offset_secs,
+        total_duration_secs,
+        sequence_start_epoch_ms,
+    })
 }

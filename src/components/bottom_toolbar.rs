@@ -206,6 +206,24 @@ pub fn BottomToolbar() -> impl IntoView {
                             }
                         }
                     >"Selected \u{2014} Play selection"</button>
+                    <button
+                        class=move || {
+                            if state.sequence_mode_enabled.get() {
+                                "layer-panel-opt sel"
+                            } else {
+                                "layer-panel-opt"
+                            }
+                        }
+                        on:click=move |_| {
+                            state.sequence_mode_enabled.update(|enabled| *enabled = !*enabled);
+                        }
+                    >{move || {
+                        if state.sequence_mode_enabled.get() {
+                            "Sequence mode \u{2014} On".to_string()
+                        } else {
+                            "Sequence mode \u{2014} Off".to_string()
+                        }
+                    }}</button>
                 </ComboButton>
             })}
 

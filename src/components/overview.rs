@@ -415,17 +415,22 @@ pub fn OverviewPanel() -> impl IntoView {
 
         // Time markers along the bottom edge (full file duration)
         {
-            let clock_cfg = file.recording_start_epoch_ms()
+            let sequence_timeline = crate::sequence_timeline::timeline_view_for_current(state);
+            let clock_cfg = sequence_timeline.as_ref()
+                .and_then(|timeline| timeline.sequence_start_epoch_ms)
+                .or_else(|| file.recording_start_epoch_ms())
                 .map(|ms| crate::canvas::time_markers::ClockTimeConfig {
                     recording_start_epoch_ms: ms,
                 });
+            let marker_scroll = sequence_timeline.as_ref().map(|timeline| timeline.current_offset_secs).unwrap_or(0.0);
+            let marker_duration = sequence_timeline.as_ref().map(|timeline| timeline.total_duration_secs).unwrap_or(file.audio.duration_secs);
             crate::canvas::time_markers::draw_time_markers(
                 &ctx,
-                0.0,
+                marker_scroll,
                 file.audio.duration_secs,
                 w as f64,
                 h as f64,
-                file.audio.duration_secs,
+                marker_duration,
                 clock_cfg,
                 state.show_clock_time.get(),
                 1.0,

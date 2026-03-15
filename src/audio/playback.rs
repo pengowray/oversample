@@ -106,6 +106,9 @@ fn play_sequence_member(
     member_pos: usize,
     start_secs: f64,
 ) {
+    cancel_sequence_timer();
+    cancel_playhead();
+
     let Some(member) = sequence.members.get(member_pos).cloned() else {
         finish_playback(&state);
         return;
@@ -121,36 +124,38 @@ fn play_sequence_member(
 
     let gap_after_secs = sequence.members.get(member_pos + 1)
         .and_then(|next| next.gap_from_previous_secs)
-        .unwrap_or(0.0)
-        .max(0.0);
+        .unwrap_or(0.0);
     let has_next = member_pos + 1 < sequence.members.len();
+    if has_next {
+        let transition_ms = (((play_duration + gap_after_secs) / playback_speed) * 1000.0)
+            .max(0.0)
+            .round() as i32;
+        let state_for_timer = state;
+        let sequence_for_timer = sequence.clone();
+        let cb = wasm_bindgen::closure::Closure::once(move || {
+            play_sequence_member(state_for_timer, sequence_for_timer, member_pos + 1, 0.0);
+        });
+        let handle = web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                transition_ms,
+            )
+            .unwrap_or(0);
+        cb.forget();
+        SEQUENCE_TIMER.with(|t| {
+            *t.borrow_mut() = Some(handle);
+        });
+    }
+
     let state_for_complete = state;
-    let sequence_for_complete = sequence.clone();
     start_playhead(
         state,
         start_secs,
         play_duration,
         playback_speed,
         Some(Box::new(move || {
-            if has_next {
-                let delay_ms = ((gap_after_secs / playback_speed) * 1000.0).max(0.0).round() as i32;
-                let state_for_timer = state_for_complete;
-                let sequence_for_timer = sequence_for_complete.clone();
-                let cb = wasm_bindgen::closure::Closure::once(move || {
-                    play_sequence_member(state_for_timer, sequence_for_timer, member_pos + 1, 0.0);
-                });
-                let handle = web_sys::window()
-                    .unwrap()
-                    .set_timeout_with_callback_and_timeout_and_arguments_0(
-                        cb.as_ref().unchecked_ref(),
-                        delay_ms,
-                    )
-                    .unwrap_or(0);
-                cb.forget();
-                SEQUENCE_TIMER.with(|t| {
-                    *t.borrow_mut() = Some(handle);
-                });
-            } else {
+            if !has_next {
                 finish_playback(&state_for_complete);
             }
         })),
@@ -158,6 +163,9 @@ fn play_sequence_member(
 }
 
 fn try_play_sequence_from_current(state: &AppState, start_secs: f64, from_sequence_start: bool) -> bool {
+    if !state.sequence_mode_enabled.get_untracked() {
+        return false;
+    }
     if state.selection.get_untracked().is_some() {
         return false;
     }
