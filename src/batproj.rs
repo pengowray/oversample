@@ -1,0 +1,316 @@
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::JsCast;
+use leptos::prelude::{GetUntracked, Set, Update};
+
+use crate::annotations::{generate_uuid, now_iso8601, AnnotationSet, FileIdentity};
+use crate::components::file_sidebar::file_groups;
+use crate::state::{AppState, LoadedFile};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BatProjectSharedSettings {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sequence_gap_limit_secs: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BatProjectMergeLogEntry {
+    pub when: String,
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BatProjectFile {
+    pub entry_id: String,
+    pub annotation_set: AnnotationSet,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub date_override_epoch_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub date_adjust_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sequence_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sequence_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gap_from_previous_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub track_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub recording_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BatProject {
+    pub version: u32,
+    pub id: String,
+    #[serde(default)]
+    pub app_version: String,
+    pub created_at: String,
+    pub modified_at: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub shared_settings: BatProjectSharedSettings,
+    #[serde(default)]
+    pub merge_log: Vec<BatProjectMergeLogEntry>,
+    #[serde(default)]
+    pub files: Vec<BatProjectFile>,
+}
+
+impl BatProject {
+    pub fn new(name: Option<String>) -> Self {
+        let now = now_iso8601();
+        Self {
+            version: 1,
+            id: generate_uuid(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            created_at: now.clone(),
+            modified_at: now,
+            name,
+            shared_settings: BatProjectSharedSettings {
+                sequence_gap_limit_secs: Some(60.0),
+            },
+            merge_log: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    pub fn touch(&mut self) {
+        self.modified_at = now_iso8601();
+        self.app_version = env!("CARGO_PKG_VERSION").to_string();
+    }
+}
+
+fn fallback_identity(file: &LoadedFile) -> FileIdentity {
+    file.identity.clone().unwrap_or_else(|| crate::file_identity::identity_layer1(&file.name, 0))
+}
+
+fn annotation_set_for_file(file: &LoadedFile, set: Option<&AnnotationSet>) -> AnnotationSet {
+    set.cloned().unwrap_or_else(|| AnnotationSet::new_with_metadata(fallback_identity(file), &file.audio))
+}
+
+fn source_path_for_file(file: &LoadedFile, set: &AnnotationSet) -> Option<String> {
+    set.file_identity.file_path.clone().or_else(|| match file.file_handle.as_ref() {
+        Some(crate::audio::streaming_source::FileHandle::TauriPath(path)) => Some(path.clone()),
+        _ => None,
+    })
+}
+
+pub fn derive_project_name(state: AppState) -> String {
+    let files = state.files.get_untracked();
+    if files.is_empty() {
+        return format!("Project {}", now_iso8601().replace(':', "-"));
+    }
+    let groups = file_groups::compute_file_groupings(&files);
+    let mut recording_keys: Vec<String> = groups.iter().filter_map(|g| g.recording_key.clone()).collect();
+    recording_keys.sort();
+    recording_keys.dedup();
+    if recording_keys.len() == 1 {
+        return recording_keys.remove(0);
+    }
+    let first = &files[0];
+    if let Some((stem, _ext)) = first.name.rsplit_once('.') {
+        stem.to_string()
+    } else {
+        first.name.clone()
+    }
+}
+
+pub fn sanitize_project_key(name: &str) -> String {
+    let base: String = name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = base.trim_matches('_');
+    let safe = if trimmed.is_empty() { "project" } else { trimmed };
+    format!("{}.batproj", safe)
+}
+
+pub fn active_project_key(state: AppState) -> Option<String> {
+    state.current_project_key.get_untracked().or_else(|| {
+        state.current_project_name.get_untracked().map(|name| sanitize_project_key(&name))
+    })
+}
+
+pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
+    let files = state.files.get_untracked();
+    if files.is_empty() {
+        return Err("No files loaded".to_string());
+    }
+
+    let mut project = BatProject::new(state.current_project_name.get_untracked().or_else(|| Some(derive_project_name(state))));
+    let groups = file_groups::compute_file_groupings(&files);
+    let store = state.annotation_store.get_untracked();
+
+    for (idx, file) in files.iter().enumerate() {
+        let set = annotation_set_for_file(
+            file,
+            store.sets.get(idx).and_then(|entry: &Option<AnnotationSet>| entry.as_ref()),
+        );
+        let grouping = groups.get(idx).cloned().unwrap_or_default();
+        project.files.push(BatProjectFile {
+            entry_id: generate_uuid(),
+            annotation_set: set.clone(),
+            source_path: source_path_for_file(file, &set),
+            date_override_epoch_ms: None,
+            date_adjust_secs: None,
+            sequence_family: grouping.sequence.as_ref().map(|s| s.family_key.clone()),
+            sequence_index: grouping.sequence.as_ref().map(|s| s.member_index),
+            gap_from_previous_secs: grouping.sequence.as_ref().and_then(|s| s.gap_from_previous_secs),
+            track_label: grouping.track.as_ref().map(|t| t.label.clone()),
+            recording_key: grouping.recording_key.clone(),
+        });
+    }
+
+    project.touch();
+    Ok(project)
+}
+
+pub fn set_active_project(state: AppState, name: Option<String>, key: Option<String>) {
+    state.current_project_name.set(name);
+    state.current_project_key.set(key);
+}
+
+async fn persist_project_yaml(state: AppState, project_key: String, yaml: String) -> Result<(), String> {
+    if state.is_tauri {
+        crate::tauri_bridge::write_central_project(&project_key, &yaml).await
+    } else {
+        crate::opfs::save_project_to_opfs(&project_key, &yaml).await
+    }
+}
+
+pub fn save_active_project_snapshot(state: AppState) {
+    let Some(project_key) = active_project_key(state) else { return };
+    let Ok(project) = build_project_snapshot(state) else { return };
+    let Ok(yaml) = yaml_serde::to_string(&project) else { return };
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = persist_project_yaml(state, project_key, yaml).await {
+            log::warn!("Failed to save project: {e}");
+        }
+    });
+}
+
+pub fn start_project_from_loaded_files(state: AppState) {
+    if state.files.get_untracked().len() < 2 {
+        state.show_error_toast("Load at least two files to start a project");
+        return;
+    }
+    let name = derive_project_name(state);
+    let key = sanitize_project_key(&name);
+    set_active_project(state, Some(name.clone()), Some(key));
+    save_active_project_snapshot(state);
+    state.show_info_toast(format!("Project started: {name}"));
+}
+
+pub fn export_project(state: AppState) {
+    let mut project = match build_project_snapshot(state) {
+        Ok(project) => project,
+        Err(e) => {
+            state.show_error_toast(e);
+            return;
+        }
+    };
+    if project.name.is_none() {
+        project.name = Some(derive_project_name(state));
+    }
+
+    let yaml = match yaml_serde::to_string(&project) {
+        Ok(y) => y,
+        Err(e) => {
+            state.show_error_toast(format!("Serialize error: {e}"));
+            return;
+        }
+    };
+
+    let arr = js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(&yaml));
+    let Ok(blob) = web_sys::Blob::new_with_str_sequence(&arr) else { return };
+    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return };
+
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let a: web_sys::HtmlAnchorElement = doc.create_element("a").unwrap().unchecked_into();
+    a.set_href(&url);
+    let base_name = project.name.clone().unwrap_or_else(|| "project".to_string());
+    a.set_download(&sanitize_project_key(&base_name));
+    a.click();
+    let _ = web_sys::Url::revoke_object_url(&url);
+
+    state.show_info_toast("Project exported");
+}
+
+fn match_project_file_index(state: AppState, project_file: &BatProjectFile) -> Option<usize> {
+    let files = state.files.get_untracked();
+    let target = &project_file.annotation_set.file_identity;
+    let mut best: Option<(usize, crate::annotations::MatchConfidence)> = None;
+    for (idx, file) in files.iter().enumerate() {
+        let Some(ref identity) = file.identity else { continue };
+        let confidence = identity.match_confidence(target);
+        if confidence > crate::annotations::MatchConfidence::None {
+            match best {
+                Some((_, best_conf)) if confidence <= best_conf => {}
+                _ => best = Some((idx, confidence)),
+            }
+        }
+    }
+    best.map(|(idx, _)| idx).or_else(|| files.iter().position(|file| file.name == target.filename))
+}
+
+pub fn apply_imported_project(state: AppState, mut project: BatProject, project_key: Option<String>) {
+    let mut matched = 0usize;
+    for project_file in &project.files {
+        if let Some(idx) = match_project_file_index(state, project_file) {
+            matched += 1;
+            state.annotation_store.update(|store| {
+                store.ensure_len(idx + 1);
+                store.sets[idx] = Some(project_file.annotation_set.clone());
+            });
+        }
+    }
+
+    project.touch();
+    set_active_project(state, project.name.clone(), project_key);
+    save_active_project_snapshot(state);
+
+    let total = project.files.len();
+    if matched == 0 {
+        state.show_error_toast("Project imported, but none of its files match the currently loaded audio");
+    } else if matched < total {
+        state.show_info_toast(format!("Project imported for {matched}/{total} loaded files"));
+    } else {
+        state.show_info_toast("Project imported");
+    }
+}
+
+pub fn import_project(state: AppState) {
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let input: web_sys::HtmlInputElement = doc.create_element("input").unwrap().unchecked_into();
+    input.set_type("file");
+    input.set_attribute("accept", ".batproj,.yaml,.yml").unwrap();
+
+    let on_change = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        let target: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
+        let Some(file_list) = target.files() else { return };
+        let Some(file) = file_list.get(0) else { return };
+        let file_name = file.name();
+
+        let reader = web_sys::FileReader::new().unwrap();
+        let reader_clone = reader.clone();
+        let on_load = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+            let result = reader_clone.result().unwrap();
+            let text = result.as_string().unwrap_or_default();
+            match yaml_serde::from_str::<BatProject>(&text) {
+                Ok(project) => apply_imported_project(state, project, Some(file_name.clone())),
+                Err(e) => state.show_error_toast(format!("Project import error: {e}")),
+            }
+        });
+        reader.set_onload(Some(on_load.as_ref().unchecked_ref()));
+        on_load.forget();
+        reader.read_as_text(&file).unwrap();
+    });
+    input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+    on_change.forget();
+    input.click();
+}

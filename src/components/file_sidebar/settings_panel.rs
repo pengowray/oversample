@@ -487,6 +487,14 @@ fn AnnotationsList() -> impl IntoView {
         import_annotations(state);
     };
 
+    let on_project_export = move |_: web_sys::MouseEvent| {
+        crate::batproj::export_project(state);
+    };
+
+    let on_project_import = move |_: web_sys::MouseEvent| {
+        crate::batproj::import_project(state);
+    };
+
     let on_group = move |_: web_sys::MouseEvent| {
         group_selected(state);
     };
@@ -617,6 +625,28 @@ fn AnnotationsList() -> impl IntoView {
                 on:click=on_import
             >
                 "Import .batm"
+            </button>
+        </div>
+        <div class="setting-row" style="gap: 4px; align-items: center; padding: 0 8px; min-height: 18px; font-size: 11px; color: #8fa0b0;">
+            {move || state.current_project_name.get().map(|name| {
+                view! { <span>{format!("Project: {name}")}</span> }
+            })}
+        </div>
+        <div class="setting-row" style="gap: 4px;">
+            <button
+                class="sidebar-btn"
+                style="flex: 1;"
+                on:click=on_project_export
+                disabled=move || state.files.get().is_empty()
+            >
+                "Export .batproj"
+            </button>
+            <button
+                class="sidebar-btn"
+                style="flex: 1;"
+                on:click=on_project_import
+            >
+                "Import .batproj"
             </button>
         </div>
     }

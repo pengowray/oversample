@@ -324,6 +324,26 @@ fn write_central_annotations(app: tauri::AppHandle, file_key: String, yaml: Stri
     Ok(())
 }
 
+#[tauri::command]
+fn write_central_project(app: tauri::AppHandle, project_key: String, yaml: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("projects");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file_name = if project_key.ends_with(".batproj") {
+        project_key
+    } else {
+        format!("{}.batproj", project_key)
+    };
+    let path = dir.join(&file_name);
+    let tmp = dir.join(format!("{}.tmp", file_name));
+    std::fs::write(&tmp, &yaml).map_err(|e| format!("Failed to write project: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Failed to rename project: {e}"))?;
+    Ok(())
+}
+
 // ── Audio file decoding commands ─────────────────────────────────────
 
 #[tauri::command]
@@ -599,6 +619,7 @@ pub fn run() {
             write_sidecar,
             read_central_annotations,
             write_central_annotations,
+            write_central_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

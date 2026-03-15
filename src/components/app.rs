@@ -475,19 +475,20 @@ pub fn App() -> impl IntoView {
         });
     }
 
-    // Auto-save annotations to OPFS (browser) or sidecar (Tauri) when dirty.
-    if !state.is_tauri {
-        Effect::new(move |_| {
-            let dirty = state.annotations_dirty.get();
-            if !dirty { return; }
-            state.annotations_dirty.set(false);
-            let idx = match state.current_file_index.get_untracked() {
-                Some(i) => i,
-                None => return,
-            };
-            crate::opfs::save_annotations_to_opfs(state, idx);
-        });
-    }
+    // Auto-save browser sidecars and keep an active project file in sync.
+    Effect::new(move |_| {
+        let dirty = state.annotations_dirty.get();
+        if !dirty { return; }
+        state.annotations_dirty.set(false);
+        if !state.is_tauri {
+            if let Some(idx) = state.current_file_index.get_untracked() {
+                crate::opfs::save_annotations_to_opfs(state, idx);
+            }
+        }
+        if state.current_project_key.get_untracked().is_some() || state.current_project_name.get_untracked().is_some() {
+            crate::batproj::save_active_project_snapshot(state);
+        }
+    });
 
     // Global keyboard shortcut: Space = play/stop
     let state_kb = state.clone();

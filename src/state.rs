@@ -829,6 +829,8 @@ pub struct AppState {
     // Annotations
     pub annotation_store: RwSignal<AnnotationStore>,
     pub annotations_dirty: RwSignal<bool>,
+    pub current_project_name: RwSignal<Option<String>>,
+    pub current_project_key: RwSignal<Option<String>>,
     pub selected_annotation_ids: RwSignal<Vec<AnnotationId>>,
     /// Anchor for shift-click range selection in annotation tree.
     pub last_clicked_annotation_id: RwSignal<Option<AnnotationId>>,
@@ -945,7 +947,7 @@ impl AppState {
         let s = Self {
             files: RwSignal::new(Vec::new()),
             current_file_index: RwSignal::new(None),
-            file_sort_mode: RwSignal::new(FileSortMode::AddOrder),
+            file_sort_mode: RwSignal::new(FileSortMode::GroupedThenAdded),
             selection: RwSignal::new(None),
             playback_mode: RwSignal::new(PlaybackMode::Normal),
             het_frequency: RwSignal::new(45_000.0),
@@ -1099,6 +1101,8 @@ impl AppState {
 
             annotation_store: RwSignal::new(AnnotationStore::default()),
             annotations_dirty: RwSignal::new(false),
+            current_project_name: RwSignal::new(None),
+            current_project_key: RwSignal::new(None),
             selected_annotation_ids: RwSignal::new(Vec::new()),
             last_clicked_annotation_id: RwSignal::new(None),
             annotation_auto_focus: RwSignal::new(true),

@@ -3,9 +3,10 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemWritableFileStream, WritableStream};
 
 const OPFS_DIR: &str = "batmonic-annotations";
+const OPFS_PROJECTS_DIR: &str = "batmonic-projects";
 
 /// Get the OPFS batmonic-annotations directory, creating it if needed.
-async fn get_opfs_dir() -> Result<FileSystemDirectoryHandle, String> {
+async fn get_opfs_subdir(dir_name: &str) -> Result<FileSystemDirectoryHandle, String> {
     let window = web_sys::window().ok_or("no window")?;
     let navigator = window.navigator();
     let storage = navigator.storage();
@@ -17,11 +18,15 @@ async fn get_opfs_dir() -> Result<FileSystemDirectoryHandle, String> {
     let opts = web_sys::FileSystemGetDirectoryOptions::new();
     opts.set_create(true);
     let dir: FileSystemDirectoryHandle =
-        JsFuture::from(root.get_directory_handle_with_options(OPFS_DIR, &opts))
+        JsFuture::from(root.get_directory_handle_with_options(dir_name, &opts))
             .await
             .map_err(|e| format!("OPFS dir: {e:?}"))?
             .unchecked_into();
     Ok(dir)
+}
+
+async fn get_opfs_dir() -> Result<FileSystemDirectoryHandle, String> {
+    get_opfs_subdir(OPFS_DIR).await
 }
 
 /// Build a storage key for a file. Uses spot_hash_b3 if available, else legacy_spot_hash, else filename+size.
@@ -71,6 +76,37 @@ pub async fn opfs_save(key: &str, yaml: &str) -> Result<(), String> {
     JsFuture::from(ws.close())
         .await
         .map_err(|e| format!("OPFS close: {e:?}"))?;
+
+    Ok(())
+}
+
+pub async fn save_project_to_opfs(key: &str, yaml: &str) -> Result<(), String> {
+    let dir = get_opfs_subdir(OPFS_PROJECTS_DIR).await?;
+
+    let opts = web_sys::FileSystemGetFileOptions::new();
+    opts.set_create(true);
+    let file_handle: FileSystemFileHandle =
+        JsFuture::from(dir.get_file_handle_with_options(key, &opts))
+            .await
+            .map_err(|e| format!("OPFS get project file: {e:?}"))?
+            .unchecked_into();
+
+    let writable: FileSystemWritableFileStream =
+        JsFuture::from(file_handle.create_writable())
+            .await
+            .map_err(|e| format!("OPFS create project writable: {e:?}"))?
+            .unchecked_into();
+
+    JsFuture::from(
+        writable.write_with_str(yaml).map_err(|e| format!("OPFS project write: {e:?}"))?,
+    )
+    .await
+    .map_err(|e| format!("OPFS project write await: {e:?}"))?;
+
+    let ws: &WritableStream = writable.unchecked_ref();
+    JsFuture::from(ws.close())
+        .await
+        .map_err(|e| format!("OPFS project close: {e:?}"))?;
 
     Ok(())
 }

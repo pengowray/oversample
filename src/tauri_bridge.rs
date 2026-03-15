@@ -59,3 +59,12 @@ pub async fn read_file_range(path: &str, offset: u64, length: u64) -> Result<Vec
     let uint8 = js_sys::Uint8Array::new(&array_buffer);
     Ok(uint8.to_vec())
 }
+
+pub async fn write_central_project(project_key: &str, yaml: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("projectKey"), &JsValue::from_str(project_key))
+        .map_err(|e| format!("set projectKey: {:?}", e))?;
+    js_sys::Reflect::set(&args, &JsValue::from_str("yaml"), &JsValue::from_str(yaml))
+        .map_err(|e| format!("set yaml: {:?}", e))?;
+    tauri_invoke("write_central_project", &args.into()).await.map(|_| ())
+}

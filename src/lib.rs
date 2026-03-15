@@ -11,6 +11,7 @@ pub mod annotations;
 pub mod file_identity;
 pub mod format_time;
 pub mod opfs;
+pub mod batproj;
 
 use leptos::prelude::*;
 use components::app::App;

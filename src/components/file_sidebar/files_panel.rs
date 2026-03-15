@@ -72,6 +72,9 @@ pub(super) fn FilesPanel() -> impl IntoView {
     let demo_entries: RwSignal<Vec<DemoEntry>> = RwSignal::new(Vec::new());
     let demo_picker_open = RwSignal::new(false);
     let demo_loading = RwSignal::new(false);
+    let on_start_project = move |_: web_sys::MouseEvent| {
+        crate::batproj::start_project_from_loaded_files(state);
+    };
 
     let on_demo_click = move |_: web_sys::MouseEvent| {
         if demo_picker_open.get_untracked() {
@@ -341,6 +344,17 @@ pub(super) fn FilesPanel() -> impl IntoView {
                     let show_sort = file_vec.len() > 1;
                     view! {
                         <div class="file-list">
+                            {move || {
+                                if file_vec.len() > 1 && state.current_project_key.get().is_none() {
+                                    view! {
+                                        <button class="upload-btn add-files-btn" on:click=on_start_project>
+                                            "+ Start project"
+                                        </button>
+                                    }.into_any()
+                                } else {
+                                    view! { <span></span> }.into_any()
+                                }
+                            }}
                             {if show_sort {
                                 Some(view! { <SortBar sort_mode=sort_mode /> })
                             } else {
