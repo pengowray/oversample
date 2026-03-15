@@ -5,8 +5,10 @@ use crate::state::AppState;
 
 #[derive(Clone)]
 struct ProjectMemberView {
+    entry_id: String,
     filename: String,
     loaded_index: Option<usize>,
+    can_reopen: bool,
     sequence_index: Option<usize>,
     gap_from_previous_secs: Option<f64>,
 }
@@ -61,8 +63,10 @@ fn project_sequence_groups(state: AppState) -> Vec<ProjectSequenceGroup> {
             matched.then_some(idx)
         });
         let member = ProjectMemberView {
+            entry_id: project_file.entry_id.clone(),
             filename,
             loaded_index,
+            can_reopen: state.is_tauri && project_file.source_path.is_some(),
             sequence_index: project_file.sequence_index,
             gap_from_previous_secs: project_file.gap_from_previous_secs,
         };
@@ -181,18 +185,24 @@ pub(super) fn ProjectPanel() -> impl IntoView {
                     let members: Vec<_> = group.members.into_iter().map(|member| {
                         let is_loaded = member.loaded_index.is_some();
                         let is_current = member.loaded_index == current_loaded_index;
+                        let can_open = is_loaded || member.can_reopen;
                         let button_class = if is_current {
                             "project-sequence-member active"
                         } else if is_loaded {
                             "project-sequence-member loaded"
+                        } else if member.can_reopen {
+                            "project-sequence-member reopenable"
                         } else {
                             "project-sequence-member"
                         };
                         let member_title = if is_loaded {
                             "Click to switch to this open file"
+                        } else if member.can_reopen {
+                            "Click to reopen this project member from its saved path"
                         } else {
                             "This project member is not currently open"
                         };
+                        let entry_id = member.entry_id.clone();
                         let filename = member.filename.clone();
                         let gap = member.gap_from_previous_secs;
                         let sequence_number = member.sequence_index.map(|idx| idx + 1).unwrap_or(0);
@@ -205,17 +215,27 @@ pub(super) fn ProjectPanel() -> impl IntoView {
                                 })}
                                 <button
                                     class=button_class
-                                    disabled=!is_loaded
+                                    disabled=!can_open
                                     title=member_title
                                     on:click=move |_| {
                                         if let Some(idx) = loaded_index {
                                             state.current_file_index.set(Some(idx));
+                                        } else {
+                                            crate::batproj::open_active_project_member(state, entry_id.clone());
                                         }
                                     }
                                 >
                                     <span class="project-sequence-index">{sequence_number}</span>
                                     <span class="project-sequence-name">{filename}</span>
-                                    <span class="project-sequence-state">{if is_loaded { "open" } else { "closed" }}</span>
+                                    <span class="project-sequence-state">{
+                                        if is_loaded {
+                                            "open"
+                                        } else if member.can_reopen {
+                                            "reopen"
+                                        } else {
+                                            "closed"
+                                        }
+                                    }</span>
                                 </button>
                             </>
                         }

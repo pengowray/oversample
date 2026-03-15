@@ -841,6 +841,48 @@ async fn load_missing_tauri_project_member(state: AppState, project_file: &BatPr
     Ok(())
 }
 
+pub fn open_active_project_member(state: AppState, entry_id: String) {
+    let Some(project_file) = state.current_project_files.get_untracked()
+        .into_iter()
+        .find(|entry| entry.entry_id == entry_id) else {
+        state.show_error_toast("Project member not found");
+        return;
+    };
+
+    if let Some(idx) = match_project_file_index(state, &project_file) {
+        state.current_file_index.set(Some(idx));
+        return;
+    }
+
+    if !state.is_tauri {
+        state.show_info_toast("Closed project members can only be reopened automatically in Tauri");
+        return;
+    }
+
+    if project_file.source_path.is_none() {
+        state.show_error_toast(format!(
+            "{} has no saved source path",
+            project_file.annotation_set.file_identity.filename
+        ));
+        return;
+    }
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let filename = project_file.annotation_set.file_identity.filename.clone();
+        match load_missing_tauri_project_member(state, &project_file).await {
+            Ok(()) => {
+                if let Some(idx) = match_project_file_index(state, &project_file) {
+                    state.current_file_index.set(Some(idx));
+                }
+                state.show_info_toast(format!("Opened {filename}"));
+            }
+            Err(e) => {
+                state.show_error_toast(format!("Could not open {filename}: {e}"));
+            }
+        }
+    });
+}
+
 pub fn import_project_with_rehydration(state: AppState, project: BatProject, project_key: Option<String>) {
     if state.is_tauri {
         wasm_bindgen_futures::spawn_local(async move {
