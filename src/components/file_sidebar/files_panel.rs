@@ -75,6 +75,43 @@ pub(super) fn FilesPanel() -> impl IntoView {
     let on_start_project = move |_: web_sys::MouseEvent| {
         crate::batproj::start_project_from_loaded_files(state);
     };
+    let related_projects: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
+
+    Effect::new(move |_| {
+        if !state.is_tauri {
+            related_projects.set(Vec::new());
+            return;
+        }
+        let current = current_idx.get();
+        let files_now = files.get();
+        let Some(idx) = current else {
+            related_projects.set(Vec::new());
+            return;
+        };
+        let Some(file) = files_now.get(idx) else {
+            related_projects.set(Vec::new());
+            return;
+        };
+        let filename = file.identity.as_ref()
+            .map(|id| id.filename.clone())
+            .unwrap_or_else(|| file.name.clone());
+        let source_path = file.identity.as_ref().and_then(|id| id.file_path.clone());
+        let current_project = state.current_project_key.get();
+        spawn_local(async move {
+            match crate::tauri_bridge::find_projects_for_file(&filename, source_path.as_deref()).await {
+                Ok(mut projects) => {
+                    if let Some(active) = current_project {
+                        projects.retain(|p| p != &active);
+                    }
+                    related_projects.set(projects);
+                }
+                Err(e) => {
+                    log::warn!("Project lookup failed: {e}");
+                    related_projects.set(Vec::new());
+                }
+            }
+        });
+    });
 
     let on_demo_click = move |_: web_sys::MouseEvent| {
         if demo_picker_open.get_untracked() {
@@ -402,6 +439,25 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     }
                                 }).collect::<Vec<_>>();
                                 view! { <div>{items}</div> }.into_any()
+                            }}
+                            {move || {
+                                let projects = related_projects.get();
+                                if projects.is_empty() {
+                                    return view! { <span></span> }.into_any();
+                                }
+                                let items: Vec<_> = projects.into_iter().map(|project_key| {
+                                    let button_key = project_key.clone();
+                                    let label = project_key.trim_end_matches(".batproj").to_string();
+                                    view! {
+                                        <button
+                                            class="upload-btn add-files-btn"
+                                            on:click=move |_| crate::batproj::open_saved_project(state, button_key.clone())
+                                        >
+                                            {format!("Open project: {label}")}
+                                        </button>
+                                    }
+                                }).collect();
+                                view! { <div class="file-project-suggestions">{items}</div> }.into_any()
                             }}
                             <button class="upload-btn add-files-btn" on:click=on_add_click>"+ Open files"</button>
                         </div>

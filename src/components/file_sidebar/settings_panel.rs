@@ -1309,6 +1309,7 @@ fn import_annotations(state: AppState) {
             let text = result.as_string().unwrap_or_default();
             match yaml_serde::from_str::<AnnotationSet>(&text) {
                 Ok(imported) => {
+                    let imported_name = imported.file_identity.filename.clone();
                     let idx = state.current_file_index.get_untracked().unwrap_or(0);
                     state.snapshot_annotations();
                     state.annotation_store.update(|store| {
@@ -1320,6 +1321,12 @@ fn import_annotations(state: AppState) {
                         }
                     });
                     state.annotations_dirty.set(true);
+                    crate::batproj::append_active_project_log(
+                        state,
+                        "batm-merged",
+                        Some(imported_name),
+                        Some("Imported legacy .batm annotations into the active project".to_string()),
+                    );
                     state.show_info_toast("Annotations imported");
                 }
                 Err(e) => {

@@ -1224,6 +1224,13 @@ body.sidebar-resizing {
     border-bottom: 1px solid #222;
 }
 
+
+.file-project-suggestions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+}
 .file-sort-label {
     font-size: 11px;
     color: #666;

@@ -344,6 +344,64 @@ fn write_central_project(app: tauri::AppHandle, project_key: String, yaml: Strin
     Ok(())
 }
 
+#[tauri::command]
+fn read_central_project(app: tauri::AppHandle, project_key: String) -> Result<Option<String>, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("projects");
+    let file_name = if project_key.ends_with(".batproj") {
+        project_key
+    } else {
+        format!("{}.batproj", project_key)
+    };
+    let path = dir.join(file_name);
+    if path.exists() {
+        std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| format!("Failed to read project: {e}"))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+fn find_projects_for_file(app: tauri::AppHandle, filename: String, source_path: Option<String>) -> Result<Vec<String>, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("projects");
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut matches = Vec::new();
+    let path_match = source_path.as_deref();
+    let filename_match = format!("filename: {}", filename);
+
+    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("batproj") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let path_hit = path_match.map(|p| text.contains(p)).unwrap_or(false);
+        let filename_hit = text.contains(&filename_match) || text.contains(&filename);
+        if path_hit || filename_hit {
+            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                matches.push(name.to_string());
+            }
+        }
+    }
+
+    matches.sort();
+    matches.dedup();
+    Ok(matches)
+}
+
 // ── Audio file decoding commands ─────────────────────────────────────
 
 #[tauri::command]
@@ -620,6 +678,8 @@ pub fn run() {
             read_central_annotations,
             write_central_annotations,
             write_central_project,
+            read_central_project,
+            find_projects_for_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

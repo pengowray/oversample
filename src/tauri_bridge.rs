@@ -60,6 +60,18 @@ pub async fn read_file_range(path: &str, offset: u64, length: u64) -> Result<Vec
     Ok(uint8.to_vec())
 }
 
+pub async fn read_native_file_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("path"), &JsValue::from_str(path))
+        .map_err(|e| format!("set path: {:?}", e))?;
+
+    let result = tauri_invoke("read_file_bytes", &args.into()).await?;
+    let array_buffer = result
+        .dyn_into::<js_sys::ArrayBuffer>()
+        .map_err(|_| "Expected ArrayBuffer from read_file_bytes".to_string())?;
+    Ok(js_sys::Uint8Array::new(&array_buffer).to_vec())
+}
+
 pub async fn write_central_project(project_key: &str, yaml: &str) -> Result<(), String> {
     let args = js_sys::Object::new();
     js_sys::Reflect::set(&args, &JsValue::from_str("projectKey"), &JsValue::from_str(project_key))
@@ -67,4 +79,35 @@ pub async fn write_central_project(project_key: &str, yaml: &str) -> Result<(), 
     js_sys::Reflect::set(&args, &JsValue::from_str("yaml"), &JsValue::from_str(yaml))
         .map_err(|e| format!("set yaml: {:?}", e))?;
     tauri_invoke("write_central_project", &args.into()).await.map(|_| ())
+}
+
+pub async fn find_projects_for_file(filename: &str, source_path: Option<&str>) -> Result<Vec<String>, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("filename"), &JsValue::from_str(filename))
+        .map_err(|e| format!("set filename: {:?}", e))?;
+    match source_path {
+        Some(path) => {
+            js_sys::Reflect::set(&args, &JsValue::from_str("sourcePath"), &JsValue::from_str(path))
+                .map_err(|e| format!("set sourcePath: {:?}", e))?;
+        }
+        None => {
+            js_sys::Reflect::set(&args, &JsValue::from_str("sourcePath"), &JsValue::NULL)
+                .map_err(|e| format!("set sourcePath null: {:?}", e))?;
+        }
+    }
+
+    let result = tauri_invoke("find_projects_for_file", &args.into()).await?;
+    let arr = js_sys::Array::from(&result);
+    Ok(arr.iter().filter_map(|v| v.as_string()).collect())
+}
+
+pub async fn read_central_project(project_key: &str) -> Result<Option<String>, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("projectKey"), &JsValue::from_str(project_key))
+        .map_err(|e| format!("set projectKey: {:?}", e))?;
+    let result = tauri_invoke("read_central_project", &args.into()).await?;
+    if result.is_null() || result.is_undefined() {
+        return Ok(None);
+    }
+    Ok(result.as_string())
 }

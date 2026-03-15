@@ -831,6 +831,8 @@ pub struct AppState {
     pub annotations_dirty: RwSignal<bool>,
     pub current_project_name: RwSignal<Option<String>>,
     pub current_project_key: RwSignal<Option<String>>,
+    pub current_project_shared_settings: RwSignal<Option<crate::batproj::BatProjectSharedSettings>>,
+    pub current_project_merge_log: RwSignal<Vec<crate::batproj::BatProjectMergeLogEntry>>,
     pub selected_annotation_ids: RwSignal<Vec<AnnotationId>>,
     /// Anchor for shift-click range selection in annotation tree.
     pub last_clicked_annotation_id: RwSignal<Option<AnnotationId>>,
@@ -1103,6 +1105,8 @@ impl AppState {
             annotations_dirty: RwSignal::new(false),
             current_project_name: RwSignal::new(None),
             current_project_key: RwSignal::new(None),
+            current_project_shared_settings: RwSignal::new(None),
+            current_project_merge_log: RwSignal::new(Vec::new()),
             selected_annotation_ids: RwSignal::new(Vec::new()),
             last_clicked_annotation_id: RwSignal::new(None),
             annotation_auto_focus: RwSignal::new(true),

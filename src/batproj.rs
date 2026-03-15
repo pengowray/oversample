@@ -86,6 +86,12 @@ impl BatProject {
     }
 }
 
+impl Default for BatProject {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
 fn fallback_identity(file: &LoadedFile) -> FileIdentity {
     file.identity.clone().unwrap_or_else(|| crate::file_identity::identity_layer1(&file.name, 0))
 }
@@ -143,6 +149,10 @@ pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
     }
 
     let mut project = BatProject::new(state.current_project_name.get_untracked().or_else(|| Some(derive_project_name(state))));
+    if let Some(shared) = state.current_project_shared_settings.get_untracked() {
+        project.shared_settings = shared;
+    }
+    project.merge_log = state.current_project_merge_log.get_untracked();
     let groups = file_groups::compute_file_groupings(&files);
     let store = state.annotation_store.get_untracked();
 
@@ -170,9 +180,36 @@ pub fn build_project_snapshot(state: AppState) -> Result<BatProject, String> {
     Ok(project)
 }
 
-pub fn set_active_project(state: AppState, name: Option<String>, key: Option<String>) {
+pub fn set_active_project(
+    state: AppState,
+    name: Option<String>,
+    key: Option<String>,
+    shared_settings: Option<BatProjectSharedSettings>,
+    merge_log: Vec<BatProjectMergeLogEntry>,
+) {
     state.current_project_name.set(name);
     state.current_project_key.set(key);
+    state.current_project_shared_settings.set(shared_settings);
+    state.current_project_merge_log.set(merge_log);
+}
+
+pub fn append_active_project_log(
+    state: AppState,
+    action: &str,
+    source: Option<String>,
+    note: Option<String>,
+) {
+    if state.current_project_name.get_untracked().is_none() && state.current_project_key.get_untracked().is_none() {
+        return;
+    }
+    state.current_project_merge_log.update(|entries| {
+        entries.push(BatProjectMergeLogEntry {
+            when: now_iso8601(),
+            action: action.to_string(),
+            source,
+            note,
+        });
+    });
 }
 
 async fn persist_project_yaml(state: AppState, project_key: String, yaml: String) -> Result<(), String> {
@@ -201,7 +238,20 @@ pub fn start_project_from_loaded_files(state: AppState) {
     }
     let name = derive_project_name(state);
     let key = sanitize_project_key(&name);
-    set_active_project(state, Some(name.clone()), Some(key));
+    set_active_project(
+        state,
+        Some(name.clone()),
+        Some(key),
+        Some(BatProjectSharedSettings {
+            sequence_gap_limit_secs: Some(60.0),
+        }),
+        vec![BatProjectMergeLogEntry {
+            when: now_iso8601(),
+            action: "project-created".to_string(),
+            source: None,
+            note: Some("Created from currently loaded files".to_string()),
+        }],
+    );
     save_active_project_snapshot(state);
     state.show_info_toast(format!("Project started: {name}"));
 }
@@ -258,7 +308,66 @@ fn match_project_file_index(state: AppState, project_file: &BatProjectFile) -> O
     best.map(|(idx, _)| idx).or_else(|| files.iter().position(|file| file.name == target.filename))
 }
 
-pub fn apply_imported_project(state: AppState, mut project: BatProject, project_key: Option<String>) {
+async fn load_missing_tauri_project_member(state: AppState, project_file: &BatProjectFile) -> Result<(), String> {
+    let Some(path) = project_file.source_path.clone() else {
+        return Err(format!("{} has no saved source path", project_file.annotation_set.file_identity.filename));
+    };
+
+    let filename = project_file.annotation_set.file_identity.filename.clone();
+    let load_id = state.loading_start(&filename);
+    let bytes = match crate::tauri_bridge::read_native_file_bytes(&path).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            state.loading_done(load_id);
+            return Err(e);
+        }
+    };
+
+    let result = crate::components::file_sidebar::load_named_bytes(filename.clone(), &bytes, None, state, load_id).await;
+    state.loading_done(load_id);
+    result?;
+
+    let new_idx = state.files.get_untracked().len().saturating_sub(1);
+    state.files.update(|files| {
+        if let Some(file) = files.get_mut(new_idx) {
+            file.file_handle = Some(crate::audio::streaming_source::FileHandle::TauriPath(path.clone()));
+            if let Some(ref mut id) = file.identity {
+                id.file_path = Some(path.clone());
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub fn import_project_with_rehydration(state: AppState, project: BatProject, project_key: Option<String>) {
+    if state.is_tauri {
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut unresolved = Vec::new();
+            for project_file in &project.files {
+                if match_project_file_index(state, project_file).is_none() {
+                    if let Err(e) = load_missing_tauri_project_member(state, project_file).await {
+                        unresolved.push(format!("{} ({e})", project_file.annotation_set.file_identity.filename));
+                    }
+                }
+            }
+            apply_imported_project(state, project, project_key, unresolved);
+        });
+    } else {
+        let unresolved: Vec<String> = project.files.iter()
+            .filter(|project_file| match_project_file_index(state, project_file).is_none())
+            .map(|project_file| project_file.annotation_set.file_identity.filename.clone())
+            .collect();
+        apply_imported_project(state, project, project_key, unresolved);
+    }
+}
+
+pub fn apply_imported_project(
+    state: AppState,
+    mut project: BatProject,
+    project_key: Option<String>,
+    unresolved: Vec<String>,
+) {
     let mut matched = 0usize;
     for project_file in &project.files {
         if let Some(idx) = match_project_file_index(state, project_file) {
@@ -271,12 +380,23 @@ pub fn apply_imported_project(state: AppState, mut project: BatProject, project_
     }
 
     project.touch();
-    set_active_project(state, project.name.clone(), project_key);
+    set_active_project(
+        state,
+        project.name.clone(),
+        project_key,
+        Some(project.shared_settings.clone()),
+        project.merge_log.clone(),
+    );
     save_active_project_snapshot(state);
 
     let total = project.files.len();
     if matched == 0 {
         state.show_error_toast("Project imported, but none of its files match the currently loaded audio");
+    } else if !unresolved.is_empty() {
+        state.show_info_toast(format!(
+            "Project imported for {matched}/{total} files; unresolved: {}",
+            unresolved.join(", ")
+        ));
     } else if matched < total {
         state.show_info_toast(format!("Project imported for {matched}/{total} loaded files"));
     } else {
@@ -302,7 +422,7 @@ pub fn import_project(state: AppState) {
             let result = reader_clone.result().unwrap();
             let text = result.as_string().unwrap_or_default();
             match yaml_serde::from_str::<BatProject>(&text) {
-                Ok(project) => apply_imported_project(state, project, Some(file_name.clone())),
+                Ok(project) => import_project_with_rehydration(state, project, Some(file_name.clone())),
                 Err(e) => state.show_error_toast(format!("Project import error: {e}")),
             }
         });
@@ -313,4 +433,17 @@ pub fn import_project(state: AppState) {
     input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
     on_change.forget();
     input.click();
+}
+
+pub fn open_saved_project(state: AppState, project_key: String) {
+    wasm_bindgen_futures::spawn_local(async move {
+        match crate::tauri_bridge::read_central_project(&project_key).await {
+            Ok(Some(text)) => match yaml_serde::from_str::<BatProject>(&text) {
+                Ok(project) => import_project_with_rehydration(state, project, Some(project_key)),
+                Err(e) => state.show_error_toast(format!("Project parse error: {e}")),
+            },
+            Ok(None) => state.show_error_toast("Saved project not found"),
+            Err(e) => state.show_error_toast(format!("Open project error: {e}")),
+        }
+    });
 }
