@@ -490,6 +490,13 @@ pub fn App() -> impl IntoView {
         }
     });
 
+    Effect::new(move |_| {
+        let _enabled = state.sequence_mode_enabled.get();
+        let _scroll = state.scroll_offset.get();
+        let _current = state.current_file_index.get();
+        crate::sequence_timeline::sync_current_file_to_sequence_scroll(state);
+    });
+
     // Global keyboard shortcut: Space = play/stop
     let state_kb = state.clone();
     let handler = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {

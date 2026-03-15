@@ -114,8 +114,11 @@ fn play_sequence_member(
         return;
     };
 
+    let member_offset_secs = sequence.member_offset_secs(member_pos);
+    let global_start_secs = member_offset_secs + start_secs.max(0.0);
+
     state.current_file_index.set(Some(member.file_index));
-    state.playhead_time.set(start_secs.max(0.0));
+    state.playhead_time.set(global_start_secs);
 
     let Some((play_duration, playback_speed)) = start_file_stream_at(&state, member.file_index, start_secs) else {
         finish_playback(&state);
@@ -151,7 +154,7 @@ fn play_sequence_member(
     let state_for_complete = state;
     start_playhead(
         state,
-        start_secs,
+        global_start_secs,
         play_duration,
         playback_speed,
         Some(Box::new(move || {
@@ -176,7 +179,13 @@ fn try_play_sequence_from_current(state: &AppState, start_secs: f64, from_sequen
         return false;
     }
     let member_pos = if from_sequence_start { 0 } else { sequence.current_member_pos };
-    let start_secs = if from_sequence_start { 0.0 } else { start_secs };
+    let start_secs = if from_sequence_start {
+        0.0
+    } else {
+        let member = sequence.current_member();
+        let local = start_secs - sequence.current_offset_secs();
+        local.clamp(0.0, member.duration_secs)
+    };
     stop(state);
     state.pre_play_scroll.set(state.scroll_offset.get_untracked());
     state.is_playing.set(true);

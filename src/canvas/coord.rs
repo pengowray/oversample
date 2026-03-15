@@ -31,7 +31,7 @@ pub fn pointer_to_xtf(
         .unwrap_or(file_max_freq);
     let min_freq = state.min_display_freq.get_untracked()
         .unwrap_or(0.0);
-    let scroll = state.scroll_offset.get_untracked();
+    let scroll = crate::sequence_timeline::local_scroll_for_current(*state, state.scroll_offset.get_untracked());
     let zoom = state.zoom_level.get_untracked();
 
     let (t, f) = spectrogram_renderer::pixel_to_time_freq(

@@ -121,10 +121,11 @@ pub fn Waveform() -> impl IntoView {
             let max_freq_khz = file.spectrogram.max_freq / 1000.0;
             let total_duration = file.audio.duration_secs;
             let sr = file.audio.sample_rate;
+            let render_scroll = crate::sequence_timeline::local_scroll_for_current(state, scroll);
 
             // Calculate visible sample range and read from source
             let visible_time = (display_w as f64 / zoom) * file.spectrogram.time_resolution;
-            let vis_start_time = scroll.max(0.0).min((total_duration - visible_time).max(0.0));
+            let vis_start_time = render_scroll.max(0.0).min((total_duration - visible_time).max(0.0));
             let vis_end_time = (vis_start_time + visible_time).min(total_duration);
             // Add a small margin for edge rendering
             let margin_samples = 64usize;
@@ -140,7 +141,7 @@ pub fn Waveform() -> impl IntoView {
                         bins,
                         ZC_BIN_DURATION,
                         file.audio.duration_secs,
-                        scroll,
+                        render_scroll,
                         zoom,
                         file.spectrogram.time_resolution,
                         display_w as f64,
@@ -163,7 +164,7 @@ pub fn Waveform() -> impl IntoView {
                         &waveform_buf,
                         &filtered_region,
                         sr,
-                        scroll,
+                        render_scroll,
                         zoom,
                         file.spectrogram.time_resolution,
                         display_w as f64,
@@ -178,7 +179,7 @@ pub fn Waveform() -> impl IntoView {
                         &ctx,
                         &waveform_buf,
                         sr,
-                        scroll,
+                        render_scroll,
                         zoom,
                         file.spectrogram.time_resolution,
                         display_w as f64,
@@ -194,7 +195,7 @@ pub fn Waveform() -> impl IntoView {
                     &ctx,
                     &waveform_buf,
                     sr,
-                    scroll,
+                        render_scroll,
                     zoom,
                     file.spectrogram.time_resolution,
                     display_w as f64,
@@ -216,7 +217,7 @@ pub fn Waveform() -> impl IntoView {
                     .map(|ms| crate::canvas::time_markers::ClockTimeConfig {
                         recording_start_epoch_ms: ms,
                     });
-                let marker_scroll = scroll + sequence_timeline.as_ref().map(|timeline| timeline.current_offset_secs).unwrap_or(0.0);
+                let marker_scroll = scroll;
                 let marker_duration = sequence_timeline.as_ref().map(|timeline| timeline.total_duration_secs).unwrap_or(file.audio.duration_secs);
                 crate::canvas::time_markers::draw_time_markers(
                     &ctx,
@@ -242,7 +243,10 @@ pub fn Waveform() -> impl IntoView {
             if !is_playing && canvas_tool == CanvasTool::Hand {
                 let visible_time = (display_w as f64 / zoom) * file.spectrogram.time_resolution;
                 let here_x = display_w as f64 * 0.10;
-                let here_time = scroll + visible_time * 0.10;
+                let here_time = crate::sequence_timeline::global_time_for_current(
+                    state,
+                    render_scroll + visible_time * 0.10,
+                );
                 state.play_from_here_time.set(here_time);
                 ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
                 ctx.set_line_width(1.5);
@@ -288,12 +292,13 @@ pub fn Waveform() -> impl IntoView {
 
         let files = state.files.get_untracked();
         let idx = state.current_file_index.get_untracked();
-        let (time_res, duration) = idx
+        let (time_res, _) = idx
             .and_then(|i| files.get(i))
             .map(|f| (f.spectrogram.time_resolution, f.audio.duration_secs))
             .unwrap_or((1.0, 0.0));
         let zoom = state.zoom_level.get_untracked();
         let scroll = state.scroll_offset.get_untracked();
+        let duration = crate::sequence_timeline::effective_total_duration_for_current(state);
 
         let visible_time = (display_w / zoom) * time_res;
         let playhead_rel = playhead - scroll;
@@ -331,18 +336,8 @@ pub fn Waveform() -> impl IntoView {
             });
         } else {
             let delta = (ev.delta_y() + ev.delta_x()) * 0.001;
-            let max_scroll = {
-                let files = state.files.get_untracked();
-                let idx = state.current_file_index.get_untracked().unwrap_or(0);
-                if let Some(file) = files.get(idx) {
-                    let zoom = state.zoom_level.get_untracked();
-                    let canvas_w = state.spectrogram_canvas_width.get_untracked();
-                    let visible_time = (canvas_w / zoom) * file.spectrogram.time_resolution;
-                    (file.audio.duration_secs - visible_time).max(0.0)
-                } else {
-                    f64::MAX
-                }
-            };
+            let canvas_w = state.spectrogram_canvas_width.get_untracked();
+            let max_scroll = crate::sequence_timeline::clamp_scroll_for_current(state, f64::MAX, canvas_w);
             state.suspend_follow();
             state.scroll_offset.update(|s| {
                 *s = (*s + delta).clamp(0.0, max_scroll);
@@ -371,8 +366,7 @@ pub fn Waveform() -> impl IntoView {
         let time_res = file.as_ref().map(|f| f.spectrogram.time_resolution).unwrap_or(1.0);
         let zoom = state.zoom_level.get_untracked();
         let visible_time = (cw / zoom) * time_res;
-        let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(f64::MAX);
-        let max_scroll = (duration - visible_time).max(0.0);
+        let max_scroll = crate::sequence_timeline::clamp_scroll_for_current(state, f64::MAX, cw);
         let dt = -(dx / cw) * visible_time;
         state.suspend_follow();
         state.scroll_offset.set((start_scroll + dt).clamp(0.0, max_scroll));
@@ -408,7 +402,7 @@ pub fn Waveform() -> impl IntoView {
                 let idx = state.current_file_index.get_untracked();
                 let file = idx.and_then(|i| files.get(i));
                 let time_res = file.as_ref().map(|f| f.spectrogram.time_resolution).unwrap_or(1.0);
-                let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(f64::MAX);
+                let duration = crate::sequence_timeline::effective_total_duration_for_current(state);
                 pinch_state.set(Some(PinchState {
                     initial_dist: dist,
                     initial_zoom: state.zoom_level.get_untracked(),
@@ -471,8 +465,7 @@ pub fn Waveform() -> impl IntoView {
         let time_res = file.as_ref().map(|f| f.spectrogram.time_resolution).unwrap_or(1.0);
         let zoom = state.zoom_level.get_untracked();
         let visible_time = (cw / zoom) * time_res;
-        let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(f64::MAX);
-        let max_scroll = (duration - visible_time).max(0.0);
+        let max_scroll = crate::sequence_timeline::clamp_scroll_for_current(state, f64::MAX, cw);
         let dt = -(dx / cw) * visible_time;
         state.suspend_follow();
         state.scroll_offset.set((start_scroll + dt).clamp(0.0, max_scroll));

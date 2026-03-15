@@ -171,8 +171,7 @@ pub fn apply_hand_pan(
     let time_res = file.as_ref().map(|f| f.spectrogram.time_resolution).unwrap_or(1.0);
     let zoom = state.zoom_level.get_untracked();
     let visible_time = (cw / zoom) * time_res;
-    let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(f64::MAX);
-    let max_scroll = (duration - visible_time).max(0.0);
+    let max_scroll = crate::sequence_timeline::clamp_scroll_for_current(state, f64::MAX, cw);
     let dt = -(dx / cw) * visible_time;
     state.suspend_follow();
     state.scroll_offset.set((start_scroll + dt).clamp(0.0, max_scroll));
@@ -242,11 +241,19 @@ pub fn on_mousemove(
             let canvas: &HtmlCanvasElement = canvas_el.as_ref();
             let ch = canvas.get_bounding_client_rect().height();
             if px_y > ch - 16.0 && px_x > LABEL_AREA_WIDTH {
-                let tooltip = state.current_file()
-                    .and_then(|f| f.recording_start_info())
-                    .map(|(epoch, source)| {
-                        crate::canvas::time_markers::format_clock_time_full(epoch, t, source)
-                    });
+                let tooltip = crate::sequence_timeline::timeline_view_for_current(state)
+                    .and_then(|view| view.sequence_start_epoch_ms.map(|epoch| {
+                        crate::canvas::time_markers::format_clock_time_full(
+                            epoch,
+                            crate::sequence_timeline::global_time_for_current(state, t),
+                            "Sequence timeline",
+                        )
+                    }))
+                    .or_else(|| state.current_file()
+                        .and_then(|f| f.recording_start_info())
+                        .map(|(epoch, source)| {
+                            crate::canvas::time_markers::format_clock_time_full(epoch, t, source)
+                        }));
                 if let Some(text) = tooltip {
                     ix.time_axis_tooltip.set(Some((px_x, text)));
                 } else {
@@ -434,7 +441,7 @@ pub fn on_touchstart(
             let idx = state.current_file_index.get_untracked();
             let file = idx.and_then(|i| files.get(i));
             let time_res = file.as_ref().map(|f| f.spectrogram.time_resolution).unwrap_or(1.0);
-            let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(f64::MAX);
+            let duration = crate::sequence_timeline::effective_total_duration_for_current(state);
             ix.pinch_state.set(Some(PinchState {
                 initial_dist: dist,
                 initial_zoom: state.zoom_level.get_untracked(),
@@ -698,18 +705,8 @@ pub fn on_wheel(
         });
     } else {
         let delta = (ev.delta_y() + ev.delta_x()) * 0.001;
-        let max_scroll = {
-            let files = state.files.get_untracked();
-            let idx = state.current_file_index.get_untracked().unwrap_or(0);
-            if let Some(file) = files.get(idx) {
-                let zoom = state.zoom_level.get_untracked();
-                let canvas_w = state.spectrogram_canvas_width.get_untracked();
-                let visible_time = (canvas_w / zoom) * file.spectrogram.time_resolution;
-                (file.audio.duration_secs - visible_time).max(0.0)
-            } else {
-                f64::MAX
-            }
-        };
+        let canvas_w = state.spectrogram_canvas_width.get_untracked();
+        let max_scroll = crate::sequence_timeline::clamp_scroll_for_current(state, f64::MAX, canvas_w);
         state.suspend_follow();
         state.scroll_offset.update(|s| {
             *s = (*s + delta).clamp(0.0, max_scroll);

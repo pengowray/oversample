@@ -330,6 +330,7 @@ pub fn OverviewPanel() -> impl IntoView {
 
         let Some(i) = idx else { return };
         let Some(file) = files.get(i) else { return };
+        let render_scroll = crate::sequence_timeline::local_scroll_for_current(state, scroll);
 
         let bm_tuples: Vec<(f64,)> = bookmarks.iter().map(|b| (b.time,)).collect();
         let max_freq = if file.spectrogram.max_freq > 0.0 {
@@ -371,7 +372,7 @@ pub fn OverviewPanel() -> impl IntoView {
 
                     draw_overview_spectrogram(
                         &ctx, canvas, preview,
-                        scroll, zoom,
+                        render_scroll, zoom,
                         file.spectrogram.time_resolution, // spec_time_res (for viewport width)
                         file.audio.duration_secs,         // true total duration
                         main_canvas_w,
@@ -405,7 +406,7 @@ pub fn OverviewPanel() -> impl IntoView {
                     ov_samples,
                     file.audio.sample_rate,
                     file.spectrogram.time_resolution,
-                    scroll, zoom,
+                    render_scroll, zoom,
                     main_canvas_w,
                     &bm_tuples,
                     gain_db,
@@ -422,7 +423,7 @@ pub fn OverviewPanel() -> impl IntoView {
                 .map(|ms| crate::canvas::time_markers::ClockTimeConfig {
                     recording_start_epoch_ms: ms,
                 });
-            let marker_scroll = sequence_timeline.as_ref().map(|timeline| timeline.current_offset_secs).unwrap_or(0.0);
+            let marker_scroll = scroll;
             let marker_duration = sequence_timeline.as_ref().map(|timeline| timeline.total_duration_secs).unwrap_or(file.audio.duration_secs);
             crate::canvas::time_markers::draw_time_markers(
                 &ctx,
@@ -449,11 +450,7 @@ pub fn OverviewPanel() -> impl IntoView {
 
     // Get the true total duration for the current file (always from audio data)
     let file_duration = move || -> f64 {
-        let files = state.files.get_untracked();
-        let idx = state.current_file_index.get_untracked();
-        idx.and_then(|i| files.get(i))
-            .map(|f| f.audio.duration_secs)
-            .unwrap_or(0.0)
+        crate::sequence_timeline::effective_total_duration_for_current(state)
     };
 
     // Convert a click x-coordinate to a time offset (seconds)

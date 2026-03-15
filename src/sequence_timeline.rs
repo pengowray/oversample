@@ -1,4 +1,4 @@
-use leptos::prelude::GetUntracked;
+use leptos::prelude::{GetUntracked, Set};
 use web_sys::CanvasRenderingContext2d;
 
 use crate::format_time;
@@ -69,6 +69,13 @@ impl SequenceContext {
         let offsets = self.member_offsets_secs();
         self.members.last().zip(offsets.last())
             .map(|(member, offset)| offset + member.duration_secs)
+            .unwrap_or(0.0)
+    }
+
+    pub fn member_offset_secs(&self, member_pos: usize) -> f64 {
+        self.member_offsets_secs()
+            .get(member_pos)
+            .copied()
             .unwrap_or(0.0)
     }
 }
@@ -172,4 +179,76 @@ pub fn timeline_view_for_current(state: AppState) -> Option<SequenceTimelineView
         total_duration_secs,
         sequence_start_epoch_ms,
     })
+}
+
+pub fn effective_total_duration_for_current(state: AppState) -> f64 {
+    timeline_view_for_current(state)
+        .map(|timeline| timeline.total_duration_secs)
+        .or_else(|| {
+            let files = state.files.get_untracked();
+            let idx = state.current_file_index.get_untracked()?;
+            files.get(idx).map(|file| file.audio.duration_secs)
+        })
+        .unwrap_or(0.0)
+}
+
+pub fn visible_time_for_current(state: AppState, canvas_width: f64) -> f64 {
+    let files = state.files.get_untracked();
+    let idx = state.current_file_index.get_untracked();
+    let time_res = idx
+        .and_then(|i| files.get(i))
+        .map(|file| file.spectrogram.time_resolution)
+        .unwrap_or(1.0);
+    let zoom = state.zoom_level.get_untracked().max(0.001);
+    (canvas_width / zoom) * time_res
+}
+
+pub fn clamp_scroll_for_current(state: AppState, scroll_secs: f64, canvas_width: f64) -> f64 {
+    let visible_time = visible_time_for_current(state, canvas_width);
+    let total_duration = effective_total_duration_for_current(state);
+    let max_scroll = (total_duration - visible_time).max(0.0);
+    scroll_secs.clamp(0.0, max_scroll)
+}
+
+pub fn global_time_for_current(state: AppState, local_time_secs: f64) -> f64 {
+    timeline_view_for_current(state)
+        .map(|timeline| timeline.current_offset_secs + local_time_secs)
+        .unwrap_or(local_time_secs)
+}
+
+pub fn local_time_for_current(state: AppState, global_time_secs: f64) -> f64 {
+    timeline_view_for_current(state)
+        .map(|timeline| (global_time_secs - timeline.current_offset_secs).max(0.0))
+        .unwrap_or(global_time_secs)
+}
+
+pub fn local_scroll_for_current(state: AppState, scroll_secs: f64) -> f64 {
+    local_time_for_current(state, scroll_secs)
+}
+
+pub fn sync_current_file_to_sequence_scroll(state: AppState) {
+    if !state.sequence_mode_enabled.get_untracked() {
+        return;
+    }
+    let Some(file_index) = state.current_file_index.get_untracked() else {
+        return;
+    };
+    let files = state.files.get_untracked();
+    let Some(sequence) = sequence_for_file_index(state, &files, file_index) else {
+        return;
+    };
+    let scroll = state.scroll_offset.get_untracked();
+    let offsets = sequence.member_offsets_secs();
+    let mut target_pos = 0usize;
+    for (pos, offset) in offsets.iter().enumerate() {
+        if scroll + 1e-9 >= *offset {
+            target_pos = pos;
+        } else {
+            break;
+        }
+    }
+    let target_file_index = sequence.members[target_pos].file_index;
+    if Some(target_file_index) != state.current_file_index.get_untracked() {
+        state.current_file_index.set(Some(target_file_index));
+    }
 }

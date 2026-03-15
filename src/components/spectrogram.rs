@@ -221,7 +221,8 @@ pub fn Spectrogram() -> impl IntoView {
             .and_then(|i| files.get(i))
             .map(|f| f.spectrogram.time_resolution)
             .unwrap_or(1.0);
-        let scroll_col = scroll / time_res;
+        let render_scroll = crate::sequence_timeline::local_scroll_for_current(state, scroll);
+        let scroll_col = render_scroll / time_res;
         let original_max_freq = idx
             .and_then(|i| files.get(i))
             .map(|f| f.spectrogram.max_freq)
@@ -340,7 +341,7 @@ pub fn Spectrogram() -> impl IntoView {
                 &display_settings, freq_adjustments.as_deref(),
                 ig, mg, op, sg, cg, algo, flow_scheme,
                 file.and_then(|f| f.preview.as_ref()),
-                scroll, visible_time, duration,
+                render_scroll, visible_time, duration,
             );
 
             // Schedule missing flow tiles
@@ -370,7 +371,7 @@ pub fn Spectrogram() -> impl IntoView {
                 &display_settings,
                 freq_adjustments.as_deref(),
                 preview_ref,
-                scroll, visible_time, duration,
+                render_scroll, visible_time, duration,
                 tile_source,
             );
 
@@ -395,7 +396,7 @@ pub fn Spectrogram() -> impl IntoView {
         } else if let Some(pv) = file.and_then(|f| f.preview.as_ref()) {
             spectrogram_renderer::blit_preview_as_background(
                 &ctx, pv, canvas,
-                scroll, visible_time, duration,
+                render_scroll, visible_time, duration,
                 freq_crop_lo, freq_crop_hi,
                 colormap,
             );
@@ -498,7 +499,7 @@ pub fn Spectrogram() -> impl IntoView {
                 } else {
                     1.0
                 };
-                let marker_scroll = scroll + sequence_timeline.as_ref().map(|timeline| timeline.current_offset_secs).unwrap_or(0.0);
+                let marker_scroll = scroll;
                 let marker_duration = sequence_timeline.as_ref().map(|timeline| timeline.total_duration_secs).unwrap_or(duration);
                 spectrogram_renderer::draw_time_markers(
                     &ctx,
@@ -526,7 +527,7 @@ pub fn Spectrogram() -> impl IntoView {
                     &ctx,
                     &detected_pulses,
                     selected_pulse,
-                    scroll,
+                    render_scroll,
                     time_res,
                     zoom,
                     display_w as f64,
@@ -593,7 +594,7 @@ pub fn Spectrogram() -> impl IntoView {
                         &sel,
                         min_freq,
                         max_freq,
-                        scroll,
+                        render_scroll,
                         time_res,
                         zoom,
                         display_w as f64,
@@ -610,7 +611,7 @@ pub fn Spectrogram() -> impl IntoView {
                             &ctx,
                             set,
                             &selected_annotation_ids,
-                            min_freq,
+                            render_scroll,
                             max_freq,
                             scroll,
                             time_res,
@@ -674,7 +675,10 @@ pub fn Spectrogram() -> impl IntoView {
             // Draw static position marker when not playing
             if !is_playing && canvas_tool == CanvasTool::Hand {
                 let here_x = display_w as f64 * 0.10;
-                let here_time = scroll + visible_time * 0.10;
+                let here_time = crate::sequence_timeline::global_time_for_current(
+                    state,
+                    render_scroll + visible_time * 0.10,
+                );
                 state.play_from_here_time.set(here_time);
                 ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
                 ctx.set_line_width(1.5);
@@ -732,12 +736,13 @@ pub fn Spectrogram() -> impl IntoView {
 
         let files = state.files.get_untracked();
         let idx = state.current_file_index.get_untracked();
-        let (time_res, duration) = idx
+        let (time_res, _) = idx
             .and_then(|i| files.get(i))
             .map(|f| (f.spectrogram.time_resolution, f.audio.duration_secs))
             .unwrap_or((1.0, 0.0));
         let zoom = state.zoom_level.get_untracked();
         let scroll = state.scroll_offset.get_untracked();
+        let duration = crate::sequence_timeline::effective_total_duration_for_current(state);
 
         let visible_time = (display_w / zoom) * time_res;
         let playhead_rel = playhead - scroll;
@@ -821,12 +826,13 @@ pub fn Spectrogram() -> impl IntoView {
                 let scroll = state.scroll_offset.get_untracked();
                 let canvas_w = state.spectrogram_canvas_width.get_untracked();
                 let visible_time = if zoom > 0.0 { (canvas_w / zoom) * time_res } else { 1.0 };
-                let viewport_right = scroll + visible_time;
+                let render_scroll = crate::sequence_timeline::local_scroll_for_current(state, scroll);
+                let viewport_right = render_scroll + visible_time;
 
                 let is_playing = state.is_playing.get_untracked();
                 let center = if is_playing {
                     let playhead = state.playhead_time.get_untracked();
-                    playhead.max(viewport_right)
+                    crate::sequence_timeline::local_time_for_current(state, playhead).max(viewport_right)
                 } else {
                     viewport_right
                 };
@@ -917,7 +923,7 @@ pub fn Spectrogram() -> impl IntoView {
         if max_tiles == 0 { return; }
 
         // Compute center tile from current viewport
-        let scroll = state.scroll_offset.get_untracked();
+        let scroll = crate::sequence_timeline::local_scroll_for_current(state, state.scroll_offset.get_untracked());
         let time_res = state.files.with_untracked(|files| {
             files.get(file_idx).map(|f| f.spectrogram.time_resolution).unwrap_or(0.01)
         });
