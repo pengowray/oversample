@@ -208,13 +208,13 @@ pub fn effective_recording_start_info_for_file(
     let base = file.recording_start_info();
     let metadata = active_project_metadata_for_file(state, file);
     if let Some(override_ms) = metadata.as_ref().and_then(|entry| entry.date_override_epoch_ms) {
-        return Some((override_ms, "Project date override".to_string()));
+        return Some((override_ms, "File date override from project metadata".to_string()));
     }
     if let Some(adjust_secs) = metadata.as_ref().and_then(|entry| entry.date_adjust_secs) {
         let (base_ms, base_source) = base?;
         return Some((
             base_ms + adjust_secs * 1000.0,
-            format!("Project date adjustment ({adjust_secs:+.1}s) from {base_source}"),
+            format!("File date adjustment from project metadata ({adjust_secs:+.1}s) based on {base_source}"),
         ));
     }
     base.map(|(ms, source)| (ms, source.to_string()))

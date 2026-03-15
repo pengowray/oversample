@@ -187,6 +187,36 @@ body.sidebar-resizing {
     padding: 0 8px 8px;
 }
 
+.project-period-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.project-period-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #c7d6e7;
+}
+
+.project-period-note {
+    font-size: 10px;
+    color: #8698aa;
+    line-height: 1.35;
+}
+
+.project-period-sequences {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
 .project-sequence-group {
     display: flex;
     flex-direction: column;
