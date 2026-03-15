@@ -3,6 +3,20 @@ use wasm_bindgen::JsCast;
 
 use crate::state::AppState;
 
+#[derive(Clone)]
+struct ProjectMemberView {
+    filename: String,
+    loaded_index: Option<usize>,
+    sequence_index: Option<usize>,
+    gap_from_previous_secs: Option<f64>,
+}
+
+#[derive(Clone)]
+struct ProjectSequenceGroup {
+    label: String,
+    members: Vec<ProjectMemberView>,
+}
+
 fn format_datetime_local(epoch_ms: Option<f64>) -> String {
     let Some(ms) = epoch_ms else { return String::new(); };
     let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
@@ -21,6 +35,60 @@ fn parse_datetime_local(value: &str) -> Option<f64> {
     }
     let parsed = js_sys::Date::parse(trimmed);
     if parsed.is_nan() { None } else { Some(parsed) }
+}
+
+fn format_sequence_gap_label(gap_secs: f64) -> String {
+    if gap_secs.abs() <= 0.05 {
+        "joined".to_string()
+    } else if gap_secs > 0.0 {
+        format!("+{}", crate::format_time::format_duration(gap_secs, 1))
+    } else {
+        format!("overlap {}", crate::format_time::format_duration((-gap_secs).max(0.0), 1))
+    }
+}
+
+fn project_sequence_groups(state: AppState) -> Vec<ProjectSequenceGroup> {
+    let files = state.files.get_untracked();
+    let mut grouped: std::collections::BTreeMap<String, Vec<ProjectMemberView>> = std::collections::BTreeMap::new();
+    let mut ungrouped = Vec::new();
+
+    for project_file in state.current_project_files.get_untracked() {
+        let filename = project_file.annotation_set.file_identity.filename.clone();
+        let loaded_index = files.iter().enumerate().find_map(|(idx, file)| {
+            let matched = file.identity.as_ref().is_some_and(|identity| {
+                identity.match_confidence(&project_file.annotation_set.file_identity) > crate::annotations::MatchConfidence::None
+            }) || file.name == filename;
+            matched.then_some(idx)
+        });
+        let member = ProjectMemberView {
+            filename,
+            loaded_index,
+            sequence_index: project_file.sequence_index,
+            gap_from_previous_secs: project_file.gap_from_previous_secs,
+        };
+        if let Some(family) = project_file.sequence_family.clone() {
+            grouped.entry(family).or_default().push(member);
+        } else {
+            ungrouped.push(member);
+        }
+    }
+
+    let mut groups: Vec<ProjectSequenceGroup> = grouped.into_iter().map(|(family, mut members)| {
+        members.sort_by(|a, b| a.sequence_index.cmp(&b.sequence_index).then_with(|| a.filename.cmp(&b.filename)));
+        let label = family.strip_prefix("seq:").unwrap_or(&family).replace(':', " ");
+        ProjectSequenceGroup { label, members }
+    }).collect();
+    groups.sort_by(|a, b| a.label.cmp(&b.label));
+
+    if !ungrouped.is_empty() {
+        ungrouped.sort_by(|a, b| a.filename.cmp(&b.filename));
+        groups.push(ProjectSequenceGroup {
+            label: "Other files".to_string(),
+            members: ungrouped,
+        });
+    }
+
+    groups
 }
 
 #[component]
@@ -98,6 +166,7 @@ pub(super) fn ProjectPanel() -> impl IntoView {
                 let current_file_name = state.current_file_index.get()
                     .and_then(|idx| files.get(idx))
                     .map(|file| file.name.clone());
+                let current_loaded_index = state.current_file_index.get();
                 let loaded_member_count = project_files.iter().filter(|project_file| {
                     let target = &project_file.annotation_set.file_identity;
                     files.iter().any(|file| {
@@ -106,20 +175,57 @@ pub(super) fn ProjectPanel() -> impl IntoView {
                         }) || file.name == target.filename
                     })
                 }).count();
+                let sequence_groups = project_sequence_groups(state);
 
-                let member_items: Vec<_> = project_files.iter().map(|project_file| {
-                    let filename = project_file.annotation_set.file_identity.filename.clone();
-                    let is_loaded = files.iter().any(|file| {
-                        file.identity.as_ref().is_some_and(|identity| {
-                            identity.match_confidence(&project_file.annotation_set.file_identity) > crate::annotations::MatchConfidence::None
-                        }) || file.name == filename
-                    });
-                    let cls = if is_loaded {
-                        "project-member-chip loaded"
-                    } else {
-                        "project-member-chip"
-                    };
-                    view! { <span class=cls>{filename}</span> }
+                let sequence_views: Vec<_> = sequence_groups.into_iter().map(|group| {
+                    let members: Vec<_> = group.members.into_iter().map(|member| {
+                        let is_loaded = member.loaded_index.is_some();
+                        let is_current = member.loaded_index == current_loaded_index;
+                        let button_class = if is_current {
+                            "project-sequence-member active"
+                        } else if is_loaded {
+                            "project-sequence-member loaded"
+                        } else {
+                            "project-sequence-member"
+                        };
+                        let member_title = if is_loaded {
+                            "Click to switch to this open file"
+                        } else {
+                            "This project member is not currently open"
+                        };
+                        let filename = member.filename.clone();
+                        let gap = member.gap_from_previous_secs;
+                        let sequence_number = member.sequence_index.map(|idx| idx + 1).unwrap_or(0);
+                        let loaded_index = member.loaded_index;
+                        let state = state;
+                        view! {
+                            <>
+                                {gap.filter(|value| value.abs() > 0.0).map(|value| view! {
+                                    <div class="project-sequence-gap">{format_sequence_gap_label(value)}</div>
+                                })}
+                                <button
+                                    class=button_class
+                                    disabled=!is_loaded
+                                    title=member_title
+                                    on:click=move |_| {
+                                        if let Some(idx) = loaded_index {
+                                            state.current_file_index.set(Some(idx));
+                                        }
+                                    }
+                                >
+                                    <span class="project-sequence-index">{sequence_number}</span>
+                                    <span class="project-sequence-name">{filename}</span>
+                                    <span class="project-sequence-state">{if is_loaded { "open" } else { "closed" }}</span>
+                                </button>
+                            </>
+                        }
+                    }).collect();
+                    view! {
+                        <div class="project-sequence-group">
+                            <div class="project-sequence-title">{group.label}</div>
+                            <div class="project-sequence-track">{members}</div>
+                        </div>
+                    }
                 }).collect();
 
                 let project_date_view = state.current_file_index.get().and_then(|idx| files.get(idx).map(|file| (idx, file.clone())));
@@ -152,7 +258,7 @@ pub(super) fn ProjectPanel() -> impl IntoView {
                                     }
                                 }}
                             </div>
-                            <div class="project-member-list">{member_items}</div>
+                            <div class="project-sequence-list">{sequence_views}</div>
                         </div>
 
                         {project_date_view.map(|(_, file)| {

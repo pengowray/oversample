@@ -180,6 +180,106 @@ body.sidebar-resizing {
     background: rgba(62, 106, 144, 0.28);
 }
 
+.project-sequence-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 8px 8px;
+}
+
+.project-sequence-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.project-sequence-title {
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #7f91a5;
+}
+
+.project-sequence-track {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.project-sequence-gap {
+    font-size: 10px;
+    color: #90a0b0;
+    padding: 0 10px;
+}
+
+.project-sequence-member {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+    color: #93a5b8;
+    text-align: left;
+}
+
+.project-sequence-member.loaded {
+    color: #d6e8fb;
+    border-color: rgba(112, 176, 232, 0.25);
+    background: rgba(62, 106, 144, 0.18);
+    cursor: pointer;
+}
+
+.project-sequence-member.loaded:hover {
+    border-color: rgba(140, 198, 248, 0.42);
+    background: rgba(72, 120, 164, 0.24);
+}
+
+.project-sequence-member.active {
+    color: #eef6ff;
+    border-color: rgba(155, 210, 255, 0.5);
+    background: rgba(82, 138, 190, 0.3);
+}
+
+.project-sequence-member:disabled {
+    opacity: 1;
+    cursor: default;
+}
+
+.project-sequence-index {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    font-size: 10px;
+    flex: 0 0 auto;
+}
+
+.project-sequence-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+}
+
+.project-sequence-state {
+    flex: 0 0 auto;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: inherit;
+    opacity: 0.85;
+}
+
 /* Tab dropdown */
 .sidebar-tab-dropdown-wrap {
     flex: 1;
