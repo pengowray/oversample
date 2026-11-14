@@ -2,6 +2,8 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, StatusLevel};
 use crate::viewport;
 use leptos::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// App-level toast display — always visible regardless of whether a file is open.
 #[component]
@@ -9,7 +11,9 @@ pub fn ToastDisplay() -> impl IntoView {
     let state = expect_context::<AppState>();
 
     view! {
-        <div class="app-toast-container">
+        // A live region that is always in the page, so screen readers read
+        // out each toast when it appears.
+        <div class="app-toast-container" role="status" aria-live="polite">
             // Persistent "Buffering…" indicator while the streaming decoder
             // is behind the playhead. Distinct from transient status toasts
             // so it doesn't auto-dismiss.
@@ -38,7 +42,125 @@ pub fn ToastDisplay() -> impl IntoView {
                     <span class=cls>{msg}</span>
                 }
             })}
+            <ActionToastView />
         </div>
+    }
+}
+
+/// The toast with a button (`status.action_toast`), for example
+/// "Closed a.wav [Undo] [×]".
+#[component]
+fn ActionToastView() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    // Draw again only when a different toast replaces it, so a write that
+    // leaves the toast as it was does not start a second timer or take focus
+    // away from the button.
+    let toast_id = Memo::new(move |_| {
+        state
+            .status
+            .action_toast()
+            .with(|t| t.as_ref().map(|t| t.id))
+    });
+
+    move || {
+        toast_id.get()?;
+        let toast = state.status.action_toast().get_untracked()?;
+        let id = toast.id;
+        // The timer stops while the pointer is over the toast or the toast
+        // has keyboard focus, so it never closes while someone is using it.
+        let hovered = Arc::new(AtomicBool::new(false));
+        let focused = Arc::new(AtomicBool::new(false));
+        if let Some(ms) = toast.timeout_ms {
+            let (hovered, focused) = (hovered.clone(), focused.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                const TICK_MS: i32 = 250;
+                let mut left = ms as i32;
+                loop {
+                    crate::web_util::sleep_ms(TICK_MS).await;
+                    let shown = state
+                        .status
+                        .action_toast()
+                        .try_with_untracked(|t| t.as_ref().map(|t| t.id))
+                        .flatten();
+                    if shown != Some(id) {
+                        return;
+                    }
+                    if hovered.load(Ordering::Relaxed) || focused.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    left -= TICK_MS;
+                    if left <= 0 {
+                        state.close_action_toast(id);
+                        return;
+                    }
+                }
+            });
+        }
+        if toast.focus_button {
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::web_util::yield_now().await;
+                focus_first(".action-toast .action-toast-btn");
+            });
+        }
+        let (h_in, h_out, f_in, f_out) = (hovered.clone(), hovered, focused.clone(), focused);
+        // The text is cut off with an ellipsis on a narrow screen, so the
+        // whole text is also the tooltip.
+        let title = toast.text.clone();
+        Some(view! {
+            <div
+                class="action-toast"
+                on:mouseenter=move |_| h_in.store(true, Ordering::Relaxed)
+                on:mouseleave=move |_| h_out.store(false, Ordering::Relaxed)
+                on:focusin=move |_| f_in.store(true, Ordering::Relaxed)
+                on:focusout=move |_| f_out.store(false, Ordering::Relaxed)
+                // The toast sits inside .main, whose click and touchstart
+                // close the sidebars on a phone; the file list should stay
+                // open to show the file that Undo brings back.
+                on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()
+                on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()
+                // Escape closes the toast only. Stopped here so the window's
+                // Escape handler (which stops live listening) does not run.
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Escape" {
+                        ev.stop_propagation();
+                        ev.prevent_default();
+                        state.close_action_toast(id);
+                    }
+                }
+            >
+                <span class="action-toast-text" title=title>{toast.text}</span>
+                {toast.warning.map(|w| view! {
+                    <span class="badge-warn action-toast-warning">{w}</span>
+                })}
+                <button
+                    class="badge-btn action-toast-btn"
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        state.press_action_toast(id, ev.detail() == 0);
+                    }
+                >
+                    {toast.button}
+                </button>
+                <button
+                    class="action-toast-dismiss"
+                    title="Dismiss"
+                    aria-label="Dismiss"
+                    on:click=move |_| state.close_action_toast(id)
+                >
+                    "\u{00D7}"
+                </button>
+            </div>
+        })
+    }
+}
+
+fn focus_first(selector: &str) {
+    use wasm_bindgen::JsCast;
+    let el = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector(selector).ok().flatten())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(el) = el {
+        let _ = el.focus();
     }
 }
 

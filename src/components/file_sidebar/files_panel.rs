@@ -2,7 +2,7 @@ use super::file_badges;
 use super::file_groups;
 use crate::audio::playback;
 use crate::audio::streaming_source;
-use crate::canvas::tile_cache;
+use crate::close_undo;
 use crate::components::icons::Icon;
 use crate::format_time::format_duration_compact;
 use crate::state::store_fields::*;
@@ -23,10 +23,10 @@ use super::suggestions::BatsForYou;
 /// shared by every file-removal path (the close button via [`remove_file_at`]
 /// and the stop-listening cleanup in `live_recording`):
 ///
-/// - the positional tile/spectral caches — cleared wholesale, because their
-///   keys are `(file_idx, …)` and the files that shift down would otherwise
-///   read their old neighbour's tiles under the reused index (a wrong-file
-///   render). They self-heal by lazily re-rendering the visible tiles.
+/// - the positional tile/spectral/peak caches — cleared wholesale, because
+///   their keys are `(file_idx, …)` and the files that shift down would
+///   otherwise read their old neighbour's tiles under the reused index (a
+///   wrong-file render). They self-heal by lazily re-rendering the visible tiles.
 /// - `selected_file_indices` — drop `removed`, shift higher indices down.
 /// - `active_timeline` / `active_timeline_track` — segments embed `file_index`,
 ///   so the timeline is rebuilt from the reconciled selection; dropping below
@@ -35,17 +35,14 @@ use super::suggestions::BatsForYou;
 /// Callers remain responsible for `current_file_index` / `mic_live_file_idx`,
 /// which have path-specific fixup rules. Must be called AFTER `files` is
 /// mutated (the timeline rebuild reads the post-removal list).
+/// `close_undo::reconcile_after_file_inserted` does the same for an insert
+/// (Undo after a close).
 pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
-    tile_cache::clear_all_caches();
-    crate::canvas::spectral_store::clear();
-    state.timeline.selected_file_indices().update(|sel| {
-        sel.retain(|&x| x != removed);
-        for x in sel.iter_mut() {
-            if *x > removed {
-                *x -= 1;
-            }
-        }
-    });
+    close_undo::clear_positional_caches(state);
+    state
+        .timeline
+        .selected_file_indices()
+        .update(|sel| close_undo::selection_after_remove(sel, removed));
     if state.timeline.active().get_untracked().is_some() {
         let sel = state.timeline.selected_file_indices().get_untracked();
         let rebuilt = state
@@ -112,11 +109,7 @@ fn remove_file_at(state: &AppState, i: usize) {
         };
     });
     state.mic.live_file_idx().update(|idx| {
-        *idx = match *idx {
-            Some(cur) if cur == i => None,
-            Some(cur) if cur > i => Some(cur - 1),
-            other => other,
-        };
+        *idx = idx.and_then(|cur| close_undo::index_after_remove(cur, i));
     });
     // Reconcile the positional caches + multi-select + timeline (shared with
     // the stop-listening removal path in live_recording).
@@ -143,6 +136,17 @@ fn remove_file_at(state: &AppState, i: usize) {
         if state.view.max_display_freq().get_untracked() != max {
             state.view.max_display_freq().set(max);
         }
+    }
+}
+
+/// Close the file at `i` from its row's ×: remove it and show a toast that
+/// offers Undo. `from_keyboard` is true when the × was pressed with the
+/// keyboard, so focus moves to the Undo button.
+fn close_file_at(state: &AppState, i: usize, from_keyboard: bool) {
+    let closed = close_undo::capture(state, i);
+    remove_file_at(state, i);
+    if let Some(closed) = closed {
+        close_undo::offer_undo(state, closed, from_keyboard);
     }
 }
 
@@ -317,6 +321,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                     {
                         let f = &file_vec[i];
                         let name = f.name.clone();
+                        let file_id = f.id;
                         let preview = f.preview.clone();
                         let is_rec = f.is_recording;
                         let gi = &group_infos[i];
@@ -396,6 +401,9 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         };
                         let on_close = move |ev: MouseEvent| {
                             ev.stop_propagation();
+                            // A click made with Enter or Space on a button
+                            // has detail 0; a mouse or touch click has 1+.
+                            let from_keyboard = ev.detail() == 0;
                             // Closing the active live doc while listening or
                             // recording: stop the mic cleanly first, then
                             // remove the file. We can't remove synchronously
@@ -426,17 +434,20 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     // Listening case: file is already gone, no-op.
                                     // Recording case: finalize kept the file —
                                     // honor the close by removing it now.
+                                    // close_file_at copies the file for Undo
+                                    // here, after the recording has finished,
+                                    // so Undo brings back the whole recording.
                                     if let Some(target) = add_order {
                                         if let Some(idx) = state.library.files().with_untracked(|files| {
                                             files.iter().position(|f| f.add_order == target)
                                         }) {
-                                            remove_file_at(&state, idx);
+                                            close_file_at(&state, idx, from_keyboard);
                                         }
                                     }
                                 });
                                 return;
                             }
-                            remove_file_at(&state, i);
+                            close_file_at(&state, i, from_keyboard);
                         };
                         let name_dl = name.clone();
                         let on_download = move |_: ()| {
@@ -476,6 +487,8 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     if is_selected() { cls.push_str(" selected"); }
                                     cls
                                 }
+                                // Lets Undo find the row to give focus back to its ×.
+                                data-file-id=file_id.to_string()
                                 on:click=on_click
                             >
                                 {preview.map(|pv| {
@@ -529,7 +542,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                         }}
                                         {name}
                                     </div>
-                                    <button class="file-item-close" on:click=on_close>"×"</button>
+                                    <button class="file-item-close" title="Close file" aria-label="Close file" on:click=on_close>"×"</button>
                                 </div>
                                 <div class="file-item-info">
                                     <file_badges::FileBadgeRow

@@ -1420,6 +1420,49 @@ pub enum StatusLevel {
     Info,
 }
 
+/// A toast with one button, such as "Closed a.wav [Undo]". Show it with
+/// [`AppState::show_action_toast`]. It is drawn beside the message toast
+/// (`status.message`), not in its place, because about a hundred places
+/// set that message directly and any of them would otherwise remove the
+/// button before the user could press it.
+///
+/// One action toast is shown at a time. A new one replaces the old one, and
+/// the old one's `on_close` runs.
+#[derive(Clone)]
+pub struct ActionToast {
+    /// Set by `show_action_toast`. Timers and handlers act only on the toast
+    /// with their id, so one left over from an earlier toast does nothing.
+    pub id: u64,
+    pub text: String,
+    /// A warning after the text, in an amber box (for example "Not saved").
+    pub warning: Option<String>,
+    /// Button label, for example "Undo".
+    pub button: String,
+    /// How long the toast stays, in ms. `None` keeps it until the button
+    /// or the dismiss button is pressed, or another action toast replaces it.
+    pub timeout_ms: Option<u32>,
+    /// Move keyboard focus to the button when the toast opens.
+    pub focus_button: bool,
+    /// Runs when the button is pressed, after the toast has closed. The
+    /// argument is true when the press came from the keyboard.
+    pub on_press: std::sync::Arc<dyn Fn(bool) + Send + Sync>,
+    /// Runs when the toast closes without the button being pressed: it timed
+    /// out, was dismissed, or another action toast replaced it.
+    pub on_close: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for ActionToast {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionToast")
+            .field("id", &self.id)
+            .field("text", &self.text)
+            .field("warning", &self.warning)
+            .field("button", &self.button)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MicMode {
     Auto,
@@ -2273,7 +2316,8 @@ pub struct LibraryState {
     pub loading: Vec<LoadingEntry>,
     pub loading_next_id: u64,
     /// Per-file viewport + focus selections, keyed by `LoadedFile.id`
-    /// (cross-file state-scoping side-table). Entries are pruned on file removal.
+    /// (cross-file state-scoping side-table). Entries are kept when a file
+    /// closes, so Undo (`crate::close_undo`) gets them back with the file.
     pub per_file_view: std::collections::HashMap<u64, PerFileScope>,
 }
 
@@ -2300,6 +2344,8 @@ pub struct PlaybackState {
 pub struct StatusState {
     pub message: Option<String>,
     pub level: StatusLevel,
+    /// The toast with a button, shown beside `message`. See [`ActionToast`].
+    pub action_toast: Option<ActionToast>,
     /// Debug log entries: (timestamp_ms, level, message).
     pub debug_log: Vec<(f64, String, String)>,
     pub is_mobile: bool,
@@ -2618,6 +2664,7 @@ impl AppState {
             status: Store::new(StatusState {
                 message: None,
                 level: StatusLevel::Error,
+                action_toast: None,
                 debug_log: Vec::new(),
                 is_mobile: detect_mobile(),
                 viewport_zoomed: false,
@@ -3497,6 +3544,56 @@ impl AppState {
     pub fn show_error_toast(&self, msg: impl Into<String>) {
         self.status.level().set(StatusLevel::Error);
         self.status.message().set(Some(msg.into()));
+    }
+
+    /// Show a toast with a button, replacing any action toast on screen (whose
+    /// `on_close` runs). Returns the new toast's id.
+    pub fn show_action_toast(&self, mut toast: ActionToast) -> u64 {
+        thread_local! {
+            static NEXT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+        }
+        let id = NEXT_ID.with(|n| {
+            let id = n.get();
+            n.set(id + 1);
+            id
+        });
+        toast.id = id;
+        let mut old = None;
+        self.status
+            .action_toast()
+            .update(|t| old = t.replace(toast));
+        if let Some(old) = old {
+            (old.on_close)();
+        }
+        id
+    }
+
+    /// Close action toast `id` without pressing its button (timeout, dismiss
+    /// button, Escape). Does nothing if that toast has already gone.
+    pub fn close_action_toast(&self, id: u64) {
+        if let Some(t) = self.take_action_toast(id) {
+            (t.on_close)();
+        }
+    }
+
+    /// Press action toast `id`'s button: close the toast, then run its action.
+    pub fn press_action_toast(&self, id: u64, from_keyboard: bool) {
+        if let Some(t) = self.take_action_toast(id) {
+            (t.on_press)(from_keyboard);
+        }
+    }
+
+    fn take_action_toast(&self, id: u64) -> Option<ActionToast> {
+        let shown = self
+            .status
+            .action_toast()
+            .with_untracked(|t| t.as_ref().map(|t| t.id));
+        if shown != Some(id) {
+            return None;
+        }
+        let mut taken = None;
+        self.status.action_toast().update(|t| taken = t.take());
+        taken
     }
 
     /// Start tracking a loading file. Returns a unique ID for updates.

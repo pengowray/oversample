@@ -5,6 +5,7 @@ pub mod bat_book;
 pub mod call_annotations;
 pub mod canvas;
 pub mod classifier;
+pub mod close_undo;
 pub mod components;
 pub mod denoise;
 pub mod device_location;

@@ -5118,7 +5118,7 @@ a.open-link-btn {
 /* A control is a box: solid fill, no border. The :is() list gives these
    rules more weight than `.toolbar button`, which would otherwise draw the
    heading's controls as full-size 13px toolbar buttons. */
-:is(.toolbar-badge-row, .file-item-info, .file-item-name) .badge-btn {
+:is(.toolbar-badge-row, .file-item-info, .file-item-name, .action-toast) .badge-btn {
     font: inherit;
     line-height: inherit;
     padding: 0 5px;
@@ -5139,7 +5139,7 @@ a.open-link-btn {
 .file-item-name .badge-btn {
     font-size: 11px;
 }
-:is(.toolbar-badge-row, .file-item-info, .file-item-name) .badge-btn:hover {
+:is(.toolbar-badge-row, .file-item-info, .file-item-name, .action-toast) .badge-btn:hover {
     background: rgba(255, 255, 255, 0.22);
 }
 /* Amber means only "this file needs attention", in the warning amber of
@@ -5388,6 +5388,11 @@ a.open-link-btn {
     margin-left: 4px;
 }
 
+/* The toasts at the top of the main area, one under the other: Buffering,
+   the message toast, then the toast with a button (.action-toast).
+   width: max-content, because an absolutely placed box at left: 50% would
+   otherwise be only half the main area wide, which squeezes the action
+   toast on a phone. */
 .app-toast-container {
     position: absolute;
     top: 44px;
@@ -5395,9 +5400,76 @@ a.open-link-btn {
     transform: translateX(-50%);
     z-index: 200;
     pointer-events: none;
+    width: max-content;
+    max-width: calc(100% - 32px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
 }
-.app-toast-container .status-toast {
+.app-toast-container :is(.status-toast, .action-toast) {
     pointer-events: auto;
+}
+
+/* A toast with a button, such as "Closed a.wav [Undo] x" (ActionToastView
+   in play_controls.rs). Dark like the layer panels, not amber like the
+   message toast: closing a file is routine, and amber here is kept for the
+   "Not saved" warning. The warning box has the colours of the file row's
+   amber badges, and the Undo button is a .badge-btn ("File badges"). A long
+   file name is cut off with an
+   ellipsis (the full text is in the tooltip) so the buttons stay on screen
+   at 375px. The buttons are 24px tall, the smallest WCAG 2.2 target. */
+.action-toast {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: min(480px, 100%);
+    padding: 3px 3px 3px 10px;
+    background: rgba(16, 16, 16, 0.97);
+    border: 1px solid #3a3a3a;
+    border-radius: 6px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.7);
+    color: #ddd;
+    font-size: 12px;
+    line-height: 16px;
+}
+.action-toast-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.action-toast .badge-warn {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: #3a2700;
+    color: #fc8;
+    white-space: nowrap;
+}
+.action-toast .badge-btn {
+    flex-shrink: 0;
+    padding: 4px 10px;
+}
+.action-toast-dismiss {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    background: none;
+    border: none;
+    border-radius: 3px;
+    color: #999;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+.action-toast-dismiss:hover {
+    background: rgba(255, 255, 255, 0.13);
+    color: #fff;
+}
+.action-toast-dismiss:focus-visible {
+    outline: 2px solid #7f9cf5;
+    outline-offset: 1px;
 }
 
 .status-toast {

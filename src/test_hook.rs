@@ -175,6 +175,15 @@ pub fn install(state: AppState) {
             "hfrNudge",
             JsValue::from_bool(state.dialogs.hfr_nudge().get_untracked()),
         );
+        // The file a closed-file toast can still bring back with Undo.
+        set(
+            &o,
+            "heldClosedFile",
+            match crate::close_undo::held_name() {
+                Some(n) => JsValue::from_str(&n),
+                None => JsValue::NULL,
+            },
+        );
         // Live capture
         let listening = state.mic.listening().get_untracked();
         let recording = state.mic.recording().get_untracked();
