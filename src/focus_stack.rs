@@ -49,18 +49,38 @@ impl FocusRange {
         Self::new(self.lo.max(0.0), self.hi.min(nyquist))
     }
 
-    /// The band HFR starts with when it has none, for a file whose highest
-    /// frequency is `nyquist`. The first of these that is usable once clipped
-    /// to 0..`nyquist`:
-    /// 1. the file species' call range,
-    /// 2. the lowest bat frequency up to `nyquist`,
-    /// 3. the whole file, 0 to `nyquist`.
+    /// The band this range gives in a file whose highest frequency is
+    /// `nyquist`: the range clipped to 0..`nyquist`, or `None` when too
+    /// little of it is left.
     ///
     /// A range that fits inside the file is usable at any width: some whale
     /// call ranges in the bat book are under 200 Hz wide. A range that had
-    /// to be cut to fit must still be at least `MIN_CUT_BAND_HZ` wide.
-    /// Without that limit, Eptesicus serotinus (22-55 kHz) in a 44.1 kHz file
-    /// gets a 22.00-22.05 kHz band, and HET then plays only 0-25 Hz.
+    /// to be cut to fit must still be at least `MIN_CUT_BAND_HZ` wide, or as
+    /// wide as it was if it was narrower than that. Without that limit,
+    /// Eptesicus serotinus (22-55 kHz) in a 44.1 kHz file gets a
+    /// 22.00-22.05 kHz band, and HET then plays only 0-25 Hz.
+    ///
+    /// Every place that turns a species' call range into a band uses this
+    /// rule: the species rows in Band presets (hfr_button.rs), the bat book's
+    /// automatic band (`bat_book::band`) and HFR's default band
+    /// ([`Self::hfr_default`]). So a species range that one of them refuses,
+    /// all of them refuse.
+    pub fn usable_in(self, nyquist: f64) -> Option<Self> {
+        if !(nyquist > 0.0) {
+            return None;
+        }
+        let r = self.clip_to(nyquist);
+        // `f64::min` returns MIN_CUT_BAND_HZ when the width is NaN.
+        let min_width = MIN_CUT_BAND_HZ.min(self.hi - self.lo);
+        (r.is_active() && r.hi - r.lo >= min_width).then_some(r)
+    }
+
+    /// The band HFR starts with when it has none, for a file whose highest
+    /// frequency is `nyquist`. The first of these that is usable
+    /// ([`Self::usable_in`]):
+    /// 1. the file species' call range,
+    /// 2. the lowest bat frequency up to `nyquist`,
+    /// 3. the whole file, 0 to `nyquist`.
     ///
     /// The result always has `hi > lo`. It is `None` only when `nyquist` is
     /// not above 0. The caller must not write an empty band: the effect that
@@ -74,24 +94,23 @@ impl FocusRange {
         if !(nyquist > 0.0) {
             return None;
         }
-        let usable = |lo: f64, hi: f64| {
-            let r = Self::new(lo, hi).clip_to(nyquist);
-            // `f64::min` returns MIN_CUT_BAND_HZ when the width is NaN.
-            let min_width = MIN_CUT_BAND_HZ.min(hi - lo);
-            (r.is_active() && r.hi - r.lo >= min_width).then_some(r)
-        };
         species
-            .and_then(|(lo, hi)| usable(lo, hi))
-            // The lowest bat frequency has no upper limit, so this range is
-            // always cut at `nyquist` and needs the full minimum width.
-            .or_else(|| usable(lowest_bat_hz, f64::INFINITY))
+            .and_then(|(lo, hi)| Self::new(lo, hi).usable_in(nyquist))
+            .or_else(|| Self::lowest_bat_band(lowest_bat_hz).usable_in(nyquist))
             .or(Some(Self::new(0.0, nyquist)))
+    }
+
+    /// The lowest bat frequency and everything above it. This range has no
+    /// upper limit, so [`Self::usable_in`] always cuts it at the file's
+    /// highest frequency and needs `MIN_CUT_BAND_HZ` of it below that.
+    pub fn lowest_bat_band(lowest_bat_hz: f64) -> Self {
+        Self::new(lowest_bat_hz, f64::INFINITY)
     }
 }
 
-/// Narrowest band that `FocusRange::hfr_default` picks from a range it had to
-/// cut at the file's Nyquist frequency. HET's automatic low-pass cutoff is
-/// half the band, so a 2 kHz band plays 0 to 1 kHz.
+/// Narrowest band that [`FocusRange::usable_in`] accepts from a range it had
+/// to cut at the file's highest frequency (Nyquist). HET's automatic low-pass
+/// cutoff is half the band, so a 2 kHz band plays 0 to 1 kHz.
 pub const MIN_CUT_BAND_HZ: f64 = 2_000.0;
 
 /// A single layer in the focus stack.
@@ -319,6 +338,104 @@ mod tests {
         assert!(r.is_active(), "empty band {r:?}");
         assert!(r.lo >= 0.0 && r.hi <= nyquist, "{r:?} outside 0..{nyquist}");
         r
+    }
+
+    #[test]
+    fn usable_in_keeps_a_range_that_fits() {
+        // Myotis fimbriatus (35-80 kHz) in a 384 kHz file.
+        let r = FocusRange::new(35_000.0, 80_000.0);
+        assert_eq!(r.usable_in(192_000.0), Some(r));
+        // A range that fits is kept at any width: a blue whale's 10-200 Hz
+        // in a 44.1 kHz file.
+        let whale = FocusRange::new(10.0, 200.0);
+        assert_eq!(whale.usable_in(22_050.0), Some(whale));
+        // A range that ends exactly at the file's highest frequency.
+        let r = FocusRange::new(16_000.0, 48_000.0);
+        assert_eq!(r.usable_in(48_000.0), Some(r));
+    }
+
+    #[test]
+    fn usable_in_cuts_a_range_at_the_files_highest_frequency() {
+        // Myotis fimbriatus (35-80 kHz) in a 96 kHz file.
+        let r = FocusRange::new(35_000.0, 80_000.0).usable_in(48_000.0);
+        assert_eq!(r, Some(FocusRange::new(35_000.0, 48_000.0)));
+        // Exactly MIN_CUT_BAND_HZ left.
+        let r = FocusRange::new(20_050.0, 55_000.0).usable_in(22_050.0);
+        assert_eq!(r, Some(FocusRange::new(20_050.0, 22_050.0)));
+        // A range narrower than MIN_CUT_BAND_HZ keeps all of its width.
+        let r = FocusRange::new(21_000.0, 22_000.0).usable_in(22_050.0);
+        assert_eq!(r, Some(FocusRange::new(21_000.0, 22_000.0)));
+        let r = FocusRange::new(21_000.0, 22_500.0).usable_in(22_050.0);
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn usable_in_refuses_a_range_above_the_file() {
+        // Myotis fimbriatus (35-80 kHz) in a 44.1 kHz or 48 kHz file.
+        for nyquist in [22_050.0, 24_000.0] {
+            assert_eq!(FocusRange::new(35_000.0, 80_000.0).usable_in(nyquist), None);
+        }
+        // Rhinolophus hipposideros (105-115 kHz) in a 96 kHz or 192 kHz file.
+        for nyquist in [48_000.0, 96_000.0] {
+            assert_eq!(
+                FocusRange::new(105_000.0, 115_000.0).usable_in(nyquist),
+                None
+            );
+        }
+        // A range that starts at the file's highest frequency.
+        assert_eq!(
+            FocusRange::new(48_000.0, 60_000.0).usable_in(48_000.0),
+            None
+        );
+    }
+
+    #[test]
+    fn usable_in_refuses_a_range_cut_to_a_sliver() {
+        // Eptesicus serotinus (22-55 kHz) in a 44.1 kHz file: 50 Hz left.
+        assert_eq!(
+            FocusRange::new(22_000.0, 55_000.0).usable_in(22_050.0),
+            None
+        );
+        // Chalinolobus morio (46.5-56 kHz) in a 96 kHz file: 1.5 kHz left.
+        assert_eq!(
+            FocusRange::new(46_500.0, 56_000.0).usable_in(48_000.0),
+            None
+        );
+        // 1 Hz short of MIN_CUT_BAND_HZ.
+        assert_eq!(
+            FocusRange::new(20_051.0, 55_000.0).usable_in(22_050.0),
+            None
+        );
+    }
+
+    #[test]
+    fn usable_in_refuses_empty_ranges_and_files() {
+        let r = FocusRange::new(35_000.0, 80_000.0);
+        for nyquist in [0.0, -1.0, f64::NAN] {
+            assert_eq!(r.usable_in(nyquist), None);
+        }
+        assert_eq!(
+            FocusRange::new(20_000.0, 20_000.0).usable_in(48_000.0),
+            None
+        );
+        assert_eq!(
+            FocusRange::new(30_000.0, 20_000.0).usable_in(48_000.0),
+            None
+        );
+        assert_eq!(FocusRange::inactive().usable_in(48_000.0), None);
+    }
+
+    #[test]
+    fn the_lowest_bat_band_needs_the_minimum_width() {
+        let band = FocusRange::lowest_bat_band(16_000.0);
+        assert_eq!(
+            band.usable_in(22_050.0),
+            Some(FocusRange::new(16_000.0, 22_050.0))
+        );
+        // A 33 kHz file: 500 Hz left.
+        assert_eq!(band.usable_in(16_500.0), None);
+        // A 16 kHz file: the lowest bat frequency is above its 8 kHz limit.
+        assert_eq!(band.usable_in(8_000.0), None);
     }
 
     #[test]
