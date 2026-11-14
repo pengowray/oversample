@@ -427,6 +427,34 @@ test.describe("frequency strip scale (phone)", () => {
   });
 });
 
+/**
+ * Rows (canvas pixels) of the range bar down the strip's left edge: the
+ * bright run in its first column, below the "kHz" unit at the top. Null when
+ * there is no bar.
+ */
+async function rangeBarRows(page: Page): Promise<{ top: number; bottom: number } | null> {
+  return page.locator(STRIP).first().evaluate((el) => {
+    const c = el as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(1, 0, 1, c.height).data;
+    const bright: number[] = [];
+    for (let y = 14; y < c.height; y++) {
+      if ((d[y * 4] + d[y * 4 + 1] + d[y * 4 + 2]) / 3 > 120) bright.push(y);
+    }
+    return bright.length ? { top: bright[0], bottom: bright[bright.length - 1] + 1 } : null;
+  });
+}
+
+/** Records the strings drawn with fillText on the view's own canvas. */
+function recordPlotText() {
+  const drawn: string[] = [];
+  (window as unknown as { __plotText: string[] }).__plotText = drawn;
+  const fillText = CanvasRenderingContext2D.prototype.fillText;
+  CanvasRenderingContext2D.prototype.fillText = function (text: string, ...rest: [number, number, number?]) {
+    if (this.canvas.closest?.(".chart-stage")) drawn.push(String(text));
+    return fillText.call(this, text, ...rest);
+  };
+}
+
 /** Starts live listening and waits for the waterfall to have data. */
 async function startListening(page: Page) {
   await page.locator('button[title="Toggle live listening (L)"]').first().click();
@@ -521,6 +549,35 @@ test.describe("frequency strip scale (regressions)", () => {
     await expect.poll(async () => (await stripTicks(page)).length, { message: "500 Hz span" }).toBeGreaterThanOrEqual(3);
     await expectSameScale(page, [10_500], { label: "deepest zoom" });
     await shot(page, "48k-deepest-zoom.png");
+  });
+
+  test("zoomed: the strip's range bar shows the part in view, and the view's labels show only on hover", async ({ page }) => {
+    await page.addInitScript(recordPlotText);
+    await openWav(page, 48_000, [10_000]);
+    expect(await rangeBarRows(page), "no bar unzoomed").toBeNull();
+    await shiftWheel(page, PLOT, 0.5, 10_000, 6);
+    const z = await expectSameScale(page, [10_000], { label: "zoomed" });
+    // The bar runs from hi to lo on the scale of the whole file, 0-24 kHz.
+    await expect(async () => {
+      const bar = await rangeBarRows(page);
+      expect(bar, "bar when zoomed").not.toBeNull();
+      expect(Math.abs(bar!.top - yOf(z.hi, 0, 24_000, z.strip.height))).toBeLessThan(2);
+      expect(Math.abs(bar!.bottom - yOf(z.lo, 0, 24_000, z.strip.height))).toBeLessThan(2);
+    }).toPass({ timeout: 5_000 });
+    // Pointer over the middle of the view: the view draws no frequency labels.
+    const r = await rect(page, PLOT);
+    await page.mouse.move(r.left + r.width / 2, r.top + r.height / 2);
+    await page.evaluate(() => ((window as unknown as { __plotText: string[] }).__plotText.length = 0));
+    await page.mouse.move(r.left + r.width / 2 + 5, r.top + r.height / 2 + 5);
+    await page.waitForTimeout(500);
+    const atRest = await page.evaluate(() => (window as unknown as { __plotText: string[] }).__plotText);
+    expect(atRest.filter((t) => /^\d+(\.\d)?$/.test(t))).toEqual([]);
+    // Pointer over the left of the view: the labels fade in.
+    await page.mouse.move(r.left + 20, r.top + r.height / 2);
+    await expect
+      .poll(async () => (await page.evaluate(() => (window as unknown as { __plotText: string[] }).__plotText)).filter((t) => /^\d+$/.test(t)).length)
+      .toBeGreaterThan(0);
+    await shot(page, "48k-zoomed-hover-labels.png");
   });
 });
 

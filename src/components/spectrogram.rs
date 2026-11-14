@@ -1241,6 +1241,7 @@ pub fn Spectrogram() -> impl IntoView {
                     band_ff_handles_active: spec_hover.is_some() || spec_drag.is_some(),
                     shield_style: state.viewmode.shield_style().get_untracked(),
                     tuned_hz,
+                    labels_on_hover_only: false,
                 };
 
                 // When xform/decim is on, adjust marker state: right-side labels, hide focus handles
@@ -1257,19 +1258,22 @@ pub fn Spectrogram() -> impl IntoView {
                 } else {
                     marker_state
                 };
-                // Hide the y-axis when the spectrogram is showing its full
-                // [0, Nyquist] range — the sibling <BandGutter/> already
-                // provides the frequency scale there, and the axis just adds
-                // clutter over the data. Draw it only when vertically zoomed
-                // (so the user has a visible cue that a sub-range is active) or
-                // when the transform/decimation label column is in play.
-                // Note: hovering near the gutter no longer pops up the freq
-                // markers/values/het-conversions — that hover readout was removed
-                // as no longer needed (so `mouse_in_label_area` is not a trigger).
+                // The frequency strip beside the view is the frequency scale,
+                // zoomed or not. Inside the view, a zoomed range gets tick
+                // marks at its edges, and its labels (with gridlines, units and
+                // a heterodyne recording's call frequencies) show while the
+                // pointer is over the left of the view. At rest they would
+                // repeat the strip's labels 20 px away and cover the
+                // recording. XForm's transform and resampling keep their
+                // labels at the right edge.
                 // The range drawn, not the stored zoom: the 0 to 50 kHz preset
                 // on a 48 kHz file draws the whole file, so it is not zoomed.
                 let vertically_zoomed = min_freq > 1.0 || (file_max_freq - max_freq).abs() > 1.0;
                 let show_freq_axis = vertically_zoomed || xform_on || decim_effective > 0;
+                let marker_state = FreqMarkerState {
+                    labels_on_hover_only: !(xform_on || decim_effective > 0),
+                    ..marker_state
+                };
                 if show_freq_axis {
                     spectrogram_renderer::draw_freq_markers(
                         &ctx,

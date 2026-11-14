@@ -37,6 +37,11 @@ const BAND_STRIP_TIP: &str = "Drag up or down: select a frequency band and turn 
 Shift+drag: extend the band\n\
 Click: turn off HFR, keep the band\n\
 Double-click: select all frequencies";
+/// The wheel gestures, listed beside a view whose frequency scale zooms.
+/// The words follow the species panel's "Zoom out on frequency (Shift +
+/// scroll wheel)".
+const BAND_STRIP_ZOOM_TIP: &str = "\nShift+scroll wheel: zoom in or out on frequency\n\
+Scroll wheel: show higher or lower frequencies";
 const TIME_STRIP_TIP: &str = "Drag left or right: select a time range\n\
 Click: clear the time selection\n\
 Double-click: select the whole recording";
@@ -92,6 +97,9 @@ pub fn BandGutter() -> impl IntoView {
     // or XForm's resampling changes.
     let display_range =
         move || -> (f64, f64) { freq_axis::view_range(state).unwrap_or((0.0, 0.0)) };
+    // The top of the whole picture, for the bar that shows which part of it
+    // a zoomed view shows.
+    let display_top = move || -> f64 { freq_axis::view_top(state).unwrap_or(0.0) };
 
     // Redraw when any relevant signal changes.
     Effect::new(move |_| {
@@ -110,6 +118,7 @@ pub fn BandGutter() -> impl IntoView {
             _ => None,
         };
         let (min_freq, max_freq) = display_range();
+        let full_top = display_top();
         let _sidebar = state.panels.left_collapsed().get();
         let _sidebar_width = state.panels.left_width().get();
         let _rsidebar = state.panels.right_collapsed().get();
@@ -155,6 +164,7 @@ pub fn BandGutter() -> impl IntoView {
             display_h as f64,
             min_freq,
             max_freq,
+            full_top,
             band_lo,
             band_hi,
             hfr_on,
@@ -521,7 +531,7 @@ pub fn BandGutter() -> impl IntoView {
     };
 
     view! {
-        <div class="band-gutter" title=BAND_STRIP_TIP>
+        <div class="band-gutter" title=format!("{BAND_STRIP_TIP}{BAND_STRIP_ZOOM_TIP}")>
             <canvas
                 node_ref=canvas_ref
                 on:pointerdown=on_pointerdown

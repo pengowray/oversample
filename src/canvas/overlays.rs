@@ -47,6 +47,9 @@ pub struct FreqMarkerState {
     /// instead of "10 kHz". `None` wherever the axis shows other frequencies
     /// than the file's own.
     pub tuned_hz: Option<u32>,
+    /// Draw the boxed labels only as `label_hover_opacity` fades them in
+    /// (the pointer over the label area), and only the tick marks at rest.
+    pub labels_on_hover_only: bool,
 }
 
 /// Returns true if two RGB colors are perceptually similar enough to need fimbriation.
@@ -337,114 +340,123 @@ pub fn draw_freq_markers(
             }
         }
 
-        // --- White text label (drawn ABOVE the division line, or below it
-        // when there is no room above) ---
-        let label_y = freq_label_bottom(y, FREQ_LABEL_BOX_H);
-        label_bottoms.push(label_y);
-        ctx.set_font("11px sans-serif");
-        ctx.set_text_baseline("bottom"); // the text's bottom edge is at label_y
-        let base_label = crate::canvas::freq_axis::label_text(freq, div_interval);
-        let label_alpha = base_alpha;
-
-        // Build label with optional kHz suffix and shift info
-        let label = match shift_mode {
-            FreqShiftMode::Heterodyne(hf) => {
-                if ms.label_hover_opacity > 0.01 {
-                    let diff = (freq - hf).abs();
-                    if diff <= cutoff {
-                        let diff_khz = (diff / 1000.0).round() as u32;
-                        format!("{base_label} kHz \u{2192} {diff_khz} kHz")
-                    } else {
-                        format!("{base_label} kHz")
-                    }
-                } else {
-                    base_label.clone()
-                }
-            }
-            FreqShiftMode::Divide(factor) if factor > 1.0 => {
-                if ms.label_hover_opacity > 0.01 {
-                    let shifted = freq / factor;
-                    let shifted_khz = shifted / 1000.0;
-                    if shifted_khz >= 1.0 {
-                        format!("{base_label} kHz \u{2192} {:.0} kHz", shifted_khz)
-                    } else {
-                        format!("{base_label} kHz \u{2192} {:.0} Hz", shifted)
-                    }
-                } else {
-                    base_label.clone()
-                }
-            }
-            FreqShiftMode::Multiply(factor) if factor > 1.0 => {
-                if ms.label_hover_opacity > 0.01 {
-                    let shifted = freq * factor;
-                    let shifted_khz = shifted / 1000.0;
-                    if shifted_khz >= 1.0 {
-                        format!("{base_label} kHz \u{2192} {:.0} kHz", shifted_khz)
-                    } else {
-                        format!("{base_label} kHz \u{2192} {:.0} Hz", shifted)
-                    }
-                } else {
-                    base_label.clone()
-                }
-            }
-            _ => {
-                // For FreqShiftMode::None, never include " kHz" here;
-                // it's drawn separately below with a smooth fade.
-                base_label.clone()
-            }
-        };
-
-        // kHz fade: use opacity^2 for faster visual fade
-        let khz_fade = ms.label_hover_opacity * ms.label_hover_opacity;
-        if matches!(shift_mode, FreqShiftMode::None) && ms.label_hover_opacity > 0.001 {
-            // Split rendering: number at full alpha, suffix fading. The suffix
-            // is " kHz", or for a heterodyne detector recording with a known
-            // tuning, the call frequencies (" → 21.9 or 41.9 kHz").
-            let suffix = match &call_suffixes {
-                Some(suffixes) => suffixes[div_index].clone(),
-                None => " kHz".to_string(),
-            };
-            let full_label_for_measure = if khz_fade > 0.01 {
-                format!("{base_label}{suffix}")
-            } else {
-                base_label.clone()
-            };
-            let bg_metrics = ctx.measure_text(&full_label_for_measure).unwrap();
-            let bg_w = bg_metrics.width() + 4.0;
-            let bg_h = FREQ_LABEL_BOX_H;
-            let text_x = if labels_on_right {
-                label_x - bg_metrics.width()
-            } else {
-                label_x
-            };
-            let bg_x = text_x - 2.0;
-            ctx.set_fill_style_str("rgba(0,0,0,0.6)");
-            ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
-
-            ctx.set_fill_style_str(&format!("rgba(255,255,255,{:.2})", label_alpha));
-            let _ = ctx.fill_text(&base_label, text_x, label_y);
-            let khz_alpha = label_alpha * khz_fade;
-            if khz_alpha > 0.002 {
-                let metrics = ctx.measure_text(&base_label).unwrap();
-                let num_w = metrics.width();
-                ctx.set_fill_style_str(&format!("rgba(255,255,255,{:.2})", khz_alpha));
-                let _ = ctx.fill_text(&suffix, text_x + num_w, label_y);
-            }
+        // How much of the label shows: all of it, or with
+        // `labels_on_hover_only`, as much as the hover has faded in.
+        let label_vis = if ms.labels_on_hover_only {
+            ms.label_hover_opacity
         } else {
-            let bg_metrics = ctx.measure_text(&label).unwrap();
-            let bg_w = bg_metrics.width() + 4.0;
-            let bg_h = FREQ_LABEL_BOX_H;
-            let text_x = if labels_on_right {
-                label_x - bg_metrics.width()
-            } else {
-                label_x
-            };
-            let bg_x = text_x - 2.0;
-            ctx.set_fill_style_str("rgba(0,0,0,0.6)");
-            ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+            1.0
+        };
+        if label_vis > 0.01 {
+            // --- White text label (drawn ABOVE the division line, or below it
+            // when there is no room above) ---
+            let label_y = freq_label_bottom(y, FREQ_LABEL_BOX_H);
+            label_bottoms.push(label_y);
+            ctx.set_font("11px sans-serif");
+            ctx.set_text_baseline("bottom"); // the text's bottom edge is at label_y
+            let base_label = crate::canvas::freq_axis::label_text(freq, div_interval);
+            let label_alpha = base_alpha * label_vis;
 
-            ctx.set_fill_style_str(&format!("rgba(255,255,255,{:.2})", label_alpha));
-            let _ = ctx.fill_text(&label, text_x, label_y);
+            // Build label with optional kHz suffix and shift info
+            let label = match shift_mode {
+                FreqShiftMode::Heterodyne(hf) => {
+                    if ms.label_hover_opacity > 0.01 {
+                        let diff = (freq - hf).abs();
+                        if diff <= cutoff {
+                            let diff_khz = (diff / 1000.0).round() as u32;
+                            format!("{base_label} kHz \u{2192} {diff_khz} kHz")
+                        } else {
+                            format!("{base_label} kHz")
+                        }
+                    } else {
+                        base_label.clone()
+                    }
+                }
+                FreqShiftMode::Divide(factor) if factor > 1.0 => {
+                    if ms.label_hover_opacity > 0.01 {
+                        let shifted = freq / factor;
+                        let shifted_khz = shifted / 1000.0;
+                        if shifted_khz >= 1.0 {
+                            format!("{base_label} kHz \u{2192} {:.0} kHz", shifted_khz)
+                        } else {
+                            format!("{base_label} kHz \u{2192} {:.0} Hz", shifted)
+                        }
+                    } else {
+                        base_label.clone()
+                    }
+                }
+                FreqShiftMode::Multiply(factor) if factor > 1.0 => {
+                    if ms.label_hover_opacity > 0.01 {
+                        let shifted = freq * factor;
+                        let shifted_khz = shifted / 1000.0;
+                        if shifted_khz >= 1.0 {
+                            format!("{base_label} kHz \u{2192} {:.0} kHz", shifted_khz)
+                        } else {
+                            format!("{base_label} kHz \u{2192} {:.0} Hz", shifted)
+                        }
+                    } else {
+                        base_label.clone()
+                    }
+                }
+                _ => {
+                    // For FreqShiftMode::None, never include " kHz" here;
+                    // it's drawn separately below with a smooth fade.
+                    base_label.clone()
+                }
+            };
+
+            // kHz fade: use opacity^2 for faster visual fade
+            let khz_fade = ms.label_hover_opacity * ms.label_hover_opacity;
+            if matches!(shift_mode, FreqShiftMode::None) && ms.label_hover_opacity > 0.001 {
+                // Split rendering: number at full alpha, suffix fading. The suffix
+                // is " kHz", or for a heterodyne detector recording with a known
+                // tuning, the call frequencies (" → 21.9 or 41.9 kHz").
+                let suffix = match &call_suffixes {
+                    Some(suffixes) => suffixes[div_index].clone(),
+                    None => " kHz".to_string(),
+                };
+                let full_label_for_measure = if khz_fade > 0.01 {
+                    format!("{base_label}{suffix}")
+                } else {
+                    base_label.clone()
+                };
+                let bg_metrics = ctx.measure_text(&full_label_for_measure).unwrap();
+                let bg_w = bg_metrics.width() + 4.0;
+                let bg_h = FREQ_LABEL_BOX_H;
+                let text_x = if labels_on_right {
+                    label_x - bg_metrics.width()
+                } else {
+                    label_x
+                };
+                let bg_x = text_x - 2.0;
+                ctx.set_fill_style_str(&format!("rgba(0,0,0,{:.2})", 0.6 * label_vis));
+                ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+
+                ctx.set_fill_style_str(&format!("rgba(255,255,255,{:.2})", label_alpha));
+                let _ = ctx.fill_text(&base_label, text_x, label_y);
+                let khz_alpha = label_alpha * khz_fade;
+                if khz_alpha > 0.002 {
+                    let metrics = ctx.measure_text(&base_label).unwrap();
+                    let num_w = metrics.width();
+                    ctx.set_fill_style_str(&format!("rgba(255,255,255,{:.2})", khz_alpha));
+                    let _ = ctx.fill_text(&suffix, text_x + num_w, label_y);
+                }
+            } else {
+                let bg_metrics = ctx.measure_text(&label).unwrap();
+                let bg_w = bg_metrics.width() + 4.0;
+                let bg_h = FREQ_LABEL_BOX_H;
+                let text_x = if labels_on_right {
+                    label_x - bg_metrics.width()
+                } else {
+                    label_x
+                };
+                let bg_x = text_x - 2.0;
+                ctx.set_fill_style_str(&format!("rgba(0,0,0,{:.2})", 0.6 * label_vis));
+                ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+
+                ctx.set_fill_style_str(&format!("rgba(255,255,255,{:.2})", label_alpha));
+                let _ = ctx.fill_text(&label, text_x, label_y);
+            }
         }
 
         // --- Short left tick line (lightly colored, under the label) ---

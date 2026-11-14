@@ -68,13 +68,15 @@ pub fn draw_fog(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64, 
 /// Coordinate mapping: `max_freq` is at y=0 (top), `min_freq` is at y=h
 /// (bottom). The caller passes the range the view beside the strip shows
 /// (`freq_axis::view_range`), zoomed or not, so the strip's labels are at the
-/// same heights as the frequencies drawn in the view.
+/// same heights as the frequencies drawn in the view, and `full_top`, the top
+/// of the whole picture (`freq_axis::view_top`), for the range bar.
 pub fn draw_band_gutter(
     ctx: &CanvasRenderingContext2d,
     w: f64,
     h: f64,
     min_freq: f64,
     max_freq: f64,
+    full_top: f64,
     band_lo: f64,
     band_hi: f64,
     hfr_on: bool,
@@ -85,6 +87,7 @@ pub fn draw_band_gutter(
     // strip reads as a distinct interactive surface.
     ctx.set_fill_style_str("#0d0d0d");
     ctx.fill_rect(0.0, 0.0, LABEL_COL_WIDTH, h);
+    draw_range_bar(ctx, h, min_freq, max_freq, full_top);
 
     // Fog/shield area lives to the right of the label column.
     let shield_x = LABEL_COL_WIDTH;
@@ -383,18 +386,69 @@ fn draw_left_axis_labels(
         ctx.line_to(tick_x1, y + 0.5);
         ctx.stroke();
 
+        // No number under the unit at the top.
+        if y < UNIT_LABEL_BOTTOM + 5.0 {
+            continue;
+        }
         // Shadow first (for contrast), then the label in soft white. A label
         // wider than the column ("10.5", "240.1") gets a smaller font, down to
         // 8 px, rather than running off the strip's left edge.
         let label = crate::canvas::freq_axis::label_text(freq, div_interval);
-        fit_font(ctx, &label, label_right_x + 1.0);
+        fit_font(ctx, &label, label_right_x + 2.0);
+        // The column's background behind the label, so a 3-digit label
+        // stays readable where it crosses the range bar at the left edge.
+        let w = ctx.measure_text(&label).map(|m| m.width()).unwrap_or(0.0);
+        ctx.set_fill_style_str("#0d0d0d");
+        ctx.fill_rect(label_right_x - w - 1.0, y - 6.0, w + 2.0, 12.0);
         ctx.set_fill_style_str("rgba(0,0,0,0.85)");
         let _ = ctx.fill_text(&label, label_right_x + 0.5, y + 0.5);
         ctx.set_fill_style_str("rgba(230,230,230,0.92)");
         let _ = ctx.fill_text(&label, label_right_x, y);
     }
 
+    // The unit of the numbers, at the top of the label column. Without it
+    // the numbers beside the waveform read as an amplitude scale.
+    ctx.set_font("9px sans-serif");
+    ctx.set_text_baseline("top");
+    ctx.set_fill_style_str("rgba(230,230,230,0.65)");
+    let _ = ctx.fill_text("kHz", label_right_x, 2.0);
+
     ctx.restore();
+}
+
+/// The bottom (px) of the "kHz" unit at the top of the strip's label column.
+const UNIT_LABEL_BOTTOM: f64 = 12.0;
+
+/// Width (px) of the range bar at the strip's left edge.
+pub const RANGE_BAR_WIDTH: f64 = 3.0;
+
+/// While the view is zoomed, a bar down the strip's left edge shows which
+/// part of the whole picture (0 Hz to `full_top`) is in view, as a scroll
+/// bar shows the part of a page in view. The strip's scale is the zoomed
+/// range, so without the bar nothing would show how much is above and below.
+/// Not drawn when the whole picture is in view.
+fn draw_range_bar(
+    ctx: &CanvasRenderingContext2d,
+    h: f64,
+    min_freq: f64,
+    max_freq: f64,
+    full_top: f64,
+) {
+    if full_top <= 0.0 || (min_freq <= 1.0 && max_freq >= full_top - 1.0) {
+        return;
+    }
+    ctx.set_fill_style_str("rgba(255,255,255,0.12)");
+    ctx.fill_rect(0.0, 0.0, RANGE_BAR_WIDTH, h);
+    let y_of = |f: f64| h * (1.0 - (f / full_top).clamp(0.0, 1.0));
+    // At least 4 px tall, so the deepest zoom still shows.
+    let (mut top, mut bottom) = (y_of(max_freq), y_of(min_freq));
+    if bottom - top < 4.0 {
+        let mid = ((top + bottom) / 2.0).clamp(2.0, h - 2.0);
+        top = mid - 2.0;
+        bottom = mid + 2.0;
+    }
+    ctx.set_fill_style_str("rgba(225,225,225,0.8)");
+    ctx.fill_rect(0.0, top, RANGE_BAR_WIDTH, bottom - top);
 }
 
 /// Sets the font for a strip label: 10 px, or the largest size down to 8 px
