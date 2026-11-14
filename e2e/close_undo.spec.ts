@@ -129,6 +129,43 @@ async function annotate(page: Page, t0: number, t1: number, y0: number, y1: numb
   await expect.poll(async () => (await snap(page)).regions.length).toBe(n + 1);
 }
 
+/** One wheel step over the middle of the spectrogram: plain scrolls in time,
+ * ctrl zooms in time, shift zooms in frequency. */
+async function wheel(page: Page, deltaY: number, mods: { ctrl?: boolean; shift?: boolean } = {}) {
+  await page.evaluate(
+    ([deltaY, ctrl, shift]) => {
+      const c = document.querySelector(".main-view .chart-stage > canvas") as HTMLElement;
+      const r = c.getBoundingClientRect();
+      c.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY: deltaY as number,
+          ctrlKey: ctrl as boolean,
+          shiftKey: shift as boolean,
+          clientX: r.left + r.width / 2,
+          clientY: r.top + r.height / 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    },
+    [deltaY, !!mods.ctrl, !!mods.shift],
+  );
+}
+
+async function startListening(page: Page) {
+  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.waitForFunction(
+    () => {
+      const s = (window as unknown as { __oversample_test: () => { liveActive: boolean; liveTotalTime: number } }).__oversample_test();
+      return s.liveActive && s.liveTotalTime > 0.05;
+    },
+    undefined,
+    { timeout: 25_000 },
+  );
+}
+
+const unsavedRows = (page: Page) => rows(page).filter({ has: page.locator(".file-unsaved-asterisk") });
+
 async function makeCurrent(page: Page, name: string) {
   await row(page, name).locator(".file-item-name").click();
   await expect(row(page, name)).toHaveClass(/active/);
@@ -217,6 +254,42 @@ test.describe("Undo after closing a file", () => {
     await expect.poll(async () => (await snap(page)).sampleRate).toBe(48_000);
   });
 
+  test("puts back the current file's scroll position and frequency zoom", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES);
+    await makeCurrent(page, "owl.wav");
+    for (let i = 0; i < 15; i++) await wheel(page, -120, { ctrl: true });
+    for (let i = 0; i < 3; i++) await wheel(page, 300);
+    await wheel(page, -120, { shift: true });
+    await expect.poll(async () => (await snap(page)).scrollOffset).toBeGreaterThan(0.05);
+    await expect.poll(async () => (await snap(page)).maxFreq).not.toBeNull();
+    const before = await snap(page);
+
+    await row(page, "owl.wav").locator(".file-item-close").click();
+    await expect(row(page, "moth.wav")).toHaveClass(/active/);
+    await expect.poll(async () => (await snap(page)).scrollOffset).toBeLessThan(before.scrollOffset);
+
+    await undo(page).click();
+    await expect(row(page, "owl.wav")).toHaveClass(/active/);
+    await expect.poll(async () => (await snap(page)).scrollOffset).toBeCloseTo(before.scrollOffset, 6);
+    const after = await snap(page);
+    expect([after.minFreq, after.maxFreq]).toEqual([before.minFreq, before.maxFreq]);
+  });
+
+  test("closing the file that is playing stops it, and Undo does not start it again", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES.slice(0, 2));
+    await makeCurrent(page, "moth.wav");
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+
+    await row(page, "moth.wav").locator(".file-item-close").click();
+    expect((await snap(page)).isPlaying).toBe(false);
+    await undo(page).click();
+    await expect(row(page, "moth.wav")).toHaveClass(/active/);
+    expect((await snap(page)).isPlaying).toBe(false);
+  });
+
   test("a second close replaces the file held for Undo", async ({ page }) => {
     await start(page);
     await openFiles(page, FILES);
@@ -256,6 +329,21 @@ test.describe("Undo after closing a file", () => {
     expect(await names(page)).toEqual(["kestrel.wav"]);
   });
 
+  test("Escape on the toast does not stop live listening", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES.slice(0, 1));
+    await startListening(page);
+
+    await row(page, "kestrel.wav").locator(".file-item-close").focus();
+    await page.keyboard.press("Enter");
+    await expect(undo(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(toast(page)).toHaveCount(0);
+    // Stopping the microphone takes a moment, so give it time to show.
+    await page.waitForTimeout(1500);
+    expect((await snap(page)).listening).toBe(true);
+  });
+
   test("the toast for a saved file closes by itself; the dismiss button closes it too", async ({ page }) => {
     await start(page);
     await openFiles(page, FILES.slice(0, 2));
@@ -276,15 +364,7 @@ test.describe("Undo after closing a file", () => {
   test("closing an unsaved recording says it was not saved, and Undo brings it back", async ({ page }) => {
     test.setTimeout(90_000);
     await start(page);
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
-    await page.waitForFunction(
-      () => {
-        const s = (window as unknown as { __oversample_test: () => { liveActive: boolean; liveTotalTime: number } }).__oversample_test();
-        return s.liveActive && s.liveTotalTime > 0.05;
-      },
-      undefined,
-      { timeout: 25_000 },
-    );
+    await startListening(page);
     const record = page.locator('button[title="Record"]').first();
     await record.click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 10_000 }).toBe(true);
@@ -296,7 +376,7 @@ test.describe("Undo after closing a file", () => {
       await page.locator('button[title="Toggle live listening (L)"]').first().click();
       await expect.poll(async () => (await snap(page)).listening, { timeout: 10_000 }).toBe(false);
     }
-    const rec = rows(page).filter({ has: page.locator(".file-unsaved-asterisk") });
+    const rec = unsavedRows(page);
     await expect(rec).toHaveCount(1, { timeout: 10_000 });
     const name = ((await rec.locator(".file-item-name").textContent()) ?? "").replace(/^\*/, "");
 
@@ -311,5 +391,53 @@ test.describe("Undo after closing a file", () => {
     await undo(page).click();
     await expect(rows(page).filter({ has: page.locator(".file-unsaved-asterisk") })).toHaveCount(1);
     await expect(row(page, name).locator(".badge-download-btn")).toBeVisible();
+  });
+
+  test("closing a recording while it records keeps the finished recording for Undo", async ({ page }) => {
+    test.setTimeout(90_000);
+    await start(page);
+    await startListening(page);
+    await page.locator('button[title="Record"]').first().click();
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 10_000 }).toBe(true);
+    await page.waitForTimeout(1000);
+
+    // The × of the row being recorded: the recording stops, then the file closes.
+    await unsavedRows(page).first().locator(".file-item-close").click();
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 10_000 }).toBe(false);
+    await expect(toast(page)).toContainText("Closed batcap_", { timeout: 10_000 });
+    await expect(toast(page).locator(".badge-warn")).toHaveText("Not saved");
+    await expect(unsavedRows(page)).toHaveCount(0);
+
+    await undo(page).click();
+    await expect(unsavedRows(page)).toHaveCount(1);
+    // The row's duration shows the recording came back with its audio.
+    await expect(unsavedRows(page).locator(".file-item-info")).toContainText(/\d(\.\d+)?s/);
+  });
+});
+
+test.describe("Undo after closing a file, on a phone", () => {
+  test.use({
+    viewport: { width: 375, height: 812 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36",
+  });
+
+  test("tapping Undo or Dismiss leaves the file list open", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES.slice(0, 2));
+    const sidebar = page.locator(".sidebar:not(.right-sidebar)");
+
+    await row(page, "kestrel.wav").locator(".file-item-close").tap();
+    await expect(toast(page)).toBeVisible();
+    await undo(page).tap();
+    await expect(rows(page)).toHaveCount(2);
+    await expect(sidebar).not.toHaveClass(/collapsed/);
+
+    await row(page, "kestrel.wav").locator(".file-item-close").tap();
+    await toast(page).locator(".action-toast-dismiss").tap();
+    await expect(toast(page)).toHaveCount(0);
+    await expect(sidebar).not.toHaveClass(/collapsed/);
   });
 });

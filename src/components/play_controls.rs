@@ -117,7 +117,9 @@ fn ActionToastView() -> impl IntoView {
                 on:focusout=move |_| f_out.store(false, Ordering::Relaxed)
                 // The toast sits inside .main, whose click and touchstart
                 // close the sidebars on a phone; the file list should stay
-                // open to show the file that Undo brings back.
+                // open to show the file that Undo brings back. The buttons
+                // also stop their own click: pressing one removes the toast
+                // and this listener with it before the click bubbles here.
                 on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()
                 on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()
                 // Escape closes the toast only. Stopped here so the window's
@@ -137,6 +139,7 @@ fn ActionToastView() -> impl IntoView {
                 <button
                     class="badge-btn action-toast-btn"
                     on:click=move |ev: web_sys::MouseEvent| {
+                        ev.stop_propagation();
                         state.press_action_toast(id, ev.detail() == 0);
                     }
                 >
@@ -146,7 +149,10 @@ fn ActionToastView() -> impl IntoView {
                     class="action-toast-dismiss"
                     title="Dismiss"
                     aria-label="Dismiss"
-                    on:click=move |_| state.close_action_toast(id)
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        ev.stop_propagation();
+                        state.close_action_toast(id);
+                    }
                 >
                     "\u{00D7}"
                 </button>

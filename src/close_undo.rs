@@ -28,11 +28,10 @@ use std::sync::Arc;
 /// How long the toast for a closed file stays on screen, in ms. The timer
 /// pauses while the pointer is over the toast or it has keyboard focus.
 ///
-/// 10 s, the longest time that Material Design gives a snackbar with an
-/// action. The toast is at the top of the main area and the × is in the
-/// file list on the left, so the pointer has to cross the screen, and a long
-/// file name takes a few seconds to read. The toast for an unsaved recording
-/// has no time limit (see `offer_undo`).
+/// 10 s: the toast is at the top of the main area and the × is in the file
+/// list on the left, so the pointer has to cross most of the screen, and a
+/// long file name takes a few seconds to read. The toast for an unsaved
+/// recording has no time limit (see `offer_undo`).
 pub const UNDO_TOAST_MS: u32 = 10_000;
 
 /// A closed file and what is needed to put it back as it was.
