@@ -307,11 +307,13 @@ test.describe("HET on files with a species above Nyquist or below the bat range"
 });
 
 test.describe("Band presets on a file below the species' range", () => {
-  test("the bat book's current species preset applies a band that fits the file", async ({
+  test("the bat book's current species preset is off and HFR keeps a band that fits the file", async ({
     page,
   }) => {
     // Myotis fimbriatus (35-80 kHz) in a 44.1 kHz file. The preset applied
     // 35-80 kHz as it was, so the band shown and played was 22.05-22.05 kHz.
+    // Now the preset is off (e2e/species_presets.spec.ts), and the band HFR
+    // picked when HET was chosen stays.
     const c: Case = {
       rate: 44_100,
       seconds: 1,
@@ -331,8 +333,9 @@ test.describe("Band presets on a file below the species' range", () => {
     await expect(page.locator(".bat-book-chip.selected")).toContainText("Fringed Long-footed");
     await page.locator('button[title="Band range / presets"]').filter({ visible: true }).click();
     const preset = page.locator(".layer-panel button", { hasText: "Bat book: current page" });
-    await expect(preset).toContainText("(35–80 kHz)");
-    await preset.click();
+    await expect(preset).toContainText("Fringed Long-footed Myotis (35");
+    await expect(preset).toBeDisabled();
+    await preset.click({ force: true });
     expect(await answers(page), "page answers after the preset").toBe(true);
 
     const s = await snapshot(page);
@@ -340,6 +343,8 @@ test.describe("Band presets on a file below the species' range", () => {
     expect(s.hfrBandLo).toBeCloseTo(c.band[0], 0);
     expect(s.hfrBandHi).toBeCloseTo(c.band[1], 0);
 
+    // Close the menu with its button.
+    await page.locator('button[title="Band range / presets"]').filter({ visible: true }).click();
     await page.locator(".play-main-btn").click();
     await page.waitForFunction(
       () => (window as unknown as { __audioTap: Tap }).__audioTap.buffers.length >= 1,
