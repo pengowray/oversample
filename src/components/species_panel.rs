@@ -384,17 +384,7 @@ fn step(state: AppState, delta: i32) {
         .last_clicked_id()
         .set(Some(entry.id.to_string()));
     if state.bat_book.auto_focus().get_untracked() {
-        if let Some(idx) = state.library.current_index().get_untracked() {
-            let nyquist = state
-                .library
-                .files()
-                .with_untracked(|f| f.get(idx).map(|f| f.audio.sample_rate as f64 / 2.0));
-            if let Some(nyquist) = nyquist {
-                if entry.freq_lo_hz < nyquist {
-                    state.push_bat_book_ff(entry.freq_lo_hz, entry.freq_hi_hz.min(nyquist));
-                }
-            }
-        }
+        crate::bat_book::band::apply_selection_band(state);
     }
 }
 

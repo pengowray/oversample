@@ -16,6 +16,7 @@ use crate::components::layer_panel::toggle_panel;
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
+use crate::bat_book::band::{self, SpeciesBand};
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::focus_stack::FocusRange;
 use crate::state::{ActiveFocus, AppState, LayerPanel};
@@ -71,24 +72,16 @@ fn clear_band(state: AppState) {
     state.panels.layer_panel_open().set(None);
 }
 
-/// Range of the bat-book species auto-resolved from the file's metadata.
-fn file_species_range(state: AppState) -> Option<(String, f64, f64)> {
-    let files = state.library.files().get_untracked();
+/// The species the current file is labelled with, set against the
+/// current highest frequency.
+fn file_species_band(state: AppState) -> Option<SpeciesBand> {
     let idx = state.library.current_index().get_untracked()?;
-    let file = files.get(idx)?;
     let favourites = state.bat_book.favourites().get_untracked();
-    let resolved = crate::bat_book::auto_resolve::resolve_auto(Some(file), &favourites);
-    let species_id = resolved.matched_species_id?;
-    let entry = crate::bat_book::auto_resolve::find_entry_in_manifest(resolved.region, &species_id)
-        .or_else(|| crate::bat_book::auto_resolve::find_entry_any_book(&species_id))?;
-    if entry.freq_lo_hz <= 0.0 || entry.freq_hi_hz <= entry.freq_lo_hz {
-        return None;
-    }
-    // The range is empty when the species calls above the file's range.
-    // Applying an empty band makes HFR pick its default band
-    // (FocusRange::hfr_default).
-    let r = FocusRange::new(entry.freq_lo_hz, entry.freq_hi_hz).clip_to(file.spectrogram.max_freq);
-    Some((entry.name.to_string(), r.lo, r.hi))
+    let nyquist = nyquist_for_current(state);
+    state
+        .library
+        .files()
+        .with_untracked(|files| band::file_species(files.get(idx)?, &favourites, nyquist))
 }
 
 /// Range from whichever of selection / annotation / frequency-focus is
@@ -153,48 +146,52 @@ fn file_species_source(state: AppState) -> Option<String> {
     None
 }
 
-/// The bat-book "current page" selection as (label, lo, hi): the species name
-/// when a single species is selected, otherwise an "N species" summary over the
-/// union of their ranges.
-fn selected_species_info(state: AppState) -> Option<(String, f64, f64)> {
-    let ids = state.bat_book.selected_ids().get_untracked();
-    if ids.is_empty() {
-        return None;
-    }
-    let mut lo = f64::MAX;
-    let mut hi = f64::MIN;
-    let mut first_name = String::new();
-    let mut count = 0usize;
-    for id in &ids {
-        if let Some(entry) = crate::bat_book::auto_resolve::find_entry_any_book(id) {
-            if entry.freq_lo_hz > 0.0 && entry.freq_hi_hz > entry.freq_lo_hz {
-                lo = lo.min(entry.freq_lo_hz);
-                hi = hi.max(entry.freq_hi_hz);
-                if count == 0 {
-                    first_name = entry.name.to_string();
-                }
-                count += 1;
-            }
-        }
-    }
-    if count == 0 || hi <= lo {
-        return None;
-    }
-    let label = if count == 1 {
-        first_name
-    } else {
-        format!("{count} species")
-    };
-    Some((label, lo, hi))
+/// The species selected in the bat book, set against the current highest
+/// frequency.
+fn selected_species_band(state: AppState) -> Option<SpeciesBand> {
+    band::selection(state, nyquist_for_current(state))
 }
 
-/// The band the selected species preset applies: the selected species'
-/// range clipped to the file, like the file species preset. The label keeps
-/// the species' own range.
-fn selected_species_band(state: AppState) -> Option<(f64, f64)> {
-    let (_, lo, hi) = selected_species_info(state)?;
-    let r = FocusRange::new(lo, hi).clip_to(nyquist_for_current(state));
-    Some((r.lo, r.hi))
+/// A species row in Band presets: the species with its own call range, where
+/// the species came from, and, when the recording can't hold the whole
+/// range, the band the row sets or why the row is off. The reason is on the
+/// row because phones show no tooltips. `current` gives the species again
+/// when the row is clicked.
+fn species_row(
+    state: AppState,
+    species: Option<SpeciesBand>,
+    source: Option<String>,
+    empty_label: &'static str,
+    current: fn(AppState) -> Option<SpeciesBand>,
+) -> impl IntoView {
+    let band = species.as_ref().and_then(|s| s.band);
+    let disabled = band.is_none();
+    let (main, note) = match &species {
+        Some(s) => (s.label(), s.menu_note()),
+        None => (empty_label.to_string(), None),
+    };
+    let has_note = note.is_some();
+    view! {
+        <button
+            class=move || {
+                let class = layer_opt_class(
+                    band.is_some_and(|b| band_selected(state, b.lo, b.hi)),
+                    disabled,
+                );
+                if has_note { format!("{class} has-note") } else { class.to_string() }
+            }
+            disabled=disabled
+            on:click=move |_| {
+                if let Some(b) = current(state).and_then(|s| s.band) {
+                    apply_band(state, b.lo, b.hi);
+                }
+            }
+        >
+            <span class="preset-main">{main}</span>
+            {source.map(|s| view! { <span class="preset-sub">{s}</span> })}
+            {note.map(|n| view! { <span class="preset-note">{n}</span> })}
+        </button>
+    }
 }
 
 /// True when HFR is on and the current BandFF range matches `(lo, hi)` — used
@@ -289,64 +286,22 @@ pub fn RangeButton() -> impl IntoView {
 
                 // ── File species (auto-matched from metadata) ──
                 {move || {
-                    let r = file_species_range(state);
-                    let disabled = r.is_none();
-                    let (main, sub) = match &r {
-                        Some((name, lo, hi)) => (
-                            format!("{} ({}\u{2013}{} kHz)", name, fmt_khz(*lo), fmt_khz(*hi)),
-                            file_species_source(state),
-                        ),
-                        None => ("Bat book: file species".to_string(), None),
-                    };
-                    let sel_range = r.as_ref().map(|(_, lo, hi)| (*lo, *hi));
-                    view! {
-                        <button
-                            class=move || layer_opt_class(
-                                sel_range.is_some_and(|(lo, hi)| band_selected(state, lo, hi)),
-                                disabled,
-                            )
-                            disabled=disabled
-                            on:click=move |_| {
-                                if let Some((_, lo, hi)) = file_species_range(state) {
-                                    apply_band(state, lo, hi);
-                                }
-                            }
-                        >
-                            <span class="preset-main">{main}</span>
-                            {sub.map(|s| view! { <span class="preset-sub">{s}</span> })}
-                        </button>
-                    }
+                    let species = file_species_band(state);
+                    let source = species.as_ref().and_then(|_| file_species_source(state));
+                    species_row(state, species, source, "Bat book: file species", file_species_band)
                 }}
 
                 // ── Bat book selection (current page) ──
                 {move || {
-                    let info = selected_species_info(state);
-                    let disabled = info.is_none();
-                    let (main, sub) = match &info {
-                        Some((name, lo, hi)) => (
-                            format!("{} ({}\u{2013}{} kHz)", name, fmt_khz(*lo), fmt_khz(*hi)),
-                            Some("Bat book: current page".to_string()),
-                        ),
-                        None => ("Bat book: selected species".to_string(), None),
-                    };
-                    let sel_range = selected_species_band(state);
-                    view! {
-                        <button
-                            class=move || layer_opt_class(
-                                sel_range.is_some_and(|(lo, hi)| band_selected(state, lo, hi)),
-                                disabled,
-                            )
-                            disabled=disabled
-                            on:click=move |_| {
-                                if let Some((lo, hi)) = selected_species_band(state) {
-                                    apply_band(state, lo, hi);
-                                }
-                            }
-                        >
-                            <span class="preset-main">{main}</span>
-                            {sub.map(|s| view! { <span class="preset-sub">{s}</span> })}
-                        </button>
-                    }
+                    let species = selected_species_band(state);
+                    let source = species.as_ref().map(|_| "Bat book: current page".to_string());
+                    species_row(
+                        state,
+                        species,
+                        source,
+                        "Bat book: selected species",
+                        selected_species_band,
+                    )
                 }}
 
                 // ── Selection / annotation / focus ──
@@ -386,19 +341,45 @@ pub fn RangeButton() -> impl IntoView {
                 }}
 
                 // ── Bat calls: lowest bat frequency (Settings > Bats) to Nyquist ──
-                <button
-                    class=move || {
-                        let lo = state.lowest_bat_hz() as f64;
-                        layer_opt_class(band_selected(state, lo, nyquist_for_current(state)), false)
+                // Off, and says why, by the species rows' rule: on a 16 kHz
+                // file the lowest bat frequency is above the file, and on a
+                // 33 kHz file only 500 Hz of the range is left.
+                {move || {
+                    let nyquist = nyquist_for_current(state);
+                    let range = FocusRange::lowest_bat_band(state.lowest_bat_hz() as f64);
+                    let band = range.usable_in(nyquist);
+                    let disabled = band.is_none();
+                    let note = band::unusable_note(range, nyquist);
+                    let has_note = note.is_some();
+                    view! {
+                        <button
+                            class=move || {
+                                let class = layer_opt_class(
+                                    band.is_some_and(|b| band_selected(state, b.lo, b.hi)),
+                                    disabled,
+                                );
+                                if has_note { format!("{class} has-note") } else { class.to_string() }
+                            }
+                            disabled=disabled
+                            on:click=move |_| {
+                                let nyquist = nyquist_for_current(state);
+                                let range =
+                                    FocusRange::lowest_bat_band(state.lowest_bat_hz_untracked() as f64);
+                                if let Some(b) = range.usable_in(nyquist) {
+                                    apply_band(state, b.lo, b.hi);
+                                }
+                            }
+                        >
+                            <span class="preset-main">
+                                {format!(
+                                    "From lowest bat frequency (\u{2265}{:.0} kHz)",
+                                    range.lo / 1000.0
+                                )}
+                            </span>
+                            {note.map(|n| view! { <span class="preset-note">{n}</span> })}
+                        </button>
                     }
-                    on:click=move |_| {
-                        let nyq = nyquist_for_current(state);
-                        let lo = state.lowest_bat_hz_untracked() as f64;
-                        if nyq > lo {
-                            apply_band(state, lo, nyq);
-                        }
-                    }
-                >{move || format!("From lowest bat frequency (\u{2265}{:.0} kHz)", state.lowest_bat_hz() / 1000.0)}</button>
+                }}
 
                 // ── Audible ──
                 <button

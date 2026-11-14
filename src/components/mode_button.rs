@@ -238,17 +238,9 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
                 let nyquist = file.map(|f| f.spectrogram.max_freq).unwrap_or(96_000.0);
 
                 let species_range = file.and_then(|f| {
-                    use crate::bat_book::auto_resolve;
                     let favourites = state.bat_book.favourites().get_untracked();
-                    let resolved = auto_resolve::resolve_auto(Some(f), &favourites);
-                    let species_id = resolved.matched_species_id?;
-                    let entry = auto_resolve::find_entry_in_manifest(resolved.region, &species_id)
-                        .or_else(|| auto_resolve::find_entry_any_book(&species_id))?;
-                    if entry.freq_lo_hz > 0.0 && entry.freq_hi_hz > entry.freq_lo_hz {
-                        Some((entry.freq_lo_hz, entry.freq_hi_hz))
-                    } else {
-                        None
-                    }
+                    let species = crate::bat_book::band::file_species(f, &favourites, nyquist)?;
+                    Some((species.range.lo, species.range.hi))
                 });
 
                 let lowest = state.lowest_bat_hz_untracked() as f64;

@@ -5553,6 +5553,37 @@ a.open-link-btn {
 .layer-panel-opt.sel .preset-sub {
     color: #8a8a8a;
 }
+/* A preset's note, under its source line (src/bat_book/band.rs): the band a
+   species row sets when the recording can't hold the whole range, or why the
+   row is off. Phones show no tooltips, so the reason is on the row. The note
+   wraps, unlike the rest of the row, and its zero width with a 100% minimum
+   keeps a long note from widening the menu past its longest name. */
+.layer-panel-opt .preset-note {
+    display: block;
+    width: 0;
+    min-width: 100%;
+    box-sizing: border-box;
+    white-space: normal;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.3;
+    color: #aaa;
+    margin-top: 2px;
+    padding-left: 10px;
+}
+@media (pointer: coarse), (max-width: 640px) {
+    .layer-panel-opt .preset-note {
+        font-size: 12px;
+    }
+}
+/* A row that is off and says why: only its name and source are dimmed, so
+   the reason stays readable. */
+.layer-panel-opt.disabled.has-note {
+    opacity: 1;
+}
+.layer-panel-opt.disabled.has-note :is(.preset-main, .preset-sub) {
+    opacity: 0.35;
+}
 
 .layer-panel-slider-row {
     display: flex;

@@ -1,4 +1,5 @@
 use crate::bat_book::auto_resolve;
+use crate::bat_book::band;
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::{BatBookEntry, BatBookMode, BatBookRegion};
 use crate::components::icons::Icon;
@@ -136,7 +137,7 @@ pub fn BatBookStrip() -> impl IntoView {
             .set(Some(species_id.clone()));
         state.bat_book.ref_open().set(true);
         if state.bat_book.auto_focus().get_untracked() {
-            apply_bat_book_ff(&state);
+            band::apply_selection_band(state);
         }
     });
 
@@ -470,85 +471,6 @@ fn RegionOption(
     }
 }
 
-/// Compute the combined BandFF range from all selected entries.
-/// Returns (lo, hi) or None if nothing selected.
-fn combined_band_ff_range(state: &AppState) -> Option<(f64, f64)> {
-    let ids = state.bat_book.selected_ids().get_untracked();
-    if ids.is_empty() {
-        return None;
-    }
-    let region = state.bat_book.region().get_untracked();
-    let manifest = get_manifest(region);
-
-    // Also check auto-matched entry (may be from a different book)
-    let auto_entry = state
-        .bat_book
-        .auto_resolved()
-        .get_untracked()
-        .and_then(|res| res.matched_species_id)
-        .and_then(|id| auto_resolve::find_entry_any_book(&id));
-
-    let mut lo = f64::MAX;
-    let mut hi = f64::MIN;
-    for entry in &manifest.entries {
-        if ids.iter().any(|id| id == entry.id) {
-            lo = lo.min(entry.freq_lo_hz);
-            hi = hi.max(entry.freq_hi_hz);
-        }
-    }
-    // Include auto-matched entry if it's selected
-    if let Some(ref entry) = auto_entry {
-        if ids.iter().any(|id| id == entry.id) {
-            lo = lo.min(entry.freq_lo_hz);
-            hi = hi.max(entry.freq_hi_hz);
-        }
-    }
-    if lo < hi {
-        Some((lo, hi))
-    } else {
-        None
-    }
-}
-
-/// Apply the combined BandFF range from selected bat book entries.
-/// Shows toasts for out-of-range conditions.
-/// Uses the focus stack to push/update the BatBook override layer.
-fn apply_bat_book_ff(state: &AppState) {
-    let Some((lo, hi)) = combined_band_ff_range(state) else {
-        state.pop_bat_book_ff();
-        return;
-    };
-
-    let files = state.library.files().get_untracked();
-    let Some(idx) = state.library.current_index().get_untracked() else {
-        return;
-    };
-    let Some(file) = files.get(idx) else { return };
-    let nyquist = file.audio.sample_rate as f64 / 2.0;
-
-    if lo >= nyquist {
-        state.show_info_toast(format!(
-            "Frequency range {}\u{2013}{} kHz is above this file's Nyquist ({} kHz)",
-            (lo / 1000.0) as u32,
-            (hi / 1000.0) as u32,
-            (nyquist / 1000.0) as u32,
-        ));
-        return;
-    }
-
-    let clamped_hi = hi.min(nyquist);
-    if clamped_hi < hi {
-        state.show_info_toast(format!(
-            "Frequency range clamped to {}\u{2013}{} kHz (file Nyquist: {} kHz)",
-            (lo / 1000.0) as u32,
-            (clamped_hi / 1000.0) as u32,
-            (nyquist / 1000.0) as u32,
-        ));
-    }
-
-    state.push_bat_book_ff(lo, clamped_hi);
-}
-
 #[component]
 fn BatBookChip(
     entry: BatBookEntry,
@@ -607,7 +529,7 @@ fn BatBookChip(
                 state.bat_book.last_clicked_id().set(None);
                 state.pop_bat_book_ff();
             } else if state.bat_book.auto_focus().get_untracked() {
-                apply_bat_book_ff(&state);
+                band::apply_selection_band(state);
             }
             state.bat_book.last_clicked_id().set(Some(eid));
             return;
@@ -655,7 +577,7 @@ fn BatBookChip(
         state.bat_book.last_clicked_id().set(Some(eid));
         state.bat_book.ref_open().set(true);
         if state.bat_book.auto_focus().get_untracked() {
-            apply_bat_book_ff(&state);
+            band::apply_selection_band(state);
         }
     };
 
