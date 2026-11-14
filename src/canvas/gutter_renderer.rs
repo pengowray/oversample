@@ -103,7 +103,7 @@ pub fn draw_band_gutter(
     // Label divisions use the visible range's span — same adaptive rule as
     // the spectrogram's own axis labels, so ticks sit at identical y's.
     let range = (max_freq - min_freq).max(1.0);
-    let div_for_labels = crate::canvas::freq_axis::label_step(range);
+    let div_for_labels = crate::canvas::freq_axis::label_step(range, h);
     draw_left_axis_labels(ctx, h, min_freq, max_freq, div_for_labels);
 
     // Pick the range to paint: prefer the live drag range over the stored
@@ -364,7 +364,7 @@ fn draw_left_axis_labels(
 
     // Skip labels near the very top/bottom so they don't crowd the gutter
     // ends (and so the implicit 0 Hz / Nyquist bounds stay uncluttered).
-    for freq in crate::canvas::freq_axis::label_freqs(min_freq, max_freq) {
+    for freq in crate::canvas::freq_axis::label_freqs(min_freq, max_freq, h) {
         let y = freq_to_y(freq, min_freq, max_freq, h);
         if y < 8.0 || y > h - 6.0 {
             continue;
@@ -383,8 +383,11 @@ fn draw_left_axis_labels(
         ctx.line_to(tick_x1, y + 0.5);
         ctx.stroke();
 
-        // Shadow first (for contrast), then the label in soft white.
-        let label = format!("{}", (freq / 1000.0).round() as u32);
+        // Shadow first (for contrast), then the label in soft white. A label
+        // wider than the column ("10.5", "240.1") gets a smaller font, down to
+        // 8 px, rather than running off the strip's left edge.
+        let label = crate::canvas::freq_axis::label_text(freq, div_interval);
+        fit_font(ctx, &label, label_right_x + 1.0);
         ctx.set_fill_style_str("rgba(0,0,0,0.85)");
         let _ = ctx.fill_text(&label, label_right_x + 0.5, y + 0.5);
         ctx.set_fill_style_str("rgba(230,230,230,0.92)");
@@ -392,6 +395,17 @@ fn draw_left_axis_labels(
     }
 
     ctx.restore();
+}
+
+/// Sets the font for a strip label: 10 px, or the largest size down to 8 px
+/// at which `text` is at most `max_w` px wide.
+fn fit_font(ctx: &CanvasRenderingContext2d, text: &str, max_w: f64) {
+    for size in [10, 9, 8] {
+        ctx.set_font(&format!("{size}px sans-serif"));
+        if size == 8 || ctx.measure_text(text).map(|m| m.width()).unwrap_or(0.0) <= max_w {
+            return;
+        }
+    }
 }
 
 /// Draw small coloured tick stubs on the right edge at each major division
@@ -412,7 +426,7 @@ fn draw_right_edge_ticks(
     }
 
     // Major ticks — 4 px, 70% alpha, tinted with the frequency's marker colour.
-    for freq in crate::canvas::freq_axis::label_freqs(min_freq, max_freq) {
+    for freq in crate::canvas::freq_axis::label_freqs(min_freq, max_freq, h) {
         let y = freq_to_y(freq, min_freq, max_freq, h);
         let c = freq_shield_color(freq, div_interval);
         // Lighten toward white so ticks read against dark fog.

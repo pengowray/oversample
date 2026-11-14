@@ -227,8 +227,8 @@ pub fn draw_freq_markers(
     // the visible range (about 3 to 12 markers) with the same rule as the
     // frequency strip's labels, so the two sets of labels line up.
     let range = max_freq - min_freq;
-    let div_interval = crate::canvas::freq_axis::label_step(range);
-    let divisions = crate::canvas::freq_axis::label_freqs(min_freq, max_freq);
+    let div_interval = crate::canvas::freq_axis::label_step(range, canvas_height);
+    let divisions = crate::canvas::freq_axis::label_freqs(min_freq, max_freq, canvas_height);
 
     // Check if top of display is nyquist
     let is_nyquist_top = (max_freq - ms.file_max_freq).abs() < 1.0;
@@ -343,7 +343,7 @@ pub fn draw_freq_markers(
         label_bottoms.push(label_y);
         ctx.set_font("11px sans-serif");
         ctx.set_text_baseline("bottom"); // the text's bottom edge is at label_y
-        let base_label = freq_marker_label(freq);
+        let base_label = crate::canvas::freq_axis::label_text(freq, div_interval);
         let label_alpha = base_alpha;
 
         // Build label with optional kHz suffix and shift info

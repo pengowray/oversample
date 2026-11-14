@@ -225,15 +225,16 @@ const yOf = (f: number, lo: number, hi: number, h: number) => h - ((f - lo) / (h
 const fOf = (y: number, lo: number, hi: number, h: number) => lo + (1 - y / h) * (hi - lo);
 
 /**
- * The tick rows the strip draws for a range: every 1, 5 or 10 kHz depending
- * on the span (the rule in gutter_renderer and overlays), except near the ends.
+ * The tick rows the strip draws for a range `h` px tall, except near the ends:
+ * the smallest of these spacings that puts the ticks at least 36 px apart
+ * (freq_axis::label_step).
  */
 function expectedTicks(lo: number, hi: number, h: number): number[] {
-  const span = hi - lo;
-  const step = span <= 5_000 ? 1_000 : span <= 25_000 ? 5_000 : 10_000;
+  const steps = [100, 500, 1_000, 5_000, 10_000, 20_000, 50_000];
+  const step = steps.find((s) => (s / (hi - lo)) * h >= 36) ?? 50_000;
   const out: number[] = [];
-  for (let f = Math.max(Math.ceil(lo / step) * step, step); f < hi; f += step) {
-    const y = yOf(f, lo, hi, h);
+  for (let k = Math.max(Math.ceil(lo / step), 1); k * step < hi; k++) {
+    const y = yOf(k * step, lo, hi, h);
     if (y < 8 || y > h - 6) continue;
     out.push(y + 0.5);
   }
@@ -506,6 +507,20 @@ test.describe("frequency strip scale (regressions)", () => {
     await selectionTool(page);
     expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "XForm").toBeLessThan(12);
     await shot(page, "xform-selection-button.png");
+  });
+
+  test("the strip has at least 3 labels at the deepest zoom and just past a 5 kHz span", async ({ page }) => {
+    await openWav(page, 48_000, [10_500]);
+    // About a 5.4 kHz span.
+    await shiftWheel(page, PLOT, 0.5, 10_500, 11);
+    await expect.poll(async () => (await stripTicks(page)).length, { message: "5 kHz span" }).toBeGreaterThanOrEqual(3);
+    // The smallest span Shift+wheel allows (500 Hz).
+    await shiftWheel(page, PLOT, 0.5, 10_500, 40);
+    const s = await snap(page);
+    expect(s.displayFreqHi - s.displayFreqLo).toBeLessThan(600);
+    await expect.poll(async () => (await stripTicks(page)).length, { message: "500 Hz span" }).toBeGreaterThanOrEqual(3);
+    await expectSameScale(page, [10_500], { label: "deepest zoom" });
+    await shot(page, "48k-deepest-zoom.png");
   });
 });
 

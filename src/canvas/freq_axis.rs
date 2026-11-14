@@ -37,31 +37,51 @@ pub fn shown_range(min_display: Option<f64>, max_display: Option<f64>, top: f64)
     }
 }
 
-/// Spacing (Hz) of the labelled frequencies on a scale `span` Hz tall:
-/// 1 kHz up to a 5 kHz span, 5 kHz up to 25 kHz, then 10 kHz. The strip and
-/// the labels inside the spectrogram both use it, so their labels are at the
-/// same heights.
-pub fn label_step(span: f64) -> f64 {
-    if span <= 5_000.0 {
-        1_000.0
-    } else if span <= 25_000.0 {
-        5_000.0
-    } else {
-        10_000.0
-    }
+/// The spacings (Hz) a frequency scale's labels can have. There is no 2 or
+/// 200: with 5 kHz next after 1 kHz, a 48 kHz file's 0 to 24 kHz keeps its
+/// labels at 5, 10, 15 and 20 kHz, with the 1 kHz minor ticks between them.
+/// 20 kHz keeps 0 to 192 kHz from jumping straight to 50 kHz labels.
+const LABEL_STEPS_HZ: [f64; 7] = [100.0, 500.0, 1_000.0, 5_000.0, 10_000.0, 20_000.0, 50_000.0];
+
+/// The smallest gap (px) between two labels on a frequency scale.
+pub const MIN_LABEL_GAP_PX: f64 = 36.0;
+
+/// Spacing (Hz) of the labelled frequencies on a scale `span` Hz tall drawn
+/// `height_px` tall: the smallest of [`LABEL_STEPS_HZ`] that puts labels at
+/// least [`MIN_LABEL_GAP_PX`] apart, so a short or deeply zoomed scale still
+/// has labels and a tall range on a phone does not crowd them. The strip
+/// and the labels inside the spectrogram both use it, so their labels are
+/// at the same heights.
+pub fn label_step(span: f64, height_px: f64) -> f64 {
+    let min_step = span.max(0.0) * MIN_LABEL_GAP_PX / height_px.max(1.0);
+    LABEL_STEPS_HZ
+        .iter()
+        .copied()
+        .find(|&step| step >= min_step)
+        .unwrap_or(LABEL_STEPS_HZ[LABEL_STEPS_HZ.len() - 1])
 }
 
-/// The labelled frequencies from `lo` up to (not including) `hi`: the
-/// multiples of [`label_step`], starting at one step (0 Hz has no label).
-pub fn label_freqs(lo: f64, hi: f64) -> Vec<f64> {
-    let step = label_step(hi - lo);
-    let mut out = Vec::new();
-    let mut f = ((lo / step).ceil() * step).max(step);
-    while f < hi {
-        out.push(f);
-        f += step;
+/// The labelled frequencies from `lo` up to (not including) `hi` on a scale
+/// `height_px` tall: the multiples of [`label_step`], starting at one step
+/// (0 Hz has no label).
+pub fn label_freqs(lo: f64, hi: f64, height_px: f64) -> Vec<f64> {
+    let step = label_step(hi - lo, height_px);
+    let first = ((lo / step).ceil() as i64).max(1);
+    (first..)
+        .map(|k| k as f64 * step)
+        .take_while(|&f| f < hi)
+        .collect()
+}
+
+/// The text of the label at `freq` Hz on a scale whose labels are `step` Hz
+/// apart, in kHz: "45", or with one decimal when the labels are less than
+/// 1 kHz apart ("10.5", "11.0").
+pub fn label_text(freq: f64, step: f64) -> String {
+    if step < 1_000.0 {
+        format!("{:.1}", freq / 1000.0)
+    } else {
+        format!("{}", (freq / 1000.0).round() as i64)
     }
-    out
 }
 
 /// What decides the range the main view draws: which view it is, what it
@@ -287,25 +307,68 @@ mod tests {
     }
 
     #[test]
-    fn label_step_follows_the_span() {
-        assert_eq!(label_step(5_000.0), 1_000.0);
-        assert_eq!(label_step(5_001.0), 5_000.0);
-        assert_eq!(label_step(25_000.0), 5_000.0);
-        assert_eq!(label_step(25_001.0), 10_000.0);
+    fn label_step_keeps_labels_apart_on_any_span_and_height() {
+        // A 48 kHz file on a desktop or a phone: every 5 kHz.
+        assert_eq!(label_step(24_000.0, 532.0), 5_000.0);
+        assert_eq!(label_step(24_000.0, 370.0), 5_000.0);
+        // A 192 kHz file: every 10 kHz.
+        assert_eq!(label_step(96_000.0, 532.0), 10_000.0);
+        assert_eq!(label_step(96_000.0, 370.0), 10_000.0);
+        // A 500 kHz file on a phone: every 50 kHz, not 24 labels 15 px apart.
+        assert_eq!(label_step(250_000.0, 370.0), 50_000.0);
+        // Just past a 5 kHz span, and the smallest span the zoom allows.
+        assert_eq!(label_step(5_400.0, 533.0), 500.0);
+        assert_eq!(label_step(500.0, 533.0), 100.0);
+    }
+
+    /// Any span on any height gets at least 2 labels at least
+    /// MIN_LABEL_GAP_PX apart. The fewest come just after a 5x jump in
+    /// LABEL_STEPS_HZ (1 to 5 kHz, 100 to 500 Hz).
+    #[test]
+    fn every_zoom_has_labels_at_least_36_px_apart() {
+        for h in [370.0, 533.0, 800.0] {
+            for (lo, hi) in [
+                (10_320.0, 10_820.0),
+                (2_300.0, 7_800.0),
+                (5_400.0, 10_850.0),
+                (0.0, 12_800.0),
+                (0.0, 24_000.0),
+                (36_000.0, 60_000.0),
+                (0.0, 96_000.0),
+                (0.0, 250_000.0),
+            ] {
+                let freqs = label_freqs(lo, hi, h);
+                assert!(freqs.len() >= 2, "{lo}-{hi} Hz on {h} px: {freqs:?}");
+                let gap = (freqs[1] - freqs[0]) / (hi - lo) * h;
+                assert!(gap >= MIN_LABEL_GAP_PX, "{lo}-{hi} Hz on {h} px: {gap} px");
+            }
+        }
+        // The two cases the old span-only rule got wrong on a 533 px strip:
+        // no label at the deepest zoom, and one just past a 5 kHz span.
+        assert_eq!(label_freqs(10_320.0, 10_820.0, 533.0).len(), 5);
+        assert_eq!(label_freqs(2_300.0, 7_800.0, 533.0).len(), 11);
+    }
+
+    #[test]
+    fn labels_closer_than_1_khz_have_one_decimal() {
+        assert_eq!(label_text(45_000.0, 5_000.0), "45");
+        assert_eq!(label_text(10_500.0, 500.0), "10.5");
+        assert_eq!(label_text(11_000.0, 500.0), "11.0");
+        assert_eq!(label_text(10_400.0, 100.0), "10.4");
     }
 
     #[test]
     fn label_freqs_cover_the_range() {
         assert_eq!(
-            label_freqs(0.0, 24_000.0),
+            label_freqs(0.0, 24_000.0, 532.0),
             vec![5_000.0, 10_000.0, 15_000.0, 20_000.0]
         );
         assert_eq!(
-            label_freqs(27_000.0, 100_000.0),
+            label_freqs(27_000.0, 100_000.0, 300.0),
             (3..10).map(|k| k as f64 * 10_000.0).collect::<Vec<_>>()
         );
         assert_eq!(
-            label_freqs(2_700.0, 6_000.0),
+            label_freqs(2_700.0, 6_000.0, 200.0),
             vec![3_000.0, 4_000.0, 5_000.0]
         );
     }
@@ -438,7 +501,7 @@ mod tests {
             (Some(0.0), Some(50_000.0), 24_000.0),
         ] {
             let (lo, hi) = shown_range(min_display, max_display, top);
-            for f in label_freqs(lo, hi) {
+            for f in label_freqs(lo, hi, h) {
                 let strip_y = gutter_renderer::freq_to_y(f, lo, hi, h);
                 let view_y = spectrogram_renderer::freq_to_y(f, lo, hi, h);
                 assert!(
