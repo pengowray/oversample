@@ -72,6 +72,28 @@ fn clear_band(state: AppState) {
     state.panels.layer_panel_open().set(None);
 }
 
+/// Subscribes the calling view to the current file and its metadata, which
+/// give the recording's highest frequency and its species.
+///
+/// The Band presets rows are built in closures that read state untracked
+/// (the bat book's own code calls the same functions right after it changes
+/// the selection), so without this the rows kept the values they had when the
+/// menu opened, while a click on a bat book chip changed the selection under
+/// the open menu.
+fn track_file(state: AppState) {
+    state.library.current_index().track();
+    state.library.files().track();
+}
+
+/// [`track_file`], and the bat book's selection and the books it is looked up
+/// in.
+fn track_species(state: AppState) {
+    track_file(state);
+    state.bat_book.favourites().track();
+    state.bat_book.selected_ids().track();
+    state.bat_book.region().track();
+}
+
 /// The species the current file is labelled with, set against the
 /// current highest frequency.
 fn file_species_band(state: AppState) -> Option<SpeciesBand> {
@@ -238,7 +260,16 @@ pub fn RangeButton() -> impl IntoView {
         let lo = state.filter.band_ff_freq_lo().get();
         let hi = state.filter.band_ff_freq_hi().get();
         if hi > lo {
-            format!("{}\u{2013}{} kHz", fmt_khz(lo), fmt_khz(hi))
+            // A band that ends at the recording's highest frequency ends
+            // where Band presets' All row says the recording does: 22.05 kHz
+            // for a 44.1 kHz file, not 22.1 kHz.
+            track_file(state);
+            let hi_text = if (hi - nyquist_for_current(state)).abs() < 1.0 {
+                crate::format_units::khz_value(hi.round() as i64, 3)
+            } else {
+                fmt_khz(hi)
+            };
+            format!("{}\u{2013}{} kHz", fmt_khz(lo), hi_text)
         } else {
             "\u{2014}".to_string() // em-dash placeholder
         }
@@ -276,32 +307,47 @@ pub fn RangeButton() -> impl IntoView {
                 <div class="layer-panel-title">"Band presets"</div>
 
                 // ── All ──
+                // Gives the recording's range: the rows below that are off
+                // or cut compare their ranges with it, so they don't each
+                // repeat the recording's highest frequency.
                 <button
                     class=move || layer_opt_class(band_selected(state, 0.0, nyquist_for_current(state)), false)
                     on:click=move |_| {
                         let nyq = nyquist_for_current(state);
                         apply_band(state, 0.0, nyq);
                     }
-                >"All"</button>
+                >{move || {
+                    track_file(state);
+                    format!("All ({})", band::range_text(FocusRange::new(0.0, nyquist_for_current(state))))
+                }}</button>
 
                 // ── File species (auto-matched from metadata) ──
                 {move || {
+                    track_species(state);
                     let species = file_species_band(state);
                     let source = species.as_ref().and_then(|_| file_species_source(state));
                     species_row(state, species, source, "Bat book: file species", file_species_band)
                 }}
 
                 // ── Bat book selection (current page) ──
+                // Left out when the selection is the recording's own species,
+                // which the bat book selects when it opens: the row above
+                // already has that species, with the same range and note.
                 {move || {
+                    track_species(state);
                     let species = selected_species_band(state);
+                    let file_ids = file_species_band(state).map(|f| f.ids);
+                    if species.as_ref().is_some_and(|s| Some(&s.ids) == file_ids.as_ref()) {
+                        return None;
+                    }
                     let source = species.as_ref().map(|_| "Bat book: current page".to_string());
-                    species_row(
+                    Some(species_row(
                         state,
                         species,
                         source,
                         "Bat book: selected species",
                         selected_species_band,
-                    )
+                    ))
                 }}
 
                 // ── Selection / annotation / focus ──
@@ -345,6 +391,7 @@ pub fn RangeButton() -> impl IntoView {
                 // file the lowest bat frequency is above the file, and on a
                 // 33 kHz file only 500 Hz of the range is left.
                 {move || {
+                    track_file(state);
                     let nyquist = nyquist_for_current(state);
                     let range = FocusRange::lowest_bat_band(state.lowest_bat_hz() as f64);
                     let band = range.usable_in(nyquist);
@@ -370,10 +417,13 @@ pub fn RangeButton() -> impl IntoView {
                                 }
                             }
                         >
+                            // Exact to the Hz: with whole kHz, a lowest bat
+                            // frequency of 16.5 kHz read as 16 kHz, and a
+                            // 33 kHz file's note said 16.5 kHz was too little.
                             <span class="preset-main">
                                 {format!(
-                                    "From lowest bat frequency (\u{2265}{:.0} kHz)",
-                                    range.lo / 1000.0
+                                    "From lowest bat frequency (\u{2265}{} kHz)",
+                                    crate::format_units::khz_value(range.lo.round() as i64, 3)
                                 )}
                             </span>
                             {note.map(|n| view! { <span class="preset-note">{n}</span> })}

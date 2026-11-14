@@ -232,6 +232,8 @@ test.describe("Band presets: species rows", () => {
   }) => {
     await openCase(page, 44_100, "fimbriatus");
     await openPresets(page);
+    // The All row gives the recording's range, which the notes compare with.
+    expect(await allRow(page).textContent()).toBe(spaced("All (0–22.05 kHz)"));
     const row = fileSpeciesRow(page);
     await expect(row).toBeDisabled();
     expect(await rowLines(row)).toEqual([
@@ -282,6 +284,7 @@ test.describe("Band presets: species rows", () => {
   test("384 kHz, Myotis fimbriatus: the row sets the whole range", async ({ page }) => {
     await openCase(page, 384_000, "fimbriatus");
     await openPresets(page);
+    expect(await allRow(page).textContent()).toBe(spaced("All (0–192 kHz)"));
     const row = fileSpeciesRow(page);
     await expect(row).toBeEnabled();
     expect(await rowLines(row)).toEqual([
@@ -295,6 +298,22 @@ test.describe("Band presets: species rows", () => {
     expect(s.hfrBandHi).toBeCloseTo(80_000, 0);
   });
 
+  test("22.05 kHz: the recording's highest frequency is written once, exactly", async ({
+    page,
+  }) => {
+    await openCase(page, 22_050, "serotinus");
+    await openPresets(page);
+    expect(await allRow(page).textContent()).toBe(spaced("All (0–11.025 kHz)"));
+    expect(await rowLines(fileSpeciesRow(page))).toEqual([
+      spaced("Serotine (22–55 kHz)"),
+      "Xeno-canto: species",
+      "Above the highest frequency in this recording",
+    ]);
+    expect(await rowLines(lowestRow(page))).toEqual([
+      "From lowest bat frequency (≥16 kHz)",
+      "Above the highest frequency in this recording",
+    ]);
+  });
 });
 
 test.describe("Band presets: lowest bat frequency row", () => {
@@ -325,8 +344,30 @@ test.describe("Band presets: lowest bat frequency row", () => {
     expect(s.hfrOn).toBe(true);
     expect(s.hfrBandLo).toBeCloseTo(16_000, 0);
     expect(s.hfrBandHi).toBeCloseTo(22_050, 0);
+    // The Range button ends the band where the All row ends the recording.
+    await expect(presetsButton(page).locator(".range-btn-label")).toHaveText("16–22.05 kHz");
   });
 
+  test("33 kHz with the lowest bat frequency at 16.5 kHz: the label keeps the half", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem("oversample_lowest_bat_hz", "16500");
+      } catch {}
+    });
+    await openCase(page, 33_000, "none");
+    await openPresets(page);
+    // The range starts at the recording's highest frequency, 16.5 kHz. With
+    // whole kHz the label said 16 kHz, which read as below it.
+    expect(await allRow(page).textContent()).toBe(spaced("All (0–16.5 kHz)"));
+    const row = lowestRow(page);
+    await expect(row).toBeDisabled();
+    expect(await rowLines(row)).toEqual([
+      "From lowest bat frequency (≥16.5 kHz)",
+      "Above the highest frequency in this recording",
+    ]);
+  });
 });
 
 test.describe("Bat book automatic band", () => {
@@ -342,6 +383,15 @@ test.describe("Bat book automatic band", () => {
     await expect(panelNote(page)).toHaveText(
       spaced("Calls are at 22 to 55 kHz. Only 22 to 22.05 kHz of that range is in this recording."),
     );
+
+    // The bat book's selection is the recording's species, so Band presets
+    // shows one row for it, not two.
+    await openPresets(page);
+    await expect(fileSpeciesRow(page)).toBeDisabled();
+    await expect(batBookRow(page)).toHaveCount(0);
+    await expect(
+      page.locator(".layer-panel button", { hasText: "Bat book: selected species" }),
+    ).toHaveCount(0);
   });
 
   test("44.1 kHz: a species the recording can't use removes the band set before", async ({
@@ -399,6 +449,50 @@ test.describe("Bat book automatic band", () => {
         ),
       );
     });
+  });
+
+  test("Band presets follows the bat book while it is open", async ({ page }) => {
+    await openCase(page, 44_100, "serotinus");
+    await openBatBook(page, "Serotine");
+    await openPresets(page);
+    await expect(batBookRow(page)).toHaveCount(0);
+
+    await chip(page, "Mexican Free-tailed Bat").click();
+    await expect(page.locator(".layer-panel-title", { hasText: "Band presets" })).toBeVisible();
+    const row = batBookRow(page);
+    await expect(row).toBeEnabled();
+    expect(await rowLines(row)).toEqual([
+      spaced("Mexican Free-tailed Bat (18–75 kHz)"),
+      "Bat book: current page",
+      spaced("Sets the band to 18–22.05 kHz"),
+    ]);
+    await expect(row).toHaveClass(/\bsel\b/);
+
+    // Two species, Serotine and Common Vampire Bat (25-110 kHz): their
+    // covering range is 22-110 kHz, and 50 Hz of it is in the recording.
+    await chip(page, "Serotine").click();
+    await chip(page, "Common Vampire Bat").click({ modifiers: ["Control"] });
+    await expect(row).toBeDisabled();
+    expect(await rowLines(row)).toEqual([
+      spaced("2 species (22–110 kHz)"),
+      "Bat book: current page",
+      spaced("Under 2 kHz of this range is in this recording, too little for a band"),
+    ]);
+    expect((await snapshot(page)).hfrOn).toBe(false);
+
+    // A third, Mexican Free-tailed Bat (18-75 kHz): 18-110 kHz, cut to
+    // 18-22.05 kHz.
+    await chip(page, "Mexican Free-tailed Bat").click({ modifiers: ["Control"] });
+    await expect(row).toBeEnabled();
+    expect(await rowLines(row)).toEqual([
+      spaced("3 species (18–110 kHz)"),
+      "Bat book: current page",
+      spaced("Sets the band to 18–22.05 kHz"),
+    ]);
+    const s = await snapshot(page);
+    expect(s.hfrOn).toBe(true);
+    expect(s.hfrBandLo).toBeCloseTo(18_000, 0);
+    expect(s.hfrBandHi).toBeCloseTo(22_050, 0);
   });
 
   test("48 kHz, Serotine: the band is 22-24 kHz and the panel says the drawn calls are above", async ({

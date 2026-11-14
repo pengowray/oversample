@@ -307,7 +307,7 @@ test.describe("HET on files with a species above Nyquist or below the bat range"
 });
 
 test.describe("Band presets on a file below the species' range", () => {
-  test("the bat book's current species preset is off and HFR keeps a band that fits the file", async ({
+  test("the species preset is off and HFR keeps a band that fits the file", async ({
     page,
   }) => {
     // Myotis fimbriatus (35-80 kHz) in a 44.1 kHz file. The preset applied
@@ -328,11 +328,13 @@ test.describe("Band presets on a file below the species' range", () => {
       "choosing HET finishes",
     ).toBe(true);
 
-    // Opening the bat book selects the recording's species on its current page.
+    // Opening the bat book selects the recording's species on its current
+    // page. Band presets then has one row for that species, the recording's
+    // own (e2e/species_presets.spec.ts).
     await page.getByText("Bat book", { exact: true }).first().click();
     await expect(page.locator(".bat-book-chip.selected")).toContainText("Fringed Long-footed");
     await page.locator('button[title="Band range / presets"]').filter({ visible: true }).click();
-    const preset = page.locator(".layer-panel button", { hasText: "Bat book: current page" });
+    const preset = page.locator(".layer-panel button", { hasText: "Xeno-canto: species" });
     await expect(preset).toContainText("Fringed Long-footed Myotis (35");
     await expect(preset).toBeDisabled();
     await preset.click({ force: true });
