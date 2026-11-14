@@ -261,6 +261,44 @@ test.describe("Band presets: species rows", () => {
     expect((await snapshot(page)).hfrOn).toBe(false);
   });
 
+  test("a disabled row's name stays readable and its note is no brighter than an option", async ({
+    page,
+  }) => {
+    await openCase(page, 44_100, "serotinus");
+    await openPresets(page);
+    const row = fileSpeciesRow(page);
+    await expect(row).toBeDisabled();
+    const style = await row.evaluate((r) => {
+      const lum = (el: Element) => {
+        const [red, green, blue] = getComputedStyle(el)
+          .color.match(/[\d.]+/g)!
+          .slice(0, 3)
+          .map(Number);
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+      };
+      // The opacity the reader sees: the row's and its parts' multiplied.
+      const seen = (el: Element) => {
+        let o = 1;
+        for (let e: Element | null = el; e && e !== r.parentElement; e = e.parentElement) {
+          o *= Number(getComputedStyle(e).opacity);
+        }
+        return o;
+      };
+      const main = r.querySelector(".preset-main")!;
+      const note = r.querySelector(".preset-note")!;
+      const option = [...r.parentElement!.querySelectorAll(".layer-panel-opt")].find(
+        (b) => !b.classList.contains("disabled") && !b.classList.contains("sel"),
+      )!;
+      return {
+        mainOpacity: seen(main),
+        noteLight: lum(note) * seen(note),
+        optionLight: lum(option),
+      };
+    });
+    expect(style.mainOpacity).toBeGreaterThanOrEqual(0.6);
+    expect(style.noteLight).toBeLessThanOrEqual(style.optionLight);
+  });
+
   test("96 kHz, Myotis fimbriatus: the row sets the band cut to 35-48 kHz", async ({ page }) => {
     await openCase(page, 96_000, "fimbriatus");
     await openPresets(page);
