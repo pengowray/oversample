@@ -14,6 +14,9 @@ pub fn ToastDisplay() -> impl IntoView {
         // A live region that is always in the page, so screen readers read
         // out each toast when it appears.
         <div class="app-toast-container" role="status" aria-live="polite">
+            // First, so the message toasts under it can come and go without
+            // moving its button while the pointer is on the way to it.
+            <ActionToastView />
             // Persistent "Buffering…" indicator while the streaming decoder
             // is behind the playhead. Distinct from transient status toasts
             // so it doesn't auto-dismiss.
@@ -42,7 +45,6 @@ pub fn ToastDisplay() -> impl IntoView {
                     <span class=cls>{msg}</span>
                 }
             })}
-            <ActionToastView />
         </div>
     }
 }

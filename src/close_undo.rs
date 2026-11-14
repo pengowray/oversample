@@ -300,9 +300,9 @@ fn undo(state: &AppState, id: u64, from_keyboard: bool) {
 }
 
 /// Reconcile index-keyed state after a file was inserted at `at`: the
-/// positional caches, the multi-select and the timeline. The insert-side
-/// twin of `files_panel::reconcile_after_file_removed`. `current_index` and
-/// `mic.live_file_idx` are the caller's job.
+/// positional caches, the multi-select and the timeline. Does for an insert
+/// what `files_panel::reconcile_after_file_removed` does for a removal.
+/// `current_index` and `mic.live_file_idx` are the caller's job.
 fn reconcile_after_file_inserted(
     state: &AppState,
     at: usize,

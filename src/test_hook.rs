@@ -175,6 +175,12 @@ pub fn install(state: AppState) {
             "hfrNudge",
             JsValue::from_bool(state.dialogs.hfr_nudge().get_untracked()),
         );
+        // Noise reduction on or off (a per-file setting).
+        set(
+            &o,
+            "noiseReduceOn",
+            JsValue::from_bool(state.noise_reduce.enabled().get_untracked()),
+        );
         // The file a closed-file toast can still bring back with Undo.
         set(
             &o,

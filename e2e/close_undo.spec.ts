@@ -36,6 +36,7 @@ type Snap = {
   liveActive: boolean;
   liveTotalTime: number;
   isPlaying: boolean;
+  noiseReduceOn: boolean;
   heldClosedFile: string | null;
 };
 
@@ -159,13 +160,17 @@ test.describe("Undo after closing a file", () => {
     expect(after.heldClosedFile).toBeNull();
   });
 
-  test("puts back the first file when it was current, with its selection and zoom", async ({ page }) => {
+  test("puts back the first file when it was current, with its selection and noise setting", async ({
+    page,
+  }) => {
     // Closing the first file moves the second into index 0, so the current
     // index is 0 before the close, after it and after Undo.
     await start(page);
     await openFiles(page, FILES);
     await makeCurrent(page, "kestrel.wav");
     await annotate(page, 0.1, 0.3, 0.2, 0.5);
+    await page.locator('[title="Turn noise filtering on or off"]').first().click();
+    await expect.poll(async () => (await snap(page)).noiseReduceOn).toBe(true);
     await select(page, 0.5, 0.8, 0.4, 0.7);
     await expect.poll(async () => (await snap(page)).selection).not.toBeNull();
     const before = await snap(page);
@@ -174,6 +179,7 @@ test.describe("Undo after closing a file", () => {
     await expect(rows(page)).toHaveCount(2);
     await expect(row(page, "moth.wav")).toHaveClass(/active/);
     await expect.poll(async () => (await snap(page)).sampleRate).toBe(96_000);
+    expect((await snap(page)).noiseReduceOn).toBe(false);
 
     await undo(page).click();
     expect(await names(page)).toEqual(["kestrel.wav", "moth.wav", "owl.wav"]);
@@ -182,7 +188,7 @@ test.describe("Undo after closing a file", () => {
     await expect.poll(async () => (await snap(page)).selection).toEqual(before.selection);
     const after = await snap(page);
     expect(after.regions).toEqual(before.regions);
-    expect([after.minFreq, after.maxFreq]).toEqual([before.minFreq, before.maxFreq]);
+    expect(after.noiseReduceOn).toBe(true);
   });
 
   test("Undo of a file that was not current leaves the current file as it was", async ({ page }) => {
@@ -197,6 +203,18 @@ test.describe("Undo after closing a file", () => {
     expect(await names(page)).toEqual(["kestrel.wav", "moth.wav", "owl.wav"]);
     await expect(row(page, "owl.wav")).toHaveClass(/active/);
     expect((await snap(page)).sampleRate).toBe(44_100);
+  });
+
+  test("Undo after closing the only file opens it again", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES.slice(0, 1));
+
+    await row(page, "kestrel.wav").locator(".file-item-close").click();
+    await expect(rows(page)).toHaveCount(0);
+    await undo(page).click();
+    await expect(rows(page)).toHaveCount(1);
+    await expect(row(page, "kestrel.wav")).toHaveClass(/active/);
+    await expect.poll(async () => (await snap(page)).sampleRate).toBe(48_000);
   });
 
   test("a second close replaces the file held for Undo", async ({ page }) => {

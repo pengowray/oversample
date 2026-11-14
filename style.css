@@ -5388,8 +5388,9 @@ a.open-link-btn {
     margin-left: 4px;
 }
 
-/* The toasts at the top of the main area, one under the other: Buffering,
-   the message toast, then the toast with a button (.action-toast).
+/* The toasts at the top of the main area, one under the other: the toast
+   with a button (.action-toast) first, so it stays put while the message
+   toasts under it (Buffering, status.message) appear and go.
    width: max-content, because an absolutely placed box at left: 50% would
    otherwise be only half the main area wide, which squeezes the action
    toast on a phone. */
