@@ -161,8 +161,9 @@ pub fn ZcDotChart() -> impl IntoView {
         let idx = state.library.current_index().get();
         let is_playing = state.playback.is_playing().get();
         let canvas_tool = state.interaction.canvas_tool().get();
-        let display_min_freq = state.view.min_display_freq().get();
-        let display_max_freq = state.view.max_display_freq().get();
+        // The range the frequency strip beside the plot also shows. Tracked,
+        // so the plot redraws when the zoom changes.
+        let freq_range = crate::canvas::freq_axis::view_range(state);
         let band_ff_lo = state.filter.band_ff_freq_lo().get();
         let band_ff_hi = state.filter.band_ff_freq_hi().get();
         let axis_drag_start = state.interaction.axis_drag_start_freq().get();
@@ -239,11 +240,13 @@ pub fn ZcDotChart() -> impl IntoView {
         let total_duration = file.audio.duration_secs;
         let file_max_freq = file.spectrogram.max_freq;
 
-        // Display frequency range (respects zoom/focus)
-        let min_freq = display_min_freq.unwrap_or(0.0);
-        let max_freq = display_max_freq.unwrap_or(file_max_freq.max(120_000.0));
-        let freq_range = max_freq - min_freq;
-        if freq_range <= 0.0 {
+        // Display frequency range (respects zoom/focus). Unzoomed, the plot
+        // reaches the file's Nyquist frequency, like the strip beside it: no
+        // zero-crossing rate is higher than that.
+        let Some((min_freq, max_freq)) = freq_range else {
+            return;
+        };
+        if max_freq <= min_freq {
             return;
         }
 
@@ -592,19 +595,7 @@ pub fn ZcDotChart() -> impl IntoView {
 
     // Helper: get display freq range from canvas + state (untracked)
     let get_freq_range = move || -> (f64, f64) {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        let file_max = idx
-            .and_then(|i| files.get(i))
-            .map(|f| f.spectrogram.max_freq)
-            .unwrap_or(96_000.0);
-        let min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-        let max_freq = state
-            .view
-            .max_display_freq()
-            .get_untracked()
-            .unwrap_or(file_max);
-        (min_freq, max_freq)
+        crate::canvas::freq_axis::view_range_untracked(state).unwrap_or((0.0, 96_000.0))
     };
 
     // Helper: convert mouse event to (px_x, px_y, freq)

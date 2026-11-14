@@ -90,18 +90,16 @@ pub fn install(state: AppState) {
                 })
             })
         });
+        // The range the main view and the frequency strip beside it draw:
+        // the current file's, or the live waterfall's while listening.
+        if let Some((lo, hi)) = crate::canvas::freq_axis::view_range_untracked(state) {
+            set(&o, "displayFreqLo", JsValue::from_f64(lo));
+            set(&o, "displayFreqHi", JsValue::from_f64(hi));
+        }
         if let Some((id, rate, duration, max_freq)) = current {
             set(&o, "sampleRate", JsValue::from_f64(f64::from(rate)));
             set(&o, "duration", JsValue::from_f64(duration));
             set(&o, "fileMaxFreq", JsValue::from_f64(max_freq));
-            let lo = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-            let hi = state
-                .view
-                .max_display_freq()
-                .get_untracked()
-                .unwrap_or(max_freq);
-            set(&o, "displayFreqLo", JsValue::from_f64(lo));
-            set(&o, "displayFreqHi", JsValue::from_f64(hi));
             let anns = js_sys::Array::new();
             state.annotations.store().with_untracked(|store| {
                 for a in store

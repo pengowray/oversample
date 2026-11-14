@@ -5,6 +5,7 @@ pub mod coord;
 pub mod display_dc;
 pub mod flow;
 pub mod freq_adjustments;
+pub mod freq_axis;
 pub mod gutter_renderer;
 pub mod hit_test;
 pub mod live_waterfall;

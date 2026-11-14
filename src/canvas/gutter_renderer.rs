@@ -51,18 +51,6 @@ pub fn draw_fog(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64, 
     }
 }
 
-/// Pick a frequency-division interval based on the total visible range.
-/// Mirrors the spectrogram's `draw_freq_markers` adaptive-interval logic.
-fn pick_div_interval(range_hz: f64) -> f64 {
-    if range_hz <= 5_000.0 {
-        1_000.0
-    } else if range_hz <= 25_000.0 {
-        5_000.0
-    } else {
-        10_000.0
-    }
-}
-
 /// Draw the band gutter. Paints fog over the whole rectangle, then overlays
 /// a stack of per-division shield flags covering the selected
 /// [band_lo, band_hi] range. The colouring algorithm matches the
@@ -78,10 +66,9 @@ fn pick_div_interval(range_hz: f64) -> f64 {
 /// users see the band light up during the first drag even when HFR is off.
 ///
 /// Coordinate mapping: `max_freq` is at y=0 (top), `min_freq` is at y=h
-/// (bottom). The gutter mirrors whatever range the host view is currently
-/// displaying — on the spectrogram that's min/max_display_freq, on views
-/// without a display range it's 0..Nyquist — so its ticks line up with
-/// the host's y-axis.
+/// (bottom). The caller passes the range the view beside the strip shows
+/// (`freq_axis::view_range`), zoomed or not, so the strip's labels are at the
+/// same heights as the frequencies drawn in the view.
 pub fn draw_band_gutter(
     ctx: &CanvasRenderingContext2d,
     w: f64,
@@ -116,7 +103,7 @@ pub fn draw_band_gutter(
     // Label divisions use the visible range's span — same adaptive rule as
     // the spectrogram's own axis labels, so ticks sit at identical y's.
     let range = (max_freq - min_freq).max(1.0);
-    let div_for_labels = pick_div_interval(range);
+    let div_for_labels = crate::canvas::freq_axis::label_step(range);
     draw_left_axis_labels(ctx, h, min_freq, max_freq, div_for_labels);
 
     // Pick the range to paint: prefer the live drag range over the stored
@@ -377,12 +364,9 @@ fn draw_left_axis_labels(
 
     // Skip labels near the very top/bottom so they don't crowd the gutter
     // ends (and so the implicit 0 Hz / Nyquist bounds stay uncluttered).
-    let first_div = ((min_freq / div_interval).ceil() * div_interval).max(div_interval);
-    let mut freq = first_div;
-    while freq < max_freq {
+    for freq in crate::canvas::freq_axis::label_freqs(min_freq, max_freq) {
         let y = freq_to_y(freq, min_freq, max_freq, h);
         if y < 8.0 || y > h - 6.0 {
-            freq += div_interval;
             continue;
         }
 
@@ -405,8 +389,6 @@ fn draw_left_axis_labels(
         let _ = ctx.fill_text(&label, label_right_x + 0.5, y + 0.5);
         ctx.set_fill_style_str("rgba(230,230,230,0.92)");
         let _ = ctx.fill_text(&label, label_right_x, y);
-
-        freq += div_interval;
     }
 
     ctx.restore();
@@ -430,9 +412,7 @@ fn draw_right_edge_ticks(
     }
 
     // Major ticks — 4 px, 70% alpha, tinted with the frequency's marker colour.
-    let first_div = ((min_freq / div_interval).ceil() * div_interval).max(div_interval);
-    let mut freq = first_div;
-    while freq < max_freq {
+    for freq in crate::canvas::freq_axis::label_freqs(min_freq, max_freq) {
         let y = freq_to_y(freq, min_freq, max_freq, h);
         let c = freq_shield_color(freq, div_interval);
         // Lighten toward white so ticks read against dark fog.
@@ -441,7 +421,6 @@ fn draw_right_edge_ticks(
         let b = 160 + (c[2] as u16 * 95 / 255) as u8;
         ctx.set_fill_style_str(&format!("rgba({r},{g},{b},0.7)"));
         ctx.fill_rect(w - 4.0, y - 0.5, 4.0, 1.0);
-        freq += div_interval;
     }
 
     // Minor 1 kHz ticks below 20 kHz (only when major interval is coarse).

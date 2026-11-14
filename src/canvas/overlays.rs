@@ -223,23 +223,12 @@ pub fn draw_freq_markers(
         (0.0, color_bar_w + 3.0, 22.0, 15.0)
     };
 
-    // Collect all division freqs within visible range.
-    // Adapt division interval to visible range so we always get ~3-12 markers.
+    // Collect all division freqs within visible range. The spacing follows
+    // the visible range (about 3 to 12 markers) with the same rule as the
+    // frequency strip's labels, so the two sets of labels line up.
     let range = max_freq - min_freq;
-    let div_interval = if range <= 5_000.0 {
-        1_000.0
-    } else if range <= 25_000.0 {
-        5_000.0
-    } else {
-        10_000.0
-    };
-    let mut divisions: Vec<f64> = Vec::new();
-    let first_div = ((min_freq / div_interval).ceil() * div_interval).max(div_interval);
-    let mut freq = first_div;
-    while freq < max_freq {
-        divisions.push(freq);
-        freq += div_interval;
-    }
+    let div_interval = crate::canvas::freq_axis::label_step(range);
+    let divisions = crate::canvas::freq_axis::label_freqs(min_freq, max_freq);
 
     // Check if top of display is nyquist
     let is_nyquist_top = (max_freq - ms.file_max_freq).abs() < 1.0;

@@ -539,17 +539,19 @@ pub fn Spectrogram() -> impl IntoView {
                 .and_then(|i| files.get(i))
                 .map(|f| f.spectrogram.sample_rate)
                 .unwrap_or(192_000);
-            let file_max_freq = if waterfall_active {
-                original_max_freq
-            } else if decim_effective > 0 && decim_effective < original_sample_rate {
-                let effective_rate =
-                    crate::dsp::filters::decimated_rate(original_sample_rate, decim_effective);
-                effective_rate as f64 / 2.0
-            } else {
-                original_max_freq
-            };
-            let max_freq = max_display_freq.unwrap_or(file_max_freq).min(file_max_freq);
-            let min_freq = min_display_freq.unwrap_or(0.0);
+            // freq_axis::view_range gives the frequency strip and the pointer
+            // mapping their range from these same two functions, so the strip
+            // and the pointer agree with what is drawn here.
+            let file_max_freq = crate::canvas::freq_axis::picture_top(
+                original_max_freq,
+                original_sample_rate,
+                if waterfall_active { 0 } else { decim_effective },
+            );
+            let (min_freq, max_freq) = crate::canvas::freq_axis::shown_range(
+                min_display_freq,
+                max_display_freq,
+                file_max_freq,
+            );
             let freq_crop_lo = min_freq / file_max_freq;
             let freq_crop_hi = (max_freq / file_max_freq).min(1.0);
 
@@ -1270,12 +1272,9 @@ pub fn Spectrogram() -> impl IntoView {
                 // Note: hovering near the gutter no longer pops up the freq
                 // markers/values/het-conversions — that hover readout was removed
                 // as no longer needed (so `mouse_in_label_area` is not a trigger).
-                let vertically_zoomed = {
-                    let nyq = file_max_freq;
-                    let lo = min_display_freq.unwrap_or(0.0);
-                    let hi = max_display_freq.unwrap_or(nyq);
-                    lo > 1.0 || (nyq - hi).abs() > 1.0
-                };
+                // The range drawn, not the stored zoom: the 0 to 50 kHz preset
+                // on a 48 kHz file draws the whole file, so it is not zoomed.
+                let vertically_zoomed = min_freq > 1.0 || (file_max_freq - max_freq).abs() > 1.0;
                 let show_freq_axis = vertically_zoomed || xform_on || decim_effective > 0;
                 if show_freq_axis {
                     spectrogram_renderer::draw_freq_markers(

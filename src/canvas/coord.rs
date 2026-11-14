@@ -49,12 +49,10 @@ pub fn pointer_to_xtf(
         let file = files.get(idx)?;
         (file.spectrogram.time_resolution, file.spectrogram.max_freq)
     };
-    let max_freq = state
-        .view
-        .max_display_freq()
-        .get_untracked()
-        .unwrap_or(file_max_freq);
-    let min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
+    // The range the spectrogram draws (zoom, resampled display, live
+    // waterfall), so a pointer reads the frequency drawn under it.
+    let (min_freq, max_freq) =
+        crate::canvas::freq_axis::view_range_untracked(*state).unwrap_or((0.0, file_max_freq));
     let scroll = state.view.scroll_offset().get_untracked();
     let zoom = state.view.zoom_level().get_untracked();
     let visible_time = viewport::visible_time(cw, zoom, time_res);

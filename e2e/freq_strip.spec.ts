@@ -1,0 +1,456 @@
+import { test, expect, type Page } from "@playwright/test";
+import * as path from "node:path";
+import { pinch } from "./touch";
+
+/**
+ * The frequency strip beside each view (BandGutter, src/components/gutter.rs)
+ * must use the same frequency scale as the view it sits beside, zoomed or not.
+ *
+ * Each test opens a generated WAV with steady tones at known frequencies,
+ * then reads pixels:
+ *  - the rows where the tones are drawn in the view's canvas, and
+ *  - the rows of the tick marks in the strip's label column.
+ * Both are compared with the range the view reports through the test hook
+ * (`displayFreqLo` / `displayFreqHi`). A drag on the strip across a tone must
+ * select a band around that tone.
+ *
+ * Set FREQ_STRIP_SHOT_DIR to save a screenshot of each state there.
+ */
+
+const SHOT_DIR = process.env.FREQ_STRIP_SHOT_DIR;
+
+// Live listening reads Chromium's fake microphone: the chirp that
+// global-setup writes. The other tests do not use the microphone.
+const fakeAudio = path.resolve(process.cwd(), "e2e", "fixtures", "fake-audio.wav");
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      `--use-file-for-fake-audio-capture=${fakeAudio}`,
+    ],
+  },
+});
+
+async function shot(page: Page, name: string) {
+  if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, name) });
+}
+
+/** Mono 16-bit WAV with a steady sine at each of `tones` (Hz). */
+function wav(rate: number, seconds: number, tones: number[]): Buffer {
+  const n = Math.round(rate * seconds);
+  const data = Buffer.alloc(n * 2);
+  const amp = 24_000 / tones.length;
+  for (let i = 0; i < n; i++) {
+    let v = 0;
+    for (const f of tones) v += Math.sin((2 * Math.PI * f * i) / rate);
+    data.writeInt16LE(Math.round(v * amp), i * 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVE", 8);
+  h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+type Snap = {
+  displayFreqLo: number;
+  displayFreqHi: number;
+  fileMaxFreq: number;
+  minFreq: number | null;
+  maxFreq: number | null;
+  hfrBandLo: number;
+  hfrBandHi: number;
+};
+
+function snap(page: Page): Promise<Snap> {
+  return page.evaluate(() =>
+    (window as unknown as { __oversample_test: () => Snap }).__oversample_test(),
+  );
+}
+
+async function openWav(page: Page, rate: number, tones: number[]) {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: `tones-${rate}.wav`,
+    mimeType: "audio/wav",
+    buffer: wav(rate, 2, tones),
+  });
+  await expect(page.locator(".band-gutter canvas").first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(
+    () => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function",
+  );
+  await expect.poll(async () => (await snap(page)).fileMaxFreq).toBe(rate / 2);
+}
+
+/** The view's own canvas: the spectrogram, waveform or dot plot. */
+const PLOT = ".chart-row .chart-stage > canvas";
+const STRIP = ".band-gutter canvas";
+
+/** Width of the strip's label column (gutter_renderer::LABEL_COL_WIDTH). */
+const LABEL_COL = 22;
+
+type Rect = { top: number; height: number; left: number; width: number };
+
+async function rect(page: Page, sel: string): Promise<Rect> {
+  return page.locator(sel).first().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { top: r.top, height: r.height, left: r.left, width: r.width };
+  });
+}
+
+/**
+ * Rows (canvas pixels) of the tick marks in the strip's label column. The
+ * ticks are short light lines on a near-black column, so any bright pixel in
+ * the tick's column is a tick. Returns the centre of each run of bright rows.
+ */
+async function stripTicks(page: Page): Promise<number[]> {
+  return page.locator(STRIP).first().evaluate((el, x) => {
+    const c = el as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(x, 0, 1, c.height).data;
+    const rows: number[] = [];
+    let sum = 0;
+    let wsum = 0;
+    for (let y = 0; y <= c.height; y++) {
+      const lum = y < c.height ? (d[y * 4] + d[y * 4 + 1] + d[y * 4 + 2]) / 3 : 0;
+      const w = lum > 60 ? lum : 0;
+      if (w > 0) {
+        sum += w * (y + 0.5);
+        wsum += w;
+      } else if (wsum > 0) {
+        rows.push(sum / wsum);
+        sum = 0;
+        wsum = 0;
+      }
+    }
+    return rows;
+  }, LABEL_COL - 2);
+}
+
+/**
+ * Rows (canvas pixels) of the steady tones in the view's canvas: a high
+ * percentile of each row's brightness across the columns that hold the
+ * recording (the 2 second file fills only the left of the canvas), then the
+ * centre of each run of rows brighter than `frac` of the way from the darkest
+ * row to the brightest. `channel` picks green for the dot plot's green dots.
+ */
+async function toneRows(page: Page, channel: "lum" | "green" = "lum", frac = 0.6): Promise<number[]> {
+  return page.locator(PLOT).first().evaluate(
+    (el, { channel, frac }) => {
+      const c = el as HTMLCanvasElement;
+      const ctx = c.getContext("2d")!;
+      // Skip the label column at the left edge (60 px on the dot plot).
+      const x0 = 70;
+      const w = c.width - x0;
+      const img = ctx.getImageData(x0, 0, w, c.height).data;
+      const value = (x: number, y: number) => {
+        const i = (y * w + x) * 4;
+        return channel === "green" ? img[i + 1] - (img[i] + img[i + 2]) / 2 : (img[i] + img[i + 1] + img[i + 2]) / 3;
+      };
+      // Columns that hold the recording: on the spectrogram, a column with
+      // colour in a fifth of its rows (the dashed lines of an HFR band cross
+      // the empty part too); on the dot plot, any green dot.
+      const cols: number[] = [];
+      for (let x = 0; x < w; x += 3) {
+        let max = 0;
+        let lit = 0;
+        for (let y = 0; y < c.height; y++) {
+          const v = value(x, y);
+          max = Math.max(max, v);
+          if (v > 20) lit++;
+        }
+        if (channel === "green" ? max > 40 : lit > c.height / 5) cols.push(x);
+      }
+      const profile: number[] = [];
+      for (let y = 0; y < c.height; y++) {
+        const vals: number[] = cols.map((x) => value(x, y));
+        vals.sort((a, b) => a - b);
+        // Upper quartile, so sparse dots still count; vertical lines (the
+        // play marker) cover only a few columns and do not.
+        profile.push(vals[Math.floor(vals.length * 0.75)]);
+      }
+      const max = Math.max(...profile);
+      const floor = Math.min(...profile);
+      const cut = floor + (max - floor) * frac;
+      const rows: number[] = [];
+      let sum = 0;
+      let wsum = 0;
+      for (let y = 0; y <= c.height; y++) {
+        const v = y < c.height ? profile[y] : -1;
+        if (v > cut) {
+          sum += (v - cut) * (y + 0.5);
+          wsum += v - cut;
+        } else if (wsum > 0) {
+          rows.push(sum / wsum);
+          sum = 0;
+          wsum = 0;
+        }
+      }
+      return rows;
+    },
+    { channel, frac },
+  );
+}
+
+/** The y (canvas pixels, top = 0) of `f` on a scale from lo (bottom) to hi (top). */
+const yOf = (f: number, lo: number, hi: number, h: number) => h - ((f - lo) / (hi - lo)) * h;
+const fOf = (y: number, lo: number, hi: number, h: number) => lo + (1 - y / h) * (hi - lo);
+
+/**
+ * The tick rows the strip draws for a range: every 1, 5 or 10 kHz depending
+ * on the span (the rule in gutter_renderer and overlays), except near the ends.
+ */
+function expectedTicks(lo: number, hi: number, h: number): number[] {
+  const span = hi - lo;
+  const step = span <= 5_000 ? 1_000 : span <= 25_000 ? 5_000 : 10_000;
+  const out: number[] = [];
+  for (let f = Math.max(Math.ceil(lo / step) * step, step); f < hi; f += step) {
+    const y = yOf(f, lo, hi, h);
+    if (y < 8 || y > h - 6) continue;
+    out.push(y + 0.5);
+  }
+  // Top to bottom, the order stripTicks finds them in.
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * Checks the strip and the view agree: same top and height, the strip's ticks
+ * where the view's range puts them, and each visible tone drawn at its
+ * frequency on that range. Returns the range.
+ */
+async function expectSameScale(page: Page, tones: number[], opts: { channel?: "lum" | "green"; label: string }) {
+  // Let any redraw from the last input finish.
+  await page.waitForTimeout(400);
+  const s = await snap(page);
+  const lo = s.displayFreqLo;
+  const hi = s.displayFreqHi;
+  const strip = await rect(page, STRIP);
+  const plot = await rect(page, PLOT);
+  expect(Math.abs(strip.top - plot.top), `${opts.label}: strip and view tops`).toBeLessThan(1);
+  expect(Math.abs(strip.height - plot.height), `${opts.label}: strip and view heights`).toBeLessThan(1);
+
+  const ticks = await stripTicks(page);
+  const want = expectedTicks(lo, hi, strip.height);
+  expect(ticks.length, `${opts.label}: strip ticks ${JSON.stringify(ticks.map(Math.round))} for ${lo}-${hi} Hz`).toBe(want.length);
+  ticks.forEach((y, i) => {
+    expect(Math.abs(y - want[i]), `${opts.label}: strip tick ${i} at ${y.toFixed(1)}, want ${want[i].toFixed(1)}`).toBeLessThan(1.5);
+  });
+
+  const visible = tones.filter((f) => yOf(f, lo, hi, plot.height) > 10 && yOf(f, lo, hi, plot.height) < plot.height - 10);
+  const rows = await toneRows(page, opts.channel ?? "lum");
+  // One Hz-per-pixel step, or 3 px, whichever is more: the FFT's bins can be
+  // wider than a pixel.
+  const tol = Math.max(((hi - lo) / plot.height) * 3, 150);
+  for (const f of visible) {
+    const near = rows.map((y) => fOf(y, lo, hi, plot.height)).sort((a, b) => Math.abs(a - f) - Math.abs(b - f))[0];
+    expect(near, `${opts.label}: tone ${f} Hz drawn rows ${JSON.stringify(rows.map(Math.round))}`).toBeDefined();
+    expect(Math.abs(near - f), `${opts.label}: tone ${f} Hz drawn at ${near?.toFixed(0)} Hz`).toBeLessThan(tol);
+  }
+  return { lo, hi, plot, strip };
+}
+
+/** Shift+wheel over the view at the height of `freq`, `ticks` steps in. */
+async function shiftWheel(page: Page, sel: string, xFrac: number, freq: number, ticks: number) {
+  const s = await snap(page);
+  const r = await rect(page, sel);
+  const y = r.top + yOf(freq, s.displayFreqLo, s.displayFreqHi, r.height);
+  await page.mouse.move(r.left + r.width * xFrac, y);
+  await page.keyboard.down("Shift");
+  for (let i = 0; i < ticks; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(30);
+  }
+  await page.keyboard.up("Shift");
+}
+
+/** Drags on the strip from `fromHz` to `toHz` on the range the view shows. */
+async function dragStrip(page: Page, fromHz: number, toHz: number) {
+  const s = await snap(page);
+  const r = await rect(page, STRIP);
+  const x = r.left + LABEL_COL + 10;
+  const y0 = r.top + yOf(fromHz, s.displayFreqLo, s.displayFreqHi, r.height);
+  const y1 = r.top + yOf(toHz, s.displayFreqLo, s.displayFreqHi, r.height);
+  await page.mouse.move(x, y0);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(x, y0 + ((y1 - y0) * i) / 10);
+  await page.mouse.up();
+}
+
+async function showView(page: Page, title: string) {
+  await page.locator(`.view-radio-group button[title="${title}"]`).first().click();
+  await expect(page.locator(PLOT).first()).toBeVisible();
+}
+
+/** Picks a "Freq Range" preset in the Spectrogram button's settings. */
+async function freqPreset(page: Page, value: string) {
+  // A click on the selected view button opens its settings.
+  await page.locator('.view-radio-group button[title="Spectrogram"]').first().click();
+  const select = page.locator(`select:has(option[value="${value}"])`).first();
+  await expect(select).toBeVisible();
+  await select.selectOption(value);
+  await page.keyboard.press("Escape");
+}
+
+test.describe("frequency strip scale (desktop)", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("48 kHz file: strip matches the spectrogram unzoomed, after Shift+wheel, and on the 0-50 kHz preset", async ({ page }) => {
+    const tones = [5_000, 10_000, 20_000];
+    await openWav(page, 48_000, tones);
+    await expectSameScale(page, tones, { label: "unzoomed" });
+    await shot(page, "48k-unzoomed.png");
+
+    // Shift+wheel on the spectrogram, zooming in around the 10 kHz tone.
+    await shiftWheel(page, PLOT, 0.5, 10_000, 6);
+    const z = await expectSameScale(page, tones, { label: "Shift+wheel on spectrogram" });
+    expect(z.hi - z.lo).toBeLessThan(20_000);
+    await shot(page, "48k-shift-wheel.png");
+
+    // A drag down the strip from 11.8 to 8.2 kHz selects 8-12 kHz: the band
+    // snaps outwards to whole kHz below 20 kHz (axis_drag::apply_axis_drag).
+    await dragStrip(page, 11_800, 8_200);
+    const b = await snap(page);
+    expect([b.hfrBandLo, b.hfrBandHi]).toEqual([8_000, 12_000]);
+    await expectSameScale(page, tones, { label: "after strip drag" });
+    await shot(page, "48k-strip-drag.png");
+
+    // The 0-50 kHz preset reaches above this file's 24 kHz: both scales stop
+    // at 24 kHz.
+    await freqPreset(page, "50k");
+    const p = await expectSameScale(page, tones, { label: "0-50 kHz preset" });
+    expect(p.hi).toBe(24_000);
+    await shot(page, "48k-preset-50k.png");
+  });
+
+  test("192 kHz file: strip matches after Shift+wheel on the strip itself", async ({ page }) => {
+    const tones = [20_000, 40_000, 60_000];
+    await openWav(page, 192_000, tones);
+    await expectSameScale(page, tones, { label: "unzoomed" });
+    await shiftWheel(page, STRIP, 0.75, 40_000, 5);
+    const z = await expectSameScale(page, tones, { label: "Shift+wheel on strip" });
+    expect(z.hi - z.lo).toBeLessThan(96_000);
+    await shot(page, "192k-strip-wheel.png");
+  });
+
+  test("dot plot unzoomed: strip matches the dot plot", async ({ page }) => {
+    await openWav(page, 48_000, [10_000]);
+    await showView(page, "Dot plot");
+    const s = await expectSameScale(page, [10_000], { channel: "green", label: "dot plot unzoomed" });
+    expect(s.hi).toBe(24_000);
+    await shot(page, "48k-dots-unzoomed.png");
+  });
+
+  test("waveform and dot plot: strip matches the view", async ({ page }) => {
+    const tones = [5_000, 10_000, 20_000];
+    await openWav(page, 48_000, tones);
+    await shiftWheel(page, PLOT, 0.5, 10_000, 6);
+    await showView(page, "Waveform");
+    const s = await snap(page);
+    const ticks = await stripTicks(page);
+    const strip = await rect(page, STRIP);
+    expect(ticks.length).toBe(expectedTicks(s.displayFreqLo, s.displayFreqHi, strip.height).length);
+    await shot(page, "48k-waveform-zoomed.png");
+
+    await showView(page, "Dot plot");
+    // A pure tone crosses zero twice per cycle, so each dot sits at the tone.
+    await expectSameScale(page, [10_000], { channel: "green", label: "dot plot zoomed" });
+    await shot(page, "48k-dots-zoomed.png");
+  });
+});
+
+test.describe("frequency strip scale (phone)", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  test("pinch on the spectrogram: strip follows", async ({ page }) => {
+    const tones = [20_000, 40_000, 60_000];
+    await openWav(page, 192_000, tones);
+    await expectSameScale(page, tones, { label: "phone unzoomed" });
+    await pinch(page, "y", 60, 240);
+    const z = await expectSameScale(page, tones, { label: "phone pinch" });
+    expect(z.hi - z.lo).toBeLessThan(90_000);
+    await shot(page, "phone-192k-pinch.png");
+
+    // A drag on the strip selects the frequencies its labels show.
+    await dragStrip(page, 39_000, 46_000);
+    const b = await snap(page);
+    expect([b.hfrBandLo, b.hfrBandHi]).toEqual([35_000, 50_000]);
+  });
+
+  test("pinch on the strip: strip and spectrogram zoom together", async ({ page }) => {
+    const tones = [20_000, 40_000, 60_000];
+    await openWav(page, 192_000, tones);
+    await stripPinch(page, 60, 240);
+    const z = await expectSameScale(page, tones, { label: "phone strip pinch" });
+    expect(z.hi - z.lo).toBeLessThan(90_000);
+    await shot(page, "phone-192k-strip-pinch.png");
+  });
+});
+
+/** A two-finger vertical pinch on the strip, the gap growing from startGap to endGap px. */
+async function stripPinch(page: Page, startGap: number, endGap: number) {
+  await page.locator(STRIP).first().evaluate(
+    (el, { startGap, endGap }) => {
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const mk = (id: number, y: number) =>
+        new Touch({ identifier: id, target: el, clientX: cx, clientY: y, pageX: cx, pageY: y, screenX: cx, screenY: y, radiusX: 1, radiusY: 1, rotationAngle: 0, force: 1 });
+      const fire = (type: string, touches: Touch[]) =>
+        el.dispatchEvent(new TouchEvent(type, { cancelable: true, bubbles: true, composed: true, touches, targetTouches: touches, changedTouches: touches }));
+      const pts = (gap: number) => [mk(0, cy - gap / 2), mk(1, cy + gap / 2)];
+      fire("touchstart", pts(startGap));
+      for (let i = 1; i <= 6; i++) fire("touchmove", pts(startGap + ((endGap - startGap) * i) / 6));
+      fire("touchend", []);
+    },
+    { startGap, endGap },
+  );
+}
+
+test.describe("frequency strip scale (live listening)", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("strip follows the live waterfall's range and its zoom", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.waitForFunction(
+      () => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function",
+    );
+    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.waitForFunction(
+      () => {
+        const s = (window as unknown as { __oversample_test: () => { liveActive: boolean; liveTotalTime: number } }).__oversample_test();
+        return s.liveActive && s.liveTotalTime > 0.05;
+      },
+      undefined,
+      { timeout: 25_000 },
+    );
+    const strip = await rect(page, STRIP);
+    const check = async (label: string) => {
+      await page.waitForTimeout(400);
+      const s = await snap(page);
+      expect(s.displayFreqHi, `${label}: range reported`).toBeGreaterThan(0);
+      const ticks = await stripTicks(page);
+      const want = expectedTicks(s.displayFreqLo, s.displayFreqHi, strip.height);
+      expect(ticks.length, `${label}: strip ticks ${JSON.stringify(ticks.map(Math.round))} for ${s.displayFreqLo}-${s.displayFreqHi} Hz`).toBe(want.length);
+      ticks.forEach((y, i) => expect(Math.abs(y - want[i]), `${label}: tick ${i}`).toBeLessThan(1.5));
+      return s;
+    };
+    await check("live unzoomed");
+    await shiftWheel(page, PLOT, 0.5, 3_000, 6);
+    const z = await check("live Shift+wheel");
+    expect(z.displayFreqHi - z.displayFreqLo).toBeLessThan(20_000);
+    await shot(page, "live-zoomed.png");
+    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  });
+});

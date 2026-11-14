@@ -6,7 +6,7 @@
 // strip below a view, owning time-range selection and rendering the
 // time axis labels that previously sat inside the main canvas.
 
-use crate::canvas::gutter_renderer;
+use crate::canvas::{freq_axis, gutter_renderer};
 use crate::components::axis_drag::{
     apply_axis_drag, finalize_axis_drag, freq_snap, select_all_frequencies, select_all_time,
 };
@@ -29,23 +29,6 @@ const TAP_SLOP_PX: f64 = 10.0;
 /// where browsers sometimes suppress synthetic `dblclick` after
 /// `touch-action: none`.
 const DBLTAP_WINDOW_MS: f64 = 400.0;
-
-/// File Nyquist (Hz) — ceiling for display-freq clamping. Mirrors
-/// `spectrogram_events::file_nyquist` but duplicated here to keep the
-/// gutter self-contained.
-fn gutter_nyquist(state: AppState) -> f64 {
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    if is_mic_active && crate::canvas::live_waterfall::is_active() {
-        crate::canvas::live_waterfall::max_freq()
-    } else {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        idx.and_then(|i| files.get(i))
-            .map(|f| f.spectrogram.max_freq)
-            .unwrap_or(96_000.0)
-    }
-}
 
 /// Hover text for the two drag strips. The HFR tutorial calls them the
 /// "frequency strip" and "time strip"; UI text uses those names, not
@@ -102,30 +85,13 @@ pub fn BandGutter() -> impl IntoView {
     // box changes height (see Spectrogram for the same pattern and rationale).
     let canvas_size_tick: RwSignal<u32> = RwSignal::new(0);
 
-    // Always paint the gutter at the file's full 0..Nyquist range so it
-    // acts as a stable frequency reference / overview while the main
-    // canvas independently V-zooms. The gutter is wide enough to drag-
-    // select bands at file scale; v-zoom navigation lives on the main
-    // canvas y-axis. When the display is resampled (XForm's Resam), the
-    // picture only reaches the new Nyquist, so the gutter does too and its
-    // labels line up with what is drawn.
-    let display_range = move || -> (f64, f64) {
-        let files = state.library.files().get();
-        let idx = state.library.current_index().get();
-        let decim = state.display.decimate_effective().get();
-        let nyquist = idx
-            .and_then(|i| files.get(i))
-            .map(|f| {
-                let rate = f.audio.sample_rate;
-                if decim > 0 && decim < rate {
-                    crate::dsp::filters::decimated_rate(rate, decim) as f64 / 2.0
-                } else {
-                    rate as f64 / 2.0
-                }
-            })
-            .unwrap_or(0.0);
-        (0.0, nyquist)
-    };
+    // The strip shows the range the view beside it shows, zoomed or not, so
+    // a frequency sits at the same height on both and a drag on the strip
+    // selects the frequencies its labels show. The draw Effect below calls
+    // this, so it redraws when the zoom, the file, the view, live listening
+    // or XForm's resampling changes.
+    let display_range =
+        move || -> (f64, f64) { freq_axis::view_range(state).unwrap_or((0.0, 0.0)) };
 
     // Redraw when any relevant signal changes.
     Effect::new(move |_| {
@@ -235,7 +201,7 @@ pub fn BandGutter() -> impl IntoView {
             return None;
         }
         let y = ev.client_y() as f64 - rect.top();
-        let (min_freq, max_freq) = display_range();
+        let (min_freq, max_freq) = freq_axis::view_range_untracked(state)?;
         if max_freq <= min_freq {
             return None;
         }
@@ -448,13 +414,12 @@ pub fn BandGutter() -> impl IntoView {
                 return;
             };
 
-            let nyquist = gutter_nyquist(state);
-            let initial_min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-            let initial_max_freq = state
-                .view
-                .max_display_freq()
-                .get_untracked()
-                .unwrap_or(nyquist);
+            let (Some(nyquist), Some((initial_min_freq, initial_max_freq))) = (
+                freq_axis::view_top_untracked(state),
+                freq_axis::view_range_untracked(state),
+            ) else {
+                return;
+            };
             pinch_state.set_value(Some(FreqPinchState {
                 initial_dist_y: dist_y.max(1.0),
                 initial_min_freq,
@@ -515,16 +480,17 @@ pub fn BandGutter() -> impl IntoView {
         if h <= 0.0 {
             return;
         }
-        let nyquist = gutter_nyquist(state);
+        // Zoom and pan from the range the strip shows, so the frequency
+        // under the pointer stays under the pointer.
+        let (Some(nyquist), Some((cur_min, cur_max))) = (
+            freq_axis::view_top_untracked(state),
+            freq_axis::view_range_untracked(state),
+        ) else {
+            return;
+        };
         if nyquist <= 0.0 {
             return;
         }
-        let cur_min = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-        let cur_max = state
-            .view
-            .max_display_freq()
-            .get_untracked()
-            .unwrap_or(nyquist);
         let range = (cur_max - cur_min).max(1.0);
 
         if ev.shift_key() || ev.ctrl_key() || ev.meta_key() {
