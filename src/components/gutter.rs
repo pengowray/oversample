@@ -423,6 +423,11 @@ pub fn BandGutter() -> impl IntoView {
             let Some((mid_client_y, dist_y)) = two_finger_y_geometry(&touches) else {
                 return;
             };
+            // Beside the waveform the strip shows the whole range and does
+            // not zoom (freq_axis::zooms).
+            if !freq_axis::zooms(state.viewmode.main_view().get_untracked()) {
+                return;
+            }
 
             let (Some(nyquist), Some((initial_min_freq, initial_max_freq))) = (
                 freq_axis::view_top_untracked(state),
@@ -480,6 +485,11 @@ pub fn BandGutter() -> impl IntoView {
     // navigation control on desktop too.
     let on_wheel = move |ev: web_sys::WheelEvent| {
         ev.prevent_default();
+        // Beside the waveform the strip shows the whole range and does not
+        // zoom or scroll (freq_axis::zooms).
+        if !freq_axis::zooms(state.viewmode.main_view().get_untracked()) {
+            return;
+        }
         let Some(canvas_el) = canvas_ref.get() else {
             return;
         };
@@ -531,7 +541,16 @@ pub fn BandGutter() -> impl IntoView {
     };
 
     view! {
-        <div class="band-gutter" title=format!("{BAND_STRIP_TIP}{BAND_STRIP_ZOOM_TIP}")>
+        <div
+            class="band-gutter"
+            title=move || {
+                if freq_axis::zooms(state.viewmode.main_view().get()) {
+                    format!("{BAND_STRIP_TIP}{BAND_STRIP_ZOOM_TIP}")
+                } else {
+                    BAND_STRIP_TIP.to_string()
+                }
+            }
+        >
             <canvas
                 node_ref=canvas_ref
                 on:pointerdown=on_pointerdown

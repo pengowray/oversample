@@ -143,10 +143,28 @@ pub fn top_of(inputs: &AxisInputs) -> Option<f64> {
     }
 }
 
+/// True when the view draws frequency up its height, so the frequency zoom
+/// applies to it: the spectrogram, Flow, Resonators and the dot plot. The
+/// waveform draws amplitude, and its frequency strip is there to pick a band
+/// from, so the strip shows the whole range and does not zoom. A zoomed
+/// range beside the waveform would match nothing drawn and would hide part
+/// of the range the band can be picked from.
+pub fn zooms(view: MainView) -> bool {
+    matches!(
+        view,
+        MainView::Spectrogram | MainView::Flow | MainView::Resonators | MainView::ZcChart
+    )
+}
+
 /// The range (lo, hi) in Hz the view draws from bottom to top: the frequency
-/// zoom on the picture's top ([`shown_range`]). `None` when nothing is loaded.
+/// zoom on the picture's top ([`shown_range`]), or the whole picture on a
+/// view the zoom does not apply to ([`zooms`]). `None` when nothing is
+/// loaded.
 pub fn range_of(inputs: &AxisInputs) -> Option<(f64, f64)> {
     let top = top_of(inputs)?;
+    if !zooms(inputs.view) {
+        return Some((0.0, top));
+    }
     Some(shown_range(inputs.min_display, inputs.max_display, top))
 }
 
@@ -421,6 +439,30 @@ mod tests {
             }),
             None
         );
+    }
+
+    /// The waveform's strip shows the whole range; the views that draw
+    /// frequency show the zoom.
+    #[test]
+    fn only_views_that_draw_frequency_are_zoomed() {
+        let zoomed = |view| AxisInputs {
+            min_display: Some(5_000.0),
+            max_display: Some(15_000.0),
+            ..with_file(view)
+        };
+        assert_eq!(range_of(&zoomed(MainView::Waveform)), Some((0.0, 96_000.0)));
+        for view in [
+            MainView::Spectrogram,
+            MainView::Flow,
+            MainView::Resonators,
+            MainView::ZcChart,
+        ] {
+            assert_eq!(
+                range_of(&zoomed(view)),
+                Some((5_000.0, 15_000.0)),
+                "{view:?}"
+            );
+        }
     }
 
     /// XForm's resampling lowers the top of the spectrogram-type views only.

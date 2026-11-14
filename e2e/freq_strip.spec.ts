@@ -381,20 +381,27 @@ test.describe("frequency strip scale (desktop)", () => {
     await shot(page, "48k-dots-unzoomed.png");
   });
 
-  test("waveform and dot plot: strip matches the view", async ({ page }) => {
+  test("waveform and dot plot: the waveform's strip shows the whole range, the dot plot's the zoom", async ({ page }) => {
     const tones = [5_000, 10_000, 20_000];
     await openWav(page, 48_000, tones);
     await shiftWheel(page, PLOT, 0.5, 10_000, 6);
+    const zoomed = await snap(page);
     await showView(page, "Waveform");
-    const s = await snap(page);
-    const ticks = await stripTicks(page);
+    // The waveform draws amplitude: its strip shows 0-24 kHz, not the zoom.
+    await expect.poll(async () => [(await snap(page)).displayFreqLo, (await snap(page)).displayFreqHi]).toEqual([0, 24_000]);
     const strip = await rect(page, STRIP);
-    expect(ticks.length).toBe(expectedTicks(s.displayFreqLo, s.displayFreqHi, strip.height).length);
+    await expect.poll(async () => await stripTicks(page)).toEqual(expectedTicks(0, 24_000, strip.height));
+    expect(await rangeBarRows(page), "no range bar beside the waveform").toBeNull();
+    // Shift+wheel on the waveform's strip leaves the zoom alone.
+    await shiftWheel(page, STRIP, 0.5, 10_000, 3);
+    const after = await snap(page);
+    expect([after.minFreq, after.maxFreq]).toEqual([zoomed.minFreq, zoomed.maxFreq]);
     await shot(page, "48k-waveform-zoomed.png");
 
     await showView(page, "Dot plot");
     // A pure tone crosses zero twice per cycle, so each dot sits at the tone.
-    await expectSameScale(page, [10_000], { channel: "green", label: "dot plot zoomed" });
+    const d = await expectSameScale(page, [10_000], { channel: "green", label: "dot plot zoomed" });
+    expect([d.lo, d.hi]).toEqual([zoomed.displayFreqLo, zoomed.displayFreqHi]);
     await shot(page, "48k-dots-zoomed.png");
   });
 });
