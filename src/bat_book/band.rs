@@ -1,16 +1,25 @@
 //! Bat book species call ranges used as HFR bands.
 //!
-//! Two places turn a species' call range into a band: the species rows in
-//! the Band presets menu (`components/hfr_button.rs`) and the bat book's
-//! automatic band (Settings > "Auto-band: Bat Book"), which is set when a
-//! species is selected in the bat book. Both use [`SpeciesBand`], so they
-//! agree on which ranges a file can use ([`FocusRange::usable_in`]) and say
-//! the same thing about the file's highest frequency when it can't.
+//! Three places set a species' call range against the current recording:
+//! the species rows in the Band presets menu (`components/hfr_button.rs`),
+//! the bat book's automatic band (Settings > "Auto-band: Bat Book"), which is
+//! set when a species is selected in the bat book, and the species panel's
+//! note (`components/species_panel.rs`). All three use [`SpeciesBand`], so
+//! they agree on which ranges a recording can use
+//! ([`FocusRange::usable_in`]).
+//!
+//! When the recording can't use a range, the menu row says why and the
+//! species panel says why. The bat book's automatic band has no message of
+//! its own: the species panel opens with the selection and shows the note.
+//! An earlier version showed a toast instead. A toast describes the moment it
+//! was shown: it stayed up after the next selection had changed the band,
+//! and a second toast within 3 seconds replaced it, so a reason could be
+//! shown for under a second.
 
 use crate::bat_book::auto_resolve;
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::{BatBookEntry, BatBookRegion};
-use crate::focus_stack::FocusRange;
+use crate::focus_stack::{FocusRange, MIN_CUT_BAND_HZ};
 use crate::format_units;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
@@ -21,6 +30,8 @@ use leptos::prelude::*;
 pub struct SpeciesBand {
     /// The species' name, or "3 species" for several.
     pub name: String,
+    /// The bat book ids of the species, in the order they were selected.
+    pub ids: Vec<String>,
     /// The species' own call range, or the range that covers all of the
     /// selected species' ranges.
     pub range: FocusRange,
@@ -32,9 +43,10 @@ pub struct SpeciesBand {
 }
 
 impl SpeciesBand {
-    pub fn new(name: impl Into<String>, range: FocusRange, nyquist: f64) -> Self {
+    pub fn new(name: impl Into<String>, ids: Vec<String>, range: FocusRange, nyquist: f64) -> Self {
         Self {
             name: name.into(),
+            ids,
             range,
             nyquist,
             band: range.usable_in(nyquist),
@@ -49,111 +61,111 @@ impl SpeciesBand {
 
     /// "Serotine (22–55 kHz)": the name and the species' own range.
     pub fn label(&self) -> String {
-        format!("{} ({})", self.name, range_text(self.range, 1))
+        format!("{} ({})", self.name, range_text(self.range))
     }
 
     /// The line under a species row in Band presets, when the recording
     /// can't hold the whole range: the band the row sets, or why the row is
-    /// off. The species' own range is on the line above, so "this range"
-    /// names it.
+    /// off. The species' own range is on the line above, and the recording's
+    /// range is on the menu's All row, so the line needs neither.
     pub fn menu_note(&self) -> Option<String> {
         match self.band {
-            None => Some(capitalised(&unusable_reason(self.range, self.nyquist))),
-            Some(b) if self.is_cut() => Some(format!(
-                "Band {}: {}",
-                range_text(b, 2),
-                top_clause(self.nyquist)
-            )),
+            None => unusable_note(self.range, self.nyquist),
+            Some(b) if self.is_cut() => Some(format!("Sets the band to {}", range_text(b))),
             Some(_) => None,
         }
     }
 
-    /// The toast after the bat book sets its band automatically, when the
-    /// recording can't hold the whole range. None when the whole range fits.
-    ///
-    /// The toast names the range and not the species: it is shown for 3
-    /// seconds, and with the name it was too long to read in that time and
-    /// wider than a phone. The species and its range are on the selected
-    /// chip in the bat book.
-    pub fn toast(&self) -> Option<String> {
-        match self.band {
-            None => Some(format!(
-                "Band not set for {}: {}",
-                range_text(self.range, 1),
-                unusable_reason(self.range, self.nyquist)
-            )),
-            Some(b) if self.is_cut() => Some(format!(
-                "Band cut to {}: {}",
-                range_text(b, 2),
-                top_clause(self.nyquist)
-            )),
-            Some(_) => None,
+    /// The species panel's note when the recording can't use the species'
+    /// range, or `None` when it can. The panel shows one species, and its
+    /// call range is the one on its chip in the bat book.
+    pub fn panel_note(&self) -> Option<String> {
+        if self.band.is_some() {
+            return None;
         }
+        let calls = spoken_range(self.range);
+        let inside = self.range.clip_to(self.nyquist);
+        Some(if inside.is_active() {
+            // Serotine (22-55 kHz) in a 44.1 kHz file: "above the highest
+            // frequency" would be wrong for the 50 Hz that is inside.
+            format!(
+                "Calls are at {calls}. Only {} of that range is in this recording.",
+                spoken_range(inside)
+            )
+        } else {
+            format!(
+                "Calls are at {calls}, {}",
+                above_recording_sentences(self.nyquist)
+            )
+        })
     }
+}
+
+/// "above the highest frequency in this recording (22.05 kHz). Zooming will
+/// not show them.": the end of the species panel's note for calls above the
+/// recording, as the drawn calls' note also ends.
+pub fn above_recording_sentences(nyquist: f64) -> String {
+    format!(
+        "above the highest frequency in this recording ({}). Zooming will not show them.",
+        top_text(nyquist)
+    )
 }
 
 /// Why a Band presets row is off: the line under the row when the recording
-/// can't use `range` ([`FocusRange::usable_in`]), or `None` when it can. For
-/// a species row, [`SpeciesBand::menu_note`] gives this line and also the one
-/// for a cut range.
+/// can't use `range` ([`FocusRange::usable_in`]), or `None` when it can.
+///
+/// The recording's highest frequency is on the menu's All row, so these
+/// lines don't repeat it. For a range that starts below it but has under
+/// 2 kHz inside, the line names the 2 kHz: without it, a row with 1.5 kHz of
+/// its range in the recording would be off for no reason given.
 pub fn unusable_note(range: FocusRange, nyquist: f64) -> Option<String> {
-    range
-        .usable_in(nyquist)
-        .is_none()
-        .then(|| capitalised(&unusable_reason(range, nyquist)))
-}
-
-/// Why `range` gives no band, as a clause to follow a colon. For a range
-/// that starts at or above the recording's highest frequency, that
-/// frequency. For a range that starts below it, the small part that is
-/// inside: for Serotine (22–55 kHz) in a 44.1 kHz file, "this recording
-/// only goes up to 22.05 kHz" would not say why, since 22 kHz is below
-/// 22.05 kHz.
-fn unusable_reason(range: FocusRange, nyquist: f64) -> String {
-    let inside = range.clip_to(nyquist);
-    if inside.is_active() {
+    if range.usable_in(nyquist).is_some() {
+        return None;
+    }
+    Some(if range.clip_to(nyquist).is_active() {
         format!(
-            "only {} of this range is in this recording",
-            range_text(inside, 2)
+            "Under {} of this range is in this recording, too little for a band",
+            format_units::khz(MIN_CUT_BAND_HZ as i64, 0)
         )
     } else {
-        top_clause(nyquist)
-    }
+        "Above the highest frequency in this recording".to_string()
+    })
 }
 
-/// "this recording only goes up to 22.05 kHz".
-fn top_clause(nyquist: f64) -> String {
-    format!("this recording only goes up to {}", khz_text(nyquist))
+/// A range in kHz: "35–48 kHz". Up to 3 decimals, which is exact for whole
+/// Hz: a 44.1 kHz file goes up to 22.05 kHz, which reads as 22.1 kHz with 1
+/// decimal, above the file's highest frequency, and a whale's 10-200 Hz read
+/// as "0–0.2 kHz".
+pub fn range_text(r: FocusRange) -> String {
+    format_units::khz_range(r.lo.round() as i64, r.hi.round() as i64, 3)
 }
 
-/// `text` with its first letter in upper case.
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+/// A range in kHz for a sentence: "22 to 55 kHz".
+fn spoken_range(r: FocusRange) -> String {
+    format!(
+        "{} to {}",
+        format_units::khz_value(r.lo.round() as i64, 3),
+        format_units::khz(r.hi.round() as i64, 3)
+    )
 }
 
-/// A range in kHz, with up to `decimals` decimals. Ranges that end at a
-/// recording's highest frequency need 2: a 44.1 kHz file goes up to
-/// 22.05 kHz, which reads as 22.1 kHz with 1 decimal, above the file's
-/// highest frequency. The old toast cut each end to whole kHz, which gave
-/// "22–22 kHz" for Serotine (22-55 kHz) in a 44.1 kHz file.
-fn range_text(r: FocusRange, decimals: u32) -> String {
-    format_units::khz_range(r.lo.round() as i64, r.hi.round() as i64, decimals)
-}
-
-/// A recording's highest frequency in kHz, with up to 2 decimals: "22.05 kHz".
-fn khz_text(hz: f64) -> String {
-    format_units::khz(hz.round() as i64, 2)
+/// A recording's highest frequency in kHz, exactly: "22.05 kHz",
+/// "11.025 kHz".
+pub fn top_text(nyquist: f64) -> String {
+    format_units::khz(nyquist.round() as i64, 3)
 }
 
 /// An entry's call range, when it has one. Species that don't echolocate
 /// have 0–0 in the bat book.
-fn entry_range(entry: &BatBookEntry) -> Option<FocusRange> {
+pub fn entry_range(entry: &BatBookEntry) -> Option<FocusRange> {
     let r = FocusRange::new(entry.freq_lo_hz, entry.freq_hi_hz);
     (entry.freq_lo_hz > 0.0 && r.is_active()).then_some(r)
+}
+
+/// The bat book id of the species a file is labelled with (from its site
+/// metadata or GUANO).
+pub fn file_species_id(file: &LoadedFile, favourites: &[BatBookRegion]) -> Option<String> {
+    auto_resolve::resolve_auto(Some(file), favourites).matched_species_id
 }
 
 /// The species a file is labelled with (from its site metadata or GUANO) and
@@ -169,90 +181,96 @@ pub fn file_species(
     let entry = auto_resolve::find_entry_in_manifest(resolved.region, &species_id)
         .or_else(|| auto_resolve::find_entry_any_book(&species_id))?;
     let range = entry_range(&entry)?;
-    Some(SpeciesBand::new(entry.name, range, nyquist))
+    Some(SpeciesBand::new(
+        entry.name,
+        vec![species_id],
+        range,
+        nyquist,
+    ))
 }
 
 /// The species selected in the bat book: the species' name when one is
 /// selected, else "N species", and the range that covers all their call
 /// ranges. Each species is looked up in the shown region's book first, then
 /// in any book, as the species panel does, so the range matches the one the
-/// bat book shows. Species without a call range are left out.
+/// bat book shows.
+///
+/// Reads the selection untracked: the bat book's auto-select effect calls
+/// this through [`apply_selection_band`] right after it sets the selection.
+/// Views that show the result track the bat book's signals themselves.
 pub fn selection(state: AppState, nyquist: f64) -> Option<SpeciesBand> {
     let ids = state.bat_book.selected_ids().get_untracked();
-    if ids.is_empty() {
-        return None;
-    }
     let manifest = get_manifest(state.bat_book.region().get_untracked());
+    covering_band(
+        &ids,
+        |id| region_first(&manifest.entries, id, auto_resolve::find_entry_any_book),
+        nyquist,
+    )
+}
+
+/// The entry for `id` in `book` (the shown region's book), else the one
+/// `any_book` finds.
+fn region_first(
+    book: &[BatBookEntry],
+    id: &str,
+    any_book: impl Fn(&str) -> Option<BatBookEntry>,
+) -> Option<BatBookEntry> {
+    book.iter()
+        .find(|e| e.id == id)
+        .cloned()
+        .or_else(|| any_book(id))
+}
+
+/// The band for the species `ids`, each looked up with `lookup`: the
+/// species' name when one has a call range, else "N species", and the range
+/// that covers all of their call ranges. Species without a call range are
+/// left out of the name, the count and the range. `None` when none has one.
+pub fn covering_band(
+    ids: &[String],
+    lookup: impl Fn(&str) -> Option<BatBookEntry>,
+    nyquist: f64,
+) -> Option<SpeciesBand> {
     let mut covering: Option<FocusRange> = None;
     let mut first_name = "";
-    let mut count = 0usize;
-    for id in &ids {
-        let entry = manifest
-            .entries
-            .iter()
-            .find(|e| e.id == id.as_str())
-            .cloned()
-            .or_else(|| auto_resolve::find_entry_any_book(id));
-        let Some((entry, r)) = entry.and_then(|e| entry_range(&e).map(|r| (e, r))) else {
+    let mut used = Vec::new();
+    for id in ids {
+        let Some((entry, r)) = lookup(id).and_then(|e| entry_range(&e).map(|r| (e, r))) else {
             continue;
         };
         covering = Some(match covering {
             Some(c) => FocusRange::new(c.lo.min(r.lo), c.hi.max(r.hi)),
             None => r,
         });
-        if count == 0 {
+        if used.is_empty() {
             first_name = entry.name;
         }
-        count += 1;
+        used.push(id.clone());
     }
-    let name = if count == 1 {
+    let name = if used.len() == 1 {
         first_name.to_string()
     } else {
-        format!("{count} species")
+        format!("{} species", used.len())
     };
-    Some(SpeciesBand::new(name, covering?, nyquist))
+    Some(SpeciesBand::new(name, used, covering?, nyquist))
 }
 
 /// Sets the bat book's band from the species selected in it, or removes the
-/// band when nothing with a call range is selected. Callers check that
-/// auto-band is on.
+/// band when nothing with a call range is selected or the recording can't
+/// use the selection's range. Callers check that auto-band is on.
 ///
-/// When the recording can't use the species' range, the bat book's band is
-/// removed, so the band shown is never one left over from the species
-/// selected before. If HFR was off before the bat book turned it on, that
-/// turns HFR off again, as deselecting the species does.
-///
-/// A toast says why the band was not set, or that it was cut to fit. Each
-/// toast is shown once per file: opening the bat book, switching back to a
-/// file and clicking the same species again select the species again, and
-/// would otherwise repeat it.
+/// Removing the band means the band shown is never one left over from the
+/// species selected before. If HFR was off before the bat book turned it on,
+/// removing the band turns HFR off again, as deselecting the species does.
+/// The species panel says why the recording can't use the range.
 pub fn apply_selection_band(state: AppState) {
-    let Some(file_id) = state.current_file_id() else {
+    if state.current_file_id().is_none() {
         return;
-    };
+    }
     let nyquist = crate::components::hfr_button::nyquist_for_current(state);
-    let Some(species) = selection(state, nyquist) else {
-        state.pop_bat_book_ff();
-        return;
-    };
-    match species.band {
+    match selection(state, nyquist).and_then(|s| s.band) {
         Some(b) => state.push_bat_book_ff(b.lo, b.hi),
         None => state.pop_bat_book_ff(),
     }
-    if let Some(msg) = species.toast() {
-        let first_time =
-            TOASTS_SHOWN.with(|shown| shown.borrow_mut().insert((file_id, msg.clone())));
-        if first_time {
-            state.show_info_toast(msg);
-        }
-    }
-}
-
-thread_local! {
-    /// The toasts [`apply_selection_band`] has shown, with the file each was
-    /// for.
-    static TOASTS_SHOWN: std::cell::RefCell<std::collections::HashSet<(u64, String)>> =
-        Default::default();
 }
 
 #[cfg(test)]
@@ -267,7 +285,26 @@ mod tests {
     }
 
     fn band(name: &str, lo: f64, hi: f64, nyquist: f64) -> SpeciesBand {
-        SpeciesBand::new(name, FocusRange::new(lo, hi), nyquist)
+        SpeciesBand::new(name, vec![], FocusRange::new(lo, hi), nyquist)
+    }
+
+    fn entry(id: &'static str, name: &'static str, lo: f64, hi: f64) -> BatBookEntry {
+        BatBookEntry {
+            id,
+            name,
+            scientific_name: "",
+            family: "",
+            call_type: "",
+            freq_lo_hz: lo,
+            freq_hi_hz: hi,
+            description: "",
+            commonness: None,
+            echolocates: lo > 0.0,
+        }
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
@@ -279,24 +316,25 @@ mod tests {
         assert_eq!(b.label(), spaced("Fringed Long-footed Myotis (35–80 kHz)"));
         assert_eq!(
             b.menu_note(),
-            Some(spaced("This recording only goes up to 22.05 kHz"))
+            Some("Above the highest frequency in this recording".to_string())
         );
         assert_eq!(
-            b.toast(),
+            b.panel_note(),
             Some(spaced(
-                "Band not set for 35–80 kHz: this recording only goes up to 22.05 kHz"
+                "Calls are at 35 to 80 kHz, above the highest frequency in this recording \
+                 (22.05 kHz). Zooming will not show them."
             ))
         );
         // A range that starts exactly at the recording's highest frequency.
         let b = band("Test bat", 48_000.0, 60_000.0, 48_000.0);
         assert_eq!(
             b.menu_note(),
-            Some(spaced("This recording only goes up to 48 kHz"))
+            Some("Above the highest frequency in this recording".to_string())
         );
     }
 
     #[test]
-    fn a_range_cut_to_a_sliver_names_the_part_inside() {
+    fn a_range_cut_to_a_sliver_names_the_minimum_and_the_part_inside() {
         // Eptesicus serotinus (22-55 kHz) in a 44.1 kHz file: 50 Hz left.
         let b = band("Serotine", 22_000.0, 55_000.0, 22_050.0);
         assert_eq!(b.band, None);
@@ -304,14 +342,14 @@ mod tests {
         assert_eq!(
             b.menu_note(),
             Some(spaced(
-                "Only 22–22.05 kHz of this range is in this recording"
+                "Under 2 kHz of this range is in this recording, too little for a band"
             ))
         );
         assert_eq!(
-            b.toast(),
+            b.panel_note(),
             Some(spaced(
-                "Band not set for 22–55 kHz: only 22–22.05 kHz of this range is in this \
-                 recording"
+                "Calls are at 22 to 55 kHz. Only 22 to 22.05 kHz of that range is in this \
+                 recording."
             ))
         );
         // Chalinolobus morio (46.5-56 kHz) in a 96 kHz file: 1.5 kHz left.
@@ -319,7 +357,14 @@ mod tests {
         assert_eq!(
             b.menu_note(),
             Some(spaced(
-                "Only 46.5–48 kHz of this range is in this recording"
+                "Under 2 kHz of this range is in this recording, too little for a band"
+            ))
+        );
+        assert_eq!(
+            b.panel_note(),
+            Some(spaced(
+                "Calls are at 46.5 to 56 kHz. Only 46.5 to 48 kHz of that range is in this \
+                 recording."
             ))
         );
     }
@@ -331,18 +376,10 @@ mod tests {
         assert_eq!(b.band, Some(FocusRange::new(35_000.0, 48_000.0)));
         assert!(b.is_cut());
         assert_eq!(b.label(), spaced("Fringed Long-footed Myotis (35–80 kHz)"));
-        assert_eq!(
-            b.menu_note(),
-            Some(spaced(
-                "Band 35–48 kHz: this recording only goes up to 48 kHz"
-            ))
-        );
-        assert_eq!(
-            b.toast(),
-            Some(spaced(
-                "Band cut to 35–48 kHz: this recording only goes up to 48 kHz"
-            ))
-        );
+        assert_eq!(b.menu_note(), Some(spaced("Sets the band to 35–48 kHz")));
+        // The species panel has nothing to add: the band is on the Range
+        // button, and the spectrogram's top is the recording's.
+        assert_eq!(b.panel_note(), None);
     }
 
     #[test]
@@ -351,10 +388,8 @@ mod tests {
         // left. Whole kHz at each end would give "20–22 kHz".
         let b = band("Test bat", 20_050.0, 25_000.0, 22_050.0);
         assert_eq!(
-            b.toast(),
-            Some(spaced(
-                "Band cut to 20.05–22.05 kHz: this recording only goes up to 22.05 kHz"
-            ))
+            b.menu_note(),
+            Some(spaced("Sets the band to 20.05–22.05 kHz"))
         );
     }
 
@@ -365,12 +400,12 @@ mod tests {
         assert_eq!(b.band, Some(FocusRange::new(35_000.0, 80_000.0)));
         assert!(!b.is_cut());
         assert_eq!(b.menu_note(), None);
-        assert_eq!(b.toast(), None);
+        assert_eq!(b.panel_note(), None);
         // A range that ends exactly at the recording's highest frequency.
         let b = band("Test bat", 16_000.0, 48_000.0, 48_000.0);
         assert!(!b.is_cut());
         assert_eq!(b.menu_note(), None);
-        assert_eq!(b.toast(), None);
+        assert_eq!(b.panel_note(), None);
     }
 
     #[test]
@@ -381,20 +416,95 @@ mod tests {
         assert_eq!(
             unusable_note(range, 16_500.0),
             Some(spaced(
-                "Only 16–16.5 kHz of this range is in this recording"
+                "Under 2 kHz of this range is in this recording, too little for a band"
             ))
         );
         // A 16 kHz file.
         assert_eq!(
             unusable_note(range, 8_000.0),
-            Some(spaced("This recording only goes up to 8 kHz"))
+            Some("Above the highest frequency in this recording".to_string())
         );
     }
 
     #[test]
-    fn species_ranges_keep_their_tenth_of_a_kilohertz() {
+    fn ranges_and_highest_frequencies_are_exact_to_the_hertz() {
         // Chalinolobus morio (46.5-56 kHz).
         let b = band("Chocolate Wattled Bat", 46_500.0, 56_000.0, 192_000.0);
         assert_eq!(b.label(), spaced("Chocolate Wattled Bat (46.5–56 kHz)"));
+        // A blue whale's 10-200 Hz: 1 decimal gave "0–0.2 kHz".
+        let b = band("Blue Whale", 10.0, 200.0, 22_050.0);
+        assert_eq!(b.label(), spaced("Blue Whale (0.01–0.2 kHz)"));
+        // A 22.05 kHz file goes up to 11,025 Hz. 2 decimals, rounded half
+        // up, gave 11.03 kHz, above the file's highest frequency.
+        assert_eq!(top_text(11_025.0), spaced("11.025 kHz"));
+        assert_eq!(top_text(22_050.0), spaced("22.05 kHz"));
+        assert_eq!(top_text(192_000.0), spaced("192 kHz"));
+    }
+
+    #[test]
+    fn one_selected_species_is_named() {
+        let lookup = |id: &str| match id {
+            "eptesicus_serotinus" => {
+                Some(entry("eptesicus_serotinus", "Serotine", 22_000.0, 55_000.0))
+            }
+            _ => None,
+        };
+        let b = covering_band(&ids(&["eptesicus_serotinus"]), lookup, 22_050.0).unwrap();
+        assert_eq!(b.name, "Serotine");
+        assert_eq!(b.ids, ids(&["eptesicus_serotinus"]));
+        assert_eq!(b.range, FocusRange::new(22_000.0, 55_000.0));
+        assert_eq!(b.band, None);
+    }
+
+    #[test]
+    fn several_selected_species_cover_all_their_ranges() {
+        let lookup = |id: &str| match id {
+            "a" => Some(entry("a", "Serotine", 22_000.0, 55_000.0)),
+            "b" => Some(entry("b", "Common Vampire Bat", 25_000.0, 110_000.0)),
+            "c" => Some(entry("c", "Mexican Free-tailed Bat", 18_000.0, 75_000.0)),
+            _ => None,
+        };
+        let b = covering_band(&ids(&["a", "b"]), lookup, 22_050.0).unwrap();
+        assert_eq!(b.label(), spaced("2 species (22–110 kHz)"));
+        assert_eq!(b.band, None);
+        let b = covering_band(&ids(&["a", "b", "c"]), lookup, 22_050.0).unwrap();
+        assert_eq!(b.label(), spaced("3 species (18–110 kHz)"));
+        assert_eq!(b.band, Some(FocusRange::new(18_000.0, 22_050.0)));
+        assert_eq!(b.menu_note(), Some(spaced("Sets the band to 18–22.05 kHz")));
+    }
+
+    #[test]
+    fn species_without_a_call_range_are_left_out() {
+        let lookup = |id: &str| match id {
+            "bat" => Some(entry("bat", "Serotine", 22_000.0, 55_000.0)),
+            "fruit_bat" => Some(entry("fruit_bat", "Fruit Bat", 0.0, 0.0)),
+            _ => None,
+        };
+        // A species that doesn't echolocate, and an id no book has.
+        let b = covering_band(&ids(&["fruit_bat", "bat", "missing"]), lookup, 96_000.0).unwrap();
+        assert_eq!(b.name, "Serotine");
+        assert_eq!(b.ids, ids(&["bat"]));
+        assert_eq!(covering_band(&ids(&["fruit_bat"]), lookup, 96_000.0), None);
+        assert_eq!(covering_band(&[], lookup, 96_000.0), None);
+    }
+
+    #[test]
+    fn the_shown_regions_book_is_looked_in_first() {
+        // No regional book gives a species its own range today, so this
+        // can't be checked with the bundled books.
+        let regional = [entry("x", "Test bat", 40_000.0, 60_000.0)];
+        let any_book = |id: &str| (id == "x").then(|| entry("x", "Test bat", 30_000.0, 70_000.0));
+        let found = region_first(&regional, "x", any_book).unwrap();
+        assert_eq!(found.freq_lo_hz, 40_000.0);
+        // A species the shown book doesn't have comes from any book.
+        let found = region_first(&[], "x", any_book).unwrap();
+        assert_eq!(found.freq_lo_hz, 30_000.0);
+        let b = covering_band(
+            &ids(&["x"]),
+            |id| region_first(&regional, id, any_book),
+            192_000.0,
+        )
+        .unwrap();
+        assert_eq!(b.range, FocusRange::new(40_000.0, 60_000.0));
     }
 }

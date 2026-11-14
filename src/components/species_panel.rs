@@ -20,6 +20,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::bat_book::auto_resolve;
+use crate::bat_book::band;
 use crate::bat_book::call_sketch::{self, CallSketch, Form, FormKind, Range, SketchCall};
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::BatBookEntry;
@@ -66,11 +67,14 @@ struct ViewScale {
 enum OutOfView {
     /// Above the view; zooming out on frequency shows them.
     Above,
-    /// Above the recording's highest frequency: the recording can't show them.
+    /// Above the recording's highest frequency, while some of the species'
+    /// call range in the bat book is inside it: the drawing comes from the
+    /// call sketch, whose typical calls can start higher than the bat book's
+    /// range (Serotine: drawn at 28-57 kHz, 22-55 kHz in the book).
     AboveRecording {
         lo_khz: f64,
         hi_khz: f64,
-        top_khz: f64,
+        top_hz: f64,
     },
     /// Below the view; zooming out on frequency shows them.
     Below,
@@ -320,16 +324,17 @@ fn out_of_view_text(o: OutOfView) -> String {
         OutOfView::Above => "Calls are above the top of the spectrogram. Zoom out on frequency \
                              (Shift + scroll wheel) to see them."
             .to_string(),
+        // Says "drawn calls": the bat book's band, set from the book's range,
+        // can be in the recording while the drawing is above it.
         OutOfView::AboveRecording {
             lo_khz,
             hi_khz,
-            top_khz,
+            top_hz,
         } => format!(
-            "Calls are at {} to {} kHz, above the highest frequency in this recording ({} kHz). \
-             Zooming will not show them.",
-            fmt(lo_khz),
-            fmt(hi_khz),
-            fmt(top_khz)
+            "The drawn calls are at {} to {}, {}",
+            crate::format_units::khz_value((lo_khz * 1000.0).round() as i64, 3),
+            crate::format_units::khz((hi_khz * 1000.0).round() as i64, 3),
+            band::above_recording_sentences(top_hz)
         ),
         OutOfView::Below => "Calls are below the bottom of the spectrogram. Zoom out on frequency \
                              (Shift + scroll wheel) to see them."
@@ -384,7 +389,7 @@ fn step(state: AppState, delta: i32) {
         .last_clicked_id()
         .set(Some(entry.id.to_string()));
     if state.bat_book.auto_focus().get_untracked() {
-        crate::bat_book::band::apply_selection_band(state);
+        band::apply_selection_band(state);
     }
 }
 
@@ -586,9 +591,18 @@ fn body(
         ev.stop_propagation();
         more_open.update(|v| *v = !*v);
     };
+    // Under a phone's spectrogram the panel shows about four lines before it
+    // scrolls, so the warning goes first there: it is the one place that
+    // says why the bat book set no band, and after the facts it was cut off.
+    let warn = move || {
+        warning
+            .get()
+            .map(|w| view! { <div class="species-warn">{w}</div> })
+    };
     view! {
+        {compact.then_some(warn)}
         {facts}
-        {move || warning.get().map(|w| view! { <div class="species-warn">{w}</div> })}
+        {(!compact).then_some(warn)}
         {compact.then(|| view! {
             <button class="species-details-btn" on:click=toggle_more
                 aria-expanded=move || more_open.get().to_string()>
@@ -741,7 +755,7 @@ pub fn SpeciesCalls(canvas_ref: NodeRef<leptos::html::Canvas>) -> impl IntoView 
             Some(OutOfView::AboveRecording {
                 lo_khz: lo,
                 hi_khz: hi,
-                top_khz: sc.file_max_hz / 1000.0,
+                top_hz: sc.file_max_hz,
             })
         } else if drawn_lo * 1000.0 > sc.max_hz {
             Some(OutOfView::Above)
@@ -752,9 +766,28 @@ pub fn SpeciesCalls(canvas_ref: NodeRef<leptos::html::Canvas>) -> impl IntoView 
         }
     });
 
+    // The species' call range in the bat book against the recording, by the
+    // rule the bat book's band and Band presets use, so the three agree: when
+    // this note says the recording can't use the range, the bat book sets no
+    // band and the species' Band presets row is off. It is the only place the
+    // bat book's automatic band says why it set none. It needs no drawing, so
+    // species without a call sketch get it too.
+    let recording_note = Memo::new(move |_| {
+        let s = shown.get()?;
+        let range = band::entry_range(&s.entry)?;
+        state.library.current_index().track();
+        state.library.files().track();
+        let nyquist = crate::components::hfr_button::nyquist_for_current(state);
+        band::SpeciesBand::new(s.entry.name, vec![s.entry.id.to_string()], range, nyquist)
+            .panel_note()
+    });
+
     // One warning at a time: when the calls are outside the frequency range,
     // their width doesn't matter.
     let warning = Signal::derive(move || {
+        if let Some(note) = recording_note.get() {
+            return Some(note);
+        }
         if let Some(o) = out_of_view.get() {
             return Some(out_of_view_text(o));
         }
