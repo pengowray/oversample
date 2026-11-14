@@ -54,6 +54,7 @@ const SPECIES = {
   fimbriatus: { en: "Fringed Long-footed Myotis", gen: "Myotis", sp: "fimbriatus" },
   // Bat book: 22-55 kHz.
   serotinus: { en: "Serotine", gen: "Eptesicus", sp: "serotinus" },
+  none: { en: "", gen: "", sp: "" },
 };
 
 async function openCase(page: Page, rate: number, species: keyof typeof SPECIES) {
@@ -83,7 +84,7 @@ async function openCase(page: Page, rate: number, species: keyof typeof SPECIES)
               filename: "XC815138 demo.wav",
               metadata: "XC815138 demo.xc.json",
               source: "xeno-canto",
-              species: `${s.gen} ${s.sp}`,
+              species: s.gen ? `${s.gen} ${s.sp}` : "",
               xc_id: 815138,
             },
           ],
@@ -228,6 +229,37 @@ test.describe("Band presets: species rows", () => {
   });
 });
 
+test.describe("Band presets: lowest bat frequency row", () => {
+  test("16 kHz, no species: the row is off and says why", async ({ page }) => {
+    await openCase(page, 16_000, "none");
+    await openPresets(page);
+    const row = page.locator(".layer-panel button", { hasText: "From lowest bat frequency" });
+    await expect(row).toBeDisabled();
+    expect(await rowLines(row)).toEqual([
+      "From lowest bat frequency (≥16 kHz)",
+      spaced("This recording only goes up to 8 kHz"),
+    ]);
+    // With no species, both species rows are off with their plain labels.
+    await expect(fileSpeciesRow(page)).toHaveCount(0);
+    await expect(
+      page.locator(".layer-panel button", { hasText: "Bat book: file species" }),
+    ).toBeDisabled();
+  });
+
+  test("44.1 kHz: the row sets 16-22.05 kHz", async ({ page }) => {
+    await openCase(page, 44_100, "serotinus");
+    await openPresets(page);
+    const row = page.locator(".layer-panel button", { hasText: "From lowest bat frequency" });
+    await expect(row).toBeEnabled();
+    expect(await rowLines(row)).toEqual(["From lowest bat frequency (≥16 kHz)"]);
+    await row.click();
+    const s = await snapshot(page);
+    expect(s.hfrOn).toBe(true);
+    expect(s.hfrBandLo).toBeCloseTo(16_000, 0);
+    expect(s.hfrBandHi).toBeCloseTo(22_050, 0);
+  });
+});
+
 test.describe("Bat book automatic band", () => {
   test("44.1 kHz, Serotine: no band, one toast, and the bat book row is off", async ({
     page,
@@ -286,6 +318,19 @@ test.describe("Bat book automatic band", () => {
     s = await snapshot(page);
     expect(s.hfrOn).toBe(false);
     expect(s.playbackMode).toBe("Normal");
+
+    // The species panel's step buttons go through the same code. From
+    // Mexican Free-tailed Bat, the previous species in the South America
+    // book is Common Vampire Bat (25-110 kHz), above the recording.
+    await page.locator(".bat-book-chip", { hasText: "Mexican Free-tailed Bat" }).click();
+    expect((await snapshot(page)).hfrOn).toBe(true);
+    await page.locator('button[title="Previous species"]').filter({ visible: true }).first().click();
+    await expect(page.locator(".bat-book-chip.selected")).toContainText("Common Vampire Bat");
+    s = await snapshot(page);
+    expect(s.hfrOn).toBe(false);
+    await expect(toast(page)).toHaveText(
+      spaced("Band not set for 25–110 kHz: this recording only goes up to 22.05 kHz"),
+    );
   });
 
   test("96 kHz, Myotis fimbriatus: the bat book sets 35-48 kHz", async ({ page }) => {
