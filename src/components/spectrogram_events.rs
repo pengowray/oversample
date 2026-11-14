@@ -348,12 +348,8 @@ pub fn resolve_freq_at_pointer(
             .map(|f| f.spectrogram.max_freq)
             .unwrap_or(96_000.0)
     };
-    let min_freq_val = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-    let max_freq_val = state
-        .view
-        .max_display_freq()
-        .get_untracked()
-        .unwrap_or(file_max_freq);
+    let (min_freq_val, max_freq_val) =
+        crate::canvas::freq_axis::view_range_untracked(state).unwrap_or((0.0, file_max_freq));
     let freq = spectrogram_renderer::y_to_freq(px_y, min_freq_val, max_freq_val, ch);
     Some((freq, file_max_freq))
 }
@@ -655,12 +651,8 @@ pub fn on_pointerdown(
             let files = state.library.files().get_untracked();
             let file = files.get(file_idx);
             let file_max_freq = file.map(|f| f.spectrogram.max_freq).unwrap_or(96_000.0);
-            let min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-            let max_freq = state
-                .view
-                .max_display_freq()
-                .get_untracked()
-                .unwrap_or(file_max_freq);
+            let (min_freq, max_freq) = crate::canvas::freq_axis::view_range_untracked(state)
+                .unwrap_or((0.0, file_max_freq));
 
             // Check annotation body first (highest priority; skipped when annotations are hidden)
             let mut hit_annotation = false;
@@ -840,12 +832,9 @@ pub fn on_pointermove(
             // Skip handle hover when in label area (to allow axis drag)
             if !in_label_area {
                 if let Some((_, file_max_freq)) = resolve_freq_at_pointer(px_y, canvas_ref, state) {
-                    let min_freq_val = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-                    let max_freq_val = state
-                        .view
-                        .max_display_freq()
-                        .get_untracked()
-                        .unwrap_or(file_max_freq);
+                    let (min_freq_val, max_freq_val) =
+                        crate::canvas::freq_axis::view_range_untracked(state)
+                            .unwrap_or((0.0, file_max_freq));
                     let canvas_el = canvas_ref.get();
                     if let Some(canvas_el) = canvas_el {
                         let canvas: &HtmlCanvasElement = canvas_el.as_ref();
@@ -1145,12 +1134,8 @@ pub fn on_dblclick(ev: MouseEvent, canvas_ref: &NodeRef<leptos::html::Canvas>, s
                 let files = state.library.files().get_untracked();
                 let file = files.get(file_idx);
                 let file_max_freq = file.map(|f| f.spectrogram.max_freq).unwrap_or(96_000.0);
-                let min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-                let max_freq = state
-                    .view
-                    .max_display_freq()
-                    .get_untracked()
-                    .unwrap_or(file_max_freq);
+                let (min_freq, max_freq) = crate::canvas::freq_axis::view_range_untracked(state)
+                    .unwrap_or((0.0, file_max_freq));
                 let scroll = state.view.scroll_offset().get_untracked();
                 let time_res = file.map(|f| f.spectrogram.time_resolution).unwrap_or(1.0);
                 let zoom = state.view.zoom_level().get_untracked();
@@ -1268,12 +1253,8 @@ pub fn on_touchstart(
                 )
             };
             let nyquist = file_nyquist(state);
-            let initial_min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-            let initial_max_freq = state
-                .view
-                .max_display_freq()
-                .get_untracked()
-                .unwrap_or(nyquist);
+            let (initial_min_freq, initial_max_freq) =
+                crate::canvas::freq_axis::view_range_untracked(state).unwrap_or((0.0, nyquist));
             // Was the view following the live edge when the pinch began? (No pan
             // grace window active.) Drives whether we keep butted to the edge or
             // anchor-zoom in place.
@@ -1347,12 +1328,9 @@ pub fn on_touchstart(
                     .get(file_idx)
                     .map(|f| f.spectrogram.max_freq)
                     .unwrap_or(96_000.0);
-                let min_freq_val = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-                let max_freq_val = state
-                    .view
-                    .max_display_freq()
-                    .get_untracked()
-                    .unwrap_or(file_max_freq);
+                let (min_freq_val, max_freq_val) =
+                    crate::canvas::freq_axis::view_range_untracked(state)
+                        .unwrap_or((0.0, file_max_freq));
                 let scroll = state.view.scroll_offset().get_untracked();
                 let time_res = files
                     .get(file_idx)
@@ -1436,12 +1414,9 @@ pub fn on_touchstart(
             let idx = state.library.current_index().get_untracked();
             let file = idx.and_then(|i| files.get(i));
             let file_max_freq = file.map(|f| f.spectrogram.max_freq).unwrap_or(96_000.0);
-            let min_freq_val = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-            let max_freq_val = state
-                .view
-                .max_display_freq()
-                .get_untracked()
-                .unwrap_or(file_max_freq);
+            let (min_freq_val, max_freq_val) =
+                crate::canvas::freq_axis::view_range_untracked(state)
+                    .unwrap_or((0.0, file_max_freq));
             let band_ff_focused = state.interaction.active_focus().get_untracked()
                 == Some(ActiveFocus::FrequencyFocus);
             let handle = hit_test_spec_handles(
@@ -1867,12 +1842,10 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
                 .map(|f| f.spectrogram.max_freq)
                 .unwrap_or(96_000.0)
         };
-        let cur_max = state
-            .view
-            .max_display_freq()
-            .get_untracked()
-            .unwrap_or(file_max_freq);
-        let cur_min = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
+        // Zoom from the range drawn, which the 0 to 50 kHz preset on a
+        // 48 kHz file leaves at 0 to 24 kHz.
+        let (cur_min, cur_max) =
+            crate::canvas::freq_axis::view_range_untracked(state).unwrap_or((0.0, file_max_freq));
         let range = cur_max - cur_min;
         if range < 1.0 {
             return;
