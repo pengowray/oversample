@@ -840,7 +840,8 @@ pub fn App() -> impl IntoView {
             // The user's MANUAL focus RANGE is PerFile (shares None): save the
             // outgoing file's, restore the incoming file's. Override layers
             // (bat-book / annotation) are transient — they follow the live
-            // selection — so they're cleared on switch, not persisted. The HFR
+            // selection — so they're cleared on switch, not persisted (the bat
+            // book's band is set again for the incoming file, below). The HFR
             // MODE (on/off + saved playback/bandpass) is GLOBAL and persists.
             // [state-scoping: focus + HFR-global]
             if let Some(oid) = old_id {
@@ -861,17 +862,50 @@ pub fn App() -> impl IntoView {
                         .and_then(|s| s.focus.as_ref().map(|f| f.user_range))
                 })
             });
+            // The bat book's band follows the species selected in the bat
+            // book, and that selection stays when the file changes. So while
+            // the bat book is open, its band is set again for the incoming
+            // file: cut to the file's highest frequency, or removed when the
+            // file can't use the range, as selecting the species on that file
+            // does. Clearing it instead left HFR on with HFR's default band on
+            // a 44.1 kHz Serotine file, where selecting Serotine turns HFR off.
+            // A band the user has changed (adopted) is theirs and is cleared.
+            let (outgoing_user, outgoing_overrides) = state
+                .viewmode
+                .focus_stack()
+                .with_untracked(|s| s.focus_selections());
+            let bat_book_band = state.bat_book.open().get_untracked()
+                && state.bat_book.auto_focus().get_untracked()
+                && outgoing_overrides
+                    .iter()
+                    .any(|l| l.source == crate::focus_stack::FocusSource::BatBook && !l.adopted);
+            // The layer is kept only when there is no user range under it,
+            // that is when the bat book turned HFR on: then removing it for
+            // the incoming file turns HFR off again, as it would have on the
+            // outgoing file. Under a user range, HFR stays on.
+            let kept: Vec<crate::focus_stack::FocusLayer> =
+                if bat_book_band && !outgoing_user.is_active() {
+                    outgoing_overrides
+                        .into_iter()
+                        .filter(|l| l.source == crate::focus_stack::FocusSource::BatBook)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             // Keep the HFR mode (global); set the per-file user range and clear
-            // the transient override layers.
+            // the other transient override layers.
             state.viewmode.focus_stack().update(|s| {
                 s.set_focus_selections(
                     incoming_range.unwrap_or(crate::focus_stack::FocusRange::inactive()),
-                    Vec::new(),
+                    kept,
                 );
             });
             // Re-derive the effective BandFF band for the new file's focus (and
             // keep the viewmode `hfr_enabled` mirror in sync).
             state.sync_focus_outputs();
+            if bat_book_band {
+                crate::bat_book::band::apply_selection_band(state);
+            }
 
             // Horizontal scroll is a VIEWPORT setting: PerFile, shared across the
             // MULTITRACK group (switch channels → stay at the same place). Save the

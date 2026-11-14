@@ -578,6 +578,59 @@ test.describe("Bat book automatic band", () => {
     await expect(panelNote(page)).toHaveCount(0);
   });
 
+  test("switching files gives the same band as selecting the species on that file", async ({
+    page,
+  }) => {
+    // Myotis fimbriatus at 384 kHz: the bat book turns HFR on at 35-80 kHz.
+    await openCase(page, 384_000, "fimbriatus");
+    await openBatBook(page, "Fringed Long-footed Myotis");
+    expect((await snapshot(page)).hfrOn).toBe(true);
+
+    await noToastDuring(page, async () => {
+      await addFiles(page, [
+        { name: "sero-44k.wav", buffer: wav(44_100, 1, "Eptesicus serotinus") },
+        { name: "fimb-96k.wav", buffer: wav(96_000, 1, "Myotis fimbriatus") },
+        { name: "plain-44k.wav", buffer: wav(44_100, 1) },
+      ]);
+
+      // Serotine on a 44.1 kHz file: no band, so HFR, which the bat book
+      // turned on, is off, as when Serotine is selected on that file.
+      await fileItem(page, "sero-44k").click();
+      await expect.poll(async () => (await snapshot(page)).sampleRate).toBe(44_100);
+      await expect(page.locator(".bat-book-chip.selected").first()).toContainText("Serotine");
+      let s = await snapshot(page);
+      expect(s.hfrOn).toBe(false);
+      expect(s.playbackMode).toBe("Normal");
+
+      // Myotis fimbriatus on a 96 kHz file: cut to 35-48 kHz.
+      await fileItem(page, "fimb-96k").click();
+      await expect.poll(async () => (await snapshot(page)).sampleRate).toBe(96_000);
+      await expect
+        .poll(async () => {
+          const s = await snapshot(page);
+          return [s.hfrOn, Math.round(s.hfrBandLo), Math.round(s.hfrBandHi)];
+        })
+        .toEqual([true, 35_000, 48_000]);
+
+      // A 44.1 kHz file with no species: the bat book keeps Myotis
+      // fimbriatus selected (the species panel shows it), and the recording
+      // can't use its range.
+      await fileItem(page, "plain-44k").click();
+      await expect.poll(async () => (await snapshot(page)).sampleRate).toBe(44_100);
+      await expect(page.locator(".species-name").filter({ visible: true })).toHaveText(
+        "Fringed Long-footed Myotis",
+      );
+      await expect(panelNote(page)).toHaveText(
+        spaced(
+          "Calls are at 35 to 80 kHz, above the highest frequency in this recording " +
+            "(22.05 kHz). Zooming will not show them.",
+        ),
+      );
+      s = await snapshot(page);
+      expect(s.hfrOn).toBe(false);
+      expect(s.playbackMode).toBe("Normal");
+    });
+  });
 });
 
 test.describe("On a phone", () => {
