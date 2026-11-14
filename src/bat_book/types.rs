@@ -127,15 +127,11 @@ pub struct BatBookEntry {
     pub echolocates: bool,
 }
 
-/// Format Hz as kHz, showing one decimal only when it carries information
-/// (45000 -> "45", 45500 -> "45.5") so sub-kHz precision isn't truncated away.
+/// Format Hz as kHz, exact to the Hz with no trailing zeros (45000 -> "45",
+/// 45500 -> "45.5"), as Band presets writes the same ranges. One decimal
+/// gave a whale's 10-200 Hz as "0–0.2 kHz".
 fn fmt_khz(hz: f64) -> String {
-    let khz = hz / 1000.0;
-    if (khz - khz.round()).abs() < 0.05 {
-        format!("{}", khz.round() as i64)
-    } else {
-        format!("{khz:.1}")
-    }
+    crate::format_units::khz_value(hz.round() as i64, 3)
 }
 
 impl BatBookEntry {

@@ -29,9 +29,10 @@ const NO_BREAK_SPACE: char = '\u{a0}';
 const WORD_JOINER: char = '\u{2060}';
 
 /// A positive frequency in Hz as a number of kHz with no unit, rounded to at
-/// most `decimals` (1 or 2) decimal places, with no trailing zeros: 21,900 Hz
+/// most `decimals` (0 to 3) decimal places, with no trailing zeros: 21,900 Hz
 /// gives "21.9", 40,000 Hz gives "40" and, with 2 decimals, 31,950 Hz gives
-/// "31.95".
+/// "31.95". 3 decimals give a whole number of Hz exactly: 11,025 Hz gives
+/// "11.025".
 pub fn khz_value(hz: i64, decimals: u32) -> String {
     let step = 10_i64.pow(3 - decimals);
     let units = (hz.max(0) + step / 2) / step;
@@ -142,6 +143,12 @@ mod tests {
         // The same rates as sample_rate_khz_value's "31.2" and "11.0".
         assert_eq!(khz_value(31_250, 1), "31.3");
         assert_eq!(khz_value(11_025, 1), "11");
+        // 3 decimals are exact; 0 gives whole kHz.
+        assert_eq!(khz_value(11_025, 3), "11.025");
+        assert_eq!(khz_value(22_050, 3), "22.05");
+        assert_eq!(khz_value(10, 3), "0.01");
+        assert_eq!(khz_value(192_000, 3), "192");
+        assert_eq!(khz_value(2_000, 0), "2");
     }
 
     #[test]
