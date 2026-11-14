@@ -58,11 +58,11 @@ impl SpeciesBand {
     /// names it.
     pub fn menu_note(&self) -> Option<String> {
         match self.band {
-            None => Some(unusable_reason(self.range, self.nyquist, true)),
+            None => Some(capitalised(&unusable_reason(self.range, self.nyquist))),
             Some(b) if self.is_cut() => Some(format!(
                 "Band {}: {}",
                 range_text(b, 2),
-                self.top_sentence()
+                top_clause(self.nyquist)
             )),
             Some(_) => None,
         }
@@ -70,28 +70,25 @@ impl SpeciesBand {
 
     /// The toast after the bat book sets its band automatically, when the
     /// recording can't hold the whole range. None when the whole range fits.
+    ///
+    /// The toast names the range and not the species: it is shown for 3
+    /// seconds, and with the name it was too long to read in that time and
+    /// wider than a phone. The species and its range are on the selected
+    /// chip in the bat book.
     pub fn toast(&self) -> Option<String> {
         match self.band {
             None => Some(format!(
                 "Band not set for {}: {}",
-                self.label(),
-                unusable_reason(self.range, self.nyquist, false)
+                range_text(self.range, 1),
+                unusable_reason(self.range, self.nyquist)
             )),
             Some(b) if self.is_cut() => Some(format!(
                 "Band cut to {}: {}",
                 range_text(b, 2),
-                self.top_sentence()
+                top_clause(self.nyquist)
             )),
             Some(_) => None,
         }
-    }
-
-    /// "48 kHz is the highest frequency in this recording".
-    fn top_sentence(&self) -> String {
-        format!(
-            "{} is the highest frequency in this recording",
-            khz_text(self.nyquist)
-        )
     }
 }
 
@@ -103,36 +100,39 @@ pub fn unusable_note(range: FocusRange, nyquist: f64) -> Option<String> {
     range
         .usable_in(nyquist)
         .is_none()
-        .then(|| unusable_reason(range, nyquist, true))
+        .then(|| capitalised(&unusable_reason(range, nyquist)))
 }
 
-/// Why `range` gives no band, as a sentence or as a clause after a colon.
-/// A range that starts at or above the recording's highest frequency is
-/// "above" it. A range that starts below it names the small part that is
-/// inside: for Serotine (22–55 kHz) in a 44.1 kHz file, "above" would be
-/// wrong, since 22 kHz is below 22.05 kHz. "Above the highest frequency in
-/// this recording" is the species panel's wording (species_panel.rs,
-/// `out_of_view_text`).
-fn unusable_reason(range: FocusRange, nyquist: f64, sentence: bool) -> String {
+/// Why `range` gives no band, as a clause to follow a colon. For a range
+/// that starts at or above the recording's highest frequency, that
+/// frequency. For a range that starts below it, the small part that is
+/// inside: for Serotine (22–55 kHz) in a 44.1 kHz file, "this recording
+/// only goes up to 22.05 kHz" would not say why, since 22 kHz is below
+/// 22.05 kHz.
+fn unusable_reason(range: FocusRange, nyquist: f64) -> String {
     let inside = range.clip_to(nyquist);
-    let (first, rest) = if inside.is_active() {
-        (
-            if sentence { "Only" } else { "only" },
-            format!(
-                " {} of this range is in this recording",
-                range_text(inside, 2)
-            ),
+    if inside.is_active() {
+        format!(
+            "only {} of this range is in this recording",
+            range_text(inside, 2)
         )
     } else {
-        (
-            if sentence { "Above" } else { "above" },
-            format!(
-                " the highest frequency in this recording ({})",
-                khz_text(nyquist)
-            ),
-        )
-    };
-    format!("{first}{rest}")
+        top_clause(nyquist)
+    }
+}
+
+/// "this recording only goes up to 22.05 kHz".
+fn top_clause(nyquist: f64) -> String {
+    format!("this recording only goes up to {}", khz_text(nyquist))
+}
+
+/// `text` with its first letter in upper case.
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// A range in kHz, with up to `decimals` decimals. Ranges that end at a
@@ -279,24 +279,19 @@ mod tests {
         assert_eq!(b.label(), spaced("Fringed Long-footed Myotis (35–80 kHz)"));
         assert_eq!(
             b.menu_note(),
-            Some(spaced(
-                "Above the highest frequency in this recording (22.05 kHz)"
-            ))
+            Some(spaced("This recording only goes up to 22.05 kHz"))
         );
         assert_eq!(
             b.toast(),
             Some(spaced(
-                "Band not set for Fringed Long-footed Myotis (35–80 kHz): above the highest \
-                 frequency in this recording (22.05 kHz)"
+                "Band not set for 35–80 kHz: this recording only goes up to 22.05 kHz"
             ))
         );
         // A range that starts exactly at the recording's highest frequency.
         let b = band("Test bat", 48_000.0, 60_000.0, 48_000.0);
         assert_eq!(
             b.menu_note(),
-            Some(spaced(
-                "Above the highest frequency in this recording (48 kHz)"
-            ))
+            Some(spaced("This recording only goes up to 48 kHz"))
         );
     }
 
@@ -315,8 +310,8 @@ mod tests {
         assert_eq!(
             b.toast(),
             Some(spaced(
-                "Band not set for Serotine (22–55 kHz): only 22–22.05 kHz of this range is in \
-                 this recording"
+                "Band not set for 22–55 kHz: only 22–22.05 kHz of this range is in this \
+                 recording"
             ))
         );
         // Chalinolobus morio (46.5-56 kHz) in a 96 kHz file: 1.5 kHz left.
@@ -339,13 +334,13 @@ mod tests {
         assert_eq!(
             b.menu_note(),
             Some(spaced(
-                "Band 35–48 kHz: 48 kHz is the highest frequency in this recording"
+                "Band 35–48 kHz: this recording only goes up to 48 kHz"
             ))
         );
         assert_eq!(
             b.toast(),
             Some(spaced(
-                "Band cut to 35–48 kHz: 48 kHz is the highest frequency in this recording"
+                "Band cut to 35–48 kHz: this recording only goes up to 48 kHz"
             ))
         );
     }
@@ -358,8 +353,7 @@ mod tests {
         assert_eq!(
             b.toast(),
             Some(spaced(
-                "Band cut to 20.05–22.05 kHz: 22.05 kHz is the highest frequency in this \
-                 recording"
+                "Band cut to 20.05–22.05 kHz: this recording only goes up to 22.05 kHz"
             ))
         );
     }
@@ -393,9 +387,7 @@ mod tests {
         // A 16 kHz file.
         assert_eq!(
             unusable_note(range, 8_000.0),
-            Some(spaced(
-                "Above the highest frequency in this recording (8 kHz)"
-            ))
+            Some(spaced("This recording only goes up to 8 kHz"))
         );
     }
 
