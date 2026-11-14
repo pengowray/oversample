@@ -190,6 +190,59 @@ pub fn install(state: AppState) {
                 None => JsValue::NULL,
             },
         );
+        // The open files in list (index) order, which the file list's sort
+        // can hide: [{ name, overview }], where `overview` is true once the
+        // file's overview strip image has been built.
+        let file_list = js_sys::Array::new();
+        state.library.files().with_untracked(|files| {
+            for f in files {
+                let fo = js_sys::Object::new();
+                set(&fo, "name", JsValue::from_str(&f.name));
+                set(
+                    &fo,
+                    "overview",
+                    JsValue::from_bool(f.overview_image.is_some()),
+                );
+                file_list.push(&fo);
+            }
+        });
+        set(&o, "fileList", file_list.into());
+        set(
+            &o,
+            "currentIndex",
+            match state.library.current_index().get_untracked() {
+                Some(i) => JsValue::from_f64(i as f64),
+                None => JsValue::NULL,
+            },
+        );
+        // The multi-select (Ctrl-click in the file list), as file names.
+        let selected = js_sys::Array::new();
+        state
+            .timeline
+            .selected_file_indices()
+            .with_untracked(|sel| {
+                state.library.files().with_untracked(|files| {
+                    for &i in sel {
+                        if let Some(f) = files.get(i) {
+                            selected.push(&JsValue::from_str(&f.name));
+                        }
+                    }
+                })
+            });
+        set(&o, "selectedFiles", selected.into());
+        // The number of files in the open timeline, or null with no timeline.
+        set(
+            &o,
+            "timelineFiles",
+            match state
+                .timeline
+                .active()
+                .with_untracked(|t| t.as_ref().map(|t| t.segments.len()))
+            {
+                Some(n) => JsValue::from_f64(n as f64),
+                None => JsValue::NULL,
+            },
+        );
         // Live capture
         let listening = state.mic.listening().get_untracked();
         let recording = state.mic.recording().get_untracked();
