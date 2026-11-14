@@ -164,7 +164,7 @@ pub fn add_marker_at_time(state: &AppState, time: f64) {
     state.show_info_toast("Marker added");
 }
 
-/// Get frequency bounds from focus stack or display range.
+/// Get frequency bounds from focus stack or the range the view draws.
 fn get_freq_bounds(state: &AppState) -> (f64, f64) {
     let ff = state
         .viewmode
@@ -174,20 +174,7 @@ fn get_freq_bounds(state: &AppState) -> (f64, f64) {
     if ff.is_active() {
         (ff.lo, ff.hi)
     } else {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked().unwrap_or(0);
-        let file_max = files
-            .get(idx)
-            .map(|f| f.spectrogram.max_freq)
-            .unwrap_or(96_000.0);
-        (
-            state.view.min_display_freq().get_untracked().unwrap_or(0.0),
-            state
-                .view
-                .max_display_freq()
-                .get_untracked()
-                .unwrap_or(file_max),
-        )
+        crate::canvas::freq_axis::view_range_untracked(*state).unwrap_or((0.0, 96_000.0))
     }
 }
 
@@ -486,9 +473,8 @@ fn SelectionOverflowMenu() -> impl IntoView {
         let idx = state.library.current_index().get()?;
         let file = files.get(idx)?;
         let time_res = file.spectrogram.time_resolution;
-        let file_max_freq = file.spectrogram.max_freq;
-        let min_freq = state.view.min_display_freq().get().unwrap_or(0.0);
-        let max_freq = state.view.max_display_freq().get().unwrap_or(file_max_freq);
+        // The range the view draws, so the button sits on the box drawn.
+        let (min_freq, max_freq) = crate::canvas::freq_axis::view_range(state)?;
 
         let canvas_h = chart_canvas_box().height;
 
@@ -716,9 +702,8 @@ fn AnnotationOverflowMenu() -> impl IntoView {
         let files = state.library.files().get();
         let file = files.get(idx)?;
         let time_res = file.spectrogram.time_resolution;
-        let file_max_freq = file.spectrogram.max_freq;
-        let min_freq = state.view.min_display_freq().get().unwrap_or(0.0);
-        let max_freq = state.view.max_display_freq().get().unwrap_or(file_max_freq);
+        // The range the view draws, so the button sits on the box drawn.
+        let (min_freq, max_freq) = crate::canvas::freq_axis::view_range(state)?;
 
         let canvas_h = chart_canvas_box().height;
 

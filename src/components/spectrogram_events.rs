@@ -217,22 +217,6 @@ fn strip_window_at(state: AppState, px_y: f64, t: f64, reach: f64) -> Option<usi
     })
 }
 
-/// Read the file's Nyquist / max frequency — the ceiling for the freq
-/// display range.
-fn file_nyquist(state: AppState) -> f64 {
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    if is_mic_active && crate::canvas::live_waterfall::is_active() {
-        crate::canvas::live_waterfall::max_freq()
-    } else {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        idx.and_then(|i| files.get(i))
-            .map(|f| f.spectrogram.max_freq)
-            .unwrap_or(96_000.0)
-    }
-}
-
 /// Reset the frequency display range to "auto" (None) so the spectrogram
 /// shows 0..Nyquist again. Used for tap-to-reset and double-click on the
 /// left axis.
@@ -1252,7 +1236,8 @@ pub fn on_touchstart(
                         .unwrap_or(f64::MAX),
                 )
             };
-            let nyquist = file_nyquist(state);
+            // Pinch zooms within the top of the picture, like the wheel.
+            let nyquist = crate::canvas::freq_axis::view_top_untracked(state).unwrap_or(96_000.0);
             let (initial_min_freq, initial_max_freq) =
                 crate::canvas::freq_axis::view_range_untracked(state).unwrap_or((0.0, nyquist));
             // Was the view following the live edge when the pinch began? (No pan
@@ -1581,8 +1566,7 @@ pub fn on_touchmove(
                         let current_mid_canvas_y = mid_y - rect.top();
                         let (new_min, new_max) =
                             apply_freq_pinch(&fps, dist_y, current_mid_canvas_y, ch);
-                        state.view.min_display_freq().set(Some(new_min));
-                        state.view.max_display_freq().set(Some(new_max));
+                        crate::canvas::freq_axis::set_zoom(state, new_min, new_max);
                         if waterfall_active && !ps.was_following {
                             state.suspend_waterfall_follow(2000.0);
                         }
@@ -1832,40 +1816,27 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
     let wf_active = is_mic_active && crate::canvas::live_waterfall::is_active();
 
     if ev.shift_key() {
-        // Shift+scroll: vertical freq zoom around mouse position
-        let file_max_freq = if wf_active {
-            crate::canvas::live_waterfall::max_freq()
-        } else {
-            let files = state.library.files().get_untracked();
-            let idx = state.library.current_index().get_untracked();
-            idx.and_then(|i| files.get(i))
-                .map(|f| f.spectrogram.max_freq)
-                .unwrap_or(96_000.0)
+        // Shift+scroll: vertical freq zoom around the mouse position, from
+        // the range drawn (the 0 to 50 kHz preset on a 48 kHz file draws
+        // 0 to 24 kHz) and within the top of the picture, as on the strip.
+        let (Some(top), Some((cur_min, cur_max))) = (
+            crate::canvas::freq_axis::view_top_untracked(state),
+            crate::canvas::freq_axis::view_range_untracked(state),
+        ) else {
+            return;
         };
-        // Zoom from the range drawn, which the 0 to 50 kHz preset on a
-        // 48 kHz file leaves at 0 to 24 kHz.
-        let (cur_min, cur_max) =
-            crate::canvas::freq_axis::view_range_untracked(state).unwrap_or((0.0, file_max_freq));
-        let range = cur_max - cur_min;
-        if range < 1.0 {
+        if cur_max - cur_min < 1.0 {
             return;
         }
-
-        let anchor_frac = if let Some(mf) = state.interaction.mouse_freq().get_untracked() {
-            ((mf - cur_min) / range).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-
+        let anchor = state
+            .interaction
+            .mouse_freq()
+            .get_untracked()
+            .unwrap_or((cur_min + cur_max) / 2.0);
         let factor = if ev.delta_y() > 0.0 { 1.15 } else { 1.0 / 1.15 };
-        let new_range = (range * factor).clamp(500.0, file_max_freq);
-        let anchor_freq = cur_min + anchor_frac * range;
-        let new_min = (anchor_freq - anchor_frac * new_range).max(0.0);
-        let new_max = (new_min + new_range).min(file_max_freq);
-        let new_min = (new_max - new_range).max(0.0);
-
-        state.view.min_display_freq().set(Some(new_min));
-        state.view.max_display_freq().set(Some(new_max));
+        let (new_min, new_max) =
+            crate::canvas::freq_axis::zoom_range(cur_min, cur_max, anchor, factor, top);
+        crate::canvas::freq_axis::set_zoom(state, new_min, new_max);
     } else if ev.ctrl_key() {
         let delta = if ev.delta_y() > 0.0 { 0.9 } else { 1.1 };
         let new_zoom = (state.view.zoom_level().get_untracked() * delta)

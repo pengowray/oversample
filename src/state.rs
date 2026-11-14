@@ -3298,7 +3298,7 @@ impl AppState {
     }
 
     /// Frequency bounds to restore when converting a segment back to a region:
-    /// the active BandFF/focus range if any, else the current display range
+    /// the active BandFF/focus range if any, else the range the view draws
     /// (falling back to the file's max frequency). Shared by `toggle_q_freq_bounds`.
     fn region_freq_bounds(&self, file_idx: usize) -> (f64, f64) {
         let ff = self
@@ -3309,18 +3309,13 @@ impl AppState {
         if ff.is_active() {
             (ff.lo, ff.hi)
         } else {
-            let files = self.library.files().get_untracked();
-            let file_max = files
-                .get(file_idx)
-                .map(|f| f.spectrogram.max_freq)
-                .unwrap_or(96_000.0);
-            (
-                self.view.min_display_freq().get_untracked().unwrap_or(0.0),
-                self.view
-                    .max_display_freq()
-                    .get_untracked()
-                    .unwrap_or(file_max),
-            )
+            let file_max = self.library.files().with_untracked(|files| {
+                files
+                    .get(file_idx)
+                    .map(|f| f.spectrogram.max_freq)
+                    .unwrap_or(96_000.0)
+            });
+            crate::canvas::freq_axis::view_range_untracked(*self).unwrap_or((0.0, file_max))
         }
     }
 

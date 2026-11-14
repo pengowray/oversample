@@ -1261,8 +1261,9 @@ pub fn OverviewPanel() -> impl IntoView {
         let bookmarks = state.viewmode.bookmarks().get();
         let clean_view = state.viewmode.clean_view().get();
         let main_canvas_w = state.viewmode.spectrogram_canvas_width().get();
-        let min_display_freq = state.view.min_display_freq().get();
-        let max_display_freq = state.view.max_display_freq().get();
+        // The range the main view draws (zoom, XForm's resampling), for the
+        // height of the viewport rectangle.
+        let freq_range = crate::canvas::freq_axis::view_range(state);
         let band_ff_lo_hz = state.filter.band_ff_freq_lo().get();
         let band_ff_hi_hz = state.filter.band_ff_freq_hi().get();
         let overview_view = state.viewmode.overview_view().get();
@@ -1319,12 +1320,7 @@ pub fn OverviewPanel() -> impl IntoView {
                 .map(|f| f.spectrogram.time_resolution)
                 .unwrap_or(1.0);
 
-            let main_freq_crop_hi = max_display_freq
-                .map(|mdf| (mdf / max_freq).clamp(0.001, 1.0))
-                .unwrap_or(1.0);
-            let main_freq_crop_lo = min_display_freq
-                .map(|mdf| (mdf / max_freq).clamp(0.0, 1.0))
-                .unwrap_or(0.0);
+            let (main_freq_crop_lo, main_freq_crop_hi) = crop_fractions(freq_range, max_freq);
 
             // Viewport rectangle
             let visible_cols = main_canvas_w / zoom.max(0.001);
@@ -1429,12 +1425,8 @@ pub fn OverviewPanel() -> impl IntoView {
             match overview_view {
                 OverviewView::Spectrogram => {
                     // Fractions of Nyquist shown in the main view
-                    let main_freq_crop_hi = max_display_freq
-                        .map(|mdf| (mdf / max_freq).clamp(0.001, 1.0))
-                        .unwrap_or(1.0);
-                    let main_freq_crop_lo = min_display_freq
-                        .map(|mdf| (mdf / max_freq).clamp(0.0, 1.0))
-                        .unwrap_or(0.0);
+                    let (main_freq_crop_lo, main_freq_crop_hi) =
+                        crop_fractions(freq_range, max_freq);
 
                     let ofc = 1.0; // overview always shows full frequency range
                     let vp_y1 = (ch * (1.0 - main_freq_crop_hi / ofc)).clamp(0.0, ch);
@@ -1795,6 +1787,19 @@ pub fn OverviewPanel() -> impl IntoView {
             />
 
         </div>
+    }
+}
+
+/// The range the main view draws, as fractions (lo, hi) of the overview's
+/// height, which always shows 0 Hz to `max_freq` (the file's Nyquist
+/// frequency). The whole height when nothing is drawn.
+fn crop_fractions(freq_range: Option<(f64, f64)>, max_freq: f64) -> (f64, f64) {
+    match freq_range {
+        Some((lo, hi)) if max_freq > 0.0 => (
+            (lo / max_freq).clamp(0.0, 1.0),
+            (hi / max_freq).clamp(0.001, 1.0),
+        ),
+        _ => (0.0, 1.0),
     }
 }
 

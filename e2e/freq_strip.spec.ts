@@ -486,6 +486,27 @@ test.describe("frequency strip scale (regressions)", () => {
     await page.locator('button[title="Toggle live listening (L)"]').first().click();
   });
 
+
+  test("the selection's ... button sits at the box's top with XForm resampling and with a preset above the file's top", async ({ page }) => {
+    // Control: no resampling, no preset.
+    await openWav(page, 48_000, [10_000]);
+    await selectionTool(page);
+    expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "no preset").toBeLessThan(12);
+
+    // The 0-50 kHz preset on a 48 kHz file draws 0-24 kHz.
+    await freqPreset(page, "50k");
+    await page.mouse.click(5, 895);
+    await selectionTool(page);
+    expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "0-50 kHz preset").toBeLessThan(12);
+
+    // XForm resamples a 192 kHz file's display to 0-24 kHz.
+    await openWav(page, 192_000, [10_000, 20_000]);
+    await page.locator(".view-bar").getByText("XForm").first().click();
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBeLessThan(96_000);
+    await selectionTool(page);
+    expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "XForm").toBeLessThan(12);
+    await shot(page, "xform-selection-button.png");
+  });
 });
 
 /** A two-finger vertical pinch on the strip, the gap growing from startGap to endGap px. */

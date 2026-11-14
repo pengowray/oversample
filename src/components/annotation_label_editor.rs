@@ -41,8 +41,9 @@ pub fn AnnotationLabelEditor() -> impl IntoView {
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
         let canvas_w = state.viewmode.spectrogram_canvas_width().get();
-        let min_freq = state.view.min_display_freq().get().unwrap_or(0.0);
-        let max_freq = state.view.max_display_freq().get().unwrap_or(file_max_freq);
+        // The range the view draws, so the editor sits on the box drawn.
+        let (min_freq, max_freq) =
+            crate::canvas::freq_axis::view_range(state).unwrap_or((0.0, file_max_freq));
         let chart = chart_canvas_box();
         let canvas_h = chart.height;
 

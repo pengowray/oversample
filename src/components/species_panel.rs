@@ -691,8 +691,8 @@ pub fn SpeciesCalls(canvas_ref: NodeRef<leptos::html::Canvas>) -> impl IntoView 
                 .get(idx)
                 .map(|f| (f.spectrogram.time_resolution, f.spectrogram.max_freq))
         })?;
-        let max_f = state.view.max_display_freq().get().unwrap_or(file_max);
-        let min_f = state.view.min_display_freq().get().unwrap_or(0.0);
+        // The range the spectrogram draws, so the drawn calls line up with it.
+        let (min_f, max_f) = crate::canvas::freq_axis::view_range(state).unwrap_or((0.0, file_max));
         let _ = state.viewmode.spectrogram_canvas_width().get();
         let canvas = canvas_ref.get()?;
         let el: &web_sys::HtmlCanvasElement = canvas.as_ref();

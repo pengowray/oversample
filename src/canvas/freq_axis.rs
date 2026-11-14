@@ -189,6 +189,51 @@ pub fn view_range_untracked(state: AppState) -> Option<(f64, f64)> {
     untrack(|| view_range(state))
 }
 
+/// The smallest span (Hz) a wheel or pinch zoom shows.
+pub const MIN_ZOOM_SPAN_HZ: f64 = 500.0;
+
+/// The range after a zoom by `factor` (above 1 zooms out) around `anchor`
+/// Hz, from the range (lo, hi) shown: `anchor` stays at the same height.
+/// The span is at least [`MIN_ZOOM_SPAN_HZ`] and the range stays within
+/// 0..`top`, the top of the picture. The Shift+wheel zoom on the view and on
+/// the frequency strip both use it.
+pub fn zoom_range(lo: f64, hi: f64, anchor: f64, factor: f64, top: f64) -> (f64, f64) {
+    let span = (hi - lo).max(1.0);
+    let frac = ((anchor - lo) / span).clamp(0.0, 1.0);
+    let new_span = (span * factor).clamp(MIN_ZOOM_SPAN_HZ.min(top), top);
+    let new_lo = (anchor - frac * new_span).clamp(0.0, (top - new_span).max(0.0));
+    (new_lo, new_lo + new_span)
+}
+
+/// The range (lo, hi) moved up by `delta` Hz (down when negative), keeping
+/// its span and staying within 0..`top`.
+pub fn pan_range(lo: f64, hi: f64, delta: f64, top: f64) -> (f64, f64) {
+    let span = (hi - lo).clamp(0.0, top);
+    let new_lo = (lo + delta).clamp(0.0, (top - span).max(0.0));
+    (new_lo, new_lo + span)
+}
+
+/// The frequency zoom to store for the range (lo, hi) on a picture `top` Hz
+/// tall: `None` at both ends when the range is the whole picture. Storing
+/// "not zoomed" rather than the top keeps a fully zoomed-out view whole when
+/// the top changes, for example when XForm's resampling is turned off.
+pub fn zoom_to_store(lo: f64, hi: f64, top: f64) -> (Option<f64>, Option<f64>) {
+    if lo <= 1.0 && hi >= top - 1.0 {
+        (None, None)
+    } else {
+        (Some(lo), Some(hi))
+    }
+}
+
+/// Stores the frequency zoom for the range (lo, hi) on the picture of the
+/// view now shown ([`zoom_to_store`]).
+pub fn set_zoom(state: AppState, lo: f64, hi: f64) {
+    let top = view_top_untracked(state).unwrap_or(hi);
+    let (min, max) = zoom_to_store(lo, hi, top);
+    state.view.min_display_freq().set(min);
+    state.view.max_display_freq().set(max);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +373,55 @@ mod tests {
         assert_eq!(
             nyquist_of(&resampled(MainView::Spectrogram)),
             Some(96_000.0)
+        );
+    }
+
+    #[test]
+    fn zoom_keeps_the_anchor_and_stays_within_the_picture() {
+        // Zoom in by half around 10 kHz on 0-24 kHz: 10 kHz stays 5/12 of
+        // the way up.
+        let (lo, hi) = zoom_range(0.0, 24_000.0, 10_000.0, 0.5, 24_000.0);
+        assert!(
+            (lo - 5_000.0).abs() < 1e-6 && (hi - 17_000.0).abs() < 1e-6,
+            "{lo}-{hi}"
+        );
+        // Zooming out never goes past the top: on XForm's 0-24 kHz picture of
+        // a 192 kHz file the top is 24 kHz, not 96 kHz.
+        assert_eq!(
+            zoom_range(5_000.0, 17_000.0, 10_000.0, 4.0, 24_000.0),
+            (0.0, 24_000.0)
+        );
+        assert_eq!(
+            zoom_range(20_000.0, 24_000.0, 23_000.0, 1.15, 24_000.0).1,
+            24_000.0
+        );
+        // Zooming in stops at the smallest span.
+        let (lo, hi) = zoom_range(10_000.0, 10_600.0, 10_300.0, 0.5, 24_000.0);
+        assert!((hi - lo - MIN_ZOOM_SPAN_HZ).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pan_keeps_the_span_and_stays_within_the_picture() {
+        assert_eq!(
+            pan_range(5_000.0, 15_000.0, 2_000.0, 24_000.0),
+            (7_000.0, 17_000.0)
+        );
+        assert_eq!(
+            pan_range(5_000.0, 15_000.0, 20_000.0, 24_000.0),
+            (14_000.0, 24_000.0)
+        );
+        assert_eq!(
+            pan_range(5_000.0, 15_000.0, -20_000.0, 24_000.0),
+            (0.0, 10_000.0)
+        );
+    }
+
+    #[test]
+    fn a_zoom_to_the_whole_picture_is_stored_as_not_zoomed() {
+        assert_eq!(zoom_to_store(0.0, 24_000.0, 24_000.0), (None, None));
+        assert_eq!(
+            zoom_to_store(0.0, 12_000.0, 24_000.0),
+            (Some(0.0), Some(12_000.0))
         );
     }
 

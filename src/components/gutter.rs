@@ -455,8 +455,7 @@ pub fn BandGutter() -> impl IntoView {
         let current_mid_canvas_y = mid_client_y - rect.top();
 
         let (new_min, new_max) = apply_freq_pinch(&ps, dist_y, current_mid_canvas_y, canvas_h);
-        state.view.min_display_freq().set(Some(new_min));
-        state.view.max_display_freq().set(Some(new_max));
+        freq_axis::set_zoom(state, new_min, new_max);
     };
 
     let on_touchend = move |ev: web_sys::TouchEvent| {
@@ -496,39 +495,18 @@ pub fn BandGutter() -> impl IntoView {
         if ev.shift_key() || ev.ctrl_key() || ev.meta_key() {
             // Zoom around pointer y. delta_y > 0 (wheel down) → zoom out.
             let local_y = ev.client_y() as f64 - rect.top();
-            let anchor_frac = (local_y / h).clamp(0.0, 1.0);
-            let anchor_freq = cur_max - anchor_frac * range;
+            let anchor = gutter_renderer::y_to_freq(local_y, cur_min, cur_max, h);
             let factor = if ev.delta_y() > 0.0 { 1.15 } else { 1.0 / 1.15 };
-            let new_range = (range * factor).clamp(500.0_f64.min(nyquist), nyquist);
-            let mut new_max = anchor_freq + anchor_frac * new_range;
-            let mut new_min = new_max - new_range;
-            if new_min < 0.0 {
-                new_min = 0.0;
-                new_max = new_range.min(nyquist);
-            }
-            if new_max > nyquist {
-                new_max = nyquist;
-                new_min = (new_max - new_range).max(0.0);
-            }
-            state.view.min_display_freq().set(Some(new_min));
-            state.view.max_display_freq().set(Some(new_max));
+            let (new_min, new_max) =
+                freq_axis::zoom_range(cur_min, cur_max, anchor, factor, nyquist);
+            freq_axis::set_zoom(state, new_min, new_max);
         } else {
             // Plain wheel: pan by ~10% of the visible range per tick.
-            // delta_y > 0 (wheel down) → see lower freqs (max decreases).
+            // delta_y > 0 (wheel down) → see lower freqs.
             let raw = ev.delta_y() + ev.delta_x();
             let step = raw.signum() * range * 0.1 * (raw.abs() / 100.0).min(3.0);
-            let mut new_max = cur_max - step;
-            let mut new_min = cur_min - step;
-            if new_min < 0.0 {
-                new_min = 0.0;
-                new_max = range.min(nyquist);
-            }
-            if new_max > nyquist {
-                new_max = nyquist;
-                new_min = (new_max - range).max(0.0);
-            }
-            state.view.min_display_freq().set(Some(new_min));
-            state.view.max_display_freq().set(Some(new_max));
+            let (new_min, new_max) = freq_axis::pan_range(cur_min, cur_max, -step, nyquist);
+            freq_axis::set_zoom(state, new_min, new_max);
         }
     };
 
