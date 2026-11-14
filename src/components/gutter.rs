@@ -384,8 +384,8 @@ pub fn BandGutter() -> impl IntoView {
     };
 
     // Two-finger pinch + pan on the gutter. Pinch-in/out changes the
-    // spectrogram's visible frequency range (zoom on the host view, not
-    // on the gutter). Two-finger parallel drag in y pans the range.
+    // visible frequency range, which the view and this strip both show.
+    // Two-finger parallel drag in y pans the range.
     let on_touchstart = move |ev: web_sys::TouchEvent| {
         let touches = ev.touches();
         if touches.length() == 2 {
