@@ -139,6 +139,23 @@ async function stripTicks(page: Page): Promise<number[]> {
 }
 
 /**
+ * First and last rows (canvas pixels) of the selected band on the strip:
+ * with HFR on, the strip's checkerboard is cleared to near black over the
+ * band, just right of the label column.
+ */
+async function stripBandRows(page: Page): Promise<{ top: number; bottom: number }> {
+  return page.locator(STRIP).first().evaluate((el, x) => {
+    const c = el as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(x, 0, 1, c.height).data;
+    const dark: number[] = [];
+    for (let y = 0; y < c.height; y++) {
+      if ((d[y * 4] + d[y * 4 + 1] + d[y * 4 + 2]) / 3 < 30) dark.push(y);
+    }
+    return { top: dark[0], bottom: dark[dark.length - 1] + 1 };
+  }, LABEL_COL + 5);
+}
+
+/**
  * Rows (canvas pixels) of the steady tones in the view's canvas: a high
  * percentile of each row's brightness across the columns that hold the
  * recording (the 2 second file fills only the left of the canvas), then the
@@ -230,8 +247,16 @@ function expectedTicks(lo: number, hi: number, h: number): number[] {
  * frequency on that range. Returns the range.
  */
 async function expectSameScale(page: Page, tones: number[], opts: { channel?: "lum" | "green"; label: string }) {
-  // Let any redraw from the last input finish.
-  await page.waitForTimeout(400);
+  // Retried until it passes, so a redraw still in progress after the last
+  // input does not fail the check.
+  let out: Awaited<ReturnType<typeof checkSameScale>> | undefined;
+  await expect(async () => {
+    out = await checkSameScale(page, tones, opts);
+  }).toPass({ timeout: 5_000 });
+  return out!;
+}
+
+async function checkSameScale(page: Page, tones: number[], opts: { channel?: "lum" | "green"; label: string }) {
   const s = await snap(page);
   const lo = s.displayFreqLo;
   const hi = s.displayFreqHi;
@@ -322,7 +347,11 @@ test.describe("frequency strip scale (desktop)", () => {
     await dragStrip(page, 11_800, 8_200);
     const b = await snap(page);
     expect([b.hfrBandLo, b.hfrBandHi]).toEqual([8_000, 12_000]);
-    await expectSameScale(page, tones, { label: "after strip drag" });
+    const d = await expectSameScale(page, tones, { label: "after strip drag" });
+    // The band is shaded on the strip from 8 to 12 kHz on the view's scale.
+    const band = await stripBandRows(page);
+    expect(Math.abs(band.top - yOf(12_000, d.lo, d.hi, d.strip.height))).toBeLessThan(2);
+    expect(Math.abs(band.bottom - yOf(8_000, d.lo, d.hi, d.strip.height))).toBeLessThan(2);
     await shot(page, "48k-strip-drag.png");
 
     // The 0-50 kHz preset reaches above this file's 24 kHz: both scales stop
@@ -437,14 +466,16 @@ test.describe("frequency strip scale (live listening)", () => {
     );
     const strip = await rect(page, STRIP);
     const check = async (label: string) => {
-      await page.waitForTimeout(400);
-      const s = await snap(page);
-      expect(s.displayFreqHi, `${label}: range reported`).toBeGreaterThan(0);
-      const ticks = await stripTicks(page);
-      const want = expectedTicks(s.displayFreqLo, s.displayFreqHi, strip.height);
-      expect(ticks.length, `${label}: strip ticks ${JSON.stringify(ticks.map(Math.round))} for ${s.displayFreqLo}-${s.displayFreqHi} Hz`).toBe(want.length);
-      ticks.forEach((y, i) => expect(Math.abs(y - want[i]), `${label}: tick ${i}`).toBeLessThan(1.5));
-      return s;
+      let s: Snap | undefined;
+      await expect(async () => {
+        s = await snap(page);
+        expect(s.displayFreqHi, `${label}: range reported`).toBeGreaterThan(0);
+        const ticks = await stripTicks(page);
+        const want = expectedTicks(s.displayFreqLo, s.displayFreqHi, strip.height);
+        expect(ticks.length, `${label}: strip ticks ${JSON.stringify(ticks.map(Math.round))} for ${s.displayFreqLo}-${s.displayFreqHi} Hz`).toBe(want.length);
+        ticks.forEach((y, i) => expect(Math.abs(y - want[i]), `${label}: tick ${i}`).toBeLessThan(1.5));
+      }).toPass({ timeout: 5_000 });
+      return s!;
     };
     await check("live unzoomed");
     await shiftWheel(page, PLOT, 0.5, 3_000, 6);
