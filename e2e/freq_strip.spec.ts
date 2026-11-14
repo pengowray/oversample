@@ -426,6 +426,68 @@ test.describe("frequency strip scale (phone)", () => {
   });
 });
 
+/** Starts live listening and waits for the waterfall to have data. */
+async function startListening(page: Page) {
+  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.waitForFunction(
+    () => {
+      const s = (window as unknown as { __oversample_test: () => { liveActive: boolean; liveTotalTime: number } }).__oversample_test();
+      return s.liveActive && s.liveTotalTime > 0.3;
+    },
+    undefined,
+    { timeout: 25_000 },
+  );
+}
+
+/** Picks the Selection tool from the tool button. */
+async function selectionTool(page: Page) {
+  await page.locator(".tool-combo-btn").first().click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).first().click();
+}
+
+/**
+ * Drags a selection box on the spectrogram from `topHz` down to `bottomHz`
+ * and returns how far (px) the box's "..." button is below the box's top edge.
+ */
+async function selectionButtonOffset(page: Page, topHz: number, bottomHz: number): Promise<number> {
+  const s = await snap(page);
+  const r = await rect(page, PLOT);
+  const y0 = r.top + yOf(topHz, s.displayFreqLo, s.displayFreqHi, r.height);
+  const y1 = r.top + yOf(bottomHz, s.displayFreqLo, s.displayFreqHi, r.height);
+  await page.mouse.move(r.left + 120, y0);
+  await page.mouse.down();
+  await page.mouse.move(r.left + 400, y1, { steps: 6 });
+  await page.mouse.up();
+  const btn = page.locator(".canvas-overflow-btn").first();
+  await expect(btn).toBeVisible();
+  const after = await snap(page);
+  const sel = (after as unknown as { selection: { freqHigh: number } | null }).selection;
+  expect(sel, "selection made").not.toBeNull();
+  const boxTop = r.top + yOf(sel!.freqHigh, after.displayFreqLo, after.displayFreqHi, r.height);
+  const b = (await btn.boundingBox())!;
+  return b.y - boxTop;
+}
+
+test.describe("frequency strip scale (regressions)", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("while listening, the dot plot and waveform of a 192 kHz file use the file's range", async ({ page }) => {
+    await openWav(page, 192_000, [40_000]);
+    await startListening(page);
+    // The spectrogram draws the live waterfall whatever file is selected; the
+    // dot plot and waveform draw the selected file.
+    await page.locator(".file-item", { hasText: "tones-192000" }).first().click();
+    await showView(page, "Dot plot");
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(96_000);
+    await expectSameScale(page, [40_000], { channel: "green", label: "dot plot while listening" });
+    await shot(page, "listening-192k-dots.png");
+    await showView(page, "Waveform");
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(96_000);
+    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  });
+
+});
+
 /** A two-finger vertical pinch on the strip, the gap growing from startGap to endGap px. */
 async function stripPinch(page: Page, startGap: number, endGap: number) {
   await page.locator(STRIP).first().evaluate(

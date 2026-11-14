@@ -7,7 +7,7 @@
 //! labels show.
 
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, MainView};
 use leptos::prelude::*;
 
 /// The highest frequency (Hz) in the view's picture: `max_freq` (the file's
@@ -64,16 +64,78 @@ pub fn label_freqs(lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
-/// The top of the picture (see [`picture_top`]) for the view now shown: the
-/// live waterfall's while listening or recording, otherwise the current
-/// file's (in timeline mode, the first segment's file). `None` when nothing
-/// is loaded. Reads signals with `get`, so an Effect that calls it runs again
-/// when they change.
-pub fn view_top(state: AppState) -> Option<f64> {
-    let live = state.mic.recording().get() || state.mic.listening().get();
-    if live && crate::canvas::live_waterfall::is_active() {
-        return Some(crate::canvas::live_waterfall::max_freq());
+/// What decides the range the main view draws: which view it is, what it
+/// draws from, XForm's resampling and the frequency zoom. [`view_range`]
+/// reads it from the app's state; [`range_of`] turns it into a range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisInputs {
+    pub view: MainView,
+    /// The live waterfall's Nyquist frequency (Hz) while listening or
+    /// recording, `None` otherwise.
+    pub live_top: Option<f64>,
+    /// The current file's Nyquist frequency (Hz) and sample rate (in
+    /// timeline mode, the first segment's file). `None` when no file is open.
+    pub file: Option<(f64, u32)>,
+    /// The rate XForm resamples the display to, 0 when it does not.
+    pub decimate_to: u32,
+    /// The frequency zoom: `None` at an end that is not zoomed.
+    pub min_display: Option<f64>,
+    pub max_display: Option<f64>,
+}
+
+/// True when the view draws the live waterfall rather than the current
+/// file. The spectrogram-type views draw the waterfall while listening or
+/// recording, whatever file is selected; the waveform and the dot plot
+/// always draw the selected file.
+pub fn draws_live(inputs: &AxisInputs) -> bool {
+    inputs.live_top.is_some() && inputs.view.is_spectrogram()
+}
+
+/// The Nyquist frequency of what the view draws: the live waterfall's or the
+/// current file's, before XForm's resampling. `None` when nothing is loaded.
+pub fn nyquist_of(inputs: &AxisInputs) -> Option<f64> {
+    if draws_live(inputs) {
+        return inputs.live_top;
     }
+    inputs
+        .file
+        .map(|(max_freq, _)| max_freq)
+        .or(inputs.live_top)
+}
+
+/// The top of the view's picture: [`nyquist_of`], lowered by XForm's
+/// resampling on the spectrogram-type views (the waveform and the dot plot
+/// are drawn from the file's own samples).
+pub fn top_of(inputs: &AxisInputs) -> Option<f64> {
+    if draws_live(inputs) {
+        return inputs.live_top;
+    }
+    match inputs.file {
+        Some((max_freq, rate)) => {
+            let decimate_to = if inputs.view.is_spectrogram() {
+                inputs.decimate_to
+            } else {
+                0
+            };
+            Some(picture_top(max_freq, rate, decimate_to))
+        }
+        None => inputs.live_top,
+    }
+}
+
+/// The range (lo, hi) in Hz the view draws from bottom to top: the frequency
+/// zoom on the picture's top ([`shown_range`]). `None` when nothing is loaded.
+pub fn range_of(inputs: &AxisInputs) -> Option<(f64, f64)> {
+    let top = top_of(inputs)?;
+    Some(shown_range(inputs.min_display, inputs.max_display, top))
+}
+
+/// The [`AxisInputs`] for the view now shown. Reads signals with `get`, so an
+/// Effect that calls it runs again when they change.
+pub fn inputs(state: AppState) -> AxisInputs {
+    let live = state.mic.recording().get() || state.mic.listening().get();
+    let live_top = (live && crate::canvas::live_waterfall::is_active())
+        .then(crate::canvas::live_waterfall::max_freq);
     let first_segment = state.timeline.active().with(|tl| {
         tl.as_ref()
             .map(|t| t.segments.first().map(|s| s.file_index))
@@ -81,31 +143,40 @@ pub fn view_top(state: AppState) -> Option<f64> {
     let idx = match first_segment {
         Some(first) => first,
         None => state.library.current_index().get(),
-    }?;
-    let (max_freq, rate) = state.library.files().with(|files| {
-        files
-            .get(idx)
-            .map(|f| (f.spectrogram.max_freq, f.spectrogram.sample_rate))
-    })?;
-    // XForm's resampling changes only the spectrogram-type views. The
-    // waveform and the dot plot are drawn from the file's own samples.
-    let decimate_to = if state.viewmode.main_view().get().is_spectrogram() {
-        state.display.decimate_effective().get()
-    } else {
-        0
     };
-    Some(picture_top(max_freq, rate, decimate_to))
+    let file = idx.and_then(|idx| {
+        state.library.files().with(|files| {
+            files
+                .get(idx)
+                .map(|f| (f.spectrogram.max_freq, f.spectrogram.sample_rate))
+        })
+    });
+    AxisInputs {
+        view: state.viewmode.main_view().get(),
+        live_top,
+        file,
+        decimate_to: state.display.decimate_effective().get(),
+        min_display: state.view.min_display_freq().get(),
+        max_display: state.view.max_display_freq().get(),
+    }
 }
 
-/// The range (lo, hi) in Hz the view now shown draws from bottom to top.
-/// `None` when nothing is loaded.
+/// The top of the picture ([`top_of`]) for the view now shown. `None` when
+/// nothing is loaded. Reads signals with `get`.
+pub fn view_top(state: AppState) -> Option<f64> {
+    top_of(&inputs(state))
+}
+
+/// The range (lo, hi) in Hz the view now shown draws from bottom to top
+/// ([`range_of`]). `None` when nothing is loaded. Reads signals with `get`.
 pub fn view_range(state: AppState) -> Option<(f64, f64)> {
-    let top = view_top(state)?;
-    Some(shown_range(
-        state.view.min_display_freq().get(),
-        state.view.max_display_freq().get(),
-        top,
-    ))
+    range_of(&inputs(state))
+}
+
+/// [`nyquist_of`] for the view now shown, for event handlers: reads without
+/// subscribing.
+pub fn view_nyquist_untracked(state: AppState) -> Option<f64> {
+    untrack(|| nyquist_of(&inputs(state)))
 }
 
 /// [`view_top`] for event handlers: reads without subscribing.
@@ -191,6 +262,72 @@ mod tests {
         assert_eq!(
             label_freqs(2_700.0, 6_000.0),
             vec![3_000.0, 4_000.0, 5_000.0]
+        );
+    }
+
+    fn with_file(view: MainView) -> AxisInputs {
+        AxisInputs {
+            view,
+            live_top: None,
+            file: Some((96_000.0, 192_000)),
+            decimate_to: 0,
+            min_display: None,
+            max_display: None,
+        }
+    }
+
+    /// While listening, the spectrogram-type views draw the live waterfall,
+    /// and the waveform and the dot plot draw the selected file. Each view's
+    /// range comes from what that view draws.
+    #[test]
+    fn while_listening_each_view_gets_the_range_of_what_it_draws() {
+        let listening = |view| AxisInputs {
+            live_top: Some(22_050.0),
+            ..with_file(view)
+        };
+        for view in [MainView::Spectrogram, MainView::Flow, MainView::Resonators] {
+            assert_eq!(
+                range_of(&listening(view)),
+                Some((0.0, 22_050.0)),
+                "{view:?}"
+            );
+        }
+        for view in [MainView::Waveform, MainView::ZcChart] {
+            assert_eq!(
+                range_of(&listening(view)),
+                Some((0.0, 96_000.0)),
+                "{view:?}"
+            );
+            assert_eq!(nyquist_of(&listening(view)), Some(96_000.0), "{view:?}");
+        }
+        // With no file open, every view shows the waterfall's range.
+        let no_file = AxisInputs {
+            file: None,
+            ..listening(MainView::ZcChart)
+        };
+        assert_eq!(range_of(&no_file), Some((0.0, 22_050.0)));
+        assert_eq!(
+            range_of(&AxisInputs {
+                live_top: None,
+                ..no_file
+            }),
+            None
+        );
+    }
+
+    /// XForm's resampling lowers the top of the spectrogram-type views only.
+    #[test]
+    fn resampling_lowers_only_the_spectrogram_views() {
+        let resampled = |view| AxisInputs {
+            decimate_to: 48_000,
+            ..with_file(view)
+        };
+        assert_eq!(top_of(&resampled(MainView::Spectrogram)), Some(24_000.0));
+        assert_eq!(top_of(&resampled(MainView::ZcChart)), Some(96_000.0));
+        // The Nyquist frequency is the file's either way.
+        assert_eq!(
+            nyquist_of(&resampled(MainView::Spectrogram)),
+            Some(96_000.0)
         );
     }
 

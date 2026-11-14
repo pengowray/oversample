@@ -341,8 +341,12 @@ pub fn Spectrogram() -> impl IntoView {
             let ps_factor = state.transform.ps_factor().get();
             let pv_factor = state.transform.pv_factor().get();
             let playback_mode = state.playback.mode().get();
-            let min_display_freq = state.view.min_display_freq().get();
-            let max_display_freq = state.view.max_display_freq().get();
+            // Redraw when the frequency zoom changes. The draw reads the
+            // range through freq_axis::inputs, untracked.
+            let _freq_zoom = (
+                state.view.min_display_freq().get(),
+                state.view.max_display_freq().get(),
+            );
             let mouse_freq = state.interaction.mouse_freq().get();
             let mouse_cx = state.interaction.mouse_canvas_x().get();
             let label_opacity = state.interaction.label_hover_opacity().get();
@@ -535,23 +539,15 @@ pub fn Spectrogram() -> impl IntoView {
             };
             let scroll_col = scroll / time_res;
             let decim_effective = state.display.decimate_effective().get_untracked();
-            let original_sample_rate = primary_file_idx
-                .and_then(|i| files.get(i))
-                .map(|f| f.spectrogram.sample_rate)
-                .unwrap_or(192_000);
-            // freq_axis::view_range gives the frequency strip and the pointer
-            // mapping their range from these same two functions, so the strip
-            // and the pointer agree with what is drawn here.
-            let file_max_freq = crate::canvas::freq_axis::picture_top(
-                original_max_freq,
-                original_sample_rate,
-                if waterfall_active { 0 } else { decim_effective },
-            );
-            let (min_freq, max_freq) = crate::canvas::freq_axis::shown_range(
-                min_display_freq,
-                max_display_freq,
-                file_max_freq,
-            );
+            // The frequency strip, the pointer mapping and the overlays placed
+            // on the view read their range from freq_axis::inputs too, so the
+            // picture is drawn on the range they use. The fallback (nothing
+            // loaded) is the old default.
+            let axis = untrack(|| crate::canvas::freq_axis::inputs(state));
+            let file_max_freq =
+                crate::canvas::freq_axis::top_of(&axis).unwrap_or(original_max_freq);
+            let (min_freq, max_freq) =
+                crate::canvas::freq_axis::range_of(&axis).unwrap_or((0.0, file_max_freq));
             let freq_crop_lo = min_freq / file_max_freq;
             let freq_crop_hi = (max_freq / file_max_freq).min(1.0);
 
@@ -658,9 +654,7 @@ pub fn Spectrogram() -> impl IntoView {
                 let wf_max_freq = crate::canvas::live_waterfall::max_freq();
                 let wf_scroll_col = scroll / wf_time_res;
                 let wf_freq_crop_lo = min_freq / wf_max_freq;
-                let wf_freq_crop_hi = (max_display_freq.unwrap_or(wf_max_freq).min(wf_max_freq)
-                    / wf_max_freq)
-                    .min(1.0);
+                let wf_freq_crop_hi = (max_freq / wf_max_freq).min(1.0);
 
                 // The waterfall draws raw FFT magnitudes, so its reference is in
                 // the same raw dB: a full-scale tone at its FFT size, or its

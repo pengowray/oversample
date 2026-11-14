@@ -72,18 +72,11 @@ pub fn apply_axis_drag(state: AppState, raw_start: f64, freq: f64, shift: bool) 
 /// Select all frequencies: set BandFF range to 0..Nyquist and enable HFR.
 /// Used by double-click / double-tap on the band gutter.
 pub fn select_all_frequencies(state: AppState) {
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    let file_max_freq = if is_mic_active && crate::canvas::live_waterfall::is_active() {
-        crate::canvas::live_waterfall::max_freq()
-    } else {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        idx.and_then(|i| files.get(i))
-            .map(|f| f.spectrogram.max_freq)
-            .unwrap_or(96_000.0)
-    };
-    state.set_band_ff_range(0.0, file_max_freq);
+    // The Nyquist frequency of what the view draws: the live waterfall's on
+    // the spectrogram while listening, the selected file's on the waveform
+    // and the dot plot.
+    let nyquist = crate::canvas::freq_axis::view_nyquist_untracked(state).unwrap_or(96_000.0);
+    state.set_band_ff_range(0.0, nyquist);
     let stack = state.viewmode.focus_stack().get_untracked();
     if !stack.hfr_enabled() {
         state.toggle_hfr();
