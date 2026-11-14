@@ -42,8 +42,15 @@ pub struct ClosedFile {
     pub was_current: bool,
     /// It was in the multi-select (`timeline.selected_file_indices`).
     pub was_selected: bool,
+    /// The ids of the other files in the multi-select: the multi-select that
+    /// the close left. Undo adds the file back to the multi-select only if it
+    /// is still this one (see [`undo_reselects`]).
+    pub selection_left: Vec<u64>,
     /// A timeline view was open when it closed.
     pub timeline_was_open: bool,
+    /// The timeline's multitrack track (`timeline.active_track`) when it
+    /// closed, put back if Undo brings back a timeline that the close ended.
+    pub active_track: Option<String>,
     /// The time/frequency selection, when the file was current.
     pub selection: Option<Selection>,
     /// The selected annotations, when the file was current.
@@ -105,6 +112,30 @@ pub fn selection_after_insert(sel: &mut Vec<usize>, at: usize, select: bool) {
     if select && !sel.contains(&at) {
         sel.push(at);
     }
+}
+
+/// Whether Undo makes the file current: when it was current, or when no file
+/// is current (the close emptied the list). Never while a timeline is open:
+/// in a timeline no file is current, and a current file would put its own
+/// title and frequency axis over the timeline.
+pub fn undo_makes_current(was_current: bool, any_current: bool, timeline_open: bool) -> bool {
+    !timeline_open && (was_current || !any_current)
+}
+
+/// Whether Undo puts the file back in the multi-select: only when it was in
+/// it and the multi-select now holds the same files as the close left
+/// (`left`, file ids). A plain click on a row clears the multi-select, and a
+/// file put back into a multi-select the user has since left would be
+/// highlighted on its own.
+pub fn undo_reselects(was_selected: bool, left: &[u64], now: &[u64]) -> bool {
+    if !was_selected {
+        return false;
+    }
+    let mut a = left.to_vec();
+    let mut b = now.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
 }
 
 /// Where to put a closed file back: its old index, or the end of the list if
@@ -170,15 +201,21 @@ pub fn capture(state: &AppState, i: usize) -> Option<ClosedFile> {
             });
         });
     }
+    let sel = state.timeline.selected_file_indices().get_untracked();
+    let selection_left = state.library.files().with_untracked(|files| {
+        sel.iter()
+            .filter(|&&j| j != i)
+            .filter_map(|&j| files.get(j).map(|f| f.id))
+            .collect()
+    });
     Some(ClosedFile {
         file,
         index: i,
         was_current,
-        was_selected: state
-            .timeline
-            .selected_file_indices()
-            .with_untracked(|sel| sel.contains(&i)),
+        was_selected: sel.contains(&i),
+        selection_left,
         timeline_was_open: state.timeline.active().with_untracked(|t| t.is_some()),
+        active_track: state.timeline.active_track().get_untracked(),
         selection: if was_current {
             state.interaction.selection().get_untracked()
         } else {
@@ -245,7 +282,9 @@ fn undo(state: &AppState, id: u64, from_keyboard: bool) {
         index,
         was_current,
         was_selected,
+        selection_left,
         timeline_was_open,
+        active_track,
         selection,
         selected_annotations,
     } = closed;
@@ -260,7 +299,19 @@ fn undo(state: &AppState, id: u64, from_keyboard: bool) {
     });
     let at = insert_position(index, &busy);
     let current = state.library.current_index().get_untracked();
-    let make_current = was_current || current.is_none();
+    let timeline_open = state.timeline.active().with_untracked(|t| t.is_some());
+    let make_current = undo_makes_current(was_current, current.is_some(), timeline_open);
+    let selected_now: Vec<u64> = state
+        .timeline
+        .selected_file_indices()
+        .with_untracked(|sel| {
+            state.library.files().with_untracked(|files| {
+                sel.iter()
+                    .filter_map(|&j| files.get(j).map(|f| f.id))
+                    .collect()
+            })
+        });
+    let reselect = undo_reselects(was_selected, &selection_left, &selected_now);
     // Playback belongs to the current file, as when the file was closed.
     if make_current && state.playback.is_playing().get_untracked() {
         playback::stop(state);
@@ -278,7 +329,12 @@ fn undo(state: &AppState, id: u64, from_keyboard: bool) {
             .live_file_idx()
             .set(Some(index_after_insert(l, at)));
     }
-    reconcile_after_file_inserted(state, at, was_selected, timeline_was_open);
+    reconcile_after_file_inserted(
+        state,
+        at,
+        reselect,
+        (timeline_was_open && reselect).then_some(active_track),
+    );
 
     // The file-switch Effect in app.rs restores the file's settings, scroll
     // position and focus, and clears the annotation selection. Put the
@@ -302,11 +358,15 @@ fn undo(state: &AppState, id: u64, from_keyboard: bool) {
 /// positional caches, the multi-select and the timeline. Does for an insert
 /// what `files_panel::reconcile_after_file_removed` does for a removal.
 /// `current_index` and `mic.live_file_idx` are the caller's job.
+///
+/// `select` adds the inserted file to the multi-select. `reopen_timeline`
+/// is `Some(track)` when the file was in a timeline that should come back
+/// with it, with the timeline's track when it closed.
 fn reconcile_after_file_inserted(
     state: &AppState,
     at: usize,
     select: bool,
-    timeline_was_open: bool,
+    reopen_timeline: Option<Option<String>>,
 ) {
     clear_positional_caches(state);
     state
@@ -314,9 +374,10 @@ fn reconcile_after_file_inserted(
         .selected_file_indices()
         .update(|sel| selection_after_insert(sel, at, select));
     // Timeline segments hold file indices, so rebuild it. A timeline that
-    // the close took down (fewer than 2 files left) comes back too.
+    // the close took down (fewer than 2 files left) comes back too, with the
+    // track it had.
     let open = state.timeline.active().with_untracked(|t| t.is_some());
-    if open || (timeline_was_open && select) {
+    if open || reopen_timeline.is_some() {
         let sel = state.timeline.selected_file_indices().get_untracked();
         let rebuilt = state
             .library
@@ -324,6 +385,8 @@ fn reconcile_after_file_inserted(
             .with_untracked(|files| crate::timeline::TimelineView::from_files(&sel, files));
         if rebuilt.is_none() {
             state.timeline.active_track().set(None);
+        } else if let (false, Some(track)) = (open, reopen_timeline) {
+            state.timeline.active_track().set(track);
         }
         state.timeline.active().set(rebuilt);
     }
@@ -408,6 +471,33 @@ mod tests {
         assert_eq!(index_after_remove(2, 2), None);
         assert_eq!(index_after_remove(3, 2), Some(2));
         assert_eq!(index_after_remove(1, 2), Some(1));
+    }
+
+    #[test]
+    fn undo_makes_current_only_outside_a_timeline() {
+        // It was current: it is current again.
+        assert!(undo_makes_current(true, true, false));
+        // The close emptied the list: it becomes current.
+        assert!(undo_makes_current(false, false, false));
+        // Another file is current: that file stays current.
+        assert!(!undo_makes_current(false, true, false));
+        // A timeline is open, where no file is current: none becomes current.
+        assert!(!undo_makes_current(false, false, true));
+        assert!(!undo_makes_current(true, false, true));
+    }
+
+    #[test]
+    fn undo_reselects_only_into_the_multi_select_the_close_left() {
+        // A 3-file timeline lost file 2; files 1 and 3 are still selected.
+        assert!(undo_reselects(true, &[1, 3], &[3, 1]));
+        // The user clicked a row, which cleared the multi-select.
+        assert!(!undo_reselects(true, &[1], &[]));
+        // The user made another multi-select.
+        assert!(!undo_reselects(true, &[1], &[1, 4]));
+        // It was not in the multi-select.
+        assert!(!undo_reselects(false, &[1, 3], &[1, 3]));
+        // It was the only file selected, and nothing has been selected since.
+        assert!(undo_reselects(true, &[], &[]));
     }
 
     #[test]

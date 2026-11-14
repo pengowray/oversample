@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import fs from "fs";
 import path from "path";
 
 /**
@@ -38,22 +39,21 @@ type Snap = {
   isPlaying: boolean;
   noiseReduceOn: boolean;
   heldClosedFile: string | null;
+  fileList: { name: string; overview: boolean }[];
+  currentIndex: number | null;
+  selectedFiles: string[];
+  timelineFiles: number | null;
 };
 
 function snap(page: Page): Promise<Snap> {
   return page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
 }
 
-/** Mono 16-bit WAV of a quiet tone. */
-function wav(rate: number, seconds: number, hz: number): Buffer {
-  const n = Math.round(rate * seconds);
-  const data = Buffer.alloc(n * 2);
-  for (let i = 0; i < n; i++) {
-    data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / rate) * 0.25 * 32767), i * 2);
-  }
+/** The 44-byte header of a mono 16-bit WAV with `dataLen` bytes of samples. */
+function wavHeader(rate: number, dataLen: number): Buffer {
   const h = Buffer.alloc(44);
   h.write("RIFF", 0);
-  h.writeUInt32LE(36 + data.length, 4);
+  h.writeUInt32LE(36 + dataLen, 4);
   h.write("WAVE", 8);
   h.write("fmt ", 12);
   h.writeUInt32LE(16, 16);
@@ -64,8 +64,35 @@ function wav(rate: number, seconds: number, hz: number): Buffer {
   h.writeUInt16LE(2, 32);
   h.writeUInt16LE(16, 34);
   h.write("data", 36);
-  h.writeUInt32LE(data.length, 40);
-  return Buffer.concat([h, data]);
+  h.writeUInt32LE(dataLen, 40);
+  return h;
+}
+
+function tone(rate: number, seconds: number, hz: number): Buffer {
+  const n = Math.round(rate * seconds);
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / rate) * 0.25 * 32767), i * 2);
+  }
+  return data;
+}
+
+/** Mono 16-bit WAV of a quiet tone. */
+function wav(rate: number, seconds: number, hz: number): Buffer {
+  const data = tone(rate, seconds, hz);
+  return Buffer.concat([wavHeader(rate, data.length), data]);
+}
+
+/** Writes a WAV big enough to be streamed (over 512 MB as 32-bit samples)
+ * without using the disk space: 1 s of tone, then a sparse run of zeros. */
+function bigStreamingWav(file: string): void {
+  const rate = 384_000;
+  const dataLen = rate * 350 * 2;
+  const fd = fs.openSync(file, "w");
+  const head = Buffer.concat([wavHeader(rate, dataLen), tone(rate, 1, 30_000)]);
+  fs.writeSync(fd, head, 0, head.length, 0);
+  fs.ftruncateSync(fd, 44 + dataLen);
+  fs.closeSync(fd);
 }
 
 const FILES = [
@@ -79,6 +106,8 @@ const names = (page: Page) => page.locator(".file-item .file-item-name").allText
 const row = (page: Page, name: string) => rows(page).filter({ hasText: name });
 const toast = (page: Page) => page.locator(".action-toast");
 const undo = (page: Page) => page.locator(".action-toast .action-toast-btn");
+/** The text that names the closed file. */
+const closedText = (page: Page) => page.locator(".action-toast .action-toast-text");
 
 async function start(page: Page) {
   await page.goto("/");
@@ -95,11 +124,11 @@ async function start(page: Page) {
 
 /** Opens `files` one at a time, so the list order is the order given, and
  * waits until all have loaded (a file still loading has no Undo). */
-async function openFiles(page: Page, files: typeof FILES) {
+async function openFiles(page: Page, files: typeof FILES, alreadyOpen = 0) {
   const input = page.locator('input[type="file"]').first();
   for (const [i, f] of files.entries()) {
     await input.setInputFiles([{ ...f, mimeType: "audio/wav" }]);
-    await expect(rows(page)).toHaveCount(i + 1, { timeout: 30_000 });
+    await expect(rows(page)).toHaveCount(alreadyOpen + i + 1, { timeout: 30_000 });
   }
   await expect(page.locator(".file-item-loading")).toHaveCount(0, { timeout: 30_000 });
 }
@@ -165,6 +194,19 @@ async function startListening(page: Page) {
 }
 
 const unsavedRows = (page: Page) => rows(page).filter({ has: page.locator(".file-unsaved-asterisk") });
+
+/** The file names in list order (the order of `library.files`), which the
+ * file list's sort can hide. */
+async function fileList(page: Page): Promise<string[]> {
+  return (await snap(page)).fileList.map((f) => f.name);
+}
+
+/** Every file the app still has: open, or closed and held for Undo. */
+async function openOrHeld(page: Page): Promise<string[]> {
+  const s = await snap(page);
+  const held = (s as unknown as { heldClosedFiles?: string[] }).heldClosedFiles ?? (s.heldClosedFile ? [s.heldClosedFile] : []);
+  return [...s.fileList.map((f) => f.name), ...held].sort();
+}
 
 async function makeCurrent(page: Page, name: string) {
   await row(page, name).locator(".file-item-name").click();
@@ -415,6 +457,213 @@ test.describe("Undo after closing a file", () => {
   });
 });
 
+/** Records about a second, then stops recording and listening, so the
+ * recording is an unsaved file in the list. Returns its name. */
+async function recordUnsaved(page: Page): Promise<string> {
+  await startListening(page);
+  const record = page.locator('button[title="Record"]').first();
+  await record.click();
+  await expect.poll(async () => (await snap(page)).recording, { timeout: 10_000 }).toBe(true);
+  await page.waitForTimeout(1000);
+  await record.click();
+  await expect.poll(async () => (await snap(page)).recording, { timeout: 10_000 }).toBe(false);
+  if ((await snap(page)).listening) {
+    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await expect.poll(async () => (await snap(page)).listening, { timeout: 10_000 }).toBe(false);
+  }
+  await expect(unsavedRows(page)).toHaveCount(1, { timeout: 10_000 });
+  return ((await unsavedRows(page).locator(".file-item-name").textContent()) ?? "").replace(/^\*/, "").trim();
+}
+
+/** Turns on projects, makes a project of the open files and opens a
+ * timeline of the files named, then goes back to the Files tab. */
+async function openTimeline(page: Page, members: string[]) {
+  const left = page.locator(".sidebar:not(.right-sidebar)");
+  await left.locator("[title*='ettings']").first().click();
+  await page.locator(".setting-row", { hasText: "Enable projects" }).locator("input").check();
+  await left.locator("button", { hasText: "Project" }).first().click();
+  await page.locator("button", { hasText: "Create project" }).click();
+  const items = page.locator(".project-file-item");
+  await expect(items.first()).toBeVisible({ timeout: 10_000 });
+  await items.filter({ hasText: members[0] }).click();
+  for (const m of members.slice(1)) {
+    await items.filter({ hasText: m }).click({ modifiers: ["Control"] });
+  }
+  await page.locator("button", { hasText: "Create Timeline" }).click();
+  await expect.poll(async () => (await snap(page)).timelineFiles).toBe(members.length);
+  await left.locator("button", { hasText: "Files" }).first().click();
+  await expect(rows(page).first()).toBeVisible();
+}
+
+/** The element at the middle of `box`, as tag.class. */
+function hitAt(page: Page, box: { x: number; y: number; width: number; height: number }) {
+  return page.evaluate(([x, y]) => {
+    const e = document.elementFromPoint(x, y);
+    return e ? `${e.tagName}.${e.className}` : null;
+  }, [box.x + box.width / 2, box.y + box.height / 2]);
+}
+
+test.describe("Undo after closing a file: edge cases", () => {
+  test("Undo in a timeline leaves the timeline on screen and no file current", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES);
+    await openTimeline(page, ["kestrel.wav", "moth.wav", "owl.wav"]);
+    expect((await snap(page)).currentIndex).toBeNull();
+
+    await row(page, "moth.wav").locator(".file-item-close").click();
+    await expect.poll(async () => (await snap(page)).timelineFiles).toBe(2);
+    await undo(page).click();
+    await expect.poll(async () => (await snap(page)).timelineFiles).toBe(3);
+    const after = await snap(page);
+    expect(after.currentIndex).toBeNull();
+    expect(after.selectedFiles.sort()).toEqual(["kestrel.wav", "moth.wav", "owl.wav"]);
+    await expect(page.locator(".file-item.active")).toHaveCount(0);
+  });
+
+  test("Undo brings back a timeline that the close ended", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES);
+    await openTimeline(page, ["kestrel.wav", "moth.wav"]);
+
+    await row(page, "kestrel.wav").locator(".file-item-close").click();
+    await expect.poll(async () => (await snap(page)).timelineFiles).toBeNull();
+    await undo(page).click();
+    await expect.poll(async () => (await snap(page)).timelineFiles).toBe(2);
+    expect((await snap(page)).selectedFiles.sort()).toEqual(["kestrel.wav", "moth.wav"]);
+  });
+
+  test("Undo does not select the file again after the user left the multi-select", async ({ page }) => {
+    await start(page);
+    await openFiles(page, FILES);
+    await openTimeline(page, ["kestrel.wav", "moth.wav"]);
+
+    await row(page, "kestrel.wav").locator(".file-item-close").click();
+    await expect.poll(async () => (await snap(page)).timelineFiles).toBeNull();
+    // A plain click on a row leaves the multi-select.
+    await row(page, "owl.wav").locator(".file-item-name").click();
+    await expect(row(page, "owl.wav")).toHaveClass(/active/);
+    await undo(page).click();
+    await expect(rows(page)).toHaveCount(3);
+    const after = await snap(page);
+    expect(after.selectedFiles).toEqual([]);
+    expect(after.timelineFiles).toBeNull();
+    await expect(page.locator(".file-item.selected")).toHaveCount(0);
+    await expect(row(page, "owl.wav")).toHaveClass(/active/);
+  });
+
+  test("Undo puts the file back at its old place in the list, whatever the sort", async ({ page }) => {
+    await start(page);
+    await openFiles(page, [FILES[2], FILES[0], FILES[1]]);
+    await page.locator(".file-sort-select").selectOption("Name");
+    expect(await names(page)).toEqual(["kestrel.wav", "moth.wav", "owl.wav"]);
+    expect(await fileList(page)).toEqual(["owl.wav", "kestrel.wav", "moth.wav"]);
+
+    await row(page, "kestrel.wav").locator(".file-item-close").click();
+    await expect(rows(page)).toHaveCount(2);
+    await undo(page).click();
+    await expect(rows(page)).toHaveCount(3);
+    expect(await fileList(page)).toEqual(["owl.wav", "kestrel.wav", "moth.wav"]);
+    expect(await names(page)).toEqual(["kestrel.wav", "moth.wav", "owl.wav"]);
+  });
+
+  test("a streaming file closed and put back still gets its overview", async ({ page }, info) => {
+    test.fail(); // Fixed in a later commit.
+    test.setTimeout(120_000);
+    const big = info.outputPath("big-streaming.wav");
+    bigStreamingWav(big);
+    await start(page);
+    const input = page.locator('input[type="file"]').first();
+    await input.setInputFiles(big);
+    await expect(row(page, "big-streaming.wav")).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.locator(".file-item-loading")).toHaveCount(0, { timeout: 60_000 });
+    // Open a small file at once, so it becomes the current file. The big
+    // file's overview is built only while it is the current file, so it waits.
+    await input.setInputFiles([{ ...FILES[0], mimeType: "audio/wav" }]);
+    await expect(row(page, "kestrel.wav")).toHaveClass(/active/, { timeout: 30_000 });
+    const overview = async () => (await snap(page)).fileList.find((f) => f.name === "big-streaming.wav")?.overview;
+    expect(await overview()).toBe(false);
+
+    await row(page, "big-streaming.wav").locator(".file-item-close").click();
+    await page.waitForTimeout(1500);
+    await undo(page).click();
+    await makeCurrent(page, "big-streaming.wav");
+    await expect.poll(overview, { timeout: 30_000 }).toBe(true);
+  });
+
+  test("closing another file keeps an unsaved recording for Undo", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    test.setTimeout(90_000);
+    await start(page);
+    const rec = await recordUnsaved(page);
+    await openFiles(page, FILES.slice(0, 1), 1);
+
+    await unsavedRows(page).locator(".file-item-close").click();
+    await row(page, "kestrel.wav").locator(".file-item-close").click();
+    await expect(rows(page)).toHaveCount(0);
+    expect(await openOrHeld(page)).toEqual([rec, "kestrel.wav"].sort());
+  });
+
+  test("two quick clicks on an unsaved recording's × close only the recording", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    test.setTimeout(90_000);
+    await start(page);
+    const rec = await recordUnsaved(page);
+    await openFiles(page, FILES.slice(0, 2), 1);
+    const box = (await unsavedRows(page).locator(".file-item-close").boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(150);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(600);
+    expect(await names(page)).toEqual(["kestrel.wav", "moth.wav"]);
+    expect(await openOrHeld(page)).toEqual([rec, "kestrel.wav", "moth.wav"].sort());
+  });
+
+  test("a double-click on a file's × closes only that file", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    await start(page);
+    await openFiles(page, FILES);
+    const box = (await row(page, "kestrel.wav").locator(".file-item-close").boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(600);
+    expect(await names(page)).toEqual(["moth.wav", "owl.wav"]);
+  });
+
+  test("a double-click on Undo leaves the file and the view as Undo put them back", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    await start(page);
+    await openFiles(page, FILES);
+    await makeCurrent(page, "owl.wav");
+    for (let i = 0; i < 10; i++) await wheel(page, -120, { ctrl: true });
+    await wheel(page, 300);
+    await expect.poll(async () => (await snap(page)).scrollOffset).toBeGreaterThan(0.05);
+    const before = await snap(page);
+
+    await row(page, "owl.wav").locator(".file-item-close").click();
+    await expect(rows(page)).toHaveCount(2);
+    // Wait out the time in which a click on the new Undo counts as the
+    // second click of a double-click on the ×.
+    await page.waitForTimeout(700);
+    const box = (await undo(page).boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(600);
+    expect(await names(page)).toEqual(["kestrel.wav", "moth.wav", "owl.wav"]);
+    await expect(row(page, "owl.wav")).toHaveClass(/active/);
+    expect((await snap(page)).scrollOffset).toBeCloseTo(before.scrollOffset, 6);
+  });
+
+  test("Escape on Undo gives keyboard focus to the next file's ×", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    await start(page);
+    await openFiles(page, FILES);
+    await row(page, "moth.wav").locator(".file-item-close").focus();
+    await page.keyboard.press("Enter");
+    await expect(undo(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(undo(page)).toHaveCount(0);
+    await expect(row(page, "owl.wav").locator(".file-item-close")).toBeFocused();
+  });
+});
+
 test.describe("Undo after closing a file, on a phone", () => {
   test.use({
     viewport: { width: 375, height: 812 },
@@ -422,6 +671,33 @@ test.describe("Undo after closing a file, on a phone", () => {
     hasTouch: true,
     userAgent:
       "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36",
+  });
+
+  test("a tap on the closed file's text does not stop the Undo timer", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    await start(page);
+    await openFiles(page, FILES.slice(0, 2));
+    await row(page, "kestrel.wav").locator(".file-item-close").tap();
+    await closedText(page).tap();
+    // 10 s, plus time for the timer's 250 ms steps.
+    await expect(undo(page)).toHaveCount(0, { timeout: 12_500 });
+    expect(await openOrHeld(page)).toEqual(["moth.wav"]);
+  });
+
+  test("the settings button stays usable after a close", async ({ page }) => {
+    test.fail(); // Fixed in a later commit.
+    await start(page);
+    await openFiles(page, FILES.slice(0, 2));
+    await row(page, "kestrel.wav").locator(".file-item-close").tap();
+    await expect(undo(page)).toBeVisible();
+    const gear = page.locator(".sidebar:not(.right-sidebar) [title*='ettings']").first();
+    const hit = await hitAt(page, (await gear.boundingBox())!);
+    expect(hit).not.toMatch(/toast/);
+    expect(await gear.evaluate((g, h) => {
+      const [x, y] = h as number[];
+      const e = document.elementFromPoint(x, y);
+      return !!e && (g === e || g.contains(e));
+    }, await gear.boundingBox().then((b) => [b!.x + b!.width / 2, b!.y + b!.height / 2]))).toBe(true);
   });
 
   test("tapping Undo or Dismiss leaves the file list open", async ({ page }) => {
