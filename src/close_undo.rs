@@ -68,6 +68,31 @@ pub fn held_name() -> Option<String> {
     HELD.with(|h| h.borrow().as_ref().map(|c| c.file.name.clone()))
 }
 
+/// True while file `id` is closed and held for Undo.
+pub fn is_held(id: u64) -> bool {
+    HELD.with(|h| h.borrow().as_ref().map(|c| c.file.id) == Some(id))
+}
+
+/// The list index of file `id`. While the file is closed but held for Undo,
+/// this waits (checking every 500 ms) until Undo puts it back or the file is
+/// let go. `None` once the file is closed for good.
+///
+/// For background jobs that work on one file: streaming decode, the overview
+/// image, the annotation sidecar load. A job that ended when its file closed
+/// would leave the file without that work after Undo, since nothing starts
+/// the job again.
+pub async fn file_index_or_wait(state: &AppState, id: u64) -> Option<usize> {
+    loop {
+        if let Some(i) = state.file_idx_for_id(id) {
+            return Some(i);
+        }
+        if !is_held(id) {
+            return None;
+        }
+        crate::web_util::sleep_ms(500).await;
+    }
+}
+
 // ── Index arithmetic ─────────────────────────────────────────────────────────
 // Pure functions, so they can be unit tested. `files_panel::remove_file_at`
 // and `reconcile_after_file_removed` use the removal half.

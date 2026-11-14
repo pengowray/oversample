@@ -518,6 +518,15 @@ fn load_annotations_opfs(
                     match yaml_serde::from_str::<crate::annotations::AnnotationSet>(&yaml) {
                         Ok(loaded) => {
                             loaded.warn_if_future_version();
+                            // A file closed during the load and held for
+                            // Undo gets its annotations when Undo puts it
+                            // back, so wait for that.
+                            if crate::close_undo::file_index_or_wait(&state, file_id)
+                                .await
+                                .is_none()
+                            {
+                                return;
+                            }
                             let already_has =
                                 state.annotations.store().get_untracked().contains(file_id);
                             if !already_has {
@@ -570,7 +579,8 @@ fn load_annotations_tauri(
             None
         };
         if sidecar_yaml.is_some() {
-            if let Some(idx) = state.file_idx_for_id(file_id) {
+            // Waits while the file is closed and held for Undo.
+            if let Some(idx) = crate::close_undo::file_index_or_wait(&state, file_id).await {
                 state.library.files().update(|files| {
                     if let Some(f) = files.get_mut(idx) {
                         f.had_sidecar = true;
@@ -646,6 +656,14 @@ fn load_annotations_tauri(
         };
 
         if let Some(loaded) = winner {
+            // A file closed during the load and held for Undo gets its
+            // annotations when Undo puts it back, so wait for that.
+            if crate::close_undo::file_index_or_wait(&state, file_id)
+                .await
+                .is_none()
+            {
+                return;
+            }
             apply_loaded_sidecar(state, file_id, loaded);
             log::debug!("Tauri loaded annotations for file id {file_id} (resave={needs_resave})");
             // Promote to the primary central key when we loaded from the sidecar

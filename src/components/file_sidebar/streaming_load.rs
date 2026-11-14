@@ -6,6 +6,7 @@ use crate::audio::streaming_source::{
     read_blob_range, FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingMp3Source,
     StreamingOggSource, StreamingWavSource,
 };
+use crate::close_undo::file_index_or_wait;
 use crate::dsp::fft::compute_preview;
 use crate::state::store_fields::*;
 use crate::state::{AppState, FileSettings, LoadedFile};
@@ -794,8 +795,8 @@ async fn background_flac_decode(
     sleep_ms(200).await;
 
     while !source.is_fully_decoded() {
-        // Still loaded?
-        if state.file_idx_for_id(expected_id).is_none() {
+        // Still loaded? (Waits while the file is closed and held for Undo.)
+        if file_index_or_wait(&state, expected_id).await.is_none() {
             return;
         }
 
@@ -1146,8 +1147,9 @@ async fn background_mp3_decode(
     let mut last_tile_scheduled: Option<usize> = None;
 
     while !source.is_fully_decoded() {
-        // Re-resolve our index by id (used below for tile scheduling).
-        let Some(file_index) = state.file_idx_for_id(expected_id) else {
+        // Re-resolve our index by id (used below for tile scheduling). Waits
+        // while the file is closed and held for Undo.
+        let Some(file_index) = file_index_or_wait(&state, expected_id).await else {
             return;
         };
 
@@ -1188,6 +1190,9 @@ async fn background_mp3_decode(
     // Length was a bitrate estimate until decode reached EOF — reconcile the
     // cached duration + spectrogram width to the true frame count (lows #8/#12).
     use crate::audio::source::AudioSource;
+    if file_index_or_wait(&state, expected_id).await.is_none() {
+        return;
+    }
     reconcile_streaming_length(
         &state,
         expected_id,
@@ -1504,8 +1509,8 @@ async fn background_ogg_decode(
     sleep_ms(200).await;
 
     while !source.is_fully_decoded() {
-        // Still loaded?
-        if state.file_idx_for_id(expected_id).is_none() {
+        // Still loaded? (Waits while the file is closed and held for Undo.)
+        if file_index_or_wait(&state, expected_id).await.is_none() {
             return;
         }
 
@@ -1530,6 +1535,9 @@ async fn background_ogg_decode(
     // Length was a bitrate estimate until decode reached EOF — reconcile the
     // cached duration + spectrogram width to the true frame count (lows #8/#12).
     use crate::audio::source::AudioSource;
+    if file_index_or_wait(&state, expected_id).await.is_none() {
+        return;
+    }
     reconcile_streaming_length(
         &state,
         expected_id,
@@ -1570,7 +1578,7 @@ pub(crate) async fn build_streaming_overview(
     // Initial delay — let the UI settle after loading
     sleep_ms(500).await;
 
-    let Some(file_index) = state.file_idx_for_id(expected_id) else {
+    let Some(file_index) = file_index_or_wait(&state, expected_id).await else {
         return;
     };
     let file = match state
@@ -1637,8 +1645,9 @@ pub(crate) async fn build_streaming_overview(
 
     let mut col = 0;
     while col < n_cols {
-        // Re-resolve our index by id (the file can be closed or shift mid-build).
-        let Some(file_index) = state.file_idx_for_id(expected_id) else {
+        // Re-resolve our index by id (the file can be closed or shift
+        // mid-build). Waits while the file is closed and held for Undo.
+        let Some(file_index) = file_index_or_wait(&state, expected_id).await else {
             return;
         };
 
@@ -1752,7 +1761,7 @@ pub(crate) async fn build_streaming_overview(
     };
 
     // Update the file's overview image (re-resolve by id).
-    let Some(file_index) = state.file_idx_for_id(expected_id) else {
+    let Some(file_index) = file_index_or_wait(&state, expected_id).await else {
         return;
     };
     state.library.files().update(|files| {
@@ -2198,8 +2207,9 @@ async fn background_m4a_decode(
     let mut bg_cursor: u64 = source.decode_frame_cursor_value();
 
     while bg_cursor < total_frames && !source.is_fully_decoded() {
-        // Re-resolve our index by id (used below for tile scheduling).
-        let Some(file_index) = state.file_idx_for_id(expected_id) else {
+        // Re-resolve our index by id (used below for tile scheduling). Waits
+        // while the file is closed and held for Undo.
+        let Some(file_index) = file_index_or_wait(&state, expected_id).await else {
             return;
         };
 

@@ -567,7 +567,6 @@ test.describe("Undo after closing a file: edge cases", () => {
   });
 
   test("a streaming file closed and put back still gets its overview", async ({ page }, info) => {
-    test.fail(); // Fixed in a later commit.
     test.setTimeout(120_000);
     const big = info.outputPath("big-streaming.wav");
     bigStreamingWav(big);
