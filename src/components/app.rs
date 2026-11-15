@@ -950,6 +950,14 @@ pub fn App() -> impl IntoView {
     let state_kb = state;
     let handler =
         Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+            // Escape closes an open settings menu (a view button's or the
+            // tool button's panel), also while one of its selects has focus,
+            // as Escape closes the app's other menus.
+            if ev.key() == "Escape" && state_kb.panels.layer_panel_open().get_untracked().is_some()
+            {
+                state_kb.panels.layer_panel_open().set(None);
+                return;
+            }
             // Ignore if focus is on an input/select/textarea
             if let Some(target) = ev.target() {
                 if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
