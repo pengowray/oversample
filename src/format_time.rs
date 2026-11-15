@@ -14,6 +14,9 @@
 /// over- or under-specified.  `use_ms` forces millisecond notation for
 /// sub-second values (should be true only when the max visible time ≤ 100 ms).
 pub fn format_time_label(seconds: f64, interval: f64, use_ms: bool) -> String {
+    // A tick at the start of a view scrolled a little before 0 s is at -0.0
+    // (`ceil` of a small negative number), which formats as "-0s".
+    let seconds = seconds + 0.0;
     let abs = seconds.abs();
 
     if abs < 1.0 {
@@ -333,5 +336,16 @@ mod tests {
         assert_eq!(format_relative_label(0.9996, 0.001), "+1 s");
         assert_eq!(format_relative_label(0.0, 0.1), "");
         assert_eq!(format_time_label(0.05, 0.01, true), "50 ms");
+    }
+
+    #[test]
+    fn a_tick_at_minus_zero_reads_0s() {
+        let first_tick = (-0.07_f64 / 0.5).ceil() * 0.5;
+        assert_eq!(
+            format_time_label(first_tick, 0.5, false),
+            format_time_label(0.0, 0.5, false)
+        );
+        assert!(!format_time_label(-0.0, 1.0, false).starts_with('-'));
+        assert!(!format_time_label(-0.0, 0.01, true).starts_with('-'));
     }
 }
