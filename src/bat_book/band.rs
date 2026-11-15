@@ -162,12 +162,6 @@ pub fn entry_range(entry: &BatBookEntry) -> Option<FocusRange> {
     (entry.freq_lo_hz > 0.0 && r.is_active()).then_some(r)
 }
 
-/// The bat book id of the species a file is labelled with (from its site
-/// metadata or GUANO).
-pub fn file_species_id(file: &LoadedFile, favourites: &[BatBookRegion]) -> Option<String> {
-    auto_resolve::resolve_auto(Some(file), favourites).matched_species_id
-}
-
 /// The species a file is labelled with (from its site metadata or GUANO) and
 /// its call range, from the bat book the file's region resolves to, or any
 /// book. `nyquist` is the file's highest frequency.
