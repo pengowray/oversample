@@ -5390,8 +5390,7 @@ a.open-link-btn {
 
 /* A toast is one line when it fits and wraps when it is wider than the
    window less a 16px margin each side, so a long toast stays readable on a
-   phone ("Band not set for 22–55 kHz: only 22–22.05 kHz of this range is in
-   this recording" was cut off at both edges). max-content keeps a short
+   phone instead of being cut off at both edges. max-content keeps a short
    toast on one line: the container's left edge is the page's middle, which
    would otherwise leave it half the page to wrap in. */
 .app-toast-container {

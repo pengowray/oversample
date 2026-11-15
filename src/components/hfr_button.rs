@@ -72,34 +72,28 @@ fn clear_band(state: AppState) {
     state.panels.layer_panel_open().set(None);
 }
 
-/// Subscribes the calling view to the current file and its metadata, which
+/// Subscribes the calling memo to the current file and its metadata, which
 /// give the recording's highest frequency and its species.
 ///
-/// The Band presets rows are built in closures that read state untracked
-/// (the bat book's own code calls the same functions right after it changes
-/// the selection), so without this the rows kept the values they had when the
-/// menu opened, while a click on a bat book chip changed the selection under
-/// the open menu.
+/// The Band presets rows and the Range button's label read the file through
+/// memos that call this. The file list changes many times a second while
+/// recording or listening, and a memo passes a change on only when its value
+/// changes, so the rows are rebuilt only when what they show changes.
 fn track_file(state: AppState) {
     state.library.current_index().track();
     state.library.files().track();
 }
 
-/// [`track_file`], and the bat book's selection and the books it is looked up
-/// in.
-fn track_species(state: AppState) {
-    track_file(state);
-    state.bat_book.favourites().track();
-    state.bat_book.selected_ids().track();
-    state.bat_book.region().track();
-}
-
 /// The species the current file is labelled with, set against the
 /// current highest frequency.
 fn file_species_band(state: AppState) -> Option<SpeciesBand> {
+    file_species_band_in(state, nyquist_for_current(state))
+}
+
+/// [`file_species_band`] for a file whose highest frequency is `nyquist`.
+fn file_species_band_in(state: AppState, nyquist: f64) -> Option<SpeciesBand> {
     let idx = state.library.current_index().get_untracked()?;
     let favourites = state.bat_book.favourites().get_untracked();
-    let nyquist = nyquist_for_current(state);
     state
         .library
         .files()
@@ -228,9 +222,68 @@ fn band_selected(state: AppState, lo: f64, hi: f64) -> bool {
     (clo - lo).abs() < 50.0 && (chi - hi).abs() < 50.0
 }
 
+/// The two species rows of Band presets: the recording's own species and
+/// the bat book's selection. A component, so its memos exist only while the
+/// menu is open.
+///
+/// The rows read state untracked (the bat book's own code calls the same
+/// functions right after it changes the selection), so the memos subscribe
+/// them. Without that the rows kept the values they had when the menu
+/// opened, while a click on a bat book chip changed the selection under the
+/// open menu.
+#[component]
+fn SpeciesRows(top_hz: Memo<f64>) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let file_species = Memo::new(move |_| {
+        let nyquist = top_hz.get();
+        track_file(state);
+        state.bat_book.favourites().track();
+        file_species_band_in(state, nyquist)
+    });
+    let selected = Memo::new(move |_| {
+        let nyquist = top_hz.get();
+        state.bat_book.selected_ids().track();
+        state.bat_book.region().track();
+        band::selection(state, nyquist)
+    });
+    view! {
+        // ── File species (auto-matched from metadata) ──
+        {move || {
+            let species = file_species.get();
+            let source = species.as_ref().and_then(|_| file_species_source(state));
+            species_row(state, species, source, "Bat book: file species", file_species_band)
+        }}
+
+        // ── Bat book selection (current page) ──
+        // Left out when the selection is the recording's own species, which
+        // the bat book selects when it opens: the row above already has that
+        // species, with the same range and note.
+        {move || {
+            let species = selected.get();
+            let file_ids = file_species.with(|f| f.as_ref().map(|f| f.ids.clone()));
+            if species.as_ref().is_some_and(|s| Some(&s.ids) == file_ids.as_ref()) {
+                return None;
+            }
+            let source = species.as_ref().map(|_| "Bat book: current page".to_string());
+            Some(species_row(
+                state,
+                species,
+                source,
+                "Bat book: selected species",
+                selected_species_band,
+            ))
+        }}
+    }
+}
+
 #[component]
 pub fn RangeButton() -> impl IntoView {
     let state = expect_context::<AppState>();
+    // The recording's highest frequency, for the label and the menu.
+    let top_hz = Memo::new(move |_| {
+        track_file(state);
+        nyquist_for_current(state)
+    });
 
     let is_open = Signal::derive(move || {
         state.panels.layer_panel_open().get() == Some(LayerPanel::BandPresets)
@@ -263,8 +316,7 @@ pub fn RangeButton() -> impl IntoView {
             // A band that ends at the recording's highest frequency ends
             // where Band presets' All row says the recording does: 22.05 kHz
             // for a 44.1 kHz file, not 22.1 kHz.
-            track_file(state);
-            let hi_text = if (hi - nyquist_for_current(state)).abs() < 1.0 {
+            let hi_text = if (hi - top_hz.get()).abs() < 1.0 {
                 crate::format_units::khz_value(hi.round() as i64, 3)
             } else {
                 fmt_khz(hi)
@@ -316,39 +368,9 @@ pub fn RangeButton() -> impl IntoView {
                         let nyq = nyquist_for_current(state);
                         apply_band(state, 0.0, nyq);
                     }
-                >{move || {
-                    track_file(state);
-                    format!("All ({})", band::range_text(FocusRange::new(0.0, nyquist_for_current(state))))
-                }}</button>
+                >{move || format!("All ({})", band::range_text(FocusRange::new(0.0, top_hz.get())))}</button>
 
-                // ── File species (auto-matched from metadata) ──
-                {move || {
-                    track_species(state);
-                    let species = file_species_band(state);
-                    let source = species.as_ref().and_then(|_| file_species_source(state));
-                    species_row(state, species, source, "Bat book: file species", file_species_band)
-                }}
-
-                // ── Bat book selection (current page) ──
-                // Left out when the selection is the recording's own species,
-                // which the bat book selects when it opens: the row above
-                // already has that species, with the same range and note.
-                {move || {
-                    track_species(state);
-                    let species = selected_species_band(state);
-                    let file_ids = file_species_band(state).map(|f| f.ids);
-                    if species.as_ref().is_some_and(|s| Some(&s.ids) == file_ids.as_ref()) {
-                        return None;
-                    }
-                    let source = species.as_ref().map(|_| "Bat book: current page".to_string());
-                    Some(species_row(
-                        state,
-                        species,
-                        source,
-                        "Bat book: selected species",
-                        selected_species_band,
-                    ))
-                }}
+                <SpeciesRows top_hz=top_hz/>
 
                 // ── Selection / annotation / focus ──
                 {move || {
@@ -391,8 +413,7 @@ pub fn RangeButton() -> impl IntoView {
                 // file the lowest bat frequency is above the file, and on a
                 // 33 kHz file only 500 Hz of the range is left.
                 {move || {
-                    track_file(state);
-                    let nyquist = nyquist_for_current(state);
+                    let nyquist = top_hz.get();
                     let range = FocusRange::lowest_bat_band(state.lowest_bat_hz() as f64);
                     let band = range.usable_in(nyquist);
                     let disabled = band.is_none();

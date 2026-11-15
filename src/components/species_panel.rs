@@ -772,14 +772,26 @@ pub fn SpeciesCalls(canvas_ref: NodeRef<leptos::html::Canvas>) -> impl IntoView 
     // band and the species' Band presets row is off. It is the only place the
     // bat book's automatic band says why it set none. It needs no drawing, so
     // species without a call sketch get it too.
+    //
+    // The recording's highest frequency is a memo of its own: the file list
+    // changes many times a second while recording, and the note needs
+    // working out again only when the highest frequency changes. Memos are
+    // read lazily, so neither runs while the panel is closed.
+    let top_hz = Memo::new(move |_| {
+        state.library.current_index().track();
+        state.library.files().track();
+        crate::components::hfr_button::nyquist_for_current(state)
+    });
     let recording_note = Memo::new(move |_| {
         let s = shown.get()?;
         let range = band::entry_range(&s.entry)?;
-        state.library.current_index().track();
-        state.library.files().track();
-        let nyquist = crate::components::hfr_button::nyquist_for_current(state);
-        band::SpeciesBand::new(s.entry.name, vec![s.entry.id.to_string()], range, nyquist)
-            .panel_note()
+        band::SpeciesBand::new(
+            s.entry.name,
+            vec![s.entry.id.to_string()],
+            range,
+            top_hz.get(),
+        )
+        .panel_note()
     });
 
     // One warning at a time: when the calls are outside the frequency range,

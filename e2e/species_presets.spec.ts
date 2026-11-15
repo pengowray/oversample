@@ -578,7 +578,7 @@ test.describe("Bat book automatic band", () => {
     await expect(panelNote(page)).toHaveCount(0);
   });
 
-  test("switching files gives the same band as selecting the species on that file", async ({
+  test("switching files sets the bat book's band again for the new file", async ({
     page,
   }) => {
     // Myotis fimbriatus at 384 kHz: the bat book turns HFR on at 35-80 kHz.
