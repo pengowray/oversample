@@ -19,7 +19,7 @@ import { pinch } from "./touch";
 
 const SHOT_DIR = process.env.FREQ_STRIP_SHOT_DIR;
 
-// Live listening reads Chromium's fake microphone: the chirp that
+// The listening test reads Chromium's fake microphone: the chirp that
 // global-setup writes. The other tests do not use the microphone.
 const fakeAudio = path.resolve(process.cwd(), "e2e", "fixtures", "fake-audio.wav");
 test.use({
@@ -286,15 +286,15 @@ async function checkSameScale(page: Page, tones: number[], opts: { channel?: "lu
   return { lo, hi, plot, strip };
 }
 
-/** Shift+wheel over the view at the height of `freq`, `ticks` steps in. */
-async function shiftWheel(page: Page, sel: string, xFrac: number, freq: number, ticks: number) {
+/** Shift+wheel over `sel` at the height of `freq`, `ticks` steps in (or out with `dir` 100). */
+async function shiftWheel(page: Page, sel: string, xFrac: number, freq: number, ticks: number, dir = -100) {
   const s = await snap(page);
   const r = await rect(page, sel);
   const y = r.top + yOf(freq, s.displayFreqLo, s.displayFreqHi, r.height);
   await page.mouse.move(r.left + r.width * xFrac, y);
   await page.keyboard.down("Shift");
   for (let i = 0; i < ticks; i++) {
-    await page.mouse.wheel(0, -100);
+    await page.mouse.wheel(0, dir);
     await page.waitForTimeout(30);
   }
   await page.keyboard.up("Shift");
@@ -408,6 +408,57 @@ test.describe("frequency strip scale (desktop)", () => {
     expect([d.lo, d.hi]).toEqual([zoomed.displayFreqLo, zoomed.displayFreqHi]);
     await shot(page, "48k-dots-zoomed.png");
   });
+
+  test("XForm's resampling: strip matches the resampled picture, zoomed, and after XForm is turned off", async ({ page }) => {
+    const tones = [10_000, 20_000, 60_000];
+    await openWav(page, 192_000, tones);
+    await page.locator(".view-bar").getByText("XForm").first().click();
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBeLessThan(96_000);
+    const top = (await snap(page)).displayFreqHi;
+    await expectSameScale(page, tones, { label: "XForm unzoomed" });
+    await shiftWheel(page, PLOT, 0.5, 10_000, 4);
+    const z = await expectSameScale(page, tones, { label: "XForm zoomed" });
+    expect(z.hi).toBeLessThanOrEqual(top);
+    await shot(page, "192k-xform-zoomed.png");
+    // Zooming all the way out under XForm stores "not zoomed", so turning
+    // XForm off shows the whole file, not 0 to the resampled top.
+    await shiftWheel(page, PLOT, 0.5, 10_000, 20, 100);
+    await expect.poll(async () => [(await snap(page)).minFreq, (await snap(page)).maxFreq]).toEqual([null, null]);
+    await page.locator(".view-bar").getByText("XForm").first().click();
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(96_000);
+    await expectSameScale(page, tones, { label: "XForm off" });
+  });
+
+  test("switching files while zoomed: each file's strip matches its own view", async ({ page }) => {
+    await openWav(page, 25_600, [2_000, 4_000, 8_000]);
+    await shiftWheel(page, PLOT, 0.3, 4_000, 6);
+    const a = await expectSameScale(page, [2_000, 4_000, 8_000], { label: "25.6 kHz zoomed" });
+    await addWav(page, 384_000, [30_000, 60_000, 120_000]);
+    await expectSameScale(page, [30_000, 60_000, 120_000], { label: "384 kHz opened" });
+    await shiftWheel(page, PLOT, 0.3, 60_000, 8);
+    const b = await expectSameScale(page, [30_000, 60_000, 120_000], { label: "384 kHz zoomed" });
+    await page.locator(".file-item", { hasText: "tones-25600" }).first().click();
+    await expect.poll(async () => (await snap(page)).fileMaxFreq).toBe(12_800);
+    const a2 = await expectSameScale(page, [2_000, 4_000, 8_000], { label: "back to 25.6 kHz" });
+    expect([a2.lo, a2.hi]).toEqual([a.lo, a.hi]);
+    await page.locator(".file-item", { hasText: "tones-384000" }).first().click();
+    await expect.poll(async () => (await snap(page)).fileMaxFreq).toBe(192_000);
+    const b2 = await expectSameScale(page, [30_000, 60_000, 120_000], { label: "back to 384 kHz" });
+    expect([b2.lo, b2.hi]).toEqual([b.lo, b.hi]);
+  });
+
+  for (const kind of ["Flow", "Resonators"]) {
+    test(`${kind}: strip matches the view, unzoomed and zoomed from the strip`, async ({ page }) => {
+      const tones = [5_000, 10_000, 20_000];
+      await openWav(page, 48_000, tones);
+      await spectrogramKind(page, kind);
+      await expectSameScale(page, tones, { label: `${kind} unzoomed` });
+      await shiftWheel(page, STRIP, 0.5, 10_000, 6);
+      const z = await expectSameScale(page, tones, { label: `${kind} zoomed` });
+      expect(z.hi - z.lo).toBeLessThan(20_000);
+      await shot(page, `48k-${kind.toLowerCase()}-zoomed.png`);
+    });
+  }
 });
 
 test.describe("frequency strip scale (phone)", () => {
@@ -464,6 +515,26 @@ function recordPlotText() {
     if (this.canvas.closest?.(".chart-stage")) drawn.push(String(text));
     return fillText.call(this, text, ...rest);
   };
+}
+
+/** Adds a WAV to the open page (no reload) and waits until it is shown. */
+async function addWav(page: Page, rate: number, tones: number[]) {
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: `tones-${rate}.wav`,
+    mimeType: "audio/wav",
+    buffer: wav(rate, 2, tones),
+  });
+  await expect.poll(async () => (await snap(page)).fileMaxFreq, { timeout: 30_000 }).toBe(rate / 2);
+}
+
+/** Picks a spectrogram kind (Flow, Resonators) from the Spectrogram button's tabs. */
+async function spectrogramKind(page: Page, label: string) {
+  await page.locator(".view-radio-group button").first().click();
+  const tab = page.locator(".view-kind-tab", { hasText: label }).first();
+  if (!(await tab.isVisible())) await page.locator(".view-radio-group button").first().click();
+  await tab.click();
+  await page.keyboard.press("Escape");
+  await expect(tab).toBeHidden();
 }
 
 /** Starts live listening and waits for the waterfall to have data. */
@@ -656,42 +727,5 @@ async function stripPinch(page: Page, startGap: number, endGap: number) {
   );
 }
 
-test.describe("frequency strip scale (live listening)", () => {
-  test.use({ viewport: { width: 1440, height: 900 } });
-
-  test("strip follows the live waterfall's range and its zoom", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-    await page.waitForFunction(
-      () => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function",
-    );
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
-    await page.waitForFunction(
-      () => {
-        const s = (window as unknown as { __oversample_test: () => { liveActive: boolean; liveTotalTime: number } }).__oversample_test();
-        return s.liveActive && s.liveTotalTime > 0.05;
-      },
-      undefined,
-      { timeout: 25_000 },
-    );
-    const strip = await rect(page, STRIP);
-    const check = async (label: string) => {
-      let s: Snap | undefined;
-      await expect(async () => {
-        s = await snap(page);
-        expect(s.displayFreqHi, `${label}: range reported`).toBeGreaterThan(0);
-        const ticks = await stripTicks(page);
-        const want = expectedTicks(s.displayFreqLo, s.displayFreqHi, strip.height);
-        expect(ticks.length, `${label}: strip ticks ${JSON.stringify(ticks.map(Math.round))} for ${s.displayFreqLo}-${s.displayFreqHi} Hz`).toBe(want.length);
-        ticks.forEach((y, i) => expect(Math.abs(y - want[i]), `${label}: tick ${i}`).toBeLessThan(1.5));
-      }).toPass({ timeout: 5_000 });
-      return s!;
-    };
-    await check("live unzoomed");
-    await shiftWheel(page, PLOT, 0.5, 3_000, 6);
-    const z = await check("live Shift+wheel");
-    expect(z.displayFreqHi - z.displayFreqLo).toBeLessThan(20_000);
-    await shot(page, "live-zoomed.png");
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
-  });
-});
+// The live waterfall's scale is checked from its pixels in freq_strip_live.spec.ts,
+// which needs its own fake microphone file.
