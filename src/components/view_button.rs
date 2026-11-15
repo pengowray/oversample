@@ -563,9 +563,11 @@ pub fn MainViewButton() -> impl IntoView {
                 view! {
                     <hr />
                     <div class="layer-panel-title">"Freq Range"</div>
+                    // 140 px, not the class's 100 px, so a zoomed range such
+                    // as "105.2 – 150.7 kHz" is not cut off.
                     <select
                         class="setting-select"
-                        style="margin: 4px 8px; width: calc(100% - 16px);"
+                        style="margin: 4px 8px; width: calc(100% - 16px); max-width: 140px;"
                         on:change=move |ev: web_sys::Event| {
                             let target = ev.target().unwrap();
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
