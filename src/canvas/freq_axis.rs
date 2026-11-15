@@ -227,6 +227,33 @@ pub fn view_range_untracked(state: AppState) -> Option<(f64, f64)> {
     untrack(|| view_range(state))
 }
 
+/// Which entry of the Freq Range list the range drawn matches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RangeEntry {
+    /// The whole picture.
+    Full,
+    /// The preset at this index: 0 Hz up to its top.
+    Preset(usize),
+    /// Any other range, such as one set with Shift+wheel or a pinch.
+    Other,
+}
+
+/// The entry of the Freq Range list for the range (lo, hi) drawn on a
+/// picture `top` Hz tall, given the presets' tops (Hz, each from 0 Hz). A
+/// preset at or above the top draws the whole picture, so that range is
+/// [`RangeEntry::Full`].
+pub fn range_entry(lo: f64, hi: f64, top: f64, preset_tops: &[f64]) -> RangeEntry {
+    if lo <= 1.0 && hi >= top - 1.0 {
+        return RangeEntry::Full;
+    }
+    if lo <= 1.0 {
+        if let Some(i) = preset_tops.iter().position(|&p| (p - hi).abs() < 100.0) {
+            return RangeEntry::Preset(i);
+        }
+    }
+    RangeEntry::Other
+}
+
 /// The smallest span (Hz) a wheel or pinch zoom shows.
 pub const MIN_ZOOM_SPAN_HZ: f64 = 500.0;
 
@@ -438,6 +465,34 @@ mod tests {
                 ..no_file
             }),
             None
+        );
+    }
+
+    /// The Freq Range list names the range drawn: the 0 to 50 kHz preset on
+    /// a 48 kHz file draws the whole file, and a Shift+wheel zoom is neither
+    /// the whole file nor a preset.
+    #[test]
+    fn the_freq_range_list_names_the_range_drawn() {
+        let presets = [20_000.0, 50_000.0, 100_000.0, 192_000.0];
+        assert_eq!(
+            range_entry(0.0, 24_000.0, 24_000.0, &presets),
+            RangeEntry::Full
+        );
+        assert_eq!(
+            range_entry(0.0, 50_000.0, 96_000.0, &presets),
+            RangeEntry::Preset(1)
+        );
+        assert_eq!(
+            range_entry(0.0, 20_000.0, 24_000.0, &presets),
+            RangeEntry::Preset(0)
+        );
+        assert_eq!(
+            range_entry(5_700.0, 16_100.0, 24_000.0, &presets),
+            RangeEntry::Other
+        );
+        assert_eq!(
+            range_entry(0.0, 12_000.0, 24_000.0, &presets),
+            RangeEntry::Other
         );
     }
 

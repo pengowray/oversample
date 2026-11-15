@@ -233,16 +233,6 @@ pub fn draw_freq_markers(
     let div_interval = crate::canvas::freq_axis::label_step(range, canvas_height);
     let divisions = crate::canvas::freq_axis::label_freqs(min_freq, max_freq, canvas_height);
 
-    // Check if top of display is nyquist
-    let is_nyquist_top = (max_freq - ms.file_max_freq).abs() < 1.0;
-    // Find topmost division for nyquist overlap check
-    let topmost_div = divisions.last().copied().unwrap_or(0.0);
-    let topmost_div_y_frac = if max_freq > min_freq {
-        (topmost_div - min_freq) / (max_freq - min_freq)
-    } else {
-        0.0
-    };
-    let hide_topmost_for_nyquist = is_nyquist_top && topmost_div_y_frac > 0.95;
     // The bottom edge of each main label drawn, so a minor label that would
     // overlap one is left out.
     let mut label_bottoms: Vec<f64> = Vec::new();
@@ -255,11 +245,6 @@ pub fn draw_freq_markers(
 
     for (div_index, &freq) in divisions.iter().enumerate() {
         let y = freq_to_y(freq, min_freq, max_freq, canvas_height);
-
-        // Skip topmost division if it would overlap nyquist marker
-        if hide_topmost_for_nyquist && freq == topmost_div && !ms.mouse_in_label_area {
-            continue;
-        }
 
         let color = freq_marker_color(freq);
 
@@ -618,37 +603,9 @@ pub fn draw_freq_markers(
         }
     }
 
-    // --- Nyquist / MAX marker ---
-    if is_nyquist_top && !ms.mouse_in_label_area {
-        let ny_y = 2.0; // just below top edge
-        let ny_khz = ms.file_max_freq / 1000.0;
-        let ny_label = if ny_khz == ny_khz.round() {
-            format!("{:.0}k MAX", ny_khz)
-        } else {
-            format!("{:.1}k MAX", ny_khz)
-        };
-        ctx.set_fill_style_str("rgba(255,255,255,0.45)");
-        ctx.set_font("10px sans-serif");
-        ctx.set_text_baseline("top");
-        let ny_text_x = if labels_on_right {
-            let m = ctx.measure_text(&ny_label).unwrap();
-            label_x - m.width()
-        } else {
-            label_x
-        };
-        let _ = ctx.fill_text(&ny_label, ny_text_x, ny_y);
-        ctx.set_stroke_style_str("rgba(255,255,255,0.3)");
-        ctx.set_line_width(1.0);
-        ctx.begin_path();
-        ctx.move_to(0.0, 0.5);
-        ctx.line_to(tick_len, 0.5);
-        ctx.stroke();
-        // Right tick
-        ctx.begin_path();
-        ctx.move_to(canvas_width - right_tick_len, 0.5);
-        ctx.line_to(canvas_width, 0.5);
-        ctx.stroke();
-    }
+    // No "24k MAX" marker at the top: the strip beside the view gives the
+    // scale with its unit, and its range bar shows when the top of the view
+    // is below the top of the recording.
 
     ctx.set_text_baseline("alphabetic"); // reset
 }

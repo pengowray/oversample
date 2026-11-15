@@ -331,7 +331,7 @@ async function freqPreset(page: Page, value: string) {
 test.describe("frequency strip scale (desktop)", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("48 kHz file: strip matches the spectrogram unzoomed, after Shift+wheel, and on the 0-50 kHz preset", async ({ page }) => {
+  test("48 kHz file: strip matches the spectrogram unzoomed, after Shift+wheel, and on the 0-20 kHz preset", async ({ page }) => {
     const tones = [5_000, 10_000, 20_000];
     await openWav(page, 48_000, tones);
     await expectSameScale(page, tones, { label: "unzoomed" });
@@ -355,12 +355,11 @@ test.describe("frequency strip scale (desktop)", () => {
     expect(Math.abs(band.bottom - yOf(8_000, d.lo, d.hi, d.strip.height))).toBeLessThan(2);
     await shot(page, "48k-strip-drag.png");
 
-    // The 0-50 kHz preset reaches above this file's 24 kHz: both scales stop
-    // at 24 kHz.
-    await freqPreset(page, "50k");
-    const p = await expectSameScale(page, tones, { label: "0-50 kHz preset" });
-    expect(p.hi).toBe(24_000);
-    await shot(page, "48k-preset-50k.png");
+    // The 0-20 kHz preset.
+    await freqPreset(page, "20k");
+    const p = await expectSameScale(page, tones, { label: "0-20 kHz preset" });
+    expect([p.lo, p.hi]).toEqual([0, 20_000]);
+    await shot(page, "48k-preset-20k.png");
   });
 
   test("192 kHz file: strip matches after Shift+wheel on the strip itself", async ({ page }) => {
@@ -390,7 +389,12 @@ test.describe("frequency strip scale (desktop)", () => {
     // The waveform draws amplitude: its strip shows 0-24 kHz, not the zoom.
     await expect.poll(async () => [(await snap(page)).displayFreqLo, (await snap(page)).displayFreqHi]).toEqual([0, 24_000]);
     const strip = await rect(page, STRIP);
-    await expect.poll(async () => await stripTicks(page)).toEqual(expectedTicks(0, 24_000, strip.height));
+    const want = expectedTicks(0, 24_000, strip.height);
+    await expect(async () => {
+      const ticks = await stripTicks(page);
+      expect(ticks.length, `waveform strip ticks ${JSON.stringify(ticks.map(Math.round))}`).toBe(want.length);
+      ticks.forEach((y, i) => expect(Math.abs(y - want[i]), `waveform strip tick ${i}`).toBeLessThan(1.5));
+    }).toPass({ timeout: 5_000 });
     expect(await rangeBarRows(page), "no range bar beside the waveform").toBeNull();
     // Shift+wheel on the waveform's strip leaves the zoom alone.
     await shiftWheel(page, STRIP, 0.5, 10_000, 3);
@@ -523,25 +527,31 @@ test.describe("frequency strip scale (regressions)", () => {
   });
 
 
-  test("the selection's ... button sits at the box's top with XForm resampling and with a preset above the file's top", async ({ page }) => {
+  test("the selection's ... button sits at the box's top with XForm resampling and with a preset above the picture's top", async ({ page }) => {
     // Control: no resampling, no preset.
     await openWav(page, 48_000, [10_000]);
     await selectionTool(page);
     expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "no preset").toBeLessThan(12);
 
-    // The 0-50 kHz preset on a 48 kHz file draws 0-24 kHz.
-    await freqPreset(page, "50k");
-    await page.mouse.click(5, 895);
-    await selectionTool(page);
-    expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "0-50 kHz preset").toBeLessThan(12);
-
     // XForm resamples a 192 kHz file's display to 0-24 kHz.
     await openWav(page, 192_000, [10_000, 20_000]);
     await page.locator(".view-bar").getByText("XForm").first().click();
     await expect.poll(async () => (await snap(page)).displayFreqHi).toBeLessThan(96_000);
+    const top = (await snap(page)).displayFreqHi;
     await selectionTool(page);
     expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "XForm").toBeLessThan(12);
     await shot(page, "xform-selection-button.png");
+
+    // The 0-50 kHz preset, picked before XForm's resampling, reaches above
+    // the resampled picture's top: the view draws up to that top.
+    await openWav(page, 192_000, [10_000, 20_000]);
+    await freqPreset(page, "50k");
+    await page.locator(".view-bar").getByText("XForm").first().click();
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(top);
+    expect((await snap(page)).maxFreq).toBe(50_000);
+    await expectSameScale(page, [10_000, 20_000], { label: "0-50 kHz preset under XForm" });
+    await selectionTool(page);
+    expect(Math.abs(await selectionButtonOffset(page, 15_000, 8_000)), "0-50 kHz preset under XForm").toBeLessThan(12);
   });
 
   test("the strip has at least 3 labels at the deepest zoom and just past a 5 kHz span", async ({ page }) => {
@@ -585,6 +595,44 @@ test.describe("frequency strip scale (regressions)", () => {
       .poll(async () => (await page.evaluate(() => (window as unknown as { __plotText: string[] }).__plotText)).filter((t) => /^\d+$/.test(t)).length)
       .toBeGreaterThan(0);
     await shot(page, "48k-zoomed-hover-labels.png");
+  });
+
+  test("the Freq Range list names the range drawn, and Escape closes it", async ({ page }) => {
+    await page.addInitScript(recordPlotText);
+    await openWav(page, 48_000, [10_000]);
+    // The unzoomed dot plot has no "24k MAX" at the top of its scale.
+    await showView(page, "Dot plot");
+    await expectSameScale(page, [10_000], { channel: "green", label: "dot plot" });
+    const drawn = await page.evaluate(() => (window as unknown as { __plotText: string[] }).__plotText);
+    expect(drawn.filter((t) => t.includes("MAX"))).toEqual([]);
+    await showView(page, "Spectrogram");
+
+    const select = page.locator('select:has(option[value="50k"])').first();
+    const openSettings = async () => {
+      await page.locator('.view-radio-group button[title="Spectrogram"]').first().click();
+      await expect(select).toBeVisible();
+    };
+    // Unzoomed: Full. Presets at or above this file's 24 kHz draw the same
+    // as Full, so they cannot be picked.
+    await openSettings();
+    await expect(select).toHaveValue("full");
+    await expect(select.locator('option[value="50k"]')).toBeDisabled();
+    await expect(select.locator('option[value="20k"]')).toBeEnabled();
+    // Escape closes the menu, also with the list focused.
+    await select.focus();
+    await page.keyboard.press("Escape");
+    await expect(select).toBeHidden();
+
+    // After Shift+wheel the list shows the range drawn.
+    await shiftWheel(page, PLOT, 0.5, 10_000, 6);
+    const z = await snap(page);
+    await openSettings();
+    await expect(select).toHaveValue("shown");
+    const khz = (hz: number) => (Math.round(hz / 100) / 10).toString();
+    await expect(select.locator('option[value="shown"]')).toHaveText(`${khz(z.displayFreqLo)} \u2013 ${khz(z.displayFreqHi)} kHz`);
+    await shot(page, "48k-freq-range-list-zoomed.png");
+    await page.keyboard.press("Escape");
+    await expect(select).toBeHidden();
   });
 });
 

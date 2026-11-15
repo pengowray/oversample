@@ -4,6 +4,7 @@
 // The spectrogram kinds (Spectrogram, Flow, Chromagram, Resonators) share the
 // first button and are tabs at the top of its menu.
 
+use crate::canvas::freq_axis::RangeEntry;
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::state::store_fields::*;
 use crate::state::{
@@ -552,27 +553,13 @@ pub fn MainViewButton() -> impl IntoView {
 
             // Frequency range selector (for spectrogram/flow/resonator views)
             {move || matches!(state.viewmode.main_view().get(), MainView::Spectrogram | MainView::Flow | MainView::Resonators).then(|| {
-                let file_max = move || {
-                    let files = state.library.files().get();
-                    let idx = state.library.current_index().get();
-                    idx.and_then(|i| files.get(i))
-                        .map(|f| f.spectrogram.max_freq)
-                        .unwrap_or(96_000.0)
-                };
-                let is_range = move |lo: Option<f64>, hi: Option<f64>| -> bool {
-                    let cur_min = state.view.min_display_freq().get();
-                    let cur_max = state.view.max_display_freq().get();
-                    match (lo, hi) {
-                        (None, None) => {
-                            let fm = file_max();
-                            (cur_min.is_none() || cur_min == Some(0.0))
-                                && (cur_max.is_none() || cur_max.is_some_and(|m| (m - fm).abs() < 100.0))
-                        }
-                        (_, Some(h)) => cur_max.is_some_and(|m| (m - h).abs() < 100.0)
-                            && (lo.is_none() || cur_min.is_none() || cur_min == lo),
-                        _ => false,
-                    }
-                };
+                // The presets: value, label and top (each from 0 Hz).
+                const PRESETS: [(&str, &str, f64); 4] = [
+                    ("20k", "0 \u{2013} 20 kHz", crate::dsp::ultrasonic::HEARING_LIMIT_HZ),
+                    ("50k", "0 \u{2013} 50 kHz", 50_000.0),
+                    ("100k", "0 \u{2013} 100 kHz", 100_000.0),
+                    ("192k", "0 \u{2013} 192 kHz", 192_000.0),
+                ];
                 view! {
                     <hr />
                     <div class="layer-panel-title">"Freq Range"</div>
@@ -583,45 +570,59 @@ pub fn MainViewButton() -> impl IntoView {
                             let target = ev.target().unwrap();
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
                             let val = select.value();
-                            match val.as_str() {
-                                "full" => {
-                                    state.view.min_display_freq().set(None);
-                                    state.view.max_display_freq().set(None);
-                                }
-                                "20k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(crate::dsp::ultrasonic::HEARING_LIMIT_HZ));
-                                }
-                                "50k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(50_000.0));
-                                }
-                                "100k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(100_000.0));
-                                }
-                                "192k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(192_000.0));
-                                }
-                                _ => {}
+                            if val == "full" {
+                                state.view.min_display_freq().set(None);
+                                state.view.max_display_freq().set(None);
+                            } else if let Some(&(_, _, top)) = PRESETS.iter().find(|p| p.0 == val) {
+                                state.view.min_display_freq().set(Some(0.0));
+                                state.view.max_display_freq().set(Some(top));
                             }
+                            // "shown" is the range already drawn: nothing to change.
                         }
                     >
                         {move || {
-                            let options: [(&str, &str, Option<f64>, Option<f64>); 5] = [
-                                ("full", "Full", None, None),
-                                ("20k", "0 \u{2013} 20 kHz", Some(0.0), Some(crate::dsp::ultrasonic::HEARING_LIMIT_HZ)),
-                                ("50k", "0 \u{2013} 50 kHz", Some(0.0), Some(50_000.0)),
-                                ("100k", "0 \u{2013} 100 kHz", Some(0.0), Some(100_000.0)),
-                                ("192k", "0 \u{2013} 192 kHz", Some(0.0), Some(192_000.0)),
-                            ];
-                            options.into_iter().map(|(value, label, lo, hi)| {
-                                let selected = is_range(lo, hi);
-                                let v = value.to_string();
-                                let l = label.to_string();
-                                view! { <option value={v} selected=move || selected>{l}</option> }
-                            }).collect::<Vec<_>>()
+                            // The entries follow the range drawn, so the list
+                            // never says "Full" beside a zoomed view, or
+                            // "0 – 50 kHz" beside a 48 kHz file's 0-24 kHz.
+                            let shown = crate::canvas::freq_axis::view_range(state)
+                                .zip(crate::canvas::freq_axis::view_top(state));
+                            let tops = PRESETS.map(|p| p.2);
+                            let entry = shown.map_or(RangeEntry::Full, |((lo, hi), top)| {
+                                crate::canvas::freq_axis::range_entry(lo, hi, top, &tops)
+                            });
+                            let mut options = vec![view! {
+                                <option value="full" selected=entry == RangeEntry::Full>"Full"</option>
+                            }
+                            .into_any()];
+                            // A zoom that is neither the whole picture nor a
+                            // preset is listed as its range, selected.
+                            if let (RangeEntry::Other, Some(((lo, hi), _))) = (entry, shown) {
+                                let label = format!(
+                                    "{} \u{2013} {} kHz",
+                                    crate::format_units::khz_value(lo.round() as i64, 1),
+                                    crate::format_units::khz_value(hi.round() as i64, 1),
+                                );
+                                options.push(view! {
+                                    <option value="shown" selected=true>{label}</option>
+                                }
+                                .into_any());
+                            }
+                            for (i, (value, label, top)) in PRESETS.into_iter().enumerate() {
+                                // A preset at or above the picture's top would
+                                // draw the same as Full.
+                                let whole = shown.is_some_and(|(_, t)| top >= t - 1.0);
+                                options.push(view! {
+                                    <option
+                                        value=value
+                                        selected=entry == RangeEntry::Preset(i)
+                                        disabled=whole
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                                .into_any());
+                            }
+                            options
                         }}
                     </select>
                 }
