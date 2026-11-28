@@ -3490,7 +3490,7 @@ impl AppState {
                 video_view_mode: VideoViewMode::default(),
                 video_crop_to_sound: crate::settings::get_bool(
                     crate::settings::keys::EXPORT_VIDEO_CROP,
-                    false,
+                    true,
                 ),
                 video_annotations: crate::settings::get_raw(
                     crate::settings::keys::EXPORT_VIDEO_ANNOTATIONS,
