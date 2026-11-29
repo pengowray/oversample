@@ -1,0 +1,392 @@
+//! The player bar at the bottom of the dialog. It shows one of two things:
+//! - while a recording loads (Load): its name and stage, the amount and a progress bar;
+//! - otherwise the preview, once a row's preview button was pressed: Play or Stop, the
+//!   recording's name, a strip to move the playhead along (click or drag), the
+//!   position and length, and Load.
+//!
+//! Load stops the preview, so the two never share the bar.
+//!
+//! The playhead is one absolutely placed `<div>`, moved by its `left` style from an
+//! animation frame loop, and the time text is set the same way. Nothing reactive
+//! follows the position, so the dialog does not redraw sixty times a second (the
+//! "DOM overlay pattern" in CLAUDE.md).
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+use leptos::html;
+use leptos::prelude::*;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+use crate::components::icons::Icon;
+
+use super::load;
+use super::model::Find;
+use super::preview::{position_and_length, stop_icon, PreviewState, SESSION};
+use super::text::*;
+
+type FrameCb = Closure<dyn FnMut()>;
+
+/// The elements the frame loop moves, and the loop's callback and frame request.
+#[derive(Default)]
+struct Frames {
+    playhead: Option<web_sys::HtmlElement>,
+    elapsed: Option<web_sys::HtmlElement>,
+    time: Option<web_sys::HtmlElement>,
+    /// The last time text set, so the text node changes only once a second.
+    time_text: String,
+    cb: Option<Rc<RefCell<Option<FrameCb>>>>,
+    request: Option<i32>,
+}
+
+thread_local! {
+    static FRAMES: RefCell<Frames> = RefCell::new(Frames::default());
+}
+
+/// "3s / 12s": the position and the length, as the Length column writes lengths.
+/// "3s" alone while the length is unknown.
+fn time_text(pos: f64, len: f64) -> String {
+    let at = crate::format_time::format_duration(pos.max(0.0).floor(), 0);
+    if len > 0.0 {
+        let total = crate::format_time::format_duration(len.round(), 0);
+        format!("{at} / {total}")
+    } else {
+        at
+    }
+}
+
+/// Moves the playhead and the elapsed part of the strip, and sets the time text.
+fn draw_position() {
+    let (pos, len) = position_and_length();
+    let frac = if len > 0.0 {
+        (pos / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        let left = format!("{:.3}%", frac * 100.0);
+        if let Some(el) = &f.playhead {
+            let _ = el.style().set_property("left", &left);
+        }
+        if let Some(el) = &f.elapsed {
+            let _ = el.style().set_property("width", &left);
+        }
+        let text = time_text(pos, len);
+        if text != f.time_text {
+            if let Some(el) = &f.time {
+                el.set_text_content(Some(&text));
+            }
+            f.time_text = text;
+        }
+    });
+}
+
+fn request_frame(cb: &FrameCb) -> Option<i32> {
+    web_sys::window()?
+        .request_animation_frame(cb.as_ref().unchecked_ref())
+        .ok()
+}
+
+/// Starts the frame loop, which runs until [`stop_frames`]. The callback holds only a
+/// weak reference to itself, so dropping [`Frames::cb`] ends it.
+fn start_frames() {
+    if FRAMES.with(|f| f.borrow().cb.is_some()) {
+        return;
+    }
+    let slot: Rc<RefCell<Option<FrameCb>>> = Rc::new(RefCell::new(None));
+    let weak: Weak<RefCell<Option<FrameCb>>> = Rc::downgrade(&slot);
+    *slot.borrow_mut() = Some(Closure::new(move || {
+        let Some(slot) = weak.upgrade() else {
+            return;
+        };
+        draw_position();
+        let id = slot.borrow().as_ref().and_then(request_frame);
+        FRAMES.with(|f| f.borrow_mut().request = id);
+    }));
+    let id = slot.borrow().as_ref().and_then(request_frame);
+    FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        f.request = id;
+        f.cb = Some(slot);
+    });
+}
+
+fn stop_frames() {
+    let (request, cb) = FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        f.playhead = None;
+        f.elapsed = None;
+        f.time = None;
+        f.time_text.clear();
+        (f.request.take(), f.cb.take())
+    });
+    if let (Some(id), Some(w)) = (request, web_sys::window()) {
+        let _ = w.cancel_animation_frame(id);
+    }
+    drop(cb);
+}
+
+/// The fraction of the strip's width at the pointer, 0 to 1.
+fn pointer_fraction(ev: &web_sys::PointerEvent) -> Option<f64> {
+    let el: web_sys::Element = ev.current_target()?.dyn_into().ok()?;
+    let rect = el.get_bounding_client_rect();
+    (rect.width() > 0.0)
+        .then(|| ((ev.client_x() as f64 - rect.left()) / rect.width()).clamp(0.0, 1.0))
+}
+
+/// The strip: a timeline the playhead moves along. A click moves the playhead there;
+/// a drag moves only the line until the pointer is let go.
+fn strip(f: Find) -> impl IntoView {
+    let playhead = NodeRef::<html::Div>::new();
+    let elapsed = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        if let (Some(p), Some(e)) = (playhead.get(), elapsed.get()) {
+            FRAMES.with(|fr| {
+                let mut fr = fr.borrow_mut();
+                fr.playhead = Some(p.into());
+                fr.elapsed = Some(e.into());
+            });
+            draw_position();
+        }
+    });
+    let drag_to = |frac: f64| {
+        let (_, len) = position_and_length();
+        SESSION.with(|s| s.borrow_mut().drag = Some(frac * len));
+        draw_position();
+    };
+    let on_down = move |ev: web_sys::PointerEvent| {
+        if ev.button() != 0 {
+            return;
+        }
+        if let Some(el) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        {
+            let _ = el.set_pointer_capture(ev.pointer_id());
+        }
+        if let Some(frac) = pointer_fraction(&ev) {
+            drag_to(frac);
+        }
+    };
+    let on_move = move |ev: web_sys::PointerEvent| {
+        if SESSION.with(|s| s.borrow().drag.is_none()) {
+            return;
+        }
+        if let Some(frac) = pointer_fraction(&ev) {
+            drag_to(frac);
+        }
+    };
+    let on_up = move |_: web_sys::PointerEvent| {
+        if let Some(secs) = SESSION.with(|s| s.borrow_mut().drag.take()) {
+            f.seek_preview(secs);
+        }
+    };
+    let on_cancel = move |_: web_sys::PointerEvent| {
+        SESSION.with(|s| s.borrow_mut().drag = None);
+    };
+    // Arrow keys move the playhead 5 s; Home and End go to the ends.
+    let on_key = move |ev: web_sys::KeyboardEvent| {
+        let (pos, len) = position_and_length();
+        let to = match ev.key().as_str() {
+            "ArrowLeft" | "ArrowDown" => pos - 5.0,
+            "ArrowRight" | "ArrowUp" => pos + 5.0,
+            "Home" => 0.0,
+            "End" => len,
+            _ => return,
+        };
+        ev.prevent_default();
+        f.seek_preview(if len > 0.0 {
+            to.clamp(0.0, len)
+        } else {
+            to.max(0.0)
+        });
+    };
+    view! {
+        <div
+            class="find-strip"
+            role="slider"
+            tabindex="0"
+            aria-label=STRIP_LABEL
+            aria-valuemin="0"
+            on:pointerdown=on_down
+            on:pointermove=on_move
+            on:pointerup=on_up
+            on:pointercancel=on_cancel
+            on:keydown=on_key
+        >
+            <div class="find-strip-track">
+                <div class="find-strip-elapsed" node_ref=elapsed></div>
+            </div>
+            <div class="find-playhead" node_ref=playhead></div>
+        </div>
+    }
+}
+
+/// The preview half of the bar.
+fn preview_player(f: Find) -> impl IntoView {
+    let preview = f.preview;
+    let state = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.state)));
+    let name = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.name.clone())));
+    let time = NodeRef::<html::Span>::new();
+    Effect::new(move |_| {
+        if let Some(t) = time.get() {
+            FRAMES.with(|fr| {
+                let mut fr = fr.borrow_mut();
+                fr.time = Some(t.into());
+                fr.time_text.clear();
+            });
+        }
+    });
+    let busy = move || {
+        matches!(
+            state.get(),
+            Some(PreviewState::Loading | PreviewState::Playing)
+        )
+    };
+    let label = move || if busy() { PREVIEW_STOP } else { PREVIEW_PLAY };
+    let load = move |_| {
+        if let Some(item) = preview.with_untracked(|p| p.as_ref().map(|p| p.item.clone())) {
+            f.start_load(item.id.clone(), item);
+        }
+    };
+    view! {
+        <div
+            class="find-player"
+            data-engine="stream"
+            data-mode="normal"
+            data-state=move || state.get().map(PreviewState::key)
+        >
+            <button
+                class="xc-btn find-player-play"
+                class:loading=move || state.get() == Some(PreviewState::Loading)
+                aria-label=label
+                title=label
+                on:click=move |_| f.toggle_current()
+            >
+                {move || match state.get() {
+                    Some(PreviewState::Loading) => view! {
+                        <span class="find-spinner" aria-hidden="true"></span>
+                        {stop_icon()}
+                    }
+                    .into_any(),
+                    Some(PreviewState::Playing) => stop_icon().into_any(),
+                    _ => view! { <Icon kind=Icon::Play /> }.into_any(),
+                }}
+            </button>
+            <span class="find-player-name" title=move || name.get()>{move || name.get()}</span>
+            {strip(f)}
+            <span class="find-player-time" node_ref=time></span>
+            <button
+                class="xc-btn xc-btn-small find-rec-load find-player-load"
+                disabled=move || f.loading.get().is_some()
+                on:click=load
+            >
+                {LOAD}
+            </button>
+        </div>
+    }
+}
+
+/// While a recording loads (Load): the name and stage, the amount, and a bar (moving
+/// back and forth while the size is unknown). In the bar, so it stays in view when
+/// the row scrolls away or the phone shows the other pane.
+fn load_status(f: Find) -> impl IntoView {
+    let status = f.load_status;
+    let percent = Memo::new(move |_| {
+        status.with(|s| match s.as_ref().map(|s| s.stage) {
+            Some(load::LoadStage::Downloading(p)) => p.percent(),
+            Some(load::LoadStage::Opening) => Some(100),
+            _ => None,
+        })
+    });
+    view! {
+        <div class="find-load-status">
+            // The live region gets the stage only: the amount changes too often to
+            // be read out.
+            <span class="find-load-text" role="status">
+                {move || status.with(|s| s.as_ref().map(status_head))}
+            </span>
+            <span class="find-load-amount">
+                {move || status.with(|s| s.as_ref().and_then(status_amount))}
+            </span>
+            <div
+                class="export-progress-bar find-load-bar"
+                class:indeterminate=move || percent.get().is_none()
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow=move || percent.get().map(|p| p.to_string())
+            >
+                <div
+                    class="export-progress-fill"
+                    style:width=move || percent.get().map(|p| format!("{p}%"))
+                ></div>
+            </div>
+        </div>
+    }
+}
+
+/// Space plays or stops the preview while the dialog is open, unless a text box, a
+/// menu, a button or a link has the focus: those keep their own use of Space.
+fn on_space(f: Find, ev: &web_sys::KeyboardEvent) {
+    if ev.key() != " " || ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
+        return;
+    }
+    if let Some(el) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        if matches!(
+            el.tag_name().as_str(),
+            "INPUT" | "SELECT" | "TEXTAREA" | "BUTTON" | "A"
+        ) || el.is_content_editable()
+        {
+            return;
+        }
+    }
+    ev.prevent_default();
+    f.toggle_current();
+}
+
+/// The bar, shown while a recording loads or a preview is in it.
+pub(super) fn player_bar(f: Find) -> impl IntoView {
+    start_frames();
+    let key = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+        on_space(f, &ev)
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref());
+    }
+    let key = send_wrapper::SendWrapper::new(key);
+    on_cleanup(move || {
+        if let Some(w) = web_sys::window() {
+            let _ = w.remove_event_listener_with_callback("keydown", key.as_ref().unchecked_ref());
+        }
+        stop_frames();
+    });
+    let loading = Memo::new(move |_| f.load_status.with(Option::is_some));
+    let previewing = Memo::new(move |_| f.preview.with(Option::is_some));
+    move || {
+        if loading.get() {
+            Some(load_status(f).into_any())
+        } else if previewing.get() {
+            Some(preview_player(f).into_any())
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_and_length_text() {
+        assert_eq!(time_text(3.7, 12.0), "3s / 12s");
+        assert_eq!(time_text(65.0, 400.0), "1m05s / 6m40s");
+        assert_eq!(time_text(2.0, 0.0), "2s");
+    }
+}

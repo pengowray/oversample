@@ -249,7 +249,7 @@ impl Find {
         if loading.get_untracked().is_some() {
             return;
         }
-        self.stop_preview();
+        self.close_preview();
         loading.set(Some(id));
         let name = row_name(&item);
         let rep = self.start_status(name.clone(), LoadStage::Downloading(Progress::new(0, None)));
@@ -281,7 +281,7 @@ impl Find {
         if loading.get_untracked().is_some() {
             return;
         }
-        self.stop_preview();
+        self.close_preview();
         loading.set(Some("link".into()));
         let (name, stage) = match &link {
             Link::Xc(n) => (

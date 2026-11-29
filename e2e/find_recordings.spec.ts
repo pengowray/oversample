@@ -76,6 +76,22 @@ function silentWav(seconds: number, rate = 8000): Buffer {
   return b;
 }
 
+/** Answers an audio request with `body`, honouring a Range header so the audio
+ *  element can seek, as real file servers do. */
+function serveAudio(route: Route, body: Buffer, contentType = "audio/wav") {
+  const range = route.request().headers()["range"];
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Origin": "*",
+    "Accept-Ranges": "bytes",
+  };
+  const m = range?.match(/bytes=(\d+)-(\d*)/);
+  if (!m) return route.fulfill({ status: 200, contentType, headers, body });
+  const start = Number(m[1]);
+  const end = m[2] ? Math.min(Number(m[2]), body.length - 1) : body.length - 1;
+  headers["Content-Range"] = `bytes ${start}-${end}/${body.length}`;
+  return route.fulfill({ status: 206, contentType, headers, body: body.subarray(start, end + 1) });
+}
+
 /**
  * Serves species in pages of 100 and recordings in pages of 50 (cursors are offsets).
  * `modern` servers list `rates` in their facets; `failSecondRecordingsPage` fails the
@@ -810,11 +826,81 @@ test.describe("Find recordings", () => {
     await expect(missing).toHaveClass(/failed/);
     await expect(page.locator(".xc-error")).toContainText("Could not play preview: Daubenton's Bat");
 
+    // The player bar: the row that was played last, with Play and Load.
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-state", "failed");
+    await expect(bar.locator(".find-player-name")).toContainText("Daubenton's Bat");
+
     // Closing the dialog removes the player.
     await play.click();
     await expect(play).toHaveClass(/playing/);
     await page.locator(".find-modal .xc-modal-close").click();
     await expect(page.locator("audio")).toHaveCount(0);
+  });
+
+  test("the player bar plays, stops, moves the playhead, and Space plays and stops", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    const item = { ...recording(0), id: "xc:200001", smp: 8000, len_s: 5 };
+    await page.route("**/search/recordings**", (route) =>
+      json(route, {
+        total: 1,
+        total_exact: true,
+        by_source: { xc: 1 },
+        cursor: null,
+        truncated: false,
+        items: [item],
+        status: { xc: "ready" },
+      }),
+    );
+    await page.route("**/xc/audio/**", (route) => serveAudio(route, silentWav(5)));
+    await openDialog(page);
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveCount(0);
+    const row = page.locator(".find-rec-row");
+    await row.locator(".find-rec-preview").click();
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    await expect(bar).toHaveAttribute("data-engine", "stream");
+    await expect(bar.locator(".find-player-name")).toHaveText("XC200001, Daubenton's Bat");
+    await expect(bar.locator(".find-player-time")).toContainText("/ 5s");
+
+    // Stop keeps the recording in the bar; the row shows Play again.
+    const barPlay = bar.locator(".find-player-play");
+    await barPlay.click();
+    await expect(bar).toHaveAttribute("data-state", "stopped");
+    await expect(row.locator(".find-rec-preview")).toHaveAttribute("aria-label", "Play preview");
+
+    // A click on the strip moves the playhead there.
+    const strip = bar.locator(".find-strip");
+    const box = (await strip.boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+    const at = () => page.evaluate(() => document.querySelector("audio")!.currentTime);
+    await expect.poll(at).toBeGreaterThan(2.5);
+    expect(await at()).toBeLessThan(3.5);
+    await expect(bar.locator(".find-player-time")).toHaveText(/^[23]s \/ 5s$/);
+
+    // Space plays from there, and stops, when nothing that takes Space has the focus.
+    await page.locator(".find-detail-head").click();
+    await page.keyboard.press("Space");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    expect(await at()).toBeGreaterThan(2.5);
+    await page.keyboard.press("Space");
+    await expect(bar).toHaveAttribute("data-state", "stopped");
+    // In the search box Space types a space.
+    await page.locator(".find-search").fill("pip");
+    await page.locator(".find-search").press("Space");
+    await expect(page.locator(".find-search")).toHaveValue("pip ");
+    await expect(bar).toHaveAttribute("data-state", "stopped");
+    // The main player behind the dialog did not start.
+    const playing = await page.evaluate(() => (window as any).__oversample_test().isPlaying);
+    expect(playing).toBe(false);
+
+    // Load from the bar takes the bar for its progress. The recording's details are
+    // held back, so the load stays in progress.
+    await page.route(/\/xc\/(?!audio)/, () => {});
+    await bar.locator(".find-player-load").click();
+    await expect(page.locator(".find-load-status")).toBeVisible();
   });
 
   test("Load shows its progress on the row and in the status line", async ({ page }) => {

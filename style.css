@@ -8418,6 +8418,111 @@ button.toolbar-overflow-btn {
     }
 }
 
+/* The player bar: Play or Stop, the recording's name, the strip with the
+   playhead, the position and length, and Load. In the bar the load status uses
+   too, so it stays in view while the rows scroll and on a phone's other pane. */
+.find-player {
+    display: flex;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 6px 16px;
+    border-top: 1px solid #333;
+    color: #ddd;
+    font-size: 12px;
+}
+
+.find-player-play {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 28px;
+    flex: none;
+    position: relative;
+}
+
+.find-player-play.loading .find-spinner {
+    width: 17px;
+    height: 17px;
+}
+
+.find-player-play.loading .icon {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 9px;
+    height: 9px;
+    transform: translate(-50%, -50%);
+}
+
+/* Cut to one line, the full name in its tooltip, so a long name never pushes
+   the strip off the bar. */
+.find-player-name {
+    flex: 0 1 auto;
+    max-width: 30%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The strip: a timeline the playhead moves along. 28 px tall so it is easy to
+   click; the line itself is thin. */
+.find-strip {
+    position: relative;
+    flex: 1 1 160px;
+    min-width: 100px;
+    height: 28px;
+    cursor: pointer;
+    touch-action: none;
+    border-radius: 3px;
+}
+
+.find-strip:focus-visible {
+    outline: 2px solid #6ea8fe;
+    outline-offset: 2px;
+}
+
+.find-strip-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 12px;
+    height: 4px;
+    border-radius: 2px;
+    background: #3a3a52;
+    overflow: hidden;
+}
+
+.find-strip-elapsed {
+    width: 0;
+    height: 100%;
+    background: #6a6aa0;
+}
+
+/* The playhead: moved by its left style from an animation frame, never by a
+   redraw (CLAUDE.md, DOM overlay pattern). */
+.find-playhead {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: #e6ecff;
+    pointer-events: none;
+}
+
+/* Fixed width with tabular figures, so the bar does not move as the time
+   counts. */
+.find-player-time {
+    flex: none;
+    min-width: 11ch;
+    text-align: right;
+    color: #aaa;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 .find-footer {
     display: flex;
     align-items: center;
@@ -8451,6 +8556,30 @@ button.toolbar-overflow-btn {
     .find-back {
         display: inline-block;
         margin: 8px 16px 0;
+    }
+
+    /* Phone: Play, the name and Load on the first line; the strip and the
+       time on the second. */
+    .find-player {
+        flex-wrap: wrap;
+    }
+
+    .find-player-name {
+        flex: 1 1 40%;
+        max-width: none;
+    }
+
+    .find-player-load {
+        order: 1;
+    }
+
+    .find-strip {
+        order: 2;
+        flex: 1 1 60%;
+    }
+
+    .find-player-time {
+        order: 3;
     }
 
     /* Group and Country fit side by side at 375 px. */

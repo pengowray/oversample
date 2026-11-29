@@ -1,5 +1,9 @@
-//! Preview: plays a result row's recording in the dialog, through one audio element
-//! shared by every row. Starting a row's preview stops the one before.
+//! Preview: plays a result row's recording in the player bar at the bottom of the
+//! dialog (`player.rs`). One preview at a time: starting a row's preview stops the
+//! one before.
+//!
+//! Recordings below [`ULTRASONIC_SMP`] stream through one `<audio>` element and start
+//! at once, at their own speed (1:1).
 
 use std::cell::RefCell;
 
@@ -8,16 +12,14 @@ use leptos::task::spawn_local;
 
 use crate::components::icons::Icon;
 use crate::search_client::RecordingItem;
+use crate::state::store_fields::*;
 
 use super::model::Find;
 use super::text::*;
 
 /// Files at this sample rate or more are taken as ultrasonic recordings (bats, mostly).
-/// The preview plays a file at its own speed, where bat calls are out of hearing, so
-/// those rows get no preview button; Load opens them with heterodyne or time expansion.
-/// A slowed preview (`playbackRate` 0.1 with `preservesPitch` off) is not reliable:
-/// Firefox mutes audio below 0.25x, and browsers differ on which high-rate WAVs they
-/// decode.
+/// The `<audio>` element plays a file at its own speed, where bat calls are out of
+/// hearing, and browsers differ on which high-rate WAVs they decode.
 const ULTRASONIC_SMP: u32 = 96_000;
 
 /// Whether a result row gets a preview button. Below [`ULTRASONIC_SMP`] the whole file
@@ -76,38 +78,98 @@ fn media_error_reason(code: u16) -> Option<&'static str> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewState {
+    /// Waiting for audio: the stream is buffering.
     Loading,
     Playing,
+    /// Stopped by the user or at the end; Play starts again from the playhead.
+    Stopped,
     Failed,
 }
 
-/// The row whose preview is loading, playing or last failed.
+impl PreviewState {
+    /// The `data-state` of the player bar, for the e2e tests.
+    pub fn key(self) -> &'static str {
+        match self {
+            PreviewState::Loading => "loading",
+            PreviewState::Playing => "playing",
+            PreviewState::Stopped => "stopped",
+            PreviewState::Failed => "failed",
+        }
+    }
+}
+
+/// The recording in the player bar.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Preview {
-    id: String,
-    name: String,
-    state: PreviewState,
+    pub id: String,
+    /// "XC928094, Daubenton's Bat".
+    pub name: String,
+    pub state: PreviewState,
+    /// The row, for the bar's Load button.
+    pub item: RecordingItem,
+    pub url: String,
+}
+
+/// What the player bar's animation frames and the dialog's closing need, outside the
+/// reactive graph: the signals are gone by the time the dialog's cleanup runs.
+#[derive(Default)]
+pub(super) struct Session {
+    /// The dialog's one audio element, shared by every row.
+    pub audio: Option<web_sys::HtmlAudioElement>,
+    /// Where the playhead is (seconds into the recording) while the preview is not
+    /// playing: where Play starts.
+    pub position: f64,
+    /// The recording's length in seconds, from the result row; the audio element's
+    /// own duration wins once it is known.
+    pub len_s: f64,
+    /// While the strip is dragged: the playhead position under the pointer.
+    pub drag: Option<f64>,
+    pub playing: bool,
 }
 
 thread_local! {
-    /// The dialog's one audio element, shared by every row. Kept here as well as in the
-    /// view, so closing the dialog can stop it after its reactive nodes are gone.
-    pub(super) static PREVIEW_AUDIO: RefCell<Option<web_sys::HtmlAudioElement>> = const { RefCell::new(None) };
+    pub(super) static SESSION: RefCell<Session> = RefCell::new(Session::default());
+}
+
+fn audio_el() -> Option<web_sys::HtmlAudioElement> {
+    SESSION.with(|s| s.borrow().audio.clone())
 }
 
 /// Stops the preview and ends its download.
 pub(super) fn silence_preview() {
-    PREVIEW_AUDIO.with(|a| {
-        if let Some(el) = a.borrow().as_ref() {
-            let _ = el.pause();
-            let _ = el.remove_attribute("src");
-            el.load();
-        }
+    if let Some(el) = audio_el() {
+        let _ = el.pause();
+        let _ = el.remove_attribute("src");
+        el.load();
+    }
+    SESSION.with(|s| {
+        let mut s = s.borrow_mut();
+        s.playing = false;
+        s.position = 0.0;
+        s.drag = None;
     });
 }
 
+/// Where the playhead is, in seconds, and the recording's length (0 when unknown).
+pub(super) fn position_and_length() -> (f64, f64) {
+    SESSION.with(|s| {
+        let s = s.borrow();
+        let el = s.audio.as_ref();
+        let duration = el
+            .map(|e| e.duration())
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(s.len_s);
+        let pos = match s.drag {
+            Some(d) => d,
+            None if s.playing => el.map(|e| e.current_time()).unwrap_or(s.position),
+            None => s.position,
+        };
+        (pos, duration)
+    })
+}
+
 /// A small square: the Stop button's icon, drawn like [`Icon`]'s set.
-fn stop_icon() -> impl IntoView {
+pub(super) fn stop_icon() -> impl IntoView {
     view! {
         <svg class="icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true">
             <rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/>
@@ -116,9 +178,33 @@ fn stop_icon() -> impl IntoView {
 }
 
 impl Find {
-    pub fn stop_preview(self) {
+    /// Stops the preview and takes the recording out of the player bar.
+    pub fn close_preview(self) {
         silence_preview();
         self.preview.try_set(None);
+    }
+
+    /// Stops the preview and keeps it in the player bar, with the playhead where it
+    /// stopped.
+    pub fn stop_preview(self) {
+        let had = self
+            .preview
+            .try_with_untracked(|p| p.as_ref().map(|p| p.state))
+            .flatten();
+        if let Some(el) = audio_el() {
+            let at = el.current_time();
+            let _ = el.pause();
+            SESSION.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.playing {
+                    s.position = at;
+                }
+                s.playing = false;
+            });
+        }
+        if matches!(had, Some(PreviewState::Loading | PreviewState::Playing)) {
+            self.set_preview_state(PreviewState::Stopped);
+        }
     }
 
     /// Marks the current row as failed and says why in the error bar.
@@ -135,31 +221,54 @@ impl Find {
             return;
         };
         silence_preview();
-        self.preview.try_update(|p| {
-            if let Some(p) = p {
-                p.state = PreviewState::Failed;
-            }
-        });
+        self.set_preview_state(PreviewState::Failed);
         self.error.try_set(Some(fill(
             PREVIEW_FAILED,
             &[("name", &name), ("reason", reason)],
         )));
     }
 
+    /// Sets the state of the preview in the bar. A failed preview stays failed until
+    /// it is played again.
     pub fn set_preview_state(self, state: PreviewState) {
-        self.preview.update(|p| {
-            if let Some(p) = p.as_mut().filter(|p| p.state != PreviewState::Failed) {
-                p.state = state;
+        self.preview.try_update(|p| {
+            if let Some(p) = p.as_mut() {
+                if p.state != PreviewState::Failed || state == PreviewState::Failed {
+                    p.state = state;
+                }
             }
         });
     }
 
+    /// The audio element's `playing` and `waiting` events.
+    pub fn on_audio_state(self, state: PreviewState) {
+        let current = self
+            .preview
+            .try_with_untracked(|p| p.as_ref().map(|p| p.state))
+            .flatten();
+        // A `waiting` or `playing` event after Stop is from the stream it stopped.
+        if matches!(current, Some(PreviewState::Loading | PreviewState::Playing)) {
+            self.set_preview_state(state);
+        }
+    }
+
+    /// The audio element's `ended` event: the playhead goes back to the start.
+    pub fn on_audio_ended(self) {
+        SESSION.with(|s| {
+            let mut s = s.borrow_mut();
+            s.playing = false;
+            s.position = 0.0;
+        });
+        if let Some(el) = audio_el() {
+            el.set_current_time(0.0);
+        }
+        self.set_preview_state(PreviewState::Stopped);
+    }
+
     pub fn on_preview_error(self) {
-        let code = PREVIEW_AUDIO.with(|a| {
-            a.borrow().as_ref().and_then(|el| {
-                let err = js_sys::Reflect::get(el, &"error".into()).ok()?;
-                js_sys::Reflect::get(&err, &"code".into()).ok()?.as_f64()
-            })
+        let code = audio_el().and_then(|el| {
+            let err = js_sys::Reflect::get(&el, &"error".into()).ok()?;
+            js_sys::Reflect::get(&err, &"code".into()).ok()?.as_f64()
         });
         let Some(code) = code else {
             return;
@@ -169,30 +278,87 @@ impl Find {
         }
     }
 
-    /// The row's button: plays its preview, or stops it while it loads or plays.
-    fn toggle_preview(self, id: String, name: String, url: String) {
-        let preview = self.preview;
-        let current = preview.with_untracked(|p| {
-            p.as_ref()
-                .filter(|p| p.id == id && p.state != PreviewState::Failed)
-                .is_some()
-        });
-        if current {
-            self.stop_preview();
-            return;
-        }
-        let Some(el) = PREVIEW_AUDIO.with(|a| a.borrow().clone()) else {
+    /// Plays the preview in the bar from the playhead, or stops it while it loads or
+    /// plays. The bar's Play button and Space.
+    pub fn toggle_current(self) {
+        let Some(p) = self.preview.get_untracked() else {
             return;
         };
-        if preview.with_untracked(|p| p.as_ref().is_some_and(|p| p.state == PreviewState::Failed)) {
+        match p.state {
+            PreviewState::Loading | PreviewState::Playing => self.stop_preview(),
+            PreviewState::Stopped => self.resume_preview(),
+            PreviewState::Failed => self.start_preview(&p.item, p.url.clone()),
+        }
+    }
+
+    /// Plays the stopped preview from the playhead.
+    fn resume_preview(self) {
+        let Some(el) = audio_el() else {
+            return;
+        };
+        let from = SESSION.with(|s| s.borrow().position);
+        if (el.current_time() - from).abs() > 0.01 {
+            el.set_current_time(from);
+        }
+        self.set_preview_state(PreviewState::Loading);
+        self.play_element(el);
+    }
+
+    /// Moves the playhead to `secs`. A playing preview goes on playing from there.
+    pub fn seek_preview(self, secs: f64) {
+        SESSION.with(|s| s.borrow_mut().position = secs.max(0.0));
+        if let Some(el) = audio_el() {
+            el.set_current_time(secs.max(0.0));
+        }
+    }
+
+    /// A row's button: plays its preview, or stops it while it loads or plays.
+    fn toggle_row(self, item: &RecordingItem, url: String) {
+        let current = self
+            .preview
+            .with_untracked(|p| p.as_ref().filter(|p| p.id == item.id).map(|p| p.state));
+        match current {
+            Some(PreviewState::Loading | PreviewState::Playing | PreviewState::Stopped) => {
+                self.toggle_current()
+            }
+            _ => self.start_preview(item, url),
+        }
+    }
+
+    /// Starts `item` in the player bar, from the beginning.
+    fn start_preview(self, item: &RecordingItem, url: String) {
+        let Some(el) = audio_el() else {
+            return;
+        };
+        if self
+            .preview
+            .with_untracked(|p| p.as_ref().is_some_and(|p| p.state == PreviewState::Failed))
+        {
             self.error.set(None);
         }
-        preview.set(Some(Preview {
-            id: id.clone(),
-            name,
+        // The main player and the preview share the speakers.
+        if self.state.playback.is_playing().get_untracked() {
+            crate::audio::playback::stop(&self.state);
+        }
+        silence_preview();
+        SESSION.with(|s| s.borrow_mut().len_s = item.len_s.unwrap_or(0.0));
+        self.preview.set(Some(Preview {
+            id: item.id.clone(),
+            name: row_name(item),
             state: PreviewState::Loading,
+            item: item.clone(),
+            url: url.clone(),
         }));
         el.set_src(&url);
+        self.play_element(el);
+    }
+
+    fn play_element(self, el: web_sys::HtmlAudioElement) {
+        let preview = self.preview;
+        let id = preview
+            .with_untracked(|p| p.as_ref().map(|p| p.id.clone()))
+            .unwrap_or_default();
+        SESSION.with(|s| s.borrow_mut().playing = true);
         let played = match el.play() {
             Ok(promise) => promise,
             Err(_) => {
@@ -229,7 +395,8 @@ impl Find {
         });
     }
 
-    /// A result row's preview button, or None for a row with no preview.
+    /// A result row's preview button, or None for a row with no preview. It shows
+    /// whether the row is the one in the player bar, and its state there.
     pub fn preview_button(self, item: &RecordingItem, grp: Option<&str>) -> Option<impl IntoView> {
         let preview = self.preview;
         has_preview(item, grp)
@@ -237,20 +404,19 @@ impl Find {
             .flatten()
             .map(|url| {
                 let row_id = item.id.clone();
-                let name = row_name(item);
                 let state = Memo::new(move |_| {
                     preview.with(|p| p.as_ref().filter(|p| p.id == row_id).map(|p| p.state))
                 });
                 let label = move || match state.get() {
                     Some(PreviewState::Loading | PreviewState::Playing) => PREVIEW_STOP,
                     Some(PreviewState::Failed) => PREVIEW_RETRY,
-                    None => PREVIEW_PLAY,
+                    _ => PREVIEW_PLAY,
                 };
                 let tip = move || match state.get() {
                     Some(PreviewState::Loading) => PREVIEW_LOADING,
                     _ => label(),
                 };
-                let id = item.id.clone();
+                let item = item.clone();
                 view! {
                     <button
                         class="xc-btn xc-btn-small find-rec-preview"
@@ -260,7 +426,7 @@ impl Find {
                         aria-label=label
                         title=tip
                         aria-busy=move || (state.get() == Some(PreviewState::Loading)).then_some("true")
-                        on:click=move |_| self.toggle_preview(id.clone(), name.clone(), url.clone())
+                        on:click=move |_| self.toggle_row(&item, url.clone())
                     >
                         // Loading: a turning ring round a small Stop square (style.css).
                         {move || match state.get() {

@@ -1137,6 +1137,11 @@ pub fn App() -> impl IntoView {
                     }
                 }
             }
+            // While Find recordings is open, Space plays its preview (its own
+            // listener), not the recording behind the dialog.
+            if ev.key() == " " && state_kb.dialogs.find_recordings_open().get_untracked() {
+                return;
+            }
             if ev.key() == " " {
                 ev.prevent_default();
                 if state_kb.library.current_index().get_untracked().is_some()

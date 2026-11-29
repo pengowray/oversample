@@ -72,6 +72,8 @@ pub(super) const PREVIEW_STOP: &str = "Stop preview";
 pub(super) const PREVIEW_LOADING: &str = "Loading preview. Click to stop.";
 pub(super) const PREVIEW_RETRY: &str = "Could not play preview. Click to try again.";
 pub(super) const PREVIEW_FAILED: &str = "Could not play preview: {name} ({reason})";
+/// The player bar's strip, for screen readers.
+pub(super) const STRIP_LABEL: &str = "Playback position";
 /// The status line above the footer while a recording loads, then the amount after it.
 pub(super) const STATUS_DOWNLOADING: &str = "Downloading recording: {name}";
 pub(super) const STATUS_OPENING: &str = "Opening recording: {name}\u{2026}";

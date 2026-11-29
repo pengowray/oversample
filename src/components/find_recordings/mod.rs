@@ -20,7 +20,9 @@
 //! - `text.rs`: the strings, and helpers that build text from them.
 //! - `filters.rs`: the filter row, and the Near filter's location lookup.
 //! - `species_pane.rs`, `detail_pane.rs`: the left and right panes.
-//! - `preview.rs`: the preview button and its audio element.
+//! - `preview.rs`: the rows' preview buttons, and playing a preview.
+//! - `player.rs`: the player bar at the bottom, for the preview and for Load's
+//!   progress.
 //! - `load.rs`: Load, for result rows and pasted links.
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
 //!   localStorage; `saved_view.rs`: their stars, buttons and lists.
@@ -30,6 +32,7 @@ mod favourites;
 mod filters;
 mod load;
 mod model;
+mod player;
 mod preview;
 mod saved_view;
 mod species_pane;
@@ -53,7 +56,7 @@ use model::{
     detect_link, narrow_screen, near_end, Availability, Find, Memory, NearMode,
     Pages, Selected, MEMORY, NEXT_QUERY,
 };
-use preview::{silence_preview, Preview, PreviewState, PREVIEW_AUDIO};
+use preview::{silence_preview, Preview, PreviewState, SESSION};
 use text::*;
 
 /// The end of a list: how many rows are listed out of how many, and the state of the
@@ -76,50 +79,6 @@ fn list_end(
             </div>
         }
     })
-}
-
-/// Above the footer while a recording loads, so it stays in view when the row scrolls
-/// away or the phone shows the other pane: the name and stage, the amount, and a bar
-/// (moving back and forth while the size is unknown).
-fn load_status_line(f: Find) -> impl IntoView {
-    let status = f.load_status;
-    let showing = Memo::new(move |_| status.with(Option::is_some));
-    let percent = Memo::new(move |_| {
-        status.with(|s| match s.as_ref().map(|s| s.stage) {
-            Some(load::LoadStage::Downloading(p)) => p.percent(),
-            Some(load::LoadStage::Opening) => Some(100),
-            _ => None,
-        })
-    });
-    move || {
-        showing.get().then(|| {
-            view! {
-                <div class="find-load-status">
-                    // The live region gets the stage only: the amount changes too often
-                    // to be read out.
-                    <span class="find-load-text" role="status">
-                        {move || status.with(|s| s.as_ref().map(status_head))}
-                    </span>
-                    <span class="find-load-amount">
-                        {move || status.with(|s| s.as_ref().and_then(status_amount))}
-                    </span>
-                    <div
-                        class="export-progress-bar find-load-bar"
-                        class:indeterminate=move || percent.get().is_none()
-                        role="progressbar"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        aria-valuenow=move || percent.get().map(|p| p.to_string())
-                    >
-                        <div
-                            class="export-progress-fill"
-                            style:width=move || percent.get().map(|p| format!("{p}%"))
-                        ></div>
-                    </div>
-                </div>
-            }
-        })
-    }
 }
 
 impl Find {
@@ -341,22 +300,18 @@ pub fn FindRecordings() -> impl IntoView {
 
     // ── Preview ─────────────────────────────────────────────────────────
     // One audio element for the dialog: starting a row's preview stops the one before.
+    // The preview stays in the player bar when the list changes (another species,
+    // filter or order): the bar has its own Stop and Load.
 
     let audio_el = NodeRef::<html::Audio>::new();
     Effect::new(move |_| {
         if let Some(el) = audio_el.get() {
-            PREVIEW_AUDIO.with(|a| *a.borrow_mut() = Some(el));
+            SESSION.with(|s| s.borrow_mut().audio = Some(el));
         }
     });
     on_cleanup(|| {
         silence_preview();
-        PREVIEW_AUDIO.with(|a| *a.borrow_mut() = None);
-    });
-
-    // A new list (another species, filter or order) has no Stop button for the old row.
-    Effect::new(move |_| {
-        recs.epoch.track();
-        f.stop_preview();
+        SESSION.with(|s| *s.borrow_mut() = Default::default());
     });
 
     // Remember the choices on every change, so closing by Escape or the overlay keeps them.
@@ -561,7 +516,7 @@ pub fn FindRecordings() -> impl IntoView {
                     </div>
                 </div>
 
-                {load_status_line(f)}
+                {player::player_bar(f)}
                 // The unavailable notice shows the same two buttons, so the footer hides then.
                 {move || (availability.get() != Availability::Unavailable).then(|| view! {
                     <div class="find-footer">
@@ -572,9 +527,9 @@ pub fn FindRecordings() -> impl IntoView {
                 <audio
                     node_ref=audio_el
                     preload="none"
-                    on:playing=move |_| f.set_preview_state(PreviewState::Playing)
-                    on:waiting=move |_| f.set_preview_state(PreviewState::Loading)
-                    on:ended=move |_| f.stop_preview()
+                    on:playing=move |_| f.on_audio_state(PreviewState::Playing)
+                    on:waiting=move |_| f.on_audio_state(PreviewState::Loading)
+                    on:ended=move |_| f.on_audio_ended()
                     on:error=move |_| f.on_preview_error()
                 ></audio>
             </div>
