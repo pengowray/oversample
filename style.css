@@ -7923,10 +7923,13 @@ button.toolbar-overflow-btn {
     min-height: 0;
 }
 
+/* A size container, so the recordings table can lay out by the pane's width
+   (.find-rec-row) rather than the window's. */
 .find-detail {
     overflow-y: auto;
     min-height: 0;
     padding-bottom: 8px;
+    container: find-detail / inline-size;
 }
 
 /* Column labels over the species list, so its numbers read as recordings.
@@ -8210,6 +8213,84 @@ button.toolbar-overflow-btn {
 
 .find-rec-head.with-species, .find-rec-row.with-species {
     grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr) 84px 52px 72px 64px 84px 92px;
+}
+
+/* Desktop, with a distance (a point chosen in Where): Distance is a column of its
+   own, right-aligned like the other numbers, before Place. The cell and heading
+   that hold the two on a phone give their children to the grid. */
+@media (min-width: 761px) {
+    .find-rec-head.with-dist, .find-rec-row.with-dist {
+        grid-template-columns: 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+    }
+
+    .find-rec-head.with-species.with-dist, .find-rec-row.with-species.with-dist {
+        grid-template-columns: minmax(0, 0.8fr) 60px minmax(0, 1.2fr) 84px 52px 72px 64px 84px 92px;
+    }
+
+    .find-rec-head.with-dist .find-head-place,
+    .find-rec-row.with-dist .find-rec-place-cell {
+        display: contents;
+    }
+
+    .find-rec-row.with-dist .find-rec-dist {
+        text-align: right;
+    }
+
+    /* A pane too narrow for a Species column beside the others (the window at
+       1440 px or less): the species takes the first line of its row, beside
+       preview and Load, and the place and the data share the second line. A
+       long name or a scientific name with its kind then shows whole instead
+       of running into the next column. */
+    @container find-detail (max-width: 820px) {
+        .find-rec-head.with-species {
+            grid-template-columns: minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+        }
+
+        .find-rec-head.with-species.with-dist {
+            grid-template-columns: 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+        }
+
+        .find-rec-head .find-head-species {
+            display: none;
+        }
+
+        .find-rec-row.with-species {
+            grid-template-columns: minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+        }
+
+        .find-rec-row.with-species.with-dist {
+            grid-template-columns: 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+        }
+
+        .find-rec-row.with-species .find-rec-species {
+            grid-column: 1 / -2;
+            font-weight: 600;
+        }
+
+        .find-rec-row.with-species .find-rec-actions {
+            grid-column: -2 / -1;
+            grid-row: 1;
+        }
+    }
+
+    /* A narrower pane (the window at 1024 px): the data columns are as narrow as
+       their values allow, and a heading wider than its column ("Sample rate")
+       takes two lines, so the place keeps about 100 px beside a distance. */
+    @container find-detail (max-width: 700px) {
+        .find-rec-head, .find-rec-row,
+        .find-rec-head.with-species, .find-rec-row.with-species {
+            grid-template-columns: minmax(0, 1fr) 74px 48px 60px 56px 72px 88px;
+        }
+
+        .find-rec-head.with-dist, .find-rec-row.with-dist,
+        .find-rec-head.with-species.with-dist, .find-rec-row.with-species.with-dist {
+            grid-template-columns: 60px minmax(0, 1fr) 74px 48px 60px 56px 72px 88px;
+        }
+
+        .find-rec-head .find-sort {
+            white-space: normal;
+        }
+    }
 }
 
 .find-rec-head {

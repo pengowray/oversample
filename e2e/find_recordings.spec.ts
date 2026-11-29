@@ -424,6 +424,13 @@ test.describe("Find recordings", () => {
     expect(seen.recordings.at(-1)?.searchParams.has("sort")).toBe(false);
     const distance = page.locator(".find-rec-head .find-sort", { hasText: "Distance" });
     await expect(distance).toHaveClass(/active/);
+    // Distance is a column of its own: every row has its cell, before the place.
+    await expect(page.locator(".find-rec-row.with-dist .find-rec-dist")).toHaveCount(50);
+    const [dist, place] = await Promise.all([
+      page.locator(".find-rec-row .find-rec-dist").first().boundingBox(),
+      page.locator(".find-rec-row .find-rec-place").first().boundingBox(),
+    ]);
+    expect(dist!.x + dist!.width).toBeLessThanOrEqual(place!.x);
     await page.locator(".find-rec-head .find-sort", { hasText: "Quality" }).click();
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sort")).toBe("best");
     expect(seen.recordings.at(-1)?.searchParams.get("near")).toBe("51.5,-0.1");

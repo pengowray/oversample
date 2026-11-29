@@ -70,14 +70,21 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
 
     let rec_head = move |show_species: bool| {
         view! {
-            <div class="find-rec-head" class:with-species=show_species class:sortable=move || supports_sort.get()>
+            <div
+                class="find-rec-head"
+                class:with-species=show_species
+                class:with-dist=near_on
+                class:sortable=move || supports_sort.get()
+            >
                 <span class="find-sort-label">{SORT_BY}</span>
-                {show_species.then(|| view! { <span class="find-head-plain">"Species"</span> })}
+                {show_species.then(|| view! { <span class="find-head-plain find-head-species">"Species"</span> })}
+                // With a distance, Distance and Place are two columns on a desktop
+                // (style.css).
                 <span class="find-head-place">
                     {move || if near_on() {
                         view! {
-                            {rec_sort_button("Distance", RecSort::Nearest, RecSort::Nearest)}
-                            <span class="find-head-plain">", place"</span>
+                            <span class="find-rec-num">{rec_sort_button("Distance", RecSort::Nearest, RecSort::Nearest)}</span>
+                            <span class="find-head-plain">"Place"</span>
                         }
                         .into_any()
                     } else {
@@ -152,10 +159,12 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let preview_btn = find.preview_button(&item, grp.as_deref());
         let busy = Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())));
         view! {
-            <div class="find-rec-row" class:with-species=show_species>
+            <div class="find-rec-row" class:with-species=show_species class:with-dist=near_on>
                 {species_cell}
+                // The distance is drawn also when empty, since it is a column of its own
+                // on a desktop.
                 <span class="find-rec-place-cell">
-                    {move || near_on().then(|| dist.clone().map(|d| view! { <span class="find-rec-dist">{d}</span> }))}
+                    {move || near_on().then(|| view! { <span class="find-rec-dist">{dist.clone().unwrap_or_default()}</span> })}
                     <span class="find-rec-place" title=place_title>{place}</span>
                 </span>
                 <span class="find-rec-date">{item.date.clone()}</span>
@@ -354,7 +363,8 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 // with its kind on the line under it.
                 let (title, kind) = match hit.common_name() {
                     Some(name) => (
-                        view! { {name.to_string()}" "<i class="find-detail-sci">{sci}</i> }.into_any(),
+                        view! { {name.to_string()}" "<i class="find-detail-sci">{sci}</i> }
+                            .into_any(),
                         None,
                     ),
                     None => (
