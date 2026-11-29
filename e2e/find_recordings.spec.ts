@@ -1090,6 +1090,41 @@ test.describe("Find recordings", () => {
     expect(await page.evaluate(() => localStorage.getItem("oversample_find_preview_mode"))).toBeNull();
   });
 
+  test("a 96 kHz recording that is not bats previews 1:1; its mode is not kept for bats", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    // No group is chosen: the 96 kHz file does not count as bats, the 384 kHz one does.
+    const other = {
+      ...recording(0),
+      id: "xc:300005",
+      gen: "Turdus",
+      sp: "merula",
+      en: "Eurasian Blackbird",
+      smp: 96000,
+      len_s: 2,
+    };
+    const bat = { ...recording(1), id: "xc:300006", smp: 384000, len_s: 2 };
+    await stubUltrasonic(page, [other, bat], burstWav(2, 96000, 3000));
+    await page.addInitScript(() => localStorage.setItem("oversample_find_preview_mode", "te"));
+    await openDialog(page);
+    const rows = page.locator(".find-rec-row");
+    await rows.nth(0).locator(".find-rec-preview").click();
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-engine", "download");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    await expect(bar).toHaveAttribute("data-mode", "normal");
+    expect(await findPreview(page)).toMatchObject({ mode: "normal", factor: 1 });
+    // Pitch shift can still be chosen for it, and the mode kept for bats stays.
+    await bar.locator('.find-player-mode[data-mode="ps"]').click();
+    await expect(bar).toHaveAttribute("data-mode", "ps");
+    expect(await page.evaluate(() => localStorage.getItem("oversample_find_preview_mode"))).toBe("te");
+    // The bat file starts in the mode kept for bats.
+    await rows.nth(1).locator(".find-rec-preview").click();
+    await expect(bar).toHaveAttribute("data-mode", "te");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+  });
+
   test("an ultrasonic recording too large to download says so; Load still works", async ({
     page,
   }) => {

@@ -65,6 +65,19 @@ pub(super) fn preview_engine(item: &RecordingItem, grp: Option<&str>) -> Engine 
     }
 }
 
+/// Rows whose group is not known count as bats at this sample rate or more.
+const BAT_SMP: u32 = 192_000;
+
+/// Whether a row's downloaded preview starts in the mode kept for bats. `grp` is the
+/// group of the listed species, or of the Group filter. With no group, a file at
+/// [`BAT_SMP`] or more counts as bats.
+pub(super) fn is_bat_row(item: &RecordingItem, grp: Option<&str>) -> bool {
+    match grp.filter(|g| !g.is_empty()) {
+        Some(g) => g == "bats",
+        None => item.smp.is_some_and(|r| r >= BAT_SMP),
+    }
+}
+
 /// How a downloaded preview plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewMode {
@@ -107,14 +120,25 @@ impl PreviewMode {
         }
     }
 
-    /// The mode a downloaded preview starts in: the one last chosen in the player bar,
-    /// else pitch shift.
-    pub fn remembered() -> Self {
-        crate::settings::get_raw(crate::settings::keys::FIND_PREVIEW_MODE)
-            .and_then(|k| Self::from_key(&k))
-            .unwrap_or(PreviewMode::PitchShift)
+    /// The mode a downloaded preview starts in. Bats start in `remembered`, the mode
+    /// last chosen for a bat preview, else pitch shift. Other recordings start 1:1: a
+    /// bird recorded at 96 kHz has little in the bat band, so pitch shift leaves it
+    /// nearly silent.
+    pub fn starting(bats: bool, remembered: Option<Self>) -> Self {
+        if bats {
+            remembered.unwrap_or(PreviewMode::PitchShift)
+        } else {
+            PreviewMode::Normal
+        }
     }
 
+    /// The mode last chosen for a bat preview.
+    pub fn remembered() -> Option<Self> {
+        crate::settings::get_raw(crate::settings::keys::FIND_PREVIEW_MODE)
+            .and_then(|k| Self::from_key(&k))
+    }
+
+    /// Keeps `self` for the next bat preview.
     pub fn remember(self) {
         crate::settings::set_raw(crate::settings::keys::FIND_PREVIEW_MODE, self.key());
     }
@@ -211,6 +235,9 @@ pub(super) struct Preview {
     /// A bat recording of unknown rate that turns out to be below
     /// [`ULTRASONIC_SMP`] plays 1:1 with no choice, as a streamed one does.
     pub modes: bool,
+    /// Whether the row counts as bats ([`is_bat_row`]): only a bat preview's mode
+    /// choice is kept.
+    pub bats: bool,
 }
 
 /// A downloaded preview's Web Audio stream: where in the recording it started.
@@ -298,7 +325,9 @@ fn playing_position(s: &Session) -> f64 {
             .map(|e| e.current_time())
             .unwrap_or(s.position),
         Some(Engine::Download) => match (s.web, crate::audio::streaming_playback::stream_clock()) {
-            (Some(w), Some(c)) if c.generation == w.generation => w.offset + c.played_secs * w.speed,
+            (Some(w), Some(c)) if c.generation == w.generation => {
+                w.offset + c.played_secs * w.speed
+            }
             _ => s.position,
         },
         None => s.position,
@@ -320,7 +349,10 @@ pub(super) fn position_and_length() -> (f64, f64) {
             None if s.playing => playing_position(&s),
             None => s.position,
         };
-        (pos.min(if duration > 0.0 { duration } else { f64::MAX }), duration)
+        (
+            pos.min(if duration > 0.0 { duration } else { f64::MAX }),
+            duration,
+        )
     })
 }
 
@@ -449,7 +481,11 @@ impl Find {
     pub fn on_audio_state(self, state: PreviewState) {
         let current = self
             .preview
-            .try_with_untracked(|p| p.as_ref().filter(|p| p.engine == Engine::Stream).map(|p| p.state))
+            .try_with_untracked(|p| {
+                p.as_ref()
+                    .filter(|p| p.engine == Engine::Stream)
+                    .map(|p| p.state)
+            })
             .flatten();
         // A `waiting` or `playing` event after Stop is from the stream it stopped.
         if matches!(current, Some(PreviewState::Loading | PreviewState::Playing)) {
@@ -492,7 +528,7 @@ impl Find {
         match p.state {
             PreviewState::Loading | PreviewState::Playing => self.stop_preview(),
             PreviewState::Stopped => self.resume_preview(p.engine),
-            PreviewState::Failed => self.start_preview(&p.item, p.url.clone(), p.engine),
+            PreviewState::Failed => self.start_preview(&p.item, p.url.clone(), p.engine, p.bats),
             PreviewState::TooLong => {}
         }
     }
@@ -535,18 +571,20 @@ impl Find {
     }
 
     /// A mode button of a downloaded preview: a playing preview goes on in `mode` from
-    /// the playhead. The choice is kept for the next ultrasonic preview.
+    /// the playhead. On a bat preview the choice is kept for the next bat preview.
     pub fn set_preview_mode(self, mode: PreviewMode) {
-        let Some((old, state, smp)) = self
+        let Some((old, state, smp, bats)) = self
             .preview
-            .with_untracked(|p| p.as_ref().map(|p| (p.mode, p.state, p.item.smp)))
+            .with_untracked(|p| p.as_ref().map(|p| (p.mode, p.state, p.item.smp, p.bats)))
         else {
             return;
         };
         if old == mode {
             return;
         }
-        mode.remember();
+        if bats {
+            mode.remember();
+        }
         self.preview.update(|p| {
             if let Some(p) = p {
                 p.mode = mode;
@@ -562,10 +600,7 @@ impl Find {
 
     /// Plays a downloaded preview from `secs` in its mode.
     pub(super) fn play_downloaded(self, secs: f64) {
-        let Some(mode) = self
-            .preview
-            .with_untracked(|p| p.as_ref().map(|p| p.mode))
-        else {
+        let Some(mode) = self.preview.with_untracked(|p| p.as_ref().map(|p| p.mode)) else {
             return;
         };
         // From a click or a key, so the browser lets the audio start.
@@ -579,7 +614,7 @@ impl Find {
     }
 
     /// A row's button: plays its preview, or stops it while it loads or plays.
-    fn toggle_row(self, item: &RecordingItem, url: String, engine: Engine) {
+    fn toggle_row(self, item: &RecordingItem, url: String, engine: Engine, bats: bool) {
         let current = self
             .preview
             .with_untracked(|p| p.as_ref().filter(|p| p.id == item.id).map(|p| p.state));
@@ -590,12 +625,12 @@ impl Find {
                 | PreviewState::Stopped
                 | PreviewState::TooLong,
             ) => self.toggle_current(),
-            _ => self.start_preview(item, url, engine),
+            _ => self.start_preview(item, url, engine, bats),
         }
     }
 
     /// Starts `item` in the player bar, from the beginning.
-    fn start_preview(self, item: &RecordingItem, url: String, engine: Engine) {
+    fn start_preview(self, item: &RecordingItem, url: String, engine: Engine, bats: bool) {
         if self
             .preview
             .with_untracked(|p| p.as_ref().is_some_and(|p| p.state == PreviewState::Failed))
@@ -611,7 +646,7 @@ impl Find {
         self.preview_image.set(None);
         let mode = match engine {
             Engine::Stream => PreviewMode::Normal,
-            Engine::Download => PreviewMode::remembered(),
+            Engine::Download => PreviewMode::starting(bats, PreviewMode::remembered()),
         };
         let gen = SESSION.with(|s| {
             let mut s = s.borrow_mut();
@@ -631,6 +666,7 @@ impl Find {
                 item.smp.unwrap_or(preview_download::ASSUMED_BAT_SMP),
             ),
             modes: engine == Engine::Download,
+            bats,
         }));
         match engine {
             Engine::Stream => {
@@ -691,8 +727,9 @@ impl Find {
     pub fn preview_button(self, item: &RecordingItem, grp: Option<&str>) -> Option<impl IntoView> {
         let preview = self.preview;
         let engine = preview_engine(item, grp);
-        let has_source = item.audio_via == "xc" && item.xc_number().is_some()
-            || preview_url(item, "").is_some();
+        let bats = is_bat_row(item, grp);
+        let has_source =
+            item.audio_via == "xc" && item.xc_number().is_some() || preview_url(item, "").is_some();
         has_source.then(|| {
             let url = preview_url(item, &crate::xc_client::proxy_base()).unwrap_or_default();
             let row_id = item.id.clone();
@@ -718,7 +755,7 @@ impl Find {
                     aria-label=label
                     title=tip
                     aria-busy=move || (state.get() == Some(PreviewState::Loading)).then_some("true")
-                    on:click=move |_| self.toggle_row(&item, url.clone(), engine)
+                    on:click=move |_| self.toggle_row(&item, url.clone(), engine, bats)
                 >
                     // Loading: a turning ring round a small Stop square (style.css).
                     {move || match state.get() {
@@ -756,6 +793,37 @@ mod tests {
         assert_eq!(preview_engine(&unknown, Some("bats")), Engine::Download);
         let te = rec(serde_json::json!({ "time_expansion": 10.0 }));
         assert_eq!(preview_engine(&te, Some("bats")), Engine::Stream);
+    }
+
+    #[test]
+    fn bat_rows_by_group_then_rate() {
+        let at = |smp: Option<u32>| rec(serde_json::json!({ "smp": smp }));
+        // A known group decides, whatever the rate.
+        assert!(is_bat_row(&at(Some(96_000)), Some("bats")));
+        assert!(is_bat_row(&at(None), Some("bats")));
+        assert!(!is_bat_row(&at(Some(96_000)), Some("birds")));
+        assert!(!is_bat_row(&at(Some(384_000)), Some("birds")));
+        // No group, or an empty one: bats at 192 kHz or more.
+        assert!(!is_bat_row(&at(Some(96_000)), None));
+        assert!(!is_bat_row(&at(Some(191_999)), None));
+        assert!(is_bat_row(&at(Some(192_000)), None));
+        assert!(is_bat_row(&at(Some(384_000)), Some("")));
+        assert!(!is_bat_row(&at(Some(96_000)), Some("")));
+        assert!(!is_bat_row(&at(None), None));
+    }
+
+    #[test]
+    fn only_bats_start_in_the_kept_mode() {
+        use PreviewMode::*;
+        assert_eq!(PreviewMode::starting(true, None), PitchShift);
+        assert_eq!(
+            PreviewMode::starting(true, Some(TimeExpansion)),
+            TimeExpansion
+        );
+        assert_eq!(PreviewMode::starting(true, Some(Normal)), Normal);
+        assert_eq!(PreviewMode::starting(false, None), Normal);
+        assert_eq!(PreviewMode::starting(false, Some(PitchShift)), Normal);
+        assert_eq!(PreviewMode::starting(false, Some(TimeExpansion)), Normal);
     }
 
     #[test]

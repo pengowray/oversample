@@ -454,7 +454,13 @@ impl Find {
                 audio.metadata.bits_per_sample,
                 audio.metadata.is_float,
             );
-            let lowest = if audible { 0.0 } else { band.0 };
+            // A strip of the bat band for bats; the whole range for other recordings,
+            // whose sounds are mostly below it.
+            let bats = self
+                .preview
+                .try_with_untracked(|p| p.as_ref().is_some_and(|p| p.bats))
+                .unwrap_or(false);
+            let lowest = if audible || !bats { 0.0 } else { band.0 };
             let image = strip.image(rate, STRIP_ROWS, lowest, max_range);
             let colormap = state.spect.hfr_colormap_preference().get_untracked();
             self.preview_image.try_set(Some(coloured(&image, colormap)));
