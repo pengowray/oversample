@@ -8277,6 +8277,17 @@ button.toolbar-overflow-btn {
         text-align: right;
     }
 
+    /* A source name wider than its column ("Wikimedia Commons") takes two lines
+       instead of running under the preview button. Still at least 24 px tall,
+       so the link meets the minimum target size. */
+    .find-rec-row .find-rec-source {
+        white-space: normal;
+        line-height: 1.3;
+        min-height: 24px;
+        display: inline-flex;
+        align-items: center;
+    }
+
     /* A pane too narrow for a Species column beside the others (the window at
        1440 px or less): the species takes the first line of its row, beside
        preview and Load, and the place and the data share the second line. A
