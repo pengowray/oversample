@@ -261,6 +261,9 @@ pub(super) fn filters(f: Find) -> impl IntoView {
 
     view! {
         <div class="find-filters">
+            // The menus wrap among themselves; Save search stays at the right of their
+            // first line (style.css).
+            <div class="find-filter-menus">
             <label>
                 "Group "
                 // `prop:value` as well as `selected` on the options: a menu the user has
@@ -377,6 +380,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             })}
             {move || locating.get().then(|| view! { <span class="find-locating">{LOCATING}</span> })}
             </span>
+            </div>
             {super::saved_view::save_button(f)}
         </div>
     }

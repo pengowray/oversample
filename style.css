@@ -7772,21 +7772,43 @@ button.toolbar-overflow-btn {
     padding: 7px 10px;
 }
 
+/* Save search sits beside the menus, which wrap among themselves, so at desktop
+   widths it never takes a line of its own. */
 .find-filters {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px 14px;
+}
+
+.find-filter-menus {
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 14px;
 }
 
+/* A flex row, so a menu wider than the line shrinks to fit it instead of running
+   past the edge. The gap stands in for the space after the label's text. */
 .find-filters label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
     color: #aaa;
     font-size: 12px;
     white-space: nowrap;
 }
 
+/* Each menu is as wide as the choice it shows (field-sizing), so a long country
+   name with its count, or a map point, shows whole. Browsers without field-sizing
+   size it to its widest choice, up to max-width. */
 .find-filters .xc-select {
-    max-width: 220px;
+    field-sizing: content;
+    min-width: 0;
+    max-width: 320px;
 }
 
 .find-locating {
@@ -7802,6 +7824,8 @@ button.toolbar-overflow-btn {
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 14px;
+    min-width: 0;
+    max-width: 100%;
 }
 
 /* The Country menu and its star wrap together. */
@@ -7809,6 +7833,8 @@ button.toolbar-overflow-btn {
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    min-width: 0;
+    max-width: 100%;
 }
 
 /* Favourite stars: grey outline, filled amber when starred, as the bat book's
@@ -7848,11 +7874,14 @@ button.toolbar-overflow-btn {
     margin: -4px 0 -4px 2px;
 }
 
-/* At the right end of the filter row, after the filters it saves. One width for
-   "Save search" and "Search saved", so the row does not rewrap when it changes. */
+/* At the right end of the filter row, after the filters it saves, level with the
+   menus' first line. One width for "Save search" and "Search saved", so the row does
+   not rewrap when it changes. */
 .find-save-search {
     margin-left: auto;
+    margin-top: 2px;
     min-width: 92px;
+    flex-shrink: 0;
 }
 
 /* A saved search: the row applies it; the remove button is a column of its own
@@ -8671,14 +8700,23 @@ button.toolbar-overflow-btn {
         order: 4;
     }
 
-    /* Group and Country fit side by side at 375 px. */
-    .find-filters .xc-select {
-        max-width: 140px;
+    /* Phone: Save search flows after the last menu, on its line when there is
+       room. A menu is at most the width of the line. */
+    .find-filters {
+        flex-wrap: wrap;
+        align-items: center;
     }
 
-    /* Wide enough for "96 kHz or more (11,230)"; it sits on a line of its own. */
-    .find-filters .find-rate-select {
-        max-width: 200px;
+    .find-filter-menus {
+        display: contents;
+    }
+
+    .find-save-search {
+        margin-top: 0;
+    }
+
+    .find-filters .xc-select {
+        max-width: 100%;
     }
 
     /* Phone: place takes the first line; date, length, rate, quality and
