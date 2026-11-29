@@ -129,7 +129,8 @@
             var idx = st.data.labelOrder[k], d = st.data[idx], lab = d.label;
             var pt = map.latLngToContainerPoint([lab.lat, lab.lon]);
             var tw = d.name.length * CHAR_PX + 4, th = LABEL_FONT_PX + 4;
-            if (pt.x + tw / 2 < 0 || pt.x - tw / 2 > size.x || pt.y < -th || pt.y > size.y + th) continue;
+            // Only names that fit wholly inside the map, so none is cut at an edge.
+            if (pt.x - tw / 2 < 2 || pt.x + tw / 2 > size.x - 2 || pt.y - th / 2 < 2 || pt.y + th / 2 > size.y - 2) continue;
             // The width of the land on screen along the name's line.
             var west = map.latLngToContainerPoint([lab.lat, lab.lon - lab.w / 2]);
             var east = map.latLngToContainerPoint([lab.lat, lab.lon + lab.w / 2]);
@@ -302,6 +303,23 @@
                 });
             };
             st.onPointerLeave = function () { hover.hidden = true; };
+            map.on('zoomstart movestart', st.onPointerLeave);
+
+            // Leaflet focuses the map on every press. Show the focus ring
+            // (.map-pick-kbd-focus on the map's parent) only when the focus
+            // came from the keyboard.
+            var pressed = false;
+            st.onPress = function () { pressed = true; };
+            st.onFocus = function () {
+                if (!pressed && el.parentNode) el.parentNode.classList.add('map-pick-kbd-focus');
+                pressed = false;
+            };
+            st.onBlur = function () {
+                if (el.parentNode) el.parentNode.classList.remove('map-pick-kbd-focus');
+            };
+            el.addEventListener('pointerdown', st.onPress, true);
+            el.addEventListener('focus', st.onFocus);
+            el.addEventListener('blur', st.onBlur);
             el.addEventListener('pointermove', st.onPointerMove);
             el.addEventListener('pointerdown', st.onPointerMove);
             el.addEventListener('pointerleave', st.onPointerLeave);
@@ -322,6 +340,10 @@
         el.removeEventListener('pointermove', st.onPointerMove);
         el.removeEventListener('pointerdown', st.onPointerMove);
         el.removeEventListener('pointerleave', st.onPointerLeave);
+        el.removeEventListener('pointerdown', st.onPress, true);
+        el.removeEventListener('focus', st.onFocus);
+        el.removeEventListener('blur', st.onBlur);
+        st.onBlur();
         st.map.remove();
         var hover = el.querySelector('.map-pick-hover');
         if (hover) hover.remove();
