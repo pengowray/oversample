@@ -11,6 +11,7 @@ use crate::search_client::{Facets, Filter, RecSort, RecordingItem, SpeciesHit, S
 use crate::state::store_fields::*;
 use crate::state::AppState;
 
+use super::load::LoadStatus;
 use super::preview::Preview;
 use super::text::*;
 
@@ -324,8 +325,12 @@ pub(super) struct Find {
     pub no_rate: RwSignal<BTreeMap<String, u64>>,
     pub facets: RwSignal<Option<Facets>>,
 
-    /// Id of the recording being loaded, so its button shows progress.
+    /// Id of the recording being loaded ("link" for the link row). While it is set,
+    /// the other Load buttons are disabled.
     pub loading: RwSignal<Option<String>>,
+    /// The stage and amount of that load, for its button and the status line. Kept
+    /// apart from `loading`, so a download's progress redraws only those two.
+    pub load_status: RwSignal<Option<LoadStatus>>,
     /// The row whose preview is loading, playing or last failed.
     pub preview: RwSignal<Option<Preview>>,
 

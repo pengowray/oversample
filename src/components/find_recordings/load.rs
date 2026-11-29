@@ -4,7 +4,8 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::file_sidebar::{fetch_bytes, load_named_bytes};
+use crate::components::file_sidebar::load_named_bytes;
+use crate::fetch_progress::{self, Progress};
 use crate::search_client::{self as search, RecordingItem};
 use crate::source_site::{SiteMetadata, SourceSite};
 use crate::state::store_fields::*;
@@ -15,8 +16,73 @@ use super::model::{Find, Link};
 use super::preview::relay_url;
 use super::text::*;
 
+/// What a Load in progress is doing, for its row's button and the status line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum LoadStage {
+    /// Downloading. No bytes yet while a Xeno-canto recording's details are fetched,
+    /// and none at all in the native app, whose download reports no progress.
+    Downloading(Progress),
+    /// Downloaded; the file is being decoded.
+    Opening,
+    /// A pasted Wikimedia Commons or A2O link, which reports no stages.
+    Link,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LoadStatus {
+    /// The row's name ("XC928094, Common Pipistrelle"), or for [`LoadStage::Link`]
+    /// the kind of link ("Wikimedia Commons file").
+    pub name: String,
+    pub stage: LoadStage,
+}
+
+/// Moves the dialog's [`LoadStatus`] on as a load goes. Does nothing once the dialog
+/// has closed.
+#[derive(Clone, Copy)]
+struct Reporter {
+    status: RwSignal<Option<LoadStatus>>,
+}
+
+impl Reporter {
+    /// A download callback. The status changes only when its text would: a large file
+    /// arrives in thousands of chunks.
+    fn on_progress(self) -> impl FnMut(Progress) {
+        move |p| {
+            let changed = self
+                .status
+                .try_with_untracked(|s| match s.as_ref().map(|s| s.stage) {
+                    Some(LoadStage::Downloading(old)) => {
+                        amount_text(old) != amount_text(p) || old.percent() != p.percent()
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if changed {
+                self.set(LoadStage::Downloading(p));
+            }
+        }
+    }
+
+    fn set(self, stage: LoadStage) {
+        self.status.try_update(|s| {
+            if let Some(s) = s {
+                s.stage = stage;
+            }
+        });
+    }
+
+    /// The download is done: shows "Opening", and waits long enough for the browser
+    /// to draw it (three frames) before the decode, which holds the page until it
+    /// ends. A timer rather than `after_next_paint`, whose frame callback never comes
+    /// in a hidden tab, which would hold the load until the tab is shown.
+    async fn opening(self) {
+        self.set(LoadStage::Opening);
+        crate::web_util::sleep_ms(50).await;
+    }
+}
+
 /// Downloads `item` and adds it to the library as the current file.
-async fn load_item(state: AppState, item: RecordingItem) -> Result<(), String> {
+async fn load_item(state: AppState, item: RecordingItem, rep: Reporter) -> Result<(), String> {
     let label = if item.en.is_empty() {
         format!("{} {}", item.gen, item.sp)
     } else {
@@ -27,7 +93,7 @@ async fn load_item(state: AppState, item: RecordingItem) -> Result<(), String> {
             let id = item
                 .xc_number()
                 .ok_or_else(|| format!("unexpected id {}", item.id))?;
-            load_xc(state, id).await
+            load_xc(state, id, rep).await
         }
         via => {
             let url = if via == "proxy" {
@@ -35,7 +101,8 @@ async fn load_item(state: AppState, item: RecordingItem) -> Result<(), String> {
             } else {
                 item.audio_url.clone()
             };
-            let bytes = fetch_bytes(&url).await?;
+            let bytes = fetch_progress::fetch_bytes(&url, &mut rep.on_progress()).await?;
+            rep.opening().await;
             let name = file_name(&item);
             let load_id = state.loading_start(&label);
             let site = SourceSite::from_search_key(&item.source);
@@ -124,16 +191,17 @@ fn item_metadata(item: &RecordingItem) -> Vec<(String, String)> {
     rows
 }
 
-async fn load_xc(state: AppState, id: u64) -> Result<(), String> {
+async fn load_xc(state: AppState, id: u64, rep: Reporter) -> Result<(), String> {
     let src = xc_client::resolve_source(state.is_tauri)
         .await
         .unwrap_or(XcSource::Proxy);
     let rec = xc_client::recording_by_id(&src, id)
         .await
         .map_err(|e| crate::components::xc_browser::error_text(&e, &src))?;
-    let dl = xc_client::download(&src, &rec)
+    let dl = xc_client::download_with_progress(&src, &rec, &mut rep.on_progress())
         .await
         .map_err(|e| crate::components::xc_browser::error_text(&e, &src))?;
+    rep.opening().await;
     let load_id = state.loading_start(&dl.filename);
     let result = crate::components::file_sidebar::load_named_bytes_id(
         dl.filename.clone(),
@@ -168,6 +236,13 @@ fn select_last_file(state: AppState) -> usize {
 }
 
 impl Find {
+    fn start_status(self, name: String, stage: LoadStage) -> Reporter {
+        self.load_status.set(Some(LoadStatus { name, stage }));
+        Reporter {
+            status: self.load_status,
+        }
+    }
+
     /// A result row's Load button.
     pub fn start_load(self, id: String, item: RecordingItem) {
         let (state, loading, error) = (self.state, self.loading, self.error);
@@ -177,9 +252,11 @@ impl Find {
         self.stop_preview();
         loading.set(Some(id));
         let name = row_name(&item);
+        let rep = self.start_status(name.clone(), LoadStage::Downloading(Progress::new(0, None)));
         spawn_local(async move {
-            let result = load_item(state, item).await;
+            let result = load_item(state, item, rep).await;
             loading.try_set(None);
+            rep.status.try_set(None);
             match result {
                 Ok(()) => self.close(),
                 Err(reason) => {
@@ -206,9 +283,24 @@ impl Find {
         }
         self.stop_preview();
         loading.set(Some("link".into()));
+        let (name, stage) = match &link {
+            Link::Xc(n) => (
+                format!("XC{n}"),
+                LoadStage::Downloading(Progress::new(0, None)),
+            ),
+            Link::Wikimedia(_) => ("Wikimedia Commons file".to_string(), LoadStage::Link),
+            Link::A2o(crate::a2o::A2oLink::Event { .. }) => {
+                ("A2O event".to_string(), LoadStage::Link)
+            }
+            Link::A2o(crate::a2o::A2oLink::Clip { .. }) => {
+                ("A2O clip".to_string(), LoadStage::Link)
+            }
+            Link::WikiPage(_) => (String::new(), LoadStage::Link),
+        };
+        let rep = self.start_status(name, stage);
         spawn_local(async move {
             let result = match link {
-                Link::Xc(id) => load_xc(state, id).await,
+                Link::Xc(id) => load_xc(state, id, rep).await,
                 Link::Wikimedia(text) => {
                     crate::wikimedia::load_from_input(state, &text).await;
                     Ok(())
@@ -217,6 +309,7 @@ impl Find {
                 Link::A2o(link) => crate::a2o::load_link(state, &link).await.map(|_| ()),
             };
             loading.try_set(None);
+            rep.status.try_set(None);
             match result {
                 Ok(()) => self.close(),
                 Err(reason) => {

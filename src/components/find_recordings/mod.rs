@@ -74,6 +74,50 @@ fn list_end(
     })
 }
 
+/// Above the footer while a recording loads, so it stays in view when the row scrolls
+/// away or the phone shows the other pane: the name and stage, the amount, and a bar
+/// (moving back and forth while the size is unknown).
+fn load_status_line(f: Find) -> impl IntoView {
+    let status = f.load_status;
+    let showing = Memo::new(move |_| status.with(Option::is_some));
+    let percent = Memo::new(move |_| {
+        status.with(|s| match s.as_ref().map(|s| s.stage) {
+            Some(load::LoadStage::Downloading(p)) => p.percent(),
+            Some(load::LoadStage::Opening) => Some(100),
+            _ => None,
+        })
+    });
+    move || {
+        showing.get().then(|| {
+            view! {
+                <div class="find-load-status">
+                    // The live region gets the stage only: the amount changes too often
+                    // to be read out.
+                    <span class="find-load-text" role="status">
+                        {move || status.with(|s| s.as_ref().map(status_head))}
+                    </span>
+                    <span class="find-load-amount">
+                        {move || status.with(|s| s.as_ref().and_then(status_amount))}
+                    </span>
+                    <div
+                        class="export-progress-bar find-load-bar"
+                        class:indeterminate=move || percent.get().is_none()
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow=move || percent.get().map(|p| p.to_string())
+                    >
+                        <div
+                            class="export-progress-fill"
+                            style:width=move || percent.get().map(|p| format!("{p}%"))
+                        ></div>
+                    </div>
+                </div>
+            }
+        })
+    }
+}
+
 impl Find {
     fn more_species(self) {
         let species = self.species;
@@ -251,6 +295,7 @@ pub fn FindRecordings() -> impl IntoView {
         no_rate: RwSignal::new(BTreeMap::new()),
         facets,
         loading: RwSignal::new(None),
+        load_status: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
@@ -497,6 +542,7 @@ pub fn FindRecordings() -> impl IntoView {
                     </div>
                 </div>
 
+                {load_status_line(f)}
                 // The unavailable notice shows the same two buttons, so the footer hides then.
                 {move || (availability.get() != Availability::Unavailable).then(|| view! {
                     <div class="find-footer">

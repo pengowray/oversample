@@ -855,6 +855,17 @@ pub async fn group_countries(group: &str) -> Option<Vec<CountryCount>> {
 
 /// Download a recording's audio with everything the loader needs.
 pub async fn download(src: &XcSource, rec: &XcRecording) -> Result<DownloadedRecording, XcError> {
+    download_with_progress(src, rec, &mut |_| {}).await
+}
+
+/// [`download`], calling `on_progress` as the audio arrives. The native app's
+/// download is one Tauri command, which reports no progress: `on_progress` is not
+/// called there.
+pub async fn download_with_progress(
+    src: &XcSource,
+    rec: &XcRecording,
+    on_progress: &mut dyn FnMut(crate::fetch_progress::Progress),
+) -> Result<DownloadedRecording, XcError> {
     let id = rec.id_num();
     if *src == XcSource::Native {
         let cached: XcCachedFile = tauri_invoke_typed_args("xc_download", &XcIdArgs { id })
@@ -872,7 +883,7 @@ pub async fn download(src: &XcSource, rec: &XcRecording) -> Result<DownloadedRec
     }
 
     let url = audio_url(src, &proxy_base(), rec);
-    let bytes = get_bytes(&url, src.uses_own_key())
+    let bytes = get_bytes(&url, src.uses_own_key(), on_progress)
         .await
         .map_err(|e| match e {
             XcError::TooLarge { .. } => XcError::TooLarge { id: Some(id) },
@@ -1139,13 +1150,15 @@ async fn get_text(url: &str, own_key: bool) -> Result<String, XcError> {
         .ok_or_else(|| XcError::Other("response was not text".into()))
 }
 
-async fn get_bytes(url: &str, own_key: bool) -> Result<Vec<u8>, XcError> {
+async fn get_bytes(
+    url: &str,
+    own_key: bool,
+    on_progress: &mut dyn FnMut(crate::fetch_progress::Progress),
+) -> Result<Vec<u8>, XcError> {
     let resp = get_ok(url, own_key).await?;
-    let promise = resp.array_buffer().map_err(|_| XcError::Network)?;
-    let buf = JsFuture::from(promise)
+    crate::fetch_progress::read_body(&resp, on_progress)
         .await
-        .map_err(|_| XcError::Network)?;
-    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+        .map_err(|_| XcError::Network)
 }
 
 // ── Species-list loop (host-tested with a fake fetch) ───────────────

@@ -24,6 +24,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         recs_truncated,
         no_rate,
         loading,
+        load_status,
         filter,
         supports_sort,
         rec_sort_sent,
@@ -145,6 +146,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             _ => filter.with_untracked(|f| f.group.clone()),
         };
         let preview_btn = find.preview_button(&item, grp.as_deref());
+        let busy = Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())));
         view! {
             <div class="find-rec-row" class:with-species=show_species>
                 {species_cell}
@@ -161,10 +163,23 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     {preview_btn}
                     <button
                         class="xc-btn xc-btn-small find-rec-load"
+                        class:busy=move || busy.get()
                         disabled=move || loading.get().is_some()
+                        aria-busy=move || busy.get().then_some("true")
+                        title=move || busy.get().then(|| load_status.with(|s| s.as_ref().map(status_head))).flatten()
                         on:click=move |_| find.start_load(id_for_btn.clone(), for_click.clone())
                     >
-                        {move || if loading.get().as_deref() == Some(id.as_str()) { "Loading\u{2026}" } else { "Load" }}
+                        // Only the loading row reads the status, so a download's progress
+                        // redraws one button.
+                        {move || {
+                            if !busy.get() {
+                                return LOAD.into_any();
+                            }
+                            match load_status.with(|s| s.as_ref().and_then(load_button_text)) {
+                                Some(text) => text.into_any(),
+                                None => view! { <span class="find-spinner" aria-hidden="true"></span> }.into_any(),
+                            }
+                        }}
                     </button>
                 </span>
                 <span class="find-rec-detail">{detail}</span>

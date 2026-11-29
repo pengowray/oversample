@@ -1,6 +1,9 @@
 //! The dialog's strings, and the helpers that build text from them.
 
+use crate::fetch_progress::Progress;
 use crate::search_client::{self as search, RecSort, RecordingItem, SearchError, GROUPS};
+
+use super::load::{LoadStage, LoadStatus};
 
 pub(super) const TITLE: &str = "Find recordings";
 pub(super) const SEARCH_PLACEHOLDER: &str =
@@ -63,6 +66,16 @@ pub(super) const PREVIEW_STOP: &str = "Stop preview";
 pub(super) const PREVIEW_LOADING: &str = "Loading preview. Click to stop.";
 pub(super) const PREVIEW_RETRY: &str = "Could not play preview. Click to try again.";
 pub(super) const PREVIEW_FAILED: &str = "Could not play preview: {name} ({reason})";
+/// The status line above the footer while a recording loads, then the amount after it.
+pub(super) const STATUS_DOWNLOADING: &str = "Downloading recording: {name}";
+pub(super) const STATUS_OPENING: &str = "Opening recording: {name}\u{2026}";
+/// A pasted Wikimedia Commons or A2O link, whose loading reports no stages.
+pub(super) const STATUS_LINK: &str = "Loading {kind}\u{2026}";
+pub(super) const AMOUNT_OF: &str = "({received} of {total})";
+pub(super) const AMOUNT_SO_FAR: &str = "({received} so far)";
+pub(super) const LOAD: &str = "Load";
+/// The Load button after the download, while the file is decoded.
+pub(super) const LOAD_OPENING: &str = "Opening";
 
 /// Country names that take "the" in a sentence ("in the United States").
 pub(super) const COUNTRIES_WITH_THE: [&str; 14] = [
@@ -202,6 +215,69 @@ pub(super) fn failure_text(e: SearchError) -> String {
     }
 }
 
+/// A download size in the units the Wikimedia Commons dialog uses: "3.4 MB", "450 kB".
+/// `with_unit` false leaves the unit off, for the first of "1.2 of 3.4 MB".
+fn size_text(bytes: u64, with_unit: bool) -> String {
+    let (n, unit) = if bytes >= 1_000_000 {
+        (format!("{:.1}", bytes as f64 / 1_000_000.0), "MB")
+    } else {
+        ((bytes / 1000).to_string(), "kB")
+    };
+    if with_unit {
+        format!("{n}\u{a0}{unit}")
+    } else {
+        n
+    }
+}
+
+/// "(1.2 of 3.4 MB)", "(450 kB of 3.4 MB)", or "(1.2 MB so far)" with no total. None
+/// before the first bytes arrive.
+pub(super) fn amount_text(p: Progress) -> Option<String> {
+    if p.received == 0 {
+        return None;
+    }
+    Some(match p.total {
+        Some(total) => {
+            let same_unit = (p.received >= 1_000_000) == (total >= 1_000_000);
+            fill(
+                AMOUNT_OF,
+                &[
+                    ("received", &size_text(p.received, !same_unit)),
+                    ("total", &size_text(total, true)),
+                ],
+            )
+        }
+        None => fill(AMOUNT_SO_FAR, &[("received", &size_text(p.received, true))]),
+    })
+}
+
+/// The status line's first part: what is loading and the stage.
+pub(super) fn status_head(s: &LoadStatus) -> String {
+    match &s.stage {
+        LoadStage::Downloading(_) => fill(STATUS_DOWNLOADING, &[("name", &s.name)]),
+        LoadStage::Opening => fill(STATUS_OPENING, &[("name", &s.name)]),
+        LoadStage::Link => fill(STATUS_LINK, &[("kind", &s.name)]),
+    }
+}
+
+/// The status line's second part: how much has downloaded.
+pub(super) fn status_amount(s: &LoadStatus) -> Option<String> {
+    match s.stage {
+        LoadStage::Downloading(p) => amount_text(p),
+        _ => None,
+    }
+}
+
+/// The loading row's Load button: "42%", "Opening", or None for a spinner (a download
+/// of unknown size).
+pub(super) fn load_button_text(s: &LoadStatus) -> Option<String> {
+    match s.stage {
+        LoadStage::Downloading(p) => p.percent().map(|n| format!("{n}%")),
+        LoadStage::Opening => Some(LOAD_OPENING.to_string()),
+        LoadStage::Link => None,
+    }
+}
+
 pub(super) fn group_label(grp: &str) -> &str {
     GROUPS
         .iter()
@@ -266,6 +342,63 @@ mod tests {
             row_name(&rec(serde_json::json!({ "id": "inat:1/0", "en": "" }))),
             "Myotis daubentonii"
         );
+    }
+
+    #[test]
+    fn download_amounts() {
+        let at = |received, total| amount_text(Progress::new(received, total));
+        assert_eq!(at(0, Some(3_400_000)), None);
+        assert_eq!(
+            at(1_200_000, Some(3_400_000)).unwrap(),
+            "(1.2 of 3.4\u{a0}MB)"
+        );
+        assert_eq!(
+            at(450_000, Some(3_400_000)).unwrap(),
+            "(450\u{a0}kB of 3.4\u{a0}MB)"
+        );
+        assert_eq!(at(120_000, Some(450_000)).unwrap(), "(120 of 450\u{a0}kB)");
+        assert_eq!(at(1_200_000, None).unwrap(), "(1.2\u{a0}MB so far)");
+        // A total that has been passed (a compressed response) is dropped.
+        assert_eq!(
+            at(2_000_000, Some(1_000_000)).unwrap(),
+            "(2.0\u{a0}MB so far)"
+        );
+    }
+
+    #[test]
+    fn load_status_lines_and_button() {
+        let status = |stage| LoadStatus {
+            name: "XC928094, Common Pipistrelle".into(),
+            stage,
+        };
+        let started = status(LoadStage::Downloading(Progress::new(0, None)));
+        assert_eq!(
+            status_head(&started),
+            "Downloading recording: XC928094, Common Pipistrelle"
+        );
+        assert_eq!(status_amount(&started), None);
+        assert_eq!(load_button_text(&started), None);
+
+        let half = status(LoadStage::Downloading(Progress::new(
+            1_700_000,
+            Some(3_400_000),
+        )));
+        assert_eq!(status_amount(&half).unwrap(), "(1.7 of 3.4\u{a0}MB)");
+        assert_eq!(load_button_text(&half).unwrap(), "50%");
+
+        let opening = status(LoadStage::Opening);
+        assert_eq!(
+            status_head(&opening),
+            "Opening recording: XC928094, Common Pipistrelle\u{2026}"
+        );
+        assert_eq!(load_button_text(&opening).unwrap(), "Opening");
+
+        let link = LoadStatus {
+            name: "Wikimedia Commons file".into(),
+            stage: LoadStage::Link,
+        };
+        assert_eq!(status_head(&link), "Loading Wikimedia Commons file\u{2026}");
+        assert_eq!(load_button_text(&link), None);
     }
 
     #[test]

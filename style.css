@@ -8145,9 +8145,36 @@ button.toolbar-overflow-btn {
     font-size: 11px;
 }
 
+/* 58 px wide, so "Load", "42%" and "Opening" all fit without moving the row. */
 .find-rec-load {
     justify-self: end;
     min-height: 24px;
+    min-width: 58px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+}
+
+/* The loading row's button: disabled like the others, but at full strength so it
+   reads as busy rather than unavailable. */
+.find-rec-load.busy:disabled {
+    opacity: 1;
+    color: #e8e8e8;
+    border-color: #4a8a5a;
+}
+
+/* A turning ring: a load or preview of unknown length. With reduced motion it stands
+   still and dotted, which still reads as "working". */
+.find-spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid #666;
+    border-top-color: #f0f0f0;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    box-sizing: border-box;
 }
 
 /* Preview and Load share the last column (92px: a 30px preview button, a gap
@@ -8169,25 +8196,33 @@ button.toolbar-overflow-btn {
     font-size: 12px;
 }
 
-/* Playing marks the row like a selection, in the species list's selected colour. */
+/* Loading and playing mark the button like a selection, in the species list's
+   selected colour, so the busy ring stands out from the grey buttons. */
+.find-rec-preview.loading,
 .find-rec-preview.playing {
     background: #33335a;
     border-color: #6a6aa0;
 }
 
+/* Loading: the ring, which turns into the Stop square under the pointer, since a
+   click stops the preview. */
 .find-rec-preview.loading .icon {
-    animation: find-preview-wait 0.8s ease-in-out infinite alternate;
+    display: none;
 }
 
-@keyframes find-preview-wait {
-    from { opacity: 1; }
-    to { opacity: 0.35; }
+.find-rec-preview.loading:hover .icon {
+    display: inline;
+}
+
+.find-rec-preview.loading:hover .find-spinner {
+    display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .find-rec-preview.loading .icon {
+    .find-spinner {
         animation: none;
-        opacity: 0.6;
+        border-style: dotted;
+        border-color: #cfd8e8;
     }
 }
 
@@ -8200,6 +8235,56 @@ button.toolbar-overflow-btn {
 
 .find-back {
     display: none;
+}
+
+/* While a recording loads: name and stage, the amount, and a bar in the export
+   panel's colours. Above the footer, so it stays in view while the rows scroll and
+   on a phone's other pane. */
+.find-load-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 6px 16px;
+    border-top: 1px solid #333;
+    color: #ddd;
+    font-size: 12px;
+}
+
+.find-load-text {
+    overflow-wrap: anywhere;
+}
+
+.find-load-amount {
+    color: #aaa;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Straight after the amount, so the eye goes from the numbers to the bar. */
+.find-load-bar {
+    flex: 0 0 120px;
+    height: 6px;
+    box-sizing: border-box;
+}
+
+/* Size unknown: a block that slides back and forth. */
+.find-load-bar.indeterminate .export-progress-fill {
+    width: 30%;
+    animation: find-load-slide 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes find-load-slide {
+    from { transform: translateX(0); }
+    to { transform: translateX(233%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .find-load-bar.indeterminate .export-progress-fill {
+        animation: none;
+        width: 100%;
+        opacity: 0.45;
+    }
 }
 
 .find-footer {

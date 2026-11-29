@@ -451,4 +451,58 @@ test.describe("Find recordings", () => {
     await page.locator(".find-modal .xc-modal-close").click();
     await expect(page.locator("audio")).toHaveCount(0);
   });
+
+  test("Load shows its progress on the row and in the status line", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    const item = {
+      ...recording(0),
+      id: "gbif:77",
+      source: "gbif",
+      audio_via: "direct",
+      audio_url: "https://audio.example/slow.wav",
+    };
+    // Registered after stubSearch, so it answers first.
+    await page.route("**/search/recordings**", (route) =>
+      json(route, {
+        total: 1,
+        total_exact: true,
+        by_source: { gbif: 1 },
+        cursor: null,
+        truncated: false,
+        items: [item],
+        status: { xc: "ready" },
+      }),
+    );
+    // The file is held back until the test has looked at the busy state. Playwright
+    // sends a body in one piece, so the size is never partly received: the row shows
+    // the spinner and the bar the moving block.
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    await page.route("https://audio.example/**", async (route) => {
+      await released;
+      return route.fulfill({
+        status: 200,
+        contentType: "audio/wav",
+        headers: { "Access-Control-Allow-Origin": "*" },
+        body: silentWav(1),
+      });
+    });
+
+    await openDialog(page);
+    const rows = page.locator(".find-rec-row");
+    await expect(rows).toHaveCount(1);
+    await expect(page.locator(".find-load-status")).toHaveCount(0);
+    const load = rows.locator(".find-rec-load");
+    await load.click();
+    await expect(load).toHaveClass(/busy/);
+    await expect(load).toHaveAttribute("aria-busy", "true");
+    await expect(load.locator(".find-spinner")).toBeVisible();
+    const status = page.locator(".find-load-status");
+    await expect(status).toContainText("Downloading recording: Daubenton's Bat");
+    await expect(status.locator(".find-load-bar")).toHaveClass(/indeterminate/);
+
+    release();
+    await expect(page.locator(".find-modal")).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.locator(".file-item", { hasText: "Daubenton's Bat" })).toBeVisible();
+  });
 });
