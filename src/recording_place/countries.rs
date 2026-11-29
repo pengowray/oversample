@@ -67,6 +67,12 @@ pub fn all_country_names() -> impl Iterator<Item = &'static [String]> {
     countries().iter().map(|c| c.names.as_slice())
 }
 
+/// Every country's name variants and outline rings (flat [lon, lat, ...] in
+/// degrees, holes included as rings of their own), for drawing a map.
+pub fn outlines() -> impl Iterator<Item = (&'static [String], &'static [Vec<f32>])> {
+    countries().iter().map(|c| (c.names.as_slice(), c.rings.as_slice()))
+}
+
 /// Even-odd point in polygon over all of a country's rings (holes are rings
 /// too, so a point in a hole crosses an even number of edges).
 fn contains(c: &Country, lon: f32, lat: f32) -> bool {

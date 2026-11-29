@@ -21,6 +21,7 @@
 
 pub mod areas;
 pub mod countries;
+pub mod country_code;
 
 pub use areas::Area;
 

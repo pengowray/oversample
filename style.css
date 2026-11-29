@@ -11806,3 +11806,218 @@ body.hfr-nudge-on .hfr-switch {
     flex-shrink: 0;
     font-size: 11px;
 }
+
+/* ── Map picker (src/components/map_pick.rs, js/map-pick.js) ──────────── */
+
+/* Above .xc-modal-overlay (1000), which the map opens from, and below the
+   zoom-out button (10000) and the tour hand (100000). */
+.map-pick-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1100;
+}
+
+.map-pick-dialog {
+    background: #1e1e2e;
+    border: 1px solid #444;
+    border-radius: 8px;
+    width: min(96vw, 960px);
+    height: min(88vh, 720px);
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+}
+
+.map-pick-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px 10px 16px;
+    border-bottom: 1px solid #333;
+    flex-shrink: 0;
+}
+
+.map-pick-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #e0e0e0;
+}
+
+.map-pick-close {
+    background: none;
+    border: none;
+    color: #888;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    min-width: 32px;
+    min-height: 32px;
+}
+
+.map-pick-close:hover {
+    color: #fff;
+}
+
+.map-pick-map-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+}
+
+/* The sea colour is also set by map-pick.js, which overrides Leaflet's grey.
+   Two classes, to win over leaflet-1.9.4.css, which loads after this file. */
+.map-pick-map.map-pick-map {
+    position: absolute;
+    inset: 0;
+    background: #141a22;
+    font: 12px "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+.map-pick-dialog:focus {
+    outline: none;
+}
+
+.map-pick-map:focus-visible {
+    outline: 2px solid #4a6fd0;
+    outline-offset: -2px;
+}
+
+.map-pick-map.leaflet-container {
+    cursor: crosshair;
+}
+
+.map-pick-map .leaflet-dragging .leaflet-grab {
+    cursor: grabbing;
+}
+
+/* Leaflet's zoom buttons in the dialog's colours. 32 px so they are easy to
+   hit on a phone. */
+.map-pick-map.map-pick-map .leaflet-bar {
+    border: 1px solid #555;
+    box-shadow: none;
+}
+
+.map-pick-map.map-pick-map .leaflet-bar a {
+    background: #2a2a3a;
+    color: #e0e0e0;
+    border-bottom-color: #555;
+    width: 32px;
+    height: 32px;
+    line-height: 32px;
+}
+
+.map-pick-map.map-pick-map .leaflet-bar a:hover,
+.map-pick-map.map-pick-map .leaflet-bar a:focus {
+    background: #3a3a4a;
+    color: #fff;
+}
+
+.map-pick-map.map-pick-map .leaflet-bar a.leaflet-disabled {
+    background: #22222e;
+    color: #666;
+}
+
+/* Country names on the map (placed by map-pick.js so they do not overlap). */
+.map-pick-label {
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+    font-size: 11px;
+    color: #a9b2bd;
+    text-shadow: 0 0 3px #141a22, 0 0 2px #141a22;
+    pointer-events: none;
+}
+
+/* The country under the mouse pointer. */
+.map-pick-hover {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 1000;
+    pointer-events: none;
+    background: rgba(20, 22, 30, 0.92);
+    border: 1px solid #555;
+    border-radius: 4px;
+    color: #e0e0e0;
+    font-size: 12px;
+    padding: 3px 7px;
+    white-space: nowrap;
+}
+
+.map-pick-status {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    text-align: center;
+    color: #aaa;
+    font-size: 13px;
+    pointer-events: none;
+}
+
+.map-pick-status.error {
+    color: #f0a0a0;
+}
+
+.map-pick-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 10px 16px;
+    border-top: 1px solid #333;
+    flex-shrink: 0;
+}
+
+/* Wraps to a second line on a phone rather than cutting off the country. */
+.map-pick-point {
+    flex: 1 1 220px;
+    min-width: 0;
+    font-size: 13px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+
+.map-pick-point.chosen {
+    color: #e0e0e0;
+}
+
+.map-pick-buttons {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.map-pick-buttons .xc-btn {
+    min-height: 32px;
+    padding: 6px 14px;
+    font-size: 13px;
+}
+
+/* Same fill as the app's primary button (.add-files-btn.primary-btn). */
+.map-pick-buttons .map-pick-use:not(:disabled) {
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+
+.map-pick-buttons .map-pick-use:not(:disabled):hover {
+    background: #354a85;
+    border-color: #4a5fa0;
+    color: #fff;
+}
+
+@media (max-width: 600px) {
+    .map-pick-dialog {
+        width: 100vw;
+        height: 100dvh;
+        border-radius: 0;
+        border: none;
+    }
+}
