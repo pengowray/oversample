@@ -3,8 +3,8 @@ use crate::audio::loader::{
     parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
 };
 use crate::audio::streaming_source::{
-    read_blob_range, FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingMp3Source,
-    StreamingOggSource, StreamingWavSource,
+    FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingMp3Source, StreamingOggSource,
+    StreamingWavSource,
 };
 use crate::dsp::fft::compute_preview;
 use crate::state::store_fields::*;
@@ -544,9 +544,30 @@ pub(super) async fn try_streaming_flac(
     force_streaming: bool,
     load_id: u64,
 ) -> Result<(), String> {
+    try_streaming_flac_handle(
+        FileHandle::WebFile(file.clone()),
+        file.size() as u64,
+        name,
+        state,
+        force_streaming,
+        load_id,
+    )
+    .await
+}
+
+/// [`try_streaming_flac`] for a file of `file_size` bytes behind any handle: a
+/// file the browser gave, or a path on disk that Tauri reads.
+pub(super) async fn try_streaming_flac_handle(
+    handle: FileHandle,
+    file_size: u64,
+    name: &str,
+    state: AppState,
+    force_streaming: bool,
+    load_id: u64,
+) -> Result<(), String> {
     // Read first 64KB for header parsing
-    let header_size = 65536.0f64.min(file.size());
-    let header_bytes = read_blob_range(file, 0.0, header_size).await?;
+    let header_size = 65536u64.min(file_size);
+    let header_bytes = handle.read_range(0, header_size).await?;
 
     if header_bytes.len() < 42 {
         return Err("Header too small".into());
@@ -574,12 +595,12 @@ pub(super) async fn try_streaming_flac(
     if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
         state.show_info_toast(format!(
             "Streaming FLAC to keep total open files under control ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     } else {
         state.show_info_toast(format!(
             "Streaming large FLAC ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     }
 
@@ -590,8 +611,8 @@ pub(super) async fn try_streaming_flac(
     use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
     let head_target_frames = ((DEFAULT_ANALYSIS_WINDOW_SECS * header.sample_rate as f64) as u64)
         .min(header.total_frames);
-    let initial_read_size = (48 * 1024 * 1024u64).min(file.size() as u64);
-    let initial_bytes = read_blob_range(file, 0.0, initial_read_size as f64).await?;
+    let initial_read_size = (48 * 1024 * 1024u64).min(file_size);
+    let initial_bytes = handle.read_range(0, initial_read_size).await?;
 
     // Decode using FlacReader (which parses the STREAMINFO from the beginning)
     let cursor = std::io::Cursor::new(&initial_bytes[..]);
@@ -663,7 +684,6 @@ pub(super) async fn try_streaming_flac(
     // Estimate byte cursor position after head decode.
     // We can't get the exact position from claxon, so estimate from compression ratio.
     // Use the ratio of frames decoded vs total, applied to file size.
-    let file_size = file.size() as u64;
     let ratio = head_frame_count as f64 / header.total_frames.max(1) as f64;
     let estimated_byte_cursor = ((file_size as f64 * ratio) as u64)
         .max(header.first_frame_offset)
@@ -671,7 +691,7 @@ pub(super) async fn try_streaming_flac(
 
     // Create StreamingFlacSource
     let source = Arc::new(StreamingFlacSource::new(
-        FileHandle::WebFile(file.clone()),
+        handle.clone(),
         &header,
         head_mono.clone(),
         head_raw,
@@ -692,13 +712,13 @@ pub(super) async fn try_streaming_flac(
         channels: header.channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file.size() as usize,
+            file_size: file_size as usize,
             format: crate::types::AudioFormat::Flac,
             bits_per_sample: header.bits_per_sample,
             is_float: false,
             guano: None,
             data_offset: Some(header.first_frame_offset),
-            data_size: Some((file.size() as u64).saturating_sub(header.first_frame_offset)),
+            data_size: Some(file_size.saturating_sub(header.first_frame_offset)),
             zc_data: None,
             time_expansion: None,
             wav: None,
@@ -770,7 +790,7 @@ pub(super) async fn try_streaming_flac(
             preview,
             cached_peak_db,
             wav_markers: Vec::new(),
-            handle: FileHandle::WebFile(file.clone()),
+            handle: handle.clone(),
             load_id,
             total_cols,
             fft_size,
@@ -852,9 +872,30 @@ pub(super) async fn try_streaming_mp3(
     force_streaming: bool,
     load_id: u64,
 ) -> Result<(), String> {
+    try_streaming_mp3_handle(
+        FileHandle::WebFile(file.clone()),
+        file.size() as u64,
+        name,
+        state,
+        force_streaming,
+        load_id,
+    )
+    .await
+}
+
+/// [`try_streaming_mp3`] for a file of `file_size` bytes behind any handle: a
+/// file the browser gave, or a path on disk that Tauri reads.
+pub(super) async fn try_streaming_mp3_handle(
+    handle: FileHandle,
+    file_size: u64,
+    name: &str,
+    state: AppState,
+    force_streaming: bool,
+    load_id: u64,
+) -> Result<(), String> {
     // Read first 64KB for initial detection
-    let initial_size = 65536.0f64.min(file.size());
-    let initial_bytes = read_blob_range(file, 0.0, initial_size).await?;
+    let initial_size = 65536u64.min(file_size);
+    let initial_bytes = handle.read_range(0, initial_size).await?;
 
     if !is_mp3(&initial_bytes) {
         return Err("Not an MP3 file".into());
@@ -863,14 +904,13 @@ pub(super) async fn try_streaming_mp3(
     // MP3 files can have large ID3v2 tags (artwork, etc.) that push the first
     // audio frame far into the file.  Read enough to cover the tag + some audio.
     let id3_size = id3v2_tag_size(&initial_bytes);
-    let header_size = ((id3_size + 65536).min(file.size() as u64)) as f64;
+    let header_size = (id3_size + 65536).min(file_size);
     let header_bytes = if header_size > initial_size {
-        read_blob_range(file, 0.0, header_size).await?
+        handle.read_range(0, header_size).await?
     } else {
         initial_bytes
     };
 
-    let file_size = file.size() as u64;
     let header = parse_mp3_header(&header_bytes, file_size)?;
 
     // Check if decoded size warrants streaming
@@ -890,12 +930,12 @@ pub(super) async fn try_streaming_mp3(
     if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
         state.show_info_toast(format!(
             "Streaming MP3 to keep total open files under control ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     } else {
         state.show_info_toast(format!(
             "Streaming large MP3 ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     }
 
@@ -906,7 +946,7 @@ pub(super) async fn try_streaming_mp3(
     let head_target_frames = ((DEFAULT_ANALYSIS_WINDOW_SECS * header.sample_rate as f64) as u64)
         .min(header.estimated_total_frames);
     let initial_read_size = (48 * 1024 * 1024u64).min(file_size);
-    let initial_bytes = read_blob_range(file, 0.0, initial_read_size as f64).await?;
+    let initial_bytes = handle.read_range(0, initial_read_size).await?;
 
     // Decode head using symphonia
     use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -1018,7 +1058,7 @@ pub(super) async fn try_streaming_mp3(
 
     // Create StreamingMp3Source
     let source = Arc::new(StreamingMp3Source::new(
-        FileHandle::WebFile(file.clone()),
+        handle.clone(),
         &header,
         head_mono.clone(),
         head_raw,
@@ -1039,13 +1079,13 @@ pub(super) async fn try_streaming_mp3(
         channels: channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file.size() as usize,
+            file_size: file_size as usize,
             format: crate::types::AudioFormat::Mp3,
             bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
             is_float: false,
             guano: None,
             data_offset: Some(header.data_offset),
-            data_size: Some((file.size() as u64).saturating_sub(header.data_offset)),
+            data_size: Some(file_size.saturating_sub(header.data_offset)),
             zc_data: None,
             time_expansion: None,
             wav: None,
@@ -1117,7 +1157,7 @@ pub(super) async fn try_streaming_mp3(
             preview,
             cached_peak_db,
             wav_markers: Vec::new(),
-            handle: FileHandle::WebFile(file.clone()),
+            handle: handle.clone(),
             load_id,
             total_cols,
             fft_size,
@@ -1230,15 +1270,35 @@ pub(super) async fn try_streaming_ogg(
     force_streaming: bool,
     load_id: u64,
 ) -> Result<(), String> {
+    try_streaming_ogg_handle(
+        FileHandle::WebFile(file.clone()),
+        file.size() as u64,
+        name,
+        state,
+        force_streaming,
+        load_id,
+    )
+    .await
+}
+
+/// [`try_streaming_ogg`] for a file of `file_size` bytes behind any handle: a
+/// file the browser gave, or a path on disk that Tauri reads.
+pub(super) async fn try_streaming_ogg_handle(
+    handle: FileHandle,
+    file_size: u64,
+    name: &str,
+    state: AppState,
+    force_streaming: bool,
+    load_id: u64,
+) -> Result<(), String> {
     // Read first 64KB for header probing
-    let header_size = 65536.0f64.min(file.size());
-    let header_bytes = read_blob_range(file, 0.0, header_size).await?;
+    let header_size = 65536u64.min(file_size);
+    let header_bytes = handle.read_range(0, header_size).await?;
 
     if !is_ogg(&header_bytes) {
         return Err("Not an OGG file".into());
     }
 
-    let file_size = file.size() as u64;
     let header = parse_ogg_header(&header_bytes, file_size)?;
 
     // Check if decoded size warrants streaming
@@ -1258,12 +1318,12 @@ pub(super) async fn try_streaming_ogg(
     if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
         state.show_info_toast(format!(
             "Streaming OGG to keep total open files under control ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     } else {
         state.show_info_toast(format!(
             "Streaming large OGG ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     }
 
@@ -1273,7 +1333,7 @@ pub(super) async fn try_streaming_ogg(
     let head_target_frames = ((DEFAULT_ANALYSIS_WINDOW_SECS * header.sample_rate as f64) as u64)
         .min(header.estimated_total_frames);
     let initial_read_size = (48 * 1024 * 1024u64).min(file_size);
-    let initial_bytes = read_blob_range(file, 0.0, initial_read_size as f64).await?;
+    let initial_bytes = handle.read_range(0, initial_read_size).await?;
 
     // Decode head using symphonia
     use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -1384,7 +1444,7 @@ pub(super) async fn try_streaming_ogg(
 
     // Create StreamingOggSource
     let source = Arc::new(StreamingOggSource::new(
-        FileHandle::WebFile(file.clone()),
+        handle.clone(),
         &header,
         head_mono.clone(),
         head_raw,
@@ -1405,7 +1465,7 @@ pub(super) async fn try_streaming_ogg(
         channels: channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file.size() as usize,
+            file_size: file_size as usize,
             format: crate::types::AudioFormat::Ogg,
             bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
             is_float: false,
@@ -1483,7 +1543,7 @@ pub(super) async fn try_streaming_ogg(
             preview,
             cached_peak_db,
             wav_markers: Vec::new(),
-            handle: FileHandle::WebFile(file.clone()),
+            handle: handle.clone(),
             load_id,
             total_cols,
             fft_size,
@@ -1821,18 +1881,41 @@ pub(super) async fn try_streaming_m4a(
     force_streaming: bool,
     load_id: u64,
 ) -> Result<(), String> {
-    let file_size = file.size() as u64;
+    try_streaming_m4a_handle(
+        FileHandle::WebFile(file.clone()),
+        file.size() as u64,
+        name,
+        state,
+        force_streaming,
+        load_id,
+    )
+    .await
+}
+
+/// [`try_streaming_m4a`] for a file of `file_size` bytes behind any handle: a
+/// file the browser gave, or a path on disk that Tauri reads.
+pub(super) async fn try_streaming_m4a_handle(
+    handle: FileHandle,
+    file_size: u64,
+    name: &str,
+    state: AppState,
+    force_streaming: bool,
+    load_id: u64,
+) -> Result<(), String> {
+    // Check the `ftyp` box from the first bytes before the larger probe below,
+    // so a file of another format costs one small read.
+    let magic_bytes = handle.read_range(0, 64u64.min(file_size)).await?;
+    if !is_m4a(&magic_bytes) {
+        return Err("Not an M4A file".into());
+    }
 
     // Fast-path probe: read up to 2 MB to find moov at the start of the file.
     // If we can estimate decoded size and it's below the streaming threshold
     // (and we aren't being forced), bail out without reading the whole file.
     // For Audible/ffmpeg moov-at-end files moov won't be in this peek; we
     // fall through to the full-file read and the same check happens there.
-    let peek_size = (2 * 1024 * 1024).min(file_size as usize) as f64;
-    let peek_bytes = read_blob_range(file, 0.0, peek_size).await?;
-    if !is_m4a(&peek_bytes) {
-        return Err("Not an M4A file".into());
-    }
+    let peek_size = (2 * 1024 * 1024u64).min(file_size);
+    let peek_bytes = handle.read_range(0, peek_size).await?;
     if let Some(est_decoded) = crate::audio::loader::estimate_m4a_decoded_bytes(&peek_bytes) {
         should_stream_from_decoded_size(est_decoded, force_streaming)?;
     }
@@ -1849,7 +1932,7 @@ pub(super) async fn try_streaming_m4a(
     }
 
     // Load the whole compressed file.
-    let all_bytes = read_blob_range(file, 0.0, file_size as f64).await?;
+    let all_bytes = handle.read_range(0, file_size).await?;
 
     use symphonia::core::audio::Channels;
     use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -1917,12 +2000,12 @@ pub(super) async fn try_streaming_m4a(
     if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
         state.show_info_toast(format!(
             "Streaming M4A to keep total open files under control ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     } else {
         state.show_info_toast(format!(
             "Streaming large M4A ({:.0} MB)",
-            file.size() / 1_000_000.0
+            file_size as f64 / 1_000_000.0
         ));
     }
 
@@ -2059,7 +2142,7 @@ pub(super) async fn try_streaming_m4a(
     let wav_markers = parse_m4a_chapters(&all_bytes, sample_rate);
 
     let source = Arc::new(StreamingM4aSource::new(
-        FileHandle::WebFile(file.clone()),
+        handle.clone(),
         format,
         decoder,
         track_id,
@@ -2082,7 +2165,7 @@ pub(super) async fn try_streaming_m4a(
         channels: channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file.size() as usize,
+            file_size: file_size as usize,
             format: crate::types::AudioFormat::M4a,
             bits_per_sample: crate::audio::loader::symphonia_pcm_bits(&audio_params),
             is_float: false,
@@ -2161,7 +2244,7 @@ pub(super) async fn try_streaming_m4a(
             preview,
             cached_peak_db,
             wav_markers,
-            handle: FileHandle::WebFile(file.clone()),
+            handle: handle.clone(),
             load_id,
             total_cols,
             fft_size,

@@ -13,9 +13,12 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{File, FileReader};
 
+use crate::audio::streaming_source::FileHandle;
+
 use super::streaming_load::{
-    build_streaming_overview, try_streaming_flac, try_streaming_m4a, try_streaming_mp3,
-    try_streaming_ogg, try_streaming_wav, SilenceCheck,
+    build_streaming_overview, try_streaming_flac, try_streaming_flac_handle, try_streaming_m4a,
+    try_streaming_m4a_handle, try_streaming_mp3, try_streaming_mp3_handle, try_streaming_ogg,
+    try_streaming_ogg_handle, try_streaming_wav, try_streaming_wav_handle, SilenceCheck,
 };
 
 /// Maximum file size the browser can handle for full in-memory decode (~2 GB).
@@ -139,10 +142,7 @@ pub(crate) async fn read_and_load_file(
     state.loading_update(load_id, crate::state::LoadingStage::Decoding);
 
     if size > MAX_FILE_SIZE {
-        let msg = format!(
-            "File too large ({:.1} GB) — only WAV, FLAC, MP3, OGG, and M4A files can be streamed above 2 GB",
-            size / 1_000_000_000.0
-        );
+        let msg = too_large_message(size);
         state.show_error_toast(&msg);
         return Err(msg);
     }
@@ -163,10 +163,64 @@ pub(crate) async fn read_and_load_file(
     result.map(|_| ())
 }
 
-/// Open a WAV of `size` bytes at `path` on disk (Tauri): streamed from disk
-/// when it is large, as [`read_and_load_file`] does for a file the browser
-/// gave, and read into memory otherwise.
-pub(crate) async fn load_native_wav(
+/// The error for a file above [`MAX_FILE_SIZE`] that no streamed open accepted.
+fn too_large_message(size: f64) -> String {
+    format!(
+        "File too large ({:.1} GB) — only WAV, FLAC, MP3, OGG, and M4A files can be streamed above 2 GB",
+        size / 1_000_000_000.0
+    )
+}
+
+/// Try the streamed opens in turn (WAV, FLAC, MP3, OGG, M4A), the same order
+/// [`read_and_load_file`] uses. Returns true when one of them opened the file.
+/// Each one reads only the start of the file before it rejects another format.
+async fn try_streaming_any(
+    handle: &FileHandle,
+    size: u64,
+    name: &str,
+    state: AppState,
+    force_streaming: bool,
+    load_id: u64,
+) -> bool {
+    match try_streaming_wav_handle(handle.clone(), size, name, state, force_streaming, load_id)
+        .await
+    {
+        Ok(()) => return true,
+        Err(e) => log::info!("WAV streaming not applicable for {name}: {e}"),
+    }
+    match try_streaming_flac_handle(handle.clone(), size, name, state, force_streaming, load_id)
+        .await
+    {
+        Ok(()) => return true,
+        Err(e) => log::info!("FLAC streaming not applicable for {name}: {e}"),
+    }
+    match try_streaming_mp3_handle(handle.clone(), size, name, state, force_streaming, load_id)
+        .await
+    {
+        Ok(()) => return true,
+        Err(e) => log::info!("MP3 streaming not applicable for {name}: {e}"),
+    }
+    match try_streaming_ogg_handle(handle.clone(), size, name, state, force_streaming, load_id)
+        .await
+    {
+        Ok(()) => return true,
+        Err(e) => log::info!("OGG streaming not applicable for {name}: {e}"),
+    }
+    match try_streaming_m4a_handle(handle.clone(), size, name, state, force_streaming, load_id)
+        .await
+    {
+        Ok(()) => return true,
+        Err(e) => log::info!("M4A streaming not applicable for {name}: {e}"),
+    }
+    false
+}
+
+/// Open the file of `size` bytes at `path` on disk (Tauri): streamed from
+/// disk when it is a large WAV, FLAC, MP3, OGG or M4A, as
+/// [`read_and_load_file`] does for a file the browser gave, and read into
+/// memory otherwise. A file above [`MAX_FILE_SIZE`] that cannot be streamed
+/// is refused with an error.
+async fn load_native_file_sized(
     path: String,
     size: u64,
     state: AppState,
@@ -176,49 +230,50 @@ pub(crate) async fn load_native_wav(
     let force_streaming =
         total_open_file_bytes(state).saturating_add(size) >= TOTAL_OPEN_FILE_STREAMING_THRESHOLD;
     state.loading_update(load_id, crate::state::LoadingStage::Streaming);
-    let handle = crate::audio::streaming_source::FileHandle::TauriPath(path.clone());
-    match super::streaming_load::try_streaming_wav_handle(
-        handle,
-        size,
-        &name,
-        state,
-        force_streaming,
-        load_id,
-    )
-    .await
-    {
-        Ok(()) => {
-            // The streaming path leaves the file's identity to its caller.
-            let file_index = state
-                .library
-                .files()
-                .get_untracked()
-                .len()
-                .saturating_sub(1);
-            let (data_offset, data_size) = state.library.files().with_untracked(|files| {
-                files
-                    .get(file_index)
-                    .map(|f| (f.audio.metadata.data_offset, f.audio.metadata.data_size))
-                    .unwrap_or((None, None))
-            });
-            crate::file_identity::start_identity_computation(
-                state,
-                file_index,
-                name,
-                size,
-                None,
-                data_offset,
-                data_size,
-                None,
-            );
-            attach_native_path(state, file_index, &path);
-            Ok(())
+    let handle = FileHandle::TauriPath(path.clone());
+    if !try_streaming_any(&handle, size, &name, state, force_streaming, load_id).await {
+        if size as f64 > MAX_FILE_SIZE {
+            return Err(too_large_message(size as f64));
         }
-        Err(e) => {
-            log::info!("WAV streaming not applicable for {}: {}", name, e);
-            load_native_file_in_memory(path, state, load_id).await
-        }
+        return load_native_file_in_memory(path, state, load_id).await;
     }
+
+    // The streaming path leaves the file's identity to its caller.
+    let file_index = state
+        .library
+        .files()
+        .get_untracked()
+        .len()
+        .saturating_sub(1);
+    let (data_offset, data_size) = state.library.files().with_untracked(|files| {
+        files
+            .get(file_index)
+            .map(|f| (f.audio.metadata.data_offset, f.audio.metadata.data_size))
+            .unwrap_or((None, None))
+    });
+    crate::file_identity::start_identity_computation(
+        state,
+        file_index,
+        name,
+        size,
+        None,
+        data_offset,
+        data_size,
+        None,
+    );
+    attach_native_path(state, file_index, &path);
+    Ok(())
+}
+
+/// Open a WAV of `size` bytes at `path` on disk (Tauri), for callers that
+/// wrote the file and know its size. Same as [`load_native_file_sized`].
+pub(crate) async fn load_native_wav(
+    path: String,
+    size: u64,
+    state: AppState,
+    load_id: u64,
+) -> Result<(), String> {
+    load_native_file_sized(path, size, state, load_id).await
 }
 
 /// Decode `bytes` and add them to the library as a new file.
@@ -915,22 +970,21 @@ pub(crate) async fn read_file_bytes(file: &File) -> Result<Vec<u8>, String> {
 
 /// Generate chunk indices in expanding-ring order from a center chunk.
 /// Returns indices: center, center-1, center+1, center-2, center+2, ...
-/// Load a file from a native filesystem path (Tauri only). A WAV goes through
-/// [`load_native_wav`], which streams a large one from disk; everything else
-/// is read into memory.
+/// Load a file from a native filesystem path (Tauri only) through
+/// [`load_native_file_sized`], which streams a large WAV, FLAC, MP3, OGG or
+/// M4A from disk and reads anything else into memory.
 pub(crate) async fn load_native_file(
     path: String,
     state: AppState,
     load_id: u64,
 ) -> Result<(), String> {
-    let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
-    if matches!(ext.as_str(), "wav" | "w4v") {
-        match crate::tauri_bridge::file_size(&path).await {
-            Ok(size) => return load_native_wav(path, size, state, load_id).await,
-            Err(e) => log::warn!("No size for {path}, reading it into memory: {e}"),
+    match crate::tauri_bridge::file_size(&path).await {
+        Ok(size) => load_native_file_sized(path, size, state, load_id).await,
+        Err(e) => {
+            log::warn!("No size for {path}, reading it into memory: {e}");
+            load_native_file_in_memory(path, state, load_id).await
         }
     }
-    load_native_file_in_memory(path, state, load_id).await
 }
 
 /// Reads the file's bytes via IPC in parts, decodes them in WASM, and stores
