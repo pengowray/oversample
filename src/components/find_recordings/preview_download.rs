@@ -117,8 +117,8 @@ impl Fetched {
 
 /// The downloaded preview.
 pub(super) struct Downloaded {
-    pub id: String,
-    pub fetched: Fetched,
+    id: String,
+    fetched: Fetched,
     source: Arc<dyn AudioSource>,
     rate: u32,
     band: (f64, f64),
@@ -133,6 +133,19 @@ thread_local! {
     static DOWNLOADED: RefCell<Option<Downloaded>> = const { RefCell::new(None) };
     /// What the last downloaded preview played, for the test hook.
     static LAST_PLAYED: Cell<Option<PlayedInfo>> = const { Cell::new(None) };
+}
+
+/// Takes the downloaded file of row `id`, for Load, and drops the rest of the preview
+/// (its decoded audio), since Load decodes the file again.
+pub(super) fn take_for(id: &str) -> Option<Fetched> {
+    DOWNLOADED.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.as_ref().is_some_and(|x| x.id == id) {
+            d.take().map(|x| x.fetched)
+        } else {
+            None
+        }
+    })
 }
 
 /// Drops the downloaded preview.

@@ -1039,6 +1039,36 @@ test.describe("Find recordings", () => {
     expect(await page.evaluate(() => (window as any).__oversample_test().isPlaying)).toBe(false);
   });
 
+  test("Load after an ultrasonic preview downloads nothing again; the main player plays", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    const item = { ...recording(0), id: "xc:300003", smp: 384000, len_s: 2 };
+    const asked = await stubUltrasonic(page, [item], burstWav(2, 384000, 40000));
+    await openDialog(page);
+    await page.locator(".find-rec-row .find-rec-preview").click();
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    expect(asked).toHaveLength(1);
+    await bar.locator(".find-player-load").click();
+    await expect(page.locator(".find-modal")).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.locator(".file-item", { hasText: "XC300003" })).toBeVisible();
+    expect(asked).toHaveLength(1);
+
+    // The main player has the audio again: Space plays the loaded file.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Space");
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__oversample_test().isPlaying))
+      .toBe(true);
+    const stream = await page.evaluate(() => (window as any).__oversample_test().lastStream);
+    expect(stream).not.toBeNull();
+    await page.keyboard.press("Space");
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__oversample_test().isPlaying))
+      .toBe(false);
+  });
+
   test("an ultrasonic recording too large to download says so; Load still works", async ({
     page,
   }) => {

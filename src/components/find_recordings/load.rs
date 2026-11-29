@@ -13,6 +13,7 @@ use crate::state::AppState;
 use crate::xc_client::{self, XcSource};
 
 use super::model::{Find, Link};
+use super::preview_download::Fetched;
 use super::preview::relay_url;
 use super::text::*;
 
@@ -81,8 +82,14 @@ impl Reporter {
     }
 }
 
-/// Downloads `item` and adds it to the library as the current file.
-async fn load_item(state: AppState, item: RecordingItem, rep: Reporter) -> Result<(), String> {
+/// Downloads `item` and adds it to the library as the current file. `fetched` is the
+/// file the preview downloaded already, if it did: then nothing is downloaded again.
+async fn load_item(
+    state: AppState,
+    item: RecordingItem,
+    rep: Reporter,
+    fetched: Option<Fetched>,
+) -> Result<(), String> {
     let label = if item.en.is_empty() {
         format!("{} {}", item.gen, item.sp)
     } else {
@@ -90,6 +97,10 @@ async fn load_item(state: AppState, item: RecordingItem, rep: Reporter) -> Resul
     };
     match item.audio_via.as_str() {
         "xc" => {
+            if let Some(Fetched::Xc { rec, dl }) = fetched {
+                rep.opening().await;
+                return open_xc(state, rec, dl).await;
+            }
             let id = item
                 .xc_number()
                 .ok_or_else(|| format!("unexpected id {}", item.id))?;
@@ -101,7 +112,10 @@ async fn load_item(state: AppState, item: RecordingItem, rep: Reporter) -> Resul
             } else {
                 item.audio_url.clone()
             };
-            let bytes = fetch_progress::fetch_bytes(&url, &mut rep.on_progress()).await?;
+            let bytes = match fetched {
+                Some(Fetched::Url { bytes }) => bytes,
+                _ => fetch_progress::fetch_bytes(&url, &mut rep.on_progress()).await?,
+            };
             rep.opening().await;
             let name = file_name(&item);
             let load_id = state.loading_start(&label);
@@ -202,6 +216,16 @@ async fn load_xc(state: AppState, id: u64, rep: Reporter) -> Result<(), String> 
         .await
         .map_err(|e| crate::components::xc_browser::error_text(&e, &src))?;
     rep.opening().await;
+    open_xc(state, rec, dl).await
+}
+
+/// Adds a downloaded Xeno-canto recording to the library as the current file, with
+/// its annotations.
+async fn open_xc(
+    state: AppState,
+    rec: oversample_ipc::xc::XcRecording,
+    dl: xc_client::DownloadedRecording,
+) -> Result<(), String> {
     let load_id = state.loading_start(&dl.filename);
     let result = crate::components::file_sidebar::load_named_bytes_id(
         dl.filename.clone(),
@@ -249,12 +273,14 @@ impl Find {
         if loading.get_untracked().is_some() {
             return;
         }
+        // The preview's download, taken before the preview is closed (which drops it).
+        let fetched = super::preview_download::take_for(&id);
         self.close_preview();
         loading.set(Some(id));
         let name = row_name(&item);
         let rep = self.start_status(name.clone(), LoadStage::Downloading(Progress::new(0, None)));
         spawn_local(async move {
-            let result = load_item(state, item, rep).await;
+            let result = load_item(state, item, rep, fetched).await;
             loading.try_set(None);
             rep.status.try_set(None);
             match result {
