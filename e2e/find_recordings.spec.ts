@@ -428,7 +428,19 @@ test.describe("Find recordings", () => {
 
     const play = rows.nth(0).locator(".find-rec-preview");
     await expect(play).toHaveAttribute("aria-label", "Play preview");
+    // The audio is held back at first: the button shows the turning ring, with the
+    // pointer still on it, and a click there stops the preview.
+    let releaseAudio!: () => void;
+    const audioReleased = new Promise<void>((r) => (releaseAudio = r));
+    await page.route("**/xc/audio/**", async (route) => {
+      await audioReleased;
+      return route.fallback();
+    });
     await play.click();
+    await expect(play).toHaveClass(/loading/);
+    await expect(play.locator(".find-spinner")).toBeVisible();
+    await expect(play).toHaveAttribute("title", "Loading preview. Click to stop.");
+    releaseAudio();
     await expect(play).toHaveClass(/playing/);
     await expect(play).toHaveAttribute("aria-label", "Stop preview");
     expect(audio[0]).toMatch(/\/xc\/audio\/200001$/);

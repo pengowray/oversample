@@ -262,8 +262,7 @@ impl Find {
                         aria-busy=move || (state.get() == Some(PreviewState::Loading)).then_some("true")
                         on:click=move |_| self.toggle_preview(id.clone(), name.clone(), url.clone())
                     >
-                        // Loading: a spinning ring, which becomes the Stop square under
-                        // the pointer (style.css).
+                        // Loading: a turning ring round a small Stop square (style.css).
                         {move || match state.get() {
                             Some(PreviewState::Loading) => view! {
                                 <span class="find-spinner" aria-hidden="true"></span>

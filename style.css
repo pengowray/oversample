@@ -8175,6 +8175,7 @@ button.toolbar-overflow-btn {
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
     box-sizing: border-box;
+    flex-shrink: 0;
 }
 
 /* Preview and Load share the last column (92px: a 30px preview button, a gap
@@ -8204,18 +8205,24 @@ button.toolbar-overflow-btn {
     border-color: #6a6aa0;
 }
 
-/* Loading: the ring, which turns into the Stop square under the pointer, since a
-   click stops the preview. */
+/* Loading: the turning ring with a small Stop square inside it, since a click
+   stops the preview. */
+.find-rec-preview.loading {
+    position: relative;
+}
+
+.find-rec-preview.loading .find-spinner {
+    width: 15px;
+    height: 15px;
+}
+
 .find-rec-preview.loading .icon {
-    display: none;
-}
-
-.find-rec-preview.loading:hover .icon {
-    display: inline;
-}
-
-.find-rec-preview.loading:hover .find-spinner {
-    display: none;
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 9px;
+    height: 9px;
+    transform: translate(-50%, -50%);
 }
 
 @media (prefers-reduced-motion: reduce) {
