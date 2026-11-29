@@ -479,6 +479,23 @@ fn decode_w4v_blocks(bytes: &[u8], header: &W4vHeader) -> Vec<f32> {
     samples
 }
 
+/// The position of the last OGG page in `tail`, the end of a file: for
+/// Vorbis, the number of frames in the whole stream. `None` when `tail` holds
+/// no page header with a position.
+pub fn ogg_last_granule(tail: &[u8]) -> Option<u64> {
+    // A page header is 27 bytes: "OggS", a version byte of 0, a flags byte,
+    // then the position as a little-endian i64 (-1 when no packet ends on
+    // the page).
+    let last_start = tail.len().checked_sub(27)?;
+    (0..=last_start).rev().find_map(|i| {
+        if &tail[i..i + 4] != b"OggS" || tail[i + 4] != 0 {
+            return None;
+        }
+        let granule = i64::from_le_bytes(tail[i + 6..i + 14].try_into().ok()?);
+        (granule > 0).then_some(granule as u64)
+    })
+}
+
 pub struct OggHeader {
     pub sample_rate: u32,
     pub channels: u16,
@@ -1662,6 +1679,24 @@ fn load_m4a(bytes: &[u8]) -> Result<AudioData, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ogg_last_granule_reads_the_last_page_with_a_position() {
+        fn page(granule: i64) -> Vec<u8> {
+            let mut p = b"OggS\0\0".to_vec();
+            p.extend_from_slice(&granule.to_le_bytes());
+            p.extend_from_slice(&[0u8; 13]); // serial, sequence, checksum, segment count
+            p.extend_from_slice(&[7u8; 40]); // packet data
+            p
+        }
+        let mut tail = vec![1u8; 100];
+        tail.extend(page(1_000));
+        tail.extend(page(317_520_000));
+        tail.extend(page(-1));
+        assert_eq!(super::ogg_last_granule(&tail), Some(317_520_000));
+        assert_eq!(super::ogg_last_granule(&[0u8; 500]), None);
+        assert_eq!(super::ogg_last_granule(b"OggS"), None);
+    }
+
     use super::*;
     use symphonia::core::codecs::audio::well_known::{
         CODEC_ID_AAC, CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_MP3, CODEC_ID_VORBIS,

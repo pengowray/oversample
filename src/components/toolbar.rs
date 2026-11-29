@@ -177,7 +177,7 @@ pub fn Toolbar() -> impl IntoView {
             sample_rate: f.audio.sample_rate,
             bits_per_sample: f.audio.metadata.bits_per_sample,
             is_float: f.audio.metadata.is_float,
-            duration_secs: f.audio.duration_secs,
+            duration_secs: file_badges::shown_duration_secs(state, f, idx),
             is_streaming: streaming_source::is_streaming(f.audio.source.as_ref()),
             track: gi.track.clone(),
             sequence: gi.sequence.clone(),

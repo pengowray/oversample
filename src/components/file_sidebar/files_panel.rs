@@ -394,7 +394,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             sample_rate: f.audio.sample_rate,
                             bits_per_sample: f.audio.metadata.bits_per_sample,
                             is_float: f.audio.metadata.is_float,
-                            duration_secs: f.audio.duration_secs,
+                            duration_secs: file_badges::shown_duration_secs(state, f, i),
                             is_streaming,
                             track: track_badge,
                             sequence: seq_badge,

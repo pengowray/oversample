@@ -127,21 +127,13 @@ pub fn format_duration_compact(seconds: f64) -> String {
     let abs = seconds.abs();
     if abs < 90.0 {
         format!("{abs:.1}s")
-    } else if abs < 3600.0 {
-        let mins = (abs / 60.0).floor() as u32;
-        let secs = (abs - mins as f64 * 60.0).round() as u32;
-        if secs == 60 {
-            format!("{}m00s", mins + 1)
-        } else {
-            format!("{mins}m{secs:02}s")
-        }
     } else {
-        let hours = (abs / 3600.0).floor() as u32;
-        let rem = abs - hours as f64 * 3600.0;
-        let mins = (rem / 60.0).floor() as u32;
-        let secs = (rem - mins as f64 * 60.0).round() as u32;
-        if secs == 60 {
-            format!("{hours}h{:02}m00s", mins + 1)
+        // Rounded to whole seconds before it is split, so 59.6 s of a minute
+        // carries into the minutes and the hours ("2h00m00s", not "1h60m00s").
+        let total = abs.round() as u64;
+        let (hours, mins, secs) = (total / 3600, total % 3600 / 60, total % 60);
+        if hours == 0 {
+            format!("{mins}m{secs:02}s")
         } else {
             format!("{hours}h{mins:02}m{secs:02}s")
         }
@@ -285,6 +277,16 @@ fn format_hours_minutes_seconds_adaptive(seconds: f64, interval: f64) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_duration_carries_rounded_seconds() {
+        assert_eq!(format_duration_compact(45.12), "45.1s");
+        assert_eq!(format_duration_compact(330.0), "5m30s");
+        assert_eq!(format_duration_compact(119.6), "2m00s");
+        assert_eq!(format_duration_compact(3599.6), "1h00m00s");
+        assert_eq!(format_duration_compact(7199.97), "2h00m00s");
+        assert_eq!(format_duration_compact(35062.0), "9h44m22s");
+    }
 
     #[test]
     fn whole_seconds_pad_to_two_digits() {

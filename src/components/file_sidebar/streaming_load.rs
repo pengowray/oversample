@@ -1299,7 +1299,17 @@ pub(super) async fn try_streaming_ogg_handle(
         return Err("Not an OGG file".into());
     }
 
-    let header = parse_ogg_header(&header_bytes, file_size)?;
+    let mut header = parse_ogg_header(&header_bytes, file_size)?;
+
+    // The start of the file does not say how long it is, and the estimate
+    // assumes 160 kbps: a 2-hour file at 12 kbps counted as 9 minutes and
+    // was decoded into memory. The last page gives the real frame count.
+    let tail_len = 65536u64.min(file_size);
+    if let Ok(tail) = handle.read_range(file_size - tail_len, tail_len).await {
+        if let Some(frames) = crate::audio::loader::ogg_last_granule(&tail) {
+            header.estimated_total_frames = frames;
+        }
+    }
 
     // Check if decoded size warrants streaming
     let decoded_bytes = header.estimated_total_frames * header.channels as u64 * 4;
