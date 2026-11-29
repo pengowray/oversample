@@ -6,7 +6,7 @@
 //! in the list's place when the server has no combined search (an older server, or
 //! offline).
 //!
-//! Layout: search box, filter row (group, country, sample rate, near + radius), then a
+//! Layout: search box, filter row (group, sample rate, where + radius), then a
 //! species list (left) and the selected entry's recordings (right). With the search box
 //! empty, two fixed rows head the list: Soundscapes (Xeno-canto's "Sonus naturalis") and
 //! All recordings, which is selected at first. On a phone the two panes show one at a
@@ -18,7 +18,7 @@
 //!   selection, the two paged lists); `Memory`, the choices kept between openings;
 //!   pasted-link detection.
 //! - `text.rs`: the strings, and helpers that build text from them.
-//! - `filters.rs`: the filter row, and the Near filter's location lookup.
+//! - `filters.rs`: the filter row, and the location lookup for "Near me".
 //! - `species_pane.rs`, `detail_pane.rs`: the left and right panes.
 //! - `preview.rs`: the rows' preview buttons, and playing a preview.
 //! - `preview_download.rs`: previews of ultrasonic recordings, downloaded and played
@@ -55,12 +55,12 @@ use crate::state::AppState;
 use crate::web_util::sleep_ms;
 
 pub use model::open_with_search;
-pub(crate) use preview_download::last_played as last_preview_played;
 use model::{
-    detect_link, narrow_screen, near_end, Availability, Find, Memory, NearMode,
-    Pages, Selected, MEMORY, NEXT_QUERY,
+    detect_link, narrow_screen, near_end, Availability, Find, Memory, NearMode, Pages, Selected,
+    MEMORY, NEXT_QUERY,
 };
 use preview::{silence_preview, Preview, PreviewState, SESSION};
+pub(crate) use preview_download::last_played as last_preview_played;
 use text::*;
 
 /// The end of a list: how many rows are listed out of how many, and the state of the
@@ -265,6 +265,7 @@ pub fn FindRecordings() -> impl IntoView {
         recs_truncated: RwSignal::new(false),
         no_rate: RwSignal::new(BTreeMap::new()),
         facets,
+        where_countries: RwSignal::new(None),
         loading: RwSignal::new(None),
         load_status: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
@@ -406,12 +407,23 @@ pub fn FindRecordings() -> impl IntoView {
         });
     });
 
-    // Facets for the Group, Country and Sample rate menus.
+    // Facets for the Group, Where and Sample rate menus.
+    let where_countries = f.where_countries;
     Effect::new(move |_| {
         retry.track();
         let flt = filter.get();
         facets_gen.update_value(|g| *g += 1);
         let my = facets_gen.get_value();
+        // With a point, the server counts only the countries round it. Choosing a
+        // country replaces the point, so the Where menu lists the countries as
+        // they are with no point.
+        let wide = flt.near.is_some().then(|| Filter {
+            near: None,
+            ..flt.clone()
+        });
+        if wide.is_none() {
+            where_countries.set(None);
+        }
         spawn_local(async move {
             let result = search::facets(&flt).await;
             if facets_gen.try_get_value() != Some(my) {
@@ -421,6 +433,17 @@ pub fn FindRecordings() -> impl IntoView {
                 facets.try_set(Some(fc));
             }
         });
+        if let Some(wide) = wide {
+            spawn_local(async move {
+                let result = search::facets(&wide).await;
+                if facets_gen.try_get_value() != Some(my) {
+                    return;
+                }
+                if let Ok(fc) = result {
+                    where_countries.try_set(Some(fc.countries));
+                }
+            });
+        }
     });
 
     // Recordings of the selected species, or of every species under the filters.

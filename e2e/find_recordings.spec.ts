@@ -179,7 +179,11 @@ async function stubSearch(
       seen.facets.push(url);
       return json(route, {
         groups: [{ grp: "bats", n: 5000, species: SPECIES_TOTAL }],
-        countries: [{ cc: "GB", name: "United Kingdom", n: 5000, species: SPECIES_TOTAL }],
+        // Near a point the server counts only the countries round it.
+        countries: [
+          { cc: "AU", name: "Australia", n: 41200, species: 90 },
+          { cc: "GB", name: "United Kingdom", n: 5000, species: SPECIES_TOTAL },
+        ].filter((c) => !url.searchParams.has("near") || c.cc === "GB"),
         sources: [{ source: "xc", n: 5000 }],
         ...(opts.modern
           ? {
@@ -232,6 +236,15 @@ async function stubSearch(
   return seen;
 }
 
+/** The filter row's menus. */
+function menus(page: Page) {
+  return {
+    where: page.locator("select.find-where-select"),
+    within: page.locator("select.find-within-select"),
+    star: page.locator(".find-where-group .find-star"),
+  };
+}
+
 async function openDialog(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
@@ -278,7 +291,7 @@ test.describe("Find recordings", () => {
     await scrollToEnd(page, ".find-detail");
     await expect(page.locator(".find-rec-row")).toHaveCount(100);
     expect(seen.recordings.at(-1)?.searchParams.get("species")).toBe("b:Sonus naturalis");
-    await page.locator("label", { hasText: "Country" }).locator("select").selectOption("GB");
+    await menus(page).where.selectOption("GB");
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("GB");
     expect(seen.recordings.at(-1)?.searchParams.get("species")).toBe("b:Sonus naturalis");
   });
@@ -393,7 +406,7 @@ test.describe("Find recordings", () => {
     await openDialog(page);
     await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
     await expect(page.locator(".find-rec-row")).toHaveCount(50);
-    await page.locator("label", { hasText: "Near" }).locator("select").selectOption("me");
+    await menus(page).where.selectOption("me");
     await expect(page.locator(".xc-error")).toContainText("Location access denied");
     await expect(page.locator(".find-rec-row")).toHaveCount(50);
     await expect(page.locator(".find-detail .xc-loading")).toHaveCount(0);
@@ -406,7 +419,7 @@ test.describe("Find recordings", () => {
     await openDialog(page);
     await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
     await expect(page.locator(".find-rec-row")).toHaveCount(50);
-    await page.locator("label", { hasText: "Near" }).locator("select").selectOption("me");
+    await menus(page).where.selectOption("me");
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("51.5,-0.1");
     expect(seen.recordings.at(-1)?.searchParams.has("sort")).toBe(false);
     const distance = page.locator(".find-rec-head .find-sort", { hasText: "Distance" });
@@ -428,9 +441,9 @@ test.describe("Find recordings", () => {
     const seen = await stubSearch(page, { modern: true });
     await openDialog(page);
     await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
-    await page.locator("label", { hasText: "Near" }).locator("select").selectOption("me");
+    await menus(page).where.selectOption("me");
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
-    const within = page.locator("label", { hasText: "within" }).locator("select");
+    const within = menus(page).within;
     await expect(within.locator('option[value="country"]')).toHaveText("Australia");
     await within.selectOption("country");
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("AU");
@@ -439,19 +452,17 @@ test.describe("Find recordings", () => {
       expect(list.at(-1)?.searchParams.has("km")).toBe(false);
       expect(list.at(-1)?.searchParams.get("country")).toBe("AU");
     }
-    // The Country menu shows the country and cannot be changed while Near sets it.
-    const country = page.locator("label", { hasText: "Country" }).locator("select");
-    await expect(country).toBeDisabled();
-    await expect(country).toHaveValue("AU");
+    // Where stays on the point, with no star: the country is the point's.
+    await expect(menus(page).where).toHaveValue("me");
+    await expect(menus(page).star).toHaveCount(0);
     // No distances: the Distance heading and the nearest-first order are gone.
     await expect(page.locator(".find-rec-head .find-sort", { hasText: "Distance" })).toHaveCount(0);
     await expect(page.locator(".find-detail-head")).toContainText("in Australia");
-    // A distance again: the point is sent and the Country menu is free.
+    // A distance again: the point is sent, and no country.
     await within.selectOption("100");
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
     expect(seen.recordings.at(-1)?.searchParams.has("country")).toBe(false);
-    await expect(country).toBeEnabled();
-    await expect(country).toHaveValue("");
+    await expect(menus(page).where).toHaveValue("me");
   });
 
   test("a point chosen on the map is sent; Escape closes only the map", async ({ page }) => {
@@ -467,10 +478,10 @@ test.describe("Find recordings", () => {
     const seen = await stubSearch(page, { modern: true });
     await openDialog(page);
     await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
-    const near = page.locator("label", { hasText: "Near" }).locator("select");
+    const near = menus(page).where;
     const dialog = page.locator(".map-pick-dialog");
 
-    // Opened and cancelled twice, by Escape and by Cancel: the Near menu goes back to
+    // Opened and cancelled twice, by Escape and by Cancel: the Where menu goes back to
     // Anywhere and the Find recordings dialog stays open.
     for (const close of ["Escape", "Cancel"]) {
       await near.selectOption("choose");
@@ -633,26 +644,117 @@ test.describe("Find recordings", () => {
     await expect(fav.locator(".find-sp-sci")).toHaveText("cycad · Plants");
   });
 
-  test("a starred country is listed first in the Country menu", async ({ page }) => {
+  test("Where: a country, a point, and each replacing the other", async ({ page, context }) => {
+    await context.grantPermissions(["geolocation"]);
+    // Sydney.
+    await context.setGeolocation({ latitude: -33.87, longitude: 151.21 });
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const { where, within, star } = menus(page);
+    await expect(where).toHaveValue("");
+    await expect(within).toHaveCount(0);
+    await expect(star).toHaveCount(0);
+    await expect(where.locator('optgroup[label="All countries"] option')).toHaveText([
+      "Australia (41,200)",
+      "United Kingdom (5,000)",
+    ]);
+
+    // A country: sent, with its star and no "within".
+    await where.selectOption("GB");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("GB");
+    expect(seen.recordings.at(-1)?.searchParams.has("near")).toBe(false);
+    await expect(star).toHaveCount(1);
+    await expect(within).toHaveCount(0);
+
+    // A point replaces the country; then a distance.
+    await where.selectOption("me");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
+    expect(seen.recordings.at(-1)?.searchParams.has("country")).toBe(false);
+    await expect(star).toHaveCount(0);
+    await within.selectOption("50");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("km")).toBe("50");
+    expect(seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
+    // With a point, the menu lists the countries as they are with no point, not
+    // only the one round the point.
+    await expect(where.locator('optgroup[label="All countries"] option')).toHaveText([
+      "Australia (41,200)",
+      "United Kingdom (5,000)",
+    ]);
+    // The group and sample-rate counts still come from a request with the point.
+    expect(seen.facets.some((u) => u.searchParams.get("near") === "-33.9,151.2")).toBe(true);
+
+    // A country replaces the point.
+    await where.selectOption("AU");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("AU");
+    expect(seen.recordings.at(-1)?.searchParams.has("near")).toBe(false);
+    expect(seen.recordings.at(-1)?.searchParams.has("km")).toBe(false);
+    await expect(where).toHaveValue("AU");
+    await expect(within).toHaveCount(0);
+
+    // Anywhere: neither.
+    await where.selectOption("");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.has("country")).toBe(false);
+    expect(seen.recordings.at(-1)?.searchParams.has("near")).toBe(false);
+    await expect(star).toHaveCount(0);
+  });
+
+  test("a starred country is listed first in the Where menu", async ({ page }) => {
     await stubSearch(page, { modern: true });
     await openDialog(page);
-    const star = page.locator(".find-country-group .find-star");
-    await expect(star).toBeDisabled();
-    await expect(star).toHaveAttribute("title", "Choose a country to add to favourites");
-    const country = page.locator("label", { hasText: "Country" }).locator("select");
-    await country.selectOption("GB");
+    const { where, star } = menus(page);
+    await where.selectOption("GB");
     await expect(star).toHaveAttribute("title", "Add United Kingdom to favourites");
     await star.click();
     await expect(star).toHaveAttribute("title", "Remove United Kingdom from favourites");
-    const favs = country.locator('optgroup[label="Favourites"] option');
+    await expect(star).toHaveClass(/active/);
+    const favs = where.locator('optgroup[label="Favourite countries"] option');
     await expect(favs).toHaveText(["United Kingdom (5,000)"]);
-    await expect(country.locator('optgroup[label="Countries"] option')).toHaveText([
+    // The full list stays as it was.
+    await expect(where.locator('optgroup[label="All countries"] option')).toHaveText([
+      "Australia (41,200)",
       "United Kingdom (5,000)",
     ]);
+    await expect(where).toHaveValue("GB");
     const stored = await page.evaluate(() => localStorage.getItem("oversample_find_saved"));
     expect(JSON.parse(stored!).countries).toEqual(["GB"]);
     await star.click();
-    await expect(country.locator("optgroup")).toHaveCount(0);
+    await expect(where.locator('optgroup[label="Favourite countries"]')).toHaveCount(0);
+    await expect(star).not.toHaveClass(/active/);
+  });
+
+  test("an older saved search with a country and a point keeps the point", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["geolocation"]);
+    await context.setGeolocation({ latitude: 51.5, longitude: -0.12 });
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      localStorage.setItem(
+        "oversample_find_saved",
+        JSON.stringify({
+          v: 1,
+          searches: [{ country: "AU", near: { mode: "me" }, km: 50, pick: { show: "all" } }],
+        }),
+      );
+    });
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const { where, within, star } = menus(page);
+    const row = page.locator(".find-saved-row");
+    await expect(row).toHaveText("Within 50 km of me");
+    await row.click();
+    await expect(where).toHaveValue("me");
+    await expect(within).toHaveValue("50");
+    await expect(star).toHaveCount(0);
+    await expect
+      .poll(() => {
+        const u = seen.recordings.at(-1)?.searchParams;
+        return [u?.get("near"), u?.get("km"), u?.has("country")];
+      })
+      .toEqual(["51.5,-0.1", "50", false]);
+    await expect(row).toHaveClass(/selected/);
   });
 
   test("save a search, apply it, remove it", async ({ page }) => {
@@ -690,7 +792,7 @@ test.describe("Find recordings", () => {
     await expect(save).toBeEnabled();
   });
 
-  test("saved searches with Near set the point, the distance or country, and the order", async ({
+  test("saved searches with a point set the point, the distance or country, and the order", async ({
     page,
     context,
   }) => {
@@ -713,9 +815,7 @@ test.describe("Find recordings", () => {
     });
     const seen = await stubSearch(page, { modern: true });
     await openDialog(page);
-    const near = page.locator("label", { hasText: "Near" }).locator("select");
-    const within = page.locator("label", { hasText: "within" }).locator("select");
-    const country = page.locator("label", { hasText: "Country" }).locator("select");
+    const { where: near, within, star } = menus(page);
     const rows = page.locator(".find-saved-row");
     await expect(rows).toHaveText(["Within Australia", "Within 50 km of me \u00B7 Newest first"]);
 
@@ -727,13 +827,12 @@ test.describe("Find recordings", () => {
     await rows.nth(0).click();
     await expect(near).toHaveValue("map");
     await expect(within).toHaveValue("country");
-    await expect(country).toBeDisabled();
-    await expect(country).toHaveValue("AU");
+    await expect(star).toHaveCount(0);
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("AU");
     expect(seen.recordings.at(-1)?.searchParams.has("near")).toBe(false);
     await expect(rows.nth(0)).toHaveClass(/selected/);
 
-    // The map opened and cancelled with a map point set: Near stays on the point.
+    // The map opened and cancelled with a map point set: Where stays on the point.
     await near.selectOption("choose");
     await expect(page.locator(".map-pick-dialog")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -743,8 +842,6 @@ test.describe("Find recordings", () => {
     await rows.nth(1).click();
     await expect(near).toHaveValue("me");
     await expect(within).toHaveValue("50");
-    await expect(country).toBeEnabled();
-    await expect(country).toHaveValue("");
     await expect
       .poll(() => {
         const u = seen.recordings.at(-1)?.searchParams;
@@ -759,7 +856,7 @@ test.describe("Find recordings", () => {
     await context.setGeolocation({ latitude: 51.5, longitude: -0.12 });
     const seen = await stubSearch(page, { modern: true });
     await openDialog(page);
-    await page.locator("label", { hasText: "Near" }).locator("select").selectOption("me");
+    await menus(page).where.selectOption("me");
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("51.5,-0.1");
     await page.locator(".find-save-search").click();
     await expect(page.locator(".find-saved-row")).toHaveText("Within 100 km of me");

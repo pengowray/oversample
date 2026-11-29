@@ -1,4 +1,5 @@
-//! The filter row under the search box: Group, Country, Sample rate, Near and its radius.
+//! The filter row under the search box: Group, Sample rate, and Where with its
+//! distance ("within") or the favourite star of its country.
 
 use oversample_core::erased_sort::SortErased;
 
@@ -12,18 +13,23 @@ use super::model::{open_file_point, Find, NearMode};
 use super::text::*;
 
 impl Find {
-    /// Sets the Near filter. For "Current recording", Err gives why the open recording
-    /// has no point; Near is then Anywhere.
+    /// Sets Where to a point choice, or to Anywhere. A point replaces the country.
+    /// For "Near the current recording", Err gives why the open recording has no
+    /// point; Where is then Anywhere.
     pub fn set_near_mode(self, mode: NearMode) -> Result<(), &'static str> {
         let Find {
             state,
             error,
+            country,
             near_mode,
             map_point,
             locating,
             ..
         } = self;
         error.set(None);
+        if mode != NearMode::Anywhere {
+            country.set(None);
+        }
         near_mode.set(mode);
         match mode {
             NearMode::Anywhere => self.clear_point(),
@@ -48,7 +54,7 @@ impl Find {
                 spawn_local(async move {
                     let result = crate::device_location::ask(state).await;
                     locating.try_set(false);
-                    // Another Near choice made while locating stands.
+                    // Another Where choice made while locating stands.
                     if near_mode.try_get_untracked() != Some(NearMode::Me) {
                         return;
                     }
@@ -73,6 +79,17 @@ impl Find {
         Ok(())
     }
 
+    /// Sets Where to a country, or to Anywhere with None. A country replaces the
+    /// point, and a "Near me" lookup still running is then ignored.
+    pub fn set_country(self, cc: Option<String>) {
+        self.error.set(None);
+        if self.near_mode.get_untracked() != NearMode::Anywhere {
+            self.near_mode.set(NearMode::Anywhere);
+            self.clear_point();
+        }
+        self.country.set(cc);
+    }
+
     /// A point chosen on the map, already rounded.
     pub fn use_map_point(self, p: (f64, f64)) {
         self.map_open.set(false);
@@ -81,7 +98,8 @@ impl Find {
     }
 }
 
-/// The Near menu's value for a mode.
+/// The Where menu's value for a point choice ("" for Anywhere). A country's value
+/// is its ISO code, which is upper case.
 fn near_value(mode: NearMode) -> &'static str {
     match mode {
         NearMode::Anywhere => "",
@@ -91,7 +109,7 @@ fn near_value(mode: NearMode) -> &'static str {
     }
 }
 
-/// The Near menu entry for a map point: "Australia · 33.9° S, 151.2° E", or
+/// The Where menu entry for a map point: "Australia · 33.9° S, 151.2° E", or
 /// "At sea · 40.0° N, 30.0° W".
 pub(super) fn point_label(lat: f64, lon: f64) -> String {
     // Named as the map's own line under it names the point.
@@ -114,12 +132,12 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         whole_country,
         min_smp,
         facets,
+        where_countries,
         locating,
         map_open,
         supports_sort,
         scope_cc,
         saved,
-        filter,
         ..
     } = f;
 
@@ -150,66 +168,6 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         }
     };
 
-    // Named by `country_name`, as the map and the rest of the dialog name them, not by
-    // the server's names (which differ for a few, such as Cabo Verde).
-    let country_menu = move || {
-        let list = facets.get().map(|f| f.countries).unwrap_or_default();
-        let mut list: Vec<_> = list
-            .into_iter()
-            .map(|c| (search::country_name(&c.cc), c))
-            .collect();
-        list.sort_erased_by(|a, b| a.0.cmp(&b.0));
-        let current = scope_cc.get().map(str::to_string).or_else(|| country.get());
-        let option = |cc: &str, name: &str, n: Option<u64>| {
-            let text = match n {
-                Some(n) => format!("{name} ({})", with_commas(n)),
-                None => name.to_string(),
-            };
-            let is = current.as_deref() == Some(cc);
-            view! { <option value=cc.to_string() selected=is>{text}</option> }
-        };
-        let mut options: Vec<_> = list
-            .iter()
-            .map(|(name, c)| option(&c.cc, name, Some(c.n)))
-            .collect();
-        // Starred countries come first in a group of their own, also with no
-        // recordings under the other filters; the full list follows unchanged.
-        let mut favs: Vec<(String, String)> = saved.with(|s| {
-            s.countries
-                .iter()
-                .map(|cc| (search::country_name(cc), cc.clone()))
-                .collect()
-        });
-        favs.sort_erased_by(|a, b| a.0.cmp(&b.0));
-        let fav_options: Vec<_> = favs
-            .iter()
-            .map(|(name, cc)| {
-                let n = list.iter().find(|(_, c)| &c.cc == cc).map(|(_, c)| c.n);
-                option(cc, name, n)
-            })
-            .collect();
-        if let Some(cur) = current.clone() {
-            if !list.iter().any(|(_, c)| c.cc == cur) {
-                let name = crate::search_client::country_name(&cur);
-                options.insert(
-                    0,
-                    view! { <option value=cur.clone() selected=true>{name}</option> },
-                );
-            }
-        }
-        let all = view! { <option value="" selected=current.is_none()>{ALL_COUNTRIES}</option> };
-        if fav_options.is_empty() {
-            view! { {all} {options} }.into_any()
-        } else {
-            view! {
-                {all}
-                <optgroup label=COUNTRY_GROUP_FAVOURITES>{fav_options}</optgroup>
-                <optgroup label=COUNTRY_GROUP_ALL>{options}</optgroup>
-            }
-            .into_any()
-        }
-    };
-
     // Rates with no recordings under the other filters are left out, as in the Group menu.
     let rate_menu = move || {
         let counts = facets.with(|f| f.as_ref().and_then(|f| f.rates.clone()).unwrap_or_default());
@@ -237,14 +195,112 @@ pub(super) fn filters(f: Find) -> impl IntoView {
     };
 
     let file_point = Memo::new(move |_| open_file_point(state));
-    let near_el = NodeRef::<leptos::html::Select>::new();
-    // The Near menu shows the mode again (after "Choose a location…", which is not a
-    // mode, or a cancelled map).
-    let reset_near_menu = move || {
-        if let (Some(Some(el)), Some(mode)) =
-            (near_el.try_get_untracked(), near_mode.try_get_untracked())
-        {
-            el.set_value(near_value(mode));
+    // The Where menu's value: the point choice, else the country, else "" (Anywhere).
+    let where_value = move || match near_mode.get() {
+        NearMode::Anywhere => country.get().unwrap_or_default(),
+        mode => near_value(mode).to_string(),
+    };
+
+    // Anywhere, the point choices, then the countries: favourites first, as copies,
+    // then every country. Countries are named by `country_name`, as the map and the
+    // rest of the dialog name them, not by the server's names (which differ for a
+    // few, such as Cabo Verde). With a point chosen, the countries and counts are
+    // those with no point (`where_countries`).
+    let where_menu = move || {
+        let mode = near_mode.get();
+        let current_cc = (mode == NearMode::Anywhere)
+            .then(|| country.get())
+            .flatten();
+        let list = where_countries
+            .get()
+            .or_else(|| facets.get().map(|f| f.countries))
+            .unwrap_or_default();
+        let mut list: Vec<_> = list
+            .into_iter()
+            .map(|c| (search::country_name(&c.cc), c))
+            .collect();
+        list.sort_erased_by(|a, b| a.0.cmp(&b.0));
+        let option = |cc: &str, name: &str, n: Option<u64>| {
+            let text = match n {
+                Some(n) => format!("{name} ({})", with_commas(n)),
+                None => name.to_string(),
+            };
+            let is = current_cc.as_deref() == Some(cc);
+            view! { <option value=cc.to_string() selected=is>{text}</option> }
+        };
+        let mut options: Vec<_> = list
+            .iter()
+            .map(|(name, c)| option(&c.cc, name, Some(c.n)))
+            .collect();
+        // A country with no recordings under the other filters (a saved search, or
+        // the dialog opened again) is still shown as the choice.
+        if let Some(cur) = current_cc.clone() {
+            if !list.iter().any(|(_, c)| c.cc == cur) {
+                let name = search::country_name(&cur);
+                options.insert(
+                    0,
+                    view! { <option value=cur.clone() selected=true>{name}</option> },
+                );
+            }
+        }
+        // Starred countries are listed also with no recordings under the other
+        // filters; the full list follows unchanged.
+        let mut favs: Vec<(String, String)> = saved.with(|s| {
+            s.countries
+                .iter()
+                .map(|cc| (search::country_name(cc), cc.clone()))
+                .collect()
+        });
+        favs.sort_erased_by(|a, b| a.0.cmp(&b.0));
+        let fav_options: Vec<_> = favs
+            .iter()
+            .map(|(name, cc)| {
+                let n = list.iter().find(|(_, c)| &c.cc == cc).map(|(_, c)| c.n);
+                option(cc, name, n)
+            })
+            .collect();
+        let favourites = (!fav_options.is_empty()).then(|| {
+            view! { <optgroup label=COUNTRY_GROUP_FAVOURITES>{fav_options}</optgroup> }
+        });
+        let file_entry = match file_point.get() {
+            Ok(_) => view! {
+                <option value="file" selected=mode == NearMode::File>{NEAR_FILE}</option>
+            }
+            .into_any(),
+            Err(why) => view! { <option value="file" disabled=true>{why}</option> }.into_any(),
+        };
+        let map_entry = map_point.get().map(|(lat, lon)| {
+            view! {
+                <option value="map" selected=mode == NearMode::Map>{point_label(lat, lon)}</option>
+            }
+        });
+        view! {
+            <option value="" selected=mode == NearMode::Anywhere && current_cc.is_none()>
+                {NEAR_ANYWHERE}
+            </option>
+            <hr />
+            <option value="me" selected=mode == NearMode::Me>{NEAR_ME}</option>
+            {file_entry}
+            {map_entry}
+            <option value="choose">{NEAR_MAP_CHOOSE}</option>
+            {favourites}
+            <optgroup label=ALL_COUNTRIES>{options}</optgroup>
+        }
+    };
+
+    let where_el = NodeRef::<leptos::html::Select>::new();
+    // The Where menu shows the current choice again (after "Choose on a map…", which
+    // is not a choice, or a cancelled map).
+    let reset_where_menu = move || {
+        if let (Some(Some(el)), Some(mode), Some(cc)) = (
+            where_el.try_get_untracked(),
+            near_mode.try_get_untracked(),
+            country.try_get_untracked(),
+        ) {
+            el.set_value(&match mode {
+                NearMode::Anywhere => cc.unwrap_or_default(),
+                mode => near_value(mode).to_string(),
+            });
         }
     };
     // After the next frame, so a map entry added by the pick is in the menu.
@@ -253,7 +309,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             Some(p) => f.use_map_point(p),
             None => map_open.set(false),
         }
-        request_animation_frame(reset_near_menu);
+        request_animation_frame(reset_where_menu);
     };
     // The "within" menu's country entry: the point's country, or "Whole country"
     // (disabled) at sea, where the place has no code, or while locating.
@@ -269,30 +325,11 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                 // `prop:value` as well as `selected` on the options: a menu the user has
                 // changed ignores `selected`, so a saved search applied later would
                 // not show.
-                <select class="xc-select" prop:value=move || group.get().unwrap_or_default() on:change=move |ev| {
+                <select class="xc-select find-group-select" prop:value=move || group.get().unwrap_or_default() on:change=move |ev| {
                     let v = event_target_value(&ev);
                     group.set((!v.is_empty()).then_some(v));
                 }>{group_menu}</select>
             </label>
-            // The star stays beside the menu when the row wraps.
-            <span class="find-country-group">
-            // The tooltip is on the label: a disabled menu gets no pointer events in
-            // some browsers. Touch screens show no tooltip.
-            <label title=move || scope_cc.get().map(|_| COUNTRY_SET_BY_NEAR)>
-                "Country "
-                <select
-                    class="xc-select"
-                    prop:value=move || filter.with(|fl| fl.country.clone().unwrap_or_default())
-                    disabled=move || scope_cc.get().is_some()
-                    on:change=move |ev| {
-                        let v = event_target_value(&ev);
-                        country.set((!v.is_empty()).then_some(v));
-                    }
-                >{country_menu}</select>
-            </label>
-            {super::saved_view::country_star(f)}
-            </span>
-            // Before Near, whose radius menu comes and goes beside it.
             {move || (supports_sort.get() || min_smp.get().is_some()).then(|| view! {
                 <label>
                     {RATE_LABEL}" "
@@ -301,12 +338,14 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                     }>{rate_menu}</select>
                 </label>
             })}
-            // Near and its distance wrap to a new line together.
-            <span class="find-near-group">
+            // Last in the row, since the star and "within" after it come and go. Where
+            // and what follows it wrap to a new line together.
+            <span class="find-where-group">
             <label>
-                "Near "
-                <select class="xc-select find-near-select" node_ref=near_el prop:value=move || near_value(near_mode.get()) on:change=move |ev| {
-                    let mode = match event_target_value(&ev).as_str() {
+                {WHERE_LABEL}" "
+                <select class="xc-select find-where-select" node_ref=where_el prop:value=where_value on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    let mode = match v.as_str() {
                         "me" => NearMode::Me,
                         "file" => NearMode::File,
                         "map" => NearMode::Map,
@@ -314,30 +353,19 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                             map_open.set(true);
                             return;
                         }
-                        _ => NearMode::Anywhere,
+                        "" => {
+                            f.set_country(None);
+                            return;
+                        }
+                        _ => {
+                            f.set_country(Some(v));
+                            return;
+                        }
                     };
                     let _ = f.set_near_mode(mode);
-                }>
-                    <option value="" selected=move || near_mode.get() == NearMode::Anywhere>{NEAR_ANYWHERE}</option>
-                    <option value="me" selected=move || near_mode.get() == NearMode::Me>{NEAR_ME}</option>
-                    <option
-                        value="file"
-                        disabled=move || file_point.get().is_err()
-                        selected=move || near_mode.get() == NearMode::File
-                    >
-                        {move || match file_point.get() {
-                            Ok(_) => NEAR_FILE,
-                            Err(why) => why,
-                        }}
-                    </option>
-                    {move || map_point.get().map(|(lat, lon)| view! {
-                        <option value="map" selected=move || near_mode.get() == NearMode::Map>
-                            {point_label(lat, lon)}
-                        </option>
-                    })}
-                    <option value="choose">{NEAR_MAP_CHOOSE}</option>
-                </select>
+                }>{where_menu}</select>
             </label>
+            {move || country.with(Option::is_some).then(|| super::saved_view::country_star(f))}
             {move || map_open.get().then(|| {
                 let initial = near_point.get_untracked().or(map_point.get_untracked());
                 let radius = (scope_cc.get_untracked().is_none()).then(|| km.get_untracked());
@@ -354,7 +382,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                 <label>
                     "within "
                     <select
-                        class="xc-select"
+                        class="xc-select find-within-select"
                         prop:value=move || if scope_cc.get().is_some() { "country".to_string() } else { km.get().to_string() }
                         on:change=move |ev| {
                         let v = event_target_value(&ev);

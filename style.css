@@ -7816,10 +7816,11 @@ button.toolbar-overflow-btn {
     font-size: 12px;
 }
 
-/* Near, "within" and "Finding your location…" move to a new line together, so
-   "within" does not start a line on its own; they wrap inside the group only when
-   the line is too narrow for both (a phone with a long country name). */
-.find-near-group {
+/* Where, and the star or "within" and "Finding your location…" after it, move to
+   a new line together, so "within" or the star does not start a line on its own;
+   they wrap inside the group only when the line is too narrow for both (a phone
+   with a long map point). The star sits close to the menu it stars. */
+.find-where-group {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
@@ -7828,13 +7829,8 @@ button.toolbar-overflow-btn {
     max-width: 100%;
 }
 
-/* The Country menu and its star wrap together. */
-.find-country-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    min-width: 0;
-    max-width: 100%;
+.find-where-group > .find-star {
+    margin-left: -12px;
 }
 
 /* Favourite stars: grey outline, filled amber when starred, as the bat book's

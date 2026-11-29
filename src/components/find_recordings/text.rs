@@ -11,19 +11,22 @@ pub(super) const SEARCH_PLACEHOLDER: &str =
 /// For screens too narrow for [`SEARCH_PLACEHOLDER`].
 pub(super) const SEARCH_PLACEHOLDER_SHORT: &str = "Species name or link";
 pub(super) const ALL_SPECIES: &str = "All species";
-pub(super) const ALL_COUNTRIES: &str = "All countries";
+/// The Where menu: its label, its first entry (no place filter), the point entries,
+/// and the labels of its two groups of countries.
+pub(super) const WHERE_LABEL: &str = "Where";
 pub(super) const NEAR_ANYWHERE: &str = "Anywhere";
-pub(super) const NEAR_ME: &str = "Me";
-pub(super) const NEAR_FILE: &str = "Current recording";
-pub(super) const NEAR_FILE_NO_LOCATION: &str = "Current recording (no GPS location)";
-pub(super) const NEAR_FILE_NONE_OPEN: &str = "Current recording (no recording open)";
+pub(super) const NEAR_ME: &str = "Near me";
+pub(super) const NEAR_FILE: &str = "Near the current recording";
+/// "Near the current recording", disabled, when it cannot be used.
+pub(super) const NEAR_FILE_NO_LOCATION: &str = "Near the current recording (no GPS location)";
+pub(super) const NEAR_FILE_NONE_OPEN: &str = "Near the current recording (no recording open)";
+/// Opens the map.
+pub(super) const NEAR_MAP_CHOOSE: &str = "Choose on a map\u{2026}";
+pub(super) const COUNTRY_GROUP_FAVOURITES: &str = "Favourite countries";
+pub(super) const ALL_COUNTRIES: &str = "All countries";
 pub(super) const LOCATING: &str = "Finding your location\u{2026}";
-/// The last Near entry, which opens the map ("Choose a location", as the map's title).
-pub(super) const NEAR_MAP_CHOOSE: &str = "Choose a location\u{2026}";
 /// The "within" entry for the point's whole country when the point has no country.
 pub(super) const WHOLE_COUNTRY: &str = "Whole country";
-/// Tooltip of the Country menu while "within <country>" sets it.
-pub(super) const COUNTRY_SET_BY_NEAR: &str = "Set by Near. To choose a country, set Near to Anywhere or choose a distance in \u{201C}within\u{201D}.";
 pub(super) const UNAVAILABLE: &str =
     "Species search is unavailable: the search server cannot be reached or is out of date.";
 pub(super) const INDEXING: &str =
@@ -32,8 +35,9 @@ pub(super) const NO_SPECIES_MATCH: &str = "No species match \u{201C}{query}\u{20
 pub(super) const NO_RECORDINGS_SPECIES: &str = "No recordings of this species found on {sources}.";
 pub(super) const NO_RECORDINGS_FILTERS: &str = "No recordings match the filters above.";
 pub(super) const CLEAR_FILTERS: &str = "Clear filters";
-pub(super) const LOCATION_DENIED: &str = "Location access denied. Near filter set to Anywhere.";
-pub(super) const LOCATION_FAILED: &str = "Could not get your location: {reason}. Near filter set to Anywhere. Choose \u{201C}Me\u{201D} to try again.";
+pub(super) const LOCATION_DENIED: &str =
+    "Location access denied. Where menu set to \u{201C}Anywhere\u{201D}.";
+pub(super) const LOCATION_FAILED: &str = "Could not find your location: {reason}. Where menu set to \u{201C}Anywhere\u{201D}. Choose \u{201C}Near me\u{201D} to try again.";
 pub(super) const TRUNCATED: &str =
     "Only the nearest recordings within {km} km are listed (search limit: about 5,000 recordings).";
 pub(super) const APPROX_TIP: &str =
@@ -105,22 +109,17 @@ pub(super) const LOAD_OPENING: &str = "Opening";
 pub(super) const FAVOURITE_SPECIES: &str = "Favourite species";
 pub(super) const ADD_FAVOURITE: &str = "Add to favourites";
 pub(super) const REMOVE_FAVOURITE: &str = "Remove from favourites";
-/// The star beside the Country menu.
+/// The star after the Where menu while it is set to a country.
 pub(super) const ADD_COUNTRY_FAVOURITE: &str = "Add {country} to favourites";
 pub(super) const REMOVE_COUNTRY_FAVOURITE: &str = "Remove {country} from favourites";
-pub(super) const NO_COUNTRY_TO_STAR: &str = "Choose a country to add to favourites";
-/// Group labels in the Country menu, shown when a country is starred.
-pub(super) const COUNTRY_GROUP_FAVOURITES: &str = "Favourites";
-pub(super) const COUNTRY_GROUP_ALL: &str = "Countries";
 pub(super) const SAVED_SEARCHES: &str = "Saved searches";
 pub(super) const SAVE_SEARCH: &str = "Save search";
 /// The Save search button when the search is already in Saved searches.
 pub(super) const SEARCH_SAVED: &str = "Search saved";
 pub(super) const REMOVE_SAVED_SEARCH: &str = "Remove saved search";
-/// Shown when a saved search with Near set to "Current recording" is applied.
-pub(super) const APPLIED_NO_FILE_OPEN: &str = "No recording is open. Near filter set to Anywhere.";
-pub(super) const APPLIED_FILE_NO_GPS: &str =
-    "The open recording has no GPS position. Near filter set to Anywhere.";
+/// Shown when a saved search set to "Near the current recording" is applied.
+pub(super) const APPLIED_NO_FILE_OPEN: &str = "Could not use \u{201C}Near the current recording\u{201D}: no recording is open. Where menu set to \u{201C}Anywhere\u{201D}; the rest of the saved search is applied.";
+pub(super) const APPLIED_FILE_NO_GPS: &str = "Could not use \u{201C}Near the current recording\u{201D}: the open recording has no GPS position. Where menu set to \u{201C}Anywhere\u{201D}; the rest of the saved search is applied.";
 // Parts of a saved search's name, joined with " · ".
 pub(super) const NAME_NEAR_ME: &str = "Within {km} km of me";
 /// Near me and the whole country. The country is not named, since the device is
@@ -222,7 +221,9 @@ fn singular(word: &str) -> String {
     let w = word.to_lowercase();
     match w.as_str() {
         "fungi" => "fungus".to_string(),
-        _ if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") => w[..w.len() - 1].to_string(),
+        _ if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") => {
+            w[..w.len() - 1].to_string()
+        }
         _ => w,
     }
 }
@@ -462,13 +463,22 @@ mod tests {
 
     #[test]
     fn kind_beside_the_group() {
-        assert_eq!(kind_and_group(Some("cycad"), "plants"), "cycad \u{b7} Plants");
+        assert_eq!(
+            kind_and_group(Some("cycad"), "plants"),
+            "cycad \u{b7} Plants"
+        );
         // The group repeats the kind: the kind alone.
-        assert_eq!(kind_and_group(Some("grasshopper"), "grasshoppers"), "grasshopper");
+        assert_eq!(
+            kind_and_group(Some("grasshopper"), "grasshoppers"),
+            "grasshopper"
+        );
         assert_eq!(kind_and_group(Some("fruit bat"), "bats"), "fruit bat");
         assert_eq!(kind_and_group(Some("insect"), "insects"), "insect");
         assert_eq!(kind_and_group(Some("fungus"), "fungi"), "fungus");
-        assert_eq!(kind_and_group(Some("cicada"), "insects"), "cicada \u{b7} Other insects");
+        assert_eq!(
+            kind_and_group(Some("cicada"), "insects"),
+            "cicada \u{b7} Other insects"
+        );
         assert_eq!(kind_and_group(Some("moss"), "plants"), "moss \u{b7} Plants");
         // No kind, or an empty one: the group alone.
         assert_eq!(kind_and_group(None, "plants"), "Plants");
@@ -479,7 +489,11 @@ mod tests {
     #[test]
     fn one_line_names() {
         assert_eq!(
-            one_line_name(Some("Common Pipistrelle"), "Pipistrellus pipistrellus", Some("bat")),
+            one_line_name(
+                Some("Common Pipistrelle"),
+                "Pipistrellus pipistrellus",
+                Some("bat")
+            ),
             "Common Pipistrelle"
         );
         assert_eq!(

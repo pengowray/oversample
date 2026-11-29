@@ -5,9 +5,13 @@
 //! lenient: an entry that does not parse is dropped and the rest are kept, and
 //! anything unreadable gives empty lists, so the dialog works without storage.
 //!
-//! A saved search with Near set to "Me" or "Current recording" keeps only the mode,
-//! never the position or its country: the position is found again when the search is
-//! applied. A point chosen on the map is kept, rounded as the search sends it.
+//! A saved search set to "Near me" or "Near the current recording" keeps only the
+//! choice, never the position or its country: the position is found again when the
+//! search is applied. A point chosen on the map is kept, rounded as the search sends
+//! it.
+//!
+//! A search has a country or a point, never both. Searches saved by earlier versions
+//! may have both; reading them keeps the point and drops the country.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,7 +83,8 @@ impl FavSpecies {
     }
 }
 
-/// The Near filter of a saved search.
+/// The point choice of a saved search's Where filter; a country is
+/// `SavedSearch::country`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
 pub(super) enum SavedNear {
@@ -298,7 +303,16 @@ impl Saved {
                 .into_iter()
                 .filter(|c| is_country_code(c))
                 .collect(),
-            searches: entries(v.get("searches")),
+            searches: entries::<SavedSearch>(v.get("searches"))
+                .into_iter()
+                .map(|mut s| {
+                    // Saved by a version that allowed a country and a point together.
+                    if s.near != SavedNear::Anywhere {
+                        s.country = None;
+                    }
+                    s
+                })
+                .collect(),
         };
         let mut seen = std::collections::HashSet::new();
         s.species.retain(|sp| seen.insert(sp.key.clone()));
@@ -453,9 +467,14 @@ mod tests {
         s.toggle_species(cycad.clone());
         let json = s.to_json();
         assert!(json.contains(r#""kind":"cycad""#), "{json}");
-        assert_eq!(Saved::parse(&json).species[0].to_hit().kind.as_deref(), Some("cycad"));
+        assert_eq!(
+            Saved::parse(&json).species[0].to_hit().kind.as_deref(),
+            Some("cycad")
+        );
         // Stored before favourites kept a kind: read with none.
-        let old = Saved::parse(r#"{"v":1,"species":[{"key":"b:Cycas revoluta","gen":"Cycas","sp":"revoluta","grp":"plants"}]}"#);
+        let old = Saved::parse(
+            r#"{"v":1,"species":[{"key":"b:Cycas revoluta","gen":"Cycas","sp":"revoluta","grp":"plants"}]}"#,
+        );
         assert_eq!(old.species[0].kind, None);
         assert_eq!(
             name(&SavedSearch {
@@ -482,6 +501,29 @@ mod tests {
         assert_eq!(s.searches.len(), 1);
         assert_eq!(s.searches[0].near, SavedNear::Me);
         assert_eq!(s.searches[0].km, DEFAULT_KM);
+    }
+
+    #[test]
+    fn an_older_search_with_a_country_and_a_point_keeps_the_point() {
+        let s = Saved::parse(
+            r#"{"v":1,"searches":[
+                {"country":"GB","near":{"mode":"me"},"km":50,"pick":{"show":"all"}},
+                {"country":"AU","near":{"mode":"map","lat":-33.9,"lon":151.2},"whole_country":true,"pick":{"show":"all"}},
+                {"country":"AU","near":{"mode":"anywhere"},"pick":{"show":"all"}}]}"#,
+        );
+        assert_eq!(s.searches[0].country, None);
+        assert_eq!(s.searches[0].near, SavedNear::Me);
+        assert_eq!(name(&s.searches[0]), "Within 50 km of me");
+        assert_eq!(s.searches[1].country, None);
+        assert_eq!(name(&s.searches[1]), "Within Australia");
+        // A country with no point stays.
+        assert_eq!(s.searches[2].country.as_deref(), Some("AU"));
+        assert_eq!(name(&s.searches[2]), "Australia");
+        // The same search as one saved now, with no country.
+        assert!(s.searches[0].same_as(&SavedSearch {
+            km: 50,
+            ..search(SavedNear::Me)
+        }));
     }
 
     #[test]

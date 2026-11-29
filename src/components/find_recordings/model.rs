@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashSet};
 use leptos::html;
 use leptos::prelude::*;
 
-use crate::search_client::{Facets, Filter, RecSort, RecordingItem, SpeciesHit, SpeciesSort};
+use crate::search_client::{
+    CountryCount, Facets, Filter, RecSort, RecordingItem, SpeciesHit, SpeciesSort,
+};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 
@@ -57,8 +59,7 @@ pub(super) enum Availability {
 }
 
 /// The dialog's choices, kept while the app runs so reopening the dialog shows the same
-/// search. Not saved across reloads: "All species", all countries, anywhere is the
-/// starting point.
+/// search. Not saved across reloads: "All species" and "Anywhere" is the starting point.
 #[derive(Clone)]
 pub(super) struct Memory {
     pub query: String,
@@ -297,6 +298,9 @@ pub(super) struct Find {
     // Search and filters, kept in [`Memory`].
     pub query: RwSignal<String>,
     pub group: RwSignal<Option<String>>,
+    /// The country chosen in the Where menu. Never set together with a point
+    /// (`near_mode` other than Anywhere): [`Find::set_country`] and
+    /// [`Find::set_near_mode`] each clear the other.
     pub country: RwSignal<Option<String>>,
     pub near_mode: RwSignal<NearMode>,
     /// The point Near searches round: the device's or the open file's position, rounded.
@@ -340,6 +344,10 @@ pub(super) struct Find {
     /// With the sample-rate filter: recordings left out for having no known rate.
     pub no_rate: RwSignal<BTreeMap<String, u64>>,
     pub facets: RwSignal<Option<Facets>>,
+    /// While a point is chosen: the countries and their counts without the point, for
+    /// the Where menu, since choosing a country replaces the point. None otherwise,
+    /// when the menu takes the countries from `facets`.
+    pub where_countries: RwSignal<Option<Vec<CountryCount>>>,
 
     /// Id of the recording being loaded ("link" for the link row). While it is set,
     /// the other Load buttons are disabled.
@@ -391,7 +399,8 @@ impl Find {
     /// "within <country>".
     pub fn set_point(self, lat: f64, lon: f64) {
         let cc = crate::recording_place::country_code::country_code_at(lat, lon).map(|(c, _)| c);
-        self.near_point.try_set(Some(crate::search_client::round_point(lat, lon)));
+        self.near_point
+            .try_set(Some(crate::search_client::round_point(lat, lon)));
         self.point_cc.try_set(cc);
         if cc.is_none() {
             self.whole_country.try_set(false);

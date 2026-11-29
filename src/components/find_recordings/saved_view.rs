@@ -1,5 +1,5 @@
 //! The stars, buttons and lists for favourites and saved searches (`favourites.rs`):
-//! the star on a species heading and beside the Country menu, the Save search button,
+//! the star on a species heading and after the Where menu, the Save search button,
 //! and the Saved searches and Favourite species sections at the top of the left pane.
 
 use leptos::prelude::*;
@@ -18,9 +18,9 @@ impl Find {
         self.saved.with_untracked(favourites::store);
     }
 
-    /// The current search, as it would be saved. Near "Me" and "Current recording"
-    /// keep only the mode; the Country menu's own choice is left out while
-    /// "within <country>" sets the country.
+    /// The current search, as it would be saved. "Near me" and "Near the current
+    /// recording" keep only the choice, never the position. A country and a point
+    /// are never both set.
     pub fn current_search(self) -> SavedSearch {
         let near = match self.near_mode.get() {
             NearMode::Anywhere => SavedNear::Anywhere,
@@ -35,10 +35,10 @@ impl Find {
         SavedSearch {
             query: self.query.get().trim().to_string(),
             group: self.group.get(),
-            country: if whole_country {
-                None
-            } else {
+            country: if near == SavedNear::Anywhere {
                 self.country.get()
+            } else {
+                None
             },
             min_smp: self.min_smp.get(),
             near,
@@ -56,8 +56,9 @@ impl Find {
         }
     }
 
-    /// Sets every filter and the selection from a saved search. Near "Me" finds the
-    /// location again.
+    /// Sets every filter and the selection from a saved search. "Near me" finds the
+    /// location again. A search saved by an older version with both a country and a
+    /// point keeps the point (`Saved::parse` has already dropped the country).
     pub fn apply_search(self, s: &SavedSearch) {
         self.query.set(s.query.clone());
         self.group.set(s.group.clone());
@@ -130,28 +131,36 @@ pub(super) fn species_star(f: Find, hit: SpeciesHit) -> impl IntoView {
     }
 }
 
-/// The star beside the Country menu, for the country chosen in it.
+/// The star after the Where menu, for the country chosen in it. Shown only while
+/// Where is set to a country.
 pub(super) fn country_star(f: Find) -> impl IntoView {
-    let current = Memo::new(move |_| f.filter.with(|fl| fl.country.clone()));
+    let current = Memo::new(move |_| f.country.get());
     let starred = Memo::new(move |_| {
-        current.with(|c| c.as_ref().is_some_and(|c| f.saved.with(|s| s.has_country(c))))
+        current.with(|c| {
+            c.as_ref()
+                .is_some_and(|c| f.saved.with(|s| s.has_country(c)))
+        })
     });
-    let label = move || match current.get() {
-        None => NO_COUNTRY_TO_STAR.to_string(),
-        Some(c) => fill(
+    let label = move || {
+        fill(
             if starred.get() {
                 REMOVE_COUNTRY_FAVOURITE
             } else {
                 ADD_COUNTRY_FAVOURITE
             },
-            &[("country", &search::country_name(&c))],
-        ),
+            &[(
+                "country",
+                &current
+                    .get()
+                    .map(|c| search::country_name(&c))
+                    .unwrap_or_default(),
+            )],
+        )
     };
     view! {
         <button
             class="find-star"
             class:active=move || starred.get()
-            disabled=move || current.with(Option::is_none)
             title=label
             aria-label=label
             on:click=move |_| {
