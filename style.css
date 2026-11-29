@@ -7846,9 +7846,11 @@ button.toolbar-overflow-btn {
     margin: -4px 0 -4px 2px;
 }
 
-/* At the right end of the filter row, after the filters it saves. */
+/* At the right end of the filter row, after the filters it saves. One width for
+   "Save search" and "Search saved", so the row does not rewrap when it changes. */
 .find-save-search {
     margin-left: auto;
+    min-width: 92px;
 }
 
 /* A saved search: the row applies it; the remove button is a column of its own

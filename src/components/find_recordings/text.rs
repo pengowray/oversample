@@ -452,6 +452,20 @@ mod tests {
     }
 
     #[test]
+    fn group_labels() {
+        // The summary line reads "… recordings of plants in Australia".
+        for (grp, of) in [
+            ("marine mammals", "marine mammals"),
+            ("plants", "plants"),
+            ("fungi", "fungi"),
+            ("other", "other animals"),
+        ] {
+            assert_eq!(group_label(grp).to_lowercase(), of);
+        }
+        assert_eq!(group_label("unknown"), "unknown");
+    }
+
+    #[test]
     fn commas() {
         assert_eq!(with_commas(0), "0");
         assert_eq!(with_commas(1234), "1,234");

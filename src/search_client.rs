@@ -18,8 +18,9 @@ pub const DEFAULT_KM: u32 = 100;
 
 /// Groups the search knows, in menu order, with their menu labels.
 /// The Group menu leaves out groups the server's facets do not list, so a group the
-/// server does not have yet (marine mammals before the server update) stays hidden.
-pub const GROUPS: [(&str, &str); 8] = [
+/// server does not have yet (marine mammals, plants and fungi before the server
+/// update) stays hidden.
+pub const GROUPS: [(&str, &str); 10] = [
     ("bats", "Bats"),
     ("birds", "Birds"),
     ("frogs", "Frogs"),
@@ -27,6 +28,8 @@ pub const GROUPS: [(&str, &str); 8] = [
     ("insects", "Other insects"),
     ("land mammals", "Land mammals"),
     ("marine mammals", "Marine mammals"),
+    ("plants", "Plants"),
+    ("fungi", "Fungi"),
     ("other", "Other animals"),
 ];
 
