@@ -152,7 +152,7 @@ jobs:
         if: github.ref_type == 'tag' && runner.os == 'macOS'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release delete-asset "$GITHUB_REF_NAME" oversample_universal.app.tar.gz --yes || true
+        run: gh release delete-asset "$GITHUB_REF_NAME" Oversample_universal.app.tar.gz --yes || gh release delete-asset "$GITHUB_REF_NAME" oversample_universal.app.tar.gz --yes || true
 
       - name: Keep the files from a run by hand
         if: github.ref_type != 'tag'
