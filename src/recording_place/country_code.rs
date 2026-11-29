@@ -419,6 +419,11 @@ mod tests {
         assert_eq!(code(48.86, 2.35), Some("FR"));
         assert_eq!(code(4.93, -52.33), Some("GF"));
         assert_eq!(code(-21.1, 55.5), Some("RE"));
+        assert_eq!(code(16.25, -61.55), Some("GP"));
+        assert_eq!(code(14.64, -61.02), Some("MQ"));
+        assert_eq!(code(-12.78, 45.15), Some("YT"));
+        assert_eq!(code(71.0, -8.3), Some("SJ"));
+        assert_eq!(code(17.63, -63.24), Some("BQ"));
         assert_eq!(code(78.22, 15.65), Some("SJ"));
         assert_eq!(code(59.91, 10.75), Some("NO"));
         assert_eq!(code(12.15, -68.27), Some("BQ"));

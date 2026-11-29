@@ -35,7 +35,7 @@
             s.onload = function () { resolve(window.L); };
             s.onerror = function () {
                 loading = null;
-                reject(new Error('could not load ' + JS_SRC));
+                reject(new Error(JS_SRC + ' is missing or blocked'));
             };
             document.head.appendChild(s);
         });

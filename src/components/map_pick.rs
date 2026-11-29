@@ -240,7 +240,10 @@ pub fn MapPick(
     // (Space plays, arrows scroll the spectrogram) do not run underneath.
     // Leaflet's keyboard handler is on the map element, so it sees them first.
     let stop_keys = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(|ev: web_sys::KeyboardEvent| {
-        ev.stop_propagation();
+        // Ctrl or Cmd with = - 0 still reaches the desktop app's page zoom.
+        if !(ev.ctrl_key() || ev.meta_key()) {
+            ev.stop_propagation();
+        }
     });
     let stop_keys_fn: Function = stop_keys.as_ref().clone().unchecked_into();
     let stop_keys = StoredValue::new_local(Some(stop_keys));
@@ -276,7 +279,7 @@ pub fn MapPick(
         if let Some(Some(el)) = map_el.try_get_value() {
             destroy_js(&el);
         }
-        if let Some(root) = root_ref.get_untracked() {
+        if let Some(Some(root)) = root_ref.try_get_untracked() {
             let _ = root.remove_event_listener_with_callback("keydown", &stop_keys_fn);
         }
         handlers.try_update_value(|h| h.take());
