@@ -7802,13 +7802,54 @@ button.toolbar-overflow-btn {
     white-space: nowrap;
 }
 
-/* Each menu is as wide as the choice it shows (field-sizing), so a long country
-   name with its count, or a map point, shows whole. Browsers without field-sizing
-   size it to its widest choice, up to max-width. */
+/* Desktop: each menu has a fixed width that fits its usual choices ("Land
+   mammals (21,736)", "96 kHz or more (78,154)", "Near the current recording"),
+   so choosing something in one menu does not move the menus after it. A longer
+   choice (a 7-digit count, a long country name, a map point) is cut with an
+   ellipsis. The four widths and Save search fit one line in a 1024 px window,
+   also with "within" shown. On a phone each menu is as wide as its choice
+   instead (below). */
 .find-filters .xc-select {
-    field-sizing: content;
     min-width: 0;
-    max-width: 320px;
+    max-width: 100%;
+    text-overflow: ellipsis;
+}
+
+.find-filters .find-group-select {
+    width: 156px;
+}
+
+.find-filters .find-rate-select {
+    width: 164px;
+}
+
+.find-filters .find-where-select {
+    width: 176px;
+}
+
+.find-filters .find-within-select {
+    width: 100px;
+}
+
+/* From 1180 px the dialog is at its widest (1100 px) and the row has room for
+   wider menus: a map point ("United Kingdom · 52.2° N, 0.1° E") and 7-digit
+   counts show whole, and the row still fits one line with "within". */
+@media (min-width: 1180px) {
+    .find-filters .find-group-select {
+        width: 176px;
+    }
+
+    .find-filters .find-rate-select {
+        width: 184px;
+    }
+
+    .find-filters .find-where-select {
+        width: 216px;
+    }
+
+    .find-filters .find-within-select {
+        width: 116px;
+    }
 }
 
 .find-locating {
@@ -8792,7 +8833,12 @@ button.toolbar-overflow-btn {
         margin-top: 0;
     }
 
+    /* Phone: each menu is as wide as the choice it shows, so a long choice shows
+       whole when the line has room. Browsers without field-sizing size a menu
+       to its widest choice, up to the width of the line. */
     .find-filters .xc-select {
+        field-sizing: content;
+        width: auto;
         max-width: 100%;
     }
 
