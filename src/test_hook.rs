@@ -250,6 +250,28 @@ pub fn install(state: AppState) {
                 None => JsValue::NULL,
             },
         );
+        // What the Find recordings dialog's last downloaded preview played, and the
+        // state of the audio context it plays through.
+        set(
+            &o,
+            "findPreview",
+            match crate::components::find_recordings::last_preview_played() {
+                Some(info) => {
+                    let so = js_sys::Object::new();
+                    set(&so, "mode", JsValue::from_str(info.mode));
+                    set(&so, "factor", JsValue::from_f64(info.factor));
+                    set(&so, "startSecs", JsValue::from_f64(info.start_secs));
+                    set(
+                        &so,
+                        "ctxState",
+                        crate::audio::streaming_playback::context_state()
+                            .map_or(JsValue::NULL, |s| JsValue::from_str(&s)),
+                    );
+                    so.into()
+                }
+                None => JsValue::NULL,
+            },
+        );
         // The open timeline: the files its clips show for the chosen channel,
         // the takes left empty because that channel's file is not loaded, and
         // the files the newest timeline audio stream reads from.

@@ -8512,6 +8512,53 @@ button.toolbar-overflow-btn {
     pointer-events: none;
 }
 
+/* The modes of an ultrasonic preview: one segmented control, the chosen mode
+   in the species list's selected colour. */
+.find-player-modes {
+    display: inline-flex;
+    flex: none;
+    border: 1px solid #484860;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.find-player-mode {
+    background: none;
+    border: none;
+    border-right: 1px solid #484860;
+    color: #ccc;
+    padding: 0 9px;
+    min-height: 26px;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.find-player-mode:last-child {
+    border-right: none;
+}
+
+.find-player-mode:hover {
+    background: #2a2a4a;
+}
+
+.find-player-mode.active {
+    background: #33335a;
+    color: #fff;
+}
+
+/* In the strip's place: the download's progress, "Decoding", or why there is
+   no preview. */
+.find-player-note {
+    flex: 1 1 160px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-height: 28px;
+    color: #ddd;
+}
+
 /* Fixed width with tabular figures, so the bar does not move as the time
    counts. */
 .find-player-time {
@@ -8573,13 +8620,24 @@ button.toolbar-overflow-btn {
         order: 1;
     }
 
-    .find-strip {
+    /* The modes take a line of their own, each button a third of it. */
+    .find-player-modes {
         order: 2;
+        flex: 1 1 100%;
+    }
+
+    .find-player-mode {
+        flex: 1 1 auto;
+        min-height: 30px;
+    }
+
+    .find-strip, .find-player-note {
+        order: 3;
         flex: 1 1 60%;
     }
 
     .find-player-time {
-        order: 3;
+        order: 4;
     }
 
     /* Group and Country fit side by side at 375 px. */

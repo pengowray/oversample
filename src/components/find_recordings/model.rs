@@ -347,8 +347,11 @@ pub(super) struct Find {
     /// The stage and amount of that load, for its button and the status line. Kept
     /// apart from `loading`, so a download's progress redraws only those two.
     pub load_status: RwSignal<Option<LoadStatus>>,
-    /// The row whose preview is loading, playing or last failed.
+    /// The recording in the player bar.
     pub preview: RwSignal<Option<Preview>>,
+    /// While a downloaded preview gets ready: the download's progress, then decoding.
+    /// Kept apart from `preview`, so a download's progress redraws only the bar.
+    pub preview_stage: RwSignal<Option<super::preview_download::PreviewStage>>,
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
 

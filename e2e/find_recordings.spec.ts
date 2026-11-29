@@ -76,6 +76,72 @@ function silentWav(seconds: number, rate = 8000): Buffer {
   return b;
 }
 
+/** A mono 16-bit WAV with 5 ms bursts of a `hz` tone every 100 ms, silent between:
+ *  bat-like calls for the ultrasonic preview. */
+function burstWav(seconds: number, rate: number, hz: number): Buffer {
+  const n = Math.floor(seconds * rate);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVE", 8);
+  b.write("fmt ", 12);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    const v = t % 0.1 < 0.005 ? 0.5 * Math.sin(2 * Math.PI * hz * t) : 0;
+    b.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
+  }
+  return b;
+}
+
+/** Serves `items` as the recordings list, the details of each Xeno-canto recording,
+ *  and `audio` for every file; returns the audio URLs asked for. */
+async function stubUltrasonic(page: Page, items: object[], audio: Buffer): Promise<string[]> {
+  await page.route("**/search/recordings**", (route) =>
+    json(route, {
+      total: items.length,
+      total_exact: true,
+      by_source: { xc: items.length },
+      cursor: null,
+      truncated: false,
+      items,
+      status: { xc: "ready" },
+    }),
+  );
+  await page.route("**/xc/recording/*", (route) => {
+    const id = route.request().url().split("/").pop()!;
+    return json(route, {
+      id,
+      gen: "Myotis",
+      sp: "daubentonii",
+      en: "Daubenton's Bat",
+      file: `https://xeno-canto.org/${id}/download`,
+      "file-name": `XC${id}.wav`,
+      smp: "384000",
+      length: "0:02",
+    });
+  });
+  const asked: string[] = [];
+  await page.route("**/xc/audio/**", (route) => {
+    asked.push(route.request().url());
+    return serveAudio(route, audio);
+  });
+  return asked;
+}
+
+/** The Find recordings preview fields of the test hook. */
+async function findPreview(page: Page) {
+  return page.evaluate(() => (window as any).__oversample_test().findPreview);
+}
+
 /** Answers an audio request with `body`, honouring a Range header so the audio
  *  element can seek, as real file servers do. */
 function serveAudio(route: Route, body: Buffer, contentType = "audio/wav") {
@@ -749,7 +815,7 @@ test.describe("Find recordings", () => {
     await expect(page.locator(".find-empty")).toHaveCount(0);
   });
 
-  test("preview plays audible recordings and leaves out ultrasonic ones", async ({ page }) => {
+  test("preview streams audible recordings", async ({ page }) => {
     await stubSearch(page, { modern: true });
     const items = [
       { ...recording(0), id: "xc:200001", smp: 48000 },
@@ -791,9 +857,8 @@ test.describe("Find recordings", () => {
     await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
     const rows = page.locator(".find-rec-row");
     await expect(rows).toHaveCount(3);
-    // 384 kHz: no preview button, Load only.
-    await expect(rows.nth(1).locator(".find-rec-preview")).toHaveCount(0);
-    await expect(rows.nth(1).locator(".find-rec-load")).toBeVisible();
+    // 384 kHz: a preview too (downloaded; see the next tests).
+    await expect(rows.nth(1).locator(".find-rec-preview")).toHaveCount(1);
 
     const play = rows.nth(0).locator(".find-rec-preview");
     await expect(play).toHaveAttribute("aria-label", "Play preview");
@@ -901,6 +966,80 @@ test.describe("Find recordings", () => {
     await page.route(/\/xc\/(?!audio)/, () => {});
     await bar.locator(".find-player-load").click();
     await expect(page.locator(".find-load-status")).toBeVisible();
+  });
+
+  test("an ultrasonic recording downloads, then plays pitch shifted or time expanded", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    const item = { ...recording(0), id: "xc:300001", smp: 384000, len_s: 2 };
+    // Held back until the test has seen the download in progress.
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    const asked = await stubUltrasonic(page, [item], burstWav(2, 384000, 40000));
+    await page.route("**/xc/audio/**", async (route) => {
+      await released;
+      return route.fallback();
+    });
+    await openDialog(page);
+    const row = page.locator(".find-rec-row");
+    await row.locator(".find-rec-preview").click();
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-engine", "download");
+    await expect(bar).toHaveAttribute("data-state", "loading");
+    await expect(bar.locator(".find-player-note")).toContainText("Downloading whole file");
+    // Pitch shift is the first mode; at 384 kHz the factor is 32.
+    await expect(bar).toHaveAttribute("data-mode", "ps");
+    await expect(bar.locator(".find-player-mode.active")).toHaveText("Pitch shift \u00F732");
+    release();
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    await expect(bar.locator(".find-strip")).toBeVisible();
+    await expect(bar.locator(".find-player-time")).toContainText("/ 2s");
+    let info = await findPreview(page);
+    expect(info).toMatchObject({ mode: "ps", factor: 32, startSecs: 0, ctxState: "running" });
+    expect(asked).toHaveLength(1);
+
+    // Time expansion from the mode buttons: it goes on from the playhead, and the
+    // choice is kept for the next ultrasonic preview.
+    await page.waitForTimeout(300);
+    await bar.locator('.find-player-mode[data-mode="te"]').click();
+    await expect(bar).toHaveAttribute("data-mode", "te");
+    info = await findPreview(page);
+    expect(info.mode).toBe("te");
+    expect(info.factor).toBe(8);
+    expect(info.startSecs).toBeGreaterThan(0.1);
+    expect(await page.evaluate(() => localStorage.getItem("oversample_find_preview_mode"))).toBe("te");
+
+    // A click on the strip plays from there.
+    const strip = bar.locator(".find-strip");
+    const box = (await strip.boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
+    await expect.poll(async () => (await findPreview(page)).startSecs).toBeGreaterThan(0.9);
+    expect((await findPreview(page)).startSecs).toBeLessThan(1.1);
+    await bar.locator(".find-player-play").click();
+    await expect(bar).toHaveAttribute("data-state", "stopped");
+    // The main player behind the dialog stayed stopped.
+    expect(await page.evaluate(() => (window as any).__oversample_test().isPlaying)).toBe(false);
+  });
+
+  test("an ultrasonic recording too large to download says so; Load still works", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    // 400 s at 384 kHz: about 300 MB.
+    const item = { ...recording(0), id: "xc:300002", smp: 384000, len_s: 400 };
+    const asked = await stubUltrasonic(page, [item], burstWav(1, 384000, 40000));
+    await openDialog(page);
+    await page.locator(".find-rec-row .find-rec-preview").click();
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-state", "too-long");
+    await expect(bar.locator(".find-player-note")).toHaveText(
+      "Too long to preview. Load opens the whole recording.",
+    );
+    await expect(bar.locator(".find-player-play")).toBeDisabled();
+    await expect(bar.locator(".find-player-modes")).toHaveCount(0);
+    await expect(bar.locator(".find-player-load")).toBeEnabled();
+    expect(asked).toHaveLength(0);
   });
 
   test("Load shows its progress on the row and in the status line", async ({ page }) => {

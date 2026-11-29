@@ -26,7 +26,7 @@ use crate::state::{
 use leptos::prelude::*;
 
 /// The largest factor Auto gives PS, and the end of its slider.
-const PS_AUTO_MAX: f64 = 32.0;
+pub(crate) const PS_AUTO_MAX: f64 = 32.0;
 
 /// A setting with an "Auto" button: its value follows the HFR band.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,7 +142,7 @@ pub(crate) fn toggle_auto(state: AppState, which: AutoSetting) {
 /// Prefers 8x, then other 2^n, then 10, then best integer, then exact ratio.
 /// Positive factors divide (shift down), negative factors multiply (shift
 /// up), and 1 leaves a band centred at 1-3 kHz where it is.
-fn smart_auto_factor(band_ff_lo: f64, band_ff_hi: f64, max_factor: f64) -> f64 {
+pub(crate) fn smart_auto_factor(band_ff_lo: f64, band_ff_hi: f64, max_factor: f64) -> f64 {
     let band_ff_center = (band_ff_lo + band_ff_hi) / 2.0;
     if band_ff_center <= 0.0 {
         return 10.0;

@@ -23,7 +23,10 @@ use crate::components::icons::Icon;
 
 use super::load;
 use super::model::Find;
-use super::preview::{position_and_length, stop_icon, PreviewState, SESSION};
+use super::preview::{
+    position_and_length, stop_icon, tick, Engine, PreviewMode, PreviewState, SESSION, TE_FACTOR,
+};
+use super::preview_download::PreviewStage;
 use super::text::*;
 
 type FrameCb = Closure<dyn FnMut()>;
@@ -101,6 +104,7 @@ fn start_frames() {
         let Some(slot) = weak.upgrade() else {
             return;
         };
+        tick();
         draw_position();
         let id = slot.borrow().as_ref().and_then(request_frame);
         FRAMES.with(|f| f.borrow_mut().request = id);
@@ -224,11 +228,114 @@ fn strip(f: Find) -> impl IntoView {
     }
 }
 
+/// "8", "10.5": a factor as the mode labels write it.
+fn factor_text(f: f64) -> String {
+    if f.fract().abs() < 1e-9 {
+        format!("{}", f as i64)
+    } else {
+        format!("{:.1}", f)
+    }
+}
+
+/// A mode button's label: "1:1", "Pitch shift ÷16", "Time expansion ×8".
+pub(super) fn mode_label(mode: PreviewMode, ps_factor: f64) -> String {
+    match mode {
+        PreviewMode::Normal => MODE_NORMAL.to_string(),
+        PreviewMode::PitchShift => fill(MODE_PS, &[("factor", &factor_text(ps_factor))]),
+        PreviewMode::TimeExpansion => fill(MODE_TE, &[("factor", &factor_text(TE_FACTOR))]),
+    }
+}
+
+fn mode_tip(mode: PreviewMode) -> &'static str {
+    match mode {
+        PreviewMode::Normal => MODE_NORMAL_TIP,
+        PreviewMode::PitchShift => MODE_PS_TIP,
+        PreviewMode::TimeExpansion => MODE_TE_TIP,
+    }
+}
+
+/// The mode buttons of a downloaded preview: 1:1, pitch shift, time expansion.
+fn mode_buttons(f: Find) -> impl IntoView {
+    let preview = f.preview;
+    let current = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| (p.mode, p.ps_factor))));
+    view! {
+        <div class="find-player-modes" role="radiogroup" aria-label=MODE_GROUP_LABEL>
+            {PreviewMode::ALL
+                .into_iter()
+                .map(|m| {
+                    let on = move || current.get().is_some_and(|(c, _)| c == m);
+                    view! {
+                        <button
+                            class="find-player-mode"
+                            class:active=on
+                            role="radio"
+                            aria-checked=move || if on() { "true" } else { "false" }
+                            title=mode_tip(m)
+                            data-mode=m.key()
+                            on:click=move |_| f.set_preview_mode(m)
+                        >
+                            {move || current.get().map(|(_, ps)| mode_label(m, ps))}
+                        </button>
+                    }
+                })
+                .collect::<Vec<_>>()}
+        </div>
+    }
+}
+
+/// In the strip's place while a downloaded preview gets ready, or when it is too long
+/// to preview: what is happening, with the download's amount and bar.
+fn strip_note(f: Find) -> impl IntoView {
+    let stage = f.preview_stage;
+    let state = Memo::new(move |_| f.preview.with(|p| p.as_ref().map(|p| p.state)));
+    let percent = Memo::new(move |_| match stage.get() {
+        Some(PreviewStage::Downloading(p)) => p.percent(),
+        _ => None,
+    });
+    move || {
+        if state.get() == Some(PreviewState::TooLong) {
+            return Some(view! { <div class="find-player-note">{TOO_LONG}</div> }.into_any());
+        }
+        let s = stage.get()?;
+        Some(match s {
+            PreviewStage::Downloading(p) => view! {
+                <div class="find-player-note">
+                    <span role="status">{DOWNLOADING_WHOLE}</span>
+                    <span class="find-load-amount">{amount_text(p)}</span>
+                    <div
+                        class="export-progress-bar find-load-bar"
+                        class:indeterminate=move || percent.get().is_none()
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow=move || percent.get().map(|p| p.to_string())
+                    >
+                        <div
+                            class="export-progress-fill"
+                            style:width=move || percent.get().map(|p| format!("{p}%"))
+                        ></div>
+                    </div>
+                </div>
+            }
+            .into_any(),
+            PreviewStage::Decoding => view! {
+                <div class="find-player-note"><span role="status">{DECODING}</span></div>
+            }
+            .into_any(),
+        })
+    }
+}
+
 /// The preview half of the bar.
 fn preview_player(f: Find) -> impl IntoView {
     let preview = f.preview;
     let state = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.state)));
+    let engine = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.engine)));
+    let mode = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.mode)));
     let name = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.name.clone())));
+    let noted = Memo::new(move |_| {
+        f.preview_stage.with(Option::is_some) || state.get() == Some(PreviewState::TooLong)
+    });
     let time = NodeRef::<html::Span>::new();
     Effect::new(move |_| {
         if let Some(t) = time.get() {
@@ -254,8 +361,8 @@ fn preview_player(f: Find) -> impl IntoView {
     view! {
         <div
             class="find-player"
-            data-engine="stream"
-            data-mode="normal"
+            data-engine=move || engine.get().map(Engine::key)
+            data-mode=move || mode.get().map(PreviewMode::key)
             data-state=move || state.get().map(PreviewState::key)
         >
             <button
@@ -263,6 +370,7 @@ fn preview_player(f: Find) -> impl IntoView {
                 class:loading=move || state.get() == Some(PreviewState::Loading)
                 aria-label=label
                 title=label
+                disabled=move || state.get() == Some(PreviewState::TooLong)
                 on:click=move |_| f.toggle_current()
             >
                 {move || match state.get() {
@@ -276,8 +384,18 @@ fn preview_player(f: Find) -> impl IntoView {
                 }}
             </button>
             <span class="find-player-name" title=move || name.get()>{move || name.get()}</span>
-            {strip(f)}
-            <span class="find-player-time" node_ref=time></span>
+            {move || (engine.get() == Some(Engine::Download)
+                && state.get() != Some(PreviewState::TooLong))
+                .then(|| mode_buttons(f))}
+            {move || if noted.get() {
+                strip_note(f).into_any()
+            } else {
+                view! {
+                    {strip(f)}
+                    <span class="find-player-time" node_ref=time></span>
+                }
+                .into_any()
+            }}
             <button
                 class="xc-btn xc-btn-small find-rec-load find-player-load"
                 disabled=move || f.loading.get().is_some()
@@ -353,6 +471,11 @@ fn on_space(f: Find, ev: &web_sys::KeyboardEvent) {
 /// The bar, shown while a recording loads or a preview is in it.
 pub(super) fn player_bar(f: Find) -> impl IntoView {
     start_frames();
+    SESSION.with(|s| {
+        s.borrow_mut().on_stopped = Some(Rc::new(move |_at_end| {
+            f.set_preview_state(PreviewState::Stopped);
+        }))
+    });
     let key = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
         on_space(f, &ev)
     });

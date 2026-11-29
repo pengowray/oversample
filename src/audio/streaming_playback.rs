@@ -164,6 +164,9 @@ thread_local! {
     /// While this is true the already-scheduled tail is draining normally and
     /// `audio_buffer_ahead_secs` should not be interpreted as an underrun.
     static SCHEDULER_DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Web Audio time at which the current stream's first chunk starts; 0 until
+    /// the first chunk is scheduled. For [`stream_clock`].
+    static FIRST_SCHEDULED: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     /// Called once per stream with the peak level of what it played (see
     /// [`OutputLevelReport`]). Set by the "quiet playback" card.
     static OUTPUT_LEVEL_HOOK: RefCell<Option<std::rc::Rc<dyn Fn(OutputLevelReport)>>> =
@@ -367,6 +370,57 @@ pub(crate) struct PlaybackParams {
     pub noise_reduce_floor: Option<crate::dsp::spectral_sub::NoiseFloor>,
 }
 
+impl PlaybackParams {
+    /// A preview of a recording outside the main player (Find recordings): `mode`
+    /// with `te_factor` or `ps_factor`, gain `gain_db` (Manual, so the "quiet
+    /// playback" card stays out of it), the user's filters off. With `band` the
+    /// audio is band-passed to it (the bat band), so audible noise below the calls
+    /// is dropped.
+    pub(crate) fn preview(
+        mode: PlaybackMode,
+        te_factor: f64,
+        ps_factor: PitchFactor,
+        band: Option<(f64, f64)>,
+        gain_db: f64,
+    ) -> Self {
+        let (sel_freq_low, sel_freq_high) = band.unwrap_or((0.0, 0.0));
+        PlaybackParams {
+            mode,
+            het_freq: 0.0,
+            het_cutoff: 0.0,
+            het_comb_count: 1,
+            het_comb_spacing: 0.0,
+            het_ps_factor: 1.0,
+            te_factor,
+            ps_factor,
+            ps_shift_hz: 0.0,
+            zc_factor: 1.0,
+            zc_lowest_bat_hz: 0.0,
+            gain_db,
+            gain_mode: GainMode::Manual,
+            auto_peak_gain_db: 0.0,
+            live_gain_db: 0.0,
+            filter_enabled: false,
+            filter_freq_low: 0.0,
+            filter_freq_high: 0.0,
+            filter_db_below: 0.0,
+            filter_db_selected: 0.0,
+            filter_db_harmonics: 0.0,
+            filter_db_above: 0.0,
+            filter_band_mode: BandMode::default(),
+            filter_quality: FilterQuality::Fast,
+            sel_freq_low,
+            sel_freq_high,
+            has_selection: band.is_some(),
+            notch_enabled: false,
+            notch_bands: Vec::new(),
+            noise_reduce_enabled: false,
+            noise_reduce_strength: 0.0,
+            noise_reduce_floor: None,
+        }
+    }
+}
+
 fn selection_bandpass_active(sample_rate: u32, params: &PlaybackParams) -> bool {
     params.has_selection
         && matches!(
@@ -405,6 +459,7 @@ pub(crate) fn stop_stream() {
     });
     SCHEDULED_END.with(|s| s.set(0.0));
     SCHEDULER_DONE.with(|d| d.set(false));
+    FIRST_SCHEDULED.with(|f| f.set(0.0));
 
     // Take the gain node but keep the context alive for reuse.
     let gain = STREAM_GAIN.with(|g| g.borrow_mut().take());
@@ -426,6 +481,79 @@ pub(crate) fn stop_stream() {
 #[allow(dead_code)]
 pub(crate) fn is_streaming() -> bool {
     STREAM_CTX.with(|c| c.borrow().is_some())
+}
+
+/// Where the current stream is, for a playhead that is not the main player's (the
+/// Find recordings preview).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StreamClock {
+    /// The stream's generation: another stream, or a stop, changes it.
+    pub generation: u32,
+    /// Seconds of output played since the first chunk started; 0 before it starts.
+    pub played_secs: f64,
+    /// The whole stream has been scheduled and has played out.
+    pub drained: bool,
+}
+
+/// The current stream's clock, or None when there is no audio context.
+pub(crate) fn stream_clock() -> Option<StreamClock> {
+    let now = STREAM_CTX.with(|c| c.borrow().as_ref().map(|ctx| ctx.current_time()))?;
+    let first = FIRST_SCHEDULED.with(|f| f.get());
+    Some(StreamClock {
+        generation: STREAM_GEN.with(|g| *g.borrow()),
+        played_secs: if first > 0.0 {
+            (now - first).max(0.0)
+        } else {
+            0.0
+        },
+        drained: playback_drained(),
+    })
+}
+
+/// The generation of the newest stream, as [`StreamClock::generation`].
+pub(crate) fn stream_generation() -> u32 {
+    STREAM_GEN.with(|g| *g.borrow())
+}
+
+/// Makes the stream's audio context ready for buffers at `buffer_rate`, and asks it
+/// to start. Called from a click, so the browser lets the context start even when the
+/// audio follows after a download (autoplay rules). [`start_stream`] then reuses it.
+pub(crate) fn prepare_context(buffer_rate: u32) {
+    let rate = super::context::context_rate(buffer_rate);
+    STREAM_CTX.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(ctx) = c.as_ref() {
+            if (ctx.sample_rate() - rate as f32).abs() < 1.0 {
+                let _ = ctx.resume();
+                return;
+            }
+            let _ = ctx.close();
+            *c = None;
+        }
+        if let Ok(ctx) = super::context::new_context(buffer_rate) {
+            let _ = ctx.resume();
+            *c = Some(ctx);
+        }
+    });
+}
+
+/// Whether the stream's audio context is running (not held back by the browser).
+pub(crate) fn context_running() -> bool {
+    STREAM_CTX.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|ctx| ctx.state() == web_sys::AudioContextState::Running)
+    })
+}
+
+/// The state of the stream's audio context ("running", "suspended", "closed"), or
+/// None with no context. For the test hook.
+pub(crate) fn context_state() -> Option<String> {
+    STREAM_CTX.with(|c| {
+        c.borrow().as_ref().map(|ctx| {
+            format!("{:?}", ctx.state()).to_lowercase()
+        })
+    })
 }
 
 /// Playback-speed multiplier for a sign-encoded time-expansion factor.
@@ -653,6 +781,7 @@ async fn chunk_loop(
     // Now schedule all pre-buffered chunks at once, starting slightly in the future
     let mut scheduled_time = ctx.current_time() + 0.02;
     SCHEDULED_END.with(|s| s.set(scheduled_time));
+    FIRST_SCHEDULED.with(|f| f.set(scheduled_time));
 
     // Fade in from silence to avoid click when crossfading with old stream
     {

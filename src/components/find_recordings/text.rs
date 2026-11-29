@@ -74,6 +74,23 @@ pub(super) const PREVIEW_RETRY: &str = "Could not play preview. Click to try aga
 pub(super) const PREVIEW_FAILED: &str = "Could not play preview: {name} ({reason})";
 /// The player bar's strip, for screen readers.
 pub(super) const STRIP_LABEL: &str = "Playback position";
+/// The mode buttons of a downloaded (ultrasonic) preview, and their tooltips. The
+/// names are the main player's.
+pub(super) const MODE_GROUP_LABEL: &str = "Playback mode";
+pub(super) const MODE_NORMAL: &str = "1:1";
+pub(super) const MODE_PS: &str = "Pitch shift \u{00F7}{factor}";
+pub(super) const MODE_TE: &str = "Time expansion \u{00D7}{factor}";
+pub(super) const MODE_NORMAL_TIP: &str =
+    "Original speed and pitch. Most bat calls are above human hearing.";
+pub(super) const MODE_PS_TIP: &str =
+    "Same length as the recording. The factor is set by the sample rate.";
+pub(super) const MODE_TE_TIP: &str = "8 times slower, so every frequency is divided by 8.";
+/// In the strip's place while an ultrasonic recording downloads (the amount
+/// follows), then while it is decoded.
+pub(super) const DOWNLOADING_WHOLE: &str = "Downloading whole file";
+pub(super) const DECODING: &str = "Decoding";
+/// In the strip's place for a recording too large to download for a preview.
+pub(super) const TOO_LONG: &str = "Too long to preview. Load opens the whole recording.";
 /// The status line above the footer while a recording loads, then the amount after it.
 pub(super) const STATUS_DOWNLOADING: &str = "Downloading recording: {name}";
 pub(super) const STATUS_OPENING: &str = "Opening recording: {name}\u{2026}";

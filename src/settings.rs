@@ -90,6 +90,9 @@ pub mod keys {
     /// Find recordings' favourite species and countries and saved searches, as
     /// versioned JSON (`components::find_recordings::favourites`).
     pub const FIND_SAVED: &str = "oversample_find_saved";
+    /// How Find recordings plays previews of ultrasonic recordings, as last chosen in
+    /// its player bar: "normal", "ps" or "te".
+    pub const FIND_PREVIEW_MODE: &str = "oversample_find_preview_mode";
 }
 
 /// Load the persisted per-device effective-bit-depth map (device name -> bits).

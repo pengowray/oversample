@@ -54,10 +54,28 @@ fn js_msg(e: wasm_bindgen::JsValue) -> String {
         .unwrap_or_else(|| format!("{e:?}"))
 }
 
+/// The error of a download that its caller stopped ([`read_body_while`]).
+pub const STOPPED: &str = "download stopped";
+
 /// Reads `resp`'s body, calling `on_progress` before the first chunk and after each one.
 pub async fn read_body(
     resp: &web_sys::Response,
     on_progress: &mut dyn FnMut(Progress),
+) -> Result<Vec<u8>, String> {
+    read_body_while(resp, &mut |p| {
+        on_progress(p);
+        true
+    })
+    .await
+}
+
+/// [`read_body`], stopped when `on_progress` returns false: the download is
+/// cancelled and the result is `Err(STOPPED)`. The first call, before any bytes,
+/// already has the length the server sent, so a caller can refuse a file that is too
+/// large before it downloads.
+pub async fn read_body_while(
+    resp: &web_sys::Response,
+    on_progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<Vec<u8>, String> {
     let total = content_length(resp);
     let Some(body) = resp.body() else {
@@ -65,13 +83,21 @@ pub async fn read_body(
         let promise = resp.array_buffer().map_err(js_msg)?;
         let buf = JsFuture::from(promise).await.map_err(js_msg)?;
         let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-        on_progress(Progress::new(bytes.len() as u64, total));
+        if !on_progress(Progress::new(bytes.len() as u64, total)) {
+            return Err(STOPPED.into());
+        }
         return Ok(bytes);
     };
     let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+    let stop = |reader: &web_sys::ReadableStreamDefaultReader| {
+        let _ = reader.cancel();
+        Err(STOPPED.to_string())
+    };
+    if !on_progress(Progress::new(0, total)) {
+        return stop(&reader);
+    }
     // Capped, so a wrong length cannot reserve gigabytes up front.
     let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(256 << 20) as usize);
-    on_progress(Progress::new(0, total));
     loop {
         let chunk = JsFuture::from(reader.read()).await.map_err(js_msg)?;
         let done = js_sys::Reflect::get(&chunk, &"done".into())
@@ -87,7 +113,9 @@ pub async fn read_body(
         let start = bytes.len();
         bytes.resize(start + value.length() as usize, 0);
         value.copy_to(&mut bytes[start..]);
-        on_progress(Progress::new(bytes.len() as u64, total));
+        if !on_progress(Progress::new(bytes.len() as u64, total)) {
+            return stop(&reader);
+        }
     }
     Ok(bytes)
 }
@@ -98,6 +126,18 @@ pub async fn fetch_bytes(
     url: &str,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<Vec<u8>, String> {
+    fetch_bytes_while(url, &mut |p| {
+        on_progress(p);
+        true
+    })
+    .await
+}
+
+/// [`fetch_bytes`], stopped when `on_progress` returns false ([`read_body_while`]).
+pub async fn fetch_bytes_while(
+    url: &str,
+    on_progress: &mut dyn FnMut(Progress) -> bool,
+) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("No window")?;
     let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
         .await
@@ -107,7 +147,7 @@ pub async fn fetch_bytes(
     if !resp.ok() {
         return Err(format!("HTTP {}", resp.status()));
     }
-    read_body(&resp, on_progress).await
+    read_body_while(&resp, on_progress).await
 }
 
 #[cfg(test)]

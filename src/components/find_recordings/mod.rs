@@ -21,6 +21,8 @@
 //! - `filters.rs`: the filter row, and the Near filter's location lookup.
 //! - `species_pane.rs`, `detail_pane.rs`: the left and right panes.
 //! - `preview.rs`: the rows' preview buttons, and playing a preview.
+//! - `preview_download.rs`: previews of ultrasonic recordings, downloaded and played
+//!   in a mode (1:1, pitch shift, time expansion).
 //! - `player.rs`: the player bar at the bottom, for the preview and for Load's
 //!   progress.
 //! - `load.rs`: Load, for result rows and pasted links.
@@ -34,6 +36,7 @@ mod load;
 mod model;
 mod player;
 mod preview;
+mod preview_download;
 mod saved_view;
 mod species_pane;
 mod text;
@@ -52,6 +55,7 @@ use crate::state::AppState;
 use crate::web_util::sleep_ms;
 
 pub use model::open_with_search;
+pub(crate) use preview_download::last_played as last_preview_played;
 use model::{
     detect_link, narrow_screen, near_end, Availability, Find, Memory, NearMode,
     Pages, Selected, MEMORY, NEXT_QUERY,
@@ -264,6 +268,7 @@ pub fn FindRecordings() -> impl IntoView {
         loading: RwSignal::new(None),
         load_status: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
+        preview_stage: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
