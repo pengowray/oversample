@@ -350,7 +350,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 view! {
                     {back}
                     <div class="find-detail-head">
-                        <h3>{name}" "<i class="find-detail-sci">{sci}</i></h3>
+                        <h3>{name}" "<i class="find-detail-sci">{sci}</i>{super::saved_view::species_star(find, hit.clone())}</h3>
                         <p class="find-detail-sub">
                             {move || count_line().filter(|_| recs.total.get() > 0).map(|c| format!("{c} \u{00B7} "))}
                             <a href=wiki target="_blank" rel="noopener">"Wikipedia"</a>

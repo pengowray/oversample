@@ -87,6 +87,9 @@ pub mod keys {
     /// How much audio "Add before" and "Add after" fetch for an A2O clip, in
     /// seconds: one of `a2o::ADD_CHOICES_SECS`.
     pub const A2O_ADD_SECS: &str = "oversample_a2o_add_secs";
+    /// Find recordings' favourite species and countries and saved searches, as
+    /// versioned JSON (`components::find_recordings::favourites`).
+    pub const FIND_SAVED: &str = "oversample_find_saved";
 }
 
 /// Load the persisted per-device effective-bit-depth map (device name -> bits).

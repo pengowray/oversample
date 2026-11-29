@@ -6,6 +6,7 @@ use crate::search_client::{SpeciesHit, SpeciesSort};
 
 use super::list_end;
 use super::model::{detect_link, Availability, Find, Link, Selected};
+use super::saved_view;
 use super::text::*;
 
 pub(super) fn species_pane(f: Find) -> impl IntoView {
@@ -123,8 +124,9 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         })
     };
 
-    // With the search box empty: Soundscapes, then All recordings. Both need the search
-    // server, so the unavailable notice takes their place.
+    // With the search box empty: Saved searches, Soundscapes, All recordings, then
+    // Favourite species. All need the search server, so the unavailable notice takes
+    // their place.
     let fixed_rows = move || {
         (query.with(|q| q.trim().is_empty()) && availability.get() != Availability::Unavailable)
             .then(|| {
@@ -135,6 +137,7 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                     })
                     .filter(|n| *n > 0);
                 view! {
+                    {saved_view::saved_searches(f)}
                     <button
                         class="find-species-row find-fixed-row"
                         class:selected=move || selected.with(|s| *s == Selected::Soundscapes)
@@ -150,6 +153,7 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                         <span class="find-sp-name">{ALL_RECORDINGS}</span>
                         <span class="find-sp-count">{all_n.map(with_commas)}</span>
                     </button>
+                    {saved_view::favourite_species(f)}
                 }
             })
     };

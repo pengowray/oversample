@@ -83,6 +83,50 @@ pub(super) const LOAD: &str = "Load";
 /// The Load button after the download, while the file is decoded.
 pub(super) const LOAD_OPENING: &str = "Opening";
 
+pub(super) const FAVOURITE_SPECIES: &str = "Favourite species";
+pub(super) const ADD_FAVOURITE: &str = "Add to favourites";
+pub(super) const REMOVE_FAVOURITE: &str = "Remove from favourites";
+/// The star beside the Country menu.
+pub(super) const ADD_COUNTRY_FAVOURITE: &str = "Add {country} to favourites";
+pub(super) const REMOVE_COUNTRY_FAVOURITE: &str = "Remove {country} from favourites";
+pub(super) const NO_COUNTRY_TO_STAR: &str = "Choose a country to add to favourites";
+/// Group labels in the Country menu, shown when a country is starred.
+pub(super) const COUNTRY_GROUP_FAVOURITES: &str = "Favourites";
+pub(super) const COUNTRY_GROUP_ALL: &str = "Countries";
+pub(super) const SAVED_SEARCHES: &str = "Saved searches";
+pub(super) const SAVE_SEARCH: &str = "Save search";
+/// The Save search button when the search is already in Saved searches.
+pub(super) const SEARCH_SAVED: &str = "Search saved";
+pub(super) const REMOVE_SAVED_SEARCH: &str = "Remove saved search";
+/// Shown when a saved search with Near set to "Current recording" is applied.
+pub(super) const APPLIED_NO_FILE_OPEN: &str = "No recording is open. Near filter set to Anywhere.";
+pub(super) const APPLIED_FILE_NO_GPS: &str =
+    "The open recording has no GPS position. Near filter set to Anywhere.";
+// Parts of a saved search's name, joined with " · ".
+pub(super) const NAME_NEAR_ME: &str = "Within {km} km of me";
+/// Near me and the whole country. The country is not named, since the device is
+/// located again when the search is applied.
+pub(super) const NAME_COUNTRY_OF_ME: &str = "Country where I am";
+pub(super) const NAME_NEAR_FILE: &str = "Within {km} km of current recording";
+pub(super) const NAME_COUNTRY_OF_FILE: &str = "Country of current recording";
+pub(super) const NAME_NEAR_POINT: &str = "Within {km} km of {point}";
+pub(super) const NAME_WITHIN_COUNTRY: &str = "Within {country}";
+pub(super) const NAME_SPECIES_BY_NAME: &str = "Sorted by scientific name";
+
+/// A recordings order in a saved search's name: "Newest first".
+pub(super) fn sort_name(sort: RecSort) -> &'static str {
+    match sort {
+        RecSort::Default | RecSort::Best => "Best quality first",
+        RecSort::Nearest => "Nearest first",
+        RecSort::Newest => "Newest first",
+        RecSort::Oldest => "Oldest first",
+        RecSort::Longest => "Longest first",
+        RecSort::Shortest => "Shortest first",
+        RecSort::RateHigh => "Highest sample rate first",
+        RecSort::RateLow => "Lowest sample rate first",
+    }
+}
+
 /// Country names that take "the" in a sentence ("in the United States").
 pub(super) const COUNTRIES_WITH_THE: [&str; 14] = [
     "US", "GB", "NL", "PH", "BS", "GM", "CZ", "DO", "CF", "CD", "AE", "MV", "MH", "SB",

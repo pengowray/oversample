@@ -65,7 +65,14 @@ pub enum Icon {
     /// Page with a folded corner and lines of text (a licence or other
     /// document).
     Document,
+    /// Five-pointed star outline (not a favourite: click to add).
+    Star,
+    /// Filled star (a favourite).
+    StarFilled,
 }
+
+const STAR: &str = r#"<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/>"#;
+const STAR_FILLED: &str = r#"<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z" fill="currentColor"/>"#;
 
 impl Icon {
     /// SVG body (children of the `<svg>` element) for this icon.
@@ -91,6 +98,8 @@ impl Icon {
             Icon::Pause => {
                 r#"<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/>"#
             }
+            Icon::Star => STAR,
+            Icon::StarFilled => STAR_FILLED,
             Icon::MapPin => {
                 r#"<path d="M20 10c0 5-5.5 10.2-7.4 11.8a1 1 0 0 1-1.2 0C9.5 20.2 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>"#
             }

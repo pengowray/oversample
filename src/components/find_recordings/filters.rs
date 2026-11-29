@@ -118,6 +118,8 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         map_open,
         supports_sort,
         scope_cc,
+        saved,
+        filter,
         ..
     } = f;
 
@@ -158,12 +160,32 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             .collect();
         list.sort_erased_by(|a, b| a.0.cmp(&b.0));
         let current = scope_cc.get().map(str::to_string).or_else(|| country.get());
+        let option = |cc: &str, name: &str, n: Option<u64>| {
+            let text = match n {
+                Some(n) => format!("{name} ({})", with_commas(n)),
+                None => name.to_string(),
+            };
+            let is = current.as_deref() == Some(cc);
+            view! { <option value=cc.to_string() selected=is>{text}</option> }
+        };
         let mut options: Vec<_> = list
             .iter()
-            .map(|(name, c)| {
-                let text = format!("{name} ({})", with_commas(c.n));
-                let is = current.as_deref() == Some(c.cc.as_str());
-                view! { <option value=c.cc.clone() selected=is>{text}</option> }
+            .map(|(name, c)| option(&c.cc, name, Some(c.n)))
+            .collect();
+        // Starred countries come first in a group of their own, also with no
+        // recordings under the other filters; the full list follows unchanged.
+        let mut favs: Vec<(String, String)> = saved.with(|s| {
+            s.countries
+                .iter()
+                .map(|cc| (search::country_name(cc), cc.clone()))
+                .collect()
+        });
+        favs.sort_erased_by(|a, b| a.0.cmp(&b.0));
+        let fav_options: Vec<_> = favs
+            .iter()
+            .map(|(name, cc)| {
+                let n = list.iter().find(|(_, c)| &c.cc == cc).map(|(_, c)| c.n);
+                option(cc, name, n)
             })
             .collect();
         if let Some(cur) = current.clone() {
@@ -175,9 +197,16 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                 );
             }
         }
-        view! {
-            <option value="" selected=current.is_none()>{ALL_COUNTRIES}</option>
-            {options}
+        let all = view! { <option value="" selected=current.is_none()>{ALL_COUNTRIES}</option> };
+        if fav_options.is_empty() {
+            view! { {all} {options} }.into_any()
+        } else {
+            view! {
+                {all}
+                <optgroup label=COUNTRY_GROUP_FAVOURITES>{fav_options}</optgroup>
+                <optgroup label=COUNTRY_GROUP_ALL>{options}</optgroup>
+            }
+            .into_any()
         }
     };
 
@@ -232,15 +261,21 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         <div class="find-filters">
             <label>
                 "Group "
-                <select class="xc-select" on:change=move |ev| {
+                // `prop:value` as well as `selected` on the options: a menu the user has
+                // changed ignores `selected`, so a saved search applied later would
+                // not show.
+                <select class="xc-select" prop:value=move || group.get().unwrap_or_default() on:change=move |ev| {
                     let v = event_target_value(&ev);
                     group.set((!v.is_empty()).then_some(v));
                 }>{group_menu}</select>
             </label>
+            // The star stays beside the menu when the row wraps.
+            <span class="find-country-group">
             <label>
                 "Country "
                 <select
                     class="xc-select"
+                    prop:value=move || filter.with(|fl| fl.country.clone().unwrap_or_default())
                     disabled=move || scope_cc.get().is_some()
                     title=move || scope_cc.get().map(|_| COUNTRY_SET_BY_NEAR)
                     on:change=move |ev| {
@@ -249,11 +284,13 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                     }
                 >{country_menu}</select>
             </label>
+            {super::saved_view::country_star(f)}
+            </span>
             // Before Near, whose radius menu comes and goes beside it.
             {move || (supports_sort.get() || min_smp.get().is_some()).then(|| view! {
                 <label>
                     {RATE_LABEL}" "
-                    <select class="xc-select find-rate-select" on:change=move |ev| {
+                    <select class="xc-select find-rate-select" prop:value=move || min_smp.get().map(|r| r.to_string()).unwrap_or_default() on:change=move |ev| {
                         min_smp.set(event_target_value(&ev).parse::<u32>().ok());
                     }>{rate_menu}</select>
                 </label>
@@ -262,7 +299,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             <span class="find-near-group">
             <label>
                 "Near "
-                <select class="xc-select find-near-select" node_ref=near_el on:change=move |ev| {
+                <select class="xc-select find-near-select" node_ref=near_el prop:value=move || near_value(near_mode.get()) on:change=move |ev| {
                     let mode = match event_target_value(&ev).as_str() {
                         "me" => NearMode::Me,
                         "file" => NearMode::File,
@@ -310,7 +347,10 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             {move || (near_mode.get() != NearMode::Anywhere).then(|| view! {
                 <label>
                     "within "
-                    <select class="xc-select" on:change=move |ev| {
+                    <select
+                        class="xc-select"
+                        prop:value=move || if scope_cc.get().is_some() { "country".to_string() } else { km.get().to_string() }
+                        on:change=move |ev| {
                         let v = event_target_value(&ev);
                         if v == "country" {
                             whole_country.set(true);
@@ -334,6 +374,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             })}
             {move || locating.get().then(|| view! { <span class="find-locating">{LOCATING}</span> })}
             </span>
+            {super::saved_view::save_button(f)}
         </div>
     }
 }

@@ -22,12 +22,16 @@
 //! - `species_pane.rs`, `detail_pane.rs`: the left and right panes.
 //! - `preview.rs`: the preview button and its audio element.
 //! - `load.rs`: Load, for result rows and pasted links.
+//! - `favourites.rs`: favourite species and countries and saved searches, kept in
+//!   localStorage; `saved_view.rs`: their stars, buttons and lists.
 
 mod detail_pane;
+mod favourites;
 mod filters;
 mod load;
 mod model;
 mod preview;
+mod saved_view;
 mod species_pane;
 mod text;
 
@@ -301,6 +305,7 @@ pub fn FindRecordings() -> impl IntoView {
         loading: RwSignal::new(None),
         load_status: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
+        saved: RwSignal::new(favourites::load()),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
         scope_cc,

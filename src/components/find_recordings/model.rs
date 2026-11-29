@@ -349,6 +349,8 @@ pub(super) struct Find {
     pub load_status: RwSignal<Option<LoadStatus>>,
     /// The row whose preview is loading, playing or last failed.
     pub preview: RwSignal<Option<Preview>>,
+    /// Favourite species and countries and saved searches, as in localStorage.
+    pub saved: RwSignal<super::favourites::Saved>,
 
     /// The two scrolling panes, watched for their end.
     pub species_el: NodeRef<html::Div>,

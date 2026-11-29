@@ -425,6 +425,120 @@ test.describe("Find recordings", () => {
     expect(errors.filter((e) => /closure|dropped|panicked/i.test(e))).toEqual([]);
   });
 
+  test("a starred species is listed under Favourite species, also after a reload", async ({
+    page,
+  }) => {
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const species = page.locator(".find-species");
+    await species
+      .locator(".find-species-row")
+      .filter({ has: page.locator(".find-sp-name", { hasText: /^Test Bat 3$/ }) })
+      .click();
+    const star = page.locator(".find-detail-head .find-star");
+    await expect(star).toHaveAttribute("aria-label", "Add to favourites");
+    await star.click();
+    await expect(star).toHaveAttribute("aria-label", "Remove from favourites");
+    await expect(star).toHaveClass(/active/);
+
+    // Closed and opened again, then after a reload: listed from storage, no count.
+    for (const reload of [false, true]) {
+      if (reload) await openDialog(page);
+      else {
+        await page.locator(".find-modal .xc-modal-close").click();
+        await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+      }
+      await expect(species.locator(".find-list-subhead", { hasText: "Favourite species" })).toBeVisible();
+      const fav = species
+        .locator(".find-list-subhead", { hasText: "Favourite species" })
+        .locator("xpath=following-sibling::*[1]");
+      await expect(fav).toContainText("Test Bat 3");
+      await expect(fav.locator(".find-sp-count")).toHaveCount(0);
+    }
+    await species.locator(".find-list-subhead", { hasText: "Favourite species" })
+      .locator("xpath=following-sibling::*[1]").click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("species")).toBe("b:Genus3 sp3");
+    await expect(page.locator(".find-detail-head h3")).toContainText("Test Bat 3");
+
+    // Unstarred from the heading: the section goes.
+    await page.locator(".find-detail-head .find-star").click();
+    await expect(species.locator(".find-list-subhead", { hasText: "Favourite species" })).toHaveCount(0);
+  });
+
+  test("a starred country is listed first in the Country menu", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const star = page.locator(".find-country-group .find-star");
+    await expect(star).toBeDisabled();
+    await expect(star).toHaveAttribute("title", "Choose a country to add to favourites");
+    const country = page.locator("label", { hasText: "Country" }).locator("select");
+    await country.selectOption("GB");
+    await expect(star).toHaveAttribute("title", "Add United Kingdom to favourites");
+    await star.click();
+    await expect(star).toHaveAttribute("title", "Remove United Kingdom from favourites");
+    const favs = country.locator('optgroup[label="Favourites"] option');
+    await expect(favs).toHaveText(["United Kingdom (5,000)"]);
+    await expect(country.locator('optgroup[label="Countries"] option')).toHaveText([
+      "United Kingdom (5,000)",
+    ]);
+    const stored = await page.evaluate(() => localStorage.getItem("oversample_find_saved"));
+    expect(JSON.parse(stored!).countries).toEqual(["GB"]);
+    await star.click();
+    await expect(country.locator("optgroup")).toHaveCount(0);
+  });
+
+  test("save a search, apply it, remove it", async ({ page }) => {
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const rate = page.locator("label", { hasText: "Sample rate" }).locator("select");
+    const group = page.locator("label", { hasText: "Group" }).locator("select");
+    await group.selectOption("bats");
+    await rate.selectOption("96000");
+    const save = page.locator(".find-save-search");
+    await expect(save).toHaveText("Save search");
+    await save.click();
+    await expect(save).toHaveText("Search saved");
+    await expect(save).toBeDisabled();
+    const saved = page.locator(".find-saved-item");
+    await expect(saved).toHaveCount(1);
+    await expect(saved.locator(".find-saved-row")).toHaveText("Bats \u00B7 96 kHz or more");
+    await expect(saved.locator(".find-saved-row")).toHaveClass(/selected/);
+
+    // Another search: the button saves again; the saved row applies the old one.
+    await rate.selectOption("");
+    await group.selectOption("");
+    await expect(save).toBeEnabled();
+    await expect(saved.locator(".find-saved-row")).not.toHaveClass(/selected/);
+    await saved.locator(".find-saved-row").click();
+    await expect(rate).toHaveValue("96000");
+    await expect(group).toHaveValue("bats");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("min_smp")).toBe("96000");
+    expect(seen.recordings.at(-1)?.searchParams.get("group")).toBe("bats");
+    await expect(save).toBeDisabled();
+
+    await saved.locator(".find-saved-remove").click();
+    await expect(saved).toHaveCount(0);
+    await expect(page.locator(".find-list-subhead", { hasText: "Saved searches" })).toHaveCount(0);
+    await expect(save).toBeEnabled();
+  });
+
+  test("a saved Near me search keeps no position", async ({ page, context }) => {
+    await context.grantPermissions(["geolocation"]);
+    await context.setGeolocation({ latitude: 51.5, longitude: -0.12 });
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    await page.locator("label", { hasText: "Near" }).locator("select").selectOption("me");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("51.5,-0.1");
+    await page.locator(".find-save-search").click();
+    await expect(page.locator(".find-saved-row")).toHaveText("Within 100 km of me");
+    const stored = await page.evaluate(() => localStorage.getItem("oversample_find_saved"));
+    const search = JSON.parse(stored!).searches[0];
+    expect(search.near).toEqual({ mode: "me" });
+    expect(stored).not.toContain("51.5");
+    expect(stored).not.toContain("-0.1");
+    expect(stored).not.toContain("GB");
+  });
+
   test("an older server gets no sort or sample-rate parameters", async ({ page }) => {
     const seen = await stubSearch(page, { modern: false });
     await openDialog(page);

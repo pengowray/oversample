@@ -7802,6 +7802,85 @@ button.toolbar-overflow-btn {
     gap: 6px 14px;
 }
 
+/* The Country menu and its star wrap together. */
+.find-country-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+/* Favourite stars: grey outline, filled amber when starred, as the bat book's
+   region stars. 26 px square, so the target is large enough to tap. */
+.find-star {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: #888;
+    font-size: 16px;
+    cursor: pointer;
+    vertical-align: middle;
+    flex-shrink: 0;
+}
+
+.find-star:hover:not(:disabled) {
+    color: #ddd;
+    background: #2a2a4a;
+}
+
+.find-star.active {
+    color: #fc0;
+}
+
+.find-star:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.find-detail-head h3 .find-star {
+    margin: -4px 0 -4px 2px;
+}
+
+/* At the right end of the filter row, after the filters it saves. */
+.find-save-search {
+    margin-left: auto;
+}
+
+/* A saved search: the row applies it; the remove button is a column of its own
+   at the right, apart from the name, so it is not pressed by mistake. */
+.find-saved-item {
+    display: flex;
+    border-bottom: 1px solid #2a2a3a;
+}
+
+.find-saved-item .find-saved-row {
+    flex: 1;
+    min-width: 0;
+    border-bottom: none;
+}
+
+.find-saved-remove {
+    flex: none;
+    width: 36px;
+    padding: 0;
+    border: none;
+    border-left: 1px solid #2a2a3a;
+    background: none;
+    color: #888;
+    font-size: 16px;
+    cursor: pointer;
+}
+
+.find-saved-remove:hover {
+    color: #ddd;
+    background: #2a2a4a;
+}
+
 .find-body {
     flex: 1;
     min-height: 0;
