@@ -35,6 +35,10 @@ pub(super) struct FavSpecies {
     pub iucn_taxon_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wiki_en: Option<String>,
+    /// "cycad": shown under the scientific name of a species with no common name.
+    /// Favourites stored before servers sent it have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 impl FavSpecies {
@@ -48,6 +52,7 @@ impl FavSpecies {
             local: h.local.clone().filter(|s| !s.is_empty()),
             iucn_taxon_id: h.iucn_taxon_id,
             wiki_en: h.wiki_en.clone(),
+            kind: h.kind.clone().filter(|s| !s.is_empty()),
         }
     }
 
@@ -69,6 +74,7 @@ impl FavSpecies {
             wikidata: None,
             wiki_en: self.wiki_en.clone(),
             matched: None,
+            kind: self.kind.clone(),
         }
     }
 }
@@ -149,6 +155,7 @@ impl SavedSearch {
                     local: None,
                     iucn_taxon_id: None,
                     wiki_en: None,
+                    kind: None,
                 },
             };
         }
@@ -199,7 +206,14 @@ impl SavedSearch {
         match &self.pick {
             SavedPick::All => {}
             SavedPick::Soundscapes => parts.push(SOUNDSCAPES.to_string()),
-            SavedPick::Species { species } => parts.push(species.to_hit().display_name()),
+            SavedPick::Species { species } => {
+                let hit = species.to_hit();
+                parts.push(one_line_name(
+                    hit.common_name(),
+                    &hit.scientific(),
+                    hit.kind.as_deref(),
+                ));
+            }
         }
         if let Some(g) = &self.group {
             parts.push(group_label(g).to_string());
@@ -373,6 +387,7 @@ mod tests {
             local: None,
             iucn_taxon_id: Some(17317),
             wiki_en: None,
+            kind: None,
         }
     }
 
@@ -419,6 +434,36 @@ mod tests {
         let json = s.to_json();
         assert!(json.starts_with("{") && json.contains("\"v\":1"));
         assert_eq!(Saved::parse(&json), s);
+    }
+
+    #[test]
+    fn a_species_with_no_common_name_keeps_its_kind() {
+        let cycad = FavSpecies {
+            key: "b:Cycas revoluta".into(),
+            gen: "Cycas".into(),
+            sp: "revoluta".into(),
+            grp: "plants".into(),
+            en: String::new(),
+            local: None,
+            iucn_taxon_id: None,
+            wiki_en: None,
+            kind: Some("cycad".into()),
+        };
+        let mut s = Saved::default();
+        s.toggle_species(cycad.clone());
+        let json = s.to_json();
+        assert!(json.contains(r#""kind":"cycad""#), "{json}");
+        assert_eq!(Saved::parse(&json).species[0].to_hit().kind.as_deref(), Some("cycad"));
+        // Stored before favourites kept a kind: read with none.
+        let old = Saved::parse(r#"{"v":1,"species":[{"key":"b:Cycas revoluta","gen":"Cycas","sp":"revoluta","grp":"plants"}]}"#);
+        assert_eq!(old.species[0].kind, None);
+        assert_eq!(
+            name(&SavedSearch {
+                pick: SavedPick::Species { species: cycad },
+                ..search(SavedNear::Anywhere)
+            }),
+            "Cycas revoluta (cycad)"
+        );
     }
 
     #[test]

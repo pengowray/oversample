@@ -465,6 +465,92 @@ test.describe("Find recordings", () => {
     await expect(species.locator(".find-list-subhead", { hasText: "Favourite species" })).toHaveCount(0);
   });
 
+  test("a species with no common name shows its scientific name, then its kind", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    const cycad = {
+      key: "b:Cycas revoluta",
+      gen: "Cycas",
+      sp: "revoluta",
+      rank: 0,
+      grp: "plants",
+      en: "",
+      kind: "cycad",
+      n: 3,
+      sources: { inat: 3 },
+    };
+    const hopper = {
+      ...cycad,
+      key: "b:Chorthippus biguttulus",
+      gen: "Chorthippus",
+      sp: "biguttulus",
+      grp: "grasshoppers",
+      kind: "grasshopper",
+    };
+    // Registered after stubSearch, so they answer first.
+    await page.route("**/search/species**", (route) =>
+      json(route, {
+        total: 3,
+        cursor: null,
+        species: [species(0), cycad, hopper],
+        status: { xc: "ready" },
+        approx: false,
+      }),
+    );
+    await page.route("**/search/recordings**", (route) =>
+      json(route, {
+        total: 2,
+        total_exact: true,
+        by_source: { xc: 1, inat: 1 },
+        cursor: null,
+        truncated: false,
+        items: [
+          { ...recording(0), kind: "bat" },
+          { ...recording(1), id: "inat:9/0", source: "inat", gen: "Cycas", sp: "revoluta", en: "", kind: "cycad" },
+        ],
+        status: { xc: "ready" },
+      }),
+    );
+    await openDialog(page);
+    const rows = page.locator(".find-species .find-species-row:not(.find-fixed-row)");
+    await expect(rows).toHaveCount(3);
+    // A common name: the kind is not shown.
+    await expect(rows.nth(0).locator(".find-sp-name")).toHaveText("Test Bat 0");
+    await expect(rows.nth(0).locator(".find-sp-sci")).toHaveText("Genus0 sp0 · Bats");
+    await expect(rows.nth(1).locator(".find-sp-name i")).toHaveText("Cycas revoluta");
+    await expect(rows.nth(1).locator(".find-sp-sci")).toHaveText("cycad · Plants");
+    // The group repeats the kind, so the kind is shown alone.
+    await expect(rows.nth(2).locator(".find-sp-sci")).toHaveText("grasshopper");
+
+    // All recordings: the species column.
+    const cells = page.locator(".find-rec-row .find-rec-species");
+    await expect(cells.nth(0)).toHaveText("Daubenton's Bat");
+    await expect(cells.nth(1).locator("i")).toHaveText("Cycas revoluta");
+    await expect(cells.nth(1).locator(".find-rec-kind")).toHaveText("cycad");
+
+    // Sorted by scientific name: the same second line.
+    await page.locator(".find-list-head .find-sort", { hasText: "Species" }).click();
+    await expect(rows.nth(1).locator(".find-sp-sci")).toHaveText("cycad · Plants");
+    await expect(rows.nth(0).locator(".find-sp-sci")).toHaveText("Test Bat 0 · Bats");
+
+    // The heading, and the favourite drawn from storage.
+    await rows.nth(1).click();
+    await expect(page.locator(".find-detail-head h3 i")).toHaveText("Cycas revoluta");
+    await expect(page.locator(".find-detail-kind")).toHaveText("cycad");
+    await page.locator(".find-detail-head .find-star").click();
+    const stored = await page.evaluate(() => localStorage.getItem("oversample_find_saved"));
+    expect(JSON.parse(stored!).species[0].kind).toBe("cycad");
+    await page.locator(".find-save-search").click();
+    await expect(page.locator(".find-saved-row")).toContainText("Cycas revoluta (cycad)");
+    await openDialog(page);
+    const fav = page
+      .locator(".find-list-subhead", { hasText: "Favourite species" })
+      .locator("xpath=following-sibling::*[1]");
+    await expect(fav.locator(".find-sp-name i")).toHaveText("Cycas revoluta");
+    await expect(fav.locator(".find-sp-sci")).toHaveText("cycad · Plants");
+  });
+
   test("a starred country is listed first in the Country menu", async ({ page }) => {
     await stubSearch(page, { modern: true });
     await openDialog(page);

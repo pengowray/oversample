@@ -133,13 +133,16 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             .unwrap_or_default();
         let source = search::source_label(&item.source).to_string();
         let detail = recordist_and_licence(&item);
-        let species_cell = show_species.then(|| {
-            let name = if item.en.is_empty() {
-                format!("{} {}", item.gen, item.sp)
-            } else {
-                item.en.clone()
-            };
-            view! { <span class="find-rec-species">{name}</span> }
+        // A species with no common name: the scientific name, and its kind under it.
+        let species_cell = show_species.then(|| match item.common_name() {
+            Some(name) => view! { <span class="find-rec-species">{name.to_string()}</span> }.into_any(),
+            None => view! {
+                <span class="find-rec-species">
+                    <i>{item.scientific()}</i>
+                    {kind_text(item.kind.as_deref()).map(|k| view! { <span class="find-rec-kind">{k.to_string()}</span> })}
+                </span>
+            }
+            .into_any(),
         });
         let grp = match selected.get_untracked() {
             Selected::Species(hit) => Some(hit.grp),
@@ -343,14 +346,26 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             }
             .into_any(),
             Selected::Species(hit) => {
-                let name = hit.display_name();
                 let sci = hit.scientific();
                 let wiki = hit.wikipedia_url();
                 let bb = hit.beastiebot_url();
+                // A species with no common name: the scientific name is the heading,
+                // with its kind on the line under it.
+                let (title, kind) = match hit.common_name() {
+                    Some(name) => (
+                        view! { {name.to_string()}" "<i class="find-detail-sci">{sci}</i> }.into_any(),
+                        None,
+                    ),
+                    None => (
+                        view! { <i>{sci}</i> }.into_any(),
+                        kind_text(hit.kind.as_deref()).map(str::to_string),
+                    ),
+                };
                 view! {
                     {back}
                     <div class="find-detail-head">
-                        <h3>{name}" "<i class="find-detail-sci">{sci}</i>{super::saved_view::species_star(find, hit.clone())}</h3>
+                        <h3>{title}{super::saved_view::species_star(find, hit.clone())}</h3>
+                        {kind.map(|k| view! { <p class="find-detail-kind">{k}</p> })}
                         <p class="find-detail-sub">
                             {move || count_line().filter(|_| recs.total.get() > 0).map(|c| format!("{c} \u{00B7} "))}
                             <a href=wiki target="_blank" rel="noopener">"Wikipedia"</a>

@@ -193,13 +193,53 @@ pub(super) fn with_commas(n: u64) -> String {
     out
 }
 
+/// A species' kind ("cycad"), or None when the server sent none or an empty one.
+pub(super) fn kind_text(kind: Option<&str>) -> Option<&str> {
+    kind.map(str::trim).filter(|k| !k.is_empty())
+}
+
+/// A word in its singular form, for comparing a kind with a group name.
+fn singular(word: &str) -> String {
+    let w = word.to_lowercase();
+    match w.as_str() {
+        "fungi" => "fungus".to_string(),
+        _ if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") => w[..w.len() - 1].to_string(),
+        _ => w,
+    }
+}
+
+/// The line under a scientific name for a species with no common name: its kind and
+/// its group, "cycad · Plants". When the group name repeats the kind, the kind is
+/// shown alone ("grasshopper", not "grasshopper · Grasshoppers"); with no kind, the
+/// group alone.
+pub(super) fn kind_and_group(kind: Option<&str>, grp: &str) -> String {
+    let label = if grp.is_empty() { "" } else { group_label(grp) };
+    let Some(kind) = kind_text(kind) else {
+        return label.to_string();
+    };
+    let kind_word = singular(kind.rsplit(' ').next().unwrap_or(kind));
+    let repeats = label.split(' ').any(|w| singular(w) == kind_word);
+    if label.is_empty() || repeats {
+        kind.to_string()
+    } else {
+        format!("{kind} \u{00B7} {label}")
+    }
+}
+
+/// A species name on one line of plain text (messages, saved-search names): the
+/// common name, else the scientific name with the kind in brackets,
+/// "Cycas revoluta (cycad)".
+pub(super) fn one_line_name(common: Option<&str>, sci: &str, kind: Option<&str>) -> String {
+    match (common, kind_text(kind)) {
+        (Some(c), _) => c.to_string(),
+        (None, Some(k)) => format!("{sci} ({k})"),
+        (None, None) => sci.to_string(),
+    }
+}
+
 /// A result row's name in messages: "XC928094, Common Pipistrelle".
 pub(super) fn row_name(item: &RecordingItem) -> String {
-    let species = if item.en.is_empty() {
-        format!("{} {}", item.gen, item.sp)
-    } else {
-        item.en.clone()
-    };
+    let species = one_line_name(item.common_name(), &item.scientific(), item.kind.as_deref());
     match item.xc_number() {
         Some(n) => format!("XC{n}, {species}"),
         None => species,
@@ -392,6 +432,42 @@ mod tests {
             row_name(&rec(serde_json::json!({ "id": "inat:1/0", "en": "" }))),
             "Myotis daubentonii"
         );
+        let cycad = rec(serde_json::json!({
+            "id": "inat:2/0", "gen": "Cycas", "sp": "revoluta", "en": "", "kind": "cycad",
+        }));
+        assert_eq!(row_name(&cycad), "Cycas revoluta (cycad)");
+        // A common name wins; the kind is not added to it.
+        let named = rec(serde_json::json!({ "kind": "bat" }));
+        assert_eq!(row_name(&named), "XC928094, Daubenton's Bat");
+    }
+
+    #[test]
+    fn kind_beside_the_group() {
+        assert_eq!(kind_and_group(Some("cycad"), "plants"), "cycad \u{b7} Plants");
+        // The group repeats the kind: the kind alone.
+        assert_eq!(kind_and_group(Some("grasshopper"), "grasshoppers"), "grasshopper");
+        assert_eq!(kind_and_group(Some("fruit bat"), "bats"), "fruit bat");
+        assert_eq!(kind_and_group(Some("insect"), "insects"), "insect");
+        assert_eq!(kind_and_group(Some("fungus"), "fungi"), "fungus");
+        assert_eq!(kind_and_group(Some("cicada"), "insects"), "cicada \u{b7} Other insects");
+        assert_eq!(kind_and_group(Some("moss"), "plants"), "moss \u{b7} Plants");
+        // No kind, or an empty one: the group alone.
+        assert_eq!(kind_and_group(None, "plants"), "Plants");
+        assert_eq!(kind_and_group(Some(" "), "plants"), "Plants");
+        assert_eq!(kind_and_group(Some("moss"), ""), "moss");
+    }
+
+    #[test]
+    fn one_line_names() {
+        assert_eq!(
+            one_line_name(Some("Common Pipistrelle"), "Pipistrellus pipistrellus", Some("bat")),
+            "Common Pipistrelle"
+        );
+        assert_eq!(
+            one_line_name(None, "Cycas revoluta", Some("cycad")),
+            "Cycas revoluta (cycad)"
+        );
+        assert_eq!(one_line_name(None, "Pinus radiata", None), "Pinus radiata");
     }
 
     #[test]

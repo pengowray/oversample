@@ -8135,6 +8135,15 @@ button.toolbar-overflow-btn {
     font-size: 13px;
 }
 
+/* The kind ("cycad") of a species with no common name, on the line under its
+   scientific name: the same size and colour as the scientific name beside a
+   common name. */
+.find-detail-kind {
+    margin-top: 1px;
+    color: #a0a0a0;
+    font-size: 13px;
+}
+
 .find-detail-sub {
     margin-top: 3px;
     color: #aaa;
@@ -8228,6 +8237,14 @@ button.toolbar-overflow-btn {
 
 .find-rec-num {
     text-align: right;
+}
+
+/* Under a scientific name in the Species column: the species' kind. */
+.find-rec-kind {
+    display: block;
+    color: #a0a0a0;
+    font-size: 11px;
+    font-weight: 400;
 }
 
 .find-rec-detail {

@@ -199,6 +199,10 @@ pub struct SpeciesHit {
     pub wiki_en: Option<String>,
     #[serde(default)]
     pub matched: Option<NameMatch>,
+    /// What the species is in everyday words, lower case: "pine", "cycad", "gecko".
+    /// Sent by newer servers.
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 impl SpeciesHit {
@@ -209,6 +213,15 @@ impl SpeciesHit {
         } else {
             format!("{} {}", self.gen, self.sp)
         }
+    }
+
+    /// The name in the user's language, else the English name; None when the species
+    /// has neither (many plants have only a scientific name).
+    pub fn common_name(&self) -> Option<&str> {
+        self.local
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(self.en.as_str()).filter(|s| !s.is_empty()))
     }
 
     /// The name to show first: the name in the user's language, else English, else
@@ -323,9 +336,22 @@ pub struct RecordingItem {
     /// the server.
     #[serde(default)]
     pub audio_via: String,
+    /// What the species is in everyday words, as [`SpeciesHit::kind`].
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 impl RecordingItem {
+    /// "Myotis daubentonii", or the genus alone.
+    pub fn scientific(&self) -> String {
+        format!("{} {}", self.gen, self.sp).trim().to_string()
+    }
+
+    /// The English name, or None when the recording's species has none.
+    pub fn common_name(&self) -> Option<&str> {
+        Some(self.en.as_str()).filter(|s| !s.is_empty())
+    }
+
     /// The XC number of an "xc:" recording.
     pub fn xc_number(&self) -> Option<u64> {
         self.id.strip_prefix("xc:")?.parse().ok()

@@ -9,6 +9,29 @@ use super::model::{detect_link, Availability, Find, Link, Selected};
 use super::saved_view;
 use super::text::*;
 
+/// A species row's two lines: the common name, then the scientific name and group.
+/// A species with no common name leads with its scientific name, with its kind and
+/// group under it ("cycad · Plants"). Sorted by scientific name (`by_name`), every
+/// row leads with the scientific name, so the order can be read.
+pub(super) fn species_lines(hit: &SpeciesHit, by_name: bool) -> (AnyView, AnyView) {
+    let sci = hit.scientific();
+    let grp = group_label(&hit.grp).to_string();
+    match (hit.common_name().map(str::to_string), by_name) {
+        (Some(name), false) => (
+            view! { {name} }.into_any(),
+            view! { <i>{sci}</i>" \u{00B7} "{grp} }.into_any(),
+        ),
+        (Some(name), true) => (
+            view! { <i>{sci}</i> }.into_any(),
+            format!("{name} \u{00B7} {grp}").into_any(),
+        ),
+        (None, _) => (
+            view! { <i>{sci}</i> }.into_any(),
+            kind_and_group(hit.kind.as_deref(), &hit.grp).into_any(),
+        ),
+    }
+}
+
 pub(super) fn species_pane(f: Find) -> impl IntoView {
     let Find {
         query,
@@ -39,9 +62,6 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
     let species_row = move |hit: SpeciesHit| {
         let key = hit.key.clone();
         let key_sel = key.clone();
-        let name = hit.display_name();
-        let sci = hit.scientific();
-        let grp = group_label(&hit.grp).to_string();
         let n = hit.n;
         let approx = species_approx.get_untracked() && filter.with_untracked(|f| f.near.is_some());
         let count = if n == 0 {
@@ -51,23 +71,8 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         } else {
             view! { <span class="find-sp-count">{with_commas(n)}</span> }.into_any()
         };
-        // Sorted by scientific name, the row leads with it, so the order can be read.
-        let (first, second) = if species_sort_sent.get_untracked() == SpeciesSort::Name {
-            let rest = if name == sci {
-                grp
-            } else {
-                format!("{name} \u{00B7} {grp}")
-            };
-            (
-                view! { <i>{sci}</i> }.into_any(),
-                view! { {rest} }.into_any(),
-            )
-        } else {
-            (
-                view! { {name} }.into_any(),
-                view! { <i>{sci}</i>" \u{00B7} "{grp} }.into_any(),
-            )
-        };
+        let (first, second) =
+            species_lines(&hit, species_sort_sent.get_untracked() == SpeciesSort::Name);
         let for_click = hit.clone();
         view! {
             {move || (first_zero.get().as_deref() == Some(key.as_str())).then(|| view! {

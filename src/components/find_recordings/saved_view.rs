@@ -243,7 +243,7 @@ pub(super) fn favourite_species(f: Find) -> impl IntoView {
                 .map(|fav| {
                     let hit = fav.to_hit();
                     let key = hit.key.clone();
-                    let second = format!(" \u{00B7} {}", group_label(&hit.grp));
+                    let (first, second) = super::species_pane::species_lines(&hit, false);
                     view! {
                         <button
                             class="find-species-row"
@@ -253,8 +253,8 @@ pub(super) fn favourite_species(f: Find) -> impl IntoView {
                                 move |_| f.select(Selected::Species(hit.clone()))
                             }
                         >
-                            <span class="find-sp-name">{hit.display_name()}</span>
-                            <span class="find-sp-sci"><i>{hit.scientific()}</i>{second}</span>
+                            <span class="find-sp-name">{first}</span>
+                            <span class="find-sp-sci">{second}</span>
                         </button>
                     }
                 })
