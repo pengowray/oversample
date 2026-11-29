@@ -1,0 +1,566 @@
+//! Find recordings: one dialog to find a species and load a recording of it, from every
+//! source the server's combined search indexes, plus the demo recordings.
+//!
+//! Replaces the separate "Load demo", "Explore XC" and "From Wikipedia" buttons. The
+//! older Xeno-canto and Commons browsers stay reachable from the footer, and take over
+//! when the server has no combined search (an older server, or offline).
+//!
+//! Layout: search box, filter row (group, country, sample rate, near + radius), then a
+//! species list (left) and the selected entry's recordings (right). On a phone the two
+//! panes show one at a time. Both lists load their next page as they are scrolled near
+//! the end; the server sorts them (column headings), since it sends them a page at a time.
+//!
+//! Files:
+//! - `model.rs`: [`model::Find`], every signal of the open dialog (search text, filters,
+//!   selection, the two paged lists); `Memory`, the choices kept between openings;
+//!   pasted-link detection.
+//! - `text.rs`: the strings, and helpers that build text from them.
+//! - `filters.rs`: the filter row, and the Near filter's location lookup.
+//! - `species_pane.rs`, `detail_pane.rs`: the left and right panes.
+//! - `preview.rs`: the preview button and its audio element.
+//! - `load.rs`: Load, for result rows, pasted links and demos.
+
+mod detail_pane;
+mod filters;
+mod load;
+mod model;
+mod preview;
+mod species_pane;
+mod text;
+
+use std::collections::BTreeMap;
+
+use leptos::html;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+use crate::components::file_sidebar::{fetch_demo_index, DemoEntry};
+use crate::search_client::{
+    self as search, Facets, Filter, RecSort, RecordingItem, SearchError, SpeciesHit, SpeciesSort,
+    DEFAULT_KM,
+};
+use crate::state::AppState;
+use crate::web_util::sleep_ms;
+
+pub use model::open_with_search;
+use model::{
+    detect_link, narrow_screen, near_end, open_file_point, Availability, Find, Memory, NearMode,
+    Pages, Selected, MEMORY, NEXT_QUERY,
+};
+use preview::{silence_preview, Preview, PreviewState, PREVIEW_AUDIO};
+use text::*;
+
+/// The end of a list: how many rows are listed out of how many, and the state of the
+/// next page.
+fn list_end(
+    text: Option<String>,
+    loading_more: RwSignal<bool>,
+    more_error: RwSignal<Option<String>>,
+    retry_more: Box<dyn Fn() + Send + Sync>,
+) -> Option<impl IntoView> {
+    text.map(|text| {
+        view! {
+            <div class="find-list-end">
+                <span>{text}</span>
+                {move || loading_more.get().then(|| view! { <span>{LOADING_MORE}</span> })}
+                {more_error.get().map(|reason| view! {
+                    <span class="find-more-error">{fill(MORE_FAILED, &[("reason", &reason)])}</span>
+                    <button class="find-more" on:click=move |_| retry_more()>{TRY_AGAIN}</button>
+                })}
+            </div>
+        }
+    })
+}
+
+impl Find {
+    fn more_species(self) {
+        let species = self.species;
+        if !species.can_load_more() {
+            return;
+        }
+        let Some(cursor) = species.cursor.get_untracked() else {
+            return;
+        };
+        let q = self.query.get_untracked();
+        let f = self.filter.get_untracked();
+        let sort = self.species_sort_sent.get_untracked();
+        let my = species.gen.get_value();
+        species.loading_more.set(true);
+        spawn_local(async move {
+            let result = search::species(&q, &f, sort, Some(&cursor)).await;
+            if !species.is_current(my) {
+                return;
+            }
+            match result {
+                Ok(page) => species.extend(page.species, page.cursor, |h| h.key.as_str()),
+                Err(e) => {
+                    species.more_error.try_set(Some(failure_text(e)));
+                }
+            }
+            species.loading_more.try_set(false);
+        });
+    }
+
+    fn more_recs(self) {
+        let (recs, recs_truncated) = (self.recs, self.recs_truncated);
+        if !recs.can_load_more() {
+            return;
+        }
+        let Some(cursor) = recs.cursor.get_untracked() else {
+            return;
+        };
+        let key = match self.selected.get_untracked() {
+            Selected::Species(hit) => Some(hit.key),
+            Selected::All => None,
+            Selected::Demos => return,
+        };
+        let f = self.filter.get_untracked();
+        let sort = self.rec_sort_sent.get_untracked();
+        let my = recs.gen.get_value();
+        recs.loading_more.set(true);
+        spawn_local(async move {
+            let result = search::recordings(key.as_deref(), &f, sort, Some(&cursor)).await;
+            if !recs.is_current(my) {
+                return;
+            }
+            match result {
+                Ok(page) => {
+                    recs_truncated.try_set(page.truncated);
+                    recs.extend(page.items, page.cursor, |r| r.id.as_str());
+                }
+                Err(e) => {
+                    recs.more_error.try_set(Some(failure_text(e)));
+                }
+            }
+            recs.loading_more.try_set(false);
+        });
+    }
+
+    // The next page loads when a pane is scrolled near its end.
+    fn check_species_end(self) {
+        if let Some(el) = self.species_el.try_get_untracked().flatten() {
+            if near_end(&el) {
+                self.more_species();
+            }
+        }
+    }
+
+    fn check_recs_end(self) {
+        if let Some(el) = self.detail_el.try_get_untracked().flatten() {
+            if near_end(&el) {
+                self.more_recs();
+            }
+        }
+    }
+}
+
+#[component]
+pub fn FindRecordings() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let memory = MEMORY.with(|m| m.borrow().clone());
+
+    let next_query = NEXT_QUERY.with(|q| q.borrow_mut().take());
+    let query = RwSignal::new(
+        next_query.unwrap_or_else(|| memory.as_ref().map(|m| m.query.clone()).unwrap_or_default()),
+    );
+    let group = RwSignal::new(memory.as_ref().and_then(|m| m.group.clone()));
+    let country = RwSignal::new(memory.as_ref().and_then(|m| m.country.clone()));
+    let near_mode = RwSignal::new(
+        memory
+            .as_ref()
+            .map(|m| m.near_mode)
+            .unwrap_or(NearMode::Anywhere),
+    );
+    let near_point = RwSignal::new(memory.as_ref().and_then(|m| m.near_point));
+    let km = RwSignal::new(memory.as_ref().map(|m| m.km).unwrap_or(DEFAULT_KM));
+    let min_smp = RwSignal::new(memory.as_ref().and_then(|m| m.min_smp));
+    let rec_sort = RwSignal::new(memory.as_ref().map(|m| m.rec_sort).unwrap_or_default());
+    let species_sort = RwSignal::new(memory.as_ref().map(|m| m.species_sort).unwrap_or_default());
+    let selected = RwSignal::new(
+        memory
+            .as_ref()
+            .map(|m| m.selected.clone())
+            .unwrap_or(Selected::Demos),
+    );
+
+    // "Current recording" from the last time the dialog was open may be another file
+    // now: take its position again, or go back to Anywhere if it has none.
+    if near_mode.get_untracked() == NearMode::File {
+        match open_file_point(state) {
+            Ok((lat, lon)) => near_point.set(Some(search::round_point(lat, lon))),
+            Err(_) => {
+                near_mode.set(NearMode::Anywhere);
+                near_point.set(None);
+            }
+        }
+    }
+
+    let filter = Memo::new(move |_| Filter {
+        group: group.get(),
+        country: country.get(),
+        near: if near_mode.get() == NearMode::Anywhere {
+            None
+        } else {
+            near_point.get()
+        },
+        km: km.get(),
+        min_smp: min_smp.get(),
+    });
+    let facets: RwSignal<Option<Facets>> = RwSignal::new(None);
+    let supports_sort =
+        Memo::new(move |_| facets.with(|f| f.as_ref().is_some_and(Facets::supports_sorting)));
+    let species_sort_sent = Memo::new(move |_| {
+        if supports_sort.get() {
+            species_sort.get()
+        } else {
+            SpeciesSort::Count
+        }
+    });
+    let rec_sort_sent = Memo::new(move |_| {
+        if !supports_sort.get() {
+            return RecSort::Default;
+        }
+        match (rec_sort.get(), filter.with(|f| f.near.is_some())) {
+            (RecSort::Default | RecSort::Nearest, _) | (RecSort::Best, false) => RecSort::Default,
+            (s, _) => s,
+        }
+    });
+
+    let f = Find {
+        state,
+        query,
+        group,
+        country,
+        near_mode,
+        near_point,
+        km,
+        min_smp,
+        rec_sort,
+        species_sort,
+        selected,
+        show_detail: RwSignal::new(false),
+        availability: RwSignal::new(Availability::Unknown),
+        status: RwSignal::new(BTreeMap::new()),
+        error: RwSignal::new(None),
+        locating: RwSignal::new(false),
+        retry: RwSignal::new(0),
+        species: Pages::<SpeciesHit>::new(),
+        species_approx: RwSignal::new(false),
+        recs: Pages::<RecordingItem>::new(),
+        recs_exact: RwSignal::new(true),
+        recs_truncated: RwSignal::new(false),
+        no_rate: RwSignal::new(BTreeMap::new()),
+        facets,
+        demos: RwSignal::new(Vec::<DemoEntry>::new()),
+        demos_error: RwSignal::new(None),
+        loading: RwSignal::new(None),
+        preview: RwSignal::new(None::<Preview>),
+        species_el: NodeRef::<html::Div>::new(),
+        detail_el: NodeRef::<html::Div>::new(),
+        filter,
+        supports_sort,
+        species_sort_sent,
+        rec_sort_sent,
+    };
+    let Find {
+        show_detail,
+        availability,
+        status,
+        error,
+        retry,
+        species,
+        species_approx,
+        recs,
+        recs_exact,
+        recs_truncated,
+        no_rate,
+        demos,
+        demos_error,
+        species_el,
+        detail_el,
+        ..
+    } = f;
+    let facets_gen = StoredValue::new(0u64);
+
+    // ── Preview ─────────────────────────────────────────────────────────
+    // One audio element for the dialog: starting a row's preview stops the one before.
+
+    let audio_el = NodeRef::<html::Audio>::new();
+    Effect::new(move |_| {
+        if let Some(el) = audio_el.get() {
+            PREVIEW_AUDIO.with(|a| *a.borrow_mut() = Some(el));
+        }
+    });
+    on_cleanup(|| {
+        silence_preview();
+        PREVIEW_AUDIO.with(|a| *a.borrow_mut() = None);
+    });
+
+    // A new list (another species, filter or order) has no Stop button for the old row.
+    Effect::new(move |_| {
+        recs.epoch.track();
+        f.stop_preview();
+    });
+
+    // Remember the choices on every change, so closing by Escape or the overlay keeps them.
+    Effect::new(move |_| {
+        let mem = Memory {
+            query: query.get(),
+            group: group.get(),
+            country: country.get(),
+            near_mode: near_mode.get(),
+            near_point: near_point.get(),
+            km: km.get(),
+            min_smp: min_smp.get(),
+            rec_sort: rec_sort.get(),
+            species_sort: species_sort.get(),
+            selected: selected.get(),
+        };
+        MEMORY.with(|m| *m.borrow_mut() = Some(mem));
+    });
+
+    let note_status = move |s: &BTreeMap<String, String>| {
+        status.try_set(s.clone());
+    };
+
+    // Species list: runs on every change of the query, filters or order; typing waits
+    // 250 ms.
+    Effect::new(move |_| {
+        retry.track();
+        let q = query.get();
+        let flt = filter.get();
+        let sort = species_sort_sent.get();
+        // Near with no point yet (still locating) has nothing to search.
+        if near_mode.get() != NearMode::Anywhere && flt.near.is_none() {
+            return;
+        }
+        let my = species.start();
+        if detect_link(&q).is_some() {
+            species.clear();
+            species.loading.set(false);
+            return;
+        }
+        spawn_local(async move {
+            if !q.trim().is_empty() {
+                sleep_ms(250).await;
+            }
+            if !species.is_current(my) {
+                return;
+            }
+            let result = search::species(&q, &flt, sort, None).await;
+            if !species.is_current(my) {
+                return;
+            }
+            match result {
+                Ok(page) => {
+                    availability.try_set(Availability::Ready);
+                    note_status(&page.status);
+                    species_approx.try_set(page.approx);
+                    species.replace(page.species, page.total, page.cursor);
+                    if let Some(el) = species_el.try_get_untracked().flatten() {
+                        el.set_scroll_top(0);
+                    }
+                }
+                Err(SearchError::Unavailable) => {
+                    availability.try_set(Availability::Unavailable);
+                    species.replace(Vec::new(), 0, None);
+                }
+                Err(SearchError::Indexing) => {
+                    availability.try_set(Availability::Ready);
+                    status.try_set([("xc".to_string(), "indexing".to_string())].into());
+                    species.replace(Vec::new(), 0, None);
+                }
+                Err(SearchError::Other(m)) => {
+                    error.try_set(Some(m));
+                }
+            }
+            species.loading.try_set(false);
+        });
+    });
+
+    // Facets for the Group, Country and Sample rate menus.
+    Effect::new(move |_| {
+        retry.track();
+        let flt = filter.get();
+        facets_gen.update_value(|g| *g += 1);
+        let my = facets_gen.get_value();
+        spawn_local(async move {
+            let result = search::facets(&flt).await;
+            if facets_gen.try_get_value() != Some(my) {
+                return;
+            }
+            if let Ok(fc) = result {
+                facets.try_set(Some(fc));
+            }
+        });
+    });
+
+    // Recordings of the selected species, or of every species under the filters.
+    Effect::new(move |_| {
+        let sel = selected.get();
+        let flt = filter.get();
+        let sort = rec_sort_sent.get();
+        let my = recs.start();
+        recs.clear();
+        no_rate.set(BTreeMap::new());
+        let key = match &sel {
+            Selected::Demos => {
+                recs.loading.set(false);
+                return;
+            }
+            Selected::All => None,
+            // Always asked: the species' count in the list was taken under the
+            // filters at the time, which may have changed since.
+            Selected::Species(hit) => Some(hit.key.clone()),
+        };
+        // Near with no point yet (still locating): wait. Tracked, so that going back to
+        // Anywhere (location refused) asks again; the filter does not change then.
+        if near_mode.get() != NearMode::Anywhere && flt.near.is_none() {
+            return;
+        }
+        if let Some(el) = detail_el.get_untracked() {
+            el.set_scroll_top(0);
+        }
+        spawn_local(async move {
+            let result = search::recordings(key.as_deref(), &flt, sort, None).await;
+            if !recs.is_current(my) {
+                return;
+            }
+            match result {
+                Ok(page) => {
+                    recs_exact.try_set(page.total_exact);
+                    recs_truncated.try_set(page.truncated);
+                    no_rate.try_set(page.no_rate);
+                    recs.replace(page.items, page.total, page.cursor);
+                }
+                Err(SearchError::Unavailable) => {
+                    availability.try_set(Availability::Unavailable);
+                }
+                Err(SearchError::Indexing) => {}
+                Err(SearchError::Other(m)) => {
+                    error.try_set(Some(m));
+                }
+            }
+            recs.loading.try_set(false);
+        });
+    });
+
+    // With no search, the demo list is all there is: on a phone, show it straight away.
+    Effect::new(move |_| {
+        if availability.get() == Availability::Unavailable
+            && selected.get_untracked() == Selected::Demos
+        {
+            show_detail.set(true);
+        }
+    });
+
+    // Demo index, fetched once per dialog.
+    spawn_local(async move {
+        match fetch_demo_index().await {
+            Ok(entries) => {
+                demos.try_set(entries);
+            }
+            Err(e) => {
+                demos_error.try_set(Some(e));
+            }
+        }
+    });
+
+    // After a page lands (or the phone swaps panes), the pane may still end within view: a
+    // tall window, or a short page. Check again once the rows are drawn.
+    Effect::new(move |_| {
+        species.items.track();
+        show_detail.track();
+        spawn_local(async move {
+            sleep_ms(50).await;
+            f.check_species_end();
+        });
+    });
+    Effect::new(move |_| {
+        recs.items.track();
+        show_detail.track();
+        spawn_local(async move {
+            sleep_ms(50).await;
+            f.check_recs_end();
+        });
+    });
+
+    view! {
+        <div class="xc-modal-overlay" on:click=move |_| f.close()>
+            <div class="xc-modal find-modal" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
+                <div class="xc-modal-header">
+                    <span class="xc-modal-title">{TITLE}</span>
+                    <button class="xc-modal-close" title="Close" on:click=move |_| f.close()>{"\u{00D7}"}</button>
+                </div>
+
+                <div class="find-controls">
+                    <input
+                        class="xc-input find-search"
+                        r#type="search"
+                        placeholder=if narrow_screen() { SEARCH_PLACEHOLDER_SHORT } else { SEARCH_PLACEHOLDER }
+                        prop:value=move || query.get()
+                        on:input=move |ev| query.set(event_target_value(&ev))
+                        on:keydown=move |ev: web_sys::KeyboardEvent| {
+                            if ev.key() == "Enter" {
+                                if let Some(l) = detect_link(&query.get_untracked()) {
+                                    f.load_link(l);
+                                }
+                            }
+                        }
+                    />
+                    {filters::filters(f)}
+                </div>
+
+                {move || error.get().map(|msg| view! {
+                    <div class="xc-error">
+                        <span>{msg}</span>
+                        <button class="xc-error-dismiss" title="Dismiss" on:click=move |_| error.set(None)>{"\u{00D7}"}</button>
+                    </div>
+                })}
+
+                <div class="find-body" class:show-detail=move || show_detail.get()>
+                    <div class="find-species" node_ref=species_el on:scroll=move |_| f.check_species_end()>
+                        {species_pane::species_pane(f)}
+                    </div>
+                    <div class="find-detail" node_ref=detail_el on:scroll=move |_| f.check_recs_end()>
+                        {detail_pane::detail_pane(f)}
+                    </div>
+                </div>
+
+                // The unavailable notice shows the same two buttons, so the footer hides then.
+                {move || (availability.get() != Availability::Unavailable).then(|| view! {
+                    <div class="find-footer">
+                        <button class="xc-link-btn" on:click=move |_| f.open_xc_browser()>{XC_BROWSER}</button>
+                        <button class="xc-link-btn" on:click=move |_| f.open_wiki_browser()>{COMMONS_BROWSER}</button>
+                    </div>
+                })}
+                <audio
+                    node_ref=audio_el
+                    preload="none"
+                    on:playing=move |_| f.set_preview_state(PreviewState::Playing)
+                    on:waiting=move |_| f.set_preview_state(PreviewState::Loading)
+                    on:ended=move |_| f.stop_preview()
+                    on:error=move |_| f.on_preview_error()
+                ></audio>
+            </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod test_items {
+    use crate::search_client::RecordingItem;
+
+    /// A Xeno-canto result row, with `json`'s fields on top.
+    pub(super) fn rec(json: serde_json::Value) -> RecordingItem {
+        let mut base = serde_json::json!({
+            "id": "xc:928094", "source": "xc", "gen": "Myotis", "sp": "daubentonii",
+            "en": "Daubenton's Bat", "audio_url": "https://xeno-canto.org/928094/download",
+            "audio_via": "xc",
+        });
+        base.as_object_mut()
+            .unwrap()
+            .extend(json.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+}

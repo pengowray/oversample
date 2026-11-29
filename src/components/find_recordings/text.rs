@@ -1,0 +1,274 @@
+//! The dialog's strings, and the helpers that build text from them.
+
+use crate::search_client::{self as search, RecSort, RecordingItem, SearchError, GROUPS};
+
+pub(super) const TITLE: &str = "Find recordings";
+pub(super) const SEARCH_PLACEHOLDER: &str =
+    "Species name in any language, or a Xeno-canto, Wikimedia Commons, Wikipedia or A2O link";
+/// For screens too narrow for [`SEARCH_PLACEHOLDER`].
+pub(super) const SEARCH_PLACEHOLDER_SHORT: &str = "Species name or link";
+pub(super) const ALL_SPECIES: &str = "All species";
+pub(super) const ALL_COUNTRIES: &str = "All countries";
+pub(super) const NEAR_ANYWHERE: &str = "Anywhere";
+pub(super) const NEAR_ME: &str = "Me";
+pub(super) const NEAR_FILE: &str = "Current recording";
+pub(super) const NEAR_FILE_NO_LOCATION: &str = "Current recording (no GPS location)";
+pub(super) const NEAR_FILE_NONE_OPEN: &str = "Current recording (no recording open)";
+pub(super) const LOCATING: &str = "Finding your location\u{2026}";
+pub(super) const UNAVAILABLE: &str =
+    "Species search is unavailable: the search server cannot be reached or is out of date.";
+pub(super) const INDEXING: &str =
+    "Incomplete results. The search server is adding {sources} recordings, which can take hours.";
+pub(super) const NO_SPECIES_MATCH: &str = "No species match \u{201C}{query}\u{201D}.";
+pub(super) const NO_RECORDINGS_SPECIES: &str = "No recordings of this species found on {sources}.";
+pub(super) const NO_RECORDINGS_FILTERS: &str = "No recordings match the filters above.";
+pub(super) const CLEAR_FILTERS: &str = "Clear filters";
+pub(super) const LOCATION_DENIED: &str = "Location access denied. Near filter set to Anywhere.";
+pub(super) const LOCATION_FAILED: &str = "Could not get your location: {reason}. Near filter set to Anywhere. Choose \u{201C}Me\u{201D} to try again.";
+pub(super) const TRUNCATED: &str =
+    "Only the nearest recordings within {km} km are listed (search limit: about 5,000 recordings).";
+pub(super) const APPROX_TIP: &str =
+    "Approximate count. It may include some recordings outside the {km} km radius.";
+pub(super) const LOAD_FAILED: &str = "Could not load recording: {name} ({reason})";
+/// End of a list that has more pages: "100 of 848 species".
+pub(super) const SHOWN_OF: &str = "{shown} of {total}";
+/// When the server only estimated the total.
+pub(super) const SHOWN_OF_ABOUT: &str = "{shown} of about {total}";
+pub(super) const LOADING_MORE: &str = "Loading more\u{2026}";
+pub(super) const MORE_FAILED: &str = "Couldn't load more: {reason}";
+pub(super) const TRY_AGAIN: &str = "Try again";
+pub(super) const RATE_LABEL: &str = "Sample rate";
+pub(super) const RATE_ANY: &str = "Any";
+/// A sample-rate menu entry: "96 kHz or more".
+pub(super) const RATE_OPTION: &str = "{khz} kHz or more";
+/// Under the recordings heading when the sample-rate filter is on.
+pub(super) const NO_RATE_NOTE: &str = "Left out: {count} with an unknown sample rate ({sources}).";
+/// Before the sort buttons on a phone, where the column headings are hidden.
+pub(super) const SORT_BY: &str = "Sort by";
+pub(super) const LIST_HEAD_SPECIES: &str = "Species";
+pub(super) const LIST_HEAD_COUNT: &str = "Recordings";
+pub(super) const NO_RECORDINGS_HEADING: &str = "Species with no recordings";
+pub(super) const LOAD_WIKI_PAGE: &str = "List the audio files of this Wikipedia page";
+pub(super) const DEMOS_HEADING: &str = "Demo recordings";
+pub(super) const DEMOS_NOTE: &str = "Hand-picked recordings, mostly of bats. They load quickly.";
+pub(super) const ALL_RECORDINGS: &str = "All recordings";
+pub(super) const XC_BROWSER: &str = "Explore Xeno-canto";
+pub(super) const COMMONS_BROWSER: &str = "Search Wikimedia Commons";
+pub(super) const PREVIEW_PLAY: &str = "Play preview";
+pub(super) const PREVIEW_STOP: &str = "Stop preview";
+pub(super) const PREVIEW_LOADING: &str = "Loading preview. Click to stop.";
+pub(super) const PREVIEW_RETRY: &str = "Could not play preview. Click to try again.";
+pub(super) const PREVIEW_FAILED: &str = "Could not play preview: {name} ({reason})";
+
+/// Country names that take "the" in a sentence ("in the United States").
+pub(super) const COUNTRIES_WITH_THE: [&str; 14] = [
+    "US", "GB", "NL", "PH", "BS", "GM", "CZ", "DO", "CF", "CD", "AE", "MV", "MH", "SB",
+];
+
+/// "Xeno-canto", "Xeno-canto or iNaturalist", "A, B or C" (or "and").
+pub(super) fn join_list(items: &[String], word: &str) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {word} {last}", rest.join(", ")),
+    }
+}
+
+/// The names of the sources whose status is one of `states`, or None if there are none.
+/// The server also lists sources it does not index ("off").
+pub(super) fn sources_in(
+    status: &std::collections::BTreeMap<String, String>,
+    states: &[&str],
+) -> Option<Vec<String>> {
+    let names: Vec<String> = status
+        .iter()
+        .filter(|(_, s)| states.contains(&s.as_str()))
+        .map(|(k, _)| search::source_label(k).to_string())
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+pub(super) fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
+    let mut s = template.to_string();
+    for (k, v) in pairs {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
+pub(super) fn plural(n: u64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{} {many}", with_commas(n))
+    }
+}
+
+/// "1,204 recordings", or "about 1,204 recordings" when the server estimated it.
+pub(super) fn count_text(n: u64, exact: bool) -> String {
+    let text = plural(n, "recording", "recordings");
+    if exact {
+        text
+    } else {
+        format!("about {text}")
+    }
+}
+
+pub(super) fn with_commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A result row's name in messages: "XC928094, Common Pipistrelle".
+pub(super) fn row_name(item: &RecordingItem) -> String {
+    let species = if item.en.is_empty() {
+        format!("{} {}", item.gen, item.sp)
+    } else {
+        item.en.clone()
+    };
+    match item.xc_number() {
+        Some(n) => format!("XC{n}, {species}"),
+        None => species,
+    }
+}
+
+/// A result row's second line: the recordist and the licence label, the
+/// same label the toolbar badge shows once the recording is loaded.
+pub(super) fn recordist_and_licence(item: &RecordingItem) -> String {
+    let licence = crate::license::license_label(&item.licence).map(|l| l.text);
+    [
+        Some(item.recordist.clone()).filter(|r| !r.is_empty()),
+        licence,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" \u{00B7} ")
+}
+
+pub(super) fn quality_label(q: &str) -> String {
+    match q {
+        "research" => "Research grade".into(),
+        "needs_id" => "Needs ID".into(),
+        other => other.to_string(),
+    }
+}
+
+/// "96 kHz or more".
+pub(super) fn rate_label(min_smp: u32) -> String {
+    fill(RATE_OPTION, &[("khz", &(min_smp / 1000).to_string())])
+}
+
+/// What a click on a recordings column heading does, as its tooltip. On the sorted
+/// heading that is the other direction.
+pub(super) fn sort_tip(sort: RecSort) -> &'static str {
+    match sort {
+        RecSort::Default | RecSort::Best => "Sort: best quality first",
+        RecSort::Nearest => "Sort: nearest first",
+        RecSort::Newest => "Sort: newest first",
+        RecSort::Oldest => "Sort: oldest first",
+        RecSort::Longest => "Sort: longest first",
+        RecSort::Shortest => "Sort: shortest first",
+        RecSort::RateHigh => "Sort: highest sample rate first",
+        RecSort::RateLow => "Sort: lowest sample rate first",
+    }
+}
+
+/// The heading arrow of an order: up for smallest first.
+pub(super) fn sort_arrow(sort: RecSort) -> &'static str {
+    match sort {
+        RecSort::Oldest | RecSort::Shortest | RecSort::RateLow | RecSort::Nearest => "\u{25B2}",
+        _ => "\u{25BC}",
+    }
+}
+
+/// Why a later page did not load, after "Couldn't load more: ".
+pub(super) fn failure_text(e: SearchError) -> String {
+    match e {
+        SearchError::Unavailable => "the search server can't be reached".into(),
+        SearchError::Indexing => "the search server is updating its index".into(),
+        SearchError::Other(m) => m,
+    }
+}
+
+pub(super) fn group_label(grp: &str) -> &str {
+    GROUPS
+        .iter()
+        .find(|(k, _)| *k == grp)
+        .map(|(_, label)| *label)
+        .unwrap_or(grp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_items::rec;
+    use super::*;
+
+    #[test]
+    fn result_rows_show_the_licence_label() {
+        let item = |source: &str, recordist: &str, licence: &str| -> RecordingItem {
+            serde_json::from_value(serde_json::json!({
+                "id": "x/0", "source": source, "gen": "Myotis", "sp": "daubentonii",
+                "en": "", "audio_url": "https://example.org/a.wav",
+                "recordist": recordist, "licence": licence,
+            }))
+            .unwrap()
+        };
+        for (source, recordist, licence, detail) in [
+            (
+                "xc",
+                "Ann",
+                "//creativecommons.org/licenses/by-nc-sa/4.0/",
+                "Ann \u{00B7} CC BY-NC-SA 4.0",
+            ),
+            (
+                "gbif",
+                "Bo",
+                "CC BY-NC (Attribution-Non-Commercial)",
+                "Bo \u{00B7} CC BY-NC",
+            ),
+            (
+                "gbif",
+                "",
+                "http://creativecommons.org/publicdomain/zero/1.0/legalcode",
+                "CC0 1.0",
+            ),
+            ("inat", "Cy", "cc-by-nc", "Cy \u{00B7} CC BY-NC"),
+            ("commons", "Di", "GFDL", "Di \u{00B7} GFDL"),
+            ("rbins", "Ed", "", "Ed"),
+        ] {
+            assert_eq!(
+                recordist_and_licence(&item(source, recordist, licence)),
+                detail,
+                "{licence}"
+            );
+        }
+    }
+
+    #[test]
+    fn row_names() {
+        assert_eq!(
+            row_name(&rec(serde_json::json!({}))),
+            "XC928094, Daubenton's Bat"
+        );
+        assert_eq!(
+            row_name(&rec(serde_json::json!({ "id": "inat:1/0", "en": "" }))),
+            "Myotis daubentonii"
+        );
+    }
+
+    #[test]
+    fn commas() {
+        assert_eq!(with_commas(0), "0");
+        assert_eq!(with_commas(1234), "1,234");
+        assert_eq!(with_commas(1234567), "1,234,567");
+        assert_eq!(plural(1, "recording", "recordings"), "1 recording");
+    }
+}

@@ -1,0 +1,224 @@
+//! The left pane: the link row, the fixed rows, and the species list.
+
+use leptos::prelude::*;
+
+use crate::search_client::{SpeciesHit, SpeciesSort};
+
+use super::list_end;
+use super::model::{detect_link, Availability, Find, Link, Selected};
+use super::text::*;
+
+pub(super) fn species_pane(f: Find) -> impl IntoView {
+    let Find {
+        query,
+        km,
+        selected,
+        show_detail,
+        availability,
+        status,
+        retry,
+        species,
+        species_approx,
+        facets,
+        demos,
+        loading,
+        filter,
+        supports_sort,
+        species_sort,
+        species_sort_sent,
+        ..
+    } = f;
+
+    // Name matches with no recordings come last; a subheading marks where they start.
+    let first_zero = Memo::new(move |_| {
+        species
+            .items
+            .with(|l| l.iter().find(|h| h.n == 0).map(|h| h.key.clone()))
+    });
+
+    let species_row = move |hit: SpeciesHit| {
+        let key = hit.key.clone();
+        let key_sel = key.clone();
+        let name = hit.display_name();
+        let sci = hit.scientific();
+        let grp = group_label(&hit.grp).to_string();
+        let n = hit.n;
+        let approx = species_approx.get_untracked() && filter.with_untracked(|f| f.near.is_some());
+        let count = if n == 0 {
+            view! { <span class="find-sp-count find-zero">"0"</span> }.into_any()
+        } else if approx {
+            view! { <span class="find-sp-count" title=fill(APPROX_TIP, &[("km", &km.get_untracked().to_string())])>{format!("~{}", with_commas(n))}</span> }.into_any()
+        } else {
+            view! { <span class="find-sp-count">{with_commas(n)}</span> }.into_any()
+        };
+        // Sorted by scientific name, the row leads with it, so the order can be read.
+        let (first, second) = if species_sort_sent.get_untracked() == SpeciesSort::Name {
+            let rest = if name == sci {
+                grp
+            } else {
+                format!("{name} \u{00B7} {grp}")
+            };
+            (
+                view! { <i>{sci}</i> }.into_any(),
+                view! { {rest} }.into_any(),
+            )
+        } else {
+            (
+                view! { {name} }.into_any(),
+                view! { <i>{sci}</i>" \u{00B7} "{grp} }.into_any(),
+            )
+        };
+        let for_click = hit.clone();
+        view! {
+            {move || (first_zero.get().as_deref() == Some(key.as_str())).then(|| view! {
+                <div class="find-list-subhead">{NO_RECORDINGS_HEADING}</div>
+            })}
+            <button
+                class="find-species-row"
+                class:selected=move || selected.with(|s| matches!(s, Selected::Species(h) if h.key == key_sel))
+                class:find-no-recordings=n == 0
+                on:click=move |_| f.select(Selected::Species(for_click.clone()))
+            >
+                <span class="find-sp-name">{first}</span>
+                {count}
+                <span class="find-sp-sci">{second}</span>
+            </button>
+        }
+    };
+
+    // A column heading that sorts the species list.
+    let species_sort_button = move |label: &'static str, sort: SpeciesSort| {
+        move || {
+            if !supports_sort.get() {
+                return view! { <span>{label}</span> }.into_any();
+            }
+            let active = species_sort_sent.get() == sort;
+            let (arrow, tip) = match sort {
+                SpeciesSort::Name => ("\u{25B2}", "Sort: by scientific name"),
+                SpeciesSort::Count => ("\u{25BC}", "Sort: most recordings first"),
+            };
+            view! {
+                <button class="find-sort" class:active=active title=tip on:click=move |_| species_sort.set(sort)>
+                    {label}
+                    {active.then(|| view! { <span class="find-sort-arrow">{arrow}</span> })}
+                </button>
+            }
+            .into_any()
+        }
+    };
+
+    let link_row = move || {
+        detect_link(&query.get()).map(|l| {
+            let text = match &l {
+                Link::Xc(n) => format!("Load XC{n}"),
+                Link::Wikimedia(_) => "Load from Wikimedia".to_string(),
+                Link::WikiPage(_) => LOAD_WIKI_PAGE.to_string(),
+                Link::A2o(crate::a2o::A2oLink::Event { .. }) => "Load A2O event".to_string(),
+                Link::A2o(crate::a2o::A2oLink::Clip { .. }) => "Load A2O clip".to_string(),
+            };
+            view! {
+                <button class="find-link-row" on:click=move |_| f.load_link(l.clone())>
+                    {move || if loading.get().as_deref() == Some("link") { "Loading\u{2026}".to_string() } else { text.clone() }}
+                </button>
+            }
+        })
+    };
+
+    let fixed_rows = move || {
+        query.with(|q| q.trim().is_empty()).then(|| {
+            let demos_n = demos.with(Vec::len);
+            let all_n = facets
+                .with(|f| f.as_ref().map(|f| f.sources.iter().map(|s| s.n).sum::<u64>()))
+                .filter(|n| *n > 0);
+            view! {
+                <button
+                    class="find-species-row find-fixed-row"
+                    class:selected=move || selected.with(|s| *s == Selected::Demos)
+                    on:click=move |_| f.select(Selected::Demos)
+                >
+                    <span class="find-sp-name">{DEMOS_HEADING}</span>
+                    <span class="find-sp-count">{(demos_n > 0).then(|| with_commas(demos_n as u64))}</span>
+                </button>
+                {(availability.get() != Availability::Unavailable).then(|| view! {
+                    <button
+                        class="find-species-row find-fixed-row"
+                        class:selected=move || selected.with(|s| *s == Selected::All)
+                        on:click=move |_| f.select(Selected::All)
+                    >
+                        <span class="find-sp-name">{ALL_RECORDINGS}</span>
+                        <span class="find-sp-count">{all_n.map(with_commas)}</span>
+                    </button>
+                })}
+            }
+        })
+    };
+
+    let unavailable_notice = move || {
+        (availability.get() == Availability::Unavailable).then(|| view! {
+            <div class="find-notice">
+                <p>{UNAVAILABLE}</p>
+                <div class="find-notice-actions">
+                    <button class="xc-btn" on:click=move |_| {
+                        availability.set(Availability::Unknown);
+                        show_detail.set(false);
+                        retry.update(|r| *r += 1);
+                    }>{TRY_AGAIN}</button>
+                    <button class="xc-btn" on:click=move |_| f.open_xc_browser()>{XC_BROWSER}</button>
+                    <button class="xc-btn" on:click=move |_| f.open_wiki_browser()>{COMMONS_BROWSER}</button>
+                </div>
+            </div>
+        })
+    };
+
+    let species_end = move || {
+        list_end(
+            species.end_text("species", "species", true),
+            species.loading_more,
+            species.more_error,
+            Box::new(move || {
+                species.more_error.set(None);
+                f.more_species();
+            }),
+        )
+    };
+
+    let species_empty = move || {
+        let q = query.get();
+        (species.items.with(Vec::is_empty)
+            && !species.loading.get()
+            && !q.trim().is_empty()
+            && detect_link(&q).is_none()
+            && availability.get() != Availability::Unavailable)
+            .then(|| {
+                view! {
+                    <p class="find-empty">{fill(NO_SPECIES_MATCH, &[("query", q.trim())])}</p>
+                }
+            })
+    };
+
+    view! {
+        {move || sources_in(&status.get(), &["indexing"]).map(|names| view! {
+            <p class="find-notice find-notice-small">{fill(INDEXING, &[("sources", &join_list(&names, "and"))])}</p>
+        })}
+        {link_row}
+        {fixed_rows}
+        {unavailable_notice}
+        {move || species.items.with(|l| !l.is_empty()).then(|| view! {
+            <div class="find-list-head">
+                {species_sort_button(LIST_HEAD_SPECIES, SpeciesSort::Name)}
+                {species_sort_button(LIST_HEAD_COUNT, SpeciesSort::Count)}
+            </div>
+        })}
+        <For
+            each=move || {
+                let e = species.epoch.get();
+                species.items.get().into_iter().map(move |h| (e, h)).collect::<Vec<_>>()
+            }
+            key=|(e, h)| (*e, h.key.clone())
+            children=move |(_, hit)| species_row(hit)
+        />
+        {species_empty}
+        {species_end}
+        {move || species.loading.get().then(|| view! { <p class="xc-loading">"Searching\u{2026}"</p> })}
+    }
+}
