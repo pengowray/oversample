@@ -2,29 +2,27 @@
 
 use leptos::prelude::*;
 
-use crate::components::file_sidebar::{find_open_demo, DemoEntry};
 use crate::search_client::{self as search, RecSort, RecordingItem};
 use crate::source_site::SourceSite;
 
 use super::list_end;
-use super::model::{Find, NearMode, Selected};
+use super::model::{Availability, Find, NearMode, Selected};
 use super::text::*;
 
 pub(super) fn detail_pane(find: Find) -> impl IntoView {
     let Find {
-        state,
         km,
         near_mode,
         rec_sort,
         selected,
         show_detail,
+        availability,
         status,
         recs,
+        recs_loaded,
         recs_exact,
         recs_truncated,
         no_rate,
-        demos,
-        demos_error,
         loading,
         filter,
         supports_sort,
@@ -255,6 +253,40 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         })
     };
 
+    // With a filter set, no recordings may only mean none under the filter; without
+    // one, there are none in any indexed source: `none_text` says so.
+    let any_filter = move || {
+        let f = filter.get();
+        f.group.is_some() || f.country.is_some() || f.near.is_some() || f.min_smp.is_some()
+    };
+    let empty_text = move |none_template: &'static str| {
+        move || {
+            (recs_loaded.get() && recs.total.get() == 0).then(|| {
+                if any_filter() {
+                    return filtered_empty().into_any();
+                }
+                let sources = sources_in(&status.get(), &["ready", "indexing"])
+                    .unwrap_or_else(|| vec![SourceSite::XenoCanto.name().to_string()]);
+                let text = fill(none_template, &[("sources", &join_list(&sources, "or"))]);
+                view! { <p class="find-empty">{text}</p> }.into_any()
+            })
+        }
+    };
+    let count_line = move || {
+        recs_loaded.get().then(|| {
+            format!(
+                "{}{}",
+                count_text(recs.total.get(), recs_exact.get()),
+                filter_summary()
+            )
+        })
+    };
+    let loading_line = move || {
+        recs.loading
+            .get()
+            .then(|| view! { <p class="xc-loading">"Loading\u{2026}"</p> })
+    };
+
     move || {
         let sel = selected.get();
         let back = view! {
@@ -262,75 +294,36 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 {"\u{2190} Species"}
             </button>
         };
+        // The list on the left says why and offers the other browsers.
+        if availability.get() == Availability::Unavailable {
+            return back.into_any();
+        }
         match sel {
-            Selected::Demos => {
-                let entries = demos.get();
-                let bats: Vec<DemoEntry> = entries.iter().filter(|e| e.is_bat()).cloned().collect();
-                let random = (!bats.is_empty()).then(|| {
-                    view! {
-                        <button
-                            class="xc-btn demo-random-bat"
-                            disabled=move || loading.get().is_some()
-                            on:click=move |_| {
-                                let unopened: Vec<DemoEntry> = bats
-                                    .iter()
-                                    .filter(|e| find_open_demo(state, &e.filename).is_none())
-                                    .cloned()
-                                    .collect();
-                                let pool = if unopened.is_empty() { bats.clone() } else { unopened };
-                                let idx = (js_sys::Math::random() * pool.len() as f64) as usize;
-                                find.load_demo(pool[idx.min(pool.len() - 1)].clone());
-                            }
-                        >"Random bat"</button>
-                    }
-                });
-                let rows = entries
-                    .into_iter()
-                    .map(|entry| {
-                        let name = entry.en.clone().unwrap_or_else(|| entry.filename.clone());
-                        let sci = entry.species.clone().unwrap_or_default();
-                        let file = entry.filename.clone();
-                        view! {
-                            <div class="find-demo-row">
-                                <span class="find-sp-name">{name}</span>
-                                <span class="find-sp-sci"><i>{sci}</i></span>
-                                <button
-                                    class="xc-btn xc-btn-small find-rec-load"
-                                    disabled=move || loading.get().is_some()
-                                    on:click=move |_| find.load_demo(entry.clone())
-                                >
-                                    {move || if loading.get().as_deref() == Some(file.as_str()) { "Loading\u{2026}" } else { "Load" }}
-                                </button>
-                            </div>
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                view! {
-                    {back}
-                    <div class="find-detail-head">
-                        <h3>{DEMOS_HEADING}</h3>
-                        <p class="find-detail-sub">{DEMOS_NOTE}</p>
-                        {random}
-                    </div>
-                    {demos_error.get().map(|e| view! { <p class="find-empty">{e}</p> })}
-                    <div class="find-demo-list">{rows}</div>
-                }
-                .into_any()
+            Selected::Soundscapes => view! {
+                {back}
+                <div class="find-detail-head">
+                    <h3>{SOUNDSCAPES}</h3>
+                    <p class="find-detail-sub">{SOUNDSCAPES_NOTE}</p>
+                    <p class="find-detail-sub">{count_line}</p>
+                    {no_rate_note}
+                </div>
+                {empty_text(NO_SOUNDSCAPES)}
+                {move || (recs.total.get() > 0).then(|| recordings_table(false))}
+                {loading_line}
             }
+            .into_any(),
             Selected::All => view! {
                 {back}
                 <div class="find-detail-head">
                     <h3>{ALL_RECORDINGS}</h3>
-                    <p class="find-detail-sub">
-                        {move || format!("{}{}", count_text(recs.total.get(), recs_exact.get()), filter_summary())}
-                    </p>
+                    <p class="find-detail-sub">{count_line}</p>
                     {no_rate_note}
                 </div>
-                {move || (recs.total.get() == 0 && !recs.loading.get()).then(filtered_empty)}
+                {move || (recs_loaded.get() && recs.total.get() == 0).then(filtered_empty)}
                 // No column headings under "No recordings match", as in a
                 // species' list.
                 {move || all_has_rows.get().then(|| recordings_table(true))}
-                {move || recs.loading.get().then(|| view! { <p class="xc-loading">"Loading\u{2026}"</p> })}
+                {loading_line}
             }
             .into_any(),
             Selected::Species(hit) => {
@@ -338,40 +331,21 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 let sci = hit.scientific();
                 let wiki = hit.wikipedia_url();
                 let bb = hit.beastiebot_url();
-                let any_filter = move || {
-                    let f = filter.get();
-                    f.group.is_some() || f.country.is_some() || f.near.is_some() || f.min_smp.is_some()
-                };
                 view! {
                     {back}
                     <div class="find-detail-head">
                         <h3>{name}" "<i class="find-detail-sci">{sci}</i></h3>
                         <p class="find-detail-sub">
-                            {move || match recs.total.get() {
-                                0 => String::new(),
-                                t => format!("{}{} \u{00B7} ", count_text(t, recs_exact.get()), filter_summary()),
-                            }}
+                            {move || count_line().filter(|_| recs.total.get() > 0).map(|c| format!("{c} \u{00B7} "))}
                             <a href=wiki target="_blank" rel="noopener">"Wikipedia"</a>
                             " \u{00B7} "
                             <a href=bb target="_blank" rel="noopener">"BeastieBot"</a>
                         </p>
                         {no_rate_note}
                     </div>
-                    // With a filter set, no recordings may only mean none under the
-                    // filter; without one, the species has none in any indexed source.
-                    {move || (recs.total.get() == 0 && !recs.loading.get()).then(|| {
-                        if any_filter() {
-                            return filtered_empty().into_any();
-                        }
-                        let text = {
-                            let sources = sources_in(&status.get(), &["ready", "indexing"])
-                                .unwrap_or_else(|| vec![SourceSite::XenoCanto.name().to_string()]);
-                            fill(NO_RECORDINGS_SPECIES, &[("sources", &join_list(&sources, "or"))])
-                        };
-                        view! { <p class="find-empty">{text}</p> }.into_any()
-                    })}
+                    {empty_text(NO_RECORDINGS_SPECIES)}
                     {move || (recs.total.get() > 0).then(|| recordings_table(false))}
-                    {move || recs.loading.get().then(|| view! { <p class="xc-loading">"Loading\u{2026}"</p> })}
+                    {loading_line}
                 }
                 .into_any()
             }

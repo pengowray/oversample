@@ -1,12 +1,10 @@
-//! Load: downloads a result row (or a pasted link, or a demo) and adds it to the
+//! Load: downloads a result row (or a pasted link) and adds it to the
 //! library as the current file, then closes the dialog.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::file_sidebar::{
-    fetch_bytes, find_open_demo, load_named_bytes, load_single_demo, DemoEntry,
-};
+use crate::components::file_sidebar::{fetch_bytes, load_named_bytes};
 use crate::search_client::{self as search, RecordingItem};
 use crate::source_site::{SiteMetadata, SourceSite};
 use crate::state::store_fields::*;
@@ -186,36 +184,6 @@ impl Find {
                 Ok(()) => self.close(),
                 Err(reason) => {
                     log::error!("Find recordings: {name}: {reason}");
-                    error.try_set(Some(fill(
-                        LOAD_FAILED,
-                        &[("name", &name), ("reason", &reason)],
-                    )));
-                }
-            }
-        });
-    }
-
-    pub fn load_demo(self, entry: DemoEntry) {
-        let (state, loading, error) = (self.state, self.loading, self.error);
-        if let Some(idx) = find_open_demo(state, &entry.filename) {
-            state.library.current_index().set(Some(idx));
-            self.close();
-            return;
-        }
-        if loading.get_untracked().is_some() {
-            return;
-        }
-        self.stop_preview();
-        loading.set(Some(entry.filename.clone()));
-        spawn_local(async move {
-            let load_id = state.loading_start(&entry.filename);
-            let result = load_single_demo(&entry, state, load_id).await;
-            state.loading_done(load_id);
-            loading.try_set(None);
-            match result {
-                Ok(()) => self.close(),
-                Err(reason) => {
-                    let name = entry.en.clone().unwrap_or_else(|| entry.filename.clone());
                     error.try_set(Some(fill(
                         LOAD_FAILED,
                         &[("name", &name), ("reason", &reason)],

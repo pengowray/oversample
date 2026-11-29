@@ -51,6 +51,40 @@ function attachErrorRecorder(page: Page): PageErrors {
   return errors;
 }
 
+/** Mono 16-bit WAV at 192 kHz: 5 ms bursts at 40 kHz every 100 ms, like a bat
+ *  passing. Opened from the file input, so the test needs no network. */
+function batWav(seconds = 3, rate = 192_000, toneHz = 40_000): Buffer {
+  const n = Math.round(rate * seconds);
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    const v = t % 0.1 < 0.005 ? Math.sin(2 * Math.PI * toneHz * t) * 0.5 : 0;
+    data.writeInt16LE(Math.round(v * 32767), i * 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVE", 8);
+  h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+async function openBatFile(page: Page) {
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "bat-passes.wav", mimeType: "audio/wav", buffer: batWav() });
+}
+
 function failOnFatal(errors: PageErrors) {
   const all = [...errors.console, ...errors.pageerrors];
   const fatal = all.filter((e) => FATAL_PATTERNS.some((p) => p.test(e)));
@@ -133,7 +167,7 @@ test.describe("Oversample web smoke", () => {
     failOnFatal(errors);
   });
 
-  test("loading a demo bat + clicking HFR does not hang", async ({ page }) => {
+  test("loading a bat recording + clicking HFR does not hang", async ({ page }) => {
     // Regression guard for the HFR-click freeze where Effect B subscribed to
     // het_cutoff while also writing it, looping until the page locked up.
     test.setTimeout(60_000);
@@ -141,13 +175,7 @@ test.describe("Oversample web smoke", () => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
 
-    // Open Find recordings (it opens on the demo list), then load a random bat.
-    const loadDemo = page.locator("button.add-files-btn", { hasText: "Find recordings" });
-    await expect(loadDemo).toBeVisible({ timeout: 15_000 });
-    await loadDemo.click();
-    const randomBat = page.locator(".demo-random-bat").first();
-    await expect(randomBat).toBeVisible({ timeout: 10_000 });
-    await randomBat.click();
+    await openBatFile(page);
 
     // Spectrogram should mount after decode (canvas inside the container).
     await expect(page.locator(".spectrogram-container").first()).toBeVisible({
@@ -182,13 +210,8 @@ test.describe("Oversample web smoke", () => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
 
-    // Load a demo bat — any bat file drives all the caches.
-    const loadDemo = page.locator("button.add-files-btn", { hasText: "Find recordings" });
-    await expect(loadDemo).toBeVisible({ timeout: 15_000 });
-    await loadDemo.click();
-    const randomBat = page.locator(".demo-random-bat").first();
-    await expect(randomBat).toBeVisible({ timeout: 10_000 });
-    await randomBat.click();
+    // Any bat file drives all the caches.
+    await openBatFile(page);
     await expect(page.locator(".spectrogram-container").first()).toBeVisible({
       timeout: 30_000,
     });

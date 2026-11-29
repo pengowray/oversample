@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashSet};
 use leptos::html;
 use leptos::prelude::*;
 
-use crate::components::file_sidebar::DemoEntry;
 use crate::search_client::{Facets, Filter, RecSort, RecordingItem, SpeciesHit, SpeciesSort};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -22,13 +21,29 @@ pub(super) enum NearMode {
     File,
 }
 
+/// Xeno-canto files soundscapes (recordings of a place, with no single target
+/// species) under this placeholder species. The server lists them with the
+/// species key, across every group.
+pub(super) const SOUNDSCAPES_KEY: &str = "b:Sonus naturalis";
+
 /// What the right pane shows.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Selected {
-    Demos,
+    Soundscapes,
     All,
     Species(SpeciesHit),
+}
+
+impl Selected {
+    /// The `species` parameter of the recordings request: None lists every species.
+    pub fn species_key(&self) -> Option<String> {
+        match self {
+            Selected::Soundscapes => Some(SOUNDSCAPES_KEY.to_string()),
+            Selected::All => None,
+            Selected::Species(hit) => Some(hit.key.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +314,9 @@ pub(super) struct Find {
     pub species: Pages<SpeciesHit>,
     pub species_approx: RwSignal<bool>,
     pub recs: Pages<RecordingItem>,
+    /// The first page of the current recordings list has arrived, so a total of 0
+    /// means there are none (and not that the request is pending or failed).
+    pub recs_loaded: RwSignal<bool>,
     /// False when the server estimated the total (dense "near" searches).
     pub recs_exact: RwSignal<bool>,
     pub recs_truncated: RwSignal<bool>,
@@ -306,9 +324,7 @@ pub(super) struct Find {
     pub no_rate: RwSignal<BTreeMap<String, u64>>,
     pub facets: RwSignal<Option<Facets>>,
 
-    pub demos: RwSignal<Vec<DemoEntry>>,
-    pub demos_error: RwSignal<Option<String>>,
-    /// Id of the recording (or demo file name) being loaded, so its button shows progress.
+    /// Id of the recording being loaded, so its button shows progress.
     pub loading: RwSignal<Option<String>>,
     /// The row whose preview is loading, playing or last failed.
     pub preview: RwSignal<Option<Preview>>,

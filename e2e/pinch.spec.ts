@@ -19,15 +19,44 @@ type Snap = {
   scrollOffset: number;
 };
 
-async function loadDemoBat(page: Page) {
+/** Mono 16-bit WAV at 192 kHz: 5 ms bursts at 40 kHz every 100 ms, like a bat
+ *  passing. Opened from the file input, so the test needs no network. */
+function batWav(seconds = 3, rate = 192_000, toneHz = 40_000): Buffer {
+  const n = Math.round(rate * seconds);
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    const v = t % 0.1 < 0.005 ? Math.sin(2 * Math.PI * toneHz * t) * 0.5 : 0;
+    data.writeInt16LE(Math.round(v * 32767), i * 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVE", 8);
+  h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+async function openBatFile(page: Page) {
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "bat-passes.wav", mimeType: "audio/wav", buffer: batWav() });
+}
+
+async function loadBat(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  const loadDemo = page.locator("button.add-files-btn", { hasText: "Find recordings" });
-  await expect(loadDemo).toBeVisible({ timeout: 15_000 });
-  await loadDemo.click();
-  const randomBat = page.locator(".demo-random-bat").first();
-  await expect(randomBat).toBeVisible({ timeout: 10_000 });
-  await randomBat.click();
+  await openBatFile(page);
   await expect(page.locator(".chart-stage canvas").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(
     () => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function",
@@ -105,7 +134,7 @@ function changed(a: number | null, b: number | null): boolean {
 test.describe("spectrogram pinch — directional axis snap", () => {
   test("horizontal pinch zooms time only; vertical pinch zooms frequency only", async ({ page }) => {
     test.setTimeout(90_000);
-    await loadDemoBat(page);
+    await loadBat(page);
 
     const s0 = await snapshot(page);
 

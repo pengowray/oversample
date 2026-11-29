@@ -8071,10 +8071,6 @@ button.toolbar-overflow-btn {
     min-height: 28px;
 }
 
-.find-detail-head .demo-random-bat {
-    margin-top: 8px;
-}
-
 /* Recordings: one grid row per recording, recordist and licence on a second
    line. Numbers are right-aligned with tabular figures so a column can be
    scanned. */
@@ -8200,26 +8196,6 @@ button.toolbar-overflow-btn {
 .find-rec-preview.failed {
     color: #fc8;
     border-color: #6b5320;
-}
-
-.find-demo-row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0 8px;
-    padding: 6px 16px;
-    border-bottom: 1px solid #2a2a3a;
-    font-size: 13px;
-    align-items: center;
-}
-
-.find-demo-row .find-sp-sci {
-    grid-column: 1;
-    grid-row: 2;
-}
-
-.find-demo-row .find-rec-load {
-    grid-row: 1 / span 2;
-    grid-column: 2;
 }
 
 .find-back {

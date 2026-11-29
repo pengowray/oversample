@@ -1,9 +1,10 @@
 import { test, expect, Page, Route } from "@playwright/test";
 
 /**
- * Find recordings dialog against a stubbed `/search/*` server: lists that load their next
- * page as they scroll, sorting by column heading, the sample-rate filter, and an older
- * server that takes neither `sort` nor `min_smp`.
+ * Find recordings dialog against a stubbed `/search/*` server: the Soundscapes and All
+ * recordings rows, lists that load their next page as they scroll, sorting by column
+ * heading, the sample-rate filter, an older server that takes neither `sort` nor
+ * `min_smp`, and a server that cannot be reached.
  */
 
 type Seen = { species: URL[]; recordings: URL[]; facets: URL[] };
@@ -168,6 +169,50 @@ async function scrollToEnd(page: Page, pane: string) {
 }
 
 test.describe("Find recordings", () => {
+  test("Soundscapes comes first, All recordings is selected on open", async ({ page }) => {
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const fixed = page.locator(".find-species .find-fixed-row");
+    await expect(fixed).toHaveCount(2);
+    await expect(fixed.nth(0)).toHaveText("Soundscapes");
+    await expect(fixed.nth(1)).toContainText("All recordings");
+    await expect(fixed.nth(1)).toHaveClass(/selected/);
+    await expect(page.locator(".find-detail-head h3")).toHaveText("All recordings");
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    expect(seen.recordings.at(-1)?.searchParams.has("species")).toBe(false);
+
+    await fixed.nth(0).click();
+    await expect
+      .poll(() => seen.recordings.at(-1)?.searchParams.get("species"))
+      .toBe("b:Sonus naturalis");
+    await expect(fixed.nth(0)).toHaveClass(/selected/);
+    await expect(page.locator(".find-detail-head h3")).toHaveText("Soundscapes");
+    await expect(page.locator(".find-detail-head")).toContainText("120 recordings");
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    // One species (none), so no species column.
+    await expect(page.locator(".find-rec-row.with-species")).toHaveCount(0);
+
+    // The next page and the filters keep the species key.
+    await scrollToEnd(page, ".find-detail");
+    await expect(page.locator(".find-rec-row")).toHaveCount(100);
+    expect(seen.recordings.at(-1)?.searchParams.get("species")).toBe("b:Sonus naturalis");
+    await page.locator("label", { hasText: "Country" }).locator("select").selectOption("GB");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("GB");
+    expect(seen.recordings.at(-1)?.searchParams.get("species")).toBe("b:Sonus naturalis");
+  });
+
+  test("search server unreachable: the notice replaces the lists", async ({ page }) => {
+    await page.route("**/search/**", (route) => route.abort("connectionrefused"));
+    await openDialog(page);
+    const notice = page.locator(".find-species .find-notice");
+    await expect(notice).toContainText("Species search is unavailable");
+    await expect(notice.locator("button", { hasText: "Try again" })).toBeVisible();
+    await expect(page.locator(".find-fixed-row")).toHaveCount(0);
+    // No "0 recordings" or "No recordings match" for a list that never arrived.
+    await expect(page.locator(".find-detail-head")).toHaveCount(0);
+    await expect(page.locator(".find-empty")).toHaveCount(0);
+  });
+
   test("species list loads the next page as it scrolls, with a count at the end", async ({
     page,
   }) => {

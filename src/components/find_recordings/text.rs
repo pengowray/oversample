@@ -49,8 +49,12 @@ pub(super) const LIST_HEAD_SPECIES: &str = "Species";
 pub(super) const LIST_HEAD_COUNT: &str = "Recordings";
 pub(super) const NO_RECORDINGS_HEADING: &str = "Species with no recordings";
 pub(super) const LOAD_WIKI_PAGE: &str = "List the audio files of this Wikipedia page";
-pub(super) const DEMOS_HEADING: &str = "Demo recordings";
-pub(super) const DEMOS_NOTE: &str = "Hand-picked recordings, mostly of bats. They load quickly.";
+pub(super) const SOUNDSCAPES: &str = "Soundscapes";
+/// Under the Soundscapes heading: the word is Xeno-canto's category name, which a new
+/// user may not know, and the table has no species column.
+pub(super) const SOUNDSCAPES_NOTE: &str =
+    "Recordings of the sound of a place, with no single target species.";
+pub(super) const NO_SOUNDSCAPES: &str = "No soundscape recordings found on {sources}.";
 pub(super) const ALL_RECORDINGS: &str = "All recordings";
 pub(super) const XC_BROWSER: &str = "Explore Xeno-canto";
 pub(super) const COMMONS_BROWSER: &str = "Search Wikimedia Commons";

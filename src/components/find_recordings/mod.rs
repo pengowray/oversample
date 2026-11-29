@@ -1,13 +1,16 @@
 //! Find recordings: one dialog to find a species and load a recording of it, from every
-//! source the server's combined search indexes, plus the demo recordings.
+//! source the server's combined search indexes.
 //!
 //! Replaces the separate "Load demo", "Explore XC" and "From Wikipedia" buttons. The
-//! older Xeno-canto and Commons browsers stay reachable from the footer, and take over
-//! when the server has no combined search (an older server, or offline).
+//! older Xeno-canto and Commons browsers stay reachable from the footer, and are offered
+//! in the list's place when the server has no combined search (an older server, or
+//! offline).
 //!
 //! Layout: search box, filter row (group, country, sample rate, near + radius), then a
-//! species list (left) and the selected entry's recordings (right). On a phone the two
-//! panes show one at a time. Both lists load their next page as they are scrolled near
+//! species list (left) and the selected entry's recordings (right). With the search box
+//! empty, two fixed rows head the list: Soundscapes (Xeno-canto's "Sonus naturalis") and
+//! All recordings, which is selected at first. On a phone the two panes show one at a
+//! time. Both lists load their next page as they are scrolled near
 //! the end; the server sorts them (column headings), since it sends them a page at a time.
 //!
 //! Files:
@@ -18,7 +21,7 @@
 //! - `filters.rs`: the filter row, and the Near filter's location lookup.
 //! - `species_pane.rs`, `detail_pane.rs`: the left and right panes.
 //! - `preview.rs`: the preview button and its audio element.
-//! - `load.rs`: Load, for result rows, pasted links and demos.
+//! - `load.rs`: Load, for result rows and pasted links.
 
 mod detail_pane;
 mod filters;
@@ -34,7 +37,6 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::file_sidebar::{fetch_demo_index, DemoEntry};
 use crate::search_client::{
     self as search, Facets, Filter, RecSort, RecordingItem, SearchError, SpeciesHit, SpeciesSort,
     DEFAULT_KM,
@@ -109,11 +111,7 @@ impl Find {
         let Some(cursor) = recs.cursor.get_untracked() else {
             return;
         };
-        let key = match self.selected.get_untracked() {
-            Selected::Species(hit) => Some(hit.key),
-            Selected::All => None,
-            Selected::Demos => return,
-        };
+        let key = self.selected.with_untracked(Selected::species_key);
         let f = self.filter.get_untracked();
         let sort = self.rec_sort_sent.get_untracked();
         let my = recs.gen.get_value();
@@ -180,7 +178,7 @@ pub fn FindRecordings() -> impl IntoView {
         memory
             .as_ref()
             .map(|m| m.selected.clone())
-            .unwrap_or(Selected::Demos),
+            .unwrap_or(Selected::All),
     );
 
     // "Current recording" from the last time the dialog was open may be another file
@@ -247,12 +245,11 @@ pub fn FindRecordings() -> impl IntoView {
         species: Pages::<SpeciesHit>::new(),
         species_approx: RwSignal::new(false),
         recs: Pages::<RecordingItem>::new(),
+        recs_loaded: RwSignal::new(false),
         recs_exact: RwSignal::new(true),
         recs_truncated: RwSignal::new(false),
         no_rate: RwSignal::new(BTreeMap::new()),
         facets,
-        demos: RwSignal::new(Vec::<DemoEntry>::new()),
-        demos_error: RwSignal::new(None),
         loading: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
         species_el: NodeRef::<html::Div>::new(),
@@ -271,11 +268,10 @@ pub fn FindRecordings() -> impl IntoView {
         species,
         species_approx,
         recs,
+        recs_loaded,
         recs_exact,
         recs_truncated,
         no_rate,
-        demos,
-        demos_error,
         species_el,
         detail_el,
         ..
@@ -402,17 +398,11 @@ pub fn FindRecordings() -> impl IntoView {
         let sort = rec_sort_sent.get();
         let my = recs.start();
         recs.clear();
+        recs_loaded.set(false);
         no_rate.set(BTreeMap::new());
-        let key = match &sel {
-            Selected::Demos => {
-                recs.loading.set(false);
-                return;
-            }
-            Selected::All => None,
-            // Always asked: the species' count in the list was taken under the
-            // filters at the time, which may have changed since.
-            Selected::Species(hit) => Some(hit.key.clone()),
-        };
+        // A species is always asked: its count in the list was taken under the
+        // filters at the time, which may have changed since.
+        let key = sel.species_key();
         // Near with no point yet (still locating): wait. Tracked, so that going back to
         // Anywhere (location refused) asks again; the filter does not change then.
         if near_mode.get() != NearMode::Anywhere && flt.near.is_none() {
@@ -432,6 +422,7 @@ pub fn FindRecordings() -> impl IntoView {
                     recs_truncated.try_set(page.truncated);
                     no_rate.try_set(page.no_rate);
                     recs.replace(page.items, page.total, page.cursor);
+                    recs_loaded.try_set(true);
                 }
                 Err(SearchError::Unavailable) => {
                     availability.try_set(Availability::Unavailable);
@@ -443,27 +434,6 @@ pub fn FindRecordings() -> impl IntoView {
             }
             recs.loading.try_set(false);
         });
-    });
-
-    // With no search, the demo list is all there is: on a phone, show it straight away.
-    Effect::new(move |_| {
-        if availability.get() == Availability::Unavailable
-            && selected.get_untracked() == Selected::Demos
-        {
-            show_detail.set(true);
-        }
-    });
-
-    // Demo index, fetched once per dialog.
-    spawn_local(async move {
-        match fetch_demo_index().await {
-            Ok(entries) => {
-                demos.try_set(entries);
-            }
-            Err(e) => {
-                demos_error.try_set(Some(e));
-            }
-        }
     });
 
     // After a page lands (or the phone swaps panes), the pane may still end within view: a

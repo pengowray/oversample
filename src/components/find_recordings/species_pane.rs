@@ -20,7 +20,6 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         species,
         species_approx,
         facets,
-        demos,
         loading,
         filter,
         supports_sort,
@@ -124,22 +123,25 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         })
     };
 
+    // With the search box empty: Soundscapes, then All recordings. Both need the search
+    // server, so the unavailable notice takes their place.
     let fixed_rows = move || {
-        query.with(|q| q.trim().is_empty()).then(|| {
-            let demos_n = demos.with(Vec::len);
-            let all_n = facets
-                .with(|f| f.as_ref().map(|f| f.sources.iter().map(|s| s.n).sum::<u64>()))
-                .filter(|n| *n > 0);
-            view! {
-                <button
-                    class="find-species-row find-fixed-row"
-                    class:selected=move || selected.with(|s| *s == Selected::Demos)
-                    on:click=move |_| f.select(Selected::Demos)
-                >
-                    <span class="find-sp-name">{DEMOS_HEADING}</span>
-                    <span class="find-sp-count">{(demos_n > 0).then(|| with_commas(demos_n as u64))}</span>
-                </button>
-                {(availability.get() != Availability::Unavailable).then(|| view! {
+        (query.with(|q| q.trim().is_empty()) && availability.get() != Availability::Unavailable)
+            .then(|| {
+                let all_n = facets
+                    .with(|f| {
+                        f.as_ref()
+                            .map(|f| f.sources.iter().map(|s| s.n).sum::<u64>())
+                    })
+                    .filter(|n| *n > 0);
+                view! {
+                    <button
+                        class="find-species-row find-fixed-row"
+                        class:selected=move || selected.with(|s| *s == Selected::Soundscapes)
+                        on:click=move |_| f.select(Selected::Soundscapes)
+                    >
+                        <span class="find-sp-name">{SOUNDSCAPES}</span>
+                    </button>
                     <button
                         class="find-species-row find-fixed-row"
                         class:selected=move || selected.with(|s| *s == Selected::All)
@@ -148,9 +150,8 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                         <span class="find-sp-name">{ALL_RECORDINGS}</span>
                         <span class="find-sp-count">{all_n.map(with_commas)}</span>
                     </button>
-                })}
-            }
-        })
+                }
+            })
     };
 
     let unavailable_notice = move || {
