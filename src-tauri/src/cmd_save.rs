@@ -65,15 +65,35 @@ pub async fn save_open_dialog(
     state: tauri::State<'_, SaveFiles>,
     filename: String,
 ) -> Result<Option<OpenedSave>, String> {
-    let Some(handle) = rfd::AsyncFileDialog::new()
+    let mut dialog = rfd::AsyncFileDialog::new()
         .set_file_name(&filename)
-        .set_title("Export")
-        .save_file()
-        .await
-    else {
+        .set_title("Export");
+    if let Some((label, ext)) = file_type(&filename) {
+        dialog = dialog
+            .add_filter(label, &[ext])
+            .add_filter("All files", &["*"]);
+    }
+    let Some(handle) = dialog.save_file().await else {
         return Ok(None);
     };
     create(&state, handle.path().to_path_buf()).map(Some)
+}
+
+/// The "Save as type" entry for `filename`: a label and the extension, from
+/// the extension the name already has. `None` for a name with no extension.
+#[cfg(not(target_os = "android"))]
+fn file_type(filename: &str) -> Option<(String, String)> {
+    let (stem, ext) = filename.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let ext = ext.to_ascii_lowercase();
+    let label = match ext.as_str() {
+        "wav" => "WAV audio".to_string(),
+        "mp4" => "MP4 video".to_string(),
+        other => format!("{} files", other.to_ascii_uppercase()),
+    };
+    Some((label, ext))
 }
 
 #[cfg(target_os = "android")]
@@ -179,4 +199,23 @@ pub fn save_discard(state: tauri::State<SaveFiles>, id: u32) -> Result<(), Strin
         let _ = std::fs::remove_file(path);
     }
     Ok(())
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::file_type;
+
+    #[test]
+    fn file_type_comes_from_the_extension() {
+        let ty = |name| file_type(name).map(|(label, ext)| format!("{label} (*.{ext})"));
+        assert_eq!(ty("bat_export.wav").as_deref(), Some("WAV audio (*.wav)"));
+        assert_eq!(
+            ty("XC1 - A bat_ZC8.MP4").as_deref(),
+            Some("MP4 video (*.mp4)")
+        );
+        assert_eq!(ty("notes.batm").as_deref(), Some("BATM files (*.batm)"));
+        assert_eq!(ty("no extension"), None);
+        assert_eq!(ty(".hidden"), None);
+        assert_eq!(ty("odd.w v"), None);
+    }
 }

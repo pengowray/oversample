@@ -1087,7 +1087,13 @@ pub async fn arm_live_doc(state: &AppState) {
     backend.clear_dsp_state();
     crate::canvas::tile_cache::clear_all_caches();
 
-    let sr = state.mic.sample_rate().get_untracked().max(48_000);
+    // The mic's own rate, so the file shows the rate a recording will have
+    // (a 44.1 kHz mic used to show 48 kHz here). 48 kHz only while the rate
+    // is not known yet.
+    let sr = match state.mic.sample_rate().get_untracked() {
+        0 => 48_000,
+        rate => rate,
+    };
     let _ = start_live_armed(state, sr);
 }
 

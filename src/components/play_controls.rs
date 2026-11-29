@@ -7,6 +7,9 @@ use std::sync::Arc;
 
 /// How long a status message stays on screen.
 const TOAST_MS: i32 = 3000;
+/// How long an error stays up. Errors are longer and name a file, and three
+/// seconds was not long enough to read one.
+const ERROR_TOAST_MS: i32 = 8000;
 
 /// App-level toast display — always visible regardless of whether a file is open.
 #[component]
@@ -91,13 +94,15 @@ pub fn ToastDisplay() -> impl IntoView {
                 let shown = toast_count.fetch_add(1, Ordering::Relaxed) + 1;
                 let msg = state.status.message().get()?;
                 let count = toast_count.clone();
+                let is_info = state.status.level().get_untracked() == StatusLevel::Info;
+                let shown_for = if is_info { TOAST_MS } else { ERROR_TOAST_MS };
                 wasm_bindgen_futures::spawn_local(async move {
-                    crate::web_util::sleep_ms(TOAST_MS).await;
+                    crate::web_util::sleep_ms(shown_for).await;
                     if count.load(Ordering::Relaxed) == shown {
                         state.status.message().set(None);
                     }
                 });
-                let cls = if state.status.level().get_untracked() == StatusLevel::Info {
+                let cls = if is_info {
                     "status-toast status-toast-info"
                 } else {
                     "status-toast"
