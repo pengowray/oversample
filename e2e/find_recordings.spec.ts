@@ -520,6 +520,20 @@ test.describe("Find recordings", () => {
     await expect(near.locator('option[value="map"]')).toContainText(`${m[1]}°`);
     await expect(page.locator(".find-detail-head")).toContainText(`within 100 km of ${m[1]}°`);
 
+    // The point's country is the entry after the point. Choosing it searches the
+    // whole country, and the point stays in the menu.
+    const pointCountry = near.locator('option[value="map"] + option');
+    await expect(pointCountry).toHaveClass(/find-where-point-country/);
+    const cc = (await pointCountry.getAttribute("value"))!;
+    expect(cc).toMatch(/^[A-Z]{2}$/);
+    await near.selectOption({ value: cc });
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe(cc);
+    expect(seen.recordings.at(-1)?.searchParams.has("near")).toBe(false);
+    await expect(near).toHaveValue(cc);
+    await expect(near.locator('option[value="map"]')).toHaveCount(1);
+    await near.selectOption("map");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe(want);
+
     expect(leaflet.length).toBeGreaterThan(0);
     expect(leaflet.every((s) => s === 200 || s === 304)).toBe(true);
     expect(errors.filter((e) => /closure|dropped|panicked/i.test(e))).toEqual([]);

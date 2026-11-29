@@ -274,6 +274,19 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                 <option value="map" selected=mode == NearMode::Map>{point_label(lat, lon)}</option>
             }
         });
+        // The map point's country follows the point, so one press changes the search
+        // from round the point to the whole country. Not marked selected: the same
+        // country in the list below is.
+        let map_country = map_point.get().and_then(|(lat, lon)| {
+            let (cc, _) = crate::recording_place::country_code::country_code_at(lat, lon)?;
+            let n = list.iter().find(|(_, c)| c.cc == cc).map(|(_, c)| c.n);
+            let name = search::country_name(cc);
+            let text = match n {
+                Some(n) => format!("{name} ({})", with_commas(n)),
+                None => name.to_string(),
+            };
+            Some(view! { <option value=cc.to_string() class="find-where-point-country">{text}</option> })
+        });
         view! {
             <option value="" selected=mode == NearMode::Anywhere && current_cc.is_none()>
                 {NEAR_ANYWHERE}
@@ -282,6 +295,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             <option value="me" selected=mode == NearMode::Me>{NEAR_ME}</option>
             {file_entry}
             {map_entry}
+            {map_country}
             <option value="choose">{NEAR_MAP_CHOOSE}</option>
             {favourites}
             <optgroup label=ALL_COUNTRIES>{options}</optgroup>
