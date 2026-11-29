@@ -211,13 +211,14 @@ test("a failed save keeps the recording unsaved and says why", async ({ page }) 
   expect(await opens()).toBe(1);
 
   // Save can be pressed again after a failed save. The second message keeps
-  // its own 3 seconds: the first message's timer leaves it alone.
+  // its own 8 seconds: the first message's timer, which ends 6 seconds after
+  // the second press, leaves it alone.
   await page.waitForTimeout(2000);
   await page.locator(".badge-btn.unsaved").click();
   await expect.poll(opens).toBe(2);
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(6500);
   await expect(page.locator(".status-toast")).toHaveText(/^Recording not saved: /);
-  await expect(page.locator(".status-toast")).toHaveCount(0, { timeout: 2_500 });
+  await expect(page.locator(".status-toast")).toHaveCount(0, { timeout: 3_000 });
 });
 
 test("pressing Save twice writes one file, and Save is disabled while it runs", async ({ page }) => {
