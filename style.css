@@ -8710,7 +8710,7 @@ button.toolbar-overflow-btn {
        widening the four data columns (which spread one row's data line
        apart from the others'). */
     .find-rec-row, .find-rec-row.with-species {
-        grid-template-columns: repeat(4, auto) 1fr auto;
+        grid-template-columns: repeat(4, auto) minmax(0, 1fr) auto;
         justify-content: start;
     }
 
@@ -8732,6 +8732,18 @@ button.toolbar-overflow-btn {
     .find-rec-row .find-rec-actions {
         grid-column: -2 / -1;
         grid-row: 1;
+    }
+
+    /* The source runs on under the preview and Load buttons (which sit on the
+       first line), and is cut, with the full name in its tooltip, only when the
+       data line is still too long for the screen. */
+    .find-rec-row .find-rec-source {
+        grid-column: 5 / -1;
+        justify-self: start;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .find-rec-row .find-rec-num {

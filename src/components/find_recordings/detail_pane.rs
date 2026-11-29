@@ -132,6 +132,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             .map(|r| format!("{} kHz", (r as f64 / 1000.0).round() as i64))
             .unwrap_or_default();
         let source = search::source_label(&item.source).to_string();
+        let source_tip = source.clone();
         let detail = recordist_and_licence(&item);
         // A species with no common name: the scientific name, and its kind under it.
         let species_cell = show_species.then(|| match item.common_name() {
@@ -161,7 +162,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 <span class="find-rec-num">{length}</span>
                 <span class="find-rec-num">{rate}</span>
                 <span class="find-rec-q">{quality_label(&item.quality)}</span>
-                <a class="find-rec-source" href=item.page_url.clone() target="_blank" rel="noopener">{source}</a>
+                <a class="find-rec-source" href=item.page_url.clone() title=source_tip target="_blank" rel="noopener">{source}</a>
                 <span class="find-rec-actions">
                     {preview_btn}
                     <button
