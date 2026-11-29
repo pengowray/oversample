@@ -41,6 +41,23 @@ pub(crate) type UsbStreamMutex = Mutex<Option<UsbStreamState>>;
 /// `mic_take_recorded_samples` (rather than an inline JSON array).
 pub(crate) type RecordedMemoryMutex = Mutex<Vec<f32>>;
 
+/// Maximizes the main window when it is larger than the screen's work area
+/// (the screen less the taskbar). The window opens at 1280 x 800, which on a
+/// 1280 x 800 screen leaves the bar with Play and Record under the taskbar.
+#[cfg(desktop)]
+fn fit_window_to_screen(app: &tauri::App) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) else {
+        return;
+    };
+    let area = monitor.work_area().size;
+    if size.width > area.width || size.height > area.height {
+        let _ = window.maximize();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -75,6 +92,8 @@ pub fn run() {
             // few JNI calls, and has only been tried from this thread.
             tls::init_platform_verifier();
             app.manage(Mutex::new(xc::XcState::new(cache_root)));
+            #[cfg(desktop)]
+            fit_window_to_screen(app);
             Ok(())
         })
         // Debug builds only: run the JavaScript in OVERSAMPLE_DEV_EVAL after each page
@@ -102,6 +121,7 @@ pub fn run() {
             cmd_audio_files::read_file_bytes,
             cmd_audio_files::read_file_range,
             cmd_audio_files::read_fd_range,
+            cmd_audio_files::file_size,
             cmd_file_edit::guano_set_te,
             cmd_file_edit::file_edit_undo,
             cmd_save::save_open_dialog,

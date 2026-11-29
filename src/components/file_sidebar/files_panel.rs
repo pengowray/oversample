@@ -200,7 +200,11 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             spawn_local(async move {
                                 match load_native_file(path, state, load_id).await {
                                     Ok(()) => {}
-                                    Err(e) => log::error!("Failed to load file: {e}"),
+                                    Err(e) => {
+                                        log::error!("Failed to load {name}: {e}");
+                                        state
+                                            .show_error_toast(format!("Couldn't open {name}: {e}"));
+                                    }
                                 }
                                 state.loading_done(load_id);
                             });

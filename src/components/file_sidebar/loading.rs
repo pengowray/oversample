@@ -211,11 +211,12 @@ pub(crate) async fn load_native_wav(
                 data_size,
                 None,
             );
+            attach_native_path(state, file_index, &path);
             Ok(())
         }
         Err(e) => {
             log::info!("WAV streaming not applicable for {}: {}", name, e);
-            load_native_file(path, state, load_id).await
+            load_native_file_in_memory(path, state, load_id).await
         }
     }
 }
@@ -914,10 +915,27 @@ pub(crate) async fn read_file_bytes(file: &File) -> Result<Vec<u8>, String> {
 
 /// Generate chunk indices in expanding-ring order from a center chunk.
 /// Returns indices: center, center-1, center+1, center-2, center+2, ...
-/// Load a file from a native filesystem path (Tauri only).
-/// Reads bytes via IPC in parts, decodes in WASM, and stores the original path
-/// in FileIdentity.
+/// Load a file from a native filesystem path (Tauri only). A WAV goes through
+/// [`load_native_wav`], which streams a large one from disk; everything else
+/// is read into memory.
 pub(crate) async fn load_native_file(
+    path: String,
+    state: AppState,
+    load_id: u64,
+) -> Result<(), String> {
+    let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
+    if matches!(ext.as_str(), "wav" | "w4v") {
+        match crate::tauri_bridge::file_size(&path).await {
+            Ok(size) => return load_native_wav(path, size, state, load_id).await,
+            Err(e) => log::warn!("No size for {path}, reading it into memory: {e}"),
+        }
+    }
+    load_native_file_in_memory(path, state, load_id).await
+}
+
+/// Reads the file's bytes via IPC in parts, decodes them in WASM, and stores
+/// the original path in FileIdentity.
+async fn load_native_file_in_memory(
     path: String,
     state: AppState,
     load_id: u64,
@@ -951,22 +969,29 @@ pub(crate) async fn load_native_file(
         .saturating_sub(1);
 
     // start_identity_computation was already called inside load_named_bytes.
-    // Set the native file_path on the identity so future saves write the sidecar.
+    attach_native_path(state, file_index, &path);
+
+    Ok(())
+}
+
+/// Record that the file at `file_index` came from `path` on disk: saves then
+/// write its annotation file beside it, its hashes are computed from the file
+/// on disk when the Info panel asks for them, and an annotation file already
+/// beside it is loaded.
+fn attach_native_path(state: AppState, file_index: usize, path: &str) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
             if let Some(ref mut id) = f.identity {
-                id.file_path = Some(path.clone());
+                id.file_path = Some(path.to_string());
             }
-            // Its hashes are computed from the file on disk when the Info
-            // panel asks for them.
             f.hash_source = Some(crate::audio::streaming_source::FileHandle::TauriPath(
-                path.clone(),
+                path.to_string(),
             ));
         }
     });
 
-    // Also try loading a file-adjacent sidecar (central store was already tried
-    // by start_identity_computation, but it didn't have the path at that point).
+    // The central store was already tried by start_identity_computation, but
+    // the identity had no path then.
     let identity = state
         .library
         .files()
@@ -974,6 +999,4 @@ pub(crate) async fn load_native_file(
     if let Some(id) = identity {
         crate::opfs::load_annotations(state, file_index, id);
     }
-
-    Ok(())
 }

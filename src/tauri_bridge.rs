@@ -213,6 +213,19 @@ pub async fn read_whole_file(path: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Size in bytes of a native file (the `file_size` command).
+pub async fn file_size(path: &str) -> Result<u64, String> {
+    #[derive(serde::Serialize)]
+    struct Args<'a> {
+        path: &'a str,
+    }
+    let args = serde_wasm_bindgen::to_value(&Args { path })
+        .map_err(|e| format!("Failed to serialize 'file_size' args: {e:?}"))?;
+    // A JS number: exact for any size a file can have here.
+    let size: f64 = tauri_invoke_typed("file_size", &args).await?;
+    Ok(size as u64)
+}
+
 /// Read a byte range from a native file via Tauri IPC.
 ///
 /// Returns the raw bytes for the range `[offset, offset + length)`, or fewer at

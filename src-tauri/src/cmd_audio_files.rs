@@ -30,6 +30,14 @@ pub fn read_file_range(
     Ok(tauri::ipc::Response::new(buf))
 }
 
+/// Size in bytes of the file at `path`.
+#[tauri::command]
+pub fn file_size(path: String) -> Result<u64, String> {
+    std::fs::metadata(&path)
+        .map(|m| m.len())
+        .map_err(|e| format!("Failed to read '{}': {}", path, e))
+}
+
 /// Largest range [`read_fd_range`] reads in one call.
 const MAX_FD_READ: u64 = 64 * 1024 * 1024;
 
