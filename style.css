@@ -8245,12 +8245,28 @@ button.toolbar-overflow-btn {
     font-variant-numeric: tabular-nums;
 }
 
-/* The loading row's button: disabled like the others, but at full strength so it
-   reads as busy rather than unavailable. */
+/* Load is the row's main action: the app's primary button colours
+   (.add-files-btn.primary-btn, also the map's "Use this location"). The fill is
+   dark enough that a column of them does not crowd the table; preview, sort
+   headings and stars stay grey. */
+.find-rec-load {
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+
+.find-rec-load:hover:not(:disabled) {
+    background: #354a85;
+    border-color: #4a5fa0;
+    color: #fff;
+}
+
+/* The loading row's button: disabled like the others, but at full strength with a
+   lighter edge, so it reads as busy rather than unavailable. */
 .find-rec-load.busy:disabled {
     opacity: 1;
-    color: #e8e8e8;
-    border-color: #4a8a5a;
+    color: #e6ecff;
+    border-color: #7088d0;
 }
 
 /* A turning ring: a load or preview of unknown length. With reduced motion it stands
