@@ -336,6 +336,95 @@ test.describe("Find recordings", () => {
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.has("sort")).toBe(false);
   });
 
+  test("near me within the whole country sends country and no point", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["geolocation"]);
+    // Sydney.
+    await context.setGeolocation({ latitude: -33.87, longitude: 151.21 });
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
+    await page.locator("label", { hasText: "Near" }).locator("select").selectOption("me");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
+    const within = page.locator("label", { hasText: "within" }).locator("select");
+    await expect(within.locator('option[value="country"]')).toHaveText("Australia");
+    await within.selectOption("country");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("AU");
+    for (const list of [seen.recordings, seen.species, seen.facets]) {
+      expect(list.at(-1)?.searchParams.has("near")).toBe(false);
+      expect(list.at(-1)?.searchParams.has("km")).toBe(false);
+      expect(list.at(-1)?.searchParams.get("country")).toBe("AU");
+    }
+    // The Country menu shows the country and cannot be changed while Near sets it.
+    const country = page.locator("label", { hasText: "Country" }).locator("select");
+    await expect(country).toBeDisabled();
+    await expect(country).toHaveValue("AU");
+    // No distances: the Distance heading and the nearest-first order are gone.
+    await expect(page.locator(".find-rec-head .find-sort", { hasText: "Distance" })).toHaveCount(0);
+    await expect(page.locator(".find-detail-head")).toContainText("in Australia");
+    // A distance again: the point is sent and the Country menu is free.
+    await within.selectOption("100");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
+    expect(seen.recordings.at(-1)?.searchParams.has("country")).toBe(false);
+    await expect(country).toBeEnabled();
+    await expect(country).toHaveValue("");
+  });
+
+  test("a point chosen on the map is sent; Escape closes only the map", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    page.on("pageerror", (e) => errors.push(String(e)));
+    const leaflet: number[] = [];
+    page.on("response", (r) => {
+      if (r.url().includes("leaflet-1.9.4")) leaflet.push(r.status());
+    });
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
+    const near = page.locator("label", { hasText: "Near" }).locator("select");
+    const dialog = page.locator(".map-pick-dialog");
+
+    // Opened and cancelled twice, by Escape and by Cancel: the Near menu goes back to
+    // Anywhere and the Find recordings dialog stays open.
+    for (const close of ["Escape", "Cancel"]) {
+      await near.selectOption("choose");
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator(".leaflet-container")).toBeVisible({ timeout: 15_000 });
+      if (close === "Escape") await page.keyboard.press("Escape");
+      else await dialog.locator("button", { hasText: "Cancel" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator(".find-modal")).toBeVisible();
+      await expect(near).toHaveValue("");
+    }
+
+    await near.selectOption("choose");
+    const map = dialog.locator(".map-pick-map");
+    await expect(dialog.locator(".leaflet-container")).toBeVisible({ timeout: 15_000 });
+    const box = (await map.boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.4);
+    const line = dialog.locator(".map-pick-point");
+    await expect(line).toHaveClass(/chosen/);
+    // "France · 48.9° N, 2.4° E · within 100 km" gives "48.9,2.4".
+    const m = (await line.textContent())!.match(/([\d.]+)°\s([NS]),\s([\d.]+)°\s([EW])/)!;
+    const lat = (m[2] === "S" ? "-" : "") + m[1];
+    const lon = (m[4] === "W" ? "-" : "") + m[3];
+    const want = `${Number(lat).toFixed(1)},${Number(lon).toFixed(1)}`;
+    await dialog.locator("button", { hasText: "Use this location" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe(want);
+    await expect(near).toHaveValue("map");
+    await expect(near.locator('option[value="map"]')).toContainText(`${m[1]}°`);
+    await expect(page.locator(".find-detail-head")).toContainText(`within 100 km of ${m[1]}°`);
+
+    expect(leaflet.length).toBeGreaterThan(0);
+    expect(leaflet.every((s) => s === 200 || s === 304)).toBe(true);
+    expect(errors.filter((e) => /closure|dropped|panicked/i.test(e))).toEqual([]);
+  });
+
   test("an older server gets no sort or sample-rate parameters", async ({ page }) => {
     const seen = await stubSearch(page, { modern: false });
     await openDialog(page);

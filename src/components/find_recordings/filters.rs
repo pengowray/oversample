@@ -5,42 +5,55 @@ use oversample_core::erased_sort::SortErased;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::components::map_pick::{self, MapPick};
 use crate::search_client::{self as search, GROUPS, MIN_RATES, RADII_KM};
 
 use super::model::{open_file_point, Find, NearMode};
 use super::text::*;
 
 impl Find {
-    pub fn set_near_mode(self, mode: NearMode) {
+    /// Sets the Near filter. For "Current recording", Err gives why the open recording
+    /// has no point; Near is then Anywhere.
+    pub fn set_near_mode(self, mode: NearMode) -> Result<(), &'static str> {
         let Find {
             state,
             error,
             near_mode,
-            near_point,
+            map_point,
             locating,
             ..
         } = self;
         error.set(None);
         near_mode.set(mode);
         match mode {
-            NearMode::Anywhere => near_point.set(None),
+            NearMode::Anywhere => self.clear_point(),
             NearMode::File => match open_file_point(state) {
-                Ok((lat, lon)) => near_point.set(Some(search::round_point(lat, lon))),
-                Err(_) => {
+                Ok((lat, lon)) => self.set_point(lat, lon),
+                Err(why) => {
                     near_mode.set(NearMode::Anywhere);
-                    near_point.set(None);
+                    self.clear_point();
+                    return Err(why);
+                }
+            },
+            NearMode::Map => match map_point.get_untracked() {
+                Some((lat, lon)) => self.set_point(lat, lon),
+                None => {
+                    near_mode.set(NearMode::Anywhere);
+                    self.clear_point();
                 }
             },
             NearMode::Me => {
-                near_point.set(None);
+                self.clear_point();
                 locating.set(true);
                 spawn_local(async move {
                     let result = crate::device_location::ask(state).await;
                     locating.try_set(false);
+                    // Another Near choice made while locating stands.
+                    if near_mode.try_get_untracked() != Some(NearMode::Me) {
+                        return;
+                    }
                     match result {
-                        Ok((lat, lon)) => {
-                            near_point.try_set(Some(search::round_point(lat, lon)));
-                        }
+                        Ok((lat, lon)) => self.set_point(lat, lon),
                         Err(e) => {
                             near_mode.try_set(NearMode::Anywhere);
                             let msg = match e {
@@ -57,7 +70,35 @@ impl Find {
                 });
             }
         }
+        Ok(())
     }
+
+    /// A point chosen on the map, already rounded.
+    pub fn use_map_point(self, p: (f64, f64)) {
+        self.map_open.set(false);
+        self.map_point.set(Some(p));
+        let _ = self.set_near_mode(NearMode::Map);
+    }
+}
+
+/// The Near menu's value for a mode.
+fn near_value(mode: NearMode) -> &'static str {
+    match mode {
+        NearMode::Anywhere => "",
+        NearMode::Me => "me",
+        NearMode::File => "file",
+        NearMode::Map => "map",
+    }
+}
+
+/// The Near menu entry for a map point: "Australia · 33.9° S, 151.2° E", or
+/// "At sea · 40.0° N, 30.0° W".
+pub(super) fn point_label(lat: f64, lon: f64) -> String {
+    // Named as the map's own line under it names the point.
+    let place = crate::recording_place::country_code::country_at(lat, lon)
+        .map(|c| c.name)
+        .unwrap_or(map_pick::AT_SEA);
+    format!("{place} \u{b7} {}", map_pick::format_lat_lon(lat, lon))
 }
 
 pub(super) fn filters(f: Find) -> impl IntoView {
@@ -66,11 +107,17 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         group,
         country,
         near_mode,
+        near_point,
+        point_cc,
+        map_point,
         km,
+        whole_country,
         min_smp,
         facets,
         locating,
+        map_open,
         supports_sort,
+        scope_cc,
         ..
     } = f;
 
@@ -101,20 +148,26 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         }
     };
 
+    // Named by `country_name`, as the map and the rest of the dialog name them, not by
+    // the server's names (which differ for a few, such as Cabo Verde).
     let country_menu = move || {
-        let mut list = facets.get().map(|f| f.countries).unwrap_or_default();
-        list.sort_erased_by(|a, b| a.name.cmp(&b.name));
-        let current = country.get();
+        let list = facets.get().map(|f| f.countries).unwrap_or_default();
+        let mut list: Vec<_> = list
+            .into_iter()
+            .map(|c| (search::country_name(&c.cc), c))
+            .collect();
+        list.sort_erased_by(|a, b| a.0.cmp(&b.0));
+        let current = scope_cc.get().map(str::to_string).or_else(|| country.get());
         let mut options: Vec<_> = list
             .iter()
-            .map(|c| {
-                let text = format!("{} ({})", c.name, with_commas(c.n));
+            .map(|(name, c)| {
+                let text = format!("{name} ({})", with_commas(c.n));
                 let is = current.as_deref() == Some(c.cc.as_str());
                 view! { <option value=c.cc.clone() selected=is>{text}</option> }
             })
             .collect();
         if let Some(cur) = current.clone() {
-            if !list.iter().any(|c| c.cc == cur) {
+            if !list.iter().any(|(_, c)| c.cc == cur) {
                 let name = crate::search_client::country_name(&cur);
                 options.insert(
                     0,
@@ -155,6 +208,25 @@ pub(super) fn filters(f: Find) -> impl IntoView {
     };
 
     let file_point = Memo::new(move |_| open_file_point(state));
+    let near_el = NodeRef::<leptos::html::Select>::new();
+    // The Near menu shows the mode again (after "Choose a location…", which is not a
+    // mode, or a cancelled map).
+    let reset_near_menu = move || {
+        if let Some(el) = near_el.get_untracked() {
+            el.set_value(near_value(near_mode.get_untracked()));
+        }
+    };
+    // After the next frame, so a map entry added by the pick is in the menu.
+    let close_map = move |picked: Option<(f64, f64)>| {
+        match picked {
+            Some(p) => f.use_map_point(p),
+            None => map_open.set(false),
+        }
+        request_animation_frame(reset_near_menu);
+    };
+    // The "within" menu's country entry: the point's country, or "Whole country"
+    // (disabled) at sea, where the place has no code, or while locating.
+    let scope_name = Memo::new(move |_| point_cc.get().map(search::country_name));
 
     view! {
         <div class="find-filters">
@@ -167,10 +239,15 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             </label>
             <label>
                 "Country "
-                <select class="xc-select" on:change=move |ev| {
-                    let v = event_target_value(&ev);
-                    country.set((!v.is_empty()).then_some(v));
-                }>{country_menu}</select>
+                <select
+                    class="xc-select"
+                    disabled=move || scope_cc.get().is_some()
+                    title=move || scope_cc.get().map(|_| COUNTRY_SET_BY_NEAR)
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        country.set((!v.is_empty()).then_some(v));
+                    }
+                >{country_menu}</select>
             </label>
             // Before Near, whose radius menu comes and goes beside it.
             {move || (supports_sort.get() || min_smp.get().is_some()).then(|| view! {
@@ -181,15 +258,22 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                     }>{rate_menu}</select>
                 </label>
             })}
+            // Near and its distance wrap to a new line together.
+            <span class="find-near-group">
             <label>
                 "Near "
-                <select class="xc-select" on:change=move |ev| {
+                <select class="xc-select find-near-select" node_ref=near_el on:change=move |ev| {
                     let mode = match event_target_value(&ev).as_str() {
                         "me" => NearMode::Me,
                         "file" => NearMode::File,
+                        "map" => NearMode::Map,
+                        "choose" => {
+                            map_open.set(true);
+                            return;
+                        }
                         _ => NearMode::Anywhere,
                     };
-                    f.set_near_mode(mode);
+                    let _ = f.set_near_mode(mode);
                 }>
                     <option value="" selected=move || near_mode.get() == NearMode::Anywhere>{NEAR_ANYWHERE}</option>
                     <option value="me" selected=move || near_mode.get() == NearMode::Me>{NEAR_ME}</option>
@@ -203,23 +287,53 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                             Err(why) => why,
                         }}
                     </option>
+                    {move || map_point.get().map(|(lat, lon)| view! {
+                        <option value="map" selected=move || near_mode.get() == NearMode::Map>
+                            {point_label(lat, lon)}
+                        </option>
+                    })}
+                    <option value="choose">{NEAR_MAP_CHOOSE}</option>
                 </select>
             </label>
+            {move || map_open.get().then(|| {
+                let initial = near_point.get_untracked().or(map_point.get_untracked());
+                let radius = (scope_cc.get_untracked().is_none()).then(|| km.get_untracked());
+                view! {
+                    <MapPick
+                        initial=initial
+                        km=radius
+                        on_pick=move |p| close_map(Some(p))
+                        on_cancel=move |_| close_map(None)
+                    />
+                }
+            })}
             {move || (near_mode.get() != NearMode::Anywhere).then(|| view! {
                 <label>
                     "within "
                     <select class="xc-select" on:change=move |ev| {
-                        if let Ok(v) = event_target_value(&ev).parse::<u32>() {
+                        let v = event_target_value(&ev);
+                        if v == "country" {
+                            whole_country.set(true);
+                        } else if let Ok(v) = v.parse::<u32>() {
+                            whole_country.set(false);
                             km.set(v);
                         }
                     }>
                         {RADII_KM.iter().map(|r| view! {
-                            <option value=r.to_string() selected=move || km.get() == *r>{format!("{r} km")}</option>
+                            <option value=r.to_string() selected=move || scope_cc.get().is_none() && km.get() == *r>{format!("{r} km")}</option>
                         }).collect::<Vec<_>>()}
+                        <option
+                            value="country"
+                            disabled=move || scope_name.get().is_none()
+                            selected=move || scope_cc.get().is_some()
+                        >
+                            {move || scope_name.get().unwrap_or_else(|| WHOLE_COUNTRY.to_string())}
+                        </option>
                     </select>
                 </label>
             })}
             {move || locating.get().then(|| view! { <span class="find-locating">{LOCATING}</span> })}
+            </span>
         </div>
     }
 }

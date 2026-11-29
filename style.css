@@ -7794,6 +7794,14 @@ button.toolbar-overflow-btn {
     font-size: 12px;
 }
 
+/* Near, "within" and "Finding your location…" wrap together, so "within" never
+   starts a line on its own. */
+.find-near-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px 14px;
+}
+
 .find-body {
     flex: 1;
     min-height: 0;

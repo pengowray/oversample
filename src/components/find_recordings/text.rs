@@ -18,6 +18,12 @@ pub(super) const NEAR_FILE: &str = "Current recording";
 pub(super) const NEAR_FILE_NO_LOCATION: &str = "Current recording (no GPS location)";
 pub(super) const NEAR_FILE_NONE_OPEN: &str = "Current recording (no recording open)";
 pub(super) const LOCATING: &str = "Finding your location\u{2026}";
+/// The last Near entry, which opens the map ("Choose a location", as the map's title).
+pub(super) const NEAR_MAP_CHOOSE: &str = "Choose a location\u{2026}";
+/// The "within" entry for the point's whole country when the point has no country.
+pub(super) const WHOLE_COUNTRY: &str = "Whole country";
+/// Tooltip of the Country menu while "within <country>" sets it.
+pub(super) const COUNTRY_SET_BY_NEAR: &str = "Set by Near. To choose a country, set Near to Anywhere or choose a distance in \u{201C}within\u{201D}.";
 pub(super) const UNAVAILABLE: &str =
     "Species search is unavailable: the search server cannot be reached or is out of date.";
 pub(super) const INDEXING: &str =

@@ -17,13 +17,16 @@ pub const RADII_KM: [u32; 5] = [25, 50, 100, 250, 500];
 pub const DEFAULT_KM: u32 = 100;
 
 /// Groups the search knows, in menu order, with their menu labels.
-pub const GROUPS: [(&str, &str); 7] = [
+/// The Group menu leaves out groups the server's facets do not list, so a group the
+/// server does not have yet (marine mammals before the server update) stays hidden.
+pub const GROUPS: [(&str, &str); 8] = [
     ("bats", "Bats"),
     ("birds", "Birds"),
     ("frogs", "Frogs"),
     ("grasshoppers", "Grasshoppers"),
     ("insects", "Other insects"),
     ("land mammals", "Land mammals"),
+    ("marine mammals", "Marine mammals"),
     ("other", "Other animals"),
 ];
 
@@ -97,6 +100,23 @@ impl RecSort {
             RecSort::RateHigh => Some("rate_high"),
             RecSort::RateLow => Some("rate_low"),
         }
+    }
+
+    /// The order for a `sort` parameter; [`RecSort::Default`] for anything else.
+    pub fn from_param(p: &str) -> RecSort {
+        [
+            RecSort::Best,
+            RecSort::Nearest,
+            RecSort::Newest,
+            RecSort::Oldest,
+            RecSort::Longest,
+            RecSort::Shortest,
+            RecSort::RateHigh,
+            RecSort::RateLow,
+        ]
+        .into_iter()
+        .find(|s| s.param() == Some(p))
+        .unwrap_or_default()
     }
 
     /// The order the server applies: [`RecSort::Default`] resolved.
@@ -480,10 +500,14 @@ pub async fn facets(filter: &Filter) -> Result<Facets, SearchError> {
     get(&url).await
 }
 
-/// The English name of an ISO country code, from the browser's `Intl.DisplayNames`;
-/// the code itself if the browser has no name for it.
+/// The English name of an ISO country code: the name the location map shows
+/// (`recording_place::country_code`), so the menus and the map agree; else the
+/// browser's `Intl.DisplayNames`; else the code itself.
 pub fn country_name(code: &str) -> String {
     use wasm_bindgen::JsValue;
+    if let Some(name) = crate::recording_place::country_code::name_of_code(code) {
+        return name.to_string();
+    }
     let name = (|| {
         let intl = js_sys::Reflect::get(&js_sys::global(), &"Intl".into()).ok()?;
         let ctor: js_sys::Function = wasm_bindgen::JsCast::dyn_into(

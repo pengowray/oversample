@@ -347,6 +347,36 @@ fn territory(ne_name: &str, lat: f64, lon: f64) -> Option<CountryAt> {
     }
 }
 
+/// The territories [`territory`] finds, by code, for [`name_of_code`].
+const TERRITORY_NAMES: &[(&str, &str)] = &[
+    ("GF", "French Guiana"),
+    ("GP", "Guadeloupe"),
+    ("MQ", "Martinique"),
+    ("RE", "Réunion"),
+    ("YT", "Mayotte"),
+    ("SJ", "Svalbard and Jan Mayen"),
+    ("BQ", "Caribbean Netherlands"),
+    ("CC", "Cocos (Keeling) Islands"),
+];
+
+/// The English name for an ISO alpha-2 code, as [`country_at`] names the
+/// place, so a code shown in a menu and the same country on the map read
+/// alike. Where outlines share a code (Australia and the Ashmore and Cartier
+/// Islands), the outline named like the country wins. None for a code with
+/// no outline.
+pub fn name_of_code(code: &str) -> Option<&'static str> {
+    if let Some(&(_, name)) = TERRITORY_NAMES.iter().find(|(c, _)| *c == code) {
+        return Some(name);
+    }
+    let mut rows = TABLE.iter().filter(|(_, c, _)| *c == Some(code));
+    let first = rows.clone().next()?;
+    Some(
+        rows.find(|(ne, _, name)| ne == name)
+            .unwrap_or(first)
+            .2,
+    )
+}
+
 /// The English name for an outline's Natural Earth name, and its code.
 fn row(ne_name: &str) -> Option<CountryAt> {
     TABLE
@@ -430,6 +460,21 @@ mod tests {
         assert_eq!(code(52.37, 4.9), Some("NL"));
         assert_eq!(code(-10.49, 105.62), Some("CX"));
         assert_eq!(code(-12.18, 96.83), Some("CC"));
+    }
+
+    #[test]
+    fn names_of_codes() {
+        assert_eq!(name_of_code("AU"), Some("Australia"));
+        assert_eq!(name_of_code("CY"), Some("Cyprus"));
+        assert_eq!(name_of_code("SO"), Some("Somalia"));
+        assert_eq!(name_of_code("GB"), Some("United Kingdom"));
+        assert_eq!(name_of_code("CV"), Some("Cape Verde"));
+        assert_eq!(name_of_code("ZZ"), None);
+        // A territory has the name the map gives it.
+        for (lat, lon) in [(4.93, -52.33), (-21.1, 55.5), (78.22, 15.65), (-12.18, 96.83)] {
+            let (code, name) = country_code_at(lat, lon).unwrap();
+            assert_eq!(name_of_code(code), Some(name), "{code}");
+        }
     }
 
     #[test]

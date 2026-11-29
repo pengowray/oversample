@@ -20,6 +20,8 @@ pub(super) enum NearMode {
     Anywhere,
     Me,
     File,
+    /// A point chosen on the map (`Find::map_point`).
+    Map,
 }
 
 /// Xeno-canto files soundscapes (recordings of a place, with no single target
@@ -64,7 +66,10 @@ pub(super) struct Memory {
     pub country: Option<String>,
     pub near_mode: NearMode,
     pub near_point: Option<(f64, f64)>,
+    pub point_cc: Option<&'static str>,
+    pub map_point: Option<(f64, f64)>,
     pub km: u32,
+    pub whole_country: bool,
     pub min_smp: Option<u32>,
     pub rec_sort: RecSort,
     pub species_sort: SpeciesSort,
@@ -297,7 +302,16 @@ pub(super) struct Find {
     /// The point Near searches round: the device's or the open file's position, rounded.
     /// None while locating, and with Near set to Anywhere.
     pub near_point: RwSignal<Option<(f64, f64)>>,
+    /// The ISO code of the country `near_point` is in, found from the exact position
+    /// (a rounded point near a border can fall in the next country). None at sea.
+    pub point_cc: RwSignal<Option<&'static str>>,
+    /// The last point chosen on the map, kept so the Near menu can offer it again
+    /// after another choice.
+    pub map_point: RwSignal<Option<(f64, f64)>>,
     pub km: RwSignal<u32>,
+    /// "within <country>": search the whole country `point_cc` instead of `km` round
+    /// the point. Has no effect while `point_cc` is None.
+    pub whole_country: RwSignal<bool>,
     pub min_smp: RwSignal<Option<u32>>,
     pub rec_sort: RwSignal<RecSort>,
     pub species_sort: RwSignal<SpeciesSort>,
@@ -309,6 +323,8 @@ pub(super) struct Find {
     pub status: RwSignal<BTreeMap<String, String>>,
     pub error: RwSignal<Option<String>>,
     pub locating: RwSignal<bool>,
+    /// The location map is open.
+    pub map_open: RwSignal<bool>,
     /// Bumped by "Try again" to repeat the requests after the server was unavailable.
     pub retry: RwSignal<u32>,
 
@@ -338,6 +354,9 @@ pub(super) struct Find {
     pub species_el: NodeRef<html::Div>,
     pub detail_el: NodeRef<html::Div>,
 
+    /// The country searched instead of a distance ("within <country>"), while it is
+    /// in force.
+    pub scope_cc: Memo<Option<&'static str>>,
     /// The filters as sent to the server.
     pub filter: Memo<Filter>,
     /// Servers before the sample-rate filter refuse `sort` and `min_smp`; their facets
@@ -349,9 +368,32 @@ pub(super) struct Find {
 }
 
 impl Find {
-    /// Whether the Near filter is on and has its point.
+    /// Whether the Near filter is on with a distance and has its point.
     pub fn near_on(self) -> bool {
         self.filter.with(|f| f.near.is_some())
+    }
+
+    /// Near is on but has no point yet (still finding the device's location), so
+    /// there is nothing to search.
+    pub fn waiting_for_point(self) -> bool {
+        self.near_mode.get() != NearMode::Anywhere && self.near_point.with(Option::is_none)
+    }
+
+    /// Sets the Near point from an exact position: the point is rounded, and the
+    /// country is found from the exact position. A point with no country ends
+    /// "within <country>".
+    pub fn set_point(self, lat: f64, lon: f64) {
+        let cc = crate::recording_place::country_code::country_code_at(lat, lon).map(|(c, _)| c);
+        self.near_point.try_set(Some(crate::search_client::round_point(lat, lon)));
+        self.point_cc.try_set(cc);
+        if cc.is_none() {
+            self.whole_country.try_set(false);
+        }
+    }
+
+    pub fn clear_point(self) {
+        self.near_point.set(None);
+        self.point_cc.set(None);
     }
 
     pub fn close(self) {
@@ -369,7 +411,8 @@ impl Find {
         self.country.set(None);
         self.min_smp.set(None);
         self.near_mode.set(NearMode::Anywhere);
-        self.near_point.set(None);
+        self.clear_point();
+        self.whole_country.set(false);
     }
 
     pub fn open_xc_browser(self) {

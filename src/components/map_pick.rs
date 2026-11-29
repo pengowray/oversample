@@ -28,7 +28,7 @@ use crate::search_client::round_point;
 
 const TITLE: &str = "Choose a location";
 const PROMPT: &str = "Click or tap the map to choose a location";
-const AT_SEA: &str = "At sea";
+pub const AT_SEA: &str = "At sea";
 const USE: &str = "Use this location";
 const CANCEL: &str = "Cancel";
 const LOADING: &str = "Loading map\u{2026}";
@@ -253,8 +253,8 @@ pub fn MapPick(
             if let Some(root) = root_ref.get() {
                 let _ = root.add_event_listener_with_callback("keydown", &f);
                 // Focus inside the dialog, so these keys reach this listener.
-                // Tab then reaches the map (arrow keys pan, Enter chooses its
-                // middle) and the buttons.
+                // Tab then reaches the map (arrow keys pan, + and - zoom) and
+                // the buttons.
                 let _ = root.focus();
             }
         }

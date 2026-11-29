@@ -46,7 +46,7 @@ use crate::web_util::sleep_ms;
 
 pub use model::open_with_search;
 use model::{
-    detect_link, narrow_screen, near_end, open_file_point, Availability, Find, Memory, NearMode,
+    detect_link, narrow_screen, near_end, Availability, Find, Memory, NearMode,
     Pages, Selected, MEMORY, NEXT_QUERY,
 };
 use preview::{silence_preview, Preview, PreviewState, PREVIEW_AUDIO};
@@ -214,7 +214,10 @@ pub fn FindRecordings() -> impl IntoView {
             .unwrap_or(NearMode::Anywhere),
     );
     let near_point = RwSignal::new(memory.as_ref().and_then(|m| m.near_point));
+    let point_cc = RwSignal::new(memory.as_ref().and_then(|m| m.point_cc));
+    let map_point = RwSignal::new(memory.as_ref().and_then(|m| m.map_point));
     let km = RwSignal::new(memory.as_ref().map(|m| m.km).unwrap_or(DEFAULT_KM));
+    let whole_country = RwSignal::new(memory.as_ref().is_some_and(|m| m.whole_country));
     let min_smp = RwSignal::new(memory.as_ref().and_then(|m| m.min_smp));
     let rec_sort = RwSignal::new(memory.as_ref().map(|m| m.rec_sort).unwrap_or_default());
     let species_sort = RwSignal::new(memory.as_ref().map(|m| m.species_sort).unwrap_or_default());
@@ -225,28 +228,25 @@ pub fn FindRecordings() -> impl IntoView {
             .unwrap_or(Selected::All),
     );
 
-    // "Current recording" from the last time the dialog was open may be another file
-    // now: take its position again, or go back to Anywhere if it has none.
-    if near_mode.get_untracked() == NearMode::File {
-        match open_file_point(state) {
-            Ok((lat, lon)) => near_point.set(Some(search::round_point(lat, lon))),
-            Err(_) => {
-                near_mode.set(NearMode::Anywhere);
-                near_point.set(None);
-            }
+    // "within <country>" sends the point's country in place of the point and distance.
+    let scope_cc = Memo::new(move |_| {
+        (near_mode.get() != NearMode::Anywhere && whole_country.get())
+            .then(|| point_cc.get())
+            .flatten()
+    });
+    let filter = Memo::new(move |_| {
+        let scope = scope_cc.get();
+        Filter {
+            group: group.get(),
+            country: scope.map(str::to_string).or_else(|| country.get()),
+            near: if near_mode.get() == NearMode::Anywhere || scope.is_some() {
+                None
+            } else {
+                near_point.get()
+            },
+            km: km.get(),
+            min_smp: min_smp.get(),
         }
-    }
-
-    let filter = Memo::new(move |_| Filter {
-        group: group.get(),
-        country: country.get(),
-        near: if near_mode.get() == NearMode::Anywhere {
-            None
-        } else {
-            near_point.get()
-        },
-        km: km.get(),
-        min_smp: min_smp.get(),
     });
     let facets: RwSignal<Option<Facets>> = RwSignal::new(None);
     let supports_sort =
@@ -275,7 +275,10 @@ pub fn FindRecordings() -> impl IntoView {
         country,
         near_mode,
         near_point,
+        point_cc,
+        map_point,
         km,
+        whole_country,
         min_smp,
         rec_sort,
         species_sort,
@@ -285,6 +288,7 @@ pub fn FindRecordings() -> impl IntoView {
         status: RwSignal::new(BTreeMap::new()),
         error: RwSignal::new(None),
         locating: RwSignal::new(false),
+        map_open: RwSignal::new(false),
         retry: RwSignal::new(0),
         species: Pages::<SpeciesHit>::new(),
         species_approx: RwSignal::new(false),
@@ -299,11 +303,18 @@ pub fn FindRecordings() -> impl IntoView {
         preview: RwSignal::new(None::<Preview>),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
+        scope_cc,
         filter,
         supports_sort,
         species_sort_sent,
         rec_sort_sent,
     };
+
+    // "Current recording" from the last time the dialog was open may be another file
+    // now: take its position again, or go back to Anywhere if it has none.
+    if near_mode.get_untracked() == NearMode::File {
+        let _ = f.set_near_mode(NearMode::File);
+    }
     let Find {
         show_detail,
         availability,
@@ -351,7 +362,10 @@ pub fn FindRecordings() -> impl IntoView {
             country: country.get(),
             near_mode: near_mode.get(),
             near_point: near_point.get(),
+            point_cc: point_cc.get(),
+            map_point: map_point.get(),
             km: km.get(),
+            whole_country: whole_country.get(),
             min_smp: min_smp.get(),
             rec_sort: rec_sort.get(),
             species_sort: species_sort.get(),
@@ -372,7 +386,7 @@ pub fn FindRecordings() -> impl IntoView {
         let flt = filter.get();
         let sort = species_sort_sent.get();
         // Near with no point yet (still locating) has nothing to search.
-        if near_mode.get() != NearMode::Anywhere && flt.near.is_none() {
+        if f.waiting_for_point() {
             return;
         }
         let my = species.start();
@@ -450,7 +464,7 @@ pub fn FindRecordings() -> impl IntoView {
         let key = sel.species_key();
         // Near with no point yet (still locating): wait. Tracked, so that going back to
         // Anywhere (location refused) asks again; the filter does not change then.
-        if near_mode.get() != NearMode::Anywhere && flt.near.is_none() {
+        if f.waiting_for_point() {
             return;
         }
         if let Some(el) = detail_el.get_untracked() {

@@ -234,10 +234,11 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         if let Some(r) = f.min_smp {
             s.push_str(&format!(" at {}", rate_label(r)));
         }
-        if f.near.is_some() {
+        if let Some((lat, lon)) = f.near {
             let whom = match near_mode.get() {
-                NearMode::Me => "you",
-                _ => "the current recording",
+                NearMode::Me => "you".to_string(),
+                NearMode::Map => crate::components::map_pick::format_lat_lon(lat, lon),
+                _ => "the current recording".to_string(),
             };
             s.push_str(&format!(" within {} km of {whom}", f.km));
         }

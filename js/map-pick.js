@@ -263,17 +263,6 @@
             map.on('zoomend moveend', function () { placeLabels(st); });
             placeLabels(st);
 
-            // Enter chooses the middle of the map, so the map can be used
-            // from the keyboard (arrow keys pan, + and - zoom).
-            st.onKey = function (ev) {
-                if (ev.key === 'Enter' && ev.target === el) {
-                    var c = map.getCenter();
-                    onClick(c.lat, wrapLon(c.lng));
-                    ev.preventDefault();
-                }
-            };
-            el.addEventListener('keydown', st.onKey);
-
             // The country name beside the mouse pointer. Pointer events, not
             // Leaflet's mousemove, so a tap on a touch screen (which also
             // sends mouse events) does not leave a name on screen.
@@ -336,7 +325,6 @@
         var st = el && el._mapPick;
         if (!st) return;
         if (st.resize) st.resize.disconnect();
-        if (st.onKey) el.removeEventListener('keydown', st.onKey);
         el.removeEventListener('pointermove', st.onPointerMove);
         el.removeEventListener('pointerdown', st.onPointerMove);
         el.removeEventListener('pointerleave', st.onPointerLeave);
