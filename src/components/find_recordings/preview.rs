@@ -207,6 +207,10 @@ pub(super) struct Preview {
     /// The pitch shift factor ("÷16"): from the sample rate, as the main player's
     /// automatic factor.
     pub ps_factor: f64,
+    /// Whether the bar offers the modes: a downloaded preview of an ultrasonic file.
+    /// A bat recording of unknown rate that turns out to be below
+    /// [`ULTRASONIC_SMP`] plays 1:1 with no choice, as a streamed one does.
+    pub modes: bool,
 }
 
 /// A downloaded preview's Web Audio stream: where in the recording it started.
@@ -626,6 +630,7 @@ impl Find {
             ps_factor: preview_download::ps_factor_for(
                 item.smp.unwrap_or(preview_download::ASSUMED_BAT_SMP),
             ),
+            modes: engine == Engine::Download,
         }));
         match engine {
             Engine::Stream => {

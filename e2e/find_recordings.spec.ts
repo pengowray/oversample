@@ -1018,7 +1018,10 @@ test.describe("Find recordings", () => {
 
     // Time expansion from the mode buttons: it goes on from the playhead, and the
     // choice is kept for the next ultrasonic preview.
-    await page.waitForTimeout(300);
+    // Once the playhead has moved (0.2 s of 2 s).
+    await expect
+      .poll(() => bar.locator(".find-playhead").evaluate((el) => parseFloat(el.style.left || "0")))
+      .toBeGreaterThan(10);
     await bar.locator('.find-player-mode[data-mode="te"]').click();
     await expect(bar).toHaveAttribute("data-mode", "te");
     info = await findPreview(page);
@@ -1067,6 +1070,24 @@ test.describe("Find recordings", () => {
     await expect
       .poll(() => page.evaluate(() => (window as any).__oversample_test().isPlaying))
       .toBe(false);
+  });
+
+  test("a bat recording of unknown rate that is not ultrasonic plays 1:1", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    const item = { ...recording(0), id: "xc:300004", smp: null, len_s: 2 };
+    await stubUltrasonic(page, [item], burstWav(2, 48000, 3000));
+    await openDialog(page);
+    // Bats, so a recording with no rate is downloaded.
+    await page.locator("label", { hasText: "Group" }).locator("select").selectOption("bats");
+    await page.locator(".find-rec-row .find-rec-preview").click();
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-engine", "download");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    await expect(bar).toHaveAttribute("data-mode", "normal");
+    await expect(bar.locator(".find-player-modes")).toHaveCount(0);
+    expect(await findPreview(page)).toMatchObject({ mode: "normal", factor: 1 });
+    // The mode for ultrasonic previews is left as it was.
+    expect(await page.evaluate(() => localStorage.getItem("oversample_find_preview_mode"))).toBeNull();
   });
 
   test("an ultrasonic recording too large to download says so; Load still works", async ({

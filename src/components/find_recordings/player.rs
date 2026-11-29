@@ -376,6 +376,7 @@ fn preview_player(f: Find) -> impl IntoView {
     let state = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.state)));
     let engine = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.engine)));
     let mode = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.mode)));
+    let modes = Memo::new(move |_| preview.with(|p| p.as_ref().is_some_and(|p| p.modes)));
     let name = Memo::new(move |_| preview.with(|p| p.as_ref().map(|p| p.name.clone())));
     let noted = Memo::new(move |_| {
         f.preview_stage.with(Option::is_some) || state.get() == Some(PreviewState::TooLong)
@@ -428,8 +429,7 @@ fn preview_player(f: Find) -> impl IntoView {
                 }}
             </button>
             <span class="find-player-name" title=move || name.get()>{move || name.get()}</span>
-            {move || (engine.get() == Some(Engine::Download)
-                && state.get() != Some(PreviewState::TooLong))
+            {move || (modes.get() && state.get() != Some(PreviewState::TooLong))
                 .then(|| mode_buttons(f))}
             {move || if noted.get() {
                 strip_note(f).into_any()

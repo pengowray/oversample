@@ -30,7 +30,9 @@ use crate::types::PreviewImage;
 use crate::xc_client::{self, XcError, XcSource};
 
 use super::model::Find;
-use super::preview::{preview_url, PreviewMode, PreviewState, WebStream, SESSION, TE_FACTOR};
+use super::preview::{
+    preview_url, PreviewMode, PreviewState, WebStream, SESSION, TE_FACTOR, ULTRASONIC_SMP,
+};
 
 /// The sample rate assumed for a bat recording whose rate the source does not give.
 pub(super) const ASSUMED_BAT_SMP: u32 = 384_000;
@@ -423,6 +425,18 @@ impl Find {
             };
             let rate = audio.sample_rate;
             let band = band_for(rate);
+            // A bat recording of unknown rate that is not ultrasonic after all (a
+            // heterodyne or time-expanded file): the bat band would be silent, so it
+            // plays 1:1, as a streamed preview does. The remembered mode is kept.
+            let audible = rate < ULTRASONIC_SMP;
+            if audible {
+                self.preview.try_update(|p| {
+                    if let Some(p) = p {
+                        p.mode = PreviewMode::Normal;
+                        p.modes = false;
+                    }
+                });
+            }
             let Some((peak_full, peak_band)) = peaks(&audio.samples, rate, band, current).await
             else {
                 return;
@@ -440,7 +454,8 @@ impl Find {
                 audio.metadata.bits_per_sample,
                 audio.metadata.is_float,
             );
-            let image = strip.image(rate, STRIP_ROWS, band.0, max_range);
+            let lowest = if audible { 0.0 } else { band.0 };
+            let image = strip.image(rate, STRIP_ROWS, lowest, max_range);
             let colormap = state.spect.hfr_colormap_preference().get_untracked();
             self.preview_image.try_set(Some(coloured(&image, colormap)));
             let ps_factor = ps_factor_for(rate);
@@ -476,7 +491,6 @@ impl Find {
 
 #[cfg(test)]
 mod tests {
-    use super::super::preview::ULTRASONIC_SMP;
     use super::super::test_items::rec;
     use super::*;
 

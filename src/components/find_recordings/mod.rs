@@ -317,7 +317,14 @@ pub fn FindRecordings() -> impl IntoView {
     });
     on_cleanup(|| {
         silence_preview();
-        SESSION.with(|s| *s.borrow_mut() = Default::default());
+        // The generation carries on, so a download from this dialog that is still
+        // waiting on the network never takes it for the next dialog's preview.
+        SESSION.with(|s| {
+            let mut s = s.borrow_mut();
+            let gen = s.gen + 1;
+            *s = Default::default();
+            s.gen = gen;
+        });
     });
 
     // Remember the choices on every change, so closing by Escape or the overlay keeps them.

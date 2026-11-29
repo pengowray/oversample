@@ -1370,6 +1370,76 @@ async fn sleep(ms: u32) {
 #[cfg(test)]
 mod tests {
 
+    /// The peak (dBFS) of one middle chunk of `samples` at `rate` played with
+    /// `params`, after the warm-up and fades.
+    fn chunk_peak_db(samples: &[f32], rate: u32, params: &super::PlaybackParams) -> f64 {
+        use super::{chunk_overlap, process_chunk, ChunkPlan};
+        let pos = samples.len() / 4;
+        let plan = ChunkPlan::at(params, pos, samples.len());
+        let raw = &samples[plan.warmup_start..plan.trailing_end];
+        let out = process_chunk(raw, &plan, rate, params, chunk_overlap(params), false);
+        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        20.0 * (peak.max(1e-12) as f64).log10()
+    }
+
+    /// Find recordings' preview: a 40 kHz call at 384 kHz is heard in pitch shift
+    /// (÷32 into about 1.25 kHz) and time expansion through the bat band, and so is
+    /// a 4 kHz bird song at 96 kHz played 1:1. In pitch shift through the bat band
+    /// (16 to 48 kHz) the bird song is lost: the measured level is printed for the
+    /// report.
+    #[test]
+    fn preview_params_play_calls_in_the_bat_band() {
+        use super::PlaybackParams;
+        use crate::dsp::pitch_shift::PitchFactor;
+        use crate::state::PlaybackMode;
+        let tone = |rate: u32, hz: f32, secs: f32| -> Vec<f32> {
+            (0..(rate as f32 * secs) as usize)
+                .map(|i| 0.5 * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin())
+                .collect()
+        };
+        let bat = tone(384_000, 40_000.0, 2.0);
+        let band = Some((16_000.0, 192_000.0));
+        let ps = PlaybackParams::preview(
+            PlaybackMode::PitchShift,
+            8.0,
+            PitchFactor::down(32.0),
+            band,
+            0.0,
+        );
+        let te = PlaybackParams::preview(
+            PlaybackMode::TimeExpansion,
+            8.0,
+            PitchFactor::down(32.0),
+            band,
+            0.0,
+        );
+        let ps_db = chunk_peak_db(&bat, 384_000, &ps);
+        let te_db = chunk_peak_db(&bat, 384_000, &te);
+        assert!(ps_db > -12.0, "bat call in pitch shift: {ps_db:.1} dBFS");
+        assert!(te_db > -8.0, "bat call in time expansion: {te_db:.1} dBFS");
+
+        let bird = tone(96_000, 4_000.0, 4.0);
+        let normal = PlaybackParams::preview(
+            PlaybackMode::Normal,
+            8.0,
+            PitchFactor::down(8.0),
+            None,
+            0.0,
+        );
+        let bird_ps = PlaybackParams::preview(
+            PlaybackMode::PitchShift,
+            8.0,
+            PitchFactor::down(8.0),
+            Some((16_000.0, 48_000.0)),
+            0.0,
+        );
+        let normal_db = chunk_peak_db(&bird, 96_000, &normal);
+        let bird_ps_db = chunk_peak_db(&bird, 96_000, &bird_ps);
+        assert!(normal_db > -7.0, "bird song 1:1: {normal_db:.1} dBFS");
+        println!("4 kHz tone at 96 kHz, pitch shift ÷8 through 16-48 kHz: {bird_ps_db:.1} dBFS (1:1: {normal_db:.1} dBFS)");
+        assert!(bird_ps_db < normal_db - 40.0);
+    }
+
     /// The factor TE applies is the one asked for, up to x256, while the
     /// output rate is under 384 kHz, and the one the limited rate gives
     /// above it.

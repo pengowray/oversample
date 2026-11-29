@@ -8303,8 +8303,8 @@ button.toolbar-overflow-btn {
 }
 
 /* Preview and Load share the last column (92px: a 30px preview button, a gap
-   and the 58px Load button). Rows with no preview (ultrasonic recordings,
-   which play silent at their own speed) keep Load at the right edge. */
+   and the 58px Load button). Rows with no preview (no link to the audio) keep
+   Load at the right edge. */
 .find-rec-actions {
     display: flex;
     justify-content: flex-end;
