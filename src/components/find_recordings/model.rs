@@ -352,6 +352,8 @@ pub(super) struct Find {
     /// While a downloaded preview gets ready: the download's progress, then decoding.
     /// Kept apart from `preview`, so a download's progress redraws only the bar.
     pub preview_stage: RwSignal<Option<super::preview_download::PreviewStage>>,
+    /// A downloaded preview's strip: a small spectrogram of the whole recording.
+    pub preview_image: RwSignal<Option<crate::types::PreviewImage>>,
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
 

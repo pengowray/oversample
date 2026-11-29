@@ -365,6 +365,7 @@ impl Find {
         silence_preview();
         self.preview.try_set(None);
         self.preview_stage.try_set(None);
+        self.preview_image.try_set(None);
     }
 
     /// Stops the preview and keeps it in the player bar, with the playhead where it
@@ -603,6 +604,7 @@ impl Find {
         }
         silence_preview();
         self.preview_stage.set(None);
+        self.preview_image.set(None);
         let mode = match engine {
             Engine::Stream => PreviewMode::Normal,
             Engine::Download => PreviewMode::remembered(),

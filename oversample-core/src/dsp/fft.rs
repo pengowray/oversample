@@ -316,6 +316,144 @@ pub fn compute_overview_from_spectrogram(
     })
 }
 
+/// FFT size and hop of [`PeakStrip`].
+pub const PEAK_STRIP_FFT: usize = 256;
+
+/// A small spectrogram of a whole recording that shows every call, for a scrub strip.
+///
+/// [`compute_preview`] takes one FFT frame per output column, so in a long recording it
+/// misses most short calls. This analyses every frame (FFT [`PEAK_STRIP_FFT`], hop
+/// [`PEAK_STRIP_FFT`]) and keeps, for each output column, the loudest value of each
+/// frequency bin over the frames the column covers.
+///
+/// Built a block of frames at a time ([`PeakStrip::step`]), so a caller in a browser
+/// can yield between blocks; then drawn with [`PeakStrip::image`].
+pub struct PeakStrip {
+    width: usize,
+    frames: usize,
+    next: usize,
+    /// `width` columns of `PEAK_STRIP_FFT / 2 + 1` bins: the loudest magnitude.
+    peaks: Vec<f32>,
+}
+
+impl PeakStrip {
+    const BINS: usize = PEAK_STRIP_FFT / 2 + 1;
+
+    /// A strip `width` columns wide for a recording of `total_samples`.
+    pub fn new(total_samples: usize, width: usize) -> Self {
+        let width = width.max(1);
+        let frames = total_samples / PEAK_STRIP_FFT;
+        PeakStrip {
+            width,
+            frames,
+            next: 0,
+            peaks: vec![0.0; width * Self::BINS],
+        }
+    }
+
+    /// Whether every frame has been analysed.
+    pub fn is_done(&self) -> bool {
+        self.next >= self.frames
+    }
+
+    /// The share of frames analysed so far, 0 to 1.
+    pub fn progress(&self) -> f32 {
+        if self.frames == 0 {
+            1.0
+        } else {
+            self.next as f32 / self.frames as f32
+        }
+    }
+
+    /// Analyses up to `max_frames` more frames of `samples` (the whole recording, as
+    /// given to [`PeakStrip::new`]). Returns true once every frame is done.
+    pub fn step(&mut self, samples: &[f32], max_frames: usize) -> bool {
+        let fft = plan_fft_forward(PEAK_STRIP_FFT);
+        let window = hann_window(PEAK_STRIP_FFT);
+        let mut input = fft.make_input_vec();
+        let mut spectrum = fft.make_output_vec();
+        let end = (self.next + max_frames).min(self.frames);
+        for frame in self.next..end {
+            let pos = frame * PEAK_STRIP_FFT;
+            let Some(chunk) = samples.get(pos..pos + PEAK_STRIP_FFT) else {
+                break;
+            };
+            for (inp, (&s, &w)) in input.iter_mut().zip(chunk.iter().zip(window.iter())) {
+                *inp = s * w;
+            }
+            if fft.process(&mut input, &mut spectrum).is_err() {
+                continue;
+            }
+            let col = frame * self.width / self.frames.max(1);
+            let peaks = &mut self.peaks[col * Self::BINS..(col + 1) * Self::BINS];
+            for (p, c) in peaks.iter_mut().zip(spectrum.iter()) {
+                *p = p.max(c.norm());
+            }
+        }
+        self.next = end;
+        self.is_done()
+    }
+
+    /// The strip as a greyscale RGBA image `height` rows tall (row 0 the highest
+    /// frequency), from `lo_hz` up to the Nyquist frequency of `sample_rate`, mapped
+    /// like the main view at its default settings (dBFS, the Auto range for this
+    /// strip's noise floor, at most `max_range_db`). Columns with no frame (a
+    /// recording shorter than the strip is wide) repeat the column before.
+    pub fn image(&self, sample_rate: u32, height: u32, lo_hz: f64, max_range_db: f32) -> PreviewImage {
+        let bins = Self::BINS;
+        let nyquist = sample_rate as f64 / 2.0;
+        let lo_bin = ((lo_hz.max(0.0) / nyquist) * (bins - 1) as f64).floor() as usize;
+        let lo_bin = lo_bin.min(bins - 2);
+        let shown = bins - lo_bin;
+        let out_w = self.width;
+        let out_h = (height as usize).max(1);
+        // The last column with a frame in it, for each column.
+        let filled: Vec<usize> = {
+            let mut last = 0;
+            (0..out_w)
+                .map(|x| {
+                    let has = self.peaks[x * bins..(x + 1) * bins].iter().any(|m| *m > 0.0);
+                    if has {
+                        last = x;
+                    }
+                    last
+                })
+                .collect()
+        };
+        let mag = |x: usize, bin: usize| self.peaks[filled[x] * bins + bin];
+        let full_scale = full_scale_db(PEAK_STRIP_FFT);
+        let floor = crate::dsp::spectrum_level::noise_floor_dbfs_by(out_w, shown, |x, b| {
+            mag(x, lo_bin + b)
+        })
+        // The helper takes the FFT size from the number of bins it is given; these are
+        // a crop of a PEAK_STRIP_FFT spectrum.
+        .map(|nf| nf + full_scale_db(fft_size_for_bins(shown)) - full_scale);
+        let range = auto_range_db(floor, max_range_db);
+        let mut pixels = vec![0u8; out_w * out_h * 4];
+        for y in 0..out_h {
+            // Rows from the top: the bins a row covers, the loudest of them.
+            let top = shown - (y * shown) / out_h;
+            let bottom = shown - ((y + 1) * shown) / out_h;
+            for x in 0..out_w {
+                let m = (bottom..top.max(bottom + 1))
+                    .map(|b| mag(x, lo_bin + b.min(shown - 1)))
+                    .fold(0.0f32, f32::max);
+                let grey = dbfs_to_greyscale(magnitude_to_db(m) - full_scale, range);
+                let idx = (y * out_w + x) * 4;
+                pixels[idx] = grey;
+                pixels[idx + 1] = grey;
+                pixels[idx + 2] = grey;
+                pixels[idx + 3] = 255;
+            }
+        }
+        PreviewImage {
+            width: out_w as u32,
+            height: out_h as u32,
+            pixels: Arc::new(pixels),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +552,49 @@ mod tests {
         assert!(row_grey(&removed, bottom) < row_grey(&removed, middle) + 20.0);
         // Rows away from the offset stay as they were (rounding aside).
         assert!((row_grey(&kept, middle) - row_grey(&removed, middle)).abs() < 1.0);
+    }
+
+    #[test]
+    fn peak_strip_shows_a_click_and_a_short_call_in_silence() {
+        let rate = 384_000;
+        // 10 s of silence with one click in the middle of frame 7000 (about 4.7 s),
+        // and a 1 ms 40 kHz call starting part-way into frame 12001.
+        let mut samples = vec![0.0f32; rate as usize * 10];
+        let click = 7000 * PEAK_STRIP_FFT + PEAK_STRIP_FFT / 2;
+        samples[click] = 0.8;
+        let call = 12001 * PEAK_STRIP_FFT + 37;
+        for i in 0..384 {
+            let t = i as f32 / rate as f32;
+            samples[call + i] = 0.5 * (2.0 * std::f32::consts::PI * 40_000.0 * t).sin();
+        }
+        let width = 300;
+        let mut strip = PeakStrip::new(samples.len(), width);
+        let mut steps = 0;
+        while !strip.step(&samples, 1000) {
+            steps += 1;
+        }
+        assert!(steps > 10, "built a block at a time");
+        let img = strip.image(rate, 48, 15_000.0, 120.0);
+        assert_eq!((img.width, img.height), (width as u32, 48));
+        let column_max = |x: usize| {
+            (0..img.height as usize)
+                .map(|y| img.pixels[(y * width + x) * 4])
+                .max()
+                .unwrap()
+        };
+        let frames = samples.len() / PEAK_STRIP_FFT;
+        let col_of = |sample: usize| (sample / PEAK_STRIP_FFT) * width / frames;
+        let quiet = column_max(10);
+        assert!(column_max(col_of(click)) > quiet + 50, "click column is bright");
+        assert!(column_max(col_of(call)) > quiet + 50, "call column is bright");
+        // The call is at 40 kHz: bright in the rows near 40 kHz, not at the top.
+        let x = col_of(call);
+        let row_of = |hz: f64| {
+            let lo = 15_000.0;
+            let hi = rate as f64 / 2.0;
+            ((hi - hz) / (hi - lo) * img.height as f64) as usize
+        };
+        let at = |y: usize| img.pixels[(y * width + x) * 4];
+        assert!(at(row_of(40_000.0)) > at(1) + 50);
     }
 }

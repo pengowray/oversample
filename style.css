@@ -8482,6 +8482,30 @@ button.toolbar-overflow-btn {
     outline-offset: 2px;
 }
 
+/* With a downloaded preview's spectrogram: taller, the image fills it, and the
+   thin line gives way to it. */
+.find-strip.with-image {
+    height: 40px;
+    background: #000;
+}
+
+.find-strip-image {
+    display: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 3px;
+}
+
+.find-strip.with-image .find-strip-image {
+    display: block;
+}
+
+.find-strip.with-image .find-strip-track {
+    display: none;
+}
+
 .find-strip-track {
     position: absolute;
     left: 0;
@@ -8510,6 +8534,13 @@ button.toolbar-overflow-btn {
     margin-left: -1px;
     background: #e6ecff;
     pointer-events: none;
+}
+
+/* Over the spectrogram the line needs an edge to stand out from bright calls. */
+.find-strip.with-image .find-playhead {
+    top: 0;
+    bottom: 0;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
 }
 
 /* The modes of an ultrasonic preview: one segmented control, the chosen mode

@@ -19,10 +19,14 @@ use leptos::task::spawn_local;
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_playback::{self as engine, PlaybackParams};
+use crate::canvas::spectrogram_renderer::Colormap;
+use crate::dsp::fft::PeakStrip;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::fetch_progress::{self, Progress};
 use crate::search_client::RecordingItem;
+use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::types::PreviewImage;
 use crate::xc_client::{self, XcError, XcSource};
 
 use super::model::Find;
@@ -267,6 +271,28 @@ async fn decode(bytes: &[u8]) -> Result<crate::types::AudioData, String> {
     loader::load_audio(bytes)
 }
 
+/// The strip's size in image pixels; the page scales it to the strip.
+const STRIP_COLUMNS: usize = 800;
+const STRIP_ROWS: u32 = 48;
+/// FFT frames analysed for the strip between yields to the browser.
+const STRIP_FRAMES_PER_STEP: usize = 4096;
+
+/// `image` (greyscale) in `colormap`.
+fn coloured(image: &PreviewImage, colormap: Colormap) -> PreviewImage {
+    let mut pixels = image.pixels.as_ref().clone();
+    for px in pixels.chunks_exact_mut(4) {
+        let [r, g, b] = colormap.apply(px[0]);
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+    }
+    PreviewImage {
+        width: image.width,
+        height: image.height,
+        pixels: Arc::new(pixels),
+    }
+}
+
 /// Samples read per step of [`peaks`], between yields to the browser.
 const PEAK_STEP: usize = 1 << 20;
 
@@ -388,6 +414,22 @@ impl Find {
             else {
                 return;
             };
+            // The strip: every call in the band, so the user can see where to move
+            // the playhead.
+            let mut strip = PeakStrip::new(audio.samples.len(), STRIP_COLUMNS);
+            while !strip.step(&audio.samples, STRIP_FRAMES_PER_STEP) {
+                crate::web_util::yield_now().await;
+                if !current() {
+                    return;
+                }
+            }
+            let max_range = crate::dsp::depth_range::max_display_range_db(
+                audio.metadata.bits_per_sample,
+                audio.metadata.is_float,
+            );
+            let image = strip.image(rate, STRIP_ROWS, band.0, max_range);
+            let colormap = state.spect.hfr_colormap_preference().get_untracked();
+            self.preview_image.try_set(Some(coloured(&image, colormap)));
             let ps_factor = ps_factor_for(rate);
             DOWNLOADED.with(|d| {
                 *d.borrow_mut() = Some(Downloaded {

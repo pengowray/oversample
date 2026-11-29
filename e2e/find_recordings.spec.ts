@@ -994,6 +994,23 @@ test.describe("Find recordings", () => {
     release();
     await expect(bar).toHaveAttribute("data-state", "playing");
     await expect(bar.locator(".find-strip")).toBeVisible();
+    // The strip is a spectrogram of the whole file: the 40 kHz bursts are bright,
+    // the band above them dark.
+    await expect(bar.locator(".find-strip.with-image .find-strip-image")).toBeVisible();
+    const rows = await bar.locator(".find-strip-image").evaluate((c: HTMLCanvasElement) => {
+      const ctx = c.getContext("2d")!;
+      const { data, width, height } = ctx.getImageData(0, 0, c.width, c.height);
+      // 40 kHz in a 15 to 192 kHz band, from the top.
+      const row = (hz: number) => Math.round(((192000 - hz) / (192000 - 15000)) * height);
+      const level = (y: number) => {
+        let sum = 0;
+        for (let x = 0; x < width; x++) sum += data[(y * width + x) * 4] + data[(y * width + x) * 4 + 1];
+        return sum / width;
+      };
+      return { width, call: level(row(40000)), above: level(row(150000)) };
+    });
+    expect(rows.width).toBe(800);
+    expect(rows.call).toBeGreaterThan(rows.above + 40);
     await expect(bar.locator(".find-player-time")).toContainText("/ 2s");
     let info = await findPreview(page);
     expect(info).toMatchObject({ mode: "ps", factor: 32, startSecs: 0, ctxState: "running" });

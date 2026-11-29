@@ -37,6 +37,8 @@ struct Frames {
     playhead: Option<web_sys::HtmlElement>,
     elapsed: Option<web_sys::HtmlElement>,
     time: Option<web_sys::HtmlElement>,
+    /// The strip, whose `aria-valuetext` gets the time text.
+    strip: Option<web_sys::HtmlElement>,
     /// The last time text set, so the text node changes only once a second.
     time_text: String,
     cb: Option<Rc<RefCell<Option<FrameCb>>>>,
@@ -81,6 +83,9 @@ fn draw_position() {
             if let Some(el) = &f.time {
                 el.set_text_content(Some(&text));
             }
+            if let Some(el) = &f.strip {
+                let _ = el.set_attribute("aria-valuetext", &text);
+            }
             f.time_text = text;
         }
     });
@@ -123,6 +128,7 @@ fn stop_frames() {
         f.playhead = None;
         f.elapsed = None;
         f.time = None;
+        f.strip = None;
         f.time_text.clear();
         (f.request.take(), f.cb.take())
     });
@@ -145,15 +151,50 @@ fn pointer_fraction(ev: &web_sys::PointerEvent) -> Option<f64> {
 fn strip(f: Find) -> impl IntoView {
     let playhead = NodeRef::<html::Div>::new();
     let elapsed = NodeRef::<html::Div>::new();
+    let strip_el = NodeRef::<html::Div>::new();
+    let canvas = NodeRef::<html::Canvas>::new();
     Effect::new(move |_| {
-        if let (Some(p), Some(e)) = (playhead.get(), elapsed.get()) {
+        if let (Some(p), Some(e), Some(s)) = (playhead.get(), elapsed.get(), strip_el.get()) {
             FRAMES.with(|fr| {
                 let mut fr = fr.borrow_mut();
                 fr.playhead = Some(p.into());
                 fr.elapsed = Some(e.into());
+                fr.strip = Some(s.into());
+                fr.time_text.clear();
             });
             draw_position();
         }
+    });
+    // A downloaded preview's spectrogram, drawn once at its own size; the page
+    // scales it to the strip.
+    let image = f.preview_image;
+    let has_image = Memo::new(move |_| image.with(Option::is_some));
+    Effect::new(move |_| {
+        let Some(c) = canvas.get() else {
+            return;
+        };
+        image.with(|img| {
+            let Some(img) = img else {
+                return;
+            };
+            c.set_width(img.width);
+            c.set_height(img.height);
+            let ctx = c
+                .get_context("2d")
+                .ok()
+                .flatten()
+                .and_then(|x| x.dyn_into::<web_sys::CanvasRenderingContext2d>().ok());
+            if let (Some(ctx), Ok(data)) = (
+                ctx,
+                web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                    wasm_bindgen::Clamped(&img.pixels[..]),
+                    img.width,
+                    img.height,
+                ),
+            ) {
+                let _ = ctx.put_image_data(&data, 0.0, 0.0);
+            }
+        });
     });
     let drag_to = |frac: f64| {
         let (_, len) = position_and_length();
@@ -210,6 +251,8 @@ fn strip(f: Find) -> impl IntoView {
     view! {
         <div
             class="find-strip"
+            class:with-image=move || has_image.get()
+            node_ref=strip_el
             role="slider"
             tabindex="0"
             aria-label=STRIP_LABEL
@@ -220,6 +263,7 @@ fn strip(f: Find) -> impl IntoView {
             on:pointercancel=on_cancel
             on:keydown=on_key
         >
+            <canvas class="find-strip-image" node_ref=canvas aria-hidden="true"></canvas>
             <div class="find-strip-track">
                 <div class="find-strip-elapsed" node_ref=elapsed></div>
             </div>

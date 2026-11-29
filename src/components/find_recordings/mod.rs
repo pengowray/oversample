@@ -269,6 +269,7 @@ pub fn FindRecordings() -> impl IntoView {
         load_status: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
         preview_stage: RwSignal::new(None),
+        preview_image: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
