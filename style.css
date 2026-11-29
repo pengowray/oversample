@@ -7794,10 +7794,12 @@ button.toolbar-overflow-btn {
     font-size: 12px;
 }
 
-/* Near, "within" and "Finding your location…" wrap together, so "within" never
-   starts a line on its own. */
+/* Near, "within" and "Finding your location…" move to a new line together, so
+   "within" does not start a line on its own; they wrap inside the group only when
+   the line is too narrow for both (a phone with a long country name). */
 .find-near-group {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px 14px;
 }

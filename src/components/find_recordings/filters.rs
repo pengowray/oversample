@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::components::map_pick::{self, MapPick};
-use crate::search_client::{self as search, GROUPS, MIN_RATES, RADII_KM};
+use crate::search_client::{self as search, GROUPS, MIN_RATES, NEWER_GROUPS, RADII_KM};
 
 use super::model::{open_file_point, Find, NearMode};
 use super::text::*;
@@ -129,7 +129,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         let options = GROUPS
             .iter()
             .filter(|(key, _)| {
-                counts.is_empty()
+                (counts.is_empty() && !NEWER_GROUPS.contains(key))
                     || counts.iter().any(|c| c.grp == *key && c.n > 0)
                     || current.as_deref() == Some(*key)
             })
@@ -241,8 +241,10 @@ pub(super) fn filters(f: Find) -> impl IntoView {
     // The Near menu shows the mode again (after "Choose a location…", which is not a
     // mode, or a cancelled map).
     let reset_near_menu = move || {
-        if let Some(el) = near_el.get_untracked() {
-            el.set_value(near_value(near_mode.get_untracked()));
+        if let (Some(Some(el)), Some(mode)) =
+            (near_el.try_get_untracked(), near_mode.try_get_untracked())
+        {
+            el.set_value(near_value(mode));
         }
     };
     // After the next frame, so a map entry added by the pick is in the menu.
@@ -271,13 +273,14 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             </label>
             // The star stays beside the menu when the row wraps.
             <span class="find-country-group">
-            <label>
+            // The tooltip is on the label: a disabled menu gets no pointer events in
+            // some browsers. Touch screens show no tooltip.
+            <label title=move || scope_cc.get().map(|_| COUNTRY_SET_BY_NEAR)>
                 "Country "
                 <select
                     class="xc-select"
                     prop:value=move || filter.with(|fl| fl.country.clone().unwrap_or_default())
                     disabled=move || scope_cc.get().is_some()
-                    title=move || scope_cc.get().map(|_| COUNTRY_SET_BY_NEAR)
                     on:change=move |ev| {
                         let v = event_target_value(&ev);
                         country.set((!v.is_empty()).then_some(v));

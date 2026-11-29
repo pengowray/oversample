@@ -522,6 +522,70 @@ test.describe("Find recordings", () => {
     await expect(save).toBeEnabled();
   });
 
+  test("saved searches with Near set the point, the distance or country, and the order", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["geolocation"]);
+    // Sydney.
+    await context.setGeolocation({ latitude: -33.87, longitude: 151.21 });
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      localStorage.setItem(
+        "oversample_find_saved",
+        JSON.stringify({
+          v: 1,
+          searches: [
+            { near: { mode: "map", lat: -33.9, lon: 151.2 }, whole_country: true, pick: { show: "all" } },
+            { near: { mode: "me" }, km: 50, rec_sort: "newest", pick: { show: "all" } },
+          ],
+        }),
+      );
+    });
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    const near = page.locator("label", { hasText: "Near" }).locator("select");
+    const within = page.locator("label", { hasText: "within" }).locator("select");
+    const country = page.locator("label", { hasText: "Country" }).locator("select");
+    const rows = page.locator(".find-saved-row");
+    await expect(rows).toHaveText(["Within Australia", "Within 50 km of me \u00B7 Newest first"]);
+
+    // Menus changed by hand first, so their own choice has to give way.
+    await near.selectOption("me");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("near")).toBe("-33.9,151.2");
+    await within.selectOption("250");
+
+    await rows.nth(0).click();
+    await expect(near).toHaveValue("map");
+    await expect(within).toHaveValue("country");
+    await expect(country).toBeDisabled();
+    await expect(country).toHaveValue("AU");
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("country")).toBe("AU");
+    expect(seen.recordings.at(-1)?.searchParams.has("near")).toBe(false);
+    await expect(rows.nth(0)).toHaveClass(/selected/);
+
+    // The map opened and cancelled with a map point set: Near stays on the point.
+    await near.selectOption("choose");
+    await expect(page.locator(".map-pick-dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".map-pick-dialog")).toHaveCount(0);
+    await expect(near).toHaveValue("map");
+
+    await rows.nth(1).click();
+    await expect(near).toHaveValue("me");
+    await expect(within).toHaveValue("50");
+    await expect(country).toBeEnabled();
+    await expect(country).toHaveValue("");
+    await expect
+      .poll(() => {
+        const u = seen.recordings.at(-1)?.searchParams;
+        return [u?.get("near"), u?.get("km"), u?.get("sort"), u?.has("country")];
+      })
+      .toEqual(["-33.9,151.2", "50", "newest", false]);
+    await expect(rows.nth(1)).toHaveClass(/selected/);
+  });
+
   test("a saved Near me search keeps no position", async ({ page, context }) => {
     await context.grantPermissions(["geolocation"]);
     await context.setGeolocation({ latitude: 51.5, longitude: -0.12 });

@@ -33,6 +33,11 @@ pub const GROUPS: [(&str, &str); 10] = [
     ("other", "Other animals"),
 ];
 
+/// Groups that servers before November 2026 refuse (400 "Unknown group"). Until the
+/// facets arrive, the Group menu shows only the other groups; after that, every group
+/// the facets list.
+pub const NEWER_GROUPS: [&str; 3] = ["marine mammals", "plants", "fungi"];
+
 /// Sample-rate filter choices, in Hz: recordings at this rate or more. 96 kHz holds
 /// sound up to 48 kHz, 192 kHz up to 96 kHz (most bat calls).
 pub const MIN_RATES: [u32; 2] = [96_000, 192_000];
