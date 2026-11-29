@@ -1640,6 +1640,22 @@ pub fn guano_mic(params: &TauriGuanoParams) -> oversample_ipc::mic::RecordingMic
     }
 }
 
+/// When a recording of `num_samples` frames that ended at `end` began. The
+/// GUANO timestamp and the file name both use it.
+pub fn recording_start(
+    end: &chrono::DateTime<chrono::Local>,
+    sample_rate: u32,
+    num_samples: usize,
+) -> chrono::DateTime<chrono::Local> {
+    let duration_secs = num_samples as f64 / sample_rate.max(1) as f64;
+    *end - chrono::Duration::milliseconds((duration_secs * 1000.0) as i64)
+}
+
+/// The `batcap_YYYYMMDD_HHMMSS.wav` name of a recording that began at `start`.
+pub fn recording_file_name(start: &chrono::DateTime<chrono::Local>) -> String {
+    start.format("batcap_%Y%m%d_%H%M%S.wav").to_string()
+}
+
 /// Build GUANO metadata for a Tauri-side recording using the shared builder.
 /// `timestamp` is chrono::DateTime<chrono::Local> from the stop time;
 /// the actual recording start is computed by subtracting duration.
@@ -1653,7 +1669,7 @@ pub fn build_tauri_guano(
     use oversample_core::audio::guano::{self, RecordingGuanoExtra};
 
     let duration_secs = num_samples as f64 / sample_rate as f64;
-    let start_time = *timestamp - chrono::Duration::milliseconds((duration_secs * 1000.0) as i64);
+    let start_time = recording_start(timestamp, sample_rate, num_samples);
     let ts = start_time.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
 
     let mic = guano_mic(params);
@@ -2062,6 +2078,17 @@ mod tests {
             preroll_secs: None,
         };
         build_tauri_guano(48_000, 48_000, "t.wav", &chrono::Local::now(), &params).to_text()
+    }
+
+    #[test]
+    fn a_recording_is_named_for_when_it_began() {
+        use chrono::TimeZone;
+        let end = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 0, 11, 52)
+            .unwrap();
+        // 60 s at 44.1 kHz, stopped at 00:11:52.
+        let start = recording_start(&end, 44_100, 60 * 44_100);
+        assert_eq!(recording_file_name(&start), "batcap_20261129_001052.wav");
     }
 
     #[test]

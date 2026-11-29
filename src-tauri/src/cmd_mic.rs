@@ -277,7 +277,10 @@ pub fn mic_stop_recording(
 
     // The GUANO fields for any of the paths below.
     let now = chrono::Local::now();
-    let mut filename_ts = now.format("batcap_%Y%m%d_%H%M%S.wav").to_string();
+    // Named for when the recording began, the time its GUANO timestamp gives
+    // and the name the app shows while recording.
+    let mut filename_ts =
+        recording::recording_file_name(&recording::recording_start(&now, sample_rate, num_samples));
     let location = match (loc_latitude, loc_longitude) {
         (Some(lat), Some(lon)) => Some(recording::RecordingLocation {
             latitude: lat,
