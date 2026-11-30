@@ -7,9 +7,11 @@ import { test, expect, type Page } from "@playwright/test";
  * at real audio, so the direction is checked here.
  */
 
-type Kind = "left" | "right" | "same" | "inverted";
+// "split" has a 3 kHz tone in L and a 12 kHz tone in R. The other kinds are a
+// 12 kHz tone.
+type Kind = "left" | "right" | "same" | "inverted" | "split";
 
-/** A 1 kHz tone at 48 kHz, 16-bit, 2 channels: 2 s for each of `kinds`, in order. */
+/** Tones at 48 kHz, 16-bit, 2 channels: 2 s for each of `kinds`, in order. */
 function stereoWav(...kinds: Kind[]): Buffer {
   const sr = 48_000;
   const frames = sr * 2 * kinds.length;
@@ -27,9 +29,10 @@ function stereoWav(...kinds: Kind[]): Buffer {
   b.write("data", 36);
   b.writeUInt32LE(frames * 4, 40);
   for (let i = 0; i < frames; i++) {
-    const v = Math.round(0.4 * 32767 * Math.sin((2 * Math.PI * 1000 * i) / sr));
+    const v = Math.round(0.4 * 32767 * Math.sin((2 * Math.PI * 12_000 * i) / sr));
+    const low = Math.round(0.4 * 32767 * Math.sin((2 * Math.PI * 3000 * i) / sr));
     const kind = kinds[Math.floor(i / (sr * 2))];
-    const [l, r] = { left: [v, 0], right: [0, v], same: [v, v], inverted: [v, -v] }[kind];
+    const [l, r] = { left: [v, 0], right: [0, v], same: [v, v], inverted: [v, -v], split: [low, v] }[kind];
     b.writeInt16LE(l, 44 + i * 4);
     b.writeInt16LE(r, 46 + i * 4);
   }
@@ -132,23 +135,42 @@ test("stereo image: the plot follows the playhead", async ({ page }) => {
   await expect.poll(() => filledDirections(page), { timeout: 10_000 }).toEqual([90]);
 });
 
-test("stereo image: a selection is measured while paused", async ({ page }) => {
-  await openStereoImage(page, "left", "right", "same");
-  // The whole 6 s file is in view, so all three directions are filled.
-  await expect.poll(() => filledDirections(page)).toEqual([45, 90, 135]);
+/**
+ * Draws a selection from `t0` to `t1` seconds and from `f0` to `f1` kHz. The
+ * spectrogram of a 48 kHz file shows 0 to 24 kHz, top to bottom.
+ */
+async function select(page: Page, t0: number, t1: number, f0: number, f1: number) {
   await page.locator(".tool-combo-btn").click();
   await page.locator(".layer-panel button", { hasText: "Selection" }).click();
   const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
   const s = await page.evaluate(() => (window as any).__oversample_test());
   const pxPerSec = s.zoom / (512 / s.sampleRate);
   const x = (secs: number) => box.x + (secs - s.scrollOffset) * pxPerSec;
-  // Inside the right-only section, 2 s to 4 s.
-  await page.mouse.move(x(2.4), box.y + box.height * 0.3);
+  const y = (khz: number) => box.y + box.height * (1 - khz / 24);
+  await page.mouse.move(x(t0), y(f1));
   await page.mouse.down();
-  await page.mouse.move(x(3.6), box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.move(x(t1), y(f0), { steps: 5 });
   await page.mouse.up();
-  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Selection: 1\.\d\d/);
+}
+
+test("stereo image: a selection is measured while paused", async ({ page }) => {
+  await openStereoImage(page, "left", "right", "same");
+  // The whole 6 s file is in view, so all three directions are filled.
+  await expect.poll(() => filledDirections(page)).toEqual([45, 90, 135]);
+  // Inside the right-only section, 2 s to 4 s, around the 12 kHz tone.
+  await select(page, 2.4, 3.6, 9, 16);
+  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Selection: 1\.\d\d.s, \d+.*kHz$/);
   await expect.poll(() => filledDirections(page)).toEqual([45]);
+});
+
+test("stereo image: a selection's frequency range limits the plot", async ({ page }) => {
+  // 3 kHz in L and 12 kHz in R, both for the whole file.
+  await openStereoImage(page, "split");
+  await select(page, 0.4, 1.6, 9, 16);
+  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Selection: .*kHz$/);
+  await expect.poll(() => filledDirections(page)).toEqual([45]);
+  await select(page, 0.4, 1.6, 1.5, 5);
+  await expect.poll(() => filledDirections(page)).toEqual([135]);
 });
 
 test("stereo image: switching files shows the file switched to", async ({ page }) => {

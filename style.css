@@ -725,11 +725,9 @@ body.sidebar-resizing {
     cursor: crosshair;
 }
 
-/* Fixed height, so the hover readout appearing does not move the rows below. */
+/* The hover readout has its own row of the same fixed height, so the rows
+   below stay still when it appears. */
 .stereo-image-caption {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
     padding: 2px 12px;
     min-height: 18px;
     font-size: 11px;
@@ -739,7 +737,6 @@ body.sidebar-resizing {
 
 .stereo-image-hover {
     color: #ccc;
-    text-align: right;
 }
 
 .stereo-corr {

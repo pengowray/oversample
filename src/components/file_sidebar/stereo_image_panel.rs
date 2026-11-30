@@ -7,14 +7,18 @@
 //! paused, the plot shows the selection, or the part of the file in view when
 //! there is no selection.
 //!
+//! A selection with a frequency range limits the plot to that range, paused or
+//! playing, so that a call is not hidden by louder sound at other frequencies.
+//!
 //! It reads the file's own samples, so playback modes, filters and gain do not
 //! change it.
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::{read_views_ready, region_ready};
+use crate::dsp::filters::butterworth_bandpass;
 use crate::dsp::stereo_image::{polar_levels, PolarLevels};
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, Selection};
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::f64::consts::PI;
@@ -43,6 +47,10 @@ const MAX_STATIC_FRAMES: usize = 2_000_000;
 /// Wait this long after the selection or view last changed before measuring,
 /// so a drag or scroll does not measure at every step.
 const STATIC_DEBOUNCE_MS: i32 = 120;
+
+/// Frames read before the measured audio when the plot is limited to a
+/// frequency range, so the filter has settled by the first measured frame.
+const FILTER_WARMUP_FRAMES: usize = 4096;
 
 /// Each animation frame, the outline of recent peaks shrinks by this factor.
 const HOLD_DECAY: f32 = 0.985;
@@ -114,6 +122,36 @@ fn secs_text(secs: f64) -> String {
     } else {
         format!("{secs:.1}\u{00A0}s")
     }
+}
+
+/// The frequency range of a selection that has one, in Hz.
+fn band_of(selection: Option<Selection>) -> Option<(f64, f64)> {
+    selection.and_then(|sel| sel.freq_low.zip(sel.freq_high))
+}
+
+/// Keeps `band` of one channel, then drops the first `warmup` frames.
+fn band_limited(
+    mut samples: Vec<f32>,
+    rate: f64,
+    band: Option<(f64, f64)>,
+    warmup: usize,
+) -> Vec<f32> {
+    if let Some((low, high)) = band {
+        samples = butterworth_bandpass(&samples, rate.round() as u32, low, high);
+    }
+    samples.drain(..warmup.min(samples.len()));
+    samples
+}
+
+/// The caption's ending for a plot limited to `band`: ", 20–40 kHz".
+fn band_text(band: Option<(f64, f64)>) -> String {
+    band.map(|(low, high)| {
+        format!(
+            ", {}",
+            crate::format_units::khz_range(low.round() as i64, high.round() as i64, 1)
+        )
+    })
+    .unwrap_or_default()
 }
 
 /// Plot geometry in CSS pixels: centre x, centre y, radius.
@@ -329,6 +367,7 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             return;
         }
         let selection = state.interaction.selection().get();
+        let band = band_of(selection);
         let (time_start, time_end, what) = match selection {
             Some(sel) => (sel.time_start, sel.time_end, "Selection"),
             None => {
@@ -366,8 +405,14 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             let wanted = ((time_end - time_start) * rate) as usize;
             let len = wanted.min(MAX_STATIC_FRAMES);
             let start = (time_start * rate) as u64;
+            let warmup = if band.is_some() {
+                FILTER_WARMUP_FRAMES.min(start as usize)
+            } else {
+                0
+            };
             let views = [ChannelView::Channel(0), ChannelView::Channel(1)];
-            let read = read_views_ready(&*source, &views, start, len).await;
+            let read =
+                read_views_ready(&*source, &views, start - warmup as u64, len + warmup).await;
             if !is_latest() {
                 return;
             }
@@ -381,6 +426,8 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                 let _ = caption.try_set("Couldn't read the audio".to_string());
                 return;
             };
+            let left = band_limited(left, rate, band, warmup);
+            let right = band_limited(right, rate, band, warmup);
             let levels = polar_levels(&left, &right, BINS);
             let shape = smoothed_amplitudes(&levels);
             {
@@ -396,12 +443,13 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             let measured = len as f64 / rate;
             let text = if len < wanted {
                 format!(
-                    "{what}: first {} of {}",
+                    "{what}: first {} of {}{}",
                     secs_text(measured),
-                    secs_text(time_end - time_start)
+                    secs_text(time_end - time_start),
+                    band_text(band)
                 )
             } else {
-                format!("{what}: {}", secs_text(measured))
+                format!("{what}: {}{}", secs_text(measured), band_text(band))
             };
             let _ = caption.try_set(text);
         });
@@ -440,9 +488,17 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                 let start = end.saturating_sub(len as u64);
                 let len = (end - start) as usize;
                 // Audio that is not loaded keeps the last plot on screen.
-                if len > 0 && region_ready(&*source, start, len) {
-                    let left = source.read_region(ChannelView::Channel(0), start, len);
-                    let right = source.read_region(ChannelView::Channel(1), start, len);
+                let band = band_of(state.interaction.selection().get_untracked());
+                let warmup = if band.is_some() {
+                    FILTER_WARMUP_FRAMES.min(start as usize)
+                } else {
+                    0
+                };
+                let (read_start, read_len) = (start - warmup as u64, len + warmup);
+                if len > 0 && region_ready(&*source, read_start, read_len) {
+                    let read = |view| source.read_region(view, read_start, read_len);
+                    let left = band_limited(read(ChannelView::Channel(0)), rate, band, warmup);
+                    let right = band_limited(read(ChannelView::Channel(1)), rate, band, warmup);
                     let levels = polar_levels(&left, &right, BINS);
                     let new_shape = smoothed_amplitudes(&levels);
                     let mut p = plot.borrow_mut();
@@ -472,7 +528,11 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     if changed {
                         let _ = correlation.try_set(shown);
                     }
-                    let text = format!("Playing: last {}", secs_text(len as f64 / rate));
+                    let text = format!(
+                        "Playing: last {}{}",
+                        secs_text(len as f64 / rate),
+                        band_text(band)
+                    );
                     if caption.try_get_untracked().as_deref() != Some(text.as_str()) {
                         let _ = caption.try_set(text);
                     }
@@ -551,10 +611,8 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     }
                     on:mouseleave=move |_| hover.set(None)
                 ></canvas>
-                <div class="stereo-image-caption">
-                    <span>{move || caption.get()}</span>
-                    <span class="stereo-image-hover">{move || hover_text.get()}</span>
-                </div>
+                <div class="stereo-image-caption">{move || caption.get()}</div>
+                <div class="stereo-image-caption stereo-image-hover">{move || hover_text.get()}</div>
                 {move || channel_note().map(|note| view! {
                     <div class="stereo-image-caption">{note}</div>
                 })}
