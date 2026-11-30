@@ -165,7 +165,7 @@ impl Scope {
 pub struct LevelStats {
     pub min: f32,
     pub max: f32,
-    /// Largest absolute sample, 1.0 = full scale.
+    /// Largest distance of a sample from the mean, 1.0 = full scale.
     pub peak: f64,
     pub rms: f64,
     /// Mean of the samples.
@@ -368,7 +368,6 @@ fn recorder_group(
                         d.name
                     ),
                 )
-                .tone(Tone::Warning)
                 .note(
                     "The file may have been resampled or slowed down after recording, or \
                      the app's list of rates is incomplete.",
@@ -398,7 +397,8 @@ fn recorder_group(
             }
         }
         let by_rate = devices::with_unusual_rate(input.sample_rate);
-        if device.is_none() && !by_rate.is_empty() {
+        // Rates up to 192 kHz are too common to point at a recorder.
+        if device.is_none() && !by_rate.is_empty() && input.sample_rate > 192_000 {
             rows.push(Row::new(
                 format!("Recorders with a {} setting", rate_text(input.sample_rate)),
                 by_rate
@@ -435,7 +435,7 @@ fn recorder_group(
 fn recorders_like(kind: BitDepthKind) -> Vec<&'static str> {
     let want: Vec<Expect> = match kind {
         BitDepthKind::ZeroPadded { bits } => vec![Expect::ZeroPadded { bits: bits as u8 }],
-        BitDepthKind::Processed { bits } => vec![Expect::Processed {
+        BitDepthKind::Processed { bits } if bits == 12 => vec![Expect::Processed {
             adc_bits: bits as u8,
         }],
         _ => Vec::new(),
@@ -563,6 +563,13 @@ fn compare(d: &KnownDevice, bdc: &BitDepthCertainty) -> (Tone, String) {
             Tone::Muted,
             format!("The tests could not check this against the {name}."),
         ),
+        (Expect::Processed { .. } | Expect::ZeroPadded { .. }, _) if c != 16 => (
+            Tone::Plain,
+            format!(
+                "The {name} writes 16-bit files, so this {c}-bit file was converted after \
+                 recording."
+            ),
+        ),
         (Expect::ZeroPadded { bits }, BitDepthKind::ZeroPadded { bits: found })
             if bits as u16 == found =>
         {
@@ -589,14 +596,16 @@ fn compare(d: &KnownDevice, bdc: &BitDepthCertainty) -> (Tone, String) {
                  which later firmware or editing can do."
             ),
         ),
+        // A tick only for a 16-bit file whose measured converter size is the
+        // recorder's, give or take a bit.
         (
             Expect::Processed { adc_bits },
-            BitDepthKind::Processed { .. }
-            | BitDepthKind::ZeroPadded { .. }
-            | BitDepthKind::QuietZeroPadded { .. },
-        ) => (
+            BitDepthKind::Processed { bits }
+            | BitDepthKind::ZeroPadded { bits }
+            | BitDepthKind::QuietZeroPadded { bits },
+        ) if c == 16 && bits.abs_diff(adc_bits as u16) <= 1 => (
             Tone::Confirmed,
-            format!("The {name} has a {adc_bits}-bit converter, which fits."),
+            format!("Matches the {name}, which has a {adc_bits}-bit converter."),
         ),
         (Expect::Processed { adc_bits }, _) => (
             Tone::Plain,
@@ -727,12 +736,16 @@ fn bits_group(
 fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertainty>) -> Group {
     let mut rows = Vec::new();
     let peak_db = db(lv.peak);
+    let raw_peak = (lv.min.abs().max(lv.max.abs())) as f64;
     rows.push(
-        Row::new("Peak", dbfs_text(peak_db))
+        Row::new("Peak", dbfs_text(db(raw_peak)))
             .how(
-                "How far the signal swings from its centre at most, compared with the \
-                 largest sample the file can hold (full scale, 0 dBFS). Every 6 dB below \
-                 full scale is half the size. The centre is the Offset below.",
+                "The largest sample, compared with the largest the file can hold (full \
+                 scale, 0 dBFS). Every 6 dB below full scale is half the size.",
+            )
+            .number(
+                "Largest swing from the signal's centre",
+                format!("{} (used for Range)", dbfs_text(peak_db)),
             )
             .number(
                 "Lowest sample, from zero",
@@ -773,7 +786,8 @@ fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertai
         ));
         let range = peak_db - floor;
         let mut row = Row::new("Range", format!("{range:.0} dB from quietest part to peak")).how(
-            "The peak level minus the level of the quietest part: how far the loudest sound \
+            "The largest swing from the signal's centre, minus the level of the quietest \
+             part: how far the loudest sound \
              in this recording is above its background. The most a file can hold depends \
              on its bit depth: about 6 dB for each bit.",
         );
@@ -1029,6 +1043,65 @@ fn count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn verdict(container_bits: u16, kind: BitDepthKind) -> BitDepthCertainty {
+        BitDepthCertainty {
+            container_bits,
+            upper_bound: container_bits,
+            best_estimate: container_bits,
+            sample_bits: container_bits,
+            kind,
+            certainty: CertaintyLevel::HighConfidence,
+            headline: String::new(),
+            facts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_tick_needs_the_recorders_own_bit_depth_and_file_depth() {
+        use BitDepthKind as K;
+        let cases = [
+            (
+                "sm-mini-bat",
+                16,
+                K::ZeroPadded { bits: 12 },
+                Tone::Confirmed,
+            ),
+            ("sm-mini-bat", 16, K::ZeroPadded { bits: 14 }, Tone::Warning),
+            ("sm-mini-bat", 16, K::FullDepth, Tone::Warning),
+            ("sm-mini-bat", 16, K::Processed { bits: 12 }, Tone::Plain),
+            ("sm-mini-bat", 16, K::Unresolved, Tone::Muted),
+            (
+                "pettersson-u384",
+                16,
+                K::ZeroPadded { bits: 15 },
+                Tone::Confirmed,
+            ),
+            ("audiomoth", 16, K::Processed { bits: 12 }, Tone::Confirmed),
+            ("audiomoth", 16, K::ZeroPadded { bits: 12 }, Tone::Confirmed),
+            ("audiomoth", 16, K::ZeroPadded { bits: 8 }, Tone::Plain),
+            ("audiomoth", 16, K::FullDepth, Tone::Plain),
+            // A 24-bit file is not what an AudioMoth writes, whatever its low bits do.
+            ("audiomoth", 24, K::LowBitPattern, Tone::Plain),
+            ("audiomoth", 24, K::ZeroPadded { bits: 12 }, Tone::Plain),
+            ("avisoft-usg-116h", 16, K::FullDepth, Tone::Confirmed),
+            (
+                "avisoft-usg-116h",
+                16,
+                K::ZeroPadded { bits: 12 },
+                Tone::Warning,
+            ),
+            ("pettersson-d1000x", 16, K::FullDepth, Tone::Plain),
+        ];
+        for (id, bits, kind, tone) in cases {
+            let d = devices::by_id(id).unwrap();
+            assert_eq!(
+                compare(d, &verdict(bits, kind)).0,
+                tone,
+                "{id} {bits} {kind:?}"
+            );
+        }
+    }
 
     #[test]
     fn scope_line_names_the_part_and_the_channel() {

@@ -187,9 +187,13 @@ pub enum BitDepthKind {
         bits: u16,
     },
     /// Low bits or a firmware filter point to a converter of about `bits`.
+    /// Only for 16-bit files: the tests look at the lowest 4 bits, so they
+    /// say nothing about converter size in a deeper file.
     Processed {
         bits: u16,
     },
+    /// The lowest bits of a file deeper than 16 bits follow a pattern.
+    LowBitPattern,
     /// The tests found the file's own depth in use.
     FullDepth,
     /// The tests could not tell.
@@ -330,7 +334,7 @@ pub fn compose(
             kind: FactKind::ZeroPadded,
             certainty: CertaintyLevel::Certain,
             statement: format!(
-                "Every sample is a multiple of {multiple}, so the lowest {} of the \
+                "Every analysed sample is a multiple of {multiple}, so the lowest {} of the \
                  {container_bits} {} always 0.",
                 if padding_bits == 1 {
                     "bit".to_string()
@@ -453,12 +457,20 @@ pub fn compose(
             facts.push(Fact {
                 kind: FactKind::LowBitPattern,
                 certainty: CertaintyLevel::HighConfidence,
-                statement: format!(
-                    "The lowest {} bits follow a pattern in the quietest stretch. Readings \
-                     from a converter of about {effective_bits_guess} bits, filtered by the \
-                     recorder, leave such a pattern.",
-                    lsb.n_low,
-                ),
+                statement: if container_bits == 16 {
+                    format!(
+                        "The lowest {} bits follow a pattern in the quietest stretch. \
+                         Readings from a converter of about {effective_bits_guess} bits, \
+                         filtered by the recorder, leave such a pattern.",
+                        lsb.n_low,
+                    )
+                } else {
+                    format!(
+                        "The lowest {} bits follow a pattern in the quietest stretch, so \
+                         they were filled in by processing.",
+                        lsb.n_low,
+                    )
+                },
                 how: LOW_BIT_HOW.into(),
                 data: low_bit_data.clone(),
                 numbers: low_bit_numbers(),
@@ -564,6 +576,15 @@ pub fn compose(
             CertaintyLevel::HighConfidence,
             format!("{c}-bit, with quiet parts stored at {effective_bits_in_quiet}-bit"),
         )
+    } else if has(FactKind::LowBitPattern) && c != 16 {
+        (
+            BitDepthKind::LowBitPattern,
+            CertaintyLevel::HighConfidence,
+            format!(
+                "{c}-bit file whose lowest {} bits were filled in by processing",
+                lsb.n_low
+            ),
+        )
     } else if has(FactKind::LowBitPattern) {
         (
             BitDepthKind::Processed {
@@ -572,7 +593,7 @@ pub fn compose(
             CertaintyLevel::HighConfidence,
             format!("{c}-bit file, probably from a converter of about {best_estimate} bits"),
         )
-    } else if has(FactKind::PipistrelleFit) || has(FactKind::AudioMothFit) {
+    } else if c == 16 && (has(FactKind::PipistrelleFit) || has(FactKind::AudioMothFit)) {
         (
             BitDepthKind::Processed {
                 bits: best_estimate,
