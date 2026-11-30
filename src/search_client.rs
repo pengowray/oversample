@@ -662,7 +662,10 @@ pub async fn unhide(id: &str) -> Result<(), AdminError> {
     admin_post("admin/unhide", id).await
 }
 
-/// The hidden recordings, most recently hidden first (at most 500).
+/// Most hidden recordings the server lists.
+pub const HIDDEN_MAX: usize = 500;
+
+/// The hidden recordings, most recently hidden first (at most [`HIDDEN_MAX`]).
 pub async fn hidden() -> Result<Vec<HiddenItem>, AdminError> {
     let (status, body) = admin_send("GET", "admin/hidden", None).await?;
     if (200..300).contains(&status) {

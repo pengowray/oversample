@@ -72,6 +72,12 @@ impl Find {
                 selected.set(Selected::All);
             }
         });
+        // An admin's Hidden recordings row shows how many there are.
+        Effect::new(move |_| {
+            if admin.get() {
+                self.refresh_hidden();
+            }
+        });
         // The hidden list is asked for each time it is opened.
         let showing = Memo::new(move |_| selected.with(|s| *s == Selected::Hidden));
         Effect::new(move |_| {
@@ -82,8 +88,14 @@ impl Find {
     }
 
     pub(super) fn load_hidden(self) {
+        self.hidden.set(HiddenList::Loading);
+        self.refresh_hidden();
+    }
+
+    /// Asks for the hidden list again and keeps showing the old one until it arrives,
+    /// so the count on the Hidden recordings row does not blink.
+    fn refresh_hidden(self) {
         let hidden = self.hidden;
-        hidden.set(HiddenList::Loading);
         spawn_local(async move {
             let list = match search::hidden().await {
                 Ok(items) => HiddenList::Loaded(items),
@@ -118,6 +130,7 @@ impl Find {
                     if removed {
                         recs.total.try_update(|t| *t = t.saturating_sub(1));
                     }
+                    self.refresh_hidden();
                 }
                 Err(e) => {
                     admin_error.try_set(Some((id, fill(HIDE_FAILED, &[("reason", &reason(e))]))));

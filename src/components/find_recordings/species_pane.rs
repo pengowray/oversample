@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use crate::search_client::{SpeciesHit, SpeciesSort};
 
 use super::list_end;
-use super::model::{detect_link, Availability, Find, Link, Selected};
+use super::model::{detect_link, Availability, Find, HiddenList, Link, Selected};
 use super::saved_view;
 use super::text::*;
 
@@ -166,6 +166,7 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                             on:click=move |_| f.select(Selected::Hidden)
                         >
                             <span class="find-sp-name">{HIDDEN_RECORDINGS}</span>
+                            <span class="find-sp-count">{move || f.hidden.with(hidden_count)}</span>
                         </button>
                     })}
                     {saved_view::favourite_species(f)}
@@ -240,5 +241,17 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         {species_empty}
         {species_end}
         {move || species.loading.get().then(|| view! { <p class="xc-loading">"Searching\u{2026}"</p> })}
+    }
+}
+
+/// The count on the Hidden recordings row: nothing until the list has arrived, and
+/// "500+" when the list is as long as the server sends.
+fn hidden_count(list: &HiddenList) -> Option<String> {
+    match list {
+        HiddenList::Loaded(items) if items.len() >= crate::search_client::HIDDEN_MAX => {
+            Some(format!("{}+", crate::search_client::HIDDEN_MAX))
+        }
+        HiddenList::Loaded(items) => Some(items.len().to_string()),
+        _ => None,
     }
 }

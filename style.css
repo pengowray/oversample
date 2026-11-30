@@ -8663,6 +8663,19 @@ button.toolbar-overflow-btn {
     color: #f0a0a0;
 }
 
+/* "Hide from search" shows on the row under the pointer or holding keyboard focus,
+   and on every row where there is no pointer to hover with (touch screens). */
+@media (hover: hover) {
+    .find-rec-row .find-admin-hide {
+        opacity: 0;
+    }
+    .find-rec-row:hover .find-admin-hide,
+    .find-rec-row:focus-within .find-admin-hide,
+    .find-rec-row .find-admin-hide[aria-busy="true"] {
+        opacity: 1;
+    }
+}
+
 .find-admin-btn:disabled {
     cursor: default;
     opacity: 0.6;

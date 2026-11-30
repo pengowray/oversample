@@ -363,7 +363,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         find.hidden.with(|h| match h {
             HiddenList::Loaded(items) if !items.is_empty() => {
                 let n = items.len() as u64;
-                Some(if n >= 500 {
+                Some(if items.len() >= crate::search_client::HIDDEN_MAX {
                     fill(HIDDEN_COUNT_CAPPED, &[("count", &with_commas(n))])
                 } else {
                     fill(
