@@ -163,7 +163,7 @@ test.describe("Pettersson D500X recording", () => {
 
     // The note and the lines round it keep clear of the panel's left edge.
     const panelLeft = (await sidebar(page).boundingBox())!.x;
-    for (const text of [note.locator("summary"), sidebar(page).getByText("Estimated wSNR")]) {
+    for (const text of [note.locator("summary"), sidebar(page).getByText("Signal over noise (wSNR)")]) {
       const box = await text.first().boundingBox();
       expect(box!.x - panelLeft).toBeGreaterThanOrEqual(8);
     }
