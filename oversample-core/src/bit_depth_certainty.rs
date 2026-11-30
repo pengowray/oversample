@@ -167,7 +167,8 @@ const FLOAT_HOW: &str = "A recorder that turns whole-number readings into 32-bit
     tested on its own.";
 
 const LOW_BIT_HOW: &str = "The app finds the quietest 4,096 samples in a row and looks at \
-    the lowest 4 bits of each. When a recorder really measures those bits, they are random: \
+    the lowest 4 bits of each. When those bits come from the recorder's converter, they are \
+    random: \
     each of the 16 possible patterns turns up about equally often, and one sample's bits \
     say nothing about the next sample's. Bits that were filled in by processing show a \
     pattern instead. The test needs a quiet stretch, because loud sound makes any low bits \
@@ -283,7 +284,7 @@ pub fn compose(
             (
                 "Spread of the quietest stretch".to_string(),
                 format!(
-                    "{:.1} steps (standard deviation; the test needs 16 or less)",
+                    "{:.1} steps (standard deviation; 1 step is the smallest change the file can store; the test needs 16 or fewer)",
                     lsb.quietest_window_stdev
                 ),
             ),
@@ -329,9 +330,13 @@ pub fn compose(
             kind: FactKind::ZeroPadded,
             certainty: CertaintyLevel::Certain,
             statement: format!(
-                "Every sample is a multiple of {multiple}, so the lowest {padding_bits} \
-                 bit{} of the {container_bits} {} always 0.",
-                if padding_bits == 1 { "" } else { "s" },
+                "Every sample is a multiple of {multiple}, so the lowest {} of the \
+                 {container_bits} {} always 0.",
+                if padding_bits == 1 {
+                    "bit".to_string()
+                } else {
+                    format!("{padding_bits} bits")
+                },
                 if padding_bits == 1 { "is" } else { "are" },
             ),
             how: format!(
@@ -391,10 +396,10 @@ pub fn compose(
                 FactKind::FewValues,
                 CertaintyLevel::Certain,
                 format!(
-                    "{} different sample values are used, out of {} possible. \
-                     {ceil_bits} bits would be enough to number them.",
+                    "{} different sample values are used, out of {} that {} samples can have.",
                     count(vc.unique_count as u64),
-                    count(vc.value_space as u64),
+                    count(1u64 << sample_bits),
+                    format_args!("{sample_bits}-bit"),
                 ),
             )
         } else {
@@ -449,9 +454,9 @@ pub fn compose(
                 kind: FactKind::LowBitPattern,
                 certainty: CertaintyLevel::HighConfidence,
                 statement: format!(
-                    "The lowest {} bits follow a pattern in the quietest stretch. This is \
-                     what a converter of about {effective_bits_guess} bits looks like after \
-                     the recorder filters its readings.",
+                    "The lowest {} bits follow a pattern in the quietest stretch. Readings \
+                     from a converter of about {effective_bits_guess} bits, filtered by the \
+                     recorder, leave such a pattern.",
                     lsb.n_low,
                 ),
                 how: LOW_BIT_HOW.into(),
@@ -466,7 +471,7 @@ pub fn compose(
                 certainty: CertaintyLevel::HighConfidence,
                 statement: format!(
                     "The lowest {} bits are random in the quietest stretch, as they are \
-                     when a recorder really measures them.",
+                     when they come from the recorder's converter.",
                     lsb.n_low,
                 ),
                 how: LOW_BIT_HOW.into(),
@@ -480,7 +485,7 @@ pub fn compose(
                 certainty: CertaintyLevel::Suggestive,
                 statement: format!(
                     "The low-bit test gave no result: the quietest stretch is too loud \
-                     (spread of {:.0} steps; the test needs 16 or less).",
+                     (its samples spread over {:.0} steps; the test needs 16 or fewer).",
                     lsb.quietest_window_stdev,
                 ),
                 how: LOW_BIT_HOW.into(),
@@ -607,17 +612,19 @@ pub fn compose(
     }
 }
 
-pub const PIPISTRELLE_HOW: &str = "The Pipistrelle family of bat detectors has published \
-    firmware. It takes 12-bit readings (whole numbers from 0 to 4095) and filters them in a \
-    known way before writing the file. The app runs that filter backwards on the loudest \
-    stretches. If the file came from this firmware, the result is whole numbers from 0 to \
-    4095, and filtering them again reproduces the file. Needs a 16-bit file at about 384 kHz.";
+pub const PIPISTRELLE_HOW: &str = "The firmware of the Pipistrelle family of bat detectors \
+    is published. It takes 12-bit readings (whole numbers from 0 to 4095) and filters them in \
+    a known way before writing the file. The app undoes that filter on the loudest stretches \
+    of the file. If the file came from this firmware, undoing the filter gives nearly whole \
+    numbers from 0 to 4095, and applying the filter to them again gives back the file. The \
+    test needs a 16-bit file at about 384 kHz.";
 
 pub const AUDIOMOTH_HOW: &str = "AudioMoth firmware is published. It takes 12-bit readings, \
     removes very low frequencies with a simple filter (cut-off 8 or 48 Hz) and multiplies by \
     a fixed gain. The app undoes the filter and the gain for each setting the firmware \
-    allows. If the file came from this firmware, the results are whole numbers. Song Meter \
-    Mini Bat files from firmware 2 or later pass the same test.";
+    allows (two cut-offs, four gains). If the file came from this firmware, the results are \
+    whole numbers. Files from a Song Meter Mini Bat with its firmware version 2 or later \
+    also match.";
 
 /// Verdict for a float file from the per-channel grid results, or `None` when
 /// no channel could be tested yet. Reports the channel with the most structure,

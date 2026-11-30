@@ -355,7 +355,7 @@ fn stat_tile(value: String, label: &'static str) -> impl IntoView {
 /// The recorder the file's metadata names, and which metadata names it:
 /// GUANO first, then a Wildlife Acoustics chunk or another recorder's own
 /// header block, then the site the file was downloaded from.
-fn device_claim(f: &LoadedFile) -> Option<DeviceClaim> {
+pub(super) fn device_claim(f: &LoadedFile) -> Option<DeviceClaim> {
     let meta = &f.audio.metadata;
     let guano = meta.guano.as_ref().map(|g| g.fields.as_slice());
     if let Some((text, ClaimSource::Guano)) =
@@ -549,22 +549,25 @@ fn bit_grid_view(a: &BitAnalysis) -> AnyView {
          the lowest."
     };
     view! {
-        <details class="da-row" open>
+        <details class="da-row">
             <summary><div class="da-label">"How often each bit is 1"</div></summary>
             <div class="da-detail">
                 <div class="da-part">
                     {layout}
-                    " The figure is the share of samples in which that bit is 1. In sound \
-                     that fills the file's range, each bit below the top few is 1 in about \
-                     half the samples. A dash marks a bit that is never 1: at the low end \
-                     these are empty bits, at the high end unused loudness."
+                    " The figure is the share of samples in which that bit is 1. A bit that \
+                     carries sound is 1 in about half the samples. A dash marks a bit that \
+                     is never 1. Low bits with a dash in both grids are empty. Top bits \
+                     that go unused show a dash above zero and 100% below zero, because \
+                     of how negative numbers are stored."
                 </div>
             </div>
+        </details>
+        <div class="da-row">
             <div class="bit-sign-header">"Samples above zero"</div>
             <div class="bit-grid" style=style>{grid(&a.positive_counts, a.positive_total, "above")}</div>
             <div class="bit-sign-header">"Samples below zero"</div>
             <div class="bit-grid" style=style>{grid(&a.negative_counts, a.negative_total, "below")}</div>
-        </details>
+        </div>
     }
     .into_any()
 }

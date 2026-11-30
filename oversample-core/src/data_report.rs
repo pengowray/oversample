@@ -100,6 +100,8 @@ impl Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupKey {
     Recorder,
+    /// Tests that look for one recorder's firmware in the audio.
+    RecorderTests,
     Bits,
     Level,
     Frequency,
@@ -284,6 +286,20 @@ pub fn build(input: &ReportInput) -> DataReport {
     if let Some(wsnr) = input.wsnr {
         groups.push(quality_group(wsnr, input.xc_rating));
     }
+    let mut tests = Vec::new();
+    if let Some(p) = input.pip {
+        tests.push(pipistrelle_row(p, input));
+    }
+    if let Some(a) = input.am {
+        tests.push(audiomoth_row(a, input));
+    }
+    if !tests.is_empty() {
+        groups.push(Group {
+            key: GroupKey::RecorderTests,
+            title: "Firmware tests",
+            rows: tests,
+        });
+    }
     DataReport {
         scope: input.scope.line(),
         groups,
@@ -362,17 +378,19 @@ fn recorder_group(
     }
 
     // With no recorder to compare, name the listed recorders that write files like this.
-    let agrees = device
-        .zip(bdc)
-        .is_some_and(|(d, b)| compare(d, b).0 == Tone::Confirmed);
-    if !agrees {
+    // Only when no listed recorder is named, or the named one does not fit.
+    let other_recorders = match device.zip(bdc) {
+        Some((d, b)) => compare(d, b).0 == Tone::Warning,
+        None => device.is_none(),
+    };
+    if other_recorders {
         if let Some(bdc) = bdc {
             let names = recorders_like(bdc.kind);
             if !names.is_empty() {
                 rows.push(
-                    Row::new("Recorders that write files like this", names.join(", ")).note(
+                    Row::new("Listed recorders that write such files", names.join(", ")).note(
                         format!(
-                            "From the app's list of {} recorders. Others may write the same.",
+                            "Out of the {} recorders in the app's list. Recorders not in the list may write the same kind of file.",
                             devices::DEVICES.len()
                         ),
                     ),
@@ -407,13 +425,6 @@ fn recorder_group(
         );
     }
 
-    if let Some(p) = input.pip {
-        rows.push(pipistrelle_row(p));
-    }
-    if let Some(a) = input.am {
-        rows.push(audiomoth_row(a));
-    }
-
     Group {
         key: GroupKey::Recorder,
         title: "Recorder",
@@ -435,26 +446,26 @@ fn recorders_like(kind: BitDepthKind) -> Vec<&'static str> {
         .collect()
 }
 
-fn pipistrelle_row(p: &PipistrelleResult) -> Row {
-    let label = "Pipistrelle firmware test";
-    let row =
-        match p.verdict {
-            PipistrelleVerdict::Match => Row::new(label, "Fits")
-                .tone(Tone::Confirmed)
-                .badge(CertaintyLevel::HighConfidence),
-            PipistrelleVerdict::Possible => Row::new(label, "Partly fits")
-                .badge(CertaintyLevel::Suggestive)
-                .note("Other 16-bit ultrasonic recordings often fit this well too."),
-            PipistrelleVerdict::NoMatch => Row::new(label, "Does not fit").tone(Tone::Muted),
-            PipistrelleVerdict::NotApplicable => Row::new(label, "Not run").tone(Tone::Muted).note(
-                if p.explanation.is_empty() {
-                    "The test needs a 16-bit file at about 384 kHz.".to_string()
-                } else {
-                    "The test needs a 16-bit file at about 384 kHz with sound loud enough to test."
-                        .to_string()
-                },
-            ),
-        };
+fn pipistrelle_row(p: &PipistrelleResult, input: &ReportInput) -> Row {
+    let label = "Pipistrelle detector firmware";
+    let row = match p.verdict {
+        PipistrelleVerdict::Match => Row::new(label, "Matches")
+            .tone(Tone::Confirmed)
+            .badge(CertaintyLevel::HighConfidence),
+        PipistrelleVerdict::Possible => Row::new(label, "Partly matches")
+            .badge(CertaintyLevel::Suggestive)
+            .note("Many other 16-bit ultrasonic files match this well, so it is not proof."),
+        PipistrelleVerdict::NoMatch => Row::new(label, "No match").tone(Tone::Muted),
+        PipistrelleVerdict::NotApplicable => {
+            let rate_fits = (input.sample_rate as f64 / 384_000.0 - 1.0).abs() <= 0.05;
+            let fits = rate_fits && input.bits_per_sample == 16 && !input.is_float;
+            Row::new(label, "Not run").tone(Tone::Muted).note(if fits {
+                "No stretch of the analysed audio is loud enough to test."
+            } else {
+                "The test needs a 16-bit file at about 384 kHz, which this file is not."
+            })
+        }
+    };
     let mut row = row.how(format!(
         "{PIPISTRELLE_HOW} Devices with this firmware: {}.",
         device_hint::PIPISTRELLE_FAMILY.join(", ")
@@ -468,14 +479,14 @@ fn pipistrelle_row(p: &PipistrelleResult) -> Row {
             .number(
                 "Difference after filtering again",
                 format!(
-                    "{:.2}% of the signal (under 0.5% counts as a fit)",
+                    "{:.2}% of the signal's level (under 0.5% counts as a match)",
                     p.best_normalized_residual * 100.0
                 ),
             )
             .number(
                 "Results inside 0 to 4095",
                 format!(
-                    "{:.1}% (over 98% counts as a fit)",
+                    "{:.1}% (over 98% counts as a match)",
                     p.best_in_range_frac * 100.0
                 ),
             )
@@ -495,20 +506,30 @@ fn pipistrelle_row(p: &PipistrelleResult) -> Row {
     row
 }
 
-fn audiomoth_row(a: &AudioMothResult) -> Row {
-    let label = "AudioMoth firmware test";
+fn audiomoth_row(a: &AudioMothResult, input: &ReportInput) -> Row {
+    let label = "AudioMoth firmware";
     let row = match a.verdict {
-        AudioMothVerdict::Match => Row::new(label, "Fits")
+        AudioMothVerdict::Match => Row::new(label, "Matches")
             .tone(Tone::Confirmed)
             .badge(CertaintyLevel::HighConfidence),
         AudioMothVerdict::Possible => {
-            Row::new(label, "Partly fits").badge(CertaintyLevel::Suggestive)
+            Row::new(label, "Partly matches").badge(CertaintyLevel::Suggestive)
         }
-        AudioMothVerdict::NoMatch => Row::new(label, "Does not fit").tone(Tone::Muted),
-        AudioMothVerdict::NotApplicable => Row::new(label, "Not run").tone(Tone::Muted).note(
-            "The test needs a 16-bit file whose low bits are in use. A file with empty low \
-             bits fits any setting.",
-        ),
+        AudioMothVerdict::NoMatch => Row::new(label, "No match").tone(Tone::Muted),
+        AudioMothVerdict::NotApplicable => {
+            let padded = matches!(
+                input.lsb.map(|l| &l.verdict),
+                Some(crate::dsp::lsb_autocorr::LsbVerdict::ZeroPaddedNBit { .. })
+            );
+            Row::new(label, "Not run")
+                .tone(Tone::Muted)
+                .note(if padded {
+                    "The test needs a file whose lowest bits are not all 0. In this file they \
+                 are, so every setting would match."
+                } else {
+                    "The test needs a 16-bit file with sound loud enough to test."
+                })
+        }
     };
     let mut row = row.how(AUDIOMOTH_HOW);
     if let Some(best) = a.best.as_ref() {
@@ -545,7 +566,10 @@ fn compare(d: &KnownDevice, bdc: &BitDepthCertainty) -> (Tone, String) {
         (Expect::ZeroPadded { bits }, BitDepthKind::ZeroPadded { bits: found })
             if bits as u16 == found =>
         {
-            (Tone::Confirmed, format!("As the {name} writes."))
+            (
+                Tone::Confirmed,
+                format!("Matches the {name}, which writes {bits}-bit samples."),
+            )
         }
         (Expect::ZeroPadded { bits }, BitDepthKind::ZeroPadded { bits: found }) => (
             Tone::Warning,
@@ -581,9 +605,10 @@ fn compare(d: &KnownDevice, bdc: &BitDepthCertainty) -> (Tone, String) {
                  so its files can use all {c} bits."
             ),
         ),
-        (Expect::FullDepth, BitDepthKind::FullDepth) => {
-            (Tone::Confirmed, format!("As the {name} records."))
-        }
+        (Expect::FullDepth, BitDepthKind::FullDepth) => (
+            Tone::Confirmed,
+            format!("Matches the {name}, which records all {c} bits."),
+        ),
         (Expect::FullDepth, BitDepthKind::ZeroPadded { bits }) => (
             Tone::Warning,
             format!("The {name} records all {c} bits, but this file has {bits}-bit samples."),
@@ -606,7 +631,11 @@ fn bits_group(
     let mut rows = Vec::new();
     let mut head = Row::new("", bdc.headline.clone());
     if !matches!(bdc.kind, BitDepthKind::Lossy | BitDepthKind::Float) {
-        head = head.badge(bdc.certainty);
+        head = head.badge(bdc.certainty).how(
+            "This line sums up the results under it. Each result says how sure it is: \
+             \"certain\" follows from counting the analysed samples, \"likely\" means a \
+             statistical test passed its threshold, and \"a hint\" is weak evidence.",
+        );
     }
     if let Some(d) = device {
         let (tone, note) = compare(d, bdc);
@@ -630,23 +659,29 @@ fn bits_group(
         if !input.is_float && bit.headroom_bits > 0 {
             rows.push(
                 Row::new(
-                    "Unused at the top",
+                    "Unused top bits",
                     format!(
-                        "{} bit{}: the loudest sample is at least {:.0} dB below full scale",
+                        "{} of {}: no sample is within {:.0} dB of full scale",
                         bit.headroom_bits,
-                        if bit.headroom_bits == 1 { "" } else { "s" },
+                        input.bits_per_sample,
                         bit.headroom_bits as f64 * 6.02
                     ),
                 )
                 .how(
                     "The top bits of a sample are only needed for loud sound. The app counts \
-                     how many top bits never change in any sample. Each unused top bit means \
-                     the recording could have been 6 dB louder without clipping.",
+                     the bits under the sign bit that are the same in every sample. Each one \
+                     is 6 dB of loudness the file could store and this recording never uses.",
                 ),
             );
         }
         let total = bit.total_samples as f64;
-        let pct = |n: usize| n as f64 / total * 100.0;
+        // One decimal, and "under 0.1%" for a share that would round to 0.
+        let pct = |n: usize| match n as f64 / total * 100.0 {
+            p if n == 0 => format!("{p:.0}%"),
+            p if p < 0.1 => "under 0.1%".to_string(),
+            p if p > 99.9 && n < bit.total_samples => "over 99.9%".to_string(),
+            p => format!("{p:.1}%"),
+        };
         let skewed = bit
             .bit_cautions
             .first()
@@ -654,7 +689,7 @@ fn bits_group(
         let mut sign = Row::new(
             "Above and below zero",
             format!(
-                "{:.0}% above, {:.0}% below, {:.0}% exactly zero",
+                "{} above, {} below, {} exactly zero",
                 pct(bit.positive_total),
                 pct(bit.negative_total),
                 pct(bit.zero_total)
@@ -663,7 +698,8 @@ fn bits_group(
         .how(
             "Sound swings equally above and below zero, so about half the samples should \
              be on each side. A lopsided split means the whole signal is shifted up or \
-             down (see Offset under Level). Samples at exactly zero are digital silence.",
+             down (see Offset under Level). Long runs of samples at exactly zero are \
+             digital silence.",
         )
         .number("Samples above zero", count(bit.positive_total as u64))
         .number("Samples below zero", count(bit.negative_total as u64))
@@ -698,8 +734,14 @@ fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertai
                  largest sample the file can hold (full scale, 0 dBFS). Every 6 dB below \
                  full scale is half the size. The centre is the Offset below.",
             )
-            .number("Lowest sample", format!("{:+.4} of full scale", lv.min))
-            .number("Highest sample", format!("{:+.4} of full scale", lv.max)),
+            .number(
+                "Lowest sample, from zero",
+                format!("{:+.4} of full scale", lv.min),
+            )
+            .number(
+                "Highest sample, from zero",
+                format!("{:+.4} of full scale", lv.max),
+            ),
     );
     if let Some(w) = input.wsnr {
         if w.is_clipped {
@@ -716,10 +758,10 @@ fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertai
             );
         }
     }
-    rows.push(Row::new("Average", dbfs_text(db(lv.rms))).how(
+    rows.push(Row::new("Average level (RMS)", dbfs_text(db(lv.rms))).how(
         "The RMS level: the square root of the average of the squared samples, each \
-             measured from the signal's centre. It follows how loud the whole analysed \
-             part is, quiet stretches included.",
+             measured from the signal's centre. It covers the whole analysed part, \
+             quiet stretches included.",
     ));
 
     if let Some(floor) = lv.floor_rms.map(db) {
@@ -731,33 +773,47 @@ fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertai
         ));
         let range = peak_db - floor;
         let mut row = Row::new("Range", format!("{range:.0} dB from quietest part to peak")).how(
-            "The peak level less the level of the quietest part: how far the loudest sound \
-             in this recording stands above its background. The most a file can hold \
-             depends on its bit depth: about 6 dB for each bit.",
+            "The peak level minus the level of the quietest part: how far the loudest sound \
+             in this recording is above its background. The most a file can hold depends \
+             on its bit depth: about 6 dB for each bit.",
         );
         if let Some(bdc) = bdc.filter(|b| !input.is_float && b.sample_bits > 0) {
             row = row.note(format!(
-                "{}-bit samples can hold about {:.0} dB.",
+                "{}-bit samples can hold about {:.0} dB, from the smallest step to full scale.",
                 bdc.sample_bits,
-                bdc.sample_bits as f64 * 6.02 + 1.76
+                bdc.sample_bits as f64 * 6.02
             ));
         }
         rows.push(row);
     }
 
     let dc_db = db(lv.dc.abs());
-    let mut dc = Row::new("Offset", dbfs_text(dc_db))
-        .how(
-            "The average of all the samples (the DC offset). It is 0 when the signal is \
-             centred on zero. A recorder's electronics can shift it. An offset wastes \
-             range and makes a click where audio is cut.",
-        )
-        .number("Average sample", format!("{:+.6} of full scale", lv.dc));
+    let side = if lv.dc > 0.0 {
+        ", above zero"
+    } else if lv.dc < 0.0 {
+        ", below zero"
+    } else {
+        ""
+    };
+    // Under -90 dBFS an offset is smaller than one step of a 16-bit file.
+    let mut dc = if dc_db < -90.0 {
+        Row::new("Offset", "None (under \u{2212}90 dBFS)")
+    } else {
+        Row::new("Offset", format!("{}{side}", dbfs_text(dc_db)))
+    }
+    .how(
+        "The average of all the samples (the DC offset). It is 0 when the signal is \
+             centred on zero. A recorder's electronics can shift it. A large offset \
+             leaves less room for loud sound on one side of zero.",
+    )
+    .number("Average sample", format!("{:+.6} of full scale", lv.dc));
     if lv.dc_notable() && lv.rms > 0.0 {
-        dc = dc.tone(Tone::Warning).note(format!(
-            "Large: {:.0}% of the average level.",
-            lv.dc.abs() / lv.rms * 100.0
-        ));
+        let ratio = lv.dc.abs() / lv.rms;
+        dc = dc.tone(Tone::Warning).note(if ratio >= 1.0 {
+            format!("Large: {ratio:.1} times the average level (RMS).")
+        } else {
+            format!("Large: {:.0}% of the average level (RMS).", ratio * 100.0)
+        });
     }
     rows.push(dc);
 
@@ -774,12 +830,14 @@ fn frequency_group(input: &ReportInput, nyq: &EffectiveNyquistResult) -> Option<
     let limit = input.sample_rate as f64 / 2.0;
     let how = "The app measures how much sound each of 32 frequency bands holds, from 0 up \
         to half the sample rate (the highest frequency the file can store). A band counts \
-        as empty when it is more than 50 dB below the loudest band and holds only rounding \
-        noise. Empty bands at the top mean the audio was recorded or filtered at a lower \
-        rate than the file's.";
+        as empty when it is more than 50 dB below the loudest band and no louder than the \
+        noise that rounding samples to the file's bit depth makes. Empty bands at the top \
+        mean the audio was recorded at a lower sample rate than the file's, or was \
+        filtered. The answer is only as fine as one band.";
     let numbers = |row: Row| {
         row.number("Highest band with sound", khz_text(nyq.effective_hz))
-            .number("File's limit", khz_text(limit))
+            .number("Top of the file's range", khz_text(limit))
+            .number("Width of one band", khz_text(limit / 32.0))
             .number(
                 "Level above the highest band with sound",
                 format!("{:.0} dB/Hz", nyq.upper_band_floor_db),
@@ -789,9 +847,13 @@ fn frequency_group(input: &ReportInput, nyq: &EffectiveNyquistResult) -> Option<
         EffectiveNyquistVerdict::NotApplicable => return None,
         EffectiveNyquistVerdict::FullBandwidth { .. } => numbers(
             Row::new(
-                "Sound reaches",
-                format!("{}, the file's limit", khz_text(limit)),
+                "Highest sound",
+                format!("{}, the top of the file's range", khz_text(limit)),
             )
+            .note(format!(
+                "Half the {} sample rate.",
+                rate_text(input.sample_rate)
+            ))
             .how(how),
         ),
         EffectiveNyquistVerdict::BandLimited {
@@ -800,9 +862,9 @@ fn frequency_group(input: &ReportInput, nyq: &EffectiveNyquistResult) -> Option<
             ..
         } => numbers(
             Row::new(
-                "Sound reaches",
+                "Highest sound",
                 format!(
-                    "{} of a possible {}",
+                    "{}. The file's range goes to {}",
                     khz_text(effective_hz),
                     khz_text(limit)
                 ),
@@ -862,7 +924,7 @@ fn quality_group(w: &WsnrResult, xc_rating: Option<char>) -> Group {
     if let Some(letter) = xc_rating {
         rows.push(
             Row::new("Xeno-canto quality rating", letter.to_string())
-                .note("Given by the recordist or by Xeno-canto users, from A (best) to E."),
+                .note("Xeno-canto's rating of the sound quality, from A (best) to E."),
         );
     }
     Group {
@@ -922,6 +984,8 @@ fn db(amplitude: f64) -> f64 {
 /// "−24.4 dBFS", or "none" for an amplitude of exactly 0.
 fn dbfs_text(db: f64) -> String {
     if db.is_finite() {
+        // No "−0.0": a level within 0.05 dB of full scale is shown as 0.0.
+        let db = if db.abs() < 0.05 { 0.0 } else { db };
         format!("{db:.1} dBFS").replace('-', "\u{2212}")
     } else {
         "0 (\u{2212}\u{221e} dBFS)".to_string()

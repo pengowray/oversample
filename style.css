@@ -299,19 +299,21 @@ body.sidebar-resizing {
     color: #f88;
 }
 
+/* #999 and #f99: 4.5:1 or better on their fills (#555 and #c44 were 2.3:1 and
+   3.75:1). */
 .bit-cell.unused {
     background: #1a1a1a;
-    color: #555;
+    color: #999;
 }
 
 .bit-cell.zero-padded {
     background: #2a1212;
-    color: #c44;
+    color: #f99;
 }
 
 .bit-label {
     font-size: 8px;
-    opacity: 0.7;
+    opacity: 0.9;
     font-weight: 600;
 }
 

@@ -343,12 +343,10 @@ test.describe("heterodyne badge and note", () => {
     await showInfo(page);
     await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
     await page.getByRole("button", { name: "Data analysis" }).click();
-    // The generated tone looks like a 12-bit recorder, so the claim is shown
-    // as a mismatch ("⚠ Xeno-canto says … — but analysis suggests: …").
-    await expect(page.locator(".right-sidebar")).toContainText(
-      /Xeno-canto says:? Zoom H1n \(Magenta Bat5 speaker\)/,
-      { timeout: 30_000 },
-    );
+    // The Recorder row gives the name, and under it where the name is from.
+    const recorder = page.locator(".right-sidebar .da-row", { hasText: "Zoom H1n" });
+    await expect(recorder).toContainText("Zoom H1n (Magenta Bat5 speaker)", { timeout: 30_000 });
+    await expect(recorder).toContainText("Named in Xeno-canto.");
   });
 
   test("level C: a dual-mode detector gets a muted note and no badge", async ({ page }) => {
