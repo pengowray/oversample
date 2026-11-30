@@ -13,7 +13,6 @@ pub mod channel_menu;
 pub mod chromagram_view;
 pub mod combo_button;
 pub mod debug_panel;
-pub mod device_drawing;
 pub mod display_filter_button;
 pub mod file_sidebar;
 pub mod find_recordings;

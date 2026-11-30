@@ -1,9 +1,10 @@
 //! Recorders and microphones the app knows facts about: what bit depth they
 //! record, at which sample rates, and how big they are.
 //!
-//! One table serves two features. Data analysis compares what it measured in
-//! a file with what the named recorder is known to write ("12-bit samples, as
-//! this recorder writes"). The Info tab draws the recorder from `shape`.
+//! Data analysis compares what it measured in a file with what the named
+//! recorder is known to write ("12-bit samples, as this recorder writes").
+//! Wireframe drawings of these devices were built and set aside; they are in
+//! `../batchi-extras/device-drawings`.
 //!
 //! Every fact has a basis: `measured` says what the app's own test library
 //! showed, `sources` are the maker's documents. Leave a field `None` or empty
@@ -34,171 +35,6 @@ pub enum DeviceKind {
     FieldRecorder,
 }
 
-/// A simple solid, for the wireframe drawing. Sizes in millimetres; the
-/// origin is the centre of the body, x across, y up, z towards the viewer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Part {
-    /// A box: centre and size. A size of 0 on one axis makes a flat
-    /// rectangle, for a screen on a face other than the front.
-    Box { at: [f32; 3], size: [f32; 3] },
-    /// A cylinder: centre, the axis it lies along (0 x, 1 y, 2 z), radius,
-    /// length. A length of 0 draws one circle (a round key pad, a speaker
-    /// grille).
-    Cylinder {
-        at: [f32; 3],
-        axis: u8,
-        radius: f32,
-        length: f32,
-    },
-    /// A flat rectangle on the front face (a screen or a label): centre and
-    /// width, height. z is the face it lies on.
-    Panel { at: [f32; 3], size: [f32; 2] },
-    /// A round solid along any line, from the centre of one end to the centre
-    /// of the other, with a radius at each end. Equal radii make a tilted
-    /// cylinder (one capsule of a crossed X-Y pair); unequal radii make a
-    /// horn.
-    Cone {
-        from: [f32; 3],
-        to: [f32; 3],
-        r_from: f32,
-        r_to: f32,
-    },
-    /// A box with its edges along `axis` (0 x, 1 y, 2 z) rounded to `radius`:
-    /// axis 2 rounds the corners seen from the front. A size of 0 along
-    /// `axis` draws one rounded outline round the sides (a lid seam).
-    Rounded {
-        at: [f32; 3],
-        size: [f32; 3],
-        axis: u8,
-        radius: f32,
-    },
-    /// A solid of `length` along `axis` whose cross-section is `outline`,
-    /// for a body that is not a box: a sloped top, a taper, a step. Points
-    /// are relative to `at`, in the two axes after `axis`: (y, z) for axis
-    /// 0, (z, x) for axis 1, (x, y) for axis 2. A length of 0 draws the
-    /// outline once.
-    Prism {
-        at: [f32; 3],
-        axis: u8,
-        outline: &'static [[f32; 2]],
-        length: f32,
-    },
-    /// `count` parallel lines of `size[0]` along the axis `along`, spread
-    /// evenly over `size[1]` along the axis `across` (a speaker grille,
-    /// ribs, hinge knuckles). They lie on the face square to the third axis,
-    /// on the side of the body where `at` is.
-    Grille {
-        at: [f32; 3],
-        along: u8,
-        across: u8,
-        size: [f32; 2],
-        count: u8,
-    },
-}
-
-/// The two axes after `axis`, in the order `Prism` uses them.
-pub fn plane_axes(axis: u8) -> (usize, usize) {
-    let a = axis as usize % 3;
-    ((a + 1) % 3, (a + 2) % 3)
-}
-
-impl Part {
-    /// The smallest box, as (lowest corner, highest corner), that holds the
-    /// part.
-    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        let mut lo = [f32::INFINITY; 3];
-        let mut hi = [f32::NEG_INFINITY; 3];
-        let mut add = |p: [f32; 3], half: [f32; 3]| {
-            for i in 0..3 {
-                lo[i] = lo[i].min(p[i] - half[i]);
-                hi[i] = hi[i].max(p[i] + half[i]);
-            }
-        };
-        match *self {
-            Part::Box { at, size } => add(at, size.map(|s| s / 2.0)),
-            Part::Cylinder {
-                at,
-                axis,
-                radius,
-                length,
-            } => {
-                let mut half = [radius; 3];
-                half[axis as usize % 3] = length / 2.0;
-                add(at, half);
-            }
-            Part::Panel { at, size } => add(at, [size[0] / 2.0, size[1] / 2.0, 0.0]),
-            // Each end's disc fits in a cube of its radius, so this box can be
-            // a little larger than the cone.
-            Part::Cone {
-                from,
-                to,
-                r_from,
-                r_to,
-            } => {
-                add(from, [r_from; 3]);
-                add(to, [r_to; 3]);
-            }
-            Part::Rounded { at, size, .. } => add(at, size.map(|s| s / 2.0)),
-            Part::Prism {
-                at,
-                axis,
-                outline,
-                length,
-            } => {
-                let (j, k) = plane_axes(axis);
-                for p in outline {
-                    let mut c = at;
-                    c[j] += p[0];
-                    c[k] += p[1];
-                    let mut half = [0.0; 3];
-                    half[axis as usize % 3] = length / 2.0;
-                    add(c, half);
-                }
-            }
-            Part::Grille {
-                at,
-                along,
-                across,
-                size,
-                ..
-            } => {
-                let mut half = [0.0; 3];
-                half[along as usize % 3] = size[0] / 2.0;
-                half[across as usize % 3] = size[1] / 2.0;
-                add(at, half);
-            }
-        }
-        (lo, hi)
-    }
-}
-
-/// The solids of a device's drawing.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shape {
-    /// How many of the first `parts` make up the body. Together they fill
-    /// `size_mm`, centred on the origin: one box for most devices; for a bare
-    /// board on a battery holder, the board and the holder.
-    pub body: usize,
-    /// Solids drawn in full lines.
-    pub parts: &'static [Part],
-    /// Small marks on the faces (keys, seams, grilles), drawn in lighter
-    /// lines and only on faces turned towards the viewer.
-    pub detail: &'static [Part],
-}
-
-impl Shape {
-    /// No drawing.
-    pub const NONE: Shape = Shape {
-        body: 0,
-        parts: &[],
-        detail: &[],
-    };
-
-    pub const fn is_empty(&self) -> bool {
-        self.parts.is_empty()
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KnownDevice {
     pub id: &'static str,
@@ -225,8 +61,6 @@ pub struct KnownDevice {
     pub sources: &'static [(&'static str, &'static str)],
     /// Body size in millimetres: width, height, depth.
     pub size_mm: Option<[f32; 3]>,
-    /// Solids to draw. Empty when the app has no drawing.
-    pub shape: Shape,
 }
 
 include!("devices_table.rs");
@@ -251,13 +85,6 @@ pub fn identify(claim: &str) -> Option<&'static KnownDevice> {
         .filter(|(_, alias)| text.contains(alias))
         .max_by_key(|(_, alias)| alias.len())
         .map(|(d, _)| d)
-}
-
-/// Whether `text` already gives the device's name, comparing letters and
-/// digits only and ignoring case: "SONG METER MINI-BAT" gives "Song Meter
-/// Mini Bat".
-pub fn names_device(text: &str, device: &KnownDevice) -> bool {
-    reduce(text).contains(&reduce(device.name))
 }
 
 pub fn by_id(id: &str) -> Option<&'static KnownDevice> {
@@ -307,53 +134,6 @@ mod tests {
         }
     }
 
-    /// The body parts fill `size_mm` round the origin, and no part's centre
-    /// is further from it than twice the body's largest side.
-    #[test]
-    fn shapes_start_with_the_body_and_stay_near_it() {
-        for d in DEVICES.iter().filter(|d| !d.shape.is_empty()) {
-            let size = d
-                .size_mm
-                .unwrap_or_else(|| panic!("{} has a shape but no size", d.id));
-            let shape = d.shape;
-            assert!(
-                (1..=shape.parts.len()).contains(&shape.body),
-                "{}: body is {} of {} parts",
-                d.id,
-                shape.body,
-                shape.parts.len()
-            );
-            let mut lo = [f32::INFINITY; 3];
-            let mut hi = [f32::NEG_INFINITY; 3];
-            for part in &shape.parts[..shape.body] {
-                let (l, h) = part.bounds();
-                for i in 0..3 {
-                    lo[i] = lo[i].min(l[i]);
-                    hi[i] = hi[i].max(h[i]);
-                }
-            }
-            for i in 0..3 {
-                assert!(
-                    (hi[i] - lo[i] - size[i]).abs() < 0.01 && (hi[i] + lo[i]).abs() < 0.01,
-                    "{}: the body is not {size:?} at the centre",
-                    d.id
-                );
-            }
-            let limit = 2.0 * size.iter().cloned().fold(0.0, f32::max);
-            for (n, part) in shape.parts.iter().chain(shape.detail).enumerate() {
-                let (lo, hi) = part.bounds();
-                let c: Vec<f32> = (0..3).map(|i| (lo[i] + hi[i]) / 2.0).collect();
-                let dist = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-                assert!(dist <= limit, "{}: part {n} is {dist} mm out", d.id);
-                assert!(
-                    (0..3).all(|i| hi[i] >= lo[i] && hi[i].is_finite()),
-                    "{}: part {n} has a negative size",
-                    d.id
-                );
-            }
-        }
-    }
-
     #[test]
     fn identifies_library_spellings() {
         let cases = [
@@ -382,14 +162,5 @@ mod tests {
             assert_eq!(identify(claim).map(|d| d.id), Some(id), "{claim}");
         }
         assert_eq!(identify("iPhone 13"), None);
-    }
-
-    #[test]
-    fn names_device_ignores_case_and_punctuation() {
-        let d = by_id("sm-mini-bat").unwrap();
-        assert!(names_device("SONG METER MINI-BAT", d));
-        assert!(names_device("Wildlife Acoustics Song Meter Mini Bat", d));
-        assert!(!names_device("Wildlife Acoustics, Inc.", d));
-        assert!(!names_device("Mini Bat", d));
     }
 }

@@ -1,5 +1,4 @@
 use super::rate_notes_view::{note_selector, GuanoControls, RateNotes, TimeExpansionRow};
-use crate::components::device_drawing::DeviceDrawing;
 use crate::rate_notes::{file_rate_notes, NoteKind};
 use crate::state::store_fields::*;
 use crate::state::{AppState, MetadataView, RightSidebarTab};
@@ -7,7 +6,6 @@ use crate::types::AudioFormat;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::audio::source::ChannelView;
-use oversample_core::devices::KnownDevice;
 use oversample_core::dsp::chime_scan::{
     self, ChimeScanResult, ChimeScanner, FoundChime, RemoteCommand,
 };
@@ -721,78 +719,15 @@ pub(super) fn wav_note_view(n: &crate::types::WavNote) -> impl IntoView {
     }
 }
 
-/// Where the drawing of the file's recorder goes: under the row that names
-/// the recorder. The sources are tried in the order `analysis::device_claim`
-/// reads them, so the drawing sits with the name it was found from.
-#[derive(Clone, PartialEq)]
-enum DrawingSpot {
-    /// After the GUANO row with this key.
-    Guano(String),
-    /// In the Wildlife Acoustics block, after its Model row.
-    Wamd,
-    /// Under the heading of a recorder's own header block (a D500X).
-    RecorderBlock,
-    /// After the site's row with this key.
-    Site(String),
-    /// No row names the recorder: a Recorder group of its own.
-    Own,
-}
-
-fn drawing_spot(
-    device: &KnownDevice,
-    guano: &[(String, String)],
-    wamd: Option<&crate::types::RecorderBlock>,
-    has_recorder_block: bool,
-    site: &[(String, String)],
-) -> DrawingSpot {
-    // Where the first non-empty row with this key is.
-    let filled = |fields: &[(String, String)], key: &str| {
-        fields
-            .iter()
-            .position(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty())
-    };
-    // After the later of Make and Model, so the drawing does not come
-    // between them.
-    if let Some(i) = ["Make", "Model"]
-        .iter()
-        .filter_map(|k| filled(guano, k))
-        .max()
-    {
-        return DrawingSpot::Guano(guano[i].0.clone());
-    }
-    if wamd.is_some_and(|w| filled(&w.fields, "Model").is_some()) {
-        return DrawingSpot::Wamd;
-    }
-    if has_recorder_block {
-        return DrawingSpot::RecorderBlock;
-    }
-    // After the Device row, or after the Microphone row when only that one
-    // names the device (a phone app with a USB microphone).
-    let rows: Vec<usize> = ["Device", "dvc", "Microphone", "mic"]
-        .iter()
-        .filter_map(|k| filled(site, k))
-        .collect();
-    let names_it = |i: &&usize| {
-        oversample_core::devices::identify(&site[**i].1).is_some_and(|d| d.id == device.id)
-    };
-    match rows.iter().find(names_it).or(rows.first()) {
-        Some(&i) => DrawingSpot::Site(site[i].0.clone()),
-        None => DrawingSpot::Own,
-    }
-}
-
 /// A recorder's own metadata block (a D500X header, a Wildlife Acoustics `wamd`
 /// chunk) as a section titled "<recorder> metadata". Kaleidoscope copies most `wamd`
 /// fields into the file's GUANO block, so rows with the same value as `guano` are
 /// folded into one closed "Same values as Guano metadata (N fields)" row, which keeps
 /// each value on screen once and still lets the user check the chunk's full contents.
-/// `drawing` goes after the Model row, or under the heading when there is none;
-/// it is given the Model row's value.
 fn recorder_section(
     block: Option<crate::types::RecorderBlock>,
     guano: &[(String, String)],
     view_mode: MetadataView,
-    drawing: impl FnOnce(Option<String>) -> Option<AnyView>,
 ) -> impl IntoView {
     let Some(block) = block else {
         return view! { <span></span> }.into_any();
@@ -807,18 +742,9 @@ fn recorder_section(
     let position_after = differ
         .iter()
         .rposition(|(k, _)| k.eq_ignore_ascii_case("LAT") || k.eq_ignore_ascii_case("LON"));
-    let mut items: Vec<_> = Vec::with_capacity(differ.len() + 2);
-    let model_at = differ.iter().position(|(k, _)| k == "Model");
-    let mut drawing = Some(drawing);
-    if model_at.is_none() {
-        items.extend(drawing.take().and_then(|f| f(None)));
-    }
+    let mut items: Vec<_> = Vec::with_capacity(differ.len() + 1);
     for (i, (k, v)) in differ.into_iter().enumerate() {
-        let model = (model_at == Some(i)).then(|| v.clone());
         items.push(spacious_row(k, v, None, view_mode).into_any());
-        if let Some(model) = model {
-            items.extend(drawing.take().and_then(|f| f(Some(model))));
-        }
         if let (Some((lat, lon)), true) = (position, position_after == Some(i)) {
             // The owner types the position into a D500X (it has no GPS), so
             // the row says so under the coordinates.
@@ -1975,30 +1901,6 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                         let recorder_block = wav.recorder_block.clone();
                         let wamd = wav.wamd.clone();
                         let guano_fields_all = guano_fields.clone();
-                        // A drawing of the recorder the file names, when the
-                        // app has one, under the row that names it.
-                        let drawn = super::analysis::device_claim(f)
-                            .and_then(|c| oversample_core::devices::identify(&c.text))
-                            .filter(|d| !d.shape.is_empty());
-                        let spot = drawn.map(|d| drawing_spot(
-                            d,
-                            &guano_fields,
-                            wamd.as_ref(),
-                            recorder_block.is_some(),
-                            &xc_fields,
-                        ));
-                        // `above`: the value of the row the drawing goes under.
-                        let drawing_at = move |at: &DrawingSpot, above: Option<String>| {
-                            drawn
-                                .filter(|_| spot.as_ref() == Some(at))
-                                .map(|d| view! { <DeviceDrawing device=d above=above /> }.into_any())
-                        };
-                        let own_group = drawing_at(&DrawingSpot::Own, None).map(|drawing| view! {
-                            <div class="setting-group">
-                                <div class="setting-group-title setting-group-title-major">"Recorder"</div>
-                                {drawing}
-                            </div>
-                        });
 
                         view! {
                             <div class="setting-group">
@@ -2044,14 +1946,12 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                 {inline_row(size_label, size_str, None)}
                                 {structure_warnings}
                             </div>
-                            {own_group}
                             {date_section(f, view_mode)}
                             {chime_section(chime_search.get(), f, view_mode)}
                             {zc_header_section(f, view_mode)}
                             {if has_xc {
                                 let license_url = super::file_badges::get_xc_field(&xc_fields, "License URL");
-                                let mut items: Vec<AnyView> = Vec::with_capacity(xc_fields.len() + 1);
-                                for (key, value) in xc_fields {
+                                let items: Vec<_> = xc_fields.into_iter().map(|(key, value)| {
                                     let label = site.as_ref()
                                         .map_or(key.as_str(), |s| s.field_label(&key))
                                         .to_string();
@@ -2062,10 +1962,8 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                         classify(&label)
                                     };
                                     let open = open_link(kind, &value, license_url.as_deref());
-                                    let drawing = drawing_at(&DrawingSpot::Site(key.clone()), Some(value.clone()));
-                                    items.push(spacious_row_as(label, value, None, view_mode, kind, open).into_any());
-                                    items.extend(drawing);
-                                }
+                                    spacious_row_as(label, value, None, view_mode, kind, open).into_any()
+                                }).collect();
                                 view! {
                                     <div class="setting-group">
                                         <div class="setting-group-title setting-group-title-major">{source_label}</div>
@@ -2103,13 +2001,11 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                         <div class=heading_class>{heading}{badge}</div>
                                     }.into_any());
                                     for r in section.rows {
-                                        let drawing = drawing_at(&DrawingSpot::Guano(r.key.clone()), Some(r.value.clone()));
                                         items.push(if r.inline {
                                             inline_row_wrapping(r.label, r.value, Some(r.key)).into_any()
                                         } else {
                                             spacious_row(r.label, r.value, Some(r.key), view_mode).into_any()
                                         });
-                                        items.extend(drawing);
                                     }
                                 }
                                 view! {
@@ -2120,8 +2016,8 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             } else {
                                 view! { <span></span> }.into_any()
                             }}
-                            {recorder_section(recorder_block, &[], view_mode, |above| drawing_at(&DrawingSpot::RecorderBlock, above))}
-                            {recorder_section(wamd, &guano_fields_all, view_mode, |above| drawing_at(&DrawingSpot::Wamd, above))}
+                            {recorder_section(recorder_block, &[], view_mode)}
+                            {recorder_section(wamd, &guano_fields_all, view_mode)}
                             {if !f.is_recording {
                                 file_identity_section(f).into_any()
                             } else {

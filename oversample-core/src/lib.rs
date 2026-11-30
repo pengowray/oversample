@@ -4,7 +4,6 @@ pub mod bit_depth_certainty;
 pub mod canvas;
 pub mod data_report;
 pub mod device_hint;
-pub mod device_wireframe;
 pub mod devices;
 pub mod dsp;
 pub mod erased_sort;
