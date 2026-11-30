@@ -428,6 +428,152 @@ body.sidebar-resizing {
     text-decoration: underline;
 }
 
+/* Data analysis tab (analysis.rs). A result is a .da-row: label, answer,
+   note. A row with an explanation is a <details>, so pressing the answer
+   opens how it was measured under it. Tones: a tick for a result that agrees
+   with what is known about the recorder, the amber of .bit-warning for
+   something to look at, grey italic where there is no result. Each tone
+   also has a mark or wording, so it never depends on colour alone. */
+.da-scope {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 8px 12px 2px;
+}
+.da-scope-text {
+    flex: 1 1 140px;
+    font-size: 10px;
+    color: #999;
+}
+.da-row {
+    padding: 3px 12px;
+    font-size: 11px;
+    color: #bbb;
+}
+.da-label {
+    font-size: 10px;
+    color: #888;
+}
+.da-value {
+    color: #ddd;
+    overflow-wrap: anywhere;
+}
+.da-headline .da-value {
+    font-size: 13px;
+    font-weight: 600;
+}
+.da-note {
+    font-size: 10px;
+    color: #999;
+}
+.da-badge {
+    margin-left: 6px;
+    font-size: 9px;
+    font-weight: 400;
+    color: #999;
+    white-space: nowrap;
+}
+.da-badge::before {
+    content: "\00b7  ";
+}
+.da-confirmed .da-note {
+    color: #8c8;
+}
+.da-confirmed .da-note::before,
+.da-confirmed:not(:has(.da-note)) .da-value::before {
+    content: "\2713  ";
+    color: #8c8;
+}
+.da-warning .da-value,
+.da-warning .da-note {
+    color: #fc8;
+}
+.da-muted .da-value {
+    color: #999;
+    font-style: italic;
+}
+details.da-row > summary {
+    list-style: none;
+    cursor: pointer;
+    position: relative;
+    padding-right: 14px;
+    border-radius: 3px;
+}
+details.da-row > summary::-webkit-details-marker {
+    display: none;
+}
+/* The disclosure arrow, at the right edge so answers stay aligned. */
+details.da-row > summary::after {
+    content: "";
+    position: absolute;
+    right: 2px;
+    top: 5px;
+    width: 5px;
+    height: 5px;
+    border-right: 1.5px solid #777;
+    border-bottom: 1.5px solid #777;
+    transform: rotate(-45deg);
+}
+details.da-row[open] > summary::after {
+    transform: rotate(45deg);
+}
+details.da-row > summary:hover {
+    background: #262626;
+}
+details.da-row > summary:focus-visible {
+    outline: 1px solid #8cf;
+    outline-offset: 2px;
+}
+.da-detail {
+    margin: 4px 0 6px;
+    padding: 6px 8px;
+    background: #1a1a1a;
+    border-radius: 3px;
+    font-size: 10.5px;
+    line-height: 1.45;
+    color: #aaa;
+}
+.da-part + .da-part,
+.da-part + .da-numbers,
+.da-numbers + .da-part {
+    margin-top: 6px;
+}
+.da-part-title {
+    font-size: 9px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: #888;
+}
+.da-part a {
+    color: #8cf;
+}
+.da-numbers {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10px;
+}
+.da-numbers th {
+    width: 45%;
+    padding: 2px 8px 2px 0;
+    font-weight: 400;
+    text-align: left;
+    vertical-align: top;
+    color: #888;
+}
+.da-numbers td {
+    padding: 2px 0;
+    color: #bbb;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.data-analysis .bit-grid,
+.data-analysis .bit-sign-header {
+    padding-left: 0;
+    padding-right: 0;
+}
+
 .analysis-scope-row {
     display: flex;
     align-items: center;

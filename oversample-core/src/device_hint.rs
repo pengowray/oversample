@@ -379,7 +379,7 @@ pub fn infer_device_hints(
 
 /// A fine step within 0.01% of 2^-21, but not exactly 2^-21. An exact value is
 /// reported as an integer source, which other devices also produce.
-fn has_x8_fine_step(result: &FloatGridResult) -> bool {
+pub fn has_x8_fine_step(result: &FloatGridResult) -> bool {
     matches!(
         result.verdict,
         FloatGridVerdict::OneStep | FloatGridVerdict::TwoSteps

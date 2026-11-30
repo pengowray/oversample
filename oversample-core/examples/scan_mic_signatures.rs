@@ -10,6 +10,7 @@
 //!         <dir> > out.tsv`
 
 use oversample_core::audio::loader;
+use oversample_core::data_report;
 use oversample_core::device_hint::{self, HintConfidence, MetadataMatch};
 use oversample_core::dsp::{audiomoth, bit_analysis, effective_nyquist, lsb_autocorr, pipistrelle};
 use serde_json::Value;
@@ -36,7 +37,7 @@ fn main() {
 
     // Header
     println!(
-        "filename\tdvc\tmic\tsmp_meta\tchannels\tbits\tsmp_actual\tdur_s\teffective_bits\theadroom\tnoise_floor_dbfs\tlsb_verdict\tlsb_gcd_nonzero\tlsb_chi2\tlsb_lag1\tlsb_lag256\tlsb_nonzero_pct\tlsb_quiet_stdev\tlsb_period\tlsb_period_match\tpipi_verdict\tpipi_best_dbcut\tpipi_residual_pct\tpipi_in_range_pct\tpipi_near_int_pct\tpipi_mean_abs_frac\tpipi_windows_used\tpipi_windows_skipped\tnyq_eff_khz\tnyq_ratio\tnyq_drop_db\tnyq_upper_db\tam_verdict\tam_cutoff\tam_osdiv\tam_gain\tam_mean_abs_frac\tam_near_int_pct\ttop_hint_label\ttop_hint_confidence\tmeta_match"
+        "filename\tdvc\tmic\tsmp_meta\tchannels\tbits\tsmp_actual\tdur_s\teffective_bits\theadroom\tnoise_floor_dbfs\tlsb_verdict\tlsb_gcd_nonzero\tlsb_chi2\tlsb_lag1\tlsb_lag256\tlsb_nonzero_pct\tlsb_quiet_stdev\tlsb_period\tlsb_period_match\tpipi_verdict\tpipi_best_dbcut\tpipi_residual_pct\tpipi_in_range_pct\tpipi_near_int_pct\tpipi_mean_abs_frac\tpipi_windows_used\tpipi_windows_skipped\tnyq_eff_khz\tnyq_ratio\tnyq_drop_db\tnyq_upper_db\tam_verdict\tam_cutoff\tam_osdiv\tam_gain\tam_mean_abs_frac\tam_near_int_pct\ttop_hint_label\ttop_hint_confidence\tmeta_match\tknown_device\tbit_depth\tdevice_check"
     );
 
     for wav in &wavs {
@@ -154,8 +155,51 @@ fn main() {
             None => ("".into(), "".into(), "".into(), "".into(), "".into()),
         };
 
+        // The Data analysis report's bit-depth answer, and how it compares
+        // with what the named device is known to write.
+        let claim_text = format!("{dvc} {mic}");
+        let report = data_report::build(&data_report::ReportInput {
+            sample_rate,
+            bits_per_sample: bits,
+            is_float,
+            format: oversample_core::types::AudioFormat::Wav,
+            scope: data_report::Scope {
+                analysed_secs: dur,
+                total_secs: dur,
+                samples: mono.len(),
+                channels: 1,
+            },
+            claim: (!claim_text.trim().is_empty()).then(|| data_report::DeviceClaim {
+                text: claim_text.clone(),
+                source: "Xeno-canto".into(),
+            }),
+            levels: None,
+            bit: Some(&bit),
+            lsb: Some(&lsb),
+            pip: Some(&pip),
+            am: Some(&am),
+            nyq: Some(&nyq),
+            float_grid: &[],
+            wsnr: None,
+            xc_rating: None,
+        });
+        let head = report
+            .groups
+            .iter()
+            .find(|g| g.key == data_report::GroupKey::Bits)
+            .and_then(|g| g.rows.first());
+        let known = report.device.map(|d| d.id).unwrap_or("");
+        let headline = head.map(|r| r.value.clone()).unwrap_or_default();
+        let check = match head.map(|r| (r.tone, r.note.is_some())) {
+            Some((data_report::Tone::Confirmed, _)) => "agrees",
+            Some((data_report::Tone::Warning, _)) => "DIFFERS",
+            Some((data_report::Tone::Muted, _)) => "could-not-check",
+            Some((_, true)) => "note",
+            _ => "",
+        };
+
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{:+.4}\t{:+.4}\t{:.1}\t{:.1}\t{}\t{:.2}\t{}\t{}\t{:.2}\t{:.1}\t{:.1}\t{:.3}\t{}\t{}\t{:.1}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{:+.4}\t{:+.4}\t{:.1}\t{:.1}\t{}\t{:.2}\t{}\t{}\t{:.2}\t{:.1}\t{:.1}\t{:.3}\t{}\t{}\t{:.1}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             stem,
             tsv(&dvc),
             tsv(&mic),
@@ -197,6 +241,9 @@ fn main() {
             tsv(&top_label),
             top_conf,
             tsv(&mm_str),
+            known,
+            tsv(&headline),
+            check,
         );
     }
 }

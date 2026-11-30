@@ -51,27 +51,30 @@ pub fn lossy_verdict(format: AudioFormat, container_bits: u16) -> BitDepthCertai
         container_bits,
         upper_bound: container_bits,
         best_estimate: container_bits,
+        sample_bits: container_bits,
+        kind: BitDepthKind::Lossy,
         certainty: CertaintyLevel::Suggestive,
-        headline: format!("Lossy {format}: bit-depth analysis doesn't apply"),
+        headline: format!("Lossy {format}: no bit depth to measure"),
         facts: vec![Fact {
+            kind: FactKind::Lossy,
             certainty: CertaintyLevel::Certain,
             statement: format!(
-                "{} is a lossy compressed format. Decoded samples come from \
-                 re-synthesised audio (the codec discards original LSBs, \
-                 applies its own dither, and may add quantisation noise). \
-                 LSB stride / autocorrelation / inverse-filter tests run on \
-                 these samples are not meaningful as a probe of the original \
-                 recorder's bit depth.",
-                format,
+                "{format} is a lossy format. Its decoder rebuilds the sound, so the \
+                 decoded samples say nothing about the recorder's bit depth."
             ),
+            how: "Bit-depth tests look at exact sample values. A lossy file does not store \
+                  sample values, so the tests are skipped."
+                .into(),
+            data: String::new(),
+            numbers: Vec::new(),
         }],
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CertaintyLevel {
-    /// Mathematically certain (counting / arithmetic). Cannot be wrong.
-    /// E.g. stride GCD, value-coverage upper bound.
+    /// Follows from counting or arithmetic on the samples analysed.
+    /// E.g. every sample divides by 16.
     Certain,
     /// Strong statistical evidence with explicit thresholds (chi²
     /// p < 0.001, autocorrelation well above noise floor, etc.).
@@ -84,9 +87,9 @@ pub enum CertaintyLevel {
 impl CertaintyLevel {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Certain => "mathematically certain",
-            Self::HighConfidence => "high confidence",
-            Self::Suggestive => "suggestive",
+            Self::Certain => "certain",
+            Self::HighConfidence => "likely",
+            Self::Suggestive => "a hint",
         }
     }
 
@@ -100,30 +103,136 @@ impl CertaintyLevel {
     }
 }
 
+/// Which test a [`Fact`] is the result of. The verdict is chosen from these,
+/// never from a fact's wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactKind {
+    /// Every sample is a multiple of 2^N.
+    ZeroPadded,
+    /// Fewer different sample values than the file's depth allows.
+    FewValues,
+    /// Every possible value appears.
+    AllValuesUsed,
+    /// More than half of the possible values appear.
+    MostValuesUsed,
+    /// The low bits are zero in the quietest stretch only.
+    QuietZeroPadded,
+    /// The low bits of the quietest stretch show a pattern.
+    LowBitPattern,
+    /// The low bits of the quietest stretch look like noise.
+    LowBitNoise,
+    /// The quietest stretch is too loud for the low-bit test.
+    LowBitUntestable,
+    /// Pipistrelle firmware filter fits.
+    PipistrelleFit,
+    /// AudioMoth firmware filter fits.
+    AudioMothFit,
+    /// A result of the 32-bit float step test.
+    Float,
+    /// Lossy file: nothing to test.
+    Lossy,
+}
+
+/// One test result behind the bit-depth verdict.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
+    pub kind: FactKind,
     pub certainty: CertaintyLevel,
-    /// One-line statement with specific numbers ("Only 4083 of 65536
-    /// values used → log₂(4083) = 12.0 bits effective ceiling").
+    /// The result in one sentence, with its numbers.
     pub statement: String,
+    /// How the test works, for a reader who has not met it.
+    pub how: String,
+    /// Which samples the test used. Empty when it used all analysed samples.
+    pub data: String,
+    /// The test's raw numbers: label and value.
+    pub numbers: Vec<(String, String)>,
+}
+
+impl Fact {
+    fn float(certainty: CertaintyLevel, statement: String) -> Self {
+        Fact {
+            kind: FactKind::Float,
+            certainty,
+            statement,
+            how: FLOAT_HOW.into(),
+            data: String::new(),
+            numbers: Vec::new(),
+        }
+    }
+}
+
+const FLOAT_HOW: &str = "A recorder that turns whole-number readings into 32-bit float \
+    multiplies each reading by a fixed gain, so every sample is a whole multiple of one \
+    step. The app searches for a step that most samples are multiples of. Each channel is \
+    tested on its own.";
+
+const LOW_BIT_HOW: &str = "The app finds the quietest 4,096 samples in a row and looks at \
+    the lowest 4 bits of each. When a recorder really measures those bits, they are random: \
+    each of the 16 possible patterns turns up about equally often, and one sample's bits \
+    say nothing about the next sample's. Bits that were filled in by processing show a \
+    pattern instead. The test needs a quiet stretch, because loud sound makes any low bits \
+    look random.";
+
+/// What the tests found, as a category the UI can compare with what a
+/// recorder is known to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BitDepthKind {
+    /// Every sample is a multiple of 2^padding: `bits`-bit samples.
+    ZeroPadded {
+        bits: u16,
+    },
+    /// Full depth in loud parts, `bits` in the quietest stretch.
+    QuietZeroPadded {
+        bits: u16,
+    },
+    /// Low bits or a firmware filter point to a converter of about `bits`.
+    Processed {
+        bits: u16,
+    },
+    /// The tests found the file's own depth in use.
+    FullDepth,
+    /// The tests could not tell.
+    Unresolved,
+    /// A 32-bit float file (see the float facts).
+    Float,
+    /// A float file holding exact `bits`-bit integers.
+    FloatOfIntegers {
+        bits: u16,
+    },
+    Lossy,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BitDepthCertainty {
     /// Container bit depth (e.g. 16 for a 16-bit WAV).
     pub container_bits: u16,
-    /// Tightest mathematically-certain upper bound on effective bits.
+    /// Tightest certain upper bound on the information in the analysed
+    /// samples. A quiet recording lowers this on any recorder.
     pub upper_bound: u16,
-    /// Best single estimate of effective bit depth. Equal to
-    /// `upper_bound` unless statistical signals suggest going lower.
+    /// Best single estimate of the recorder's bit depth.
     pub best_estimate: u16,
+    /// Resolution of the sample values: the container depth less the low
+    /// bits that are always zero.
+    pub sample_bits: u16,
+    pub kind: BitDepthKind,
     /// Certainty about `best_estimate`.
     pub certainty: CertaintyLevel,
-    /// Single user-facing headline line, e.g.
-    /// "Effective bit depth: ≤ 12 (mathematically certain)".
+    /// Single user-facing headline line, e.g. "12-bit samples in a 16-bit file".
     pub headline: String,
     /// Detail facts, certainty-strongest-first.
     pub facts: Vec<Fact>,
+}
+
+fn count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub fn compose(
@@ -151,11 +260,10 @@ pub fn compose(
             container_bits,
             upper_bound: container_bits,
             best_estimate: container_bits,
+            sample_bits: container_bits,
+            kind: BitDepthKind::Float,
             certainty: CertaintyLevel::Certain,
-            headline: format!(
-                "{}-bit float \u{2014} bit-depth-reduction tests don't apply",
-                container_bits,
-            ),
+            headline: format!("{container_bits}-bit float"),
             facts: Vec::new(),
         };
     }
@@ -163,8 +271,51 @@ pub fn compose(
     let mut facts: Vec<Fact> = Vec::new();
     let mut upper_bound = container_bits;
     let mut best_estimate = container_bits;
+    let mut sample_bits = container_bits;
+    let low_bit_data = format!(
+        "{} samples starting at sample {}, the quietest stretch of the analysed audio. \
+         No other samples are used.",
+        count(lsb.window_size as u64),
+        count(lsb.quietest_window_idx as u64),
+    );
+    let low_bit_numbers = || {
+        vec![
+            (
+                "Spread of the quietest stretch".to_string(),
+                format!(
+                    "{:.1} steps (standard deviation; the test needs 16 or less)",
+                    lsb.quietest_window_stdev
+                ),
+            ),
+            (
+                "Evenness of the 16 patterns".to_string(),
+                format!(
+                    "chi-squared {:.0} (random bits give about 15; above 200 counts as a pattern)",
+                    lsb.quiet_lsb_chi2
+                ),
+            ),
+            (
+                "Link to the next sample".to_string(),
+                format!(
+                    "{:+.3} (autocorrelation at lag 1; random bits give about 0, beyond \u{00B1}0.05 counts as a pattern)",
+                    lsb.quiet_lsb_lag1_acf
+                ),
+            ),
+            (
+                "Link to the sample 256 later".to_string(),
+                format!("{:+.3} (autocorrelation at lag 256)", lsb.quiet_lsb_lag256_acf),
+            ),
+            (
+                "Samples with any low bit set".to_string(),
+                format!(
+                    "{:.1}% (random bits give about 94%)",
+                    lsb.quiet_lsb_nonzero_frac * 100.0
+                ),
+            ),
+        ]
+    };
 
-    // ── 1. Mathematically certain: stride GCD / LSB zero-pad ───────────
+    // ── 1. Counting: every sample is a multiple of 2^N ─────────────────
     if let LsbVerdict::ZeroPaddedNBit {
         padding_bits,
         effective_bits,
@@ -172,260 +323,272 @@ pub fn compose(
     {
         upper_bound = upper_bound.min(effective_bits);
         best_estimate = effective_bits;
+        sample_bits = effective_bits;
         let multiple = 1u64 << padding_bits;
         facts.push(Fact {
+            kind: FactKind::ZeroPadded,
             certainty: CertaintyLevel::Certain,
             statement: format!(
-                "Every sample is a multiple of {} — the low {} bit{} of every \
-                 sample {} literally zero. Effective bit depth = exactly {} bits.",
-                multiple,
-                padding_bits,
+                "Every sample is a multiple of {multiple}, so the lowest {padding_bits} \
+                 bit{} of the {container_bits} {} always 0.",
                 if padding_bits == 1 { "" } else { "s" },
                 if padding_bits == 1 { "is" } else { "are" },
-                effective_bits,
             ),
+            how: format!(
+                "The app reads every sample as a whole number and finds the largest number \
+                 that divides all of them. A recorder that stores {effective_bits}-bit \
+                 readings in a {container_bits}-bit file multiplies each reading by \
+                 {multiple}, which leaves the lowest {padding_bits} bit{} empty.",
+                if padding_bits == 1 { "" } else { "s" },
+            ),
+            data: String::new(),
+            numbers: vec![(
+                "Largest number that divides every sample".into(),
+                count(lsb.gcd_nonzero as u64),
+            )],
         });
     }
 
-    // ── 2. Value-coverage upper bound ─────────────────────────────────
-    // Value coverage is a hard ceiling on the FILE's information content
-    // (mathematically certain). But it doesn't directly bound the
-    // RECORDER's hardware bit depth — a quiet recording on a 16-bit
-    // recorder also uses few distinct values. We word the fact carefully
-    // so the user knows what they're being told.
+    // ── 2. How many different values appear ───────────────────────────
+    // A count of values bounds the information in these samples. It does
+    // not bound the recorder: a quiet recording uses few values on any
+    // recorder. So it never sets `sample_bits` or the verdict.
     if let Some(ref vc) = bit.value_coverage {
         let ceil_bits = vc.resolution_bits.ceil() as u16;
-        if ceil_bits < upper_bound {
-            upper_bound = ceil_bits;
-            best_estimate = ceil_bits;
-            facts.push(Fact {
-                certainty: CertaintyLevel::Certain,
-                statement: format!(
-                    "Only {} distinct sample values observed out of {} possible — \
-                     log₂({}) = {:.2}, so the signal carries ≤ {} bits of \
-                     information (this could be a {}-bit recorder, or a quiet \
-                     signal on a higher-bit recorder; see other facts for \
-                     disambiguation).",
-                    vc.unique_count,
-                    vc.value_space,
-                    vc.unique_count,
-                    vc.resolution_bits,
-                    ceil_bits,
-                    ceil_bits,
+        let values_how = format!(
+            "The app counts how many different sample values appear. A {container_bits}-bit \
+             file has {} possible values. A quiet recording uses few of them on any \
+             recorder, so a low count does not show a recorder with fewer bits.",
+            count(vc.value_space as u64),
+        );
+        let numbers = vec![
+            (
+                "Different values".to_string(),
+                format!(
+                    "{} of {} ({:.1}%)",
+                    count(vc.unique_count as u64),
+                    count(vc.value_space as u64),
+                    vc.coverage_pct
                 ),
-            });
-        } else if (vc.coverage_pct - 100.0).abs() < 0.01
-            || vc.unique_count as u64 == vc.value_space as u64
-        {
-            // Full value-space coverage. Note this affirmatively.
-            facts.push(Fact {
-                certainty: CertaintyLevel::Certain,
-                statement: format!(
-                    "All {} possible {}-bit values are used — no value-coverage \
-                     reduction detected.",
-                    vc.value_space, container_bits,
+            ),
+            (
+                "Bits needed to number them".to_string(),
+                format!("{:.2} (log\u{2082} of the count)", vc.resolution_bits),
+            ),
+        ];
+        let (kind, certainty, statement) = if vc.unique_count as u64 == vc.value_space as u64 {
+            (
+                FactKind::AllValuesUsed,
+                CertaintyLevel::Certain,
+                format!(
+                    "All {} possible sample values are used.",
+                    count(vc.value_space as u64)
                 ),
-            });
-        } else if vc.coverage_pct > 50.0 {
-            // Substantial coverage. Suggests the container bit depth is genuine.
-            facts.push(Fact {
-                certainty: CertaintyLevel::HighConfidence,
-                statement: format!(
-                    "{} of {} possible values used ({:.1}% coverage, log₂ = {:.2} bits) — \
-                     consistent with a genuine {}-bit recorder.",
-                    vc.unique_count,
-                    vc.value_space,
+            )
+        } else if ceil_bits < upper_bound || vc.coverage_pct <= 50.0 {
+            upper_bound = upper_bound.min(ceil_bits);
+            (
+                FactKind::FewValues,
+                CertaintyLevel::Certain,
+                format!(
+                    "{} different sample values are used, out of {} possible. \
+                     {ceil_bits} bits would be enough to number them.",
+                    count(vc.unique_count as u64),
+                    count(vc.value_space as u64),
+                ),
+            )
+        } else {
+            (
+                FactKind::MostValuesUsed,
+                CertaintyLevel::HighConfidence,
+                format!(
+                    "{} of {} possible sample values are used ({:.0}%).",
+                    count(vc.unique_count as u64),
+                    count(vc.value_space as u64),
                     vc.coverage_pct,
-                    vc.resolution_bits,
-                    container_bits,
                 ),
-            });
-        }
+            )
+        };
+        facts.push(Fact {
+            kind,
+            certainty,
+            statement,
+            how: values_how,
+            data: String::new(),
+            numbers,
+        });
     }
 
-    // ── 3. High-confidence: LSB autocorrelation + DSP residue ──────────
+    // ── 3. The low bits of the quietest stretch ───────────────────────
     match lsb.verdict {
         LsbVerdict::QuietSectionZeroPadded {
             effective_bits_in_quiet,
             padding_bits,
         } => {
             facts.push(Fact {
+                kind: FactKind::QuietZeroPadded,
                 certainty: CertaintyLevel::HighConfidence,
                 statement: format!(
-                    "In the quietest 4096-sample window, low {} bits are literally \
-                     zero on every sample (chi² = {:.0}, p < 10⁻⁶) — recorder \
-                     has a noise-gate / AGC that drops effective bit depth to \
-                     {} in quiet sections, while loud sections may use the full \
-                     {} bits.",
-                    padding_bits, lsb.quiet_lsb_chi2, effective_bits_in_quiet, container_bits,
+                    "In the quietest stretch the lowest {padding_bits} bits of every sample \
+                     are 0, so quiet parts are stored at {effective_bits_in_quiet}-bit. \
+                     Louder parts use all {container_bits} bits.",
                 ),
+                how: format!(
+                    "{LOW_BIT_HOW} Here the low bits are all 0 in that stretch but not in \
+                     the whole file. Some recorders stop writing the low bits when the \
+                     sound drops below a set level."
+                ),
+                data: low_bit_data.clone(),
+                numbers: low_bit_numbers(),
             });
-            // Don't refine upper_bound from this (loud sections may use full bits).
         }
         LsbVerdict::DspPaddedLowBitDepth {
             effective_bits_guess,
         } => {
             facts.push(Fact {
+                kind: FactKind::LowBitPattern,
                 certainty: CertaintyLevel::HighConfidence,
                 statement: format!(
-                    "Low {} bits show statistical structure (chi² = {:.0} vs \
-                     uniform-baseline threshold ~38; lag-1 autocorrelation = \
-                     {:+.3}) — consistent with on-device DSP filtering of a \
-                     ~{}-bit ADC stream rather than analog noise.",
-                    lsb.n_low, lsb.quiet_lsb_chi2, lsb.quiet_lsb_lag1_acf, effective_bits_guess,
+                    "The lowest {} bits follow a pattern in the quietest stretch. This is \
+                     what a converter of about {effective_bits_guess} bits looks like after \
+                     the recorder filters its readings.",
+                    lsb.n_low,
                 ),
+                how: LOW_BIT_HOW.into(),
+                data: low_bit_data.clone(),
+                numbers: low_bit_numbers(),
             });
-            // Soft refinement of best_estimate, but not upper_bound.
-            if best_estimate > effective_bits_guess {
-                best_estimate = effective_bits_guess;
-            }
+            best_estimate = best_estimate.min(effective_bits_guess);
         }
         LsbVerdict::ConsistentWithClaimedBitDepth => {
             facts.push(Fact {
+                kind: FactKind::LowBitNoise,
                 certainty: CertaintyLevel::HighConfidence,
                 statement: format!(
-                    "Low {} bits look like analog noise (chi² = {:.0}, lag-1 = \
-                     {:+.3}) — consistent with a genuine {}-bit recorder, no \
-                     bit-depth padding detected.",
-                    lsb.n_low, lsb.quiet_lsb_chi2, lsb.quiet_lsb_lag1_acf, container_bits,
+                    "The lowest {} bits are random in the quietest stretch, as they are \
+                     when a recorder really measures them.",
+                    lsb.n_low,
                 ),
+                how: LOW_BIT_HOW.into(),
+                data: low_bit_data.clone(),
+                numbers: low_bit_numbers(),
             });
         }
         LsbVerdict::Inconclusive => {
             facts.push(Fact {
+                kind: FactKind::LowBitUntestable,
                 certainty: CertaintyLevel::Suggestive,
                 statement: format!(
-                    "LSB tests inconclusive — quietest window stdev = {:.1} LSB, \
-                     above the {:.0}-LSB threshold where analog noise dithers \
-                     out any DSP signature.",
-                    lsb.quietest_window_stdev, 16.0,
+                    "The low-bit test gave no result: the quietest stretch is too loud \
+                     (spread of {:.0} steps; the test needs 16 or less).",
+                    lsb.quietest_window_stdev,
                 ),
+                how: LOW_BIT_HOW.into(),
+                data: low_bit_data.clone(),
+                numbers: low_bit_numbers(),
             });
         }
         _ => {}
     }
 
-    // ── 4. Suggestive: firmware-family detectors ──────────────────────
+    // ── 4. Hints: known firmware filters ──────────────────────────────
     if let Some(p) = pip {
         if matches!(p.verdict, PipistrelleVerdict::Match) {
             facts.push(Fact {
+                kind: FactKind::PipistrelleFit,
                 certainty: CertaintyLevel::Suggestive,
                 statement: format!(
-                    "Inverse-filter test with Pipistrelle firmware's dBcut=12 \
-                     preset gives {:.2}% RMS error with every recovered value in \
-                     the 12-bit [0, 4095] range — consistent with a 12-bit ADC \
-                     + DSP firmware family (Pipistrelle / AudioMoth / Pettersson \
-                     D1000X / SM Mini Bat fw2+).",
+                    "The Pipistrelle firmware's filter fits: undoing it gives whole \
+                     numbers from 0 to 4095, the range of a 12-bit converter (error {:.2}%).",
                     p.best_normalized_residual * 100.0,
                 ),
+                how: PIPISTRELLE_HOW.into(),
+                data: format!(
+                    "{} stretches of the analysed audio; {} skipped as too quiet.",
+                    p.windows_used, p.windows_skipped_silent
+                ),
+                numbers: Vec::new(),
             });
-            if best_estimate > 12 {
-                best_estimate = 12;
-            }
+            best_estimate = best_estimate.min(12);
         }
     }
     if let Some(a) = am {
         if matches!(a.verdict, AudioMothVerdict::Match) {
             if let Some(s) = a.best.as_ref() {
                 facts.push(Fact {
+                    kind: FactKind::AudioMothFit,
                     certainty: CertaintyLevel::Suggestive,
                     statement: format!(
-                        "Sample differences cluster on integer multiples of G = {:.1} \
-                         after AudioMoth-style 1-pole HPF inverse (cutoff ≈ {} Hz, \
-                         mean |frac| = {:.3} vs 0.25 uniform baseline) — consistent \
-                         with AudioMoth or similar 12-bit-ADC firmware.",
-                        s.gain_total, s.cutoff_hz, s.mean_abs_frac,
+                        "The AudioMoth firmware's filter fits (cut-off {} Hz, gain {:.1}): \
+                         undoing it gives whole numbers, as a 12-bit converter would.",
+                        s.cutoff_hz, s.gain_total,
                     ),
+                    how: AUDIOMOTH_HOW.into(),
+                    data: format!(
+                        "{} stretches of the analysed audio; {} skipped as too quiet.",
+                        a.windows_used, a.windows_skipped_silent
+                    ),
+                    numbers: vec![(
+                        "Average distance from a whole number".into(),
+                        format!("{:.3} (unrelated audio gives 0.25)", s.mean_abs_frac),
+                    )],
                 });
-                if best_estimate > 12 {
-                    best_estimate = 12;
-                }
+                best_estimate = best_estimate.min(12);
             }
         }
     }
 
-    // ── Headline ───────────────────────────────────────────────────────
-    //
-    // Categorise the evidence:
-    // - "Recorder-confirming": GCD / zero-pad / firmware-family — these
-    //   are about the recorder's hardware bit depth and are decisive.
-    // - "Signal-only": value-coverage by itself just bounds the file's
-    //   information content. Could be a smaller recorder, or a quiet
-    //   signal on a larger recorder.
-    // - "Full coverage": all (or most) possible values used — strong
-    //   evidence that the recorder is at least the container depth.
-    let has_recorder_confirming = matches!(
-        lsb.verdict,
-        LsbVerdict::ZeroPaddedNBit { .. }
-            | LsbVerdict::QuietSectionZeroPadded { .. }
-            | LsbVerdict::DspPaddedLowBitDepth { .. }
-    ) || pip
-        .is_some_and(|p| matches!(p.verdict, PipistrelleVerdict::Match))
-        || am.is_some_and(|a| matches!(a.verdict, AudioMothVerdict::Match));
-    let any_certain_below_container = facts.iter().any(|f| {
-        f.certainty == CertaintyLevel::Certain
-            && (f.statement.contains("≤") || f.statement.contains("= exactly"))
-    });
-    let high_conf_full_coverage = facts.iter().any(|f| {
-        f.certainty == CertaintyLevel::HighConfidence
-            && f.statement.contains("consistent with a genuine")
-    });
-
-    let (certainty, headline) = if upper_bound < container_bits && has_recorder_confirming {
-        // Recorder-confirming evidence + bounded upper. Strong claim.
+    // ── Verdict, chosen from the kinds of fact found ───────────────────
+    let has = |k: FactKind| facts.iter().any(|f| f.kind == k);
+    let c = container_bits;
+    let (kind, certainty, headline) = if has(FactKind::ZeroPadded) {
         (
+            BitDepthKind::ZeroPadded { bits: sample_bits },
             CertaintyLevel::Certain,
-            format!(
-                "Recorder bit depth: ≤ {} (mathematically certain \u{2014} \
-                 {}-bit container with confirmed reduction)",
-                upper_bound, container_bits,
-            ),
+            format!("{sample_bits}-bit samples in a {c}-bit file"),
         )
-    } else if upper_bound < container_bits && any_certain_below_container {
-        // Signal-information-only bound. Word the headline so users
-        // don't conflate "signal content" with "recorder hardware".
+    } else if let LsbVerdict::QuietSectionZeroPadded {
+        effective_bits_in_quiet,
+        ..
+    } = lsb.verdict
+    {
         (
-            CertaintyLevel::Certain,
-            format!(
-                "Signal information: \u{2264} {} bits (mathematically certain). \
-                 Recorder could be {}-bit with a quiet signal, OR a narrower ADC.",
-                upper_bound, container_bits,
-            ),
-        )
-    } else if upper_bound < container_bits {
-        (
+            BitDepthKind::QuietZeroPadded {
+                bits: effective_bits_in_quiet,
+            },
             CertaintyLevel::HighConfidence,
-            format!(
-                "Effective bit depth: ~{} ({}-bit container, but evidence \
-                 suggests reduction)",
-                best_estimate, container_bits,
-            ),
+            format!("{c}-bit, with quiet parts stored at {effective_bits_in_quiet}-bit"),
         )
-    } else if has_recorder_confirming {
-        // Reduction signature without coverage limit (e.g. noise-gated D1000).
+    } else if has(FactKind::LowBitPattern) {
         (
+            BitDepthKind::Processed {
+                bits: best_estimate,
+            },
             CertaintyLevel::HighConfidence,
-            format!(
-                "Effective bit depth: ~{} (loud sections may use full {} bits, \
-                 but DSP / noise-gate signatures point to a lower-bit ADC)",
-                best_estimate, container_bits,
-            ),
+            format!("{c}-bit file, probably from a converter of about {best_estimate} bits"),
         )
-    } else if high_conf_full_coverage {
+    } else if has(FactKind::PipistrelleFit) || has(FactKind::AudioMothFit) {
         (
+            BitDepthKind::Processed {
+                bits: best_estimate,
+            },
+            CertaintyLevel::Suggestive,
+            format!("{c}-bit file, possibly from a {best_estimate}-bit converter"),
+        )
+    } else if has(FactKind::LowBitNoise)
+        || has(FactKind::AllValuesUsed)
+        || has(FactKind::MostValuesUsed)
+    {
+        (
+            BitDepthKind::FullDepth,
             CertaintyLevel::HighConfidence,
-            format!(
-                "Recorder bit depth: {} (genuine \u{2014} no reduction detected)",
-                container_bits
-            ),
+            format!("{c}-bit, with all {c} bits in use"),
         )
     } else {
         (
+            BitDepthKind::Unresolved,
             CertaintyLevel::Suggestive,
-            format!(
-                "Effective bit depth: {} (container claim; reduction tests inconclusive)",
-                container_bits,
-            ),
+            format!("{c}-bit file. The tests could not show whether all {c} bits are in use"),
         )
     };
 
@@ -436,11 +599,25 @@ pub fn compose(
         container_bits,
         upper_bound,
         best_estimate,
+        sample_bits,
+        kind,
         certainty,
         headline,
         facts,
     }
 }
+
+pub const PIPISTRELLE_HOW: &str = "The Pipistrelle family of bat detectors has published \
+    firmware. It takes 12-bit readings (whole numbers from 0 to 4095) and filters them in a \
+    known way before writing the file. The app runs that filter backwards on the loudest \
+    stretches. If the file came from this firmware, the result is whole numbers from 0 to \
+    4095, and filtering them again reproduces the file. Needs a 16-bit file at about 384 kHz.";
+
+pub const AUDIOMOTH_HOW: &str = "AudioMoth firmware is published. It takes 12-bit readings, \
+    removes very low frequencies with a simple filter (cut-off 8 or 48 Hz) and multiplies by \
+    a fixed gain. The app undoes the filter and the gain for each setting the firmware \
+    allows. If the file came from this firmware, the results are whole numbers. Song Meter \
+    Mini Bat files from firmware 2 or later pass the same test.";
 
 /// Verdict for a float file from the per-channel grid results, or `None` when
 /// no channel could be tested yet. Reports the channel with the most structure,
@@ -465,10 +642,7 @@ fn compose_float_grid(
         .min_by_key(|(_, r)| rank(r))?;
 
     let mut facts = Vec::new();
-    let fact = |certainty, statement: String| Fact {
-        certainty,
-        statement,
-    };
+    let fact = Fact::float;
 
     let channels_differ = channels
         .iter()
@@ -586,10 +760,16 @@ fn compose_float_grid(
     }
 
     facts.sort_by_key(|f| f.certainty.rank());
+    let kind = match chosen.verdict {
+        FloatGridVerdict::IntegerSource { bits } => BitDepthKind::FloatOfIntegers { bits },
+        _ => BitDepthKind::Float,
+    };
     Some(BitDepthCertainty {
         container_bits,
         upper_bound,
         best_estimate,
+        sample_bits: best_estimate,
+        kind,
         certainty,
         headline,
         facts,
@@ -681,12 +861,33 @@ mod tests {
         assert_eq!(r.upper_bound, 12);
         assert_eq!(r.best_estimate, 12);
         assert_eq!(r.certainty, CertaintyLevel::Certain);
-        assert!(r.headline.contains("≤ 12"));
-        assert!(r.headline.contains("mathematically certain"));
-        assert!(r
-            .facts
-            .iter()
-            .any(|f| f.statement.contains("multiple of 16")));
+        assert_eq!(r.kind, BitDepthKind::ZeroPadded { bits: 12 });
+        assert_eq!(r.sample_bits, 12);
+        assert_eq!(r.headline, "12-bit samples in a 16-bit file");
+        assert!(r.facts.iter().any(|f| f.kind == FactKind::ZeroPadded));
+    }
+
+    #[test]
+    fn quiet_zero_padded_file_is_still_12_bit() {
+        // A quiet Song Meter Mini Bat file: 203 values, every one a multiple of 16.
+        let bit = default_bit_analysis(
+            16,
+            Some(ValueCoverage {
+                unique_count: 203,
+                value_space: 65536,
+                coverage_pct: 0.3,
+                resolution_bits: 7.67,
+            }),
+        );
+        let lsb = default_lsb(LsbVerdict::ZeroPaddedNBit {
+            effective_bits: 12,
+            padding_bits: 4,
+        });
+        let r = compose(16, false, AudioFormat::Wav, &bit, &lsb, None, None, &[]);
+        assert_eq!(r.kind, BitDepthKind::ZeroPadded { bits: 12 });
+        assert_eq!(r.best_estimate, 12);
+        assert_eq!(r.upper_bound, 8);
+        assert_eq!(r.headline, "12-bit samples in a 16-bit file");
     }
 
     #[test]
@@ -702,8 +903,11 @@ mod tests {
         );
         let lsb = default_lsb(LsbVerdict::Inconclusive);
         let r = compose(16, false, AudioFormat::Wav, &bit, &lsb, None, None, &[]);
+        // Few values bound the information in the samples, not the recorder.
         assert_eq!(r.upper_bound, 12);
-        assert!(r.headline.contains("≤ 12"), "got: {}", r.headline);
+        assert_eq!(r.sample_bits, 16);
+        assert_eq!(r.kind, BitDepthKind::Unresolved);
+        assert!(r.facts.iter().any(|f| f.kind == FactKind::FewValues));
     }
 
     #[test]
@@ -721,12 +925,7 @@ mod tests {
         let r = compose(16, false, AudioFormat::Wav, &bit, &lsb, None, None, &[]);
         assert_eq!(r.upper_bound, 16);
         assert_eq!(r.certainty, CertaintyLevel::HighConfidence);
-        assert!(r.headline.contains("16"));
-        assert!(
-            r.headline.contains("genuine") || r.headline.contains("no reduction"),
-            "headline: {}",
-            r.headline
-        );
+        assert_eq!(r.kind, BitDepthKind::FullDepth);
     }
 
     #[test]
@@ -739,7 +938,7 @@ mod tests {
         let r = compose(16, false, AudioFormat::Wav, &bit, &lsb, None, None, &[]);
         // Don't downgrade upper bound (loud sections may use full bits)
         assert_eq!(r.upper_bound, 16);
-        assert!(r.headline.contains("noise-gate") || r.headline.contains("loud sections"));
+        assert_eq!(r.kind, BitDepthKind::QuietZeroPadded { bits: 12 });
     }
 
     #[test]
@@ -765,15 +964,10 @@ mod tests {
             (AudioFormat::W4v, "W4V", 16),
         ] {
             let r = compose(bits, false, fmt, &bit, &lsb, None, None, &[]);
-            assert_eq!(
-                r.headline,
-                format!("Lossy {name}: bit-depth analysis doesn't apply"),
-            );
+            assert_eq!(r.headline, format!("Lossy {name}: no bit depth to measure"),);
             assert_eq!(r.upper_bound, bits, "lossy must NOT claim reduction");
             assert!(
-                r.facts
-                    .iter()
-                    .any(|f| f.statement.contains("not meaningful")),
+                r.facts.iter().any(|f| f.kind == FactKind::Lossy),
                 "lossy explanation missing for {}",
                 fmt
             );
@@ -820,7 +1014,7 @@ mod tests {
             Some(&am),
             &[grid],
         );
-        assert_eq!(r.headline, "Lossy MP3: bit-depth analysis doesn't apply");
+        assert_eq!(r.headline, "Lossy MP3: no bit depth to measure");
     }
 
     #[test]
