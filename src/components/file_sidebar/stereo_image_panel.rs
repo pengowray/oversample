@@ -143,13 +143,19 @@ fn hover_readout(plot: &Plot, hover: (f64, f64), width: f64, height: f64) -> Opt
     } else {
         format!("{degrees:.0}\u{00B0} {side}, opposite polarity")
     };
+    // The level is given against the loudest direction: one bin's share of
+    // the signal has no dBFS value that matches a level shown elsewhere.
     let mean_square = plot.mean_square[bin];
-    let level = if mean_square > 0.0 {
-        format!("{:.0}\u{00A0}dBFS", 10.0 * mean_square.log10())
+    let loudest = max_of(&plot.mean_square);
+    if mean_square <= 0.0 || loudest <= 0.0 {
+        return Some(format!("{direction}: no signal"));
+    }
+    let below = (10.0 * (loudest / mean_square).log10()).round();
+    Some(if below < 0.5 {
+        format!("{direction}: loudest")
     } else {
-        "no signal".to_string()
-    };
-    Some(format!("{direction}: {level}"))
+        format!("{direction}: {below:.0}\u{00A0}dB below loudest")
+    })
 }
 
 fn draw(canvas: &HtmlCanvasElement, plot: &Plot, hover: Option<(f64, f64)>) {
@@ -303,6 +309,10 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
     let plot_for_static = Rc::clone(&plot);
     Effect::new(move || {
         let kind = file_kind.get();
+        // A different file, or a change to the file (its read rate, say),
+        // measures again.
+        state.library.current_index().track();
+        state.library.files().track();
         if state.playback.is_playing().get() {
             return;
         }
@@ -325,7 +335,6 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                 let scroll = state.view.scroll_offset().get();
                 let zoom = state.view.zoom_level().get();
                 let width = state.viewmode.spectrogram_canvas_width().get();
-                state.library.files().track();
                 let index = state.library.current_index().get_untracked();
                 let time_res = state.library.files().with_untracked(|files| {
                     index
@@ -417,7 +426,12 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             let _ = frame.borrow_mut().take();
             return;
         }
-        let playing = state.playback.is_playing().get_untracked()
+        // A collapsed sidebar leaves the canvas with no width.
+        let shown = canvas_ref
+            .get_untracked()
+            .is_some_and(|c| c.client_width() > 0);
+        let playing = shown
+            && state.playback.is_playing().get_untracked()
             && matches!(file_kind.try_get_untracked(), Some(FileKind::Stereo { .. }));
         if playing {
             if let Some((source, rate, _)) = current_source() {

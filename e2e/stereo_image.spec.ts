@@ -9,10 +9,10 @@ import { test, expect, type Page } from "@playwright/test";
 
 type Kind = "left" | "right" | "same" | "inverted";
 
-/** 2 s of a 1 kHz tone at 48 kHz, 16-bit, 2 channels. */
-function stereoWav(kind: Kind): Buffer {
+/** A 1 kHz tone at 48 kHz, 16-bit, 2 channels: 2 s for each of `kinds`, in order. */
+function stereoWav(...kinds: Kind[]): Buffer {
   const sr = 48_000;
-  const frames = sr * 2;
+  const frames = sr * 2 * kinds.length;
   const b = Buffer.alloc(44 + frames * 4);
   b.write("RIFF", 0);
   b.writeUInt32LE(36 + frames * 4, 4);
@@ -28,6 +28,7 @@ function stereoWav(kind: Kind): Buffer {
   b.writeUInt32LE(frames * 4, 40);
   for (let i = 0; i < frames; i++) {
     const v = Math.round(0.4 * 32767 * Math.sin((2 * Math.PI * 1000 * i) / sr));
+    const kind = kinds[Math.floor(i / (sr * 2))];
     const [l, r] = { left: [v, 0], right: [0, v], same: [v, v], inverted: [v, -v] }[kind];
     b.writeInt16LE(l, 44 + i * 4);
     b.writeInt16LE(r, 46 + i * 4);
@@ -35,21 +36,31 @@ function stereoWav(kind: Kind): Buffer {
   return b;
 }
 
-async function openStereoImage(page: Page, kind: Kind) {
-  await page.goto("/");
-  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+async function openFile(page: Page, name: string, ...kinds: Kind[]) {
   await page
     .locator('input[type="file"][accept*=".wav"]')
     .first()
-    .setInputFiles({ name: `stereo-${kind}.wav`, mimeType: "audio/wav", buffer: stereoWav(kind) });
+    .setInputFiles({ name, mimeType: "audio/wav", buffer: stereoWav(...kinds) });
+  await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
+}
+
+async function openStereoImage(page: Page, ...kinds: Kind[]) {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await openFile(page, `stereo-${kinds.join("-")}.wav`, ...kinds);
   const showInfo = page.locator('button[title="Show info panel"]').first();
   await expect(showInfo).toBeVisible({ timeout: 30_000 });
   await showInfo.click();
   await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
   await page.locator(".sidebar-tab-option", { hasText: /^Stereo image$/ }).click();
-  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^In view: 2\.00 s/, {
-    timeout: 30_000,
-  });
+  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^In view: /, { timeout: 30_000 });
+}
+
+/** The directions (of 45, 90 and 135 degrees) where the plot is filled. */
+async function filledDirections(page: Page): Promise<number[]> {
+  const out: number[] = [];
+  for (const degrees of [45, 90, 135]) if (await filledAt(page, degrees)) out.push(degrees);
+  return out;
 }
 
 /** True when the plot is filled 60% of the way out at `degrees` (0 = right, 90 = up, 180 = left). */
@@ -107,4 +118,45 @@ test("stereo image: a 1-channel file has no plot", async ({ page }) => {
   await page.locator(".sidebar-tab-option", { hasText: /^Stereo image$/ }).click();
   await expect(page.locator(".right-sidebar .sidebar-panel-empty")).toHaveText("This recording has one channel");
   await expect(page.locator(".stereo-image-canvas")).toHaveCount(0);
+});
+
+test("stereo image: the plot follows the playhead", async ({ page }) => {
+  await openStereoImage(page, "left", "right", "same");
+  await page.locator(".main-view .chart-stage > canvas").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("Space");
+  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Playing: last 50/, { timeout: 10_000 });
+  // The peak outline of the section before is a line, not a fill, so each
+  // section fills one direction.
+  await expect.poll(() => filledDirections(page), { timeout: 10_000 }).toEqual([135]);
+  await expect.poll(() => filledDirections(page), { timeout: 10_000 }).toEqual([45]);
+  await expect.poll(() => filledDirections(page), { timeout: 10_000 }).toEqual([90]);
+});
+
+test("stereo image: a selection is measured while paused", async ({ page }) => {
+  await openStereoImage(page, "left", "right", "same");
+  // The whole 6 s file is in view, so all three directions are filled.
+  await expect.poll(() => filledDirections(page)).toEqual([45, 90, 135]);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  const s = await page.evaluate(() => (window as any).__oversample_test());
+  const pxPerSec = s.zoom / (512 / s.sampleRate);
+  const x = (secs: number) => box.x + (secs - s.scrollOffset) * pxPerSec;
+  // Inside the right-only section, 2 s to 4 s.
+  await page.mouse.move(x(2.4), box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(x(3.6), box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Selection: 1\.\d\d/);
+  await expect.poll(() => filledDirections(page)).toEqual([45]);
+});
+
+test("stereo image: switching files shows the file switched to", async ({ page }) => {
+  await openStereoImage(page, "left");
+  await openFile(page, "stereo-right.wav", "right");
+  await expect.poll(() => filledDirections(page)).toEqual([45]);
+  await page.locator(".file-item", { hasText: "stereo-left.wav" }).click();
+  await expect.poll(() => filledDirections(page)).toEqual([135]);
+  await page.locator(".file-item", { hasText: "stereo-right.wav" }).click();
+  await expect.poll(() => filledDirections(page)).toEqual([45]);
 });
