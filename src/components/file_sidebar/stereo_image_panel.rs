@@ -7,12 +7,16 @@
 //! paused, the plot shows the selection, or the part of the file in view when
 //! there is no selection.
 //!
+//! While listening or recording, the plot shows the mic's most recent audio,
+//! when the mic is open in stereo.
+//!
 //! A selection with a frequency range limits the plot to that range, paused or
 //! playing, so that a call is not hidden by louder sound at other frequencies.
 //!
 //! It reads the file's own samples, so playback modes, filters and gain do not
 //! change it.
 
+use crate::audio::mic_backend::{live_input_is_stereo, with_live_stereo_tail};
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::{read_views_ready, region_ready};
 use crate::dsp::filters::butterworth_bandpass;
@@ -70,6 +74,8 @@ const LABEL_COLOR: &str = "#9a9a9a";
 #[derive(Clone, Copy, PartialEq)]
 enum FileKind {
     NoFile,
+    /// The file being listened to or recorded now. The plot shows the mic.
+    Live,
     Timeline,
     OneChannel,
     /// Two or more channels; the plot uses the first two.
@@ -316,11 +322,14 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             return FileKind::Timeline;
         }
         let index = state.library.current_index().get();
+        let mic_live = state.mic.recording().get() || state.mic.listening().get();
         state.library.files().with(|files| {
-            match index.and_then(|i| files.get(i)).map(|f| f.audio.channels) {
+            let file = index.and_then(|i| files.get(i));
+            match file.map(|f| (f.audio.channels, f.is_recording || f.is_live_listen)) {
                 None => FileKind::NoFile,
-                Some(channels) if channels < 2 => FileKind::OneChannel,
-                Some(channels) => FileKind::Stereo { channels },
+                Some((_, true)) if mic_live => FileKind::Live,
+                Some((channels, _)) if channels < 2 => FileKind::OneChannel,
+                Some((channels, _)) => FileKind::Stereo { channels },
             }
         })
     });
@@ -341,6 +350,17 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
         })
     };
 
+    // The rate the current file's times are read at.
+    let current_rate = move || -> Option<f64> {
+        let index = state.library.current_index().get_untracked()?;
+        state
+            .library
+            .files()
+            .with_untracked(|files| files.get(index).map(|f| f.audio.sample_rate as f64))
+    };
+    // True while the live mic's audio has one channel.
+    let live_mono = RwSignal::new(false);
+
     let plot: Rc<RefCell<Plot>> = Rc::new(RefCell::new(Plot::default()));
 
     // Paused: measure the selection, or the part of the file in view.
@@ -357,6 +377,11 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
         let this_run = generation.get_untracked().wrapping_add(1);
         generation.set(this_run);
         let plot = Rc::clone(&plot_for_static);
+        // The animation loop plots the live mic. The live file changes about
+        // once a second, and clearing here would blank the plot each time.
+        if kind == FileKind::Live {
+            return;
+        }
         if !matches!(kind, FileKind::Stereo { .. }) {
             *plot.borrow_mut() = Plot {
                 dirty: true,
@@ -474,6 +499,41 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             let _ = frame.borrow_mut().take();
             return;
         }
+        // Blends a new measurement into the plot of moving audio (a file
+        // playing, or the live mic) and sets the caption.
+        let show_moving = |levels: PolarLevels, text: String| {
+            let new_shape = smoothed_amplitudes(&levels);
+            let mut p = plot.borrow_mut();
+            if p.shape.len() != BINS {
+                p.shape = vec![0.0; BINS];
+            }
+            if p.hold.len() != BINS {
+                p.hold = vec![0.0; BINS];
+            }
+            for i in 0..BINS {
+                p.shape[i] = 0.5 * p.shape[i] + 0.5 * new_shape[i];
+                p.hold[i] = (p.hold[i] * HOLD_DECAY).max(p.shape[i]);
+            }
+            p.norm = (p.norm * NORM_DECAY).max(max_of(&p.shape));
+            p.mean_square = levels.mean_square;
+            p.correlation = match (p.correlation, levels.correlation) {
+                (Some(old), Some(new)) => Some(0.85 * old + 0.15 * new),
+                (_, new) => new,
+            };
+            p.dirty = true;
+            let shown = p.correlation;
+            drop(p);
+            let changed = match (correlation.try_get_untracked().flatten(), shown) {
+                (Some(a), Some(b)) => (a - b).abs() >= 0.005,
+                (a, b) => a.is_some() != b.is_some(),
+            };
+            if changed {
+                let _ = correlation.try_set(shown);
+            }
+            if caption.try_get_untracked().as_deref() != Some(text.as_str()) {
+                let _ = caption.try_set(text);
+            }
+        };
         // A collapsed sidebar leaves the canvas with no width.
         let shown = canvas_ref
             .get_untracked()
@@ -481,7 +541,27 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
         let playing = shown
             && state.playback.is_playing().get_untracked()
             && matches!(file_kind.try_get_untracked(), Some(FileKind::Stereo { .. }));
-        if playing {
+        if matches!(file_kind.try_get_untracked(), Some(FileKind::Live)) {
+            // The live file holds only the mono mix, so the plot reads the
+            // mic's most recent L/R from the mic backend.
+            let is_tauri = state.is_tauri;
+            let stereo = live_input_is_stereo(is_tauri);
+            if live_mono.try_get_untracked() != Some(!stereo) {
+                let _ = live_mono.try_set(!stereo);
+            }
+            let rate = current_rate().filter(|_| shown && stereo);
+            if let Some(rate) = rate {
+                let frames = ((PLAYING_WINDOW_SECS * rate) as usize).max(PLAYING_MIN_FRAMES);
+                let (left, right): (Vec<f32>, Vec<f32>) =
+                    with_live_stereo_tail(is_tauri, frames, |lr| {
+                        lr.chunks_exact(2).map(|frame| (frame[0], frame[1])).unzip()
+                    });
+                if !left.is_empty() {
+                    let text = format!("Live: last {}", secs_text(left.len() as f64 / rate));
+                    show_moving(polar_levels(&left, &right, BINS), text);
+                }
+            }
+        } else if playing {
             if let Some((source, rate, _)) = current_source() {
                 let end = (state.playback.playhead_time().get_untracked().max(0.0) * rate) as u64;
                 let len = ((PLAYING_WINDOW_SECS * rate) as usize).max(PLAYING_MIN_FRAMES);
@@ -500,42 +580,14 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     let left = band_limited(read(ChannelView::Channel(0)), rate, band, warmup);
                     let right = band_limited(read(ChannelView::Channel(1)), rate, band, warmup);
                     let levels = polar_levels(&left, &right, BINS);
-                    let new_shape = smoothed_amplitudes(&levels);
-                    let mut p = plot.borrow_mut();
-                    if p.shape.len() != BINS {
-                        p.shape = vec![0.0; BINS];
-                    }
-                    if p.hold.len() != BINS {
-                        p.hold = vec![0.0; BINS];
-                    }
-                    for i in 0..BINS {
-                        p.shape[i] = 0.5 * p.shape[i] + 0.5 * new_shape[i];
-                        p.hold[i] = (p.hold[i] * HOLD_DECAY).max(p.shape[i]);
-                    }
-                    p.norm = (p.norm * NORM_DECAY).max(max_of(&p.shape));
-                    p.mean_square = levels.mean_square;
-                    p.correlation = match (p.correlation, levels.correlation) {
-                        (Some(old), Some(new)) => Some(0.85 * old + 0.15 * new),
-                        (_, new) => new,
-                    };
-                    p.dirty = true;
-                    let shown = p.correlation;
-                    drop(p);
-                    let changed = match (correlation.try_get_untracked().flatten(), shown) {
-                        (Some(a), Some(b)) => (a - b).abs() >= 0.005,
-                        (a, b) => a.is_some() != b.is_some(),
-                    };
-                    if changed {
-                        let _ = correlation.try_set(shown);
-                    }
-                    let text = format!(
-                        "Playing: last {}{}",
-                        secs_text(len as f64 / rate),
-                        band_text(band)
+                    show_moving(
+                        levels,
+                        format!(
+                            "Playing: last {}{}",
+                            secs_text(len as f64 / rate),
+                            band_text(band)
+                        ),
                     );
-                    if caption.try_get_untracked().as_deref() != Some(text.as_str()) {
-                        let _ = caption.try_set(text);
-                    }
                 }
             }
         }
@@ -591,6 +643,9 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             FileKind::NoFile => Some("No file selected"),
             FileKind::Timeline => Some("Stereo image shows one recording, not a timeline"),
             FileKind::OneChannel => Some("This recording has one channel"),
+            FileKind::Live => live_mono.get().then_some(
+                "Live input is mono. To plot it, set Channels to Stereo in Microphone options.",
+            ),
             FileKind::Stereo { .. } => None,
         };
         if let Some(message) = message {

@@ -193,6 +193,10 @@ thread_local! {
     static NATIVE_LIVE_DSP: RefCell<LiveDsp> = RefCell::new(new_live_dsp());
     /// Channels in each `mic_pull_audio` payload: 2 means interleaved L/R.
     static NATIVE_CHANNELS: std::cell::Cell<u16> = const { std::cell::Cell::new(1) };
+    /// The most recent interleaved L/R of a stereo native mic, for the Stereo
+    /// image tab. NATIVE_REC_BUFFER keeps only the mono mix. Holds at most
+    /// NATIVE_STEREO_TAIL_SAMPLES.
+    static NATIVE_STEREO_TAIL: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -317,6 +321,10 @@ async fn fetch_recorded_samples() -> Vec<f32> {
 }
 
 // ── Live listen DSP dispatch ──────────────────────────────────────────
+
+/// Length kept in NATIVE_STEREO_TAIL: 96,000 frames, which is 0.25 s at
+/// 384 kHz and 2 s at 48 kHz.
+const NATIVE_STEREO_TAIL_SAMPLES: usize = 2 * 96_000;
 
 /// Shown when Channels is set to Stereo but the mic has one channel.
 const MIC_IS_MONO_MESSAGE: &str =
@@ -597,6 +605,7 @@ impl MicBackend {
             }
             MicBackend::Cpal | MicBackend::RawUsb => {
                 NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
+                NATIVE_STEREO_TAIL.with(|buf| buf.borrow_mut().clear());
             }
         }
     }
@@ -807,6 +816,36 @@ pub fn with_live_samples<R>(is_tauri: bool, f: impl FnOnce(&[f32]) -> R) -> R {
         NATIVE_REC_BUFFER.with(|buf| f(&buf.borrow()))
     } else {
         MIC_BUFFER.with(|buf| f(&buf.borrow()))
+    }
+}
+
+/// Whether the live mic's audio has separate left and right channels. False
+/// for a mono mic, and when the Channels setting is Mono.
+pub fn live_input_is_stereo(is_tauri: bool) -> bool {
+    if is_tauri {
+        return NATIVE_CHANNELS.with(|c| c.get()) == 2;
+    }
+    // A stereo browser mic fills both buffers. Before the first audio
+    // arrives both are empty, and the setting the mic was opened with is the
+    // best answer there is.
+    let has_stereo = MIC_STEREO_BUFFER.with(|buf| !buf.borrow().is_empty());
+    let has_mono = MIC_BUFFER.with(|buf| !buf.borrow().is_empty());
+    has_stereo || (!has_mono && OPENED_CHANNEL_MODE.with(|m| m.get()) == ChannelMode::Stereo)
+}
+
+/// Calls `f` with the last `frames` frames of the live mic's audio as
+/// interleaved L/R, or with fewer frames when fewer are buffered. The slice is
+/// empty when the live audio is mono.
+pub fn with_live_stereo_tail<R>(is_tauri: bool, frames: usize, f: impl FnOnce(&[f32]) -> R) -> R {
+    let tail = |buf: &RefCell<Vec<f32>>| {
+        let buf = buf.borrow();
+        let whole = buf.len() - buf.len() % 2;
+        f(&buf[whole.saturating_sub(frames * 2)..whole])
+    };
+    if is_tauri {
+        NATIVE_STEREO_TAIL.with(tail)
+    } else {
+        MIC_STEREO_BUFFER.with(tail)
     }
 }
 
@@ -1058,6 +1097,15 @@ fn process_native_chunk(state_cb: AppState, input_data: Vec<f32>) {
     // Accumulate samples for live waterfall display during recording OR listening
     if state_cb.mic.recording().get_untracked() || state_cb.mic.listening().get_untracked() {
         NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().extend_from_slice(mono));
+        if stereo {
+            NATIVE_STEREO_TAIL.with(|tail| {
+                let mut tail = tail.borrow_mut();
+                tail.extend_from_slice(&input_data);
+                let extra = tail.len().saturating_sub(NATIVE_STEREO_TAIL_SAMPLES);
+                // Whole frames only, so the tail still starts on a left sample.
+                tail.drain(..extra - extra % 2);
+            });
+        }
         if state_cb.mic.recording().get_untracked() {
             state_cb.mic.samples_recorded().update(|n| *n += len);
         }
@@ -1251,6 +1299,7 @@ fn cleanup_native_state() {
 
     reset_live_dsp(&NATIVE_LIVE_DSP);
     NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
+    NATIVE_STEREO_TAIL.with(|buf| buf.borrow_mut().clear());
     crate::canvas::live_waterfall::clear();
 }
 
