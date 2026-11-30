@@ -16,7 +16,7 @@
 //! It reads the file's own samples, so playback modes, filters and gain do not
 //! change it.
 
-use crate::audio::mic_backend::{live_input_is_stereo, with_live_stereo_tail};
+use crate::audio::mic_backend::{live_input_is_stereo, live_stereo_tail};
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::{read_views_ready, region_ready};
 use crate::dsp::filters::butterworth_bandpass;
@@ -552,10 +552,7 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             let rate = current_rate().filter(|_| shown && stereo);
             if let Some(rate) = rate {
                 let frames = ((PLAYING_WINDOW_SECS * rate) as usize).max(PLAYING_MIN_FRAMES);
-                let (left, right): (Vec<f32>, Vec<f32>) =
-                    with_live_stereo_tail(is_tauri, frames, |lr| {
-                        lr.chunks_exact(2).map(|frame| (frame[0], frame[1])).unzip()
-                    });
+                let (left, right) = live_stereo_tail(is_tauri, frames);
                 if !left.is_empty() {
                     let text = format!("Live: last {}", secs_text(left.len() as f64 / rate));
                     show_moving(polar_levels(&left, &right, BINS), text);

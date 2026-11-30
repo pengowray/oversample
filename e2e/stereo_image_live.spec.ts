@@ -87,10 +87,26 @@ async function listenWithChannels(page: Page, channels: "mono" | "stereo") {
 }
 
 test("stereo image: listening in stereo plots the mic's left and right", async ({ page }) => {
+  // Counts reads of the mic's analysers. The plot reads them every frame; its
+  // other source, the recording buffer, grows only every 85 ms.
+  await page.addInitScript(() => {
+    (window as any).__analyserReads = 0;
+    const real = AnalyserNode.prototype.getFloatTimeDomainData;
+    AnalyserNode.prototype.getFloatTimeDomainData = function (...args) {
+      (window as any).__analyserReads += 1;
+      return real.apply(this, args);
+    };
+  });
   await listenWithChannels(page, "stereo");
   await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Live: last /, { timeout: 15_000 });
   await expect.poll(() => filledDirections(page), { timeout: 15_000 }).toEqual([135]);
   await expect(page.locator(".stereo-corr-value")).toHaveText("a channel is silent");
+  const before = await page.evaluate(() => (window as any).__analyserReads as number);
+  await page.waitForTimeout(1000);
+  const after = await page.evaluate(() => (window as any).__analyserReads as number);
+  // Two analysers, read once each per frame: far more than the 24 reads a
+  // second that one read per 85 ms block would give.
+  expect(after - before).toBeGreaterThan(60);
 });
 
 test("stereo image: listening in mono says how to get a plot", async ({ page }) => {

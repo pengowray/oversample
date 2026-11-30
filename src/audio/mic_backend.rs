@@ -160,6 +160,11 @@ thread_local! {
     /// Empty for a mono mic; otherwise twice the length of MIC_BUFFER.
     static MIC_STEREO_BUFFER: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static MIC_HANDLER: RefCell<Option<Closure<dyn FnMut(web_sys::AudioProcessingEvent)>>> = RefCell::new(None);
+    /// Analysers on the left and right channels of a stereo browser mic, for
+    /// the Stereo image tab. They can be read every animation frame, where
+    /// MIC_STEREO_BUFFER grows by one 4096-frame block at a time (every 85 ms
+    /// at 48 kHz). None for a mono mic.
+    static MIC_ANALYSERS: RefCell<Option<(web_sys::AnalyserNode, web_sys::AnalyserNode)>> = const { RefCell::new(None) };
     /// Live DSP state for each channel (web).
     static WEB_LIVE_DSP: RefCell<LiveDsp> = RefCell::new(new_live_dsp());
 }
@@ -325,6 +330,9 @@ async fn fetch_recorded_samples() -> Vec<f32> {
 /// Length kept in NATIVE_STEREO_TAIL: 96,000 frames, which is 0.25 s at
 /// 384 kHz and 2 s at 48 kHz.
 const NATIVE_STEREO_TAIL_SAMPLES: usize = 2 * 96_000;
+
+/// Length of audio the browser mic's analysers hold for the Stereo image tab.
+const LIVE_ANALYSER_SECS: f64 = 0.05;
 
 /// Shown when Channels is set to Stereo but the mic has one channel.
 const MIC_IS_MONO_MESSAGE: &str =
@@ -833,20 +841,55 @@ pub fn live_input_is_stereo(is_tauri: bool) -> bool {
     has_stereo || (!has_mono && OPENED_CHANNEL_MODE.with(|m| m.get()) == ChannelMode::Stereo)
 }
 
-/// Calls `f` with the last `frames` frames of the live mic's audio as
-/// interleaved L/R, or with fewer frames when fewer are buffered. The slice is
-/// empty when the live audio is mono.
-pub fn with_live_stereo_tail<R>(is_tauri: bool, frames: usize, f: impl FnOnce(&[f32]) -> R) -> R {
-    let tail = |buf: &RefCell<Vec<f32>>| {
+/// The last `frames` frames of the live mic's left and right channels, or
+/// fewer when fewer are available. Both are empty when the live audio is mono.
+pub fn live_stereo_tail(is_tauri: bool, frames: usize) -> (Vec<f32>, Vec<f32>) {
+    let from_interleaved = |buf: &RefCell<Vec<f32>>| {
         let buf = buf.borrow();
         let whole = buf.len() - buf.len() % 2;
-        f(&buf[whole.saturating_sub(frames * 2)..whole])
+        buf[whole.saturating_sub(frames * 2)..whole]
+            .chunks_exact(2)
+            .map(|frame| (frame[0], frame[1]))
+            .unzip()
     };
     if is_tauri {
-        NATIVE_STEREO_TAIL.with(tail)
-    } else {
-        MIC_STEREO_BUFFER.with(tail)
+        return NATIVE_STEREO_TAIL.with(from_interleaved);
     }
+    // Both analysers are read in one task, so they hold the same frames.
+    let from_analysers = MIC_ANALYSERS.with(|a| {
+        a.borrow().as_ref().map(|(left, right)| {
+            let read = |node: &web_sys::AnalyserNode| {
+                let mut samples = vec![0.0f32; node.fft_size() as usize];
+                node.get_float_time_domain_data(&mut samples);
+                samples.split_off(samples.len().saturating_sub(frames))
+            };
+            (read(left), read(right))
+        })
+    });
+    from_analysers.unwrap_or_else(|| MIC_STEREO_BUFFER.with(from_interleaved))
+}
+
+/// Connects an analyser to each channel of a stereo mic `source`, long enough
+/// to hold `LIVE_ANALYSER_SECS` of audio. `None` when the browser refuses a
+/// node; the Stereo image tab then reads MIC_STEREO_BUFFER.
+fn connect_live_analysers(
+    ctx: &AudioContext,
+    source: &web_sys::MediaStreamAudioSourceNode,
+) -> Option<(web_sys::AnalyserNode, web_sys::AnalyserNode)> {
+    let wanted = (ctx.sample_rate() as f64 * LIVE_ANALYSER_SECS) as u32;
+    // An analyser holds a power of two frames, 32768 at most.
+    let fft_size = wanted.next_power_of_two().clamp(2048, 32768);
+    let splitter = ctx.create_channel_splitter_with_number_of_outputs(2).ok()?;
+    source.connect_with_audio_node(&splitter).ok()?;
+    let analyser = |output: u32| {
+        let node = ctx.create_analyser().ok()?;
+        node.set_fft_size(fft_size);
+        splitter
+            .connect_with_audio_node_and_output(&node, output)
+            .ok()?;
+        Some(node)
+    };
+    Some((analyser(0)?, analyser(1)?))
 }
 
 /// Borrow the live recording buffer mutably (e.g. for circular-buffer trimming).
@@ -1463,6 +1506,11 @@ async fn open_web(state: &AppState) -> bool {
         }
     };
 
+    let analysers = stereo
+        .then(|| connect_live_analysers(&ctx, &source))
+        .flatten();
+    MIC_ANALYSERS.with(|a| *a.borrow_mut() = analysers);
+
     if let Err(e) = source.connect_with_audio_node(&processor) {
         log::error!("Failed to connect source -> processor: {:?}", e);
         return false;
@@ -1603,6 +1651,13 @@ fn close_web(state: &AppState) {
 
     MIC_HANDLER.with(|h| {
         h.borrow_mut().take();
+    });
+
+    MIC_ANALYSERS.with(|a| {
+        if let Some((left, right)) = a.borrow_mut().take() {
+            let _ = left.disconnect();
+            let _ = right.disconnect();
+        }
     });
 
     MIC_CTX.with(|c| {
