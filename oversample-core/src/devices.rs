@@ -63,6 +63,43 @@ pub enum Part {
         r_from: f32,
         r_to: f32,
     },
+    /// A box with its edges along `axis` (0 x, 1 y, 2 z) rounded to `radius`:
+    /// axis 2 rounds the corners seen from the front. A size of 0 along
+    /// `axis` draws one rounded outline round the sides (a lid seam).
+    Rounded {
+        at: [f32; 3],
+        size: [f32; 3],
+        axis: u8,
+        radius: f32,
+    },
+    /// A solid of `length` along `axis` whose cross-section is `outline`,
+    /// for a body that is not a box: a sloped top, a taper, a step. Points
+    /// are relative to `at`, in the two axes after `axis`: (y, z) for axis
+    /// 0, (z, x) for axis 1, (x, y) for axis 2. A length of 0 draws the
+    /// outline once.
+    Prism {
+        at: [f32; 3],
+        axis: u8,
+        outline: &'static [[f32; 2]],
+        length: f32,
+    },
+    /// `count` parallel lines of `size[0]` along the axis `along`, spread
+    /// evenly over `size[1]` along the axis `across` (a speaker grille,
+    /// ribs, hinge knuckles). They lie on the face square to the third axis,
+    /// on the side of the body where `at` is.
+    Grille {
+        at: [f32; 3],
+        along: u8,
+        across: u8,
+        size: [f32; 2],
+        count: u8,
+    },
+}
+
+/// The two axes after `axis`, in the order `Prism` uses them.
+pub fn plane_axes(axis: u8) -> (usize, usize) {
+    let a = axis as usize % 3;
+    ((a + 1) % 3, (a + 2) % 3)
 }
 
 impl Part {
@@ -101,8 +138,64 @@ impl Part {
                 add(from, [r_from; 3]);
                 add(to, [r_to; 3]);
             }
+            Part::Rounded { at, size, .. } => add(at, size.map(|s| s / 2.0)),
+            Part::Prism {
+                at,
+                axis,
+                outline,
+                length,
+            } => {
+                let (j, k) = plane_axes(axis);
+                for p in outline {
+                    let mut c = at;
+                    c[j] += p[0];
+                    c[k] += p[1];
+                    let mut half = [0.0; 3];
+                    half[axis as usize % 3] = length / 2.0;
+                    add(c, half);
+                }
+            }
+            Part::Grille {
+                at,
+                along,
+                across,
+                size,
+                ..
+            } => {
+                let mut half = [0.0; 3];
+                half[along as usize % 3] = size[0] / 2.0;
+                half[across as usize % 3] = size[1] / 2.0;
+                add(at, half);
+            }
         }
         (lo, hi)
+    }
+}
+
+/// The solids of a device's drawing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// How many of the first `parts` make up the body. Together they fill
+    /// `size_mm`, centred on the origin: one box for most devices; for a bare
+    /// board on a battery holder, the board and the holder.
+    pub body: usize,
+    /// Solids drawn in full lines.
+    pub parts: &'static [Part],
+    /// Small marks on the faces (keys, seams, grilles), drawn in lighter
+    /// lines and only on faces turned towards the viewer.
+    pub detail: &'static [Part],
+}
+
+impl Shape {
+    /// No drawing.
+    pub const NONE: Shape = Shape {
+        body: 0,
+        parts: &[],
+        detail: &[],
+    };
+
+    pub const fn is_empty(&self) -> bool {
+        self.parts.is_empty()
     }
 }
 
@@ -122,6 +215,9 @@ pub struct KnownDevice {
     pub expect: Expect,
     /// Sample rates it can record at, in Hz. Empty when not known.
     pub rates: &'static [u32],
+    /// Rates that few other devices use, so a file at one of them points to
+    /// this device even when `rates` is not known in full.
+    pub telltale_rates: &'static [u32],
     /// What the app's test library showed, in one sentence. Empty when the
     /// library has no files from this device.
     pub measured: &'static str,
@@ -130,7 +226,7 @@ pub struct KnownDevice {
     /// Body size in millimetres: width, height, depth.
     pub size_mm: Option<[f32; 3]>,
     /// Solids to draw. Empty when the app has no drawing.
-    pub shape: &'static [Part],
+    pub shape: Shape,
 }
 
 include!("devices_table.rs");
@@ -157,6 +253,13 @@ pub fn identify(claim: &str) -> Option<&'static KnownDevice> {
         .map(|(d, _)| d)
 }
 
+/// Whether `text` already gives the device's name, comparing letters and
+/// digits only and ignoring case: "SONG METER MINI-BAT" gives "Song Meter
+/// Mini Bat".
+pub fn names_device(text: &str, device: &KnownDevice) -> bool {
+    reduce(text).contains(&reduce(device.name))
+}
+
 pub fn by_id(id: &str) -> Option<&'static KnownDevice> {
     DEVICES.iter().find(|d| d.id == id)
 }
@@ -166,9 +269,17 @@ pub fn with_expectation(expect: Expect) -> impl Iterator<Item = &'static KnownDe
     DEVICES.iter().filter(move |d| d.expect == expect)
 }
 
-/// Devices that record at exactly `rate`, when at most three do: a rate
-/// that few devices use says something about where a file came from.
+/// Devices a file's sample rate points to: those with `rate` among their
+/// telltale rates, or, for a rate above 192 kHz, the devices that record at
+/// it when at most three do. Common rates point to no device.
 pub fn with_unusual_rate(rate: u32) -> Vec<&'static KnownDevice> {
+    let telltale: Vec<_> = DEVICES
+        .iter()
+        .filter(|d| d.telltale_rates.contains(&rate))
+        .collect();
+    if !telltale.is_empty() || rate <= 192_000 {
+        return telltale;
+    }
     let found: Vec<_> = DEVICES.iter().filter(|d| d.rates.contains(&rate)).collect();
     if found.len() <= 3 {
         found
@@ -196,24 +307,40 @@ mod tests {
         }
     }
 
-    /// The first part is the body at `size_mm`, and no part's centre is
-    /// further from the body's centre than twice the body's largest side.
+    /// The body parts fill `size_mm` round the origin, and no part's centre
+    /// is further from it than twice the body's largest side.
     #[test]
     fn shapes_start_with_the_body_and_stay_near_it() {
         for d in DEVICES.iter().filter(|d| !d.shape.is_empty()) {
             let size = d
                 .size_mm
                 .unwrap_or_else(|| panic!("{} has a shape but no size", d.id));
-            let (lo, hi) = d.shape[0].bounds();
+            let shape = d.shape;
+            assert!(
+                (1..=shape.parts.len()).contains(&shape.body),
+                "{}: body is {} of {} parts",
+                d.id,
+                shape.body,
+                shape.parts.len()
+            );
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for part in &shape.parts[..shape.body] {
+                let (l, h) = part.bounds();
+                for i in 0..3 {
+                    lo[i] = lo[i].min(l[i]);
+                    hi[i] = hi[i].max(h[i]);
+                }
+            }
             for i in 0..3 {
                 assert!(
                     (hi[i] - lo[i] - size[i]).abs() < 0.01 && (hi[i] + lo[i]).abs() < 0.01,
-                    "{}: the first part is not a body of {size:?} at the centre",
+                    "{}: the body is not {size:?} at the centre",
                     d.id
                 );
             }
             let limit = 2.0 * size.iter().cloned().fold(0.0, f32::max);
-            for (n, part) in d.shape.iter().enumerate() {
+            for (n, part) in shape.parts.iter().chain(shape.detail).enumerate() {
                 let (lo, hi) = part.bounds();
                 let c: Vec<f32> = (0..3).map(|i| (lo[i] + hi[i]) / 2.0).collect();
                 let dist = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
@@ -248,10 +375,21 @@ mod tests {
                 "avisoft-usg-116h",
             ),
             ("Wildlife Acoustics, SM4BAT-FS", "sm4bat-fs"),
+            ("Apodemus PippyG", "pippyg"),
+            ("Pipistrelle mini", "pipistrelle"),
         ];
         for (claim, id) in cases {
             assert_eq!(identify(claim).map(|d| d.id), Some(id), "{claim}");
         }
         assert_eq!(identify("iPhone 13"), None);
+    }
+
+    #[test]
+    fn names_device_ignores_case_and_punctuation() {
+        let d = by_id("sm-mini-bat").unwrap();
+        assert!(names_device("SONG METER MINI-BAT", d));
+        assert!(names_device("Wildlife Acoustics Song Meter Mini Bat", d));
+        assert!(!names_device("Wildlife Acoustics, Inc.", d));
+        assert!(!names_device("Mini Bat", d));
     }
 }

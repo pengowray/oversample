@@ -5,7 +5,7 @@
 //! viewer. Projected points are in the same millimetres with y pointing down,
 //! ready for an SVG `viewBox`.
 
-use crate::devices::Part;
+use crate::devices::{plane_axes, Part, Shape};
 
 /// Straight lines that make up each circle.
 pub const RING_SEGMENTS: usize = 16;
@@ -30,6 +30,8 @@ pub struct Segment {
     /// between faces, the same one twice for a line on one surface. The line
     /// counts as in front when either surface faces the viewer.
     pub normals: [[f32; 3]; 2],
+    /// A line of the shape's `detail`.
+    pub detail: bool,
 }
 
 /// A projected line, in millimetres with y pointing down.
@@ -39,6 +41,30 @@ pub struct Line {
     pub b: [f32; 2],
     /// False when every surface the line lies on faces away from the viewer.
     pub front: bool,
+    pub detail: bool,
+}
+
+/// The three sets of lines drawn, each as one SVG path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// Lines of the solids on faces turned away, drawn faintly.
+    Back,
+    /// Lines of the solids in front.
+    Front,
+    /// Detail lines in front. Detail on faces turned away is not drawn.
+    Detail,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 3] = [Layer::Back, Layer::Front, Layer::Detail];
+
+    fn holds(self, l: &Line) -> bool {
+        match self {
+            Layer::Back => !l.detail && !l.front,
+            Layer::Front => !l.detail && l.front,
+            Layer::Detail => l.detail && l.front,
+        }
+    }
 }
 
 /// A shape's segments, with the centre it turns about and the size of the
@@ -52,10 +78,17 @@ pub struct Wireframe {
 
 impl Wireframe {
     /// None for an empty shape.
-    pub fn new(shape: &[Part]) -> Option<Self> {
+    pub fn new(shape: Shape) -> Option<Self> {
         let mut segments = Vec::new();
-        for part in shape {
+        for part in shape.parts {
             part_segments(part, &mut segments);
+        }
+        let solid = segments.len();
+        for part in shape.detail {
+            part_segments(part, &mut segments);
+        }
+        for s in &mut segments[solid..] {
+            s.detail = true;
         }
         if segments.is_empty() {
             return None;
@@ -128,17 +161,18 @@ impl Wireframe {
                     a: flat(a),
                     b: flat(b),
                     front,
+                    detail: s.detail,
                 }
             })
             .collect()
     }
 }
 
-/// SVG path data for the lines in front (`front` true) or behind.
-pub fn svg_path(lines: &[Line], front: bool) -> String {
+/// SVG path data for one layer's lines.
+pub fn svg_path(lines: &[Line], layer: Layer) -> String {
     use std::fmt::Write;
     let mut d = String::with_capacity(lines.len() * 24);
-    for l in lines.iter().filter(|l| l.front == front) {
+    for l in lines.iter().filter(|l| layer.holds(l)) {
         let _ = write!(
             d,
             "M{:.1} {:.1}L{:.1} {:.1}",
@@ -149,9 +183,52 @@ pub fn svg_path(lines: &[Line], front: bool) -> String {
 }
 
 /// Box edges; cylinders and cones as a ring at each end and four lines along
-/// the side; panels as rectangles.
+/// the side; panels as rectangles; prisms and rounded boxes as their outline
+/// at each end and a line along each corner.
 pub fn part_segments(part: &Part, out: &mut Vec<Segment>) {
     match *part {
+        Part::Rounded {
+            at,
+            size,
+            axis,
+            radius,
+        } => {
+            let (j, k) = plane_axes(axis);
+            let outline = rounded_outline(size[j], size[k], radius);
+            prism(at, axis, &outline, size[axis as usize % 3], out);
+        }
+        Part::Prism {
+            at,
+            axis,
+            outline,
+            length,
+        } => prism(at, axis, outline, length, out),
+        Part::Grille {
+            at,
+            along,
+            across,
+            size,
+            count,
+        } => {
+            let (j, k) = (along as usize % 3, across as usize % 3);
+            let f = 3 - j - k;
+            let n = unit_axis(f, side_of(at[f]));
+            for i in 0..count {
+                // Spread evenly, a half step in from each side.
+                let t = (i as f32 + 0.5) / count as f32 - 0.5;
+                let mut a = at;
+                a[k] += t * size[1];
+                a[j] -= size[0] / 2.0;
+                let mut b = a;
+                b[j] += size[0];
+                out.push(Segment {
+                    a,
+                    b,
+                    normals: [n, n],
+                    detail: false,
+                });
+            }
+        }
         Part::Box { at, size } => box_segments(at, size, out),
         Part::Panel { at, size } => box_segments(at, [size[0], size[1], 0.0], out),
         Part::Cylinder {
@@ -211,7 +288,12 @@ fn box_segments(at: [f32; 3], size: [f32; 3], out: &mut Vec<Segment>) {
                     Some(n) => [n, n],
                     None => [unit_axis(j, sj), unit_axis(k, sk)],
                 };
-                out.push(Segment { a, b, normals });
+                out.push(Segment {
+                    a,
+                    b,
+                    normals,
+                    detail: false,
+                });
             }
         }
     }
@@ -245,6 +327,7 @@ fn round(p0: [f32; 3], p1: [f32; 3], r0: f32, r1: f32, out: &mut Vec<Segment>) {
             a: add(p0, scale(radial, r0)),
             b: add(p1, scale(radial, r1)),
             normals: [n, n],
+            detail: false,
         });
     }
 }
@@ -274,7 +357,144 @@ fn ring(
             a: at(t0),
             b: at(t1),
             normals: [face, side],
+            detail: false,
         });
+    }
+}
+
+/// Points round a `w` by `h` rectangle centred on 0 with its corners rounded
+/// to `r`, counter-clockwise, a quarter ring per corner.
+fn rounded_outline(w: f32, h: f32, r: f32) -> Vec<[f32; 2]> {
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    let (hw, hh) = (w / 2.0 - r, h / 2.0 - r);
+    let quarter = RING_SEGMENTS / 4;
+    let mut pts = Vec::with_capacity(4 * (quarter + 1));
+    for (c, (cx, cy)) in [(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)]
+        .into_iter()
+        .enumerate()
+    {
+        for q in 0..=quarter {
+            let t = (c * quarter + q) as f32 * std::f32::consts::TAU / RING_SEGMENTS as f32;
+            pts.push([cx + r * t.cos(), cy + r * t.sin()]);
+        }
+    }
+    // When the radius is half a side, neighbouring corners end at the same
+    // point: keep one copy.
+    let same =
+        |a: &[f32; 2], b: &[f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+    pts.dedup_by(|a, b| same(a, b));
+    if pts.len() > 1 && same(&pts[0], &pts[pts.len() - 1]) {
+        pts.pop();
+    }
+    pts
+}
+
+/// A solid of `length` along `axis` with the cross-section `outline`: the
+/// outline at each end and a line along each corner. Where the outline
+/// bends gently (a rounded corner), one line along the middle of the bend.
+/// A length of 0 gives the outline once, as a line round the sides.
+fn prism(at: [f32; 3], axis: u8, outline: &[[f32; 2]], length: f32, out: &mut Vec<Segment>) {
+    let n = outline.len();
+    if n < 3 {
+        return;
+    }
+    let a = axis as usize % 3;
+    let (j, k) = plane_axes(axis);
+    let point = |p: [f32; 2], s: f32| {
+        let mut c = at;
+        c[j] += p[0];
+        c[k] += p[1];
+        c[a] += s * length / 2.0;
+        c
+    };
+    let dir = |d: [f32; 2]| {
+        let mut v = [0.0; 3];
+        v[j] = d[0];
+        v[k] = d[1];
+        norm(v)
+    };
+    // Counter-clockwise outlines have their outside on the right of each edge.
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (p, q) = (outline[i], outline[(i + 1) % n]);
+            p[0] * q[1] - q[0] * p[1]
+        })
+        .sum();
+    let turn = if area >= 0.0 { 1.0 } else { -1.0 };
+    let edge_normal = |i: usize| {
+        let (p, q) = (outline[i], outline[(i + 1) % n]);
+        dir([turn * (q[1] - p[1]), -turn * (q[0] - p[0])])
+    };
+    let ends: &[f32] = if length == 0.0 { &[0.0] } else { &[-1.0, 1.0] };
+    for &s in ends {
+        let face = unit_axis(a, s);
+        for i in 0..n {
+            let side = edge_normal(i);
+            out.push(Segment {
+                a: point(outline[i], s),
+                b: point(outline[(i + 1) % n], s),
+                normals: if length == 0.0 {
+                    [side, side]
+                } else {
+                    [face, side]
+                },
+                detail: false,
+            });
+        }
+    }
+    if length == 0.0 {
+        return;
+    }
+    // How sharply the outline turns at each point, in radians.
+    let bend: Vec<f32> = (0..n)
+        .map(|i| {
+            let (u, v) = (edge_normal((i + n - 1) % n), edge_normal(i));
+            dot(u, v).clamp(-1.0, 1.0).acos()
+        })
+        .collect();
+    let sharp = |i: usize| bend[i] >= 0.5;
+    let along = |i: usize, normals: [[f32; 3]; 2], out: &mut Vec<Segment>| {
+        out.push(Segment {
+            a: point(outline[i], -1.0),
+            b: point(outline[i], 1.0),
+            normals,
+            detail: false,
+        });
+    };
+    for i in (0..n).filter(|&i| sharp(i)) {
+        along(i, [edge_normal((i + n - 1) % n), edge_normal(i)], out);
+    }
+    // Runs of gentle bends: one line at the point in the middle of each.
+    let bent = |i: usize| !sharp(i) && bend[i] > 1e-3;
+    let Some(start) = (0..n).find(|&i| !bent(i)) else {
+        // Bent all the way round (an oval): four lines.
+        for q in 0..4 {
+            let i = q * n / 4;
+            along(i, [edge_normal(i), edge_normal(i)], out);
+        }
+        return;
+    };
+    let mut i = (start + 1) % n;
+    while i != start {
+        if bent(i) {
+            let mut run = vec![i];
+            let mut m = (i + 1) % n;
+            while m != start && bent(m) {
+                run.push(m);
+                m = (m + 1) % n;
+            }
+            let mid = run[run.len() / 2];
+            let nm = if run.len() % 2 == 1 {
+                // The middle point: average the normals of its two edges.
+                norm(add(edge_normal((mid + n - 1) % n), edge_normal(mid)))
+            } else {
+                edge_normal((mid + n - 1) % n)
+            };
+            along(mid, [nm, nm], out);
+            i = m;
+        } else {
+            i = (i + 1) % n;
+        }
     }
 }
 
@@ -347,6 +567,15 @@ mod tests {
     use super::*;
     use crate::devices::DEVICES;
 
+    /// A shape of these parts alone, all body.
+    fn solid(parts: &'static [Part]) -> Shape {
+        Shape {
+            body: parts.len(),
+            parts,
+            detail: &[],
+        }
+    }
+
     fn count(part: Part) -> usize {
         let mut out = Vec::new();
         part_segments(&part, &mut out);
@@ -392,6 +621,43 @@ mod tests {
             r_to: 0.0,
         };
         assert_eq!(count(cone), RING_SEGMENTS + 4);
+        let rounded = |depth, radius| Part::Rounded {
+            at,
+            size: [40.0, 60.0, depth],
+            axis: 2,
+            radius,
+        };
+        // Two outlines of a quarter ring per corner, a line along each corner.
+        assert_eq!(count(rounded(10.0, 5.0)), 2 * (RING_SEGMENTS + 4) + 4);
+        // No rounding: a box.
+        assert_eq!(count(rounded(10.0, 0.0)), 12);
+        // No depth: one outline.
+        assert_eq!(count(rounded(0.0, 5.0)), RING_SEGMENTS + 4);
+        // A disc: two rings and four lines along the side.
+        assert_eq!(
+            count(Part::Rounded {
+                at,
+                size: [10.0, 10.0, 4.0],
+                axis: 2,
+                radius: 5.0,
+            }),
+            2 * RING_SEGMENTS + 4
+        );
+        let prism = Part::Prism {
+            at,
+            axis: 0,
+            outline: &[[0.0, 0.0], [10.0, 0.0], [0.0, 5.0]],
+            length: 4.0,
+        };
+        assert_eq!(count(prism), 3 + 3 + 3);
+        let grille = Part::Grille {
+            at,
+            along: 0,
+            across: 1,
+            size: [10.0, 6.0],
+            count: 3,
+        };
+        assert_eq!(count(grille), 3);
     }
 
     #[test]
@@ -420,11 +686,12 @@ mod tests {
 
     #[test]
     fn a_box_hides_the_three_edges_at_its_far_corner() {
-        let shape = [Part::Box {
+        const SHAPE: &[Part] = &[Part::Box {
             at: [0.0; 3],
             size: [40.0, 60.0, 20.0],
         }];
-        let wf = Wireframe::new(&shape).unwrap();
+        let shape = SHAPE;
+        let wf = Wireframe::new(solid(shape)).unwrap();
         let rest = wf.project(REST_YAW, REST_PITCH);
         assert_eq!(rest.iter().filter(|l| !l.front).count(), 3);
         // Seen straight on, only the front face's 4 edges are in front.
@@ -438,11 +705,12 @@ mod tests {
 
     #[test]
     fn turning_right_brings_the_right_side_forward() {
-        let shape = [Part::Box {
+        const SHAPE: &[Part] = &[Part::Box {
             at: [0.0; 3],
             size: [40.0, 40.0, 40.0],
         }];
-        let wf = Wireframe::new(&shape).unwrap();
+        let shape = SHAPE;
+        let wf = Wireframe::new(solid(shape)).unwrap();
         // Whether the edge from `a` to `b` in the model is drawn in front.
         let in_front = |yaw: f32, pitch: f32, a: [f32; 3], b: [f32; 3]| {
             let i = wf
@@ -491,20 +759,22 @@ mod tests {
 
     #[test]
     fn path_data_lists_each_line() {
+        let line = |a, b, front, detail| Line {
+            a,
+            b,
+            front,
+            detail,
+        };
         let lines = [
-            Line {
-                a: [0.0, 1.24],
-                b: [2.0, -3.0],
-                front: true,
-            },
-            Line {
-                a: [5.0, 5.0],
-                b: [6.0, 6.0],
-                front: false,
-            },
+            line([0.0, 1.24], [2.0, -3.0], true, false),
+            line([5.0, 5.0], [6.0, 6.0], false, false),
+            line([1.0, 1.0], [2.0, 2.0], true, true),
+            line([3.0, 3.0], [4.0, 4.0], false, true),
         ];
-        assert_eq!(svg_path(&lines, true), "M0.0 1.2L2.0 -3.0");
-        assert_eq!(svg_path(&lines, false), "M5.0 5.0L6.0 6.0");
-        assert_eq!(Wireframe::new(&[]), None);
+        assert_eq!(svg_path(&lines, Layer::Front), "M0.0 1.2L2.0 -3.0");
+        assert_eq!(svg_path(&lines, Layer::Back), "M5.0 5.0L6.0 6.0");
+        // Detail on a face turned away is not drawn.
+        assert_eq!(svg_path(&lines, Layer::Detail), "M1.0 1.0L2.0 2.0");
+        assert_eq!(Wireframe::new(Shape::NONE), None);
     }
 }

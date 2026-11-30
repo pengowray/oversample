@@ -786,12 +786,13 @@ fn drawing_spot(
 /// fields into the file's GUANO block, so rows with the same value as `guano` are
 /// folded into one closed "Same values as Guano metadata (N fields)" row, which keeps
 /// each value on screen once and still lets the user check the chunk's full contents.
-/// `drawing` goes after the Model row, or under the heading when there is none.
+/// `drawing` goes after the Model row, or under the heading when there is none;
+/// it is given the Model row's value.
 fn recorder_section(
     block: Option<crate::types::RecorderBlock>,
     guano: &[(String, String)],
     view_mode: MetadataView,
-    drawing: Option<AnyView>,
+    drawing: impl FnOnce(Option<String>) -> Option<AnyView>,
 ) -> impl IntoView {
     let Some(block) = block else {
         return view! { <span></span> }.into_any();
@@ -808,14 +809,15 @@ fn recorder_section(
         .rposition(|(k, _)| k.eq_ignore_ascii_case("LAT") || k.eq_ignore_ascii_case("LON"));
     let mut items: Vec<_> = Vec::with_capacity(differ.len() + 2);
     let model_at = differ.iter().position(|(k, _)| k == "Model");
-    let mut drawing = drawing;
+    let mut drawing = Some(drawing);
     if model_at.is_none() {
-        items.extend(drawing.take());
+        items.extend(drawing.take().and_then(|f| f(None)));
     }
     for (i, (k, v)) in differ.into_iter().enumerate() {
+        let model = (model_at == Some(i)).then(|| v.clone());
         items.push(spacious_row(k, v, None, view_mode).into_any());
-        if model_at == Some(i) {
-            items.extend(drawing.take());
+        if let Some(model) = model {
+            items.extend(drawing.take().and_then(|f| f(Some(model))));
         }
         if let (Some((lat, lon)), true) = (position, position_after == Some(i)) {
             // The owner types the position into a D500X (it has no GPS), so
@@ -1985,12 +1987,13 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             recorder_block.is_some(),
                             &xc_fields,
                         ));
-                        let drawing_at = move |at: &DrawingSpot| {
+                        // `above`: the value of the row the drawing goes under.
+                        let drawing_at = move |at: &DrawingSpot, above: Option<String>| {
                             drawn
                                 .filter(|_| spot.as_ref() == Some(at))
-                                .map(|d| view! { <DeviceDrawing device=d /> }.into_any())
+                                .map(|d| view! { <DeviceDrawing device=d above=above /> }.into_any())
                         };
-                        let own_group = drawing_at(&DrawingSpot::Own).map(|drawing| view! {
+                        let own_group = drawing_at(&DrawingSpot::Own, None).map(|drawing| view! {
                             <div class="setting-group">
                                 <div class="setting-group-title setting-group-title-major">"Recorder"</div>
                                 {drawing}
@@ -2059,7 +2062,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                         classify(&label)
                                     };
                                     let open = open_link(kind, &value, license_url.as_deref());
-                                    let drawing = drawing_at(&DrawingSpot::Site(key.clone()));
+                                    let drawing = drawing_at(&DrawingSpot::Site(key.clone()), Some(value.clone()));
                                     items.push(spacious_row_as(label, value, None, view_mode, kind, open).into_any());
                                     items.extend(drawing);
                                 }
@@ -2100,7 +2103,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                         <div class=heading_class>{heading}{badge}</div>
                                     }.into_any());
                                     for r in section.rows {
-                                        let drawing = drawing_at(&DrawingSpot::Guano(r.key.clone()));
+                                        let drawing = drawing_at(&DrawingSpot::Guano(r.key.clone()), Some(r.value.clone()));
                                         items.push(if r.inline {
                                             inline_row_wrapping(r.label, r.value, Some(r.key)).into_any()
                                         } else {
@@ -2117,8 +2120,8 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             } else {
                                 view! { <span></span> }.into_any()
                             }}
-                            {recorder_section(recorder_block, &[], view_mode, drawing_at(&DrawingSpot::RecorderBlock))}
-                            {recorder_section(wamd, &guano_fields_all, view_mode, drawing_at(&DrawingSpot::Wamd))}
+                            {recorder_section(recorder_block, &[], view_mode, |above| drawing_at(&DrawingSpot::RecorderBlock, above))}
+                            {recorder_section(wamd, &guano_fields_all, view_mode, |above| drawing_at(&DrawingSpot::Wamd, above))}
                             {if !f.is_recording {
                                 file_identity_section(f).into_any()
                             } else {

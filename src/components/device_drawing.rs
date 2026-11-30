@@ -2,13 +2,15 @@
 //! device, turned by dragging it or with the left and right arrow keys, that
 //! settles back to its resting view when let go.
 //!
-//! Each frame only rewrites the `d` of two SVG paths. No signal changes while
+//! Each frame only rewrites the `d` of three SVG paths. No signal changes while
 //! it turns, and `requestAnimationFrame` runs only while it is dragged or
 //! settling back.
 
 use leptos::prelude::*;
-use oversample_core::device_wireframe::{svg_path, Wireframe, PITCH_LIMIT, REST_PITCH, REST_YAW};
-use oversample_core::devices::KnownDevice;
+use oversample_core::device_wireframe::{
+    svg_path, Layer, Wireframe, PITCH_LIMIT, REST_PITCH, REST_YAW,
+};
+use oversample_core::devices::{names_device, KnownDevice};
 use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
@@ -31,9 +33,9 @@ struct Spin {
     drag: Option<Drag>,
     settle: Option<Settle>,
     frame_pending: bool,
-    /// The back and front paths, taken from their node refs on first use so
-    /// the frame callback never reads reactive state.
-    paths: Option<(web_sys::Element, web_sys::Element)>,
+    /// One path per layer, taken from their node refs on first use so the
+    /// frame callback never reads reactive state.
+    paths: Option<[web_sys::Element; 3]>,
 }
 
 struct Drag {
@@ -74,12 +76,13 @@ fn near_rest(yaw: f32) -> f32 {
 }
 
 fn draw(spin: &Spin, wire: &Wireframe) {
-    let Some((back, front)) = spin.paths.as_ref() else {
+    let Some(paths) = spin.paths.as_ref() else {
         return;
     };
     let lines = wire.project(spin.yaw, spin.pitch);
-    let _ = back.set_attribute("d", &svg_path(&lines, false));
-    let _ = front.set_attribute("d", &svg_path(&lines, true));
+    for (path, layer) in paths.iter().zip(Layer::ALL) {
+        let _ = path.set_attribute("d", &svg_path(&lines, layer));
+    }
 }
 
 /// Draw on the next frame, and keep drawing each frame while settling back.
@@ -148,8 +151,10 @@ fn settle_back(spin: &Shared, wire: &Rc<Wireframe>, disposed: &Arc<AtomicBool>) 
 }
 
 /// The drawing, its name and its size. Nothing when the device has no shape.
+/// `above` is the text of the row the drawing sits under; the caption leaves
+/// out the name when that row already gives it.
 #[component]
-pub fn DeviceDrawing(device: &'static KnownDevice) -> impl IntoView {
+pub fn DeviceDrawing(device: &'static KnownDevice, above: Option<String>) -> impl IntoView {
     let Some(wire) = Wireframe::new(device.shape) else {
         return ().into_any();
     };
@@ -165,6 +170,8 @@ pub fn DeviceDrawing(device: &'static KnownDevice) -> impl IntoView {
     let rest = wire.project(REST_YAW, REST_PITCH);
     let back_ref = NodeRef::<leptos::svg::Path>::new();
     let front_ref = NodeRef::<leptos::svg::Path>::new();
+    let detail_ref = NodeRef::<leptos::svg::Path>::new();
+    let show_name = above.is_none_or(|t| !names_device(&t, device));
 
     let spin: Shared = Rc::new(RefCell::new(Spin {
         yaw: REST_YAW,
@@ -185,8 +192,12 @@ pub fn DeviceDrawing(device: &'static KnownDevice) -> impl IntoView {
         if spin.borrow().paths.is_some() {
             return;
         }
-        if let (Some(b), Some(f)) = (back_ref.get_untracked(), front_ref.get_untracked()) {
-            spin.borrow_mut().paths = Some((b.into(), f.into()));
+        if let (Some(b), Some(f), Some(d)) = (
+            back_ref.get_untracked(),
+            front_ref.get_untracked(),
+            detail_ref.get_untracked(),
+        ) {
+            spin.borrow_mut().paths = Some([b.into(), f.into(), d.into()]);
         }
     };
 
@@ -307,11 +318,12 @@ pub fn DeviceDrawing(device: &'static KnownDevice) -> impl IntoView {
                 on:keydown=on_key
                 on:blur=on_blur
             >
-                <path class="device-drawing-back" d=svg_path(&rest, false) node_ref=back_ref />
-                <path class="device-drawing-front" d=svg_path(&rest, true) node_ref=front_ref />
+                <path class="device-drawing-back" d=svg_path(&rest, Layer::Back) node_ref=back_ref />
+                <path class="device-drawing-front" d=svg_path(&rest, Layer::Front) node_ref=front_ref />
+                <path class="device-drawing-detail" d=svg_path(&rest, Layer::Detail) node_ref=detail_ref />
             </svg>
             <figcaption>
-                <span class="device-drawing-name">{device.name}</span>
+                {show_name.then(|| view! { <span class="device-drawing-name">{device.name}</span> })}
                 {device.size_mm.map(|s| view! {
                     <span class="device-drawing-size" title="Width × height × depth">
                         {size_text(s)}

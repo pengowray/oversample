@@ -12899,6 +12899,12 @@ body.hfr-nudge-on .hfr-switch {
     stroke-opacity: 0.3;
 }
 
+/* Keys, seams and grilles: lighter than the outline so the outline reads
+   first. */
+.device-drawing-detail {
+    stroke-opacity: 0.55;
+}
+
 .device-drawing figcaption {
     display: flex;
     flex-wrap: wrap;
