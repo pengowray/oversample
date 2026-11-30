@@ -19,6 +19,7 @@ pub mod privacy_settings;
 pub mod psd_panel;
 mod rate_notes_view;
 pub mod settings_panel;
+mod stereo_image_panel;
 pub(crate) mod streaming_load;
 mod suggestions;
 pub(crate) mod xc_annotation_export;
@@ -46,6 +47,7 @@ pub(crate) use loading::{
 pub(crate) use metadata_panel::MetadataPanel;
 use project_panel::ProjectPanel;
 pub(crate) use psd_panel::PsdPanel;
+pub(crate) use stereo_image_panel::StereoImagePanel;
 pub(crate) use settings_panel::{run_resonator_bench, SelectionPanel};
 
 fn copy_to_clipboard(text: &str) {

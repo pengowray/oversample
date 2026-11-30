@@ -716,6 +716,81 @@ body.sidebar-resizing {
     padding: 2px 0;
 }
 
+/* Stereo image tab. The canvas is as wide as the sidebar and a little taller
+   than half its width: a half circle plus room for the L and R labels. */
+.stereo-image-canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 2 / 1.1;
+    cursor: crosshair;
+}
+
+/* Fixed height, so the hover readout appearing does not move the rows below. */
+.stereo-image-caption {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 12px;
+    min-height: 18px;
+    font-size: 11px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+
+.stereo-image-hover {
+    color: #ccc;
+    text-align: right;
+}
+
+.stereo-corr {
+    padding: 8px 12px 4px;
+    font-size: 11px;
+    color: #999;
+}
+
+.stereo-corr-head,
+.stereo-corr-scale {
+    display: flex;
+    justify-content: space-between;
+}
+
+.stereo-corr-value {
+    color: #ddd;
+    font-variant-numeric: tabular-nums;
+}
+
+.stereo-corr-value.missing {
+    color: #999;
+    font-style: italic;
+}
+
+.stereo-corr-track {
+    position: relative;
+    height: 6px;
+    margin: 5px 0 3px;
+    background: #2a2a2a;
+    border-radius: 3px;
+}
+
+.stereo-corr-zero {
+    position: absolute;
+    left: 50%;
+    top: -2px;
+    bottom: -2px;
+    width: 1px;
+    background: #555;
+}
+
+.stereo-corr-marker {
+    position: absolute;
+    top: -3px;
+    width: 4px;
+    height: 12px;
+    margin-left: -2px;
+    border-radius: 2px;
+    background: #2fb4e9;
+}
+
 .psd-peak-table {
     width: 100%;
     border-collapse: collapse;

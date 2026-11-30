@@ -25,6 +25,7 @@ pub mod reassign;
 pub mod resonators;
 pub mod sound_box;
 pub mod spectral_sub;
+pub mod stereo_image;
 pub mod spectrum_level;
 pub mod surface_grid;
 pub mod true_peak;
