@@ -129,8 +129,8 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         })
     };
 
-    // With the search box empty: Saved searches, Soundscapes, All recordings, then
-    // Favourite species. All need the search server, so the unavailable notice takes
+    // With the search box empty: Saved searches, Soundscapes, All recordings, Hidden
+    // recordings (site admins only), then Favourite species. All need the search server, so the unavailable notice takes
     // their place.
     let fixed_rows = move || {
         (query.with(|q| q.trim().is_empty()) && availability.get() != Availability::Unavailable)
@@ -158,6 +158,16 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                         <span class="find-sp-name">{ALL_RECORDINGS}</span>
                         <span class="find-sp-count">{all_n.map(with_commas)}</span>
                     </button>
+                    // Site admins only.
+                    {move || f.admin.get().then(|| view! {
+                        <button
+                            class="find-species-row find-fixed-row"
+                            class:selected=move || selected.with(|s| *s == Selected::Hidden)
+                            on:click=move |_| f.select(Selected::Hidden)
+                        >
+                            <span class="find-sp-name">{HIDDEN_RECORDINGS}</span>
+                        </button>
+                    })}
                     {saved_view::favourite_species(f)}
                 }
             })

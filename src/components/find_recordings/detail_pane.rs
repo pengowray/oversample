@@ -2,11 +2,12 @@
 
 use leptos::prelude::*;
 
-use crate::search_client::{self as search, RecSort, RecordingItem};
+use crate::search_client::{self as search, HiddenItem, RecSort, RecordingItem};
 use crate::source_site::SourceSite;
 
+use super::admin;
 use super::list_end;
-use super::model::{Availability, Find, NearMode, Selected};
+use super::model::{Availability, Find, HiddenList, NearMode, Selected};
 use super::text::*;
 
 pub(super) fn detail_pane(find: Find) -> impl IntoView {
@@ -45,10 +46,14 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
     };
 
     // A column heading that sorts the recordings: the first click gives `first`, a click
-    // on the sorted heading gives `second` (the other direction).
-    let rec_sort_button = move |label: &'static str, first: RecSort, second: RecSort| {
+    // on the sorted heading gives `second` (the other direction). A list in a `fixed`
+    // order (the hidden recordings) has plain headings.
+    let rec_sort_button = move |label: &'static str,
+                                first: RecSort,
+                                second: RecSort,
+                                fixed: bool| {
         move || {
-            if !supports_sort.get() {
+            if fixed || !supports_sort.get() {
                 return view! { <span>{label}</span> }.into_any();
             }
             let current = rec_sort_sent.get().resolved(near_on());
@@ -68,22 +73,24 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         }
     };
 
-    let rec_head = move |show_species: bool| {
+    // `fixed`: the hidden recordings, listed in the server's order with no distance.
+    let rec_head = move |show_species: bool, fixed: bool| {
+        let dist = move || !fixed && near_on();
         view! {
             <div
                 class="find-rec-head"
                 class:with-species=show_species
-                class:with-dist=near_on
-                class:sortable=move || supports_sort.get()
+                class:with-dist=dist
+                class:sortable=move || !fixed && supports_sort.get()
             >
                 <span class="find-sort-label">{SORT_BY}</span>
                 {show_species.then(|| view! { <span class="find-head-plain find-head-species">"Species"</span> })}
                 // With a distance, Distance and Place are two columns on a desktop
                 // (style.css).
                 <span class="find-head-place">
-                    {move || if near_on() {
+                    {move || if dist() {
                         view! {
-                            <span class="find-rec-num">{rec_sort_button("Distance", RecSort::Nearest, RecSort::Nearest)}</span>
+                            <span class="find-rec-num">{rec_sort_button("Distance", RecSort::Nearest, RecSort::Nearest, fixed)}</span>
                             <span class="find-head-plain">"Place"</span>
                         }
                         .into_any()
@@ -91,19 +98,27 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                         view! { <span class="find-head-plain">"Place"</span> }.into_any()
                     }}
                 </span>
-                <span>{rec_sort_button("Date", RecSort::Newest, RecSort::Oldest)}</span>
-                <span class="find-rec-num">{rec_sort_button("Length", RecSort::Longest, RecSort::Shortest)}</span>
-                <span class="find-rec-num">{rec_sort_button("Sample rate", RecSort::RateHigh, RecSort::RateLow)}</span>
-                <span>{rec_sort_button("Quality", RecSort::Best, RecSort::Best)}</span>
+                <span>{rec_sort_button("Date", RecSort::Newest, RecSort::Oldest, fixed)}</span>
+                <span class="find-rec-num">{rec_sort_button("Length", RecSort::Longest, RecSort::Shortest, fixed)}</span>
+                <span class="find-rec-num">{rec_sort_button("Sample rate", RecSort::RateHigh, RecSort::RateLow, fixed)}</span>
+                <span>{rec_sort_button("Quality", RecSort::Best, RecSort::Best, fixed)}</span>
                 <span class="find-head-plain">"Source"</span>
                 <span class="find-head-plain"></span>
             </div>
         }
     };
 
-    let rec_row = move |item: RecordingItem, show_species: bool| {
+    // `hidden`: a row of the hidden recordings, with when it was hidden and "Show in
+    // search again" in place of "Hide from search".
+    let rec_row = move |item: RecordingItem, show_species: bool, hidden: Option<HiddenItem>| {
+        let dist_col = hidden.is_none();
+        let dist_on = move || dist_col && near_on();
         let id = item.id.clone();
         let id_for_btn = id.clone();
+        let admin_action = match &hidden {
+            Some(h) => admin::unhide_action(find, h).into_any(),
+            None => admin::hide_action(find, id.clone()).into_any(),
+        };
         let for_click = item.clone();
         let place = {
             let mut parts = Vec::new();
@@ -159,12 +174,12 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let preview_btn = find.preview_button(&item, grp.as_deref());
         let busy = Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())));
         view! {
-            <div class="find-rec-row" class:with-species=show_species class:with-dist=near_on>
+            <div class="find-rec-row" class:with-species=show_species class:with-dist=dist_on>
                 {species_cell}
                 // The distance is drawn also when empty, since it is a column of its own
                 // on a desktop.
                 <span class="find-rec-place-cell">
-                    {move || near_on().then(|| view! { <span class="find-rec-dist">{dist.clone().unwrap_or_default()}</span> })}
+                    {move || dist_on().then(|| view! { <span class="find-rec-dist">{dist.clone().unwrap_or_default()}</span> })}
                     <span class="find-rec-place" title=place_title>{place}</span>
                 </span>
                 <span class="find-rec-date">{item.date.clone()}</span>
@@ -195,7 +210,10 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                         }}
                     </button>
                 </span>
-                <span class="find-rec-detail">{detail}</span>
+                <span class="find-rec-detail">
+                    <span>{detail}</span>
+                    {admin_action}
+                </span>
             </div>
         }
     };
@@ -214,14 +232,14 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
 
     let recordings_table = move |show_species: bool| {
         view! {
-            {rec_head(show_species)}
+            {rec_head(show_species, false)}
             <For
                 each=move || {
                     let e = recs.epoch.get();
                     recs.items.get().into_iter().map(move |i| (e, i)).collect::<Vec<_>>()
                 }
                 key=|(e, i)| (*e, i.id.clone())
-                children=move |(_, item)| rec_row(item, show_species)
+                children=move |(_, item)| rec_row(item, show_species, None)
             />
             {move || (recs_truncated.get() && near_on()).then(|| view! {
                 <p class="find-empty">{fill(TRUNCATED, &[("km", &km.get().to_string())])}</p>
@@ -316,6 +334,48 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             .then(|| view! { <p class="xc-loading">"Loading\u{2026}"</p> })
     };
 
+    // Site admins only: the recordings hidden from the listings, newest first.
+    let hidden_list = move || {
+        let list = find.hidden.get();
+        match list {
+            HiddenList::Loading => view! { <p class="xc-loading">"Loading\u{2026}"</p> }.into_any(),
+            HiddenList::Failed(reason) => view! {
+                <p class="find-empty">
+                    {fill(HIDDEN_LIST_FAILED, &[("reason", &reason)])}" "
+                    <button class="xc-btn xc-btn-small" on:click=move |_| find.load_hidden()>{TRY_AGAIN}</button>
+                </p>
+            }
+            .into_any(),
+            HiddenList::Loaded(items) if items.is_empty() => {
+                view! { <p class="find-empty">{HIDDEN_NONE}</p> }.into_any()
+            }
+            HiddenList::Loaded(items) => view! {
+                {rec_head(true, true)}
+                {items
+                    .into_iter()
+                    .map(|h| rec_row(h.item.clone(), true, Some(h)))
+                    .collect_view()}
+            }
+            .into_any(),
+        }
+    };
+    let hidden_count = move || {
+        find.hidden.with(|h| match h {
+            HiddenList::Loaded(items) if !items.is_empty() => {
+                let n = items.len() as u64;
+                Some(if n >= 500 {
+                    fill(HIDDEN_COUNT_CAPPED, &[("count", &with_commas(n))])
+                } else {
+                    fill(
+                        HIDDEN_COUNT,
+                        &[("count", &plural(n, "recording", "recordings"))],
+                    )
+                })
+            }
+            _ => None,
+        })
+    };
+
     move || {
         let sel = selected.get();
         let back = view! {
@@ -339,6 +399,15 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 {empty_text(NO_SOUNDSCAPES)}
                 {move || (recs.total.get() > 0).then(|| recordings_table(false))}
                 {loading_line}
+            }
+            .into_any(),
+            Selected::Hidden => view! {
+                {back}
+                <div class="find-detail-head">
+                    <h3>{HIDDEN_RECORDINGS}</h3>
+                    <p class="find-detail-sub">{hidden_count}</p>
+                </div>
+                {hidden_list}
             }
             .into_any(),
             Selected::All => view! {

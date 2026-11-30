@@ -8629,6 +8629,70 @@ button.toolbar-overflow-btn {
     grid-column: 1 / -1;
     color: #999;
     font-size: 11px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+}
+
+/* Site admins only: "Hide from search" or "Show in search again" at the right end
+   of a row's second line, with when the recording was hidden and any error before
+   it. A plain text button in the line's own grey, so a column of them stays quiet
+   beside Load; "Hide from search" turns red on hover, as it removes the row. 24 px
+   tall for the minimum target size. */
+.find-admin-btn {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 0 2px;
+    background: none;
+    border: none;
+    color: #a0a0a0;
+    font: inherit;
+    cursor: pointer;
+}
+
+.find-admin-btn:hover:not(:disabled) {
+    color: #e8e8e8;
+    text-decoration: underline;
+}
+
+.find-admin-btn.find-admin-hide:hover:not(:disabled) {
+    color: #f0a0a0;
+}
+
+.find-admin-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+.find-admin-btn[aria-busy="true"] {
+    opacity: 1;
+}
+
+/* On a hidden row, "Hidden … by …" and the button stay together at the line's
+   right end, and wrap to the next line together on a phone. */
+.find-hidden-end {
+    margin-left: auto;
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px 10px;
+}
+
+.find-hidden-end .find-admin-btn {
+    margin-left: 0;
+}
+
+/* A failed hide or put back: the error on a line of its own under the button,
+   so the button stays where it was clicked. */
+.find-rec-detail .find-more-error {
+    order: 1;
+    flex-basis: 100%;
+    text-align: right;
 }
 
 /* 58 px wide, so "Load", "42%" and "Opening" all fit without moving the row. */

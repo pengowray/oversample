@@ -1,7 +1,9 @@
 //! The dialog's strings, and the helpers that build text from them.
 
 use crate::fetch_progress::Progress;
-use crate::search_client::{self as search, RecSort, RecordingItem, SearchError, GROUPS};
+use crate::search_client::{
+    self as search, RecSort, RecordingItem, SearchError, GROUPS, RETIRED_GROUPS,
+};
 
 use super::load::{LoadStage, LoadStatus};
 
@@ -130,6 +132,30 @@ pub(super) const NAME_COUNTRY_OF_FILE: &str = "Country of current recording";
 pub(super) const NAME_NEAR_POINT: &str = "Within {km} km of {point}";
 pub(super) const NAME_WITHIN_COUNTRY: &str = "Within {country}";
 pub(super) const NAME_SPECIES_BY_NAME: &str = "Sorted by scientific name";
+
+// Site admins only (`admin.rs`).
+/// On a result row's second line.
+pub(super) const HIDE: &str = "Hide from search";
+/// On a row of the Hidden recordings list.
+pub(super) const UNHIDE: &str = "Show in search again";
+pub(super) const HIDE_FAILED: &str = "Could not hide: {reason}";
+pub(super) const UNHIDE_FAILED: &str = "Could not show in search again: {reason}";
+/// The {reason} of the two above.
+pub(super) const ADMIN_SIGNED_OUT: &str = "not signed in to Google";
+pub(super) const ADMIN_NOT_ADMIN: &str = "this Google account is not a site admin";
+pub(super) const ADMIN_NOT_FOUND: &str = "recording not found on the search server";
+/// The left pane's row and the right pane's heading.
+pub(super) const HIDDEN_RECORDINGS: &str = "Hidden recordings";
+/// Under the heading: "12 recordings, most recently hidden first".
+pub(super) const HIDDEN_COUNT: &str = "{count}, most recently hidden first";
+/// The server lists 500 at most.
+pub(super) const HIDDEN_COUNT_CAPPED: &str = "The {count} most recently hidden recordings";
+pub(super) const HIDDEN_NONE: &str = "No recordings are hidden.";
+pub(super) const HIDDEN_LIST_FAILED: &str = "Could not list hidden recordings: {reason}";
+/// Before "Show in search again" on a hidden row. The date is in the rows' date format.
+pub(super) const HIDDEN_ON_BY: &str = "Hidden {date} by {who}";
+pub(super) const HIDDEN_ON: &str = "Hidden {date}";
+pub(super) const HIDDEN_BY: &str = "Hidden by {who}";
 
 /// A recordings order in a saved search's name: "Newest first".
 pub(super) fn sort_name(sort: RecSort) -> &'static str {
@@ -391,6 +417,7 @@ pub(super) fn load_button_text(s: &LoadStatus) -> Option<String> {
 pub(super) fn group_label(grp: &str) -> &str {
     GROUPS
         .iter()
+        .chain(RETIRED_GROUPS.iter())
         .find(|(k, _)| *k == grp)
         .map(|(_, label)| *label)
         .unwrap_or(grp)

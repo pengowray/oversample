@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::components::map_pick::{self, MapPick};
-use crate::search_client::{self as search, GROUPS, MIN_RATES, NEWER_GROUPS, RADII_KM};
+use crate::search_client::{self as search, GroupCount, GROUPS, MIN_RATES, NEWER_GROUPS, RADII_KM};
 
 use super::model::{open_file_point, Find, NearMode};
 use super::text::*;
@@ -119,6 +119,28 @@ pub(super) fn point_label(lat: f64, lon: f64) -> String {
     format!("{place} \u{b7} {}", map_pick::format_lat_lon(lat, lon))
 }
 
+/// The Group menu's groups, in menu order: those the facets list with recordings (before
+/// the facets arrive, the groups every server takes), and the current choice also when
+/// it has no recordings. A current group the menu no longer lists (a saved search of
+/// plants) comes last, so the menu still shows what the search is filtered by.
+pub(super) fn group_menu_keys(counts: &[GroupCount], current: Option<&str>) -> Vec<String> {
+    let mut keys: Vec<String> = GROUPS
+        .iter()
+        .filter(|(key, _)| {
+            (counts.is_empty() && !NEWER_GROUPS.contains(key))
+                || counts.iter().any(|c| c.grp == *key && c.n > 0)
+                || current == Some(*key)
+        })
+        .map(|(key, _)| key.to_string())
+        .collect();
+    if let Some(cur) = current {
+        if !keys.iter().any(|k| k == cur) {
+            keys.push(cur.to_string());
+        }
+    }
+    keys
+}
+
 pub(super) fn filters(f: Find) -> impl IntoView {
     let Find {
         state,
@@ -144,21 +166,18 @@ pub(super) fn filters(f: Find) -> impl IntoView {
     let group_menu = move || {
         let counts = facets.get().map(|f| f.groups).unwrap_or_default();
         let current = group.get();
-        let options = GROUPS
-            .iter()
-            .filter(|(key, _)| {
-                (counts.is_empty() && !NEWER_GROUPS.contains(key))
-                    || counts.iter().any(|c| c.grp == *key && c.n > 0)
-                    || current.as_deref() == Some(*key)
-            })
-            .map(|(key, label)| {
-                let n = counts.iter().find(|c| c.grp == *key).map(|c| c.n);
+        let options = group_menu_keys(&counts, current.as_deref())
+            .into_iter()
+            .map(|key| {
+                let n = counts.iter().find(|c| c.grp == key).map(|c| c.n);
+                let label = group_label(&key);
                 let text = match n {
                     Some(n) => format!("{label} ({})", with_commas(n)),
                     None => label.to_string(),
                 };
+                let is = current.as_deref() == Some(key.as_str());
                 view! {
-                    <option value=*key selected=current.as_deref() == Some(*key)>{text}</option>
+                    <option value=key.clone() selected=is>{text}</option>
                 }
             })
             .collect::<Vec<_>>();
@@ -425,5 +444,38 @@ pub(super) fn filters(f: Find) -> impl IntoView {
             </div>
             {super::saved_view::save_button(f)}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(grp: &str, n: u64) -> GroupCount {
+        GroupCount {
+            grp: grp.into(),
+            n,
+            species: 0,
+        }
+    }
+
+    #[test]
+    fn group_menu_lists_retired_groups_only_when_chosen() {
+        // Before the facets arrive: the groups every server takes.
+        let keys = group_menu_keys(&[], None);
+        assert!(keys.contains(&"bats".to_string()));
+        assert!(!keys.contains(&"marine mammals".to_string()));
+        assert!(!keys.iter().any(|k| k == "plants" || k == "fungi"));
+
+        // A saved search of plants: the menu shows Plants, last.
+        let counts = [count("bats", 10), count("birds", 0)];
+        let keys = group_menu_keys(&counts, Some("plants"));
+        assert_eq!(keys, ["bats", "plants"]);
+        assert_eq!(group_label("plants"), "Plants");
+        assert_eq!(group_label("fungi"), "Fungi");
+
+        // A listed group with no recordings keeps its place in the menu.
+        let keys = group_menu_keys(&counts, Some("birds"));
+        assert_eq!(keys, ["bats", "birds"]);
     }
 }

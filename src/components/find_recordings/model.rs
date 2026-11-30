@@ -38,17 +38,29 @@ pub(super) enum Selected {
     Soundscapes,
     All,
     Species(SpeciesHit),
+    /// Site admins only: the recordings hidden from the listings (`admin.rs`).
+    Hidden,
 }
 
 impl Selected {
     /// The `species` parameter of the recordings request: None lists every species.
+    /// Hidden makes no recordings request.
     pub fn species_key(&self) -> Option<String> {
         match self {
             Selected::Soundscapes => Some(SOUNDSCAPES_KEY.to_string()),
-            Selected::All => None,
+            Selected::All | Selected::Hidden => None,
             Selected::Species(hit) => Some(hit.key.clone()),
         }
     }
+}
+
+/// The Hidden recordings list (site admins only).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum HiddenList {
+    Loading,
+    Loaded(Vec<crate::search_client::HiddenItem>),
+    /// Why it could not be listed.
+    Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,6 +376,15 @@ pub(super) struct Find {
     pub preview_image: RwSignal<Option<crate::types::PreviewImage>>,
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
+
+    /// The server says the signed-in account is a site admin (`admin.rs`).
+    pub admin: RwSignal<bool>,
+    pub hidden: RwSignal<HiddenList>,
+    /// Id of the recording being hidden or put back. While it is set, the other hide
+    /// buttons are disabled.
+    pub admin_busy: RwSignal<Option<String>>,
+    /// The recording whose hide (or put back) failed, and why.
+    pub admin_error: RwSignal<Option<(String, String)>>,
 
     /// The two scrolling panes, watched for their end.
     pub species_el: NodeRef<html::Div>,

@@ -1495,7 +1495,7 @@ fn taxonomy_cache_key(group: &str, country: Option<&str>) -> String {
 /// The human-readable message in an error body. XC sends
 /// `{"error": "client_error", "message": "..."}`; the proxy sends
 /// `{"error": "..."}`. Prefer `message`, then `error`.
-fn error_body_message(body: &str) -> Option<String> {
+pub(crate) fn error_body_message(body: &str) -> Option<String> {
     let json: serde_json::Value = serde_json::from_str(body).ok()?;
     ["message", "error"]
         .iter()

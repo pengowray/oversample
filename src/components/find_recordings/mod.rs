@@ -28,7 +28,9 @@
 //! - `load.rs`: Load, for result rows and pasted links.
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
 //!   localStorage; `saved_view.rs`: their stars, buttons and lists.
+//! - `admin.rs`: site admins only: Hide from search, and the Hidden recordings list.
 
+mod admin;
 mod detail_pane;
 mod favourites;
 mod filters;
@@ -56,8 +58,8 @@ use crate::web_util::sleep_ms;
 
 pub use model::open_with_search;
 use model::{
-    detect_link, narrow_screen, near_end, Availability, Find, Memory, NearMode, Pages, Selected,
-    MEMORY, NEXT_QUERY,
+    detect_link, narrow_screen, near_end, Availability, Find, HiddenList, Memory, NearMode, Pages,
+    Selected, MEMORY, NEXT_QUERY,
 };
 use preview::{silence_preview, Preview, PreviewState, SESSION};
 pub(crate) use preview_download::last_played as last_preview_played;
@@ -133,8 +135,9 @@ impl Find {
                 return;
             }
             match result {
-                Ok(page) => {
+                Ok(mut page) => {
                     recs_truncated.try_set(page.truncated);
+                    page.items.retain(|r| !admin::hidden_now(&r.id));
                     recs.extend(page.items, page.cursor, |r| r.id.as_str());
                 }
                 Err(e) => {
@@ -272,6 +275,10 @@ pub fn FindRecordings() -> impl IntoView {
         preview_stage: RwSignal::new(None),
         preview_image: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
+        admin: RwSignal::new(false),
+        hidden: RwSignal::new(HiddenList::Loading),
+        admin_busy: RwSignal::new(None),
+        admin_error: RwSignal::new(None),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
         scope_cc,
@@ -286,6 +293,7 @@ pub fn FindRecordings() -> impl IntoView {
     if near_mode.get_untracked() == NearMode::File {
         let _ = f.set_near_mode(NearMode::File);
     }
+    f.watch_admin();
     let Find {
         show_detail,
         availability,
@@ -343,7 +351,11 @@ pub fn FindRecordings() -> impl IntoView {
             min_smp: min_smp.get(),
             rec_sort: rec_sort.get(),
             species_sort: species_sort.get(),
-            selected: selected.get(),
+            // The next opening does not know yet whether the account is an admin.
+            selected: match selected.get() {
+                Selected::Hidden => Selected::All,
+                s => s,
+            },
         };
         MEMORY.with(|m| *m.borrow_mut() = Some(mem));
     });
@@ -455,6 +467,11 @@ pub fn FindRecordings() -> impl IntoView {
         recs.clear();
         recs_loaded.set(false);
         no_rate.set(BTreeMap::new());
+        // The hidden list has its own request (`admin.rs`).
+        if sel == Selected::Hidden {
+            recs.loading.set(false);
+            return;
+        }
         // A species is always asked: its count in the list was taken under the
         // filters at the time, which may have changed since.
         let key = sel.species_key();
@@ -472,7 +489,8 @@ pub fn FindRecordings() -> impl IntoView {
                 return;
             }
             match result {
-                Ok(page) => {
+                Ok(mut page) => {
+                    page.items.retain(|r| !admin::hidden_now(&r.id));
                     recs_exact.try_set(page.total_exact);
                     recs_truncated.try_set(page.truncated);
                     no_rate.try_set(page.no_rate);

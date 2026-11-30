@@ -18,9 +18,8 @@ pub const DEFAULT_KM: u32 = 100;
 
 /// Groups the search knows, in menu order, with their menu labels.
 /// The Group menu leaves out groups the server's facets do not list, so a group the
-/// server does not have yet (marine mammals, plants and fungi before the server
-/// update) stays hidden.
-pub const GROUPS: [(&str, &str); 10] = [
+/// server does not have yet (marine mammals before the server update) stays hidden.
+pub const GROUPS: [(&str, &str); 8] = [
     ("bats", "Bats"),
     ("birds", "Birds"),
     ("frogs", "Frogs"),
@@ -28,15 +27,19 @@ pub const GROUPS: [(&str, &str); 10] = [
     ("insects", "Other insects"),
     ("land mammals", "Land mammals"),
     ("marine mammals", "Marine mammals"),
-    ("plants", "Plants"),
-    ("fungi", "Fungi"),
     ("other", "Other animals"),
 ];
+
+/// Groups the server no longer lists (December 2026), kept for their labels: favourite
+/// species, saved searches and species rows may still name them. The Group menu offers
+/// one only while it is the current choice (a saved search), and the server answers
+/// such a search with no results.
+pub const RETIRED_GROUPS: [(&str, &str); 2] = [("plants", "Plants"), ("fungi", "Fungi")];
 
 /// Groups that servers before November 2026 refuse (400 "Unknown group"). Until the
 /// facets arrive, the Group menu shows only the other groups; after that, every group
 /// the facets list.
-pub const NEWER_GROUPS: [&str; 3] = ["marine mammals", "plants", "fungi"];
+pub const NEWER_GROUPS: [&str; 1] = ["marine mammals"];
 
 /// Sample-rate filter choices, in Hz: recordings at this rate or more. 96 kHz holds
 /// sound up to 48 kHz, 192 kHz up to 96 kHz (most bat calls).
@@ -534,6 +537,141 @@ pub async fn facets(filter: &Filter) -> Result<Facets, SearchError> {
     get(&url).await
 }
 
+// ── Site admin: hiding recordings from the listings ─────────────────────────
+//
+// The server decides who is an admin, from the Google account behind the access token
+// the app already holds for Drive copies (`cloud::google_auth`). The app keeps no list
+// of admins.
+
+/// A recording hidden from the listings: a `/search/recordings` item, with who hid it
+/// and when.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HiddenItem {
+    #[serde(flatten)]
+    pub item: RecordingItem,
+    #[serde(default)]
+    pub hidden_by: String,
+    /// Unix seconds.
+    #[serde(default)]
+    pub hidden_at: i64,
+}
+
+#[derive(Deserialize)]
+struct HiddenList {
+    items: Vec<HiddenItem>,
+}
+
+/// Why an admin request failed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AdminError {
+    /// No Google sign-in, so no token to send.
+    SignedOut,
+    /// The server answered 401 or 403: the account is not an admin.
+    NotAdmin,
+    /// The server has no recording with that id (404).
+    NotFound,
+    /// No answer from the server, or no token from the sign-in server.
+    Unreachable,
+    Other(String),
+}
+
+fn admin_error(status: u16, body: &str) -> AdminError {
+    match status {
+        401 | 403 => AdminError::NotAdmin,
+        404 => AdminError::NotFound,
+        _ => AdminError::Other(
+            xc_client::error_body_message(body).unwrap_or_else(|| format!("HTTP {status}")),
+        ),
+    }
+}
+
+/// `/search/admin/me`'s answer: true only for a 200 that says `"admin": true`. A 404
+/// (a server without admin routes) or anything else is not an admin.
+fn parse_admin_me(status: u16, body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Me {
+        #[serde(default)]
+        admin: bool,
+    }
+    status == 200 && serde_json::from_str::<Me>(body).is_ok_and(|m| m.admin)
+}
+
+fn parse_hidden(body: &str) -> Result<Vec<HiddenItem>, AdminError> {
+    serde_json::from_str::<HiddenList>(body)
+        .map(|l| l.items)
+        .map_err(|e| AdminError::Other(format!("unexpected reply: {e}")))
+}
+
+/// Sends an admin request with the Google access token; returns the status and body.
+/// A 401 drops the cached token and tries once more with a new one.
+async fn admin_send(
+    method: &str,
+    path: &str,
+    id: Option<&str>,
+) -> Result<(u16, String), AdminError> {
+    use crate::cloud::{google_auth, http};
+    let url = base(path);
+    let body = id.map(|id| serde_json::json!({ "id": id }).to_string());
+    for attempt in 0..2 {
+        let token = google_auth::access_token().await.map_err(|e| match e {
+            google_auth::TokenError::SignedOut => AdminError::SignedOut,
+            google_auth::TokenError::Unreachable => AdminError::Unreachable,
+        })?;
+        let mut req =
+            http::Request::new(method, &url).header("Authorization", format!("Bearer {token}"));
+        if let Some(b) = &body {
+            req = req
+                .header("Content-Type", "application/json")
+                .body(b.clone());
+        }
+        let reply = http::send(req).await.map_err(|_| AdminError::Unreachable)?;
+        if reply.status == 401 && attempt == 0 {
+            google_auth::forget_token();
+            continue;
+        }
+        return Ok((reply.status, reply.body));
+    }
+    Err(AdminError::NotAdmin)
+}
+
+/// Whether the signed-in account is a site admin. Any failure counts as no.
+pub async fn admin_me() -> bool {
+    match admin_send("GET", "admin/me", None).await {
+        Ok((status, body)) => parse_admin_me(status, &body),
+        Err(_) => false,
+    }
+}
+
+async fn admin_post(path: &str, id: &str) -> Result<(), AdminError> {
+    let (status, body) = admin_send("POST", path, Some(id)).await?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(admin_error(status, &body))
+    }
+}
+
+/// Hides a recording (its origin-prefixed `id`) from the listings. The server's counts
+/// catch up a few seconds later.
+pub async fn hide(id: &str) -> Result<(), AdminError> {
+    admin_post("admin/hide", id).await
+}
+
+/// Puts a hidden recording back in the listings.
+pub async fn unhide(id: &str) -> Result<(), AdminError> {
+    admin_post("admin/unhide", id).await
+}
+
+/// The hidden recordings, most recently hidden first (at most 500).
+pub async fn hidden() -> Result<Vec<HiddenItem>, AdminError> {
+    let (status, body) = admin_send("GET", "admin/hidden", None).await?;
+    if (200..300).contains(&status) {
+        parse_hidden(&body)
+    } else {
+        Err(admin_error(status, &body))
+    }
+}
+
 /// The English name of an ISO country code: the name the location map shows
 /// (`recording_place::country_code`), so the menus and the map agree; else the
 /// browser's `Intl.DisplayNames`; else the code itself.
@@ -598,6 +736,40 @@ mod tests {
         .unwrap();
         assert_eq!(recs.items[0].xc_number(), Some(928094));
         assert!(recs.no_rate.is_empty());
+    }
+
+    #[test]
+    fn parses_admin_replies() {
+        assert!(parse_admin_me(200, r#"{"admin":true}"#));
+        assert!(!parse_admin_me(200, r#"{"admin":false}"#));
+        assert!(!parse_admin_me(200, "{}"));
+        assert!(!parse_admin_me(200, "<html>"));
+        // A server without admin routes.
+        assert!(!parse_admin_me(404, r#"{"admin":true}"#));
+        assert!(!parse_admin_me(403, r#"{"admin":true}"#));
+
+        let hidden = parse_hidden(
+            r#"{"items":[{"id":"inat:123/0","source":"inat","gen":"Myotis","sp":"","en":"","smp":44100,"quality":"needs_id","audio_url":"a","audio_via":"direct","hidden_by":"someone","hidden_at":1764547200}]}"#,
+        )
+        .unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].item.id, "inat:123/0");
+        assert_eq!(hidden[0].item.smp, Some(44100));
+        assert_eq!(hidden[0].hidden_by, "someone");
+        assert_eq!(hidden[0].hidden_at, 1_764_547_200);
+        assert_eq!(parse_hidden(r#"{"items":[]}"#).unwrap(), vec![]);
+        assert!(parse_hidden("[]").is_err());
+
+        assert_eq!(admin_error(403, ""), AdminError::NotAdmin);
+        assert_eq!(
+            admin_error(404, r#"{"error":"unknown id"}"#),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            admin_error(500, r#"{"error":"database locked"}"#),
+            AdminError::Other("database locked".into())
+        );
+        assert_eq!(admin_error(502, ""), AdminError::Other("HTTP 502".into()));
     }
 
     #[test]
