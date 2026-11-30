@@ -11,7 +11,6 @@
 
 use oversample_core::audio::loader;
 use oversample_core::data_report;
-use oversample_core::device_hint::{self, HintConfidence, MetadataMatch};
 use oversample_core::dsp::{audiomoth, bit_analysis, effective_nyquist, lsb_autocorr, pipistrelle};
 use serde_json::Value;
 use std::fs;
@@ -37,7 +36,7 @@ fn main() {
 
     // Header
     println!(
-        "filename\tdvc\tmic\tsmp_meta\tchannels\tbits\tsmp_actual\tdur_s\teffective_bits\theadroom\tnoise_floor_dbfs\tlsb_verdict\tlsb_gcd_nonzero\tlsb_chi2\tlsb_lag1\tlsb_lag256\tlsb_nonzero_pct\tlsb_quiet_stdev\tlsb_period\tlsb_period_match\tpipi_verdict\tpipi_best_dbcut\tpipi_residual_pct\tpipi_in_range_pct\tpipi_near_int_pct\tpipi_mean_abs_frac\tpipi_windows_used\tpipi_windows_skipped\tnyq_eff_khz\tnyq_ratio\tnyq_drop_db\tnyq_upper_db\tam_verdict\tam_cutoff\tam_osdiv\tam_gain\tam_mean_abs_frac\tam_near_int_pct\ttop_hint_label\ttop_hint_confidence\tmeta_match\tknown_device\tbit_depth\tdevice_check"
+        "filename\tdvc\tmic\tsmp_meta\tchannels\tbits\tsmp_actual\tdur_s\teffective_bits\theadroom\tnoise_floor_dbfs\tlsb_verdict\tlsb_gcd_nonzero\tlsb_chi2\tlsb_lag1\tlsb_lag256\tlsb_nonzero_pct\tlsb_quiet_stdev\tlsb_period\tlsb_period_match\tpipi_verdict\tpipi_best_dbcut\tpipi_residual_pct\tpipi_in_range_pct\tpipi_near_int_pct\tpipi_mean_abs_frac\tpipi_windows_used\tpipi_windows_skipped\tnyq_eff_khz\tnyq_ratio\tnyq_drop_db\tnyq_upper_db\tam_verdict\tam_cutoff\tam_osdiv\tam_gain\tam_mean_abs_frac\tam_near_int_pct\tknown_device\tbit_depth\tdevice_check"
     );
 
     for wav in &wavs {
@@ -97,40 +96,6 @@ fn main() {
             pipistrelle::PipistrelleVerdict::Possible => "possible",
             pipistrelle::PipistrelleVerdict::NoMatch => "no-match",
             pipistrelle::PipistrelleVerdict::NotApplicable => "n/a",
-        };
-
-        // Infer hints + metadata comparison
-        let hints = device_hint::infer_device_hints(
-            sample_rate,
-            bits,
-            is_float,
-            &bit,
-            &lsb,
-            &pip,
-            Some(&nyq),
-            Some(&am),
-            &[],
-        );
-        let xc_pairs = vec![
-            ("dvc".to_string(), dvc.clone()),
-            ("mic".to_string(), mic.clone()),
-        ];
-        let mm = device_hint::compare_to_metadata(&hints, Some(&xc_pairs), None);
-        let top_hint = hints.first();
-        let top_label = top_hint.map(|h| h.label.clone()).unwrap_or_default();
-        let top_conf = match top_hint.map(|h| &h.confidence) {
-            Some(HintConfidence::Strong) => "strong",
-            Some(HintConfidence::Likely) => "likely",
-            Some(HintConfidence::Possible) => "possible",
-            None => "",
-        };
-        let mm_str = match mm {
-            MetadataMatch::NoClaim => "no-claim".to_string(),
-            MetadataMatch::ClaimNoAnalysis { .. } => "claim-no-hints".to_string(),
-            MetadataMatch::Match {
-                matched_candidate, ..
-            } => format!("match: {}", matched_candidate),
-            MetadataMatch::Mismatch { .. } => "MISMATCH".to_string(),
         };
 
         let period_str = lsb
@@ -199,7 +164,7 @@ fn main() {
         };
 
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{:+.4}\t{:+.4}\t{:.1}\t{:.1}\t{}\t{:.2}\t{}\t{}\t{:.2}\t{:.1}\t{:.1}\t{:.3}\t{}\t{}\t{:.1}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{:+.4}\t{:+.4}\t{:.1}\t{:.1}\t{}\t{:.2}\t{}\t{}\t{:.2}\t{:.1}\t{:.1}\t{:.3}\t{}\t{}\t{:.1}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             stem,
             tsv(&dvc),
             tsv(&mic),
@@ -238,9 +203,6 @@ fn main() {
             am_gain,
             am_mf,
             am_nip,
-            tsv(&top_label),
-            top_conf,
-            tsv(&mm_str),
             known,
             tsv(&headline),
             check,

@@ -397,10 +397,9 @@ fn recorder_group(
             }
         }
         let by_rate = devices::with_unusual_rate(input.sample_rate);
-        // Rates up to 192 kHz are too common to point at a recorder.
-        if device.is_none() && !by_rate.is_empty() && input.sample_rate > 192_000 {
+        if device.is_none() && !by_rate.is_empty() {
             rows.push(Row::new(
-                format!("Recorders with a {} setting", rate_text(input.sample_rate)),
+                format!("Listed recorders that use {}", rate_text(input.sample_rate)),
                 by_rate
                     .iter()
                     .map(|d| d.name)
@@ -501,6 +500,19 @@ fn pipistrelle_row(p: &PipistrelleResult, input: &ReportInput) -> Row {
             );
         if let Some(cut) = p.best_db_cut {
             row = row.number("Best-fitting filter setting", format!("dBcut {cut}"));
+        }
+        // The firmware has one filter setting per dBcut value; a real match
+        // fits one of them far better than the others.
+        for score in &p.per_preset {
+            row = row.number(
+                format!("Setting dBcut {}", score.db_cut),
+                format!(
+                    "difference {:.2}%, close to whole numbers {:.1}%, inside 0 to 4095 {:.1}%",
+                    score.normalized_residual * 100.0,
+                    score.near_integer_frac * 100.0,
+                    score.in_range_frac * 100.0
+                ),
+            );
         }
     }
     row
@@ -651,6 +663,15 @@ fn bits_group(
         if !note.is_empty() {
             head = head.tone(tone).note(note);
         }
+    }
+    if head.has_detail() && bit.effective_bits_f64 > 0.0 {
+        head = head.number(
+            "Information per sample, estimated",
+            format!(
+                "{:.1} bits (each bit's entropy, added up; too high when bits move together)",
+                bit.effective_bits_f64
+            ),
+        );
     }
     rows.push(head);
 

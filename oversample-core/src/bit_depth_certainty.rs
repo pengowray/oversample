@@ -284,40 +284,18 @@ pub fn compose(
         count(lsb.quietest_window_idx as u64),
     );
     let low_bit_numbers = || {
-        vec![
-            (
-                "Spread of the quietest stretch".to_string(),
+        let mut numbers = low_bit_base_numbers(lsb);
+        // A repeat of 1 sample is "always the same", which the result already says.
+        if let Some(period) = lsb.low_bit_period.filter(|&p| p > 1) {
+            numbers.push((
+                "Low bits repeat".to_string(),
                 format!(
-                    "{:.1} steps (standard deviation; 1 step is the smallest change the file can store; the test needs 16 or fewer)",
-                    lsb.quietest_window_stdev
+                    "every {period} samples ({:.0}% of the stretch matches)",
+                    lsb.low_bit_period_match * 100.0
                 ),
-            ),
-            (
-                "Evenness of the 16 patterns".to_string(),
-                format!(
-                    "chi-squared {:.0} (random bits give about 15; above 200 counts as a pattern)",
-                    lsb.quiet_lsb_chi2
-                ),
-            ),
-            (
-                "Link to the next sample".to_string(),
-                format!(
-                    "{:+.3} (autocorrelation at lag 1; random bits give about 0, beyond \u{00B1}0.05 counts as a pattern)",
-                    lsb.quiet_lsb_lag1_acf
-                ),
-            ),
-            (
-                "Link to the sample 256 later".to_string(),
-                format!("{:+.3} (autocorrelation at lag 256)", lsb.quiet_lsb_lag256_acf),
-            ),
-            (
-                "Samples with any low bit set".to_string(),
-                format!(
-                    "{:.1}% (random bits give about 94%)",
-                    lsb.quiet_lsb_nonzero_frac * 100.0
-                ),
-            ),
-        ]
+            ));
+        }
+        numbers
     };
 
     // ── 1. Counting: every sample is a multiple of 2^N ─────────────────
@@ -631,6 +609,45 @@ pub fn compose(
         headline,
         facts,
     }
+}
+
+/// The low-bit test's raw numbers, with what each would be for random bits.
+fn low_bit_base_numbers(lsb: &LsbAutocorrResult) -> Vec<(String, String)> {
+    vec![
+
+            (
+                "Spread of the quietest stretch".to_string(),
+                format!(
+                    "{:.1} steps (standard deviation; 1 step is the smallest change the file can store; the test needs 16 or fewer)",
+                    lsb.quietest_window_stdev
+                ),
+            ),
+            (
+                "Evenness of the 16 patterns".to_string(),
+                format!(
+                    "chi-squared {:.0} (random bits give about 15; above 200 counts as a pattern)",
+                    lsb.quiet_lsb_chi2
+                ),
+            ),
+            (
+                "Link to the next sample".to_string(),
+                format!(
+                    "{:+.3} (autocorrelation at lag 1; random bits give about 0, beyond \u{00B1}0.05 counts as a pattern)",
+                    lsb.quiet_lsb_lag1_acf
+                ),
+            ),
+            (
+                "Link to the sample 256 later".to_string(),
+                format!("{:+.3} (autocorrelation at lag 256)", lsb.quiet_lsb_lag256_acf),
+            ),
+            (
+                "Samples with any low bit set".to_string(),
+                format!(
+                    "{:.1}% (random bits give about 94%)",
+                    lsb.quiet_lsb_nonzero_frac * 100.0
+                ),
+            ),
+    ]
 }
 
 pub const PIPISTRELLE_HOW: &str = "The firmware of the Pipistrelle family of bat detectors \
@@ -1007,7 +1024,6 @@ mod tests {
     /// the verdict is the lossy one.
     #[test]
     fn analyses_accept_a_lossy_file() {
-        use crate::device_hint::infer_device_hints;
         use crate::dsp::{audiomoth, effective_nyquist, float_grid, lsb_autocorr, pipistrelle};
         let rate = 48_000;
         let samples: Vec<f32> = (0..rate)
@@ -1020,18 +1036,7 @@ mod tests {
         let pip = pipistrelle::detect(&samples, rate, bits, false);
         let am = audiomoth::detect(&samples, rate, bits, false, false);
         let grid = float_grid::detect(&samples, bits, false);
-        let nyq = effective_nyquist::detect(&samples, rate, bits, false);
-        let _ = infer_device_hints(
-            rate,
-            bits,
-            false,
-            &bit,
-            &lsb,
-            &pip,
-            Some(&nyq),
-            Some(&am),
-            std::slice::from_ref(&grid),
-        );
+        let _ = effective_nyquist::detect(&samples, rate, bits, false);
         let r = compose(
             bits,
             false,

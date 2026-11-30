@@ -514,9 +514,15 @@ fn bit_grid_view(a: &BitAnalysis) -> AnyView {
                 } else {
                     "<1%".to_string()
                 };
+                let cautions = a.bit_cautions.get(idx).map(|c| c.as_slice()).unwrap_or(&[]);
+                let odd = cautions
+                    .iter()
+                    .any(|c| matches!(c, BitCaution::OnlyInFade | BitCaution::VeryLowUsage));
                 // The sign bit only says which half the sample is in.
                 let class = if idx == 0 {
                     "bit-cell unused"
+                } else if odd && count > 0 {
+                    "bit-cell used caution"
                 } else if count == 0 {
                     "bit-cell zero-padded"
                 } else if count == total {
@@ -562,6 +568,7 @@ fn bit_grid_view(a: &BitAnalysis) -> AnyView {
                 </div>
             </div>
         </details>
+        {caution_rows(a)}
         <div class="da-row">
             <div class="bit-sign-header">"Samples above zero"</div>
             <div class="bit-grid" style=style>{grid(&a.positive_counts, a.positive_total, "above")}</div>
@@ -598,26 +605,42 @@ fn file_text(f: &LoadedFile) -> String {
     text
 }
 
-/// Bits that behave oddly, one line each, for the copied report.
-fn cautions_text(a: &BitAnalysis) -> String {
-    let lines: Vec<String> = a
-        .bit_cautions
+/// Bits that behave oddly: "Bit 9: only 1 in the first or last second".
+/// The sign bit's own caution is the "Above and below zero" row, so it is
+/// left out here.
+fn caution_lines(a: &BitAnalysis) -> Vec<String> {
+    a.bit_cautions
         .iter()
         .enumerate()
-        .filter(|(_, cs)| !cs.is_empty())
-        .map(|(i, cs)| {
-            let label = bit_analysis::bit_label(i, a.bits_per_sample, a.is_float);
+        .filter_map(|(i, cs)| {
             let names: Vec<&str> = cs
                 .iter()
-                .map(|c| match c {
-                    BitCaution::SignBitSkewed => "more samples on one side of zero",
-                    BitCaution::Always1 => "always 1",
-                    BitCaution::OnlyInFade => "only 1 in the first or last second",
-                    BitCaution::VeryLowUsage => "rarely 1",
+                .filter_map(|c| match c {
+                    BitCaution::SignBitSkewed => None,
+                    BitCaution::Always1 => Some("always 1"),
+                    BitCaution::OnlyInFade => Some("only 1 in the first or last second"),
+                    BitCaution::VeryLowUsage => Some("rarely 1"),
                 })
                 .collect();
-            format!("  Bit {label}: {}\n", names.join(", "))
+            let label = bit_analysis::bit_label(i, a.bits_per_sample, a.is_float);
+            (!names.is_empty()).then(|| format!("Bit {label}: {}", names.join(", ")))
         })
+        .collect()
+}
+
+/// The odd bits as amber lines above the grid, where their cells are amber too.
+fn caution_rows(a: &BitAnalysis) -> impl IntoView {
+    caution_lines(a)
+        .into_iter()
+        .map(|line| view! { <div class="da-row da-warning"><div class="da-value">{line}</div></div> })
+        .collect_view()
+}
+
+/// The odd bits, one line each, for the copied report.
+fn cautions_text(a: &BitAnalysis) -> String {
+    let lines: Vec<String> = caution_lines(a)
+        .into_iter()
+        .map(|line| format!("  {line}\n"))
         .collect();
     if lines.is_empty() {
         String::new()
