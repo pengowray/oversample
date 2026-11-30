@@ -38,9 +38,12 @@ pub enum DeviceKind {
 /// origin is the centre of the body, x across, y up, z towards the viewer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
-    /// A box: centre and size.
+    /// A box: centre and size. A size of 0 on one axis makes a flat
+    /// rectangle, for a screen on a face other than the front.
     Box { at: [f32; 3], size: [f32; 3] },
-    /// A cylinder: centre, the axis it lies along (0 x, 1 y, 2 z), radius, length.
+    /// A cylinder: centre, the axis it lies along (0 x, 1 y, 2 z), radius,
+    /// length. A length of 0 draws one circle (a round key pad, a speaker
+    /// grille).
     Cylinder {
         at: [f32; 3],
         axis: u8,
@@ -50,6 +53,57 @@ pub enum Part {
     /// A flat rectangle on the front face (a screen or a label): centre and
     /// width, height. z is the face it lies on.
     Panel { at: [f32; 3], size: [f32; 2] },
+    /// A round solid along any line, from the centre of one end to the centre
+    /// of the other, with a radius at each end. Equal radii make a tilted
+    /// cylinder (one capsule of a crossed X-Y pair); unequal radii make a
+    /// horn.
+    Cone {
+        from: [f32; 3],
+        to: [f32; 3],
+        r_from: f32,
+        r_to: f32,
+    },
+}
+
+impl Part {
+    /// The smallest box, as (lowest corner, highest corner), that holds the
+    /// part.
+    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        let mut add = |p: [f32; 3], half: [f32; 3]| {
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i] - half[i]);
+                hi[i] = hi[i].max(p[i] + half[i]);
+            }
+        };
+        match *self {
+            Part::Box { at, size } => add(at, size.map(|s| s / 2.0)),
+            Part::Cylinder {
+                at,
+                axis,
+                radius,
+                length,
+            } => {
+                let mut half = [radius; 3];
+                half[axis as usize % 3] = length / 2.0;
+                add(at, half);
+            }
+            Part::Panel { at, size } => add(at, [size[0] / 2.0, size[1] / 2.0, 0.0]),
+            // Each end's disc fits in a cube of its radius, so this box can be
+            // a little larger than the cone.
+            Part::Cone {
+                from,
+                to,
+                r_from,
+                r_to,
+            } => {
+                add(from, [r_from; 3]);
+                add(to, [r_to; 3]);
+            }
+        }
+        (lo, hi)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +193,37 @@ mod tests {
                 "duplicate id {}",
                 d.id
             );
+        }
+    }
+
+    /// The first part is the body at `size_mm`, and no part's centre is
+    /// further from the body's centre than twice the body's largest side.
+    #[test]
+    fn shapes_start_with_the_body_and_stay_near_it() {
+        for d in DEVICES.iter().filter(|d| !d.shape.is_empty()) {
+            let size = d
+                .size_mm
+                .unwrap_or_else(|| panic!("{} has a shape but no size", d.id));
+            let (lo, hi) = d.shape[0].bounds();
+            for i in 0..3 {
+                assert!(
+                    (hi[i] - lo[i] - size[i]).abs() < 0.01 && (hi[i] + lo[i]).abs() < 0.01,
+                    "{}: the first part is not a body of {size:?} at the centre",
+                    d.id
+                );
+            }
+            let limit = 2.0 * size.iter().cloned().fold(0.0, f32::max);
+            for (n, part) in d.shape.iter().enumerate() {
+                let (lo, hi) = part.bounds();
+                let c: Vec<f32> = (0..3).map(|i| (lo[i] + hi[i]) / 2.0).collect();
+                let dist = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                assert!(dist <= limit, "{}: part {n} is {dist} mm out", d.id);
+                assert!(
+                    (0..3).all(|i| hi[i] >= lo[i] && hi[i].is_finite()),
+                    "{}: part {n} has a negative size",
+                    d.id
+                );
+            }
         }
     }
 

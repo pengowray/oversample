@@ -12846,3 +12846,77 @@ body.hfr-nudge-on .hfr-switch {
         border: none;
     }
 }
+
+/* Info tab: drawing of the recorder a file names (device_drawing.rs), under
+   the row that names it. */
+.device-drawing {
+    margin: 2px 16px 8px;
+}
+
+/* 120 px tall at any sidebar width: the drawing sits in a square view in the
+   middle, and the full width takes drags. pan-y keeps vertical page scrolling
+   on phones; a horizontal drag turns the drawing. */
+.device-drawing-svg {
+    display: block;
+    width: 100%;
+    height: 120px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    color: #bbb;
+    touch-action: pan-y;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    border-radius: 3px;
+}
+
+.device-drawing-svg:active {
+    cursor: grabbing;
+}
+
+/* Same focus outline as the fine output controls. Shown only for keyboard
+   focus, which is when the arrow keys turn it. */
+.device-drawing-svg:focus {
+    outline: none;
+}
+
+.device-drawing-svg:focus-visible {
+    outline: 1px solid rgba(0, 200, 255, 0.6);
+    outline-offset: 1px;
+}
+
+/* Lines are in millimetres, so the stroke would grow and shrink with each
+   device's size; non-scaling-stroke keeps it 1 px. */
+.device-drawing-svg path {
+    vector-effect: non-scaling-stroke;
+    stroke-width: 1px;
+}
+
+/* Lines on faces turned away from the viewer: still there to show the
+   solid's shape, but quieter than the faces in front. */
+.device-drawing-back {
+    stroke-opacity: 0.3;
+}
+
+.device-drawing figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0 8px;
+    margin-top: 2px;
+    font-size: 11px;
+    text-align: center;
+}
+
+/* The name in the brighter text grey and the size in the sidebar's label
+   grey (#888, 5.3:1), so the name reads first. */
+.device-drawing-name {
+    color: #ddd;
+}
+
+.device-drawing-size {
+    color: #888;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
