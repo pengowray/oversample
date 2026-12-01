@@ -1,9 +1,11 @@
 //! Controls shared by every method in the Call detection tab: the settings
-//! button and the line under it that lists the settings in force, the pin
+//! button and the line under it that lists the settings in force, the row
+//! with Stop while a model runs, the pin
 //! that shows a row above the spectrogram, the folds, and the section
 //! headings.
 
 use crate::components::icons::Icon;
+use crate::state::AppState;
 use leptos::prelude::*;
 
 /// The gear button beside the method's main action. It opens the settings
@@ -81,6 +83,22 @@ pub(super) fn pin_button(
         >
             <Icon kind=Icon::Pin />
         </button>
+    }
+}
+
+/// The action row while a model runs: what it is doing, Stop, and a
+/// progress bar (empty while there is no share to show).
+pub(super) fn busy_row(state: AppState, text: String, pct: Option<f64>) -> impl IntoView {
+    view! {
+        <div class="detection-busy-row">
+            <span>{text}</span>
+            <button class="psd-btn detection-stop-btn" on:click=move |_| crate::classifier::cancel(state)>"Stop"</button>
+        </div>
+        <div class="detection-progress">
+            {pct.map(|p| view! {
+                <div class="detection-progress-fill" style=format!("width:{p:.1}%")></div>
+            })}
+        </div>
     }
 }
 

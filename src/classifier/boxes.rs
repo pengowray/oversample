@@ -39,27 +39,40 @@ pub const LIST_MAX: usize = 5;
 /// The label of a box no bird reached [`NAME_FROM`] for: birders' "sp."
 /// for a bird whose species is not known.
 pub const UNNAMED: &str = "Bird sp.";
+/// The label of a box in a file BirdNET+ V3.0 has not scored yet. Not
+/// "bird": Just-Bird also boxes speech, insects and frogs.
+pub const NOT_NAMED: &str = "Sound";
+/// The heading the combined scan's list puts [`NOT_NAMED`] boxes under.
+pub const NOT_NAMED_GROUP: &str = "Not named yet";
 /// The card of a box whose windows score no bird from [`LIST_FROM`].
 pub const CARD_NONE: &str = "No bird species scored 0.05 or more";
 /// The card of a box in a file BirdNET+ V3.0 has not scored yet.
-pub const CARD_NOT_NAMED: &str = "Analyse to name this bird";
+pub const CARD_NOT_NAMED: &str = "Analyse to name this sound";
 
-/// The card text for a box no species is named for: [`CARD_NOT_NAMED`]
-/// before BirdNET+ V3.0 has scored the current file, else [`CARD_NONE`].
-pub fn card_none(state: crate::state::AppState) -> &'static str {
+/// True when `run` (BirdNET+ V3.0's, at the recording's present sample
+/// rate) has windows from an Analyse, so the boxes are named from it.
+fn scores_boxes(run: Option<&ClassifierRun>) -> bool {
+    run.is_some_and(|r| r.analysed_windows() > 0)
+}
+
+/// True when BirdNET+ V3.0 has scored file `file` at its present sample
+/// rate ([`DrawnBox::scored`]). Reactive.
+pub fn scored_for(state: crate::state::AppState, file: u64) -> bool {
+    use crate::state::store_fields::*;
     use crate::state::ClassifierStateStoreFields;
     use leptos::prelude::*;
-    let scored = state.current_file_id().is_some_and(|file| {
-        state.classifier.results().with_untracked(|m| {
-            m.get(&(file, super::Method::BirdNetV3))
-                .is_some_and(|r| r.analysed_windows() > 0)
-        })
+    let rate = state.library.files().with(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file)
+            .map(|f| f.audio.sample_rate)
     });
-    if scored {
-        CARD_NONE
-    } else {
-        CARD_NOT_NAMED
-    }
+    state.classifier.results().with(|m| {
+        scores_boxes(
+            m.get(&(file, super::Method::BirdNetV3))
+                .filter(|r| Some(r.source_rate) == rate),
+        )
+    })
 }
 
 /// The first line of a box's card: Just-Bird's confidence for it.
@@ -238,6 +251,10 @@ pub struct DrawnBox {
     pub name: Option<String>,
     /// Its birds, highest first ([`box_species`]): English name and score.
     pub species: Vec<(String, f32)>,
+    /// BirdNET+ V3.0 has scored the file: a box without a name is then a
+    /// bird no species was named for ([`UNNAMED`]); before, a sound not
+    /// named yet ([`NOT_NAMED`]).
+    pub scored: bool,
 }
 
 impl DrawnBox {
@@ -245,15 +262,37 @@ impl DrawnBox {
     pub fn key(&self) -> (f64, f64) {
         (self.t0, self.f0)
     }
+
+    /// The label drawn on it, listed and given to its annotation: the bird
+    /// it is named after, [`UNNAMED`], or [`NOT_NAMED`].
+    pub fn label(&self) -> &str {
+        match &self.name {
+            Some(n) => n,
+            None if self.scored => UNNAMED,
+            None => NOT_NAMED,
+        }
+    }
+
+    /// Its card's text when it has no species: [`CARD_NONE`], or
+    /// [`CARD_NOT_NAMED`] before BirdNET+ V3.0 has scored the file.
+    pub fn card_none(&self) -> &'static str {
+        if self.scored {
+            CARD_NONE
+        } else {
+            CARD_NOT_NAMED
+        }
+    }
 }
 
-/// Name each merged box from `run`'s windows (none without a run).
+/// Name each merged box from `run`'s windows (none without a run). `run`
+/// is BirdNET+ V3.0's at the recording's present sample rate.
 pub fn name_boxes(
     merged: &[MergedBox],
     run: Option<&ClassifierRun>,
     samples: u64,
 ) -> Vec<DrawnBox> {
     let is_bird = run.map(|r| bird_test(&r.labels));
+    let scored = scores_boxes(run);
     merged
         .iter()
         .map(|b| {
@@ -273,6 +312,7 @@ pub fn name_boxes(
                 confidence: b.max_conf as f32,
                 name: named(&species).map(|s| name_of(&s)),
                 species: species.iter().map(|s| (name_of(s), s.confidence)).collect(),
+                scored,
             }
         })
         .collect()
@@ -514,8 +554,15 @@ mod tests {
         // Its window, 3 (4.5 s), has no scores.
         assert!(d[3].species.is_empty());
         assert_eq!(d[3].confidence, 0.7);
-        // Without a run, boxes have no names.
-        assert!(name_boxes(&[mb(2.4, 2.8)], None, n)[0].name.is_none());
+        // A box without a name, in a file BirdNET+ V3.0 has scored: a bird.
+        assert_eq!(d[2].label(), UNNAMED);
+        assert_eq!(d[3].card_none(), CARD_NONE);
+        assert_eq!(d[0].label(), "European Robin");
+        // Without a run, boxes have no names, and are not called birds.
+        let alone = &name_boxes(&[mb(2.4, 2.8)], None, n)[0];
+        assert!(alone.name.is_none());
+        assert_eq!(alone.label(), NOT_NAMED);
+        assert_eq!(alone.card_none(), CARD_NOT_NAMED);
     }
 
     #[test]

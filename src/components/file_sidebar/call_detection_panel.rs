@@ -579,7 +579,21 @@ fn InbuiltDetection() -> impl IntoView {
 
     // Under the settings line: the search's progress, or why it cannot run.
     let progress = move || {
-        current_file.get()?;
+        let file = current_file.get()?;
+        // A model another method started on this file (Birds and bats finds
+        // sounds when the tab opens): its progress, and Stop.
+        if combined::run_on(state, file) {
+            let (text, pct) = combined::other_run_progress(state);
+            // In an action row, so it looks as in the other methods.
+            return Some(
+                view! {
+                    <div class="cd-action-row">
+                        <div class="cd-action">{parts::busy_row(state, text, pct)}</div>
+                    </div>
+                }
+                .into_any(),
+            );
+        }
         if state.call_detection.scanning().with(|s| s.is_some()) {
             let pct = (state.call_detection.progress().get() * 100.0).round();
             return Some(

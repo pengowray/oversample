@@ -6,6 +6,8 @@
 //! - `downloadFile(id)`: download one catalog file by its id, such as
 //!   BirdBox's `"birdbox-just-bird-v2.1.0-demo-fp16.onnx"`; false for an
 //!   unknown id
+//! - `markDownloaded(id)`: list one catalog file as downloaded without
+//!   storing it, so a run that needs it fails as with a lost file
 //! - `run(choice)`: analyse the current file
 //! - `seed(json)`: made-up results for the current file (see [`seed`])
 //! - `rescore(region)`, `cancel()`, `unload()`
@@ -14,6 +16,8 @@
 //!   bird sound boxes
 //! - `seedBoxes(json)`: made-up bird box windows for the current file (see
 //!   [`seed_boxes`]); `boxes()`: the boxes the spectrogram draws, as JSON
+//! - `annotations()`: the current file's region annotations, labels and
+//!   tags, as JSON
 //!
 //! `choice` is `"birdnet"`, `"perch"` or `"bats:<region>"`, and `region` is
 //! `"all"` or a file-name part such as `"EU"`, `"UK"` or `"USA-EAST"` (see
@@ -85,6 +89,9 @@ fn run_text(s: &RunStatus) -> String {
         }
         RunStatus::FindingBoxes { file_id, fraction } => {
             format!("FindingBoxes {file_id} {:.3}", fraction.unwrap_or(0.0))
+        }
+        RunStatus::FindingBoxesFailed { file_id, error } => {
+            format!("FindingBoxesFailed {file_id}: {error}")
         }
         RunStatus::Rescoring { file_id, scope } => {
             format!("Rescoring {file_id} {}", scope.stem())
@@ -305,12 +312,36 @@ fn drawn_json(state: AppState) -> String {
                     "t0": b.t0, "t1": b.t1, "f0": b.f0, "f1": b.f1,
                     "confidence": b.confidence,
                     "name": b.name,
+                    "label": b.label(),
+                    "card": if b.species.is_empty() { Some(b.card_none()) } else { None },
                     "species": b.species,
                 })
             })
             .collect(),
     )
     .to_string()
+}
+
+/// The current file's region annotations as JSON: `[[label, [tag, ...]], ...]`.
+fn annotations_json(state: AppState) -> String {
+    let Some(file_id) = current_file_id(state) else {
+        return "[]".into();
+    };
+    let rows: Vec<serde_json::Value> = state.annotations.store().with_untracked(|store| {
+        store
+            .get(file_id)
+            .map(|s| s.annotations.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|a| match &a.kind {
+                crate::annotations::AnnotationKind::Region(r) => {
+                    Some(serde_json::json!([r.label, a.tags]))
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    serde_json::Value::Array(rows).to_string()
 }
 
 pub fn install(state: AppState) {
@@ -345,6 +376,17 @@ pub fn install(state: AppState) {
             spawn_local(async move {
                 let _ = ensure_files(state, vec![f]).await;
             });
+            true
+        })
+        .into_js_value(),
+    );
+    set(
+        "markDownloaded",
+        Closure::<dyn Fn(String) -> bool>::new(move |id: String| {
+            let Some(f) = catalog::all_files().find(|f| f.id == id) else {
+                return false;
+            };
+            set_download(state, f, DownloadStatus::Downloaded);
             true
         })
         .into_js_value(),
@@ -400,6 +442,10 @@ pub fn install(state: AppState) {
     set(
         "boxes",
         Closure::<dyn Fn() -> String>::new(move || drawn_json(state)).into_js_value(),
+    );
+    set(
+        "annotations",
+        Closure::<dyn Fn() -> String>::new(move || annotations_json(state)).into_js_value(),
     );
     set(
         "cancel",

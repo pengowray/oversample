@@ -28,7 +28,7 @@ use super::every_window::window_table;
 use super::in_recording::in_recording_section;
 use super::live_view::LiveView;
 use super::model_line::model_line;
-use super::parts::{in_force_line, settings_button, Fold};
+use super::parts::{busy_row, in_force_line, settings_button, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
 use super::{count, event_target_checked, event_target_value};
@@ -351,6 +351,13 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let Some(file_id) = current_file.get() else {
             return view! { <div class="cd-no-file">"No file selected"</div> }.into_any();
         };
+        // A run another method started on this file (Birds and bats finds
+        // sounds when the tab opens): its progress and Stop, in place of
+        // this method's action, whatever this method's download state.
+        if !busy_here() && super::combined::run_on(state, file_id) {
+            let (text, pct) = super::combined::other_run_progress(state);
+            return busy_row(state, text, pct).into_any();
+        }
         // What a download fetches: the files the run needs that are not on
         // this device (with bird boxes on, BirdBox's model too).
         state.call_detection.bird_boxes().track();
@@ -486,18 +493,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 }
                 _ => (String::new(), None),
             };
-            return view! {
-                <div class="detection-busy-row">
-                    <span>{text}</span>
-                    <button class="psd-btn detection-stop-btn" on:click=move |_| classifier::cancel(state)>"Stop"</button>
-                </div>
-                <div class="detection-progress">
-                    {pct.map(|p| view! {
-                        <div class="detection-progress-fill" style=format!("width:{p:.1}%")></div>
-                    })}
-                </div>
-            }
-            .into_any();
+            return busy_row(state, text, pct).into_any();
         }
 
         // The method is named in the drop-down above, so the button says

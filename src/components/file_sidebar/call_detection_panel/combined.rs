@@ -9,7 +9,7 @@
 
 use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
 use super::model_line::model_line;
-use super::parts::{in_force_line, section_head, settings_button};
+use super::parts::{busy_row, in_force_line, section_head, settings_button};
 use super::{count, event_target_checked, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
@@ -26,6 +26,9 @@ use leptos::prelude::*;
 /// The groups of the list, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Group {
+    /// Bird boxes before BirdNET+ V3.0 has scored the file
+    /// (`boxes::NOT_NAMED`): Just-Bird also boxes speech, insects and frogs.
+    NotNamed,
     Birds,
     Bats,
     OtherAnimals,
@@ -35,6 +38,7 @@ enum Group {
 impl Group {
     fn title(self) -> &'static str {
         match self {
+            Group::NotNamed => boxes::NOT_NAMED_GROUP,
             Group::Birds => "Birds",
             Group::Bats => "Bats",
             Group::OtherAnimals => "Other animals",
@@ -84,11 +88,17 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     // before that (an Analyse with BirdNET+ V3.0 alone), by their windows.
     let boxes_apply = boxes::found_for(state, file);
 
-    // Birds: the bird boxes, one row per name.
+    // Birds: the bird boxes, one row per name. Before BirdNET+ V3.0 has
+    // scored the file, the boxes without a name are not called birds.
     let drawn = boxes::drawn(state);
     let mut birds: Vec<Row> = Vec::new();
     for b in drawn.iter() {
-        let name = b.name.clone().unwrap_or_else(|| boxes::UNNAMED.to_string());
+        let name = b.label().to_string();
+        let group = if b.name.is_none() && !b.scored {
+            Group::NotNamed
+        } else {
+            Group::Birds
+        };
         // The named bird's own score; an unnamed box has none.
         let score = b
             .name
@@ -104,7 +114,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 }
             }
             None => birds.push(Row {
-                group: Group::Birds,
+                group,
                 species: b.name.is_some(),
                 name,
                 found: String::new(),
@@ -363,6 +373,112 @@ fn boxes_when_open(state: AppState) {
     });
 }
 
+/// True while a model runs on file `file`, whatever method started it.
+/// Reactive.
+pub(super) fn run_on(state: AppState, file: u64) -> bool {
+    state.classifier.run().with(|r| r.busy_file() == Some(file))
+}
+
+/// The progress line of the run going on ([`run_on`]), and its share done
+/// in percent. `downloading` is the share of Birds and bats' models
+/// downloaded and their total size, while they download. Used in its own
+/// section and, for a run started under another method, in every other
+/// section, which shows its own runs in its own words. Reactive.
+pub(super) fn run_progress(
+    state: AppState,
+    downloading: Option<(f64, u64)>,
+) -> (String, Option<f64>) {
+    let stage = state.classifier.combined_stage().get();
+    let run = state.classifier.run().get();
+    let pct = |f: f64| (f * 100.0).floor();
+    match (downloading, &run, stage) {
+        // Just-Bird on its own, started by opening the tab.
+        (None, RunStatus::FindingBoxes { fraction, .. }, _) => match fraction {
+            Some(f) => (
+                format!("Finding sounds with BirdBox: {:.0}%", pct(*f)),
+                Some(f * 100.0),
+            ),
+            // While the model loads: as short as the line with a
+            // percentage, so the row keeps its height.
+            None => ("Finding sounds with BirdBox\u{2026}".to_string(), None),
+        },
+        (Some((fr, total)), _, _) => (
+            format!(
+                "Downloading models: {:.0} of {}",
+                fr * total as f64 / 1e6,
+                mb(total)
+            ),
+            Some(fr * 100.0),
+        ),
+        (
+            None,
+            RunStatus::Running {
+                method,
+                fraction,
+                naming_boxes,
+                ..
+            },
+            Some((_, i, n)),
+        ) => {
+            let what = if *naming_boxes {
+                "naming the sounds".to_string()
+            } else {
+                method.info().name.to_string()
+            };
+            (
+                format!("Step {} of {n}, {what}: {:.0}%", i + 1, pct(*fraction)),
+                Some(fraction * 100.0),
+            )
+        }
+        (None, RunStatus::LoadingModel { method, .. }, Some((_, i, n))) => (
+            format!(
+                "Step {} of {n}, loading {}\u{2026}",
+                i + 1,
+                method.info().name
+            ),
+            None,
+        ),
+        // A method's own Analyse, seen from another method's section.
+        (None, RunStatus::Running { method, fraction, .. }, None) => (
+            format!(
+                "Analysing with {}: {:.0}%",
+                method.info().name,
+                pct(*fraction)
+            ),
+            Some(fraction * 100.0),
+        ),
+        (None, RunStatus::LoadingModel { method, .. }, None) => {
+            (format!("Loading {}\u{2026}", method.info().name), None)
+        }
+        (None, RunStatus::Rescoring { scope, .. }, _) => {
+            (format!("Relabelling for {}\u{2026}", scope.label()), None)
+        }
+        _ => ("Loading\u{2026}".to_string(), None),
+    }
+}
+
+/// [`run_progress`] for another method's section: a run of Birds and bats
+/// (its scan, or the sounds found when the tab opens) says so first, since
+/// the method drop-down shows another method. Reactive.
+pub(super) fn other_run_progress(state: AppState) -> (String, Option<f64>) {
+    let (text, pct) = run_progress(state, None);
+    let ours = state.classifier.combined_stage().with(|s| s.is_some())
+        || state
+            .classifier
+            .run()
+            .with(|r| matches!(r, RunStatus::FindingBoxes { .. }));
+    if !ours {
+        return (text, pct);
+    }
+    let mut chars = text.chars();
+    let rest: String = chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_default();
+    let name = super::method_name(crate::state::DetectionMethod::Combined);
+    (format!("{name}, {rest}"), pct)
+}
+
 fn swatch_view(s: Swatch) -> impl IntoView {
     use crate::canvas::spectrogram_renderer::species_colour;
     match s {
@@ -412,7 +528,9 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .downloads()
             .with(|m| combined_status(m, &f))
     });
-    let busy = move || current_file.get().is_some_and(|f| combined::busy(state, f));
+    // Any run on this file, so Stop stays in reach for one started under
+    // another method.
+    let busy = move || current_file.get().is_some_and(|f| run_on(state, f));
 
     // A new BattyBirdNET region relabels this file's bat results from the
     // stored embeddings, as for BattyBirdNET on its own.
@@ -450,78 +568,14 @@ pub(super) fn CombinedSection() -> impl IntoView {
             return view! { <div class="cd-no-file">"No file selected"</div> }.into_any();
         };
         if busy() {
-            let stage = state.classifier.combined_stage().get();
-            let run = state.classifier.run().get();
             let downloading = match status.get() {
-                DownloadStatus::Downloading { fraction } => Some(fraction),
+                DownloadStatus::Downloading { fraction } => {
+                    Some((fraction, files.get().iter().map(|f| f.size).sum()))
+                }
                 _ => None,
             };
-            let total: u64 = files.get().iter().map(|f| f.size).sum();
-            let (text, pct) = match (downloading, &run, stage) {
-                // Just-Bird on its own, started by opening the tab.
-                (None, RunStatus::FindingBoxes { fraction, .. }, _) => match fraction {
-                    Some(f) => (
-                        format!("Finding bird sound boxes: {:.0}%", (f * 100.0).floor()),
-                        Some(f * 100.0),
-                    ),
-                    // While the model loads: as short as the line with a
-                    // percentage, so the row keeps its height.
-                    None => ("Finding bird sound boxes\u{2026}".to_string(), None),
-                },
-                (Some(fr), _, _) => (
-                    format!(
-                        "Downloading models: {:.0} of {}",
-                        fr * total as f64 / 1e6,
-                        mb(total)
-                    ),
-                    Some(fr * 100.0),
-                ),
-                (
-                    None,
-                    RunStatus::Running {
-                        method,
-                        fraction,
-                        naming_boxes,
-                        ..
-                    },
-                    Some((_, i, n)),
-                ) => {
-                    let what = if *naming_boxes {
-                        "Naming bird sound boxes".to_string()
-                    } else {
-                        method.info().name.to_string()
-                    };
-                    (
-                        format!(
-                            "Step {} of {n}, {what}: {:.0}%",
-                            i + 1,
-                            (fraction * 100.0).floor()
-                        ),
-                        Some(fraction * 100.0),
-                    )
-                }
-                (None, RunStatus::LoadingModel { method, .. }, Some((_, i, n))) => (
-                    format!(
-                        "Step {} of {n}, loading {}\u{2026}",
-                        i + 1,
-                        method.info().name
-                    ),
-                    None,
-                ),
-                _ => ("Loading\u{2026}".to_string(), None),
-            };
-            return view! {
-                <div class="detection-busy-row">
-                    <span>{text}</span>
-                    <button class="psd-btn detection-stop-btn" on:click=move |_| classifier::cancel(state)>"Stop"</button>
-                </div>
-                <div class="detection-progress">
-                    {pct.map(|p| view! {
-                        <div class="detection-progress-fill" style=format!("width:{p:.1}%")></div>
-                    })}
-                </div>
-            }
-            .into_any();
+            let (text, pct) = run_progress(state, downloading);
+            return busy_row(state, text, pct).into_any();
         }
         let missing: u64 = state.classifier.downloads().with(|m| {
             files
@@ -567,6 +621,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
             } if file_id == file => Some(view! {
                 <div class="cd-notes">
                     <div class="detection-error">{format!("{}: {error}", method.info().name)}</div>
+                </div>
+            }),
+            // Just-Bird on its own, started by opening the tab: not started
+            // again for this file this session (`boxes_when_open`).
+            RunStatus::FindingBoxesFailed { file_id, error } if file_id == file => Some(view! {
+                <div class="cd-notes">
+                    <div class="detection-error">{format!("BirdBox: {error}")}</div>
                 </div>
             }),
             _ => None,
@@ -632,10 +693,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
     // Analyse adds to the list.
     let analyse_adds = move || {
         let file = current_file.get()?;
-        let named = state
-            .classifier
-            .results()
-            .with(|m| m.contains_key(&(file, Method::BirdNetV3)));
+        let named = boxes::scored_for(state, file);
         // Not while Just-Bird runs (Stop is shown in place of Analyse), and
         // not once Analyse was pressed, even if it stopped or failed.
         let asked = state
@@ -646,15 +704,19 @@ pub(super) fn CombinedSection() -> impl IntoView {
             return None;
         }
         let text = if combined::detector_runs(state, file) {
-            "Analyse to name the birds and find bats and other animals."
+            "Analyse to name the sounds and find bats and other animals."
         } else {
-            "Analyse to name the birds and find other animals."
+            "Analyse to name the sounds and find other animals."
         };
         Some(view! { <div class="cd-notes"><div class="detection-status-note">{text}</div></div> })
     };
     let list = move || {
         let rows = all_rows.get();
         if rows.is_empty() {
+            // While a model runs, the busy row above says what is coming.
+            if busy() {
+                return ().into_any();
+            }
             return view! {
                 <div class="cd-notes"><div class="detection-status-note">
                     {move || if analysed.get() { "No birds, bats or other sounds found in this recording." } else { "Analyse to list the species found in this recording." }}

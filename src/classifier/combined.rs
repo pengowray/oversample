@@ -295,10 +295,9 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
             t1: b.t1,
             f0: b.f0,
             f1: b.f1,
-            label: match (&b.name, score) {
-                (Some(n), Some(s)) => format!("{n} {s:.2}"),
-                (Some(n), None) => n.clone(),
-                (None, _) => super::boxes::UNNAMED.to_string(),
+            label: match score {
+                Some(s) => format!("{} {s:.2}", b.label()),
+                None => b.label().to_string(),
             },
             scientific: None,
             class: BoxClass::Animal,

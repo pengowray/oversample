@@ -872,7 +872,8 @@ async fn run_task(
 /// Just-Bird alone: no BirdNET+ V3.0 scores, so the boxes have no names
 /// until an Analyse. Runs only when the box model is on this device, and
 /// never downloads. Cancels any other run; Stop ends it as any run. The
-/// status is [`RunStatus::FindingBoxes`] while it runs, then `Idle`.
+/// status is [`RunStatus::FindingBoxes`] while it runs, then `Idle`, or
+/// [`RunStatus::FindingBoxesFailed`] when it fails.
 pub fn find_boxes(state: AppState, file_id: u64) {
     cancel(state);
     let generation = next_generation(state);
@@ -885,10 +886,13 @@ pub fn find_boxes(state: AppState, file_id: u64) {
         if !is_latest(state, generation) {
             return;
         }
-        if let Err(Stopped::Failed(e)) = &res {
-            log::warn!("bird boxes of file {file_id}: {e}");
-        }
-        state.classifier.run().set(RunStatus::Idle);
+        state.classifier.run().set(match res {
+            Err(Stopped::Failed(error)) => {
+                log::warn!("bird boxes of file {file_id}: {error}");
+                RunStatus::FindingBoxesFailed { file_id, error }
+            }
+            _ => RunStatus::Idle,
+        });
     });
 }
 

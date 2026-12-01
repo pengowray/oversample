@@ -1354,10 +1354,10 @@ const BIRD_BOX_LABEL_BG: &str = "rgba(0, 0, 0, 0.65)";
 const BIRD_BOX_CARD_BG: &str = "rgba(16, 18, 14, 0.92)";
 const BIRD_BOX_CARD_MUTED: &str = "rgba(220, 225, 210, 0.85)";
 
-/// Draw the bird sound boxes: an outline round each, its label above it (the
-/// species, or `unnamed` when no bird reached the naming score) when the
-/// label fits the box's width, and for `focus` (the box under the pointer or
-/// picked) a filled box and a card with the box confidence and its species.
+/// Draw the bird sound boxes: an outline round each, its label above it
+/// (`DrawnBox::label`) when the label fits the box's width, and for `focus`
+/// (the box under the pointer or picked) a filled box and a card with the
+/// box confidence and its species (`DrawnBox::card_none` when it has none).
 /// `top` is the height of the label strip along the top, which labels stay
 /// under.
 #[allow(clippy::too_many_arguments)]
@@ -1365,9 +1365,7 @@ pub fn draw_bird_boxes(
     ctx: &CanvasRenderingContext2d,
     boxes: &[crate::classifier::boxes::DrawnBox],
     focus: Option<(f64, f64)>,
-    unnamed: &str,
     card_first: &dyn Fn(f32) -> String,
-    card_none: &str,
     min_freq: f64,
     max_freq: f64,
     scroll_offset: f64,
@@ -1415,7 +1413,7 @@ pub fn draw_bird_boxes(
         ctx.set_line_width(if is_focus { 2.0 } else { 1.25 });
         ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
         // The label over the box's top edge, when it fits the box's width.
-        let label = b.name.as_deref().unwrap_or(unnamed);
+        let label = b.label();
         let w = ctx.measure_text(label).map_or(0.0, |m| m.width());
         if w + 6.0 <= (x1 - x0).max(0.0) || is_focus {
             let ly = (y0 - 1.0).max(top + 14.0);
@@ -1434,7 +1432,7 @@ pub fn draw_bird_boxes(
     // The card: box confidence, a rule, then the species and their scores.
     let first = card_first(b.confidence);
     let lines: Vec<String> = if b.species.is_empty() {
-        vec![card_none.to_string()]
+        vec![b.card_none().to_string()]
     } else {
         b.species
             .iter()

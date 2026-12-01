@@ -53,6 +53,12 @@ pub enum RunStatus {
         file_id: u64,
         fraction: Option<f64>,
     },
+    /// Just-Bird on its own ([`RunStatus::FindingBoxes`]) failed. Kept apart
+    /// from [`RunStatus::Failed`], whose method would name BirdNET+ V3.0.
+    FindingBoxesFailed {
+        file_id: u64,
+        error: ClassifierError,
+    },
     /// Scoring stored BattyBirdNET embeddings with another region's head, or
     /// with all of them.
     Rescoring {
@@ -80,6 +86,17 @@ impl RunStatus {
                 | RunStatus::FindingBoxes { .. }
                 | RunStatus::Rescoring { .. }
         )
+    }
+
+    /// The file a run or rescore is going on, while one is.
+    pub fn busy_file(&self) -> Option<u64> {
+        match self {
+            RunStatus::LoadingModel { file_id, .. }
+            | RunStatus::Running { file_id, .. }
+            | RunStatus::FindingBoxes { file_id, .. }
+            | RunStatus::Rescoring { file_id, .. } => Some(*file_id),
+            _ => None,
+        }
     }
 }
 
