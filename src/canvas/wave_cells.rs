@@ -770,15 +770,22 @@ fn lane_boost_db(own: f64, loudest: f64) -> f64 {
     (20.0 * (loudest / own.max(1e-12)).log10()).clamp(0.0, LANE_MAX_BOOST_DB)
 }
 
-/// The text beside a lane's range saying how many dB it is magnified, in
-/// the app's style for dB values: "0 dB", "+24 dB".
-fn boost_text(db: f64) -> String {
+/// The text beside a lane's range saying how many dB it is magnified:
+/// "0 dB gain" on the loudest lane, "+24 dB gain" on a quieter one. The word
+/// "gain" is there because a bare "+24 dB" beside a band reads as the band's
+/// level, which is the opposite (that band is 24 dB quieter). With `at_cap`,
+/// "(max)" follows, since that band may be quieter still: "+40 dB gain (max)".
+fn boost_text(db: f64, at_cap: bool) -> String {
     let whole = db.round();
-    if whole <= 0.0 {
-        "0 dB".to_string()
+    let mut text = if whole <= 0.0 {
+        "0 dB gain".to_string()
     } else {
-        format!("+{whole:.0} dB")
+        format!("+{whole:.0} dB gain")
+    };
+    if at_cap {
+        text.push_str(" (max)");
     }
+    text
 }
 
 /// Text colour of the dB magnification beside a lane's range, so it reads
@@ -873,10 +880,18 @@ pub fn draw_lanes(
             // The magnification, in its own box beside the range. Counts
             // along with the scale while the setting animates, and is gone
             // once all lanes share one scale.
+            // "(max)" shows once the animation has ended, and is the first
+            // part dropped when the text would come within 4 px of the right
+            // edge; then the whole figure is.
             if per_lane > 0.0 && loudest > 0.0 {
-                let boost = boost_text(per_lane * boost[band]);
+                let at_cap = per_lane >= 1.0 && boost[band] >= LANE_MAX_BOOST_DB;
                 let x = 4.0 + w + 2.0;
-                if x + label_width(ctx, &boost) <= v.width - 4.0 {
+                let fits = |text: &str| x + label_width(ctx, text) <= v.width - 4.0;
+                let boost = [at_cap, false]
+                    .into_iter()
+                    .map(|cap| boost_text(per_lane * boost[band], cap))
+                    .find(|t| fits(t));
+                if let Some(boost) = boost {
                     boxed_label_in(ctx, &boost, x, top + 1.0, BOOST_TEXT);
                     boost_texts.push(boost);
                 }
@@ -997,11 +1012,12 @@ mod tests {
     }
 
     #[test]
-    fn boost_text_uses_whole_db_with_a_plus_sign() {
-        assert_eq!(boost_text(0.0), "0 dB");
-        assert_eq!(boost_text(0.4), "0 dB");
-        assert_eq!(boost_text(23.6), "+24 dB");
-        assert_eq!(boost_text(40.0), "+40 dB");
+    fn boost_text_says_gain_in_whole_db() {
+        assert_eq!(boost_text(0.0, false), "0 dB gain");
+        assert_eq!(boost_text(0.4, false), "0 dB gain");
+        assert_eq!(boost_text(23.6, false), "+24 dB gain");
+        assert_eq!(boost_text(40.0, false), "+40 dB gain");
+        assert_eq!(boost_text(40.0, true), "+40 dB gain (max)");
     }
 
     #[test]

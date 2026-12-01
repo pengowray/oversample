@@ -1,11 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
 
 /**
- * Wave view, Stacked bands mode: the "Same amplitude scale for all bands"
- * checkbox (src/components/view_button.rs) and the dB magnification drawn
- * beside each lane's range (src/canvas/wave_cells.rs). The lanes are drawn
- * on a canvas, so the test reads the dB texts from the canvas's
- * `data-lane-db` attribute, which lists them top lane first.
+ * Wave view, Stacked bands mode: the "Same gain for all bands" checkbox
+ * (src/components/view_button.rs) and the gain figure drawn beside each
+ * lane's range, such as "+24 dB gain" (src/canvas/wave_cells.rs). The lanes
+ * are drawn on a canvas, so the test reads the gain figures from the
+ * canvas's `data-lane-db` attribute, which lists them top lane first.
  */
 
 /**
@@ -50,7 +50,7 @@ async function openWav(page: Page) {
   await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
 }
 
-/** The dB texts once they read the same twice, 300 ms apart. */
+/** The gain figures once they read the same twice, 300 ms apart. */
 async function settled(page: Page): Promise<string> {
   let last = await laneDb(page);
   for (;;) {
@@ -64,7 +64,7 @@ async function settled(page: Page): Promise<string> {
 const laneDb = (page: Page) =>
   page.locator(".waveform-container canvas[data-lane-db]").first().getAttribute("data-lane-db");
 
-/** Wave view, Stacked bands, and the scale checkbox. */
+/** Wave view, Stacked bands, and the "Same gain for all bands" checkbox. */
 async function openStackedBands(page: Page) {
   await openWav(page);
   // Wave view, then its menu (a second click on the selected view opens it).
@@ -73,13 +73,13 @@ async function openStackedBands(page: Page) {
   await wave.click();
   await wave.click();
   await page.getByRole("button", { name: "Stacked bands", exact: true }).click();
-  const shared = page.getByLabel("Same amplitude scale for all bands");
+  const shared = page.getByLabel("Same gain for all bands");
   await expect(shared).toBeVisible();
   return shared;
 }
 
 /**
- * The dB texts on every animation frame for 1 s after `action`, with the
+ * The gain figures on every animation frame for 1 s after `action`, with the
  * time in ms since the action.
  */
 async function framesAfter(page: Page, action: () => Promise<void>) {
@@ -105,25 +105,27 @@ async function framesAfter(page: Page, action: () => Promise<void>) {
 const changes = (frames: { v: string }[]) =>
   frames.map((f) => f.v).filter((v, i, a) => i === 0 || v !== a[i - 1]);
 
-test("Stacked bands: shared scale hides the per-lane dB, per-lane scale shows it", async ({ page }) => {
+test("Stacked bands: same gain hides the lane gain figures, own gain shows them", async ({ page }) => {
   const shared = await openStackedBands(page);
   await expect(shared).not.toBeChecked();
 
-  // Per-lane scale (the default): every labelled lane has a dB text. The
-  // loudest lane (the 12.5 kHz tone) reads "0 dB"; the others are magnified.
-  await expect.poll(() => laneDb(page), { timeout: 20_000 }).toMatch(/0 dB/);
+  // Each band's own gain (the default): every labelled lane has a gain
+  // figure. The loudest lane (the 12.5 kHz tone) reads "0 dB gain"; the
+  // others are magnified. (In this file the band filters leave every band
+  // within 40 dB of the loudest, so no lane reaches "+40 dB gain (max)".)
+  await expect.poll(() => laneDb(page), { timeout: 20_000 }).toMatch(/0 dB gain/);
   const texts = (await settled(page)).split(",");
   expect(texts.length).toBeGreaterThan(1);
-  for (const t of texts) expect(t).toMatch(/^(0|\+\d+) dB$/);
-  expect(texts.filter((t) => t === "0 dB").length).toBe(1);
+  for (const t of texts) expect(t).toMatch(/^(0 dB gain|\+\d+ dB gain|\+40 dB gain \(max\))$/);
+  expect(texts.filter((t) => t === "0 dB gain").length).toBe(1);
   expect(texts.some((t) => t.startsWith("+"))).toBe(true);
 
-  // One shared scale: the numbers count down with the scale, then go.
+  // Same gain for all bands: the numbers count down, then go.
   const down = await framesAfter(page, () => shared.check());
   expect(changes(down).length).toBeGreaterThan(3);
   expect(down[down.length - 1].v).toBe("");
 
-  // Back to per-lane scale: the numbers count up to the same values.
+  // Back to each band's own gain: the numbers count up to the same values.
   const up = await framesAfter(page, () => shared.uncheck());
   const seen = changes(up);
   expect(seen.length).toBeGreaterThan(3);
@@ -137,10 +139,10 @@ test("Stacked bands: shared scale hides the per-lane dB, per-lane scale shows it
   await expect(shared).toHaveCount(0);
 });
 
-test("Stacked bands: no scale animation with reduced motion", async ({ page }) => {
+test("Stacked bands: no gain animation with reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const shared = await openStackedBands(page);
-  await expect.poll(() => laneDb(page), { timeout: 20_000 }).toMatch(/0 dB/);
+  await expect.poll(() => laneDb(page), { timeout: 20_000 }).toMatch(/0 dB gain/);
   const texts = await settled(page);
   const down = await framesAfter(page, () => shared.check());
   expect(changes(down)).toEqual([texts, ""]);

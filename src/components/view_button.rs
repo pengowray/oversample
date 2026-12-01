@@ -273,7 +273,8 @@ pub fn MainViewButton() -> impl IntoView {
                             {(wv == WaveformView::Lanes).then(|| move || {
                                 (state.viewmode.waveform_view().get() == WaveformView::Lanes).then(|| view! {
                                     <label class="wave-lanes-shared" style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
-                                        title="Draws every band at the scale of the loudest band, so you can compare loudness between bands. When off, each band is scaled up (by at most 40 dB) to fill its height, and its label shows how many dB it was scaled up.">
+                                        // "Gain", the word the lane figures use ("+24 dB gain").
+                                        title="Draws every band with the same gain, so you can compare loudness between bands.">
                                         <input
                                             type="checkbox"
                                             prop:checked=move || state.viewmode.wave_lanes_shared().get()
@@ -283,7 +284,7 @@ pub fn MainViewButton() -> impl IntoView {
                                                 state.viewmode.wave_lanes_shared().set(input.checked());
                                             }
                                         />
-                                        "Same amplitude scale for all bands"
+                                        "Same gain for all bands"
                                     </label>
                                 })
                             })}
