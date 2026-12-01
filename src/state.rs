@@ -837,6 +837,21 @@ impl WaveformView {
             WaveformView::Lanes => "Stacked",
         }
     }
+
+    /// The name the mode is saved under (`settings::keys::WAVE_MODE`).
+    pub fn key(self) -> &'static str {
+        match self {
+            WaveformView::Simple => "simple",
+            WaveformView::Frequency => "band",
+            WaveformView::Triple => "triple",
+            WaveformView::Lanes => "stacked",
+        }
+    }
+
+    /// The mode saved as `key`, or `None` for a name no mode has.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == key)
+    }
 }
 
 /// Active interaction tool for the main spectrogram canvas.
@@ -3459,9 +3474,17 @@ impl AppState {
             viewmode: Store::new(ViewModeState {
                 channel_view: ChannelView::Stereo,
                 hfr_enabled: false,
-                waveform_view: WaveformView::Frequency,
-                wave_overlay_lr: false,
-                wave_lanes_shared: false,
+                waveform_view: crate::settings::get_raw(crate::settings::keys::WAVE_MODE)
+                    .and_then(|k| WaveformView::from_key(&k))
+                    .unwrap_or(WaveformView::Frequency),
+                wave_overlay_lr: crate::settings::get_bool(
+                    crate::settings::keys::WAVE_OVERLAY_LR,
+                    false,
+                ),
+                wave_lanes_shared: crate::settings::get_bool(
+                    crate::settings::keys::WAVE_LANES_SHARED,
+                    false,
+                ),
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),
                 nav_index: 0,

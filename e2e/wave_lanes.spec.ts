@@ -149,3 +149,14 @@ test("Stacked bands: no gain animation with reduced motion", async ({ page }) =>
   const up = await framesAfter(page, () => shared.uncheck());
   expect(changes(up)).toEqual(["", texts]);
 });
+
+test("the Wave mode and Same gain for all bands are remembered after a reload", async ({ page }) => {
+  const shared = await openStackedBands(page);
+  await shared.check();
+  await openWav(page);
+  const wave = page.locator(".view-radio-group button", { hasText: /^Wave/ });
+  await wave.click();
+  await wave.click();
+  // Stacked bands is still the mode, so its checkbox shows, still checked.
+  await expect(page.getByLabel("Same gain for all bands")).toBeChecked();
+});

@@ -33,6 +33,13 @@ pub mod keys {
     /// detection, the loudest-frequency line, ZC division and the default HFR
     /// band. Unset means `dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ`.
     pub const LOWEST_BAT_HZ: &str = "oversample_lowest_bat_hz";
+    /// The Wave view's mode ([`crate::state::WaveformView::key`]). Unset
+    /// means Band wave.
+    pub const WAVE_MODE: &str = "oversample_wave_mode";
+    /// "true" while the Wave view's "Overlay left and right channels" is on.
+    pub const WAVE_OVERLAY_LR: &str = "oversample_wave_overlay_lr";
+    /// "true" while Stacked bands' "Same gain for all bands" is on.
+    pub const WAVE_LANES_SHARED: &str = "oversample_wave_lanes_shared";
     /// JSON map of mic device name -> auto-detected effective bit depth, so a
     /// device seen in a prior session is known ahead of time.
     pub const MIC_BIT_DEPTHS: &str = "oversample_mic_bit_depths";

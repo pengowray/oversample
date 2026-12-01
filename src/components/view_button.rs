@@ -240,6 +240,7 @@ pub fn MainViewButton() -> impl IntoView {
                                 class=move || layer_opt_class(state.viewmode.waveform_view().get() == wv)
                                 on:click=move |_: web_sys::MouseEvent| {
                                     state.viewmode.waveform_view().set(wv);
+                                    crate::settings::set_raw(crate::settings::keys::WAVE_MODE, wv.key());
                                 }
                             >
                                 {wv.label()}
@@ -262,6 +263,7 @@ pub fn MainViewButton() -> impl IntoView {
                                                 let target = ev.target().unwrap();
                                                 let input: web_sys::HtmlInputElement = target.unchecked_into();
                                                 state.viewmode.wave_overlay_lr().set(input.checked());
+                                                crate::settings::set_bool(crate::settings::keys::WAVE_OVERLAY_LR, input.checked());
                                             }
                                         />
                                         "Overlay left and right channels"
@@ -282,6 +284,7 @@ pub fn MainViewButton() -> impl IntoView {
                                                 let target = ev.target().unwrap();
                                                 let input: web_sys::HtmlInputElement = target.unchecked_into();
                                                 state.viewmode.wave_lanes_shared().set(input.checked());
+                                                crate::settings::set_bool(crate::settings::keys::WAVE_LANES_SHARED, input.checked());
                                             }
                                         />
                                         "Same gain for all bands"
