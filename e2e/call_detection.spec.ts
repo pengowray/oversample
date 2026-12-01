@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import fs from "fs";
 
 /**
  * The Call detection tab (src/components/file_sidebar/call_detection_panel*):
@@ -419,41 +420,155 @@ test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ 
   await expect(page.getByText("1 annotation added")).toBeVisible();
 });
 
-/** Noise with ten 5 ms bursts of an 18 kHz tone, which the call detector finds. */
-function burstWav(): Buffer {
-  const rate = 48_000;
+/** Noise with ten 5 ms bursts of a tone (18 kHz by default), which the call detector finds. */
+function burstWav(rate = 48_000, freq = 18_000): Buffer {
   const wav = noiseWav(rate, 12);
   for (let b = 0; b < 10; b++) {
     const start = Math.round((2 + b * 0.1) * rate);
     for (let i = 0; i < 0.005 * rate; i++) {
       const at = 44 + (start + i) * 2;
-      const v = wav.readInt16LE(at) + Math.round(0.5 * 32767 * Math.sin((2 * Math.PI * 18_000 * i) / rate));
+      const v = wav.readInt16LE(at) + Math.round(0.5 * 32767 * Math.sin((2 * Math.PI * freq * i) / rate));
       wav.writeInt16LE(Math.max(-32768, Math.min(32767, v)), at);
     }
   }
   return wav;
 }
 
-test("Birds and bats searches for nothing until Analyse is pressed", async ({ page }) => {
+/** Load `buffer` as `name` and open the Call detection tab. */
+async function openWav(page: Page, name: string, buffer: Buffer) {
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
-  await page
-    .locator('input[type="file"][accept*=".wav"]')
-    .first()
-    .setInputFiles({ name: "bursts.wav", mimeType: "audio/wav", buffer: burstWav() });
-  await expect(page.locator(".file-item", { hasText: "bursts.wav" })).toBeVisible({ timeout: 30_000 });
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles({ name, mimeType: "audio/wav", buffer });
+  await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
   const tabs = page.locator(".sidebar-tab-dropdown").last();
   if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
   if (!((await tabs.textContent()) ?? "").includes("Call detection")) {
     await tabs.click();
     await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
   }
+}
+
+const runStatus = (page: Page) =>
+  page.evaluate(() => JSON.parse((window as unknown as { __oversample_classifier: { status: () => string } }).__oversample_classifier.status()).run as string);
+
+test("Birds and bats searches for nothing until Analyse is pressed", async ({ page }) => {
+  // No model can be downloaded: Analyse fails at once, after asking for the scan.
+  await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
+  await openWav(page, "bursts-192k.wav", burstWav(192_000, 40_000));
   await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  // From 96 kHz the bat call detector is one of the methods used.
+  await expect(page.locator(".cd-in-force")).toContainText("Bat call detector");
   await expect(page.locator(".cd-recording")).toContainText("Analyse to list the species found in this recording.");
   // Long enough for a search of 12 s to have finished, had one started.
   await page.waitForTimeout(2000);
   await expect(page.locator(".cd-recording tr.detection-row")).toHaveCount(0);
-  // The same file has detections: the in-built detector, which runs by itself, lists them.
+  // Bird boxes found before Analyse: Analyse is offered for the rest.
+  const err = await page.evaluate(
+    (b) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes(b),
+    BOX_SEED,
+  );
+  expect(err).toBe("");
+  await expect(page.locator(".cd-recording")).toContainText("Analyse to name the birds and find bats and other animals.");
+  // Analyse starts the call detector, even when the models cannot be downloaded.
+  await page.locator(".detection-primary-btn").click();
+  await expect(page.locator(".cd-recording tr.detection-row", { hasText: "Bat call" }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".cd-recording")).not.toContainText("Analyse to name the birds");
+});
+
+test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ page }) => {
+  await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
+  await openWav(page, "bursts.wav", burstWav());
+  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await expect(page.locator(".cd-in-force")).toHaveText("BirdNET+ V3.0 with BirdBox");
+  // The in-built method on its own still searches a 48 kHz file, and draws the bursts' boxes.
   await pickMethod(page, "In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });
+  await page.locator(".cd-gear").click();
+  await page.locator(".cd-settings").getByLabel("Boxes on the spectrogram").check();
+  await page.locator(".cd-gear").click();
+  await expect.poll(() => limePixels(page)).toBeGreaterThan(0);
+  // Back under Birds and bats, its results are dropped, and Analyse does not search again.
+  await pickMethod(page, "Birds and bats");
+  await expect.poll(() => limePixels(page)).toBe(0);
+  await expect(page.locator(".cd-recording")).toContainText("Analyse to list the species found in this recording.");
+  await page.locator(".detection-primary-btn").click();
+  await page.waitForTimeout(2000);
+  await expect(page.locator(".cd-recording tr.detection-row")).toHaveCount(0);
+  await expect(page.locator(".cd-in-force")).not.toContainText("Bat call detector");
+  // And the in-built method finds them again.
+  await pickMethod(page, "In-built bat call detection");
+  await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });
+});
+
+const BIRDBOX_URL = "https://raw.githubusercontent.com/birdnet-team/BirdBox/v2.1.0/docs/models/Just-Bird_fp16.onnx";
+const BIRDBOX_ID = "birdbox-just-bird-v2.1.0-demo-fp16.onnx";
+
+test("opening Birds and bats without BirdBox's model downloads and runs nothing", async ({ page }) => {
+  const asked: string[] = [];
+  await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => {
+    asked.push(r.request().url());
+    return r.abort();
+  });
+  await openFile(page);
+  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (93 MB)");
+  await page.waitForTimeout(2000);
+  expect(await runStatus(page)).toBe("Idle");
+  expect(asked.filter((u) => u.endsWith(".onnx") || u.includes("BattyBirdNET"))).toEqual([]);
+});
+
+test("bird boxes found before Analyse are listed as Bird sp., and Analyse is still offered", async ({ page }) => {
+  await openFile(page);
+  const err = await page.evaluate(
+    (b) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes(b),
+    BOX_SEED,
+  );
+  expect(err).toBe("");
+  const list = page.locator(".cd-recording .cd-list");
+  await expect(list.locator("tr.cd-group-row").first()).toHaveText("Birds");
+  await expect(list.locator("tr", { hasText: "Bird sp." })).toContainText("2 boxes");
+  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("");
+  await expect(page.locator(".cd-recording")).toContainText("Analyse to name the birds and find other animals.");
+  await expect(page.locator(".cd-recording")).not.toContainText("Analyse to list the species");
+  await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (93 MB)");
+  await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
+  // Once BirdNET+ V3.0 has named them, the note goes.
+  const seedErr = await page.evaluate(
+    (a) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seed(a),
+    V3_SEED,
+  );
+  expect(seedErr).toBe("");
+  await expect(list.locator("tr", { hasText: "European Robin" })).toBeVisible();
+  await expect(page.locator(".cd-recording")).not.toContainText("Analyse to name the birds");
+});
+
+/**
+ * BirdBox's real model on a real recording, when both are on this machine:
+ * BIRDBOX_MODEL (the catalog's demo fp16 file, whose SHA-256 the app checks)
+ * and BIRDBOX_AUDIO (a WAV file with birds, as for the worker's tests).
+ */
+test("opening Birds and bats runs BirdBox alone when its model is stored", async ({ page }) => {
+  const model = process.env.BIRDBOX_MODEL;
+  const audio = process.env.BIRDBOX_AUDIO;
+  test.skip(!model || !audio || !fs.existsSync(model) || !fs.existsSync(audio), "BIRDBOX_MODEL or BIRDBOX_AUDIO not set");
+  test.setTimeout(240_000);
+  await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) =>
+    r.request().url() === BIRDBOX_URL ? r.fulfill({ body: fs.readFileSync(model!) }) : r.abort(),
+  );
+  await page.goto("/");
+  await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
+  // As if downloaded on an earlier visit.
+  await page.evaluate((id) => (window as unknown as { __oversample_classifier: { downloadFile: (i: string) => boolean } }).__oversample_classifier.downloadFile(id), BIRDBOX_ID);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __oversample_classifier: { status: () => string } }).__oversample_classifier.status()))
+    .toContain(`${BIRDBOX_ID}: Downloaded`);
+  await openWav(page, "birds.wav", fs.readFileSync(audio!));
+  await expect(page.locator(".detection-busy-row")).toContainText("Finding bird sound boxes");
+  await expect.poll(() => runStatus(page), { timeout: 200_000 }).toBe("Idle");
+  await expect(page.locator(".cd-recording .cd-list tr", { hasText: "Bird sp." })).toBeVisible();
+  // Nothing else ran: no BirdNET+ V3.0 windows, and the main action is still the download.
+  const status = JSON.parse(await page.evaluate(() => (window as unknown as { __oversample_classifier: { status: () => string } }).__oversample_classifier.status()));
+  expect(status.results).toEqual([]);
+  expect(status.boxes[0].samples).toBeGreaterThan(0);
+  await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (72 MB)");
 });

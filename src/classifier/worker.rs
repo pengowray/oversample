@@ -560,6 +560,17 @@ pub async fn ensure_bat_heads(
     Ok(())
 }
 
+/// Whether a run also finds bird boxes with BirdBox's Just-Bird.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxPass {
+    /// No bird boxes.
+    None,
+    /// Bird boxes beside BirdNET+ V3.0's scores.
+    WithScores,
+    /// Bird boxes only: BirdNET+ V3.0 is not run, and need not be loaded.
+    Only,
+}
+
 /// Start run `run`, or one pass of it: the windows at `offsets` in each
 /// window length (`ToWorker::Start`). Windows go to the results under `key`;
 /// with `boxes`, bird boxes go to the file's `BoxRun`.
@@ -568,7 +579,7 @@ pub fn start(
     key: (u64, Method),
     source_rate: u32,
     offsets: Vec<u32>,
-    boxes: bool,
+    boxes: BoxPass,
 ) -> Result<(), Stopped> {
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
@@ -589,7 +600,8 @@ pub fn start(
                 method: key.1,
                 source_rate,
                 offsets,
-                boxes,
+                boxes: boxes != BoxPass::None,
+                boxes_only: boxes == BoxPass::Only,
             },
             None,
             None,

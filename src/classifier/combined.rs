@@ -4,12 +4,18 @@
 //!
 //! - The in-built call detector runs on its own, as for its own method
 //!   (`call_detection_panel::search_when_open`); it finds bat calls, and
-//!   tones, clicks and other noise, in recordings of 32 kHz or more.
+//!   tones, clicks and other noise, in recordings of 96 kHz or more
+//!   ([`detector_runs`]). Below that, almost everything it finds is speech
+//!   or noise between 15 and 22 kHz.
 //! - BirdNET+ V3.0 names birds, insects, frogs and mammals, and Just-Bird
 //!   finds each bird sound as a box (`super::boxes`), whatever "Find bird
 //!   boxes" is set to for BirdNET+ V3.0 on its own.
 //! - BattyBirdNET names the bats, for recordings of 96 kHz or more, with the
 //!   region picked for it (Auto by default).
+//!
+//! Opening the tab runs only Just-Bird ([`super::find_boxes`]), when its model
+//! is on this device: the bird boxes, without names until an Analyse, which
+//! then names those boxes rather than finding them again.
 //!
 //! Each model's results are kept under its own method, as if it had been
 //! picked on its own, so picking that method afterwards shows them in full.
@@ -18,7 +24,7 @@
 
 use super::{
     bat_pick, cancel, ensure_files, finds_boxes_for, is_latest, next_generation, run_task,
-    ClassifierError, Method, ModelChoice, ModelFile, RunStatus,
+    BirdBoxes, ClassifierError, Method, ModelChoice, ModelFile, RunStatus,
 };
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -32,6 +38,19 @@ pub struct Stage {
     pub choice: ModelChoice,
     /// BirdNET+ V3.0 also finds bird boxes.
     pub boxes: bool,
+}
+
+/// True when the in-built call detector runs on file `file_id` under the
+/// combined scan: its sample rate (after "Correct for ×10 time expansion",
+/// if used) is at least [`BATS_MIN_SOURCE_RATE`], as for BattyBirdNET.
+/// Reactive.
+pub fn detector_runs(state: AppState, file_id: u64) -> bool {
+    state.library.files().with(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file_id)
+            .is_some_and(|f| f.audio.sample_rate >= BATS_MIN_SOURCE_RATE)
+    })
 }
 
 /// The models the combined scan runs on file `file_id`, in order: BirdNET+
@@ -162,7 +181,9 @@ pub fn run(state: AppState, file_id: u64) {
             // Whole windows: BirdNET+ V3.0 adds the 1.5 s grid that names the
             // bird boxes by itself, and BattyBirdNET has no step.
             let step = method.window_secs();
-            let res = run_task(state, generation, file_id, stage.choice, step, stage.boxes).await;
+            // Boxes Just-Bird found on its own are named, not found again.
+            let boxes = BirdBoxes::for_file(state, file_id, stage.boxes);
+            let res = run_task(state, generation, file_id, stage.choice, step, boxes).await;
             if !is_latest(state, generation) {
                 return;
             }
@@ -186,13 +207,19 @@ pub fn run(state: AppState, file_id: u64) {
     });
 }
 
-/// True while the combined scan of `file_id` is running. Reactive.
+/// True while the combined scan of `file_id` is running, or Just-Bird on its
+/// own ([`super::find_boxes`]). Reactive.
 pub fn busy(state: AppState, file_id: u64) -> bool {
-    state
+    let finding_boxes = state
         .classifier
-        .combined_stage()
-        .with(|s| s.is_some_and(|(f, _, _)| f == file_id))
-        && state.classifier.run().with(|r| r.is_busy())
+        .run()
+        .with(|r| matches!(r, RunStatus::FindingBoxes { file_id: f, .. } if *f == file_id));
+    finding_boxes
+        || (state
+            .classifier
+            .combined_stage()
+            .with(|s| s.is_some_and(|(f, _, _)| f == file_id))
+            && state.classifier.run().with(|r| r.is_busy()))
 }
 
 /// The list row and box label of the detector's bat calls that are inside
@@ -204,13 +231,13 @@ pub const IN_MODULATED: &str = "Bat calls in modulated signals";
 /// carrier's band
 /// (`noise_scan::modulated_bands`) while that carrier is on: electronic
 /// noise, not a bat. Empty when the detector's results are for another
-/// file. Reactive.
+/// file, or the detector does not run on it ([`detector_runs`]). Reactive.
 pub fn calls_in_modulated(state: AppState, file: u64) -> Vec<bool> {
     let scanned = state
         .call_detection
         .scanned()
         .with(|s| s.as_ref().map(|(id, _)| *id));
-    if scanned != Some(file) {
+    if scanned != Some(file) || !detector_runs(state, file) {
         return Vec::new();
     }
     let rate = state.library.files().with(|fs| {
@@ -252,7 +279,8 @@ pub struct FoundBox {
 /// The boxes the combined scan found on file `file`, in time order: the
 /// bird boxes (as drawn), the call detector's bat call trains (named after
 /// the BattyBirdNET species whose windows cover the train's middle) and bat
-/// calls in no train, and the detector's other detections (noise). Reactive.
+/// calls in no train, and the detector's other detections (noise), where the
+/// detector runs ([`detector_runs`]). Reactive.
 pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
     use crate::canvas::box_class::{call_class, BoxClass};
     let mut out = Vec::new();
@@ -280,7 +308,7 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
         .call_detection
         .scanned()
         .with(|s| s.as_ref().map(|(id, _)| *id));
-    if scanned == Some(file) {
+    if scanned == Some(file) && detector_runs(state, file) {
         // BattyBirdNET's species stretches, to name the trains.
         let min = super::min_confidence(state, Method::Bats);
         let named: Vec<(f64, f64, String, Option<String>)> = state.classifier.results().with(|m| {

@@ -130,6 +130,7 @@ fn analyse_pass(
             source_rate: rate,
             offsets,
             boxes: false,
+            boxes_only: false,
         },
         Attached::default(),
         &mut out,
@@ -420,6 +421,7 @@ fn bats_refuse_low_sample_rate() {
             source_rate: 48_000,
             offsets: Vec::new(),
             boxes: false,
+            boxes_only: false,
         },
         Attached::default(),
         &mut out,
@@ -1104,6 +1106,7 @@ fn birdbox_boxes_match_birdbox_cli_on_gentoo_penguins() {
             source_rate: rate,
             offsets: Vec::new(),
             boxes: true,
+            boxes_only: false,
         },
         Attached::default(),
         &mut sink,
@@ -1166,4 +1169,77 @@ fn birdbox_boxes_match_birdbox_cli_on_gentoo_penguins() {
         assert!(i > 0.75, "{g:?} vs {w:?}: IoU {i:.3}");
         assert!((g.max_conf - w[5]).abs() < 0.01, "{g:?} vs {w:?}");
     }
+}
+
+/// BirdBox's Just-Bird alone (`boxes_only`), without BirdNET+ V3.0 loaded:
+/// the same window boxes as the run beside V3.0 above, and no windows scored.
+#[test]
+fn birdbox_runs_alone_without_birdnet_v3() {
+    let (Some(model), Some(audio)) = (
+        std::env::var_os("BIRDBOX_MODEL").map(PathBuf::from),
+        std::env::var_os("BIRDBOX_AUDIO").map(PathBuf::from),
+    ) else {
+        eprintln!("BIRDBOX_MODEL or BIRDBOX_AUDIO not set; skipped");
+        return;
+    };
+    let mut s = Session::new();
+    load_part(&mut s, ModelPart::JustBird, &model);
+    let (samples, rate) = load(&audio, 1e9);
+    let mut raw = 0;
+    let mut windows = 0;
+    let mut done = None;
+    let mut finished = false;
+    let mut errors = Vec::new();
+    let mut sink = |m: FromWorker, _: Option<&[f32]>| match m {
+        FromWorker::Boxes { boxes, .. } => raw += boxes.len(),
+        FromWorker::Window { .. } => windows += 1,
+        FromWorker::BoxesDone {
+            windows, samples, ..
+        } => done = Some((windows, samples)),
+        FromWorker::Done { .. } => finished = true,
+        FromWorker::Error { error, .. } => errors.push(error.to_string()),
+        _ => {}
+    };
+    s.handle(
+        ToWorker::Start {
+            run: 1,
+            method: Method::BirdNetV3,
+            source_rate: rate,
+            offsets: Vec::new(),
+            boxes: true,
+            boxes_only: true,
+        },
+        Attached::default(),
+        &mut sink,
+        &|| 0.0,
+    );
+    for (seq, piece) in samples.chunks(rate as usize).enumerate() {
+        s.handle(
+            ToWorker::Chunk {
+                run: 1,
+                seq: seq as u32,
+            },
+            Attached {
+                samples: Some(piece.to_vec()),
+                ..Default::default()
+            },
+            &mut sink,
+            &|| 0.0,
+        );
+    }
+    s.handle(
+        ToWorker::Finish { run: 1 },
+        Attached::default(),
+        &mut sink,
+        &|| 0.0,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(finished, "Done");
+    assert_eq!(windows, 0);
+    let (box_windows, n) = done.expect("BoxesDone");
+    assert_eq!(n as usize, samples.len());
+    assert_eq!(box_windows, 31);
+    // Before the merge that keeps boxes inside the audio: at least the 76
+    // the run beside V3.0 keeps after it.
+    assert!(raw >= 76, "{raw} window boxes");
 }

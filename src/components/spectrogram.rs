@@ -1319,7 +1319,7 @@ pub fn Spectrogram() -> impl IntoView {
                             bird_box_focus,
                             bb::UNNAMED,
                             &bb::card_first,
-                            bb::CARD_NONE,
+                            bb::card_none(state),
                             min_freq,
                             max_freq,
                             scroll,

@@ -149,6 +149,28 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
     text
 }
 
+/// Stop a search of file `file_id` and drop its results, if there are any.
+/// A later search (the in-built method's) starts again.
+fn drop_search(state: AppState, file_id: u64) {
+    let of_file = |k: &Option<(u64, _)>| k.as_ref().is_some_and(|(id, _)| *id == file_id);
+    let scanned = state.call_detection.scanned().with_untracked(of_file);
+    let scanning = state.call_detection.scanning().with_untracked(of_file);
+    if !scanned && !scanning {
+        return;
+    }
+    // A newer generation makes a search still going stop without writing.
+    state
+        .call_detection
+        .scan_generation()
+        .update(|g| *g = g.wrapping_add(1));
+    state.call_detection.scanning().set(None);
+    state.call_detection.scanned().set(None);
+    state.call_detection.detected().set(Vec::new());
+    state.call_detection.trains().set(Vec::new());
+    state.call_detection.selected_index().set(None);
+    state.call_detection.hovered_index().set(None);
+}
+
 /// Search the current file for calls, unless the results for this file and
 /// these settings are already there or on their way.
 fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
@@ -363,8 +385,17 @@ fn search_when_open(state: AppState, after_analyse: bool) {
         let Some(file_id) = state.current_file_id_tracked() else {
             return;
         };
-        if after_analyse && !crate::classifier::combined::wanted(state, file_id) {
-            return;
+        if after_analyse {
+            // Birds and bats leaves ordinary-rate recordings to the models,
+            // and drops the in-built method's results for them, which would
+            // otherwise still be listed and drawn.
+            if !crate::classifier::combined::detector_runs(state, file_id) {
+                drop_search(state, file_id);
+                return;
+            }
+            if !crate::classifier::combined::wanted(state, file_id) {
+                return;
+            }
         }
         let params = state.call_detection_params();
         let key = Some((file_id, search_key(&params)));

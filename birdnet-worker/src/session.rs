@@ -39,6 +39,9 @@ struct Run {
     windower: Windower,
     /// The bird box detector's images, when the run asked for boxes.
     boxes: Option<birdbox::BoxStream>,
+    /// False when only the bird box detector runs: the windows are cut (the
+    /// detector's 32 kHz audio comes from the windower) but not scored.
+    score: bool,
 }
 
 /// The model that takes the audio.
@@ -175,6 +178,7 @@ impl Session {
                 source_rate,
                 offsets,
                 boxes,
+                boxes_only,
             } => {
                 self.run = None;
                 if let Some(min) = method.min_source_rate() {
@@ -202,6 +206,16 @@ impl Session {
                 // Boxes come with the windows end to end of BirdNET+ V3.0, whose
                 // audio is the box detector's: 32 kHz, in the same order.
                 let boxes = boxes && method == Method::BirdNetV3 && offsets.iter().all(|&o| o == 0);
+                if boxes_only && !boxes {
+                    out.send(
+                        inference_error(
+                            run,
+                            "a run of boxes only needs BirdNET+ V3.0's windows end to end".into(),
+                        ),
+                        None,
+                    );
+                    return;
+                }
                 if boxes && self.boxer.is_none() {
                     out.send(
                         inference_error(run, "the bird box model is not loaded".into()),
@@ -215,6 +229,7 @@ impl Session {
                     method,
                     windower: if boxes { windower.tap() } else { windower },
                     boxes: boxes.then(birdbox::BoxStream::new),
+                    score: !boxes_only,
                 });
             }
             ToWorker::Chunk { run, seq } => {
@@ -581,7 +596,7 @@ impl Session {
     /// Run the models on `windows` and send each result. Returns false (and ends
     /// the run) after an error.
     fn score_windows(&mut self, run: u32, windows: Vec<Window>, out: &mut dyn Outbox) -> bool {
-        if windows.is_empty() {
+        if windows.is_empty() || self.run.as_ref().is_some_and(|r| !r.score) {
             return true;
         }
         let method = self

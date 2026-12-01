@@ -41,6 +41,26 @@ pub const LIST_MAX: usize = 5;
 pub const UNNAMED: &str = "Bird sp.";
 /// The card of a box whose windows score no bird from [`LIST_FROM`].
 pub const CARD_NONE: &str = "No bird species scored 0.05 or more";
+/// The card of a box in a file BirdNET+ V3.0 has not scored yet.
+pub const CARD_NOT_NAMED: &str = "Analyse to name this bird";
+
+/// The card text for a box no species is named for: [`CARD_NOT_NAMED`]
+/// before BirdNET+ V3.0 has scored the current file, else [`CARD_NONE`].
+pub fn card_none(state: crate::state::AppState) -> &'static str {
+    use crate::state::ClassifierStateStoreFields;
+    use leptos::prelude::*;
+    let scored = state.current_file_id().is_some_and(|file| {
+        state.classifier.results().with_untracked(|m| {
+            m.get(&(file, super::Method::BirdNetV3))
+                .is_some_and(|r| r.analysed_windows() > 0)
+        })
+    });
+    if scored {
+        CARD_NONE
+    } else {
+        CARD_NOT_NAMED
+    }
+}
 
 /// The first line of a box's card: Just-Bird's confidence for it.
 pub fn card_first(confidence: f32) -> String {
@@ -348,6 +368,25 @@ pub fn found_for(state: crate::state::AppState, file: u64) -> bool {
         .classifier
         .boxes()
         .with(|m| m.get(&file).is_some_and(|b| Some(b.source_rate) == rate))
+}
+
+/// True when file `file` has bird boxes from a run over the whole recording
+/// at its present sample rate: an Analyse, or Just-Bird on its own
+/// (`super::find_boxes`), that was not stopped. Reactive.
+pub fn complete_for(state: crate::state::AppState, file: u64) -> bool {
+    use crate::state::store_fields::*;
+    use crate::state::ClassifierStateStoreFields;
+    use leptos::prelude::*;
+    let rate = state.library.files().with(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file)
+            .map(|f| f.audio.sample_rate)
+    });
+    state.classifier.boxes().with(|m| {
+        m.get(&file)
+            .is_some_and(|b| Some(b.source_rate) == rate && b.complete())
+    })
 }
 
 /// The boxes drawn last ([`drawn`]), without tracking.

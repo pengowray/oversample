@@ -645,6 +645,9 @@ pub enum ToWorker {
     /// With `boxes` (BirdNET+ V3.0 and the windows end to end only), the
     /// bird box detector in the boxes slot also runs on the audio, and
     /// answers `Boxes` for each of its windows and `BoxesDone` before `Done`.
+    /// With `boxes_only` as well, only the bird box detector runs: BirdNET+
+    /// V3.0 need not be loaded, no `Window` is sent, and `Done` counts the
+    /// windows that were cut but not scored.
     Start {
         run: u32,
         method: Method,
@@ -653,6 +656,8 @@ pub enum ToWorker {
         offsets: Vec<u32>,
         #[serde(default)]
         boxes: bool,
+        #[serde(default)]
+        boxes_only: bool,
     },
     /// The next piece of source-rate mono audio, in [`attach::SAMPLES`].
     /// Answered by `ChunkDone` after the windows it completed.
@@ -976,7 +981,10 @@ mod tests {
         let msg: ToWorker =
             serde_json::from_str(r#"{"cmd":"Start","run":1,"method":"Perch","source_rate":48000}"#)
                 .unwrap();
-        assert!(matches!(msg, ToWorker::Start { offsets, boxes: false, .. } if offsets.is_empty()));
+        assert!(matches!(
+            msg,
+            ToWorker::Start { offsets, boxes: false, boxes_only: false, .. } if offsets.is_empty()
+        ));
     }
 
     #[test]

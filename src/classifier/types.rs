@@ -46,6 +46,13 @@ pub enum RunStatus {
         /// step picked does not give them.
         naming_boxes: bool,
     },
+    /// BirdBox's Just-Bird finding bird boxes on its own, without BirdNET+
+    /// V3.0's scores (`crate::classifier::find_boxes`). `fraction` is the
+    /// share of the recording done, `None` while the model loads.
+    FindingBoxes {
+        file_id: u64,
+        fraction: Option<f64>,
+    },
     /// Scoring stored BattyBirdNET embeddings with another region's head, or
     /// with all of them.
     Rescoring {
@@ -70,6 +77,7 @@ impl RunStatus {
             self,
             RunStatus::LoadingModel { .. }
                 | RunStatus::Running { .. }
+                | RunStatus::FindingBoxes { .. }
                 | RunStatus::Rescoring { .. }
         )
     }

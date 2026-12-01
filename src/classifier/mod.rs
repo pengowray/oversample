@@ -587,6 +587,32 @@ pub fn finds_boxes_for(state: AppState, file_id: u64) -> bool {
     })
 }
 
+/// What an Analyse with BirdNET+ V3.0 does about bird boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BirdBoxes {
+    /// No bird boxes.
+    None,
+    /// Just-Bird finds the boxes, and the run adds BirdNET+ V3.0's windows on
+    /// the 1.5 s grid that name them.
+    Find,
+    /// The file has every box already (from [`find_boxes`]): the run only
+    /// adds the windows that name them.
+    Name,
+}
+
+impl BirdBoxes {
+    /// [`BirdBoxes::Find`] or [`BirdBoxes::Name`] when `wanted`, by whether
+    /// file `file_id` has its boxes from a whole run at its present sample
+    /// rate ([`boxes::complete_for`]).
+    pub fn for_file(state: AppState, file_id: u64, wanted: bool) -> BirdBoxes {
+        match wanted {
+            false => BirdBoxes::None,
+            true if untrack(|| boxes::complete_for(state, file_id)) => BirdBoxes::Name,
+            true => BirdBoxes::Find,
+        }
+    }
+}
+
 /// Every file an Analyse of `file_id` with `choice` needs: the choice's,
 /// and the bird box model when it finds boxes.
 pub fn run_files(state: AppState, file_id: u64, choice: ModelChoice) -> Vec<&'static ModelFile> {
@@ -636,7 +662,7 @@ pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
         .classifier
         .run()
         .set(RunStatus::LoadingModel { file_id, method });
-    let boxes = finds_boxes(state, file_id, choice);
+    let boxes = BirdBoxes::for_file(state, file_id, finds_boxes(state, file_id, choice));
     spawn_local(async move {
         let res = run_task(state, generation, file_id, choice, step_secs, boxes).await;
         if !is_latest(state, generation) {
@@ -658,16 +684,19 @@ pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
 }
 
 /// One Analyse of `file_id` with `choice`. With `boxes` (BirdNET+ V3.0
-/// only), Just-Bird also finds bird boxes; the caller decides, so the
-/// combined scan can find them whatever "Find bird boxes" is set to.
+/// only), Just-Bird also finds bird boxes, or the boxes found already are
+/// named; the caller decides, so the combined scan can find them whatever
+/// "Find bird boxes" is set to.
 async fn run_task(
     state: AppState,
     generation: u32,
     file_id: u64,
     choice: ModelChoice,
     step_secs: f64,
-    boxes: bool,
+    boxes: BirdBoxes,
 ) -> Result<(), Stopped> {
+    let finds = boxes == BirdBoxes::Find;
+    let names = boxes != BirdBoxes::None;
     let method = choice.method();
     let file = state.library.files().with_untracked(|files| {
         files
@@ -682,7 +711,7 @@ async fn run_task(
         }
     }
     let mut needed = choice.files();
-    if boxes {
+    if finds {
         needed.push(&catalog::JUST_BIRD);
     }
     for f in needed {
@@ -720,7 +749,7 @@ async fn run_task(
         ModelChoice::BirdNetV3 => {
             let labels = birdnet_v3_labels().await?;
             worker::ensure_model(&catalog::BIRDNET_V3).await?;
-            if boxes {
+            if finds {
                 worker::ensure_model(&catalog::JUST_BIRD).await?;
             }
             (None, labels)
@@ -743,7 +772,7 @@ async fn run_task(
     // windows end to end, so the boxes have names soon. It leaves the step
     // the results report as it was.
     let grid = (oversample_ipc::classifier::boxes::CLIP_HOP_S * model_rate) as u32;
-    let naming_pass = boxes && !passes.iter().any(|p| p.offsets.contains(&grid));
+    let naming_pass = names && !passes.iter().any(|p| p.offsets.contains(&grid));
     if naming_pass {
         passes.insert(
             1,
@@ -779,7 +808,7 @@ async fn run_task(
     state.classifier.embeddings().update(|m| {
         m.insert(key, kept_embeddings);
     });
-    if boxes {
+    if finds {
         state.classifier.boxes().update(|m| {
             m.insert(file_id, boxes::BoxRun::new(rate));
         });
@@ -801,7 +830,12 @@ async fn run_task(
             refining,
             naming_boxes,
         });
-        worker::start(run_id, key, rate, pass.offsets.clone(), boxes && p == 0)?;
+        let box_pass = if finds && p == 0 {
+            worker::BoxPass::WithScores
+        } else {
+            worker::BoxPass::None
+        };
+        worker::start(run_id, key, rate, pass.offsets.clone(), box_pass)?;
         // About two windows per piece, as for the windows end to end, so a
         // Stop never waits behind many slow windows.
         let piece_secs = WINDOWS_PER_PIECE * method.window_secs() / pass.offsets.len() as f64;
@@ -832,6 +866,71 @@ async fn run_task(
         }
     });
     Ok(())
+}
+
+/// Find the bird boxes of file `file_id` (the current file) with BirdBox's
+/// Just-Bird alone: no BirdNET+ V3.0 scores, so the boxes have no names
+/// until an Analyse. Runs only when the box model is on this device, and
+/// never downloads. Cancels any other run; Stop ends it as any run. The
+/// status is [`RunStatus::FindingBoxes`] while it runs, then `Idle`.
+pub fn find_boxes(state: AppState, file_id: u64) {
+    cancel(state);
+    let generation = next_generation(state);
+    state.classifier.run().set(RunStatus::FindingBoxes {
+        file_id,
+        fraction: None,
+    });
+    spawn_local(async move {
+        let res = find_boxes_task(state, generation, file_id).await;
+        if !is_latest(state, generation) {
+            return;
+        }
+        if let Err(Stopped::Failed(e)) = &res {
+            log::warn!("bird boxes of file {file_id}: {e}");
+        }
+        state.classifier.run().set(RunStatus::Idle);
+    });
+}
+
+async fn find_boxes_task(state: AppState, generation: u32, file_id: u64) -> Result<(), Stopped> {
+    let method = Method::BirdNetV3;
+    let file = state.library.files().with_untracked(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file_id)
+            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
+    });
+    let (source, rate) = file.ok_or(ClassifierError::FileNotFound)?;
+    if !store::is_downloaded(&catalog::JUST_BIRD).await {
+        return Err(ClassifierError::NotDownloaded {
+            file: catalog::JUST_BIRD.id.to_string(),
+        }
+        .into());
+    }
+    worker::ensure_family(method.family());
+    worker::ensure_started(state).await?;
+    worker::ensure_model(&catalog::JUST_BIRD).await?;
+    if !is_latest(state, generation) {
+        return Err(Stopped::Superseded);
+    }
+    state.classifier.boxes().update(|m| {
+        m.insert(file_id, boxes::BoxRun::new(rate));
+    });
+    let progress = |fraction| {
+        state.classifier.run().set(RunStatus::FindingBoxes {
+            file_id,
+            fraction: Some(fraction),
+        })
+    };
+    progress(0.0);
+    let run_id = generation;
+    worker::start(run_id, (file_id, method), rate, vec![0], worker::BoxPass::Only)?;
+    let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
+    let piece = ((piece_secs * rate as f64) as u64).max(4096);
+    stream_pass(
+        state, generation, file_id, &*source, run_id, piece, progress,
+    )
+    .await
 }
 
 /// Send the whole recording to the worker for one pass that

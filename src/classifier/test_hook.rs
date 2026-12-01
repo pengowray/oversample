@@ -3,6 +3,9 @@
 //! [`super`], so it starts nothing the panel couldn't.
 //!
 //! - `refresh()`, `download(choice)`, `deleteAll()`
+//! - `downloadFile(id)`: download one catalog file by its id, such as
+//!   BirdBox's `"birdbox-just-bird-v2.1.0-demo-fp16.onnx"`; false for an
+//!   unknown id
 //! - `run(choice)`: analyse the current file
 //! - `seed(json)`: made-up results for the current file (see [`seed`])
 //! - `rescore(region)`, `cancel()`, `unload()`
@@ -79,6 +82,9 @@ fn run_text(s: &RunStatus) -> String {
                 "Running {file_id} {} {fraction:.3}{pass}",
                 method_name(*method)
             )
+        }
+        RunStatus::FindingBoxes { file_id, fraction } => {
+            format!("FindingBoxes {file_id} {:.3}", fraction.unwrap_or(0.0))
         }
         RunStatus::Rescoring { file_id, scope } => {
             format!("Rescoring {file_id} {}", scope.stem())
@@ -327,6 +333,19 @@ pub fn install(state: AppState) {
                 true
             }
             None => false,
+        })
+        .into_js_value(),
+    );
+    set(
+        "downloadFile",
+        Closure::<dyn Fn(String) -> bool>::new(move |id: String| {
+            let Some(f) = catalog::all_files().find(|f| f.id == id) else {
+                return false;
+            };
+            spawn_local(async move {
+                let _ = ensure_files(state, vec![f]).await;
+            });
+            true
         })
         .into_js_value(),
     );

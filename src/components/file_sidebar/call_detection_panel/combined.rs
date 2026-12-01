@@ -7,7 +7,7 @@
 //! method drop-down afterwards shows the same results in full (rows above
 //! the spectrogram, every window, annotations).
 
-use super::classifier_section::{combined_status, mb, model_files};
+use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
 use super::model_line::model_line;
 use super::parts::{in_force_line, section_head, settings_button};
 use super::{count, event_target_checked, search_when_open};
@@ -126,12 +126,12 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     }
     out.extend(birds);
 
-    // The call detector: bat calls, and noise by kind.
+    // The call detector: bat calls, and noise by kind (only from 96 kHz).
     let scanned = state
         .call_detection
         .scanned()
         .with(|s| s.as_ref().map(|(id, _)| *id));
-    if scanned == Some(file) {
+    if scanned == Some(file) && combined::detector_runs(state, file) {
         let digital = combined::calls_in_modulated(state, file);
         state.call_detection.detected().with(|calls| {
             let mut kinds: Vec<(CallKind, usize, f64, f64)> = Vec::new();
@@ -317,6 +317,52 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     out
 }
 
+thread_local! {
+    /// The files (and sample rates) Just-Bird has started on by itself this
+    /// session: a run the user stopped, or that failed, is not started again.
+    static BOXES_ON_OPEN: std::cell::RefCell<std::collections::HashSet<(u64, u32)>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// While the tab is open, find the current file's bird boxes with Just-Bird
+/// alone (`classifier::find_boxes`), once per file and sample rate: when its
+/// model is on this device, bird boxes apply to the file, the file is at most
+/// [`AUTO_ANALYSE_MAX_SECS`] long, it has no boxes yet and nothing else is
+/// running. Nothing is downloaded, and no other model runs.
+fn boxes_when_open(state: AppState) {
+    use crate::state::RightSidebarTab;
+    Effect::new(move |_| {
+        if state.panels.right_tab().get() != RightSidebarTab::CallDetection {
+            return;
+        }
+        let Some(file) = state.current_file_id_tracked() else {
+            return;
+        };
+        let info = state.library.files().with(|fs| {
+            fs.iter()
+                .find(|f| f.id == file)
+                .map(|f| (f.audio.sample_rate, f.audio.duration_secs, boxes::applies_to(f)))
+        });
+        let Some((rate, secs, true)) = info else {
+            return;
+        };
+        let stored = state.classifier.downloads().with(|m| {
+            m.get(classifier::catalog::JUST_BIRD.id) == Some(&DownloadStatus::Downloaded)
+        });
+        if !stored
+            || secs > AUTO_ANALYSE_MAX_SECS
+            || state.classifier.run().with(|r| r.is_busy())
+            || boxes::found_for(state, file)
+        {
+            return;
+        }
+        if !BOXES_ON_OPEN.with(|b| b.borrow_mut().insert((file, rate))) {
+            return;
+        }
+        classifier::find_boxes(state, file);
+    });
+}
+
 fn swatch_view(s: Swatch) -> impl IntoView {
     use crate::canvas::spectrogram_renderer::species_colour;
     match s {
@@ -350,6 +396,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
     classifier::noise_scan::scan_when_shown(state);
     classifier::sound_boxes::measure_when_shown(state);
     classifier::refresh_downloads(state);
+    boxes_when_open(state);
     let settings_open = RwSignal::new(false);
     let current_file = Memo::new(move |_| state.current_file_id_tracked());
     let files = Memo::new(move |_| {
@@ -411,6 +458,16 @@ pub(super) fn CombinedSection() -> impl IntoView {
             };
             let total: u64 = files.get().iter().map(|f| f.size).sum();
             let (text, pct) = match (downloading, &run, stage) {
+                // Just-Bird on its own, started by opening the tab.
+                (None, RunStatus::FindingBoxes { fraction, .. }, _) => match fraction {
+                    Some(f) => (
+                        format!("Finding bird sound boxes: {:.0}%", (f * 100.0).floor()),
+                        Some(f * 100.0),
+                    ),
+                    // While the model loads: as short as the line with a
+                    // percentage, so the row keeps its height.
+                    None => ("Finding bird sound boxes\u{2026}".to_string(), None),
+                },
                 (Some(fr), _, _) => (
                     format!(
                         "Downloading models: {:.0} of {}",
@@ -516,10 +573,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
         }
     };
 
-    // The models it uses on this file.
+    // The models it uses on this file: the call detector from 96 kHz.
     let facts = move || {
-        let mut f = vec!["Bat call detector".to_string()];
+        let mut f = Vec::new();
         if let Some(file) = current_file.get() {
+            if combined::detector_runs(state, file) {
+                f.push("Bat call detector".to_string());
+            }
             for s in combined::stages(state, file) {
                 let name = s.choice.method().info().name;
                 f.push(if s.boxes {
@@ -567,6 +627,30 @@ pub(super) fn CombinedSection() -> impl IntoView {
         } else {
             count(species, "species", "species")
         }
+    };
+    // Bird boxes from Just-Bird on its own, and no Analyse yet: what an
+    // Analyse adds to the list.
+    let analyse_adds = move || {
+        let file = current_file.get()?;
+        let named = state
+            .classifier
+            .results()
+            .with(|m| m.contains_key(&(file, Method::BirdNetV3)));
+        // Not while Just-Bird runs (Stop is shown in place of Analyse), and
+        // not once Analyse was pressed, even if it stopped or failed.
+        let asked = state
+            .call_detection
+            .combined_asked()
+            .with(|a| a.contains(&file));
+        if busy() || asked || analysed.get() || named || !boxes::found_for(state, file) {
+            return None;
+        }
+        let text = if combined::detector_runs(state, file) {
+            "Analyse to name the birds and find bats and other animals."
+        } else {
+            "Analyse to name the birds and find other animals."
+        };
+        Some(view! { <div class="cd-notes"><div class="detection-status-note">{text}</div></div> })
     };
     let list = move || {
         let rows = all_rows.get();
@@ -667,6 +751,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             <div class="cd-section cd-recording">
                 {section_head("In this recording", head_fact, || "Named species".to_string())}
                 {list}
+                {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>
             {super::combined_annotate::annotate_fold(state, current_file)}
             {models}
