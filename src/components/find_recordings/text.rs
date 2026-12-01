@@ -2,7 +2,8 @@
 
 use crate::fetch_progress::Progress;
 use crate::search_client::{
-    self as search, RecSort, RecordingItem, SearchError, GROUPS, RETIRED_GROUPS,
+    self as search, AdminItem, AdminList, RecSort, RecordingItem, SearchError, GROUPS,
+    RETIRED_GROUPS,
 };
 
 use super::load::{LoadStage, LoadStatus};
@@ -156,6 +157,97 @@ pub(super) const HIDDEN_LIST_FAILED: &str = "Could not list hidden recordings: {
 pub(super) const HIDDEN_ON_BY: &str = "Hidden {date} by {who}";
 pub(super) const HIDDEN_ON: &str = "Hidden {date}";
 pub(super) const HIDDEN_BY: &str = "Hidden by {who}";
+/// The left pane's rows and the right pane's headings of the two lists for finding
+/// recordings to hide.
+pub(super) const LIKELY_TALKING: &str = "Likely talking";
+pub(super) const SILENT: &str = "Silent";
+/// Under the headings: "12 recordings, most speech first". The server lists 500 at most.
+pub(super) const TALKING_COUNT: &str = "{count}, most speech first";
+pub(super) const TALKING_COUNT_CAPPED: &str = "The {count} recordings with the most speech";
+pub(super) const SILENT_COUNT: &str = "{count}, quietest first";
+pub(super) const SILENT_COUNT_CAPPED: &str = "The {count} quietest recordings";
+pub(super) const REVIEW_NONE: &str = "No recordings in this list.";
+/// {list} is the heading: "Likely talking" or "Silent".
+pub(super) const REVIEW_LIST_FAILED: &str = "Could not load the {list} list: {reason}";
+/// Before "Hide from search" on a row of Likely talking.
+pub(super) const SPEECH_SHARE: &str = "Speech in {percent}% of the clip";
+/// Before "Hide from search" on a row of Silent: every sample is silent, or the
+/// recording is very quiet.
+pub(super) const LEVEL_NONE: &str = "No sound";
+pub(super) const LEVEL_QUIET: &str = "Very quiet";
+
+/// An admin list's row label and heading.
+pub(super) fn list_title(list: AdminList) -> &'static str {
+    match list {
+        AdminList::Hidden => HIDDEN_RECORDINGS,
+        AdminList::Talking => LIKELY_TALKING,
+        AdminList::Silent => SILENT,
+    }
+}
+
+/// The line under an admin list's heading: "12 recordings, most speech first", or
+/// "The 500 quietest recordings" when the server sent as many as it lists. None while
+/// the list is loading, failed or empty.
+pub(super) fn list_count_line(list: AdminList, n: usize, capped: bool) -> Option<String> {
+    if n == 0 {
+        return None;
+    }
+    let n = n as u64;
+    let (count, count_capped) = match list {
+        AdminList::Hidden => (HIDDEN_COUNT, HIDDEN_COUNT_CAPPED),
+        AdminList::Talking => (TALKING_COUNT, TALKING_COUNT_CAPPED),
+        AdminList::Silent => (SILENT_COUNT, SILENT_COUNT_CAPPED),
+    };
+    Some(if capped {
+        fill(count_capped, &[("count", &with_commas(n))])
+    } else {
+        fill(count, &[("count", &plural(n, "recording", "recordings"))])
+    })
+}
+
+/// What an admin list says when it is empty.
+pub(super) fn list_none(list: AdminList) -> &'static str {
+    match list {
+        AdminList::Hidden => HIDDEN_NONE,
+        AdminList::Talking | AdminList::Silent => REVIEW_NONE,
+    }
+}
+
+/// Why an admin list could not be listed.
+pub(super) fn list_failed(list: AdminList, reason: &str) -> String {
+    match list {
+        AdminList::Hidden => fill(HIDDEN_LIST_FAILED, &[("reason", reason)]),
+        AdminList::Talking | AdminList::Silent => fill(
+            REVIEW_LIST_FAILED,
+            &[("list", list_title(list)), ("reason", reason)],
+        ),
+    }
+}
+
+/// The measure a review list is sorted by, for one recording: "Speech in 90% of the
+/// clip", "No sound", "Very quiet". Empty when the server sent none.
+pub(super) fn review_measure(list: AdminList, h: &AdminItem) -> String {
+    match list {
+        AdminList::Talking => match h.speech.filter(|s| s.is_finite() && *s > 0.0) {
+            Some(s) => {
+                let pct = (s.min(1.0) * 100.0).round() as u32;
+                let pct = if pct == 0 {
+                    "<1".to_string()
+                } else {
+                    pct.to_string()
+                };
+                fill(SPEECH_SHARE, &[("percent", &pct)])
+            }
+            None => String::new(),
+        },
+        AdminList::Silent => match h.level.as_deref() {
+            Some("none") => LEVEL_NONE.into(),
+            Some("quiet") => LEVEL_QUIET.into(),
+            _ => String::new(),
+        },
+        AdminList::Hidden => String::new(),
+    }
+}
 
 /// A recordings order in a saved search's name: "Newest first".
 pub(super) fn sort_name(sort: RecSort) -> &'static str {
@@ -467,6 +559,57 @@ mod tests {
                 "{licence}"
             );
         }
+    }
+
+    #[test]
+    fn admin_list_lines() {
+        let item = |json: serde_json::Value| -> AdminItem {
+            let mut v = serde_json::json!({
+                "id": "xc:1", "source": "xc", "gen": "Homo", "sp": "sapiens", "en": "",
+                "audio_url": "a",
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(json.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let talk = |s: f64| {
+            review_measure(
+                AdminList::Talking,
+                &item(serde_json::json!({ "speech": s })),
+            )
+        };
+        assert_eq!(talk(0.9), "Speech in 90% of the clip");
+        assert_eq!(talk(1.0), "Speech in 100% of the clip");
+        assert_eq!(talk(0.004), "Speech in <1% of the clip");
+        assert_eq!(talk(0.0), "");
+        let silent = |level: serde_json::Value| {
+            review_measure(
+                AdminList::Silent,
+                &item(serde_json::json!({ "level": level })),
+            )
+        };
+        assert_eq!(silent("none".into()), "No sound");
+        assert_eq!(silent("quiet".into()), "Very quiet");
+        assert_eq!(silent(serde_json::Value::Null), "");
+
+        assert_eq!(
+            list_count_line(AdminList::Talking, 12, false).unwrap(),
+            "12 recordings, most speech first"
+        );
+        assert_eq!(
+            list_count_line(AdminList::Silent, 1, false).unwrap(),
+            "1 recording, quietest first"
+        );
+        assert_eq!(
+            list_count_line(AdminList::Silent, 500, true).unwrap(),
+            "The 500 quietest recordings"
+        );
+        assert_eq!(list_count_line(AdminList::Hidden, 0, false), None);
+        assert_eq!(
+            list_failed(AdminList::Talking, "HTTP 500"),
+            "Could not load the Likely talking list: HTTP 500"
+        );
     }
 
     #[test]

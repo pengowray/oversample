@@ -8,7 +8,8 @@ use leptos::html;
 use leptos::prelude::*;
 
 use crate::search_client::{
-    CountryCount, Facets, Filter, RecSort, RecordingItem, SpeciesHit, SpeciesSort,
+    AdminItem, AdminList, CountryCount, Facets, Filter, RecSort, RecordingItem, SpeciesHit,
+    SpeciesSort,
 };
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -38,29 +39,99 @@ pub(super) enum Selected {
     Soundscapes,
     All,
     Species(SpeciesHit),
-    /// Site admins only: the recordings hidden from the listings (`admin.rs`).
-    Hidden,
+    /// Site admins only: Hidden recordings, Likely talking or Silent (`admin.rs`).
+    Admin(AdminList),
 }
 
 impl Selected {
     /// The `species` parameter of the recordings request: None lists every species.
-    /// Hidden makes no recordings request.
+    /// The admin lists make no recordings request.
     pub fn species_key(&self) -> Option<String> {
         match self {
             Selected::Soundscapes => Some(SOUNDSCAPES_KEY.to_string()),
-            Selected::All | Selected::Hidden => None,
+            Selected::All | Selected::Admin(_) => None,
             Selected::Species(hit) => Some(hit.key.clone()),
+        }
+    }
+
+    /// The admin list shown, if one is.
+    pub fn admin_list(&self) -> Option<AdminList> {
+        match self {
+            Selected::Admin(list) => Some(*list),
+            _ => None,
         }
     }
 }
 
-/// The Hidden recordings list (site admins only).
+/// An admin list's state (site admins only).
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum HiddenList {
+pub(super) enum ListState {
+    /// Asked for, with no answer yet; or asked again on opening the list.
     Loading,
-    Loaded(Vec<crate::search_client::HiddenItem>),
+    Loaded {
+        items: Vec<AdminItem>,
+        /// The server sent as many as it lists, so there may be more. Kept from the
+        /// answer, since rows hidden or put back here leave the list.
+        capped: bool,
+    },
     /// Why it could not be listed.
     Failed(String),
+    /// The server does not have this list (one older than the list): its row is not
+    /// shown.
+    Missing,
+}
+
+impl ListState {
+    /// The count on the list's row in the left pane: nothing until the list has
+    /// arrived, and "500+" when the server sent as many as it lists.
+    pub fn row_count(&self) -> Option<String> {
+        match self {
+            ListState::Loaded { items, capped } => Some(if *capped {
+                format!("{}+", items.len())
+            } else {
+                items.len().to_string()
+            }),
+            _ => None,
+        }
+    }
+
+    /// Takes a recording out of the list; true if it was there.
+    pub fn remove(&mut self, id: &str) -> bool {
+        match self {
+            ListState::Loaded { items, .. } => {
+                let before = items.len();
+                items.retain(|i| i.item.id != id);
+                items.len() < before
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The three admin lists.
+#[derive(Clone, Copy)]
+pub(super) struct AdminLists {
+    pub hidden: RwSignal<ListState>,
+    pub talking: RwSignal<ListState>,
+    pub silent: RwSignal<ListState>,
+}
+
+impl AdminLists {
+    pub fn new() -> Self {
+        AdminLists {
+            hidden: RwSignal::new(ListState::Loading),
+            talking: RwSignal::new(ListState::Loading),
+            silent: RwSignal::new(ListState::Loading),
+        }
+    }
+
+    pub fn get(self, list: AdminList) -> RwSignal<ListState> {
+        match list {
+            AdminList::Hidden => self.hidden,
+            AdminList::Talking => self.talking,
+            AdminList::Silent => self.silent,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,7 +450,7 @@ pub(super) struct Find {
 
     /// The server says the signed-in account is a site admin (`admin.rs`).
     pub admin: RwSignal<bool>,
-    pub hidden: RwSignal<HiddenList>,
+    pub lists: AdminLists,
     /// Id of the recording being hidden or put back. While it is set, the other hide
     /// buttons are disabled.
     pub admin_busy: RwSignal<Option<String>>,

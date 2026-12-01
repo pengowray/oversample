@@ -45,8 +45,8 @@ impl Find {
             km: self.km.get(),
             whole_country,
             pick: match self.selected.get() {
-                // The hidden list is not a search.
-                Selected::All | Selected::Hidden => SavedPick::All,
+                // The admin lists are not searches.
+                Selected::All | Selected::Admin(_) => SavedPick::All,
                 Selected::Soundscapes => SavedPick::Soundscapes,
                 Selected::Species(h) => SavedPick::Species {
                     species: FavSpecies::from_hit(&h),

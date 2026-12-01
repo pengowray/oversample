@@ -28,7 +28,8 @@
 //! - `load.rs`: Load, for result rows and pasted links.
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
 //!   localStorage; `saved_view.rs`: their stars, buttons and lists.
-//! - `admin.rs`: site admins only: Hide from search, and the Hidden recordings list.
+//! - `admin.rs`: site admins only: Hide from search, and the Hidden recordings, Likely
+//!   talking and Silent lists.
 
 mod admin;
 mod detail_pane;
@@ -58,7 +59,7 @@ use crate::web_util::sleep_ms;
 
 pub use model::open_with_search;
 use model::{
-    detect_link, narrow_screen, near_end, Availability, Find, HiddenList, Memory, NearMode, Pages,
+    detect_link, narrow_screen, near_end, AdminLists, Availability, Find, Memory, NearMode, Pages,
     Selected, MEMORY, NEXT_QUERY,
 };
 use preview::{silence_preview, Preview, PreviewState, SESSION};
@@ -276,7 +277,7 @@ pub fn FindRecordings() -> impl IntoView {
         preview_image: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
         admin: RwSignal::new(false),
-        hidden: RwSignal::new(HiddenList::Loading),
+        lists: AdminLists::new(),
         admin_busy: RwSignal::new(None),
         admin_error: RwSignal::new(None),
         species_el: NodeRef::<html::Div>::new(),
@@ -353,7 +354,7 @@ pub fn FindRecordings() -> impl IntoView {
             species_sort: species_sort.get(),
             // The next opening does not know yet whether the account is an admin.
             selected: match selected.get() {
-                Selected::Hidden => Selected::All,
+                Selected::Admin(_) => Selected::All,
                 s => s,
             },
         };
@@ -467,8 +468,8 @@ pub fn FindRecordings() -> impl IntoView {
         recs.clear();
         recs_loaded.set(false);
         no_rate.set(BTreeMap::new());
-        // The hidden list has its own request (`admin.rs`).
-        if sel == Selected::Hidden {
+        // The admin lists have their own requests (`admin.rs`).
+        if sel.admin_list().is_some() {
             recs.loading.set(false);
             return;
         }

@@ -8671,7 +8671,8 @@ button.toolbar-overflow-btn {
     }
     .find-rec-row:hover .find-admin-hide,
     .find-rec-row:focus-within .find-admin-hide,
-    .find-rec-row .find-admin-hide[aria-busy="true"] {
+    .find-rec-row .find-admin-hide[aria-busy="true"],
+    .find-rec-row .find-admin-hide.find-admin-always:not(:disabled) {
         opacity: 1;
     }
 }
@@ -8685,9 +8686,11 @@ button.toolbar-overflow-btn {
     opacity: 1;
 }
 
-/* On a hidden row, "Hidden … by …" and the button stay together at the line's
-   right end, and wrap to the next line together on a phone. */
-.find-hidden-end {
+/* On a row of an admin list, the list's fact ("Hidden … by …", "Speech in 90% of
+   the clip", "No sound") and the button stay together at the line's right end, and
+   wrap to the next line together on a phone. In Likely talking and Silent, "Hide
+   from search" always shows (find-admin-always above): those lists are for hiding. */
+.find-admin-end {
     margin-left: auto;
     display: inline-flex;
     flex-wrap: wrap;
@@ -8696,7 +8699,7 @@ button.toolbar-overflow-btn {
     gap: 2px 10px;
 }
 
-.find-hidden-end .find-admin-btn {
+.find-admin-end .find-admin-btn {
     margin-left: 0;
 }
 

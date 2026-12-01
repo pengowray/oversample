@@ -2,12 +2,12 @@
 
 use leptos::prelude::*;
 
-use crate::search_client::{self as search, HiddenItem, RecSort, RecordingItem};
+use crate::search_client::{self as search, AdminItem, AdminList, RecSort, RecordingItem};
 use crate::source_site::SourceSite;
 
 use super::admin;
 use super::list_end;
-use super::model::{Availability, Find, HiddenList, NearMode, Selected};
+use super::model::{Availability, Find, ListState, NearMode, Selected};
 use super::text::*;
 
 pub(super) fn detail_pane(find: Find) -> impl IntoView {
@@ -47,7 +47,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
 
     // A column heading that sorts the recordings: the first click gives `first`, a click
     // on the sorted heading gives `second` (the other direction). A list in a `fixed`
-    // order (the hidden recordings) has plain headings.
+    // order (the admin lists) has plain headings.
     let rec_sort_button = move |label: &'static str,
                                 first: RecSort,
                                 second: RecSort,
@@ -73,7 +73,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         }
     };
 
-    // `fixed`: the hidden recordings, listed in the server's order with no distance.
+    // `fixed`: an admin list, in the server's order with no distance.
     let rec_head = move |show_species: bool, fixed: bool| {
         let dist = move || !fixed && near_on();
         view! {
@@ -108,15 +108,17 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         }
     };
 
-    // `hidden`: a row of the hidden recordings, with when it was hidden and "Show in
-    // search again" in place of "Hide from search".
-    let rec_row = move |item: RecordingItem, show_species: bool, hidden: Option<HiddenItem>| {
-        let dist_col = hidden.is_none();
+    // `listed`: a row of an admin list, with the list's fact about the recording and
+    // its action (`admin::list_row_end`) in place of the hover-only "Hide from search".
+    let rec_row = move |item: RecordingItem,
+                        show_species: bool,
+                        listed: Option<(AdminList, AdminItem)>| {
+        let dist_col = listed.is_none();
         let dist_on = move || dist_col && near_on();
         let id = item.id.clone();
         let id_for_btn = id.clone();
-        let admin_action = match &hidden {
-            Some(h) => admin::unhide_action(find, h).into_any(),
+        let admin_action = match &listed {
+            Some((list, h)) => admin::list_row_end(find, *list, h).into_any(),
             None => admin::hide_action(find, id.clone()).into_any(),
         };
         let for_click = item.clone();
@@ -334,46 +336,67 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             .then(|| view! { <p class="xc-loading">"Loading\u{2026}"</p> })
     };
 
-    // Site admins only: the recordings hidden from the listings, newest first.
-    let hidden_list = move || {
-        let list = find.hidden.get();
-        match list {
-            HiddenList::Loading => view! { <p class="xc-loading">"Loading\u{2026}"</p> }.into_any(),
-            HiddenList::Failed(reason) => view! {
+    // Site admins only: an admin list, in the server's order. Its rows are keyed, so
+    // a hide or put back removes one row and leaves the rest.
+    let admin_list = move |list: AdminList| {
+        #[derive(Clone, PartialEq)]
+        enum Shown {
+            Loading,
+            Failed(String),
+            Empty,
+            Rows,
+            Missing,
+        }
+        let state = find.lists.get(list);
+        let shown = Memo::new(move |_| {
+            state.with(|s| match s {
+                ListState::Loading => Shown::Loading,
+                ListState::Failed(r) => Shown::Failed(r.clone()),
+                ListState::Loaded { items, .. } if items.is_empty() => Shown::Empty,
+                ListState::Loaded { .. } => Shown::Rows,
+                ListState::Missing => Shown::Missing,
+            })
+        });
+        let count_line = move || {
+            state.with(|s| match s {
+                ListState::Loaded { items, capped } => list_count_line(list, items.len(), *capped),
+                _ => None,
+            })
+        };
+        let body = move || {
+            match shown.get() {
+            Shown::Loading => view! { <p class="xc-loading">"Loading\u{2026}"</p> }.into_any(),
+            Shown::Failed(reason) => view! {
                 <p class="find-empty">
-                    {fill(HIDDEN_LIST_FAILED, &[("reason", &reason)])}" "
-                    <button class="xc-btn xc-btn-small" on:click=move |_| find.load_hidden()>{TRY_AGAIN}</button>
+                    {list_failed(list, &reason)}" "
+                    <button class="xc-btn xc-btn-small" on:click=move |_| find.load_list(list)>{TRY_AGAIN}</button>
                 </p>
             }
             .into_any(),
-            HiddenList::Loaded(items) if items.is_empty() => {
-                view! { <p class="find-empty">{HIDDEN_NONE}</p> }.into_any()
-            }
-            HiddenList::Loaded(items) => view! {
+            Shown::Empty => view! { <p class="find-empty">{list_none(list)}</p> }.into_any(),
+            Shown::Rows => view! {
                 {rec_head(true, true)}
-                {items
-                    .into_iter()
-                    .map(|h| rec_row(h.item.clone(), true, Some(h)))
-                    .collect_view()}
+                <For
+                    each=move || state.with(|s| match s {
+                        ListState::Loaded { items, .. } => items.clone(),
+                        _ => Vec::new(),
+                    })
+                    key=|h| h.item.id.clone()
+                    children=move |h| rec_row(h.item.clone(), true, Some((list, h)))
+                />
             }
             .into_any(),
+            // The selection goes back to All recordings (`admin.rs`).
+            Shown::Missing => ().into_any(),
         }
-    };
-    let hidden_count = move || {
-        find.hidden.with(|h| match h {
-            HiddenList::Loaded(items) if !items.is_empty() => {
-                let n = items.len() as u64;
-                Some(if items.len() >= crate::search_client::HIDDEN_MAX {
-                    fill(HIDDEN_COUNT_CAPPED, &[("count", &with_commas(n))])
-                } else {
-                    fill(
-                        HIDDEN_COUNT,
-                        &[("count", &plural(n, "recording", "recordings"))],
-                    )
-                })
-            }
-            _ => None,
-        })
+        };
+        view! {
+            <div class="find-detail-head">
+                <h3>{list_title(list)}</h3>
+                <p class="find-detail-sub">{count_line}</p>
+            </div>
+            {body}
+        }
     };
 
     move || {
@@ -401,13 +424,9 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 {loading_line}
             }
             .into_any(),
-            Selected::Hidden => view! {
+            Selected::Admin(list) => view! {
                 {back}
-                <div class="find-detail-head">
-                    <h3>{HIDDEN_RECORDINGS}</h3>
-                    <p class="find-detail-sub">{hidden_count}</p>
-                </div>
-                {hidden_list}
+                {admin_list(list)}
             }
             .into_any(),
             Selected::All => view! {

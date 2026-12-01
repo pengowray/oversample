@@ -543,10 +543,11 @@ pub async fn facets(filter: &Filter) -> Result<Facets, SearchError> {
 // the app already holds for Drive copies (`cloud::google_auth`). The app keeps no list
 // of admins.
 
-/// A recording hidden from the listings: a `/search/recordings` item, with who hid it
-/// and when.
+/// A row of an admin list: a `/search/recordings` item, with the fields of its list.
+/// Hidden recordings have who hid them and when; the review lists have the measure
+/// they are sorted by. Every extra field may be missing.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct HiddenItem {
+pub struct AdminItem {
     #[serde(flatten)]
     pub item: RecordingItem,
     #[serde(default)]
@@ -554,11 +555,48 @@ pub struct HiddenItem {
     /// Unix seconds.
     #[serde(default)]
     pub hidden_at: i64,
+    /// Likely talking: the share (0 to 1) of the clip in which the server's classifier
+    /// hears speech.
+    #[serde(default)]
+    pub speech: Option<f64>,
+    /// Silent: the peak and 95th percentile levels, in dB.
+    #[serde(default)]
+    pub peak_db: Option<f64>,
+    #[serde(default)]
+    pub p95_db: Option<f64>,
+    /// Silent: "none" (every sample is silent), "quiet" (very quiet), or None. Other
+    /// values from a newer server are kept and not shown.
+    #[serde(default)]
+    pub level: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct HiddenList {
-    items: Vec<HiddenItem>,
+struct ItemsReply {
+    items: Vec<AdminItem>,
+}
+
+/// The lists only site admins see, for finding recordings to hide or to put back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AdminList {
+    /// Recordings hidden from the listings, most recently hidden first.
+    Hidden,
+    /// Recordings that are mainly a person talking, most speech first.
+    Talking,
+    /// Recordings that are digital silence or very quiet, quietest first.
+    Silent,
+}
+
+impl AdminList {
+    pub const ALL: [AdminList; 3] = [AdminList::Hidden, AdminList::Talking, AdminList::Silent];
+
+    /// The request path under `/search/`.
+    fn path(self) -> &'static str {
+        match self {
+            AdminList::Hidden => "admin/hidden",
+            AdminList::Talking => "admin/review?list=talking",
+            AdminList::Silent => "admin/review?list=silent",
+        }
+    }
 }
 
 /// Why an admin request failed.
@@ -596,10 +634,16 @@ fn parse_admin_me(status: u16, body: &str) -> bool {
     status == 200 && serde_json::from_str::<Me>(body).is_ok_and(|m| m.admin)
 }
 
-fn parse_hidden(body: &str) -> Result<Vec<HiddenItem>, AdminError> {
-    serde_json::from_str::<HiddenList>(body)
-        .map(|l| l.items)
-        .map_err(|e| AdminError::Other(format!("unexpected reply: {e}")))
+/// An admin list's reply: None when the server has no such list (a 404 from a server
+/// older than the list).
+fn parse_admin_list(status: u16, body: &str) -> Result<Option<Vec<AdminItem>>, AdminError> {
+    match status {
+        404 => Ok(None),
+        200..=299 => serde_json::from_str::<ItemsReply>(body)
+            .map(|l| Some(l.items))
+            .map_err(|e| AdminError::Other(format!("unexpected reply: {e}"))),
+        _ => Err(admin_error(status, body)),
+    }
 }
 
 /// Sends an admin request with the Google access token; returns the status and body.
@@ -662,17 +706,14 @@ pub async fn unhide(id: &str) -> Result<(), AdminError> {
     admin_post("admin/unhide", id).await
 }
 
-/// Most hidden recordings the server lists.
-pub const HIDDEN_MAX: usize = 500;
+/// Most recordings the server sends in an admin list.
+pub const ADMIN_LIST_MAX: usize = 500;
 
-/// The hidden recordings, most recently hidden first (at most [`HIDDEN_MAX`]).
-pub async fn hidden() -> Result<Vec<HiddenItem>, AdminError> {
-    let (status, body) = admin_send("GET", "admin/hidden", None).await?;
-    if (200..300).contains(&status) {
-        parse_hidden(&body)
-    } else {
-        Err(admin_error(status, &body))
-    }
+/// An admin list, in the server's order (at most [`ADMIN_LIST_MAX`]). None when the
+/// server does not have the list yet.
+pub async fn admin_list(list: AdminList) -> Result<Option<Vec<AdminItem>>, AdminError> {
+    let (status, body) = admin_send("GET", list.path(), None).await?;
+    parse_admin_list(status, &body)
 }
 
 /// The English name of an ISO country code: the name the location map shows
@@ -751,17 +792,24 @@ mod tests {
         assert!(!parse_admin_me(404, r#"{"admin":true}"#));
         assert!(!parse_admin_me(403, r#"{"admin":true}"#));
 
-        let hidden = parse_hidden(
+        let hidden = parse_admin_list(
+            200,
             r#"{"items":[{"id":"inat:123/0","source":"inat","gen":"Myotis","sp":"","en":"","smp":44100,"quality":"needs_id","audio_url":"a","audio_via":"direct","hidden_by":"someone","hidden_at":1764547200}]}"#,
         )
+        .unwrap()
         .unwrap();
         assert_eq!(hidden.len(), 1);
         assert_eq!(hidden[0].item.id, "inat:123/0");
         assert_eq!(hidden[0].item.smp, Some(44100));
         assert_eq!(hidden[0].hidden_by, "someone");
         assert_eq!(hidden[0].hidden_at, 1_764_547_200);
-        assert_eq!(parse_hidden(r#"{"items":[]}"#).unwrap(), vec![]);
-        assert!(parse_hidden("[]").is_err());
+        assert_eq!(hidden[0].speech, None);
+        assert_eq!(
+            parse_admin_list(200, r#"{"items":[]}"#).unwrap(),
+            Some(vec![])
+        );
+        assert!(parse_admin_list(200, "[]").is_err());
+        assert_eq!(parse_admin_list(403, ""), Err(AdminError::NotAdmin));
 
         assert_eq!(admin_error(403, ""), AdminError::NotAdmin);
         assert_eq!(
@@ -773,6 +821,28 @@ mod tests {
             AdminError::Other("database locked".into())
         );
         assert_eq!(admin_error(502, ""), AdminError::Other("HTTP 502".into()));
+    }
+
+    #[test]
+    fn parses_review_lists() {
+        let item = r#""id":"xc:1","source":"xc","gen":"Homo","sp":"sapiens","en":"","audio_url":"a","audio_via":"xc""#;
+        let body = format!(
+            r#"{{"items":[{{{item},"speech":0.9,"peak_db":-3.4,"p95_db":-17.2,"level":null}},{{{item},"speech":null,"peak_db":null,"p95_db":null,"level":"none"}},{{{item}}},{{{item},"level":"loud"}}]}}"#
+        );
+        let items = parse_admin_list(200, &body).unwrap().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].speech, Some(0.9));
+        assert_eq!(items[0].peak_db, Some(-3.4));
+        assert_eq!(items[0].p95_db, Some(-17.2));
+        assert_eq!(items[0].level, None);
+        assert_eq!(items[1].speech, None);
+        assert_eq!(items[1].level.as_deref(), Some("none"));
+        // Missing fields, and a level this app does not know.
+        assert_eq!((items[2].speech, items[2].level.clone()), (None, None));
+        assert_eq!(items[3].level.as_deref(), Some("loud"));
+        // A server older than the review lists.
+        assert_eq!(parse_admin_list(404, "Not Found"), Ok(None));
+        assert_eq!(AdminList::Talking.path(), "admin/review?list=talking");
     }
 
     #[test]

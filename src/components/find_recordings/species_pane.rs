@@ -2,10 +2,10 @@
 
 use leptos::prelude::*;
 
-use crate::search_client::{SpeciesHit, SpeciesSort};
+use crate::search_client::{AdminList, SpeciesHit, SpeciesSort};
 
 use super::list_end;
-use super::model::{detect_link, Availability, Find, HiddenList, Link, Selected};
+use super::model::{detect_link, Availability, Find, Link, ListState, Selected};
 use super::saved_view;
 use super::text::*;
 
@@ -129,8 +129,9 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
         })
     };
 
-    // With the search box empty: Saved searches, Soundscapes, All recordings, Hidden
-    // recordings (site admins only), then Favourite species. All need the search server, so the unavailable notice takes
+    // With the search box empty: Saved searches, Soundscapes, All recordings, the admin
+    // lists (site admins only: Hidden recordings, Likely talking, Silent), then
+    // Favourite species. All need the search server, so the unavailable notice takes
     // their place.
     let fixed_rows = move || {
         (query.with(|q| q.trim().is_empty()) && availability.get() != Availability::Unavailable)
@@ -159,16 +160,7 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                         <span class="find-sp-count">{all_n.map(with_commas)}</span>
                     </button>
                     // Site admins only.
-                    {move || f.admin.get().then(|| view! {
-                        <button
-                            class="find-species-row find-fixed-row"
-                            class:selected=move || selected.with(|s| *s == Selected::Hidden)
-                            on:click=move |_| f.select(Selected::Hidden)
-                        >
-                            <span class="find-sp-name">{HIDDEN_RECORDINGS}</span>
-                            <span class="find-sp-count">{move || f.hidden.with(hidden_count)}</span>
-                        </button>
-                    })}
+                    {AdminList::ALL.map(|list| admin_row(f, list))}
                     {saved_view::favourite_species(f)}
                 }
             })
@@ -244,14 +236,34 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
     }
 }
 
-/// The count on the Hidden recordings row: nothing until the list has arrived, and
-/// "500+" when the list is as long as the server sends.
-fn hidden_count(list: &HiddenList) -> Option<String> {
-    match list {
-        HiddenList::Loaded(items) if items.len() >= crate::search_client::HIDDEN_MAX => {
-            Some(format!("{}+", crate::search_client::HIDDEN_MAX))
-        }
-        HiddenList::Loaded(items) => Some(items.len().to_string()),
-        _ => None,
+/// An admin list's row, with its count. It shows once the server has answered, so a
+/// server without the list (an older one) shows no row; and while the list is
+/// selected, which asks for it again.
+fn admin_row(f: Find, list: AdminList) -> impl IntoView {
+    let state = f.lists.get(list);
+    let selected = f.selected;
+    let is_selected = move || selected.with(|s| s.admin_list() == Some(list));
+    // A memo, so a new count redraws the count only, not the row.
+    let shown = Memo::new(move |_| {
+        f.admin.get()
+            && state.with(|s| match s {
+                ListState::Loaded { .. } | ListState::Failed(_) => true,
+                ListState::Loading => is_selected(),
+                ListState::Missing => false,
+            })
+    });
+    move || {
+        shown.get().then(|| {
+            view! {
+                <button
+                    class="find-species-row find-fixed-row"
+                    class:selected=is_selected
+                    on:click=move |_| f.select(Selected::Admin(list))
+                >
+                    <span class="find-sp-name">{list_title(list)}</span>
+                    <span class="find-sp-count">{move || state.with(ListState::row_count)}</span>
+                </button>
+            }
+        })
     }
 }
