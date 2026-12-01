@@ -806,13 +806,18 @@ pub enum WaveformView {
     Frequency,
     /// Three stacked channels: above, selected, below frequency bands.
     Triple,
+    /// One equal-height lane per frequency band from 0 Hz to Nyquist, lowest
+    /// at the bottom (bands from `dsp::band_lanes::band_lane_edges`). Shown as
+    /// "Stacked bands".
+    Lanes,
 }
 
 impl WaveformView {
-    pub const ALL: [WaveformView; 3] = [
+    pub const ALL: [WaveformView; 4] = [
         WaveformView::Simple,
         WaveformView::Frequency,
         WaveformView::Triple,
+        WaveformView::Lanes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -820,6 +825,7 @@ impl WaveformView {
             WaveformView::Simple => "Simple",
             WaveformView::Frequency => "Band wave",
             WaveformView::Triple => "Triple",
+            WaveformView::Lanes => "Stacked bands",
         }
     }
 
@@ -828,6 +834,7 @@ impl WaveformView {
             WaveformView::Simple => "Simple",
             WaveformView::Frequency => "Band",
             WaveformView::Triple => "Triple",
+            WaveformView::Lanes => "Stacked",
         }
     }
 }
@@ -1887,6 +1894,12 @@ pub struct CallDetectionState {
     pub scanned: Option<(u64, crate::dsp::call_detect::CallScanParams)>,
     /// The band searched, or `None` when the file's sample rate was too low.
     pub band_hz: Option<(f32, f32)>,
+    /// Where a lossy file's sound stops (its encoder's cutoff), in Hz, when
+    /// the last search found one. The search stopped there.
+    pub content_top_hz: Option<f32>,
+    /// Files Analyse was pressed for under Birds and bats this session. The
+    /// call detector and the noise scan run on these only.
+    pub combined_asked: std::collections::BTreeSet<u64>,
     /// Detections in time order, with their kinds.
     pub detected: Vec<crate::dsp::call_detect::DetectedCall>,
     /// Bat calls grouped into trains; indices point into `detected`.
@@ -2789,6 +2802,10 @@ pub struct ViewModeState {
     pub channel_view: ChannelView,
     pub hfr_enabled: bool,
     pub waveform_view: WaveformView,
+    /// Wave view, Simple mode, 2-channel files: draw the left and right
+    /// channels overlaid instead of their mono mix. Display only; playback
+    /// keeps the Channels setting.
+    pub wave_overlay_lr: bool,
     pub overview_view: OverviewView,
     pub nav_history: VecDeque<NavEntry>,
     pub nav_index: usize,
@@ -3268,6 +3285,8 @@ impl AppState {
                 },
                 scanned: None,
                 band_hz: None,
+                content_top_hz: None,
+                combined_asked: Default::default(),
                 detected: Vec::new(),
                 trains: Vec::new(),
                 overlay_enabled: false,
@@ -3437,6 +3456,7 @@ impl AppState {
                 channel_view: ChannelView::Stereo,
                 hfr_enabled: false,
                 waveform_view: WaveformView::Frequency,
+                wave_overlay_lr: false,
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),
                 nav_index: 0,

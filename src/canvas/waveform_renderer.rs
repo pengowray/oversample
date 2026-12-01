@@ -5,18 +5,18 @@ use web_sys::CanvasRenderingContext2d;
 use crate::viewport;
 
 /// Common viewport calculation for waveform rendering.
-struct WaveViewport {
-    start_time: f64,
-    data_x: f64,
-    data_width: f64,
-    px_per_sec: f64,
-    samples_per_pixel: f64,
-    mid_y: f64,
+pub(crate) struct WaveViewport {
+    pub(crate) start_time: f64,
+    pub(crate) data_x: f64,
+    pub(crate) data_width: f64,
+    pub(crate) px_per_sec: f64,
+    pub(crate) samples_per_pixel: f64,
+    pub(crate) mid_y: f64,
     /// Sample index corresponding to the first element of the provided buffer.
     region_start_sample: usize,
 }
 
-fn compute_viewport(
+pub(crate) fn compute_viewport(
     total_duration: f64,
     sample_rate: u32,
     scroll_offset: f64,
@@ -141,7 +141,7 @@ fn draw_waveform_layer(
 }
 
 /// Draw selection highlight.
-fn draw_selection(
+pub(crate) fn draw_selection(
     ctx: &CanvasRenderingContext2d,
     selection: Option<(f64, f64)>,
     vp: &WaveViewport,
@@ -159,7 +159,7 @@ fn draw_selection(
 }
 
 /// Draw center line.
-fn draw_center_line(ctx: &CanvasRenderingContext2d, mid_y: f64, canvas_width: f64) {
+pub(crate) fn draw_center_line(ctx: &CanvasRenderingContext2d, mid_y: f64, canvas_width: f64) {
     ctx.set_stroke_style_str("#333");
     ctx.set_line_width(1.0);
     ctx.begin_path();

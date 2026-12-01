@@ -244,6 +244,30 @@ pub fn MainViewButton() -> impl IntoView {
                             >
                                 {wv.label()}
                             </button>
+                            // Left/right overlay: an option of Simple, so it
+                            // sits indented under Simple. 2-channel files only.
+                            {(wv == WaveformView::Simple).then(|| move || {
+                                let stereo = state.library.current_index().get().is_some_and(|i| {
+                                    state.library.files().with(|fs| {
+                                        fs.get(i).is_some_and(|f| f.audio.source.channel_count() == 2)
+                                    })
+                                });
+                                (stereo && state.viewmode.waveform_view().get() == WaveformView::Simple).then(|| view! {
+                                    <label style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
+                                        title="Draws left in blue (filled) and right in orange (outline) on one waveform. Playback is unchanged.">
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=move || state.viewmode.wave_overlay_lr().get()
+                                            on:change=move |ev: web_sys::Event| {
+                                                let target = ev.target().unwrap();
+                                                let input: web_sys::HtmlInputElement = target.unchecked_into();
+                                                state.viewmode.wave_overlay_lr().set(input.checked());
+                                            }
+                                        />
+                                        "Overlay left and right channels"
+                                    </label>
+                                })
+                            })}
                         }
                     }).collect_view()}
                 }

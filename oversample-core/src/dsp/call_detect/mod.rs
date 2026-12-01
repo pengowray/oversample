@@ -21,6 +21,7 @@
 //! call) mean the same thing at every rate.
 
 pub mod classify;
+pub mod content_top;
 pub mod detector;
 pub mod scan;
 pub mod spectrum;
@@ -29,6 +30,7 @@ pub mod trains;
 #[cfg(test)]
 pub(crate) mod test_util;
 
+pub use content_top::{content_top_hz, scan_params_for, ContentTopEstimator};
 pub use classify::{CallClassifier, CallKind, Verdict};
 pub use detector::{CallDetector, CallEvent};
 pub use scan::{
@@ -48,7 +50,10 @@ pub use trains::{group_trains, CallTrain, TrainParams};
 ///   own kind.
 /// - `calls-3`: a constant-frequency call is at most 30 kHz wide, so a
 ///   broadband insect chirp with a steady peak is not one.
-pub const DETECTOR_ID: &str = "calls-3";
+/// - `calls-4`: in a file decoded from a lossy codec (MP3, AAC, Vorbis) the
+///   search stops at the encoder's cutoff (see [`content_top`]). The caller
+///   sets this with [`scan_params_for`].
+pub const DETECTOR_ID: &str = "calls-4";
 
 /// The part of [`DETECTOR_ID`] before the version number.
 pub const DETECTOR_NAME: &str = "calls";

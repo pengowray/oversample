@@ -32,6 +32,7 @@ use crate::call_annotations::{
     kind_label, remove_detector_annotations, AnnotateWhat,
 };
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
+use crate::dsp::call_detect::content_top::{self, ContentTopEstimator};
 use crate::dsp::call_detect::{
     group_trains, CallKind, CallScanParams, CallScanner, DetectedCall, TrainParams,
 };
@@ -156,9 +157,15 @@ fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
         files
             .iter()
             .find(|f| f.id == file_id)
-            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
+            .map(|f| {
+                (
+                    f.audio.source.clone(),
+                    f.audio.sample_rate,
+                    f.audio.metadata.pcm_bits().is_none(),
+                )
+            })
     });
-    let Some((source, rate)) = file else {
+    let Some((source, rate, lossy)) = file else {
         return;
     };
     // Yield first, so the panel is not rebuilt while the event that changed a
@@ -180,6 +187,34 @@ fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
         state.call_detection.progress().set(0.0);
         let is_latest =
             move || state.call_detection.scan_generation().get_untracked() == generation;
+
+        // A lossy file holds nothing above its encoder's cutoff, and the few
+        // frames that do get through read as calls: search below it only.
+        let mut params = params;
+        let mut content_top = None;
+        if lossy && params.band_hz(rate as f32).is_some() {
+            let mut estimator = ContentTopEstimator::new(rate);
+            for (start, len) in content_top::sample_plan(source.total_samples(), rate) {
+                let read = crate::audio::streaming_source::read_region_ready(
+                    &*source,
+                    ChannelView::MonoMix,
+                    start,
+                    len,
+                )
+                .await;
+                if !is_latest() {
+                    return;
+                }
+                if let Some(samples) = read {
+                    estimator.push_piece(&samples);
+                }
+            }
+            content_top = estimator.finish();
+            if let Some(top) = content_top {
+                params.band_hi_hz = Some(params.band_hi_hz.map_or(top, |hi| hi.min(top)));
+            }
+        }
+        state.call_detection.content_top_hz().set(content_top);
 
         let mut scanner = CallScanner::new(rate, &params);
         if scanner.band_hz().is_some() {
@@ -317,8 +352,9 @@ fn add_annotations(state: AppState, what: AnnotateWhat, bat_calls_only: bool) {
 /// Run the call detector on the current file while the Call detection tab
 /// is open, again when the file or the search settings change, and regroup
 /// the trains when only the train settings change. For the in-built
-/// detector's panel and the combined scan's.
-fn search_when_open(state: AppState) {
+/// detector's panel and the combined scan's. With `after_analyse` (the
+/// combined scan), a file is searched only once Analyse was pressed for it.
+fn search_when_open(state: AppState, after_analyse: bool) {
     // Search when the tab is open and the file or the search settings change.
     Effect::new(move || {
         if state.panels.right_tab().get() != RightSidebarTab::CallDetection {
@@ -327,6 +363,9 @@ fn search_when_open(state: AppState) {
         let Some(file_id) = state.current_file_id_tracked() else {
             return;
         };
+        if after_analyse && !crate::classifier::combined::wanted(state, file_id) {
+            return;
+        }
         let params = state.call_detection_params();
         let key = Some((file_id, search_key(&params)));
         if state.call_detection.scanned().get_untracked() == key
@@ -363,7 +402,7 @@ fn InbuiltDetection() -> impl IntoView {
     let bat_calls_only = RwSignal::new(true);
     let list_filter = RwSignal::new(ListFilter::All);
 
-    search_when_open(state);
+    search_when_open(state, false);
 
     let commit = move || {
         let d = draft.get_untracked();
@@ -528,6 +567,25 @@ fn InbuiltDetection() -> impl IntoView {
             return None;
         }
         let params = state.call_detection_params();
+        // A lossy file whose sound stops below the lowest frequency searched.
+        if let Some(top) = state.call_detection.content_top_hz().get() {
+            return Some(
+                view! {
+                    <div class="cd-notes">
+                        <div class="detection-status-note">{format!(
+                            "Not searched: compression removed all sound above {}, and the search starts at {}.",
+                            crate::format_units::khz(top as i64, 1),
+                            crate::format_units::khz(params.band_lo_hz() as i64, 0),
+                        )}</div>
+                        <div class="detection-status-note">{format!(
+                            "Set the lowest bat frequency below {} to search this recording.",
+                            crate::format_units::khz(top as i64, 1),
+                        )}</div>
+                    </div>
+                }
+                .into_any(),
+            );
+        }
         let rate = state.library.files().with(|files| {
             state
                 .library

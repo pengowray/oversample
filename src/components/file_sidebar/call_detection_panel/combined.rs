@@ -7,7 +7,7 @@
 //! method drop-down afterwards shows the same results in full (rows above
 //! the spectrogram, every window, annotations).
 
-use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
+use super::classifier_section::{combined_status, mb, model_files};
 use super::model_line::model_line;
 use super::parts::{in_force_line, section_head, settings_button};
 use super::{count, event_target_checked, search_when_open};
@@ -22,13 +22,6 @@ use oversample_core::dsp::noise_events::NoiseKind;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
-
-thread_local! {
-    /// The files the combined scan has started on by itself this session: a
-    /// scan the user stopped, or that failed, is not started again.
-    static AUTO_STARTED: std::cell::RefCell<std::collections::HashSet<u64>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
 
 /// The groups of the list, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -353,19 +346,12 @@ fn show(state: AppState, s: Show) {
 #[component]
 pub(super) fn CombinedSection() -> impl IntoView {
     let state = expect_context::<AppState>();
-    search_when_open(state);
+    search_when_open(state, true);
     classifier::noise_scan::scan_when_shown(state);
     classifier::sound_boxes::measure_when_shown(state);
     classifier::refresh_downloads(state);
     let settings_open = RwSignal::new(false);
     let current_file = Memo::new(move |_| state.current_file_id_tracked());
-    let duration = Memo::new(move |_| {
-        let idx = state.library.current_index().get();
-        state.library.files().with(|files| {
-            idx.and_then(|i| files.get(i))
-                .map(|f| f.audio.duration_secs)
-        })
-    });
     let files = Memo::new(move |_| {
         current_file
             .get()
@@ -410,25 +396,6 @@ pub(super) fn CombinedSection() -> impl IntoView {
         current_file
             .get()
             .is_some_and(|f| combined::analysed(state, f))
-    });
-
-    // Analyse runs by itself once per file when the models are on this
-    // device, as for each model on its own; long recordings wait for the
-    // button.
-    Effect::new(move |_| {
-        let Some(file) = current_file.get() else {
-            return;
-        };
-        if status.get() != DownloadStatus::Downloaded
-            || analysed.get()
-            || state.classifier.run().with(|r| r.is_busy())
-            || duration.get().is_none_or(|d| d > AUTO_ANALYSE_MAX_SECS)
-        {
-            return;
-        }
-        if AUTO_STARTED.with(|a| a.borrow_mut().insert(file)) {
-            combined::run(state, file);
-        }
     });
 
     let primary = move || {

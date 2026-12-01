@@ -27,7 +27,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use oversample_core::audio::loader::load_audio;
-use oversample_core::dsp::call_detect::{scan_calls, CallKind, CallScanParams, DETECTOR_ID};
+use oversample_core::dsp::call_detect::{
+    scan_calls, scan_params_for, CallKind, CallScanParams, DETECTOR_ID,
+};
 
 mod common;
 
@@ -81,11 +83,14 @@ fn scan_file(path: &Path) -> String {
         .map_err(|e| e.to_string())
         .and_then(|bytes| load_audio(&bytes))
         .map(|audio| {
-            scan_calls(
+            // As the app does: a lossy file is searched below its cutoff.
+            let params = scan_params_for(
                 &audio.samples,
                 audio.sample_rate,
+                audio.metadata.pcm_bits().is_none(),
                 &CallScanParams::default(),
-            )
+            );
+            scan_calls(&audio.samples, audio.sample_rate, &params)
         });
     let result = match scanned {
         Ok(r) => r,

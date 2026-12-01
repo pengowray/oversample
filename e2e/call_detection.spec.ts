@@ -418,3 +418,42 @@ test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ 
   await page.locator(".cd-add-btn").click();
   await expect(page.getByText("1 annotation added")).toBeVisible();
 });
+
+/** Noise with ten 5 ms bursts of an 18 kHz tone, which the call detector finds. */
+function burstWav(): Buffer {
+  const rate = 48_000;
+  const wav = noiseWav(rate, 12);
+  for (let b = 0; b < 10; b++) {
+    const start = Math.round((2 + b * 0.1) * rate);
+    for (let i = 0; i < 0.005 * rate; i++) {
+      const at = 44 + (start + i) * 2;
+      const v = wav.readInt16LE(at) + Math.round(0.5 * 32767 * Math.sin((2 * Math.PI * 18_000 * i) / rate));
+      wav.writeInt16LE(Math.max(-32768, Math.min(32767, v)), at);
+    }
+  }
+  return wav;
+}
+
+test("Birds and bats searches for nothing until Analyse is pressed", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "bursts.wav", mimeType: "audio/wav", buffer: burstWav() });
+  await expect(page.locator(".file-item", { hasText: "bursts.wav" })).toBeVisible({ timeout: 30_000 });
+  const tabs = page.locator(".sidebar-tab-dropdown").last();
+  if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
+  if (!((await tabs.textContent()) ?? "").includes("Call detection")) {
+    await tabs.click();
+    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+  }
+  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await expect(page.locator(".cd-recording")).toContainText("Analyse to list the species found in this recording.");
+  // Long enough for a search of 12 s to have finished, had one started.
+  await page.waitForTimeout(2000);
+  await expect(page.locator(".cd-recording tr.detection-row")).toHaveCount(0);
+  // The same file has detections: the in-built detector, which runs by itself, lists them.
+  await pickMethod(page, "In-built bat call detection");
+  await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });
+});

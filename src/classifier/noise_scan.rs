@@ -144,8 +144,9 @@ fn file_rate(state: AppState, file: u64) -> Option<u32> {
     })
 }
 
-/// Scan the current file while the Call detection tab shows Birds and bats,
-/// unless it has been scanned at its present sample rate.
+/// Scan the current file while the Call detection tab shows Birds and bats
+/// and Analyse was pressed for the file, unless it has been scanned at its
+/// present sample rate.
 pub fn scan_when_shown(state: AppState) {
     Effect::new(move || {
         if state.panels.right_tab().get() != RightSidebarTab::CallDetection
@@ -156,6 +157,9 @@ pub fn scan_when_shown(state: AppState) {
         let Some(file) = state.current_file_id_tracked() else {
             return;
         };
+        if !super::combined::wanted(state, file) {
+            return;
+        }
         let Some(rate) = file_rate(state, file) else {
             return;
         };

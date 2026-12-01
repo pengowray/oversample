@@ -240,6 +240,12 @@ export async function detectCalls(d) {
     }
     await d.click('.sidebar-tab-dropdown', { ms: 600, after: 400 });
     await d.click(page.locator('.sidebar-tab-option', { hasText: 'Call detection' }), { ms: 500, after: 600 });
+    // Birds and bats waits for Analyse; the in-built detector runs by itself.
+    await d.click('.cd-method-btn', { ms: 600, after: 400 });
+    await d.click(
+        page.locator('.cd-method-opt .preset-main').getByText('In-built bat call detection', { exact: true }),
+        { ms: 500, after: 600 },
+    );
     // Point at the count of bat calls while the boxes are drawn.
     const bats = page
         .locator('.right-sidebar')

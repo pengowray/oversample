@@ -1,5 +1,6 @@
 pub mod agc;
 pub mod audiomoth;
+pub mod band_lanes;
 pub mod bit_analysis;
 pub mod call_detect;
 pub mod channel_delay;

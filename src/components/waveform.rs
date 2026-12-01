@@ -100,7 +100,7 @@ pub fn Waveform() -> impl IntoView {
         StoredValue::new(None);
     let band_split = Memo::new(move |_| {
         let wv = state.viewmode.waveform_view().get();
-        if wv == WaveformView::Simple {
+        if matches!(wv, WaveformView::Simple | WaveformView::Lanes) {
             band_split_cache.set_value(None);
             band_split_key.set_value(None);
             return None;
@@ -167,6 +167,10 @@ pub fn Waveform() -> impl IntoView {
         result
     });
 
+    // Bumped by the Stacked bands / left-right cell tasks after each finished
+    // slice, so the Effect below redraws as results come in.
+    let cells_tick = RwSignal::new(0u32);
+
     Effect::new(move || {
         // Diagnostic: time the WHOLE Effect body, incl. the top signal reads and
         // band_split (which is above the canvas draw), recorded at the end.
@@ -183,6 +187,16 @@ pub fn Waveform() -> impl IntoView {
         let idx = state.library.current_index().get();
         let mode = state.playback.mode().get();
         let waveform_view = state.viewmode.waveform_view().get();
+        let overlay_lr = state.viewmode.wave_overlay_lr().get();
+        // Stacked bands and the left/right overlay draw from cells filled by a
+        // task (canvas::wave_cells); redraw when it reports progress.
+        if waveform_view == WaveformView::Lanes
+            || (waveform_view == WaveformView::Simple && overlay_lr)
+        {
+            cells_tick.track();
+        } else {
+            crate::canvas::wave_cells::clear();
+        }
         let is_playing = state.playback.is_playing().get();
         let canvas_tool = state.interaction.canvas_tool().get();
         let cv = state.viewmode.channel_view().get();
@@ -571,9 +585,67 @@ pub fn Waveform() -> impl IntoView {
                     }
                 };
 
+                use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
+                let vis_start_sample = (vis_start_time * sr as f64) as u64;
+                let vis_end_sample = (vis_end_time * sr as f64).ceil() as u64;
+                let cell_view = |gain_db: f64| WaveView {
+                    sample_rate: sr,
+                    scroll: buf_scroll,
+                    zoom,
+                    time_resolution: file.spectrogram.time_resolution,
+                    width: display_w as f64,
+                    height: wave_h,
+                    selection: sel_time,
+                    gain_db,
+                    total_duration: buf_duration,
+                };
+                let is_stereo = file.audio.source.channel_count() == 2;
                 match waveform_view {
+                    WaveformView::Simple if overlay_lr && is_stereo && !is_live => {
+                        let key = CellKey::new(&file.audio.source, sr, CellKind::LeftRight);
+                        wave_cells::request(
+                            &file.audio.source,
+                            &key,
+                            vis_start_sample,
+                            vis_end_sample,
+                            spp,
+                            cells_tick,
+                        );
+                        if !wave_cells::draw_left_right(&ctx, &key, &cell_view(gain_db)) {
+                            draw_full_wave(waveform_renderer::WAVEFORM_GREEN);
+                        }
+                    }
                     WaveformView::Simple => {
                         draw_full_wave(waveform_renderer::WAVEFORM_GREEN);
+                    }
+                    // Live input changes every frame; band lanes need a
+                    // stable buffer, so live shows the plain wave.
+                    WaveformView::Lanes if is_live => {
+                        draw_full_wave(waveform_renderer::WAVEFORM_GREEN);
+                    }
+                    WaveformView::Lanes => {
+                        let edges = crate::dsp::band_lanes::band_lane_edges(sr as f64 / 2.0);
+                        let key = CellKey::new(
+                            &file.audio.source,
+                            sr,
+                            CellKind::Lanes { edges, view: cv },
+                        );
+                        wave_cells::request(
+                            &file.audio.source,
+                            &key,
+                            vis_start_sample,
+                            vis_end_sample,
+                            spp,
+                            cells_tick,
+                        );
+                        // Lanes are scaled to the file's peak, which is what
+                        // Auto gain does, so only a manual Waveform Gain applies.
+                        let lane_gain = if wave_auto { 0.0 } else { gain_db };
+                        let file_peak = file
+                            .cached_full_peak_db
+                            .or(file.cached_peak_db)
+                            .map(|db| 10f64.powf(db / 20.0));
+                        wave_cells::draw_lanes(&ctx, &key, &cell_view(lane_gain), file_peak);
                     }
                     WaveformView::Frequency if !hfr_on => {
                         draw_full_wave(waveform_renderer::WAVEFORM_BLUE);

@@ -1,6 +1,6 @@
 # Call detector results per recording: detections, bat calls, hash.
 # Made by oversample-core/tests/call_detect_corpus.rs; see there before editing.
-detector	calls-3
+detector	calls-4
 bat-demo-sounds/XC1002565 - Banana Serotine - Afronycteris nanus.wav	50	34	529896846ca92a44
 bat-demo-sounds/XC1002568 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	204	190	12bf64b347b3862c
 bat-demo-sounds/XC1002569 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	227	214	7a1ecf1d07618ce3

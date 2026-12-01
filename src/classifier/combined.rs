@@ -104,9 +104,23 @@ pub fn analysed(state: AppState, file_id: u64) -> bool {
     })
 }
 
+/// True when the call detector and the noise scan should run on this file
+/// under Birds and bats: Analyse was pressed for it this session, or it has
+/// the models' results already. Opening the tab starts nothing.
+pub fn wanted(state: AppState, file_id: u64) -> bool {
+    state
+        .call_detection
+        .combined_asked()
+        .with(|asked| asked.contains(&file_id))
+        || analysed(state, file_id)
+}
+
 /// Run the combined scan on file `file_id` (the current file): download what
 /// is missing, then each stage in turn. Cancels any other run.
 pub fn run(state: AppState, file_id: u64) {
+    state.call_detection.combined_asked().update(|asked| {
+        asked.insert(file_id);
+    });
     cancel(state);
     let generation = next_generation(state);
     let stages = untrack(|| stages(state, file_id));

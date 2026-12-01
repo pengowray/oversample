@@ -334,6 +334,104 @@ pub fn split_three_bands_fft(
     (below, middle, above)
 }
 
+/// Split a signal into `boundaries_hz.len() + 1` brick-wall frequency bands
+/// with an overlap-add FFT: one forward FFT per frame, then one masked inverse
+/// FFT per band. `boundaries_hz` are the crossover frequencies in ascending
+/// order. An FFT bin goes to the band above every boundary at or below its
+/// centre frequency, so the bands share no bins and add back to the input.
+///
+/// Frames start one hop before the first sample, so every sample sits in two
+/// frames and the first and last samples are reconstructed too. Samples within
+/// `fft_size` (4096) of either end see only part of the filter, so a caller
+/// that needs clean edges reads that much extra on each side and drops it.
+pub fn split_bands_fft(samples: &[f32], sample_rate: u32, boundaries_hz: &[f64]) -> Vec<Vec<f32>> {
+    use realfft::num_complex::Complex;
+
+    let n_bands = boundaries_hz.len() + 1;
+    let len = samples.len();
+    if len == 0 {
+        return vec![Vec::new(); n_bands];
+    }
+
+    let fft_size = 4096usize;
+    let hop = fft_size / 2;
+    let window = hann_window(fft_size);
+    let num_bins = fft_size / 2 + 1;
+    let freq_per_bin = sample_rate as f64 / fft_size as f64;
+    // Band of each bin.
+    let bin_band: Vec<usize> = (0..num_bins)
+        .map(|b| {
+            let f = b as f64 * freq_per_bin;
+            boundaries_hz.iter().filter(|&&edge| edge <= f).count()
+        })
+        .collect();
+
+    let (fft_fwd, fft_inv) = (plan_fft_forward(fft_size), plan_fft_inverse(fft_size));
+    let mut bands = vec![vec![0.0f32; len]; n_bands];
+    let mut window_sum = vec![0.0f32; len];
+    let mut frame = fft_fwd.make_input_vec();
+    let mut spectrum = fft_fwd.make_output_vec();
+    let mut scratch = fft_fwd.make_output_vec();
+    let mut time_out = fft_inv.make_output_vec();
+    let norm = 1.0 / fft_size as f32;
+    let zero = Complex::new(0.0f32, 0.0f32);
+
+    let mut pos: isize = -(hop as isize);
+    while pos < len as isize {
+        for (i, &w) in window.iter().enumerate() {
+            let idx = pos + i as isize;
+            frame[i] = if idx >= 0 && (idx as usize) < len {
+                samples[idx as usize] * w
+            } else {
+                0.0
+            };
+        }
+        fft_fwd
+            .process(&mut frame, &mut spectrum)
+            .expect("FFT forward failed");
+
+        for (band_idx, band) in bands.iter_mut().enumerate() {
+            let mut any = false;
+            for bin in 0..num_bins {
+                if bin_band[bin] == band_idx {
+                    scratch[bin] = spectrum[bin];
+                    any = true;
+                } else {
+                    scratch[bin] = zero;
+                }
+            }
+            if !any {
+                continue;
+            }
+            fft_inv
+                .process(&mut scratch, &mut time_out)
+                .expect("FFT inverse failed");
+            for i in 0..fft_size {
+                let idx = pos + i as isize;
+                if idx >= 0 && (idx as usize) < len {
+                    band[idx as usize] += time_out[i] * norm * window[i];
+                }
+            }
+        }
+        for (i, &w) in window.iter().enumerate() {
+            let idx = pos + i as isize;
+            if idx >= 0 && (idx as usize) < len {
+                window_sum[idx as usize] += w * w;
+            }
+        }
+        pos += hop as isize;
+    }
+
+    for band in bands.iter_mut() {
+        for (s, &ws) in band.iter_mut().zip(&window_sum) {
+            if ws > 1e-6 {
+                *s /= ws;
+            }
+        }
+    }
+    bands
+}
+
 /// One RBJ biquad section in transposed direct form II.
 #[derive(Clone, Copy, Debug)]
 struct Biquad {
@@ -779,5 +877,47 @@ mod tests {
     fn test_empty_input() {
         let result = lowpass_filter(&[], 1000.0, 44100);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn split_bands_fft_bands_sum_to_input() {
+        // Tones in several bands plus deterministic noise, odd length.
+        let sr = 192_000u32;
+        let n = 30_011usize;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                let noise = (((i as u64).wrapping_mul(2654435761) >> 16) & 0xff) as f64 / 255.0;
+                (0.3 * (std::f64::consts::TAU * 4_000.0 * t).sin()
+                    + 0.2 * (std::f64::consts::TAU * 37_000.0 * t).sin()
+                    + 0.1 * (noise - 0.5)) as f32
+            })
+            .collect();
+        let boundaries: Vec<f64> = (1..10).map(|k| k as f64 * 10_000.0).collect();
+        let bands = split_bands_fft(&x, sr, &boundaries);
+        assert_eq!(bands.len(), 10);
+        for i in 0..n {
+            let sum: f32 = bands.iter().map(|b| b[i]).sum();
+            assert!((sum - x[i]).abs() < 1e-4, "sample {i}: {sum} vs {}", x[i]);
+        }
+    }
+
+    #[test]
+    fn split_bands_fft_puts_a_tone_in_its_band() {
+        let sr = 96_000u32;
+        let x = tone(15_000.0, sr, 0.2);
+        let boundaries: Vec<f64> = (1..5).map(|k| k as f64 * 10_000.0).collect();
+        let bands = split_bands_fft(&x, sr, &boundaries);
+        let peak = |b: &[f32]| {
+            b[5000..b.len() - 5000]
+                .iter()
+                .fold(0.0f32, |p, s| p.max(s.abs()))
+        };
+        assert!((peak(&bands[1]) - 1.0).abs() < 0.02, "10-20 kHz band");
+        for (k, band) in bands.iter().enumerate() {
+            if k != 1 {
+                assert!(peak(band) < 0.01, "band {k}: {}", peak(band));
+            }
+        }
     }
 }
