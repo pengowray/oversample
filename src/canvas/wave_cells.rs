@@ -167,6 +167,8 @@ struct CellSet {
     bands: Vec<Vec<(f32, f32)>>,
     /// Largest absolute value seen so far.
     peak: f32,
+    /// The same for each band or channel.
+    band_peaks: Vec<f32>,
     /// Slice starts not yet taken, nearest the view first.
     slices_left: Vec<u64>,
     slices_total: usize,
@@ -198,6 +200,7 @@ impl CellSet {
             plan,
             bands: vec![vec![EMPTY; n_cells]; n_bands],
             peak: 0.0,
+            band_peaks: vec![0.0; n_bands],
             slices_left: slices,
             slices_total,
             in_flight: 0,
@@ -251,18 +254,21 @@ impl CellSet {
         let (s, e) = (read.slice_start, read.slice_end);
         let cell_of = |abs: u64| ((abs - plan.start) / plan.cell) as usize;
         let mut peak = self.peak;
-        let mut fold_in = |band: &mut Vec<(f32, f32)>, abs: u64, lo: f32, hi: f32| {
+        let band_peaks = &mut self.band_peaks;
+        let mut fold_in = |b: usize, band: &mut Vec<(f32, f32)>, abs: u64, lo: f32, hi: f32| {
             let c = &mut band[cell_of(abs)];
             c.0 = c.0.min(lo);
             c.1 = c.1.max(hi);
-            peak = peak.max(lo.abs()).max(hi.abs());
+            let top = lo.abs().max(hi.abs());
+            peak = peak.max(top);
+            band_peaks[b] = band_peaks[b].max(top);
         };
         match plan.method {
             Method::MinMax => {
-                for (band, buf) in self.bands.iter_mut().zip(&data) {
+                for (b, (band, buf)) in self.bands.iter_mut().zip(&data).enumerate() {
                     let padded = padded(buf, read, plan.key.total);
                     for (i, &v) in padded.iter().enumerate().take((e - s) as usize) {
-                        fold_in(band, s + i as u64, v, v);
+                        fold_in(b, band, s + i as u64, v, v);
                     }
                 }
             }
@@ -273,10 +279,10 @@ impl CellSet {
                 let buf = padded(&data[0], read, plan.key.total);
                 let split = split_bands_fft(&buf, plan.key.sample_rate, &edges[1..edges.len() - 1]);
                 let off = (s as i64 - read.read_start) as usize;
-                for (band, out) in self.bands.iter_mut().zip(&split) {
+                for (b, (band, out)) in self.bands.iter_mut().zip(&split).enumerate() {
                     for i in 0..(e - s) as usize {
                         let v = out[off + i];
-                        fold_in(band, s + i as u64, v, v);
+                        fold_in(b, band, s + i as u64, v, v);
                     }
                 }
             }
@@ -287,13 +293,13 @@ impl CellSet {
                 let buf = padded(&data[0], read, plan.key.total);
                 let frames = band_peak_frames(&buf, plan.key.sample_rate, edges, frame);
                 let hop = (frame / 2) as u64;
-                for (band, levels) in self.bands.iter_mut().zip(&frames) {
+                for (b, (band, levels)) in self.bands.iter_mut().zip(&frames).enumerate() {
                     for (k, &level) in levels.iter().enumerate() {
                         let centre = s + k as u64 * hop;
                         if centre >= e {
                             break;
                         }
-                        fold_in(band, centre, -level, level);
+                        fold_in(b, band, centre, -level, level);
                     }
                 }
             }
@@ -734,15 +740,20 @@ fn progress_note(ctx: &CanvasRenderingContext2d, v: &WaveView, text: &str) {
 /// ridgeline plot; the lane's position and label say which band it is.
 const LANE_TRACE: &str = "rgba(205, 205, 205, 0.85)";
 
+/// Most a lane is magnified over the loudest lane when lanes are scaled one
+/// by one, in dB.
+const LANE_MAX_BOOST_DB: f64 = 40.0;
+
 /// Draw the Stacked bands display: one equal-height lane per band, lowest band
 /// at the bottom (as on the spectrogram's frequency axis), each with a label
-/// giving its range. All lanes share one scale, fixed for the file: a band as
-/// loud as the file's peak (`file_peak`, linear) fills its lane at 0 dB, and
-/// `gain_db` scales from there. A scale taken from the samples in view made
-/// background noise look as loud as a call when no call was in view, and
-/// changed while scrolling.
-/// Raising the gain makes quiet bands readable; louder parts are clipped at
-/// the lane edges rather than drawn over the neighbouring lanes.
+/// giving its range. With `file_peak` (linear) all lanes share one scale,
+/// fixed for the file: a band as loud as the file's peak fills its lane at
+/// 0 dB, and `gain_db` scales from there. Without it, each lane is scaled so
+/// its own loudest part computed so far (the view and one view's width each
+/// side) fills the lane, but by no more than [`LANE_MAX_BOOST_DB`] over the
+/// loudest lane's scale, so a band with nothing in it stays flat.
+/// Louder parts are clipped at the lane edges rather than drawn over the
+/// neighbouring lanes.
 pub fn draw_lanes(
     ctx: &CanvasRenderingContext2d,
     key: &CellKey,
@@ -756,17 +767,20 @@ pub fn draw_lanes(
     let n = edges.len().saturating_sub(1).max(1);
     let lane_h = v.height / n as f64;
     with_sets(key, |sets| {
-        // The file's peak when known, else the loudest band computed so far.
-        let peak = file_peak.filter(|&p| p > 1e-9).unwrap_or_else(|| {
-            let p = sets.iter().map(|s| s.peak).fold(0.0f32, f32::max) as f64;
-            if p > 1e-9 {
-                p
-            } else {
-                1.0
-            }
-        });
+        let loudest = sets.iter().map(|s| s.peak).fold(0.0f32, f32::max) as f64;
         let gain = 10f64.powf(v.gain_db / 20.0);
-        let scale = gain * lane_h / 2.0 * 0.9 / peak;
+        let full = lane_h / 2.0 * 0.9;
+        let scale_of = |band: usize| match file_peak.filter(|&p| p > 1e-9) {
+            Some(peak) => gain * full / peak,
+            None => {
+                let own = sets
+                    .iter()
+                    .filter_map(|s| s.band_peaks.get(band))
+                    .fold(0.0f32, |a, &b| a.max(b)) as f64;
+                let least = loudest * 10f64.powf(-LANE_MAX_BOOST_DB / 20.0);
+                gain * full / own.max(least).max(1e-9)
+            }
+        };
         let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
         // Dividers between lanes, so full lanes stay apart.
         ctx.set_stroke_style_str("#2a2a2a");
@@ -789,7 +803,7 @@ pub fn draw_lanes(
                 top + lane_h / 2.0,
                 // 1 px short of the lane edge, so the divider stays visible.
                 (lane_h / 2.0 - 1.0).max(1.0),
-                scale,
+                scale_of(band),
                 LANE_TRACE,
                 1.0,
             );

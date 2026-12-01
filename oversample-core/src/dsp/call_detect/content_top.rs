@@ -14,7 +14,10 @@
 //! bins just under `c` (a stretch [`BELOW_FRACTION`] of Nyquist wide). A
 //! cutoff filter gives a drop like that within a few bins. A microphone's
 //! falling response does not: it loses that much only over a much wider
-//! stretch.
+//! stretch. That `c` is where the drop ends. The frames an encoder lets
+//! through are as common on the way down, so the cutoff reported is where
+//! the drop starts: the lowest bin below `c` that is [`KNEE_DB`] under the
+//! stretch below it.
 //!
 //! A long recording does not need reading in full: [`sample_plan`] gives
 //! short pieces spread evenly over it.
@@ -28,6 +31,8 @@ pub const DROP_DB: f32 = 25.0;
 /// Width of the stretch under the cutoff whose median is compared, as a
 /// fraction of Nyquist.
 pub const BELOW_FRACTION: f32 = 0.15;
+/// A bin this far below the stretch under it is part of the drop, in dB.
+pub const KNEE_DB: f32 = 6.0;
 /// Columns needed before a cutoff is reported.
 const MIN_COLUMNS: u32 = 50;
 /// Length of each piece [`sample_plan`] gives, in seconds.
@@ -145,12 +150,21 @@ fn content_top_bin(medians: &[f32]) -> Option<usize> {
         max_above[k] = running;
     }
     let mut window = Vec::with_capacity(width);
-    (width..=last).find(|&c| {
+    let mut below = |c: usize| {
         window.clear();
         window.extend_from_slice(&medians[c - width..c]);
         window.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        window[width / 2] - max_above[c] >= DROP_DB
-    })
+        window[width / 2]
+    };
+    let bottom = (width..=last).find(|&c| below(c) - max_above[c] >= DROP_DB)?;
+    // `bottom` is where the drop ends. Go down to where it starts: past each
+    // bin that is already [`KNEE_DB`] below the stretch under it, at most one
+    // stretch's width, so a spectrum that only slopes is not followed down.
+    let mut top = bottom;
+    while top > width && bottom - top < width && below(top - 1) - medians[top - 1] >= KNEE_DB {
+        top -= 1;
+    }
+    Some(top)
 }
 
 /// Where content stops in samples already in memory; see [`sample_plan`].

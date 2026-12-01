@@ -638,14 +638,12 @@ pub fn Waveform() -> impl IntoView {
                             spp,
                             cells_tick,
                         );
-                        // Lanes are scaled to the file's peak, which is what
-                        // Auto gain does, so only a manual Waveform Gain applies.
+                        // Each lane is scaled to its own loudest part in and
+                        // around the view, so every band shows its shape. A
+                        // manual Waveform Gain magnifies all lanes from there;
+                        // Auto gain adds nothing.
                         let lane_gain = if wave_auto { 0.0 } else { gain_db };
-                        let file_peak = file
-                            .cached_full_peak_db
-                            .or(file.cached_peak_db)
-                            .map(|db| 10f64.powf(db / 20.0));
-                        wave_cells::draw_lanes(&ctx, &key, &cell_view(lane_gain), file_peak);
+                        wave_cells::draw_lanes(&ctx, &key, &cell_view(lane_gain), None);
                     }
                     WaveformView::Frequency if !hfr_on => {
                         draw_full_wave(waveform_renderer::WAVEFORM_BLUE);
