@@ -13,6 +13,40 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const ZC_BIN_DURATION: f64 = 0.001; // 1ms bins
 
+/// Length of the Stacked bands animation between per-lane and shared scale,
+/// in ms: long enough to follow a lane changing size, short enough that the
+/// switch still feels immediate.
+const LANE_ANIM_MS: f64 = 300.0;
+
+/// Whether the system asks for reduced motion (`prefers-reduced-motion`).
+fn prefers_reduced_motion() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Ok(match_media) = js_sys::Reflect::get(&window, &"matchMedia".into()) else {
+        return false;
+    };
+    let Some(match_media) = match_media.dyn_ref::<js_sys::Function>() else {
+        return false;
+    };
+    match_media
+        .call1(&window, &"(prefers-reduced-motion: reduce)".into())
+        .ok()
+        .and_then(|mql| js_sys::Reflect::get(&mql, &"matches".into()).ok())
+        .and_then(|m| m.as_bool())
+        .unwrap_or(false)
+}
+
+/// Waits for the browser's next animation frame.
+async fn next_animation_frame() {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.request_animation_frame(&resolve);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
 #[component]
 pub fn Waveform() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -171,6 +205,51 @@ pub fn Waveform() -> impl IntoView {
     // slice, so the Effect below redraws as results come in.
     let cells_tick = RwSignal::new(0u32);
 
+    // How Stacked bands scales its lanes: 1.0 each lane on its own, 0.0 one
+    // shared scale. Moves between the two over LANE_ANIM_MS when the setting
+    // changes, so each lane is seen growing or shrinking to its new scale;
+    // it changes only during that short animation.
+    let lanes_per_lane = RwSignal::new(if state.viewmode.wave_lanes_shared().get_untracked() {
+        0.0
+    } else {
+        1.0
+    });
+    let lanes_anim_gen = StoredValue::new(0u32);
+    Effect::new(move |prev: Option<bool>| {
+        let shared = state.viewmode.wave_lanes_shared().get();
+        if prev.is_none() || prev == Some(shared) {
+            return shared;
+        }
+        let target = if shared { 0.0 } else { 1.0 };
+        lanes_anim_gen.update_value(|g| *g = g.wrapping_add(1));
+        let anim_gen = lanes_anim_gen.get_value();
+        let perf = web_sys::window().and_then(|w| w.performance());
+        let animate = state.viewmode.waveform_view().get_untracked() == WaveformView::Lanes
+            && !prefers_reduced_motion();
+        let Some(perf) = perf.filter(|_| animate) else {
+            lanes_per_lane.set(target);
+            return shared;
+        };
+        let from = lanes_per_lane.get_untracked();
+        let t0 = perf.now();
+        leptos::task::spawn_local(async move {
+            loop {
+                next_animation_frame().await;
+                if lanes_anim_gen.try_get_value() != Some(anim_gen) {
+                    return;
+                }
+                let p = ((perf.now() - t0) / LANE_ANIM_MS).clamp(0.0, 1.0);
+                // Ease-out (cubic): quick at first, settling into place.
+                let eased = 1.0 - (1.0 - p).powi(3);
+                lanes_per_lane.try_set(from + (target - from) * eased);
+                if p >= 1.0 {
+                    return;
+                }
+            }
+        });
+        shared
+    });
+
     Effect::new(move || {
         // Diagnostic: time the WHOLE Effect body, incl. the top signal reads and
         // band_split (which is above the canvas draw), recorded at the end.
@@ -197,6 +276,13 @@ pub fn Waveform() -> impl IntoView {
         } else {
             crate::canvas::wave_cells::clear();
         }
+        // Read only in Stacked bands, so the scale animation redraws nothing
+        // in other modes.
+        let per_lane = if waveform_view == WaveformView::Lanes {
+            lanes_per_lane.get()
+        } else {
+            1.0
+        };
         let is_playing = state.playback.is_playing().get();
         let canvas_tool = state.interaction.canvas_tool().get();
         let cv = state.viewmode.channel_view().get();
@@ -238,6 +324,9 @@ pub fn Waveform() -> impl IntoView {
             return;
         };
         let canvas: &HtmlCanvasElement = canvas_el.as_ref();
+        if waveform_view != WaveformView::Lanes {
+            let _ = canvas.remove_attribute("data-lane-db");
+        }
 
         let rect = canvas.get_bounding_client_rect();
         let display_w = rect.width() as u32;
@@ -638,12 +727,17 @@ pub fn Waveform() -> impl IntoView {
                             spp,
                             cells_tick,
                         );
-                        // Each lane is scaled to its own loudest part in and
-                        // around the view, so every band shows its shape. A
-                        // manual Waveform Gain magnifies all lanes from there;
-                        // Auto gain adds nothing.
+                        // Lanes are scaled from the loudest part in and
+                        // around the view: each lane its own, or all from the
+                        // loudest lane (the scale setting). A manual Waveform
+                        // Gain magnifies all lanes from there; Auto gain adds
+                        // nothing.
                         let lane_gain = if wave_auto { 0.0 } else { gain_db };
-                        wave_cells::draw_lanes(&ctx, &key, &cell_view(lane_gain), None);
+                        let boosts =
+                            wave_cells::draw_lanes(&ctx, &key, &cell_view(lane_gain), per_lane);
+                        // The dB texts on the lanes, for tests (the canvas
+                        // has no text to query).
+                        let _ = canvas.set_attribute("data-lane-db", &boosts.join(","));
                     }
                     WaveformView::Frequency if !hfr_on => {
                         draw_full_wave(waveform_renderer::WAVEFORM_BLUE);

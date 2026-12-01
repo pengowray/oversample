@@ -720,13 +720,29 @@ fn outline(
 
 /// Small text in a dark box, so it stays readable over a trace.
 fn boxed_label(ctx: &CanvasRenderingContext2d, text: &str, x: f64, top: f64) -> f64 {
-    ctx.set_font("10px sans-serif");
-    let w = ctx.measure_text(text).map(|m| m.width()).unwrap_or(40.0);
+    boxed_label_in(ctx, text, x, top, "rgba(255, 255, 255, 0.65)")
+}
+
+/// [`boxed_label`] with its own text colour.
+fn boxed_label_in(
+    ctx: &CanvasRenderingContext2d,
+    text: &str,
+    x: f64,
+    top: f64,
+    color: &str,
+) -> f64 {
+    let w = label_width(ctx, text);
     ctx.set_fill_style_str("rgba(10, 10, 10, 0.8)");
-    ctx.fill_rect(x, top, w + 6.0, 13.0);
-    ctx.set_fill_style_str("rgba(255, 255, 255, 0.65)");
+    ctx.fill_rect(x, top, w, 13.0);
+    ctx.set_fill_style_str(color);
     let _ = ctx.fill_text(text, x + 3.0, top + 10.0);
-    w + 6.0
+    w
+}
+
+/// Width of a [`boxed_label`], box included.
+fn label_width(ctx: &CanvasRenderingContext2d, text: &str) -> f64 {
+    ctx.set_font("10px sans-serif");
+    ctx.measure_text(text).map(|m| m.width()).unwrap_or(40.0) + 6.0
 }
 
 /// "Working" note at the top right while cells in view are still missing.
@@ -744,25 +760,57 @@ const LANE_TRACE: &str = "rgba(205, 205, 205, 0.85)";
 /// by one, in dB.
 const LANE_MAX_BOOST_DB: f64 = 40.0;
 
+/// How many dB a lane whose loudest part is `own` is magnified over the
+/// loudest lane (`loudest`) when lanes are scaled one by one: 0 to
+/// [`LANE_MAX_BOOST_DB`].
+fn lane_boost_db(own: f64, loudest: f64) -> f64 {
+    if loudest <= 1e-9 {
+        return 0.0;
+    }
+    (20.0 * (loudest / own.max(1e-12)).log10()).clamp(0.0, LANE_MAX_BOOST_DB)
+}
+
+/// The text beside a lane's range saying how many dB it is magnified, in
+/// the app's style for dB values: "0 dB", "+24 dB".
+fn boost_text(db: f64) -> String {
+    let whole = db.round();
+    if whole <= 0.0 {
+        "0 dB".to_string()
+    } else {
+        format!("+{whole:.0} dB")
+    }
+}
+
+/// Text colour of the dB magnification beside a lane's range, so it reads
+/// as a different kind of value from the kHz range.
+const BOOST_TEXT: &str = "rgba(150, 205, 235, 0.9)";
+
 /// Draw the Stacked bands display: one equal-height lane per band, lowest band
 /// at the bottom (as on the spectrogram's frequency axis), each with a label
-/// giving its range. With `file_peak` (linear) all lanes share one scale,
-/// fixed for the file: a band as loud as the file's peak fills its lane at
-/// 0 dB, and `gain_db` scales from there. Without it, each lane is scaled so
-/// its own loudest part computed so far (the view and one view's width each
-/// side) fills the lane, but by no more than [`LANE_MAX_BOOST_DB`] over the
-/// loudest lane's scale, so a band with nothing in it stays flat.
+/// giving its range.
+///
+/// `per_lane` sets how lanes are scaled. At 0 all lanes share the loudest
+/// lane's scale: the loudest part computed so far (the view and one view's
+/// width each side) fills its lane, and a quieter band is drawn smaller. At 1
+/// each lane is scaled so its own loudest part fills the lane, but by no more
+/// than [`LANE_MAX_BOOST_DB`] over the loudest lane's scale, so a band with
+/// nothing in it stays flat; each labelled lane then also shows that
+/// magnification in dB. Values between move each lane's scale part of the way
+/// in dB, for the animation when the setting changes. `gain_db` magnifies all
+/// lanes on top.
+///
 /// Louder parts are clipped at the lane edges rather than drawn over the
-/// neighbouring lanes.
+/// neighbouring lanes. Returns the dB texts drawn, top lane first.
 pub fn draw_lanes(
     ctx: &CanvasRenderingContext2d,
     key: &CellKey,
     v: &WaveView,
-    file_peak: Option<f64>,
-) {
+    per_lane: f64,
+) -> Vec<String> {
     let CellKind::Lanes { edges, .. } = &key.kind else {
-        return;
+        return Vec::new();
     };
+    let per_lane = per_lane.clamp(0.0, 1.0);
     let (spans, spp) = begin(ctx, v);
     let n = edges.len().saturating_sub(1).max(1);
     let lane_h = v.height / n as f64;
@@ -770,17 +818,18 @@ pub fn draw_lanes(
         let loudest = sets.iter().map(|s| s.peak).fold(0.0f32, f32::max) as f64;
         let gain = 10f64.powf(v.gain_db / 20.0);
         let full = lane_h / 2.0 * 0.9;
-        let scale_of = |band: usize| match file_peak.filter(|&p| p > 1e-9) {
-            Some(peak) => gain * full / peak,
-            None => {
+        // The magnification each lane gets when scaled on its own.
+        let boost: Vec<f64> = (0..n)
+            .map(|band| {
                 let own = sets
                     .iter()
                     .filter_map(|s| s.band_peaks.get(band))
                     .fold(0.0f32, |a, &b| a.max(b)) as f64;
-                let least = loudest * 10f64.powf(-LANE_MAX_BOOST_DB / 20.0);
-                gain * full / own.max(least).max(1e-9)
-            }
-        };
+                lane_boost_db(own, loudest)
+            })
+            .collect();
+        let shared = gain * full / loudest.max(1e-9);
+        let scale_of = |band: usize| shared * 10f64.powf(per_lane * boost[band] / 20.0);
         let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
         // Dividers between lanes, so full lanes stay apart.
         ctx.set_stroke_style_str("#2a2a2a");
@@ -811,6 +860,7 @@ pub fn draw_lanes(
         // Labels: every lane when there is room, else every 2nd or 3rd
         // lane counting from the bottom, so labels never overlap.
         let every = (15.0 / lane_h).ceil().max(1.0) as usize;
+        let mut boost_texts = Vec::new();
         for band in (0..n).step_by(every) {
             let top = (n - 1 - band) as f64 * lane_h;
             let text = crate::format_units::khz_range(
@@ -819,8 +869,20 @@ pub fn draw_lanes(
                 2,
             )
             .replace('\u{2060}', "");
-            boxed_label(ctx, &text, 4.0, top + 1.0);
+            let w = boxed_label(ctx, &text, 4.0, top + 1.0);
+            // The magnification, in its own box beside the range. Counts
+            // along with the scale while the setting animates, and is gone
+            // once all lanes share one scale.
+            if per_lane > 0.0 && loudest > 0.0 {
+                let boost = boost_text(per_lane * boost[band]);
+                let x = 4.0 + w + 2.0;
+                if x + label_width(ctx, &boost) <= v.width - 4.0 {
+                    boxed_label_in(ctx, &boost, x, top + 1.0, BOOST_TEXT);
+                    boost_texts.push(boost);
+                }
+            }
         }
+        boost_texts.reverse();
         if let Some(pct) = pending_percent(sets) {
             if spans.iter().any(|&(_, a0, a1)| {
                 !matches!(sets[0].fold(0, a0, a1), Fold::Full(_))
@@ -831,7 +893,8 @@ pub fn draw_lanes(
                 progress_note(ctx, v, &format!("Splitting into bands: {pct}%"));
             }
         }
-    });
+        boost_texts
+    })
 }
 
 /// Left channel: filled bars. Right channel: an outline over them. Where the
@@ -920,6 +983,25 @@ mod tests {
             set.fill(&read, Some(data));
         }
         set
+    }
+
+    #[test]
+    fn lane_boost_is_db_over_the_loudest_lane_up_to_the_limit() {
+        assert_eq!(lane_boost_db(0.5, 0.5), 0.0);
+        assert!((lane_boost_db(0.05, 0.5) - 20.0).abs() < 1e-9);
+        // A silent band is held at the limit, not magnified without end.
+        assert_eq!(lane_boost_db(0.0, 0.5), LANE_MAX_BOOST_DB);
+        assert_eq!(lane_boost_db(1e-7, 0.5), LANE_MAX_BOOST_DB);
+        // Nothing computed yet.
+        assert_eq!(lane_boost_db(0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn boost_text_uses_whole_db_with_a_plus_sign() {
+        assert_eq!(boost_text(0.0), "0 dB");
+        assert_eq!(boost_text(0.4), "0 dB");
+        assert_eq!(boost_text(23.6), "+24 dB");
+        assert_eq!(boost_text(40.0), "+40 dB");
     }
 
     #[test]

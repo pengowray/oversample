@@ -2806,6 +2806,10 @@ pub struct ViewModeState {
     /// channels overlaid instead of their mono mix. Display only; playback
     /// keeps the Channels setting.
     pub wave_overlay_lr: bool,
+    /// Wave view, Stacked bands mode: draw every lane at the loudest lane's
+    /// scale, so loudness can be compared between bands. Off: each lane is
+    /// scaled on its own and shows how many dB it is magnified.
+    pub wave_lanes_shared: bool,
     pub overview_view: OverviewView,
     pub nav_history: VecDeque<NavEntry>,
     pub nav_index: usize,
@@ -3457,6 +3461,7 @@ impl AppState {
                 hfr_enabled: false,
                 waveform_view: WaveformView::Frequency,
                 wave_overlay_lr: false,
+                wave_lanes_shared: false,
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),
                 nav_index: 0,
