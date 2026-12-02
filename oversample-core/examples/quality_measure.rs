@@ -301,9 +301,10 @@ struct Levels {
 }
 
 /// RMS of 50 ms windows after removing each window's mean, in dBFS. A window
-/// whose samples are all equal is digital silence: it counts towards
-/// `p95_db` (as -inf, so null when 5% or more of the file is silent) but is
-/// left out of `p10_db`. A file shorter than one window is one window.
+/// whose samples are all equal is digital silence. It counts towards
+/// `p95_db` with a level of zero, so `p95_db` is null only when about 95% or
+/// more of the file is silent, and it is left out of `p10_db`. A file shorter
+/// than 50 ms is measured as a single window.
 fn window_levels(x: &[f32], sr: u32) -> Levels {
     let win = ((LEVEL_WINDOW_S * sr as f64).round() as usize).max(1);
     let mut all: Vec<f64> = Vec::new();
