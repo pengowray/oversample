@@ -11,6 +11,10 @@
 //! first channel). Only the first [`MAX_SECONDS`] are measured; `len_s` and
 //! `kbps` are for the whole file, and `truncated` says when it was cut.
 //!
+//! Files at 96 kHz or more (after a time expansion the file's header states)
+//! are scanned for bat calls with the app's call detector; see the `calls`
+//! module for the `call*` fields.
+//!
 //! Not part of the shipping app: used by
 //! `batchi-extras/talking-clips/score_all.py`.
 //!
@@ -212,7 +216,8 @@ fn measure_file(path: &str) -> Result<Map<String, Value>, Map<String, Value>> {
     // Sample peak of the mono mix, and true peak of the loudest channel.
     let peak = mono.iter().fold(0.0f32, |p, v| p.max(v.abs()));
     m.insert("peak_db".into(), json!(db(peak as f64)));
-    let tp = channel_slices(&audio, n)
+    let chans = channel_slices(&audio, n);
+    let tp = chans
         .iter()
         .filter_map(|ch| true_peak::true_peak_db(ch.as_slice()))
         .fold(None, |acc: Option<f64>, v| {
@@ -258,6 +263,11 @@ fn measure_file(path: &str) -> Result<Map<String, Value>, Map<String, Value>> {
         let ba = bit_analysis::analyze_bits(&first, b, meta.is_float, analysed_s);
         m.insert("effective_bits".into(), json!(ba.effective_bits));
     }
+
+    // Bat calls.
+    let te = meta.declared_time_expansion();
+    let lossy = meta.pcm_bits().is_none();
+    calls::insert_fields(&mut m, mono, &chans, sr, te, lossy);
 
     Ok(m)
 }
@@ -353,5 +363,287 @@ fn window_levels(x: &[f32], sr: u32) -> Levels {
         p95_db: pct(&mut all, 95.0),
         p10_db: pct(&mut sounding, 10.0),
         silent_share: (n_all > 0).then(|| round4(n_silent as f64 / n_all as f64)),
+    }
+}
+
+/// Bat call fields, from the app's call detector (`dsp::call_detect`).
+///
+/// A file is scanned when its rate, times the time expansion factor its GUANO
+/// `TE` field or `wamd` chunk states, is [`MIN_RATE`] or more. That factor is
+/// written to `time_expansion`; a factor that only the site the file came from
+/// knows cannot be seen here. The scan is the app's: `scan_params_for` (a
+/// lossy file is searched below its encoder's cutoff), then `scan_calls` with
+/// the default settings, over the mono mix. Only detections the classifier
+/// calls bat calls count.
+///
+/// Each bat call is measured again with the detector's FFT size and hop
+/// (375 Hz bins, 1 ms columns, Hann window), over the call's own band: the
+/// bins from its lowest to its highest frequency, as the detector gives them
+/// (the stretch within 20 dB of its peak).
+/// - Level: the band's power in the call's loudest column, in dB relative to
+///   a full-scale sine.
+/// - Background: the median of the band's power over the columns up to
+///   [`BG_REACH_S`] either side of the call that are more than half a window
+///   plus [`BG_PAD_S`] from any detection, of any kind, and are not digital
+///   silence.
+/// - SNR: level minus background. A call with fewer than [`MIN_BG_COLUMNS`]
+///   background columns has none.
+///
+/// Fields, all null when the file was not scanned (`call_detector` is then
+/// null too):
+/// - `calls`: bat calls found; `calls_per_s`: per second of real time.
+/// - `call_snr_db`, `call_snr_p90_db`: median and 90th percentile of the
+///   calls' SNRs. Null when no call has one.
+/// - `call_peak_db`: median of the calls' levels.
+/// - `call_lo_khz`, `call_hi_khz`: medians of the calls' lowest and highest
+///   frequencies.
+/// - `call_clipped_share`: share of the calls where one channel has
+///   [`CLIP_SAMPLES`] or more samples at [`CLIP_LEVEL`] of full scale or
+///   above, from half a window before the call to half a window after it.
+///
+/// What they cannot show: a call is found only when it rises 12 dB above the
+/// detector's floor, so a faint recording shows as few calls, not as a low
+/// SNR. A fainter call also gets a narrower band. The band's power includes
+/// its noise, so sound with no call at all reads a few dB, and a wide band
+/// holds more noise than a narrow one, which lowers the SNR of broadband
+/// calls against constant-frequency ones of the same strength.
+mod calls {
+    use super::{round1, round2, round4};
+    use oversample_core::dsp::call_detect::{
+        scan_calls, scan_params_for, CallKind, CallScanParams, SpectrumAnalyzer, DETECTOR_ID,
+    };
+    use serde_json::{json, Map, Value};
+
+    /// Files read at a lower rate are not scanned.
+    pub const MIN_RATE: u32 = 96_000;
+    /// Background columns are taken this far either side of a call, in seconds.
+    const BG_REACH_S: f64 = 0.1;
+    /// Columns this close to a detection, beyond half the FFT window, are not
+    /// background, in seconds.
+    const BG_PAD_S: f64 = 0.003;
+    /// A call with fewer background columns gets no SNR.
+    const MIN_BG_COLUMNS: usize = 10;
+    /// A sample at or above this is at full scale.
+    const CLIP_LEVEL: f32 = 0.999;
+    /// A call is clipped when one channel has this many samples at full scale.
+    const CLIP_SAMPLES: usize = 2;
+    /// Noise bandwidth of the Hann window, in bins: a sine's power, summed over
+    /// the bins it spreads into, is this many times its power in its own bin.
+    const HANN_ENBW: f64 = 1.5;
+
+    const FIELDS: [&str; 10] = [
+        "call_detector",
+        "time_expansion",
+        "calls",
+        "calls_per_s",
+        "call_snr_db",
+        "call_snr_p90_db",
+        "call_peak_db",
+        "call_lo_khz",
+        "call_hi_khz",
+        "call_clipped_share",
+    ];
+
+    /// One bat call's measurement, built up column by column.
+    struct Acc {
+        start: u64,
+        end: u64,
+        /// The call's band, in bins.
+        lo: usize,
+        hi: usize,
+        /// Highest band power in a column of the call.
+        best: f64,
+        /// Band power in each background column.
+        bg: Vec<f64>,
+    }
+
+    /// Linear interpolation between ranks, as numpy's default. Sorts `v`.
+    fn percentile(v: &mut [f64], q: f64) -> Option<f64> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(|a, b| a.total_cmp(b));
+        let pos = q / 100.0 * (v.len() - 1) as f64;
+        let lo = pos.floor() as usize;
+        let hi = pos.ceil() as usize;
+        Some(v[lo] + (v[hi] - v[lo]) * (pos - lo as f64))
+    }
+
+    fn db10(p: f64) -> f64 {
+        10.0 * p.max(1e-30).log10()
+    }
+
+    /// Adds the fields to `m`. `mono` and each of `chans` hold the same
+    /// stretch of the file, at its stored rate `sr`.
+    pub fn insert_fields(
+        m: &mut Map<String, Value>,
+        mono: &[f32],
+        chans: &[Vec<f32>],
+        sr: u32,
+        te: Option<f64>,
+        lossy: bool,
+    ) {
+        for f in FIELDS {
+            m.insert(f.into(), Value::Null);
+        }
+        m.insert("time_expansion".into(), json!(te));
+        let rate = (sr as f64 * te.unwrap_or(1.0)).round() as u32;
+        if rate < MIN_RATE || mono.is_empty() {
+            return;
+        }
+        m.insert("call_detector".into(), json!(DETECTOR_ID));
+        let params = scan_params_for(mono, rate, lossy, &CallScanParams::default());
+        let result = scan_calls(mono, rate, &params);
+        let real_s = mono.len() as f64 / rate as f64;
+        let bats: Vec<_> = result
+            .calls
+            .iter()
+            .filter(|c| c.kind == CallKind::Bat)
+            .collect();
+        m.insert("calls".into(), json!(bats.len()));
+        m.insert(
+            "calls_per_s".into(),
+            json!(round2(bats.len() as f64 / real_s)),
+        );
+        if bats.is_empty() {
+            return;
+        }
+
+        // A second pass, over the stretches near bat calls only.
+        let frame = result.frame;
+        let half = (frame.fft_size / 2) as u64;
+        let mut an = SpectrumAnalyzer::new(rate as f32, frame.fft_size);
+        an.set_hop(frame.hop);
+        let bin_hz = an.bin_hz() as f64;
+        let last_bin = frame.fft_size / 2;
+        let bin = |hz: f32| ((hz as f64 / bin_hz).round().max(0.0) as usize).min(last_bin);
+        let reach = (BG_REACH_S * rate as f64) as u64;
+        let pad = half + (BG_PAD_S * rate as f64) as u64;
+        let mut accs: Vec<Acc> = bats
+            .iter()
+            .map(|c| {
+                let lo = bin(c.event.min_freq_hz);
+                Acc {
+                    start: c.event.start_sample,
+                    end: c.event.end_sample,
+                    lo,
+                    hi: bin(c.event.max_freq_hz).max(lo),
+                    best: 0.0,
+                    bg: Vec::new(),
+                }
+            })
+            .collect();
+        // Spans that are not background, in time order.
+        let busy: Vec<(u64, u64)> = result
+            .calls
+            .iter()
+            .map(|c| {
+                (
+                    c.event.start_sample.saturating_sub(pad),
+                    c.event.end_sample + pad,
+                )
+            })
+            .collect();
+        let len = mono.len() as u64;
+        let mut stretches: Vec<(u64, u64)> = Vec::new();
+        for a in &accs {
+            let s = a.start.saturating_sub(reach + 2 * half);
+            let e = (a.end + reach + 2 * half).min(len);
+            match stretches.last_mut() {
+                Some(r) if s <= r.1 => r.1 = r.1.max(e),
+                _ => stretches.push((s, e)),
+            }
+        }
+        // Calls and busy spans before these indices have ended.
+        let mut first_acc = 0usize;
+        let mut first_busy = 0usize;
+        let mut pos = 0u64;
+        for (s, e) in stretches {
+            if s > pos {
+                an.skip(s - pos);
+            }
+            an.push(&mono[s as usize..e as usize], |col| {
+                let c = col.centre_sample;
+                while first_busy < busy.len() && busy[first_busy].1 < c {
+                    first_busy += 1;
+                }
+                // Digital silence is not background either: against it, a
+                // call's SNR would be well over 100 dB.
+                let is_busy = col.is_silent()
+                    || busy[first_busy..]
+                        .iter()
+                        .take_while(|b| b.0 <= c)
+                        .any(|b| b.1 >= c);
+                while first_acc < accs.len() && accs[first_acc].end + reach < c {
+                    first_acc += 1;
+                }
+                for a in accs[first_acc..]
+                    .iter_mut()
+                    .take_while(|a| a.start <= c + reach)
+                {
+                    let in_call = (a.start..=a.end).contains(&c);
+                    if !in_call && is_busy {
+                        continue;
+                    }
+                    let band: f64 = col.db[a.lo..=a.hi]
+                        .iter()
+                        .map(|&d| 10f64.powf(d as f64 / 10.0))
+                        .sum();
+                    if in_call {
+                        a.best = a.best.max(band);
+                    } else {
+                        a.bg.push(band);
+                    }
+                }
+            });
+            pos = e;
+        }
+
+        let mut snr = Vec::new();
+        let mut level = Vec::new();
+        for a in &mut accs {
+            if a.best <= 0.0 {
+                continue;
+            }
+            level.push(db10(a.best / HANN_ENBW));
+            if a.bg.len() >= MIN_BG_COLUMNS {
+                let bg = percentile(&mut a.bg, 50.0).unwrap_or(0.0);
+                snr.push(db10(a.best) - db10(bg));
+            }
+        }
+        let r1 = |v: Option<f64>| v.map(round1);
+        m.insert("call_snr_db".into(), json!(r1(percentile(&mut snr, 50.0))));
+        m.insert(
+            "call_snr_p90_db".into(),
+            json!(r1(percentile(&mut snr, 90.0))),
+        );
+        m.insert(
+            "call_peak_db".into(),
+            json!(r1(percentile(&mut level, 50.0))),
+        );
+        let khz = |f: fn(&oversample_core::dsp::call_detect::CallEvent) -> f32| {
+            let mut v: Vec<f64> = bats.iter().map(|c| f(&c.event) as f64).collect();
+            json!(percentile(&mut v, 50.0).map(|hz| round1(hz / 1000.0)))
+        };
+        m.insert("call_lo_khz".into(), khz(|e| e.min_freq_hz));
+        m.insert("call_hi_khz".into(), khz(|e| e.max_freq_hz));
+
+        // Per channel: the mono mix hides a clipped channel.
+        let clipped = bats
+            .iter()
+            .filter(|c| {
+                let s = c.event.start_sample.saturating_sub(half) as usize;
+                let e = (c.event.end_sample + half) as usize;
+                chans.iter().any(|ch| {
+                    let e = e.min(ch.len());
+                    s < e
+                        && ch[s..e].iter().filter(|v| v.abs() >= CLIP_LEVEL).count() >= CLIP_SAMPLES
+                })
+            })
+            .count();
+        m.insert(
+            "call_clipped_share".into(),
+            json!(round4(clipped as f64 / bats.len() as f64)),
+        );
     }
 }
