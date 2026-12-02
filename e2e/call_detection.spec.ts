@@ -262,12 +262,10 @@ test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page })
   expect(errs).toEqual(["", ""]);
   const hook = () =>
     page.evaluate(() => JSON.parse((window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.boxes()));
-  // Off by default: nothing drawn, nothing listed.
-  expect(await hook()).toEqual([]);
-  await expect(page.locator(".cd-list tr", { hasText: "Bird sounds" })).toHaveCount(0);
+  // On by default.
   await page.locator(".cd-gear").click();
   const settings = page.locator(".cd-settings");
-  await settings.getByLabel("Draw a box round each bird sound").check();
+  await expect(settings.getByLabel("Draw a box round each bird sound")).toBeChecked();
   await settings.getByLabel("Boxes on the spectrogram").check();
   await expect(page.locator(".cd-in-force")).toContainText("One box per phrase");
   await expect(page.locator(".cd-in-force")).toContainText("Min box confidence 0.30");
@@ -289,11 +287,11 @@ test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page })
   // The row shows the best box and opens its card.
   await row.click();
   await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
-  // The setting is saved; turning it off hides the boxes.
-  expect(await page.evaluate(() => localStorage.getItem("oversample_bird_boxes"))).toBe("true");
+  // Turning it off hides the boxes, and the setting is saved.
   await settings.getByLabel("Draw a box round each bird sound").uncheck();
   await expect(row).toHaveCount(0);
   await expect.poll(() => limePixels(page)).toBe(0);
+  expect(await page.evaluate(() => localStorage.getItem("oversample_bird_boxes"))).toBe("false");
 });
 
 test("a file analysed without bird boxes asks for another Analyse", async ({ page }) => {
@@ -319,12 +317,18 @@ test("a file analysed without bird boxes asks for another Analyse", async ({ pag
   await expect(row.locator(".detection-col-num")).toHaveText("–");
 });
 
-test("Birds and bats is the default and lists bird boxes by species, whatever Find bird boxes is set to", async ({
-  page,
-}) => {
+test("BirdNET+ V3.0 is the method a session starts with", async ({ page }) => {
   await page.addInitScript(() => localStorage.removeItem("oversample_bird_boxes"));
   await openFile(page);
-  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
+  // With bird boxes, so the download includes BirdBox's model: 72 MB + 21 MB.
+  await expect(page.locator(".detection-primary-btn")).toHaveText("Download model (93 MB)");
+});
+
+test("Birds and bats lists bird boxes by species, whatever Find bird boxes is set to", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("oversample_bird_boxes", "false"));
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
   // A 48 kHz file: BirdNET+ V3.0 and BirdBox only, no BattyBirdNET.
   await expect(page.locator(".cd-in-force")).toContainText("BirdNET+ V3.0 with BirdBox");
   await expect(page.locator(".cd-in-force")).not.toContainText("BattyBirdNET");
@@ -359,6 +363,7 @@ test("Birds and bats is the default and lists bird boxes by species, whatever Fi
 
 test("Birds and bats lists BirdNET+ V3.0's birds by window when no boxes were looked for", async ({ page }) => {
   await openFile(page);
+  await pickMethod(page, "Birds and bats");
   const err = await page.evaluate(
     (a) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seed(a),
     V3_SEED,
@@ -396,7 +401,7 @@ test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ 
     await tabs.click();
     await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
   }
-  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await pickMethod(page, "Birds and bats");
   const err = await page.evaluate(
     (a) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seed(a),
     JSON.stringify({
@@ -455,7 +460,7 @@ test("Birds and bats searches for nothing until Analyse is pressed", async ({ pa
   // No model can be downloaded: Analyse fails at once, after asking for the scan.
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
   await openWav(page, "bursts-192k.wav", burstWav(192_000, 40_000));
-  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await pickMethod(page, "Birds and bats");
   // From 96 kHz the bat call detector is one of the methods used.
   await expect(page.locator(".cd-in-force")).toContainText("Bat call detector");
   await expect(page.locator(".cd-recording")).toContainText("Analyse to list the species found in this recording.");
@@ -478,7 +483,7 @@ test("Birds and bats searches for nothing until Analyse is pressed", async ({ pa
 test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ page }) => {
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
   await openWav(page, "bursts.wav", burstWav());
-  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await pickMethod(page, "Birds and bats");
   await expect(page.locator(".cd-in-force")).toHaveText("BirdNET+ V3.0 with BirdBox");
   // The in-built method on its own still searches a 48 kHz file, and draws the bursts' boxes.
   await pickMethod(page, "In-built bat call detection");
@@ -510,7 +515,7 @@ test("opening Birds and bats without BirdBox's model downloads and runs nothing"
     return r.abort();
   });
   await openFile(page);
-  await expect(page.locator(".cd-method-name")).toHaveText("Birds and bats");
+  await pickMethod(page, "Birds and bats");
   await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (93 MB)");
   await page.waitForTimeout(2000);
   expect(await runStatus(page)).toBe("Idle");
@@ -519,6 +524,7 @@ test("opening Birds and bats without BirdBox's model downloads and runs nothing"
 
 test("boxes found before Analyse are listed as Sound, not birds, and Analyse is still offered", async ({ page }) => {
   await openFile(page);
+  await pickMethod(page, "Birds and bats");
   const err = await page.evaluate(
     (b) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes(b),
     BOX_SEED,
@@ -577,6 +583,7 @@ test("a failed BirdBox run on opening is shown in the panel and not started agai
     if (m.text().includes("bird boxes of file")) failures.push(m.text());
   });
   await openFile(page);
+  await pickMethod(page, "Birds and bats");
   await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (93 MB)");
   // Listed as downloaded, but not stored: the run fails as with a lost file.
   const mark = () =>
@@ -605,6 +612,7 @@ test("Stop stays in reach under another method while Birds and bats runs", async
   // Model downloads that never finish, so the run stays busy.
   await page.route(nonLocal, () => {});
   await openFile(page);
+  await pickMethod(page, "Birds and bats");
   await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (93 MB)");
   await page.locator(".detection-primary-btn").click();
   const busy = page.locator(".detection-busy-row");
@@ -642,6 +650,7 @@ test("opening Birds and bats runs BirdBox alone when its model is stored", async
     .poll(() => page.evaluate(() => (window as unknown as { __oversample_classifier: { status: () => string } }).__oversample_classifier.status()))
     .toContain(`${BIRDBOX_ID}: Downloaded`);
   await openWav(page, "birds.wav", fs.readFileSync(audio!));
+  await pickMethod(page, "Birds and bats");
   await expect(page.locator(".detection-busy-row")).toContainText("Finding sounds with BirdBox");
   await expect(page.locator(".cd-recording")).not.toContainText("Analyse to list the species");
   await expect.poll(() => runStatus(page), { timeout: 200_000 }).toBe("Idle");

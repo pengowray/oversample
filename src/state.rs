@@ -1976,8 +1976,8 @@ pub struct CallDetectionState {
     pub sound_group_count: usize,
     /// BirdNET+ V3.0: Analyse also finds bird boxes (BirdBox's Just-Bird) and
     /// names each from V3.0's windows (`crate::classifier::boxes`). Saved
-    /// (`settings::keys::BIRD_BOXES`); off until picked, since it downloads
-    /// another 21 MB and makes Analyse slower.
+    /// (`settings::keys::BIRD_BOXES`); on until switched off (the user's
+    /// choice, 2026-12-02), though it downloads another 21 MB.
     pub bird_boxes: bool,
     /// Window boxes below this are left out before they are merged, as
     /// BirdBox's `--conf` does. BirdBox's default is 0.15; 0.30 leaves out
@@ -2000,7 +2000,6 @@ pub enum DetectionMethod {
     /// Every method that suits the recording, one after another
     /// (`crate::classifier::combined`): the call detector, BirdNET+ V3.0 with
     /// bird boxes, and BattyBirdNET at 96 kHz or more.
-    #[default]
     Combined,
     /// The call detector (`oversample_core::dsp::call_detect`).
     Inbuilt,
@@ -2014,6 +2013,9 @@ pub enum DetectionMethod {
     BirdNetV3,
 }
 
+    /// The method a session starts with (the user's choice, 2026-12-02:
+    /// Birds and bats stays an option until its bat boxes improve).
+    #[default]
 impl DetectionMethod {
     /// The classifier method, `None` for the in-built detector.
     pub fn classifier(self) -> Option<Method> {
@@ -3315,7 +3317,7 @@ impl AppState {
                 scanning: None,
                 scan_generation: 0,
                 progress: 0.0,
-                method: DetectionMethod::Combined,
+                method: DetectionMethod::default(),
                 bat_pick: crate::classifier::BatPick::Auto,
                 min_confidence: Method::BirdNet.info().default_min_confidence,
                 perch_min_confidence: Method::Perch.info().default_min_confidence,
@@ -3328,7 +3330,7 @@ impl AppState {
                 strip_components: saved_strips.components,
                 sound_groups: saved_strips.sound_groups,
                 sound_group_count: saved_strips.groups,
-                bird_boxes: crate::settings::get_bool(crate::settings::keys::BIRD_BOXES, false),
+                bird_boxes: crate::settings::get_bool(crate::settings::keys::BIRD_BOXES, true),
                 box_min_confidence: 0.3,
                 box_calls: false,
                 hover_box: None,

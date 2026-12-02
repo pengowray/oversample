@@ -1,4 +1,4 @@
-//! The combined scan, the Call detection tab's default method: every model
+//! The combined scan, the Call detection tab's Birds and bats method: every model
 //! that suits the recording, one after another, so one Analyse finds bird
 //! boxes, bat calls and the species of both.
 //!

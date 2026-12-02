@@ -1092,10 +1092,10 @@ fn InbuiltDetection() -> impl IntoView {
 
 /// The methods, in the order the drop-down lists them.
 const METHODS: [DetectionMethod; 6] = [
+    DetectionMethod::BirdNetV3,
     DetectionMethod::Combined,
     DetectionMethod::Inbuilt,
     DetectionMethod::BirdNet,
-    DetectionMethod::BirdNetV3,
     DetectionMethod::Perch,
     DetectionMethod::Bats,
 ];
