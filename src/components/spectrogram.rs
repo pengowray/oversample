@@ -1295,6 +1295,13 @@ pub fn Spectrogram() -> impl IntoView {
                     canvas_width: display_w as f64,
                     canvas_height: display_h as f64,
                 };
+                // One label placer for every kind of box in this frame, so
+                // their labels keep clear of each other. Labels stay under
+                // the species strip, and under the train line along the top.
+                let mut box_labels = crate::canvas::overlays::BoxLabels::new(
+                    species_strip.as_ref().map_or(0.0, SpeciesStrip::height).max(4.0),
+                    display_w as f64,
+                );
                 // Call detection overlay, for the file the calls came from.
                 // Also under the classifiers with `MethodInfo::call_boxes`
                 // (BattyBirdNET), so each call box sits under the species
@@ -1324,6 +1331,7 @@ pub fn Spectrogram() -> impl IntoView {
                                 &calls_as_noise.read_untracked(),
                                 box_groups.read_untracked().as_deref(),
                                 &box_view,
+                                &mut box_labels,
                             );
                         })
                     });
@@ -1336,14 +1344,8 @@ pub fn Spectrogram() -> impl IntoView {
                             boxes,
                             bird_box_focus,
                             &bb::card_first,
-                            min_freq,
-                            max_freq,
-                            scroll,
-                            time_res,
-                            zoom,
-                            display_w as f64,
-                            display_h as f64,
-                            species_strip.as_ref().map_or(0.0, SpeciesStrip::height),
+                            &box_view,
+                            &mut box_labels,
                         );
                     });
                     labelled_boxes.with_untracked(|boxes| {
@@ -1351,7 +1353,7 @@ pub fn Spectrogram() -> impl IntoView {
                             &ctx,
                             boxes,
                             &box_view,
-                            species_strip.as_ref().map_or(0.0, SpeciesStrip::height),
+                            &mut box_labels,
                         );
                     });
                     if let Some(strip) = &species_strip {

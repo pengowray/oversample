@@ -293,31 +293,22 @@ pub fn name_boxes(
     samples: u64,
 ) -> Vec<DrawnBox> {
     let is_bird = run.map(|r| bird_test(&r.labels));
-    // How far the Analyse has got: the end of its last window. Its last
-    // window may stop short of the recording's end (BirdNET+ V3.0 drops one
-    // that holds less than a second), so a box in the last stretch counts as
-    // reached once the windows are that close to the end.
-    let reached = run
-        .filter(|r| scores_boxes(Some(r)))
-        .map(|r| {
-            r.windows
-                .iter()
-                .filter(|w| !w.live)
-                .fold(0.0f64, |end, w| end.max(w.end_s))
-        });
-    let last_start = samples as f64 / RATE - (CLIP_HOP_S + 1.0);
+    // An Analyse scores the windows round the boxes first, in no order of
+    // time (`super::run_task`), so how far it has got says nothing about
+    // one box. A finished Analyse has tried every window: a box with none
+    // of its own then (BirdNET+ V3.0 drops a last window that holds less
+    // than a second) has no name to wait for.
+    let finished = run.is_some_and(|r| scores_boxes(Some(r)) && r.complete);
     merged
         .iter()
         .map(|b| {
             // Scored once one of the box's own windows is there, or the
-            // Analyse has passed the box.
-            let scored = match (run, reached) {
-                (Some(r), Some(end)) => {
-                    grid_scores(r, b.t0, b.t1, samples).next().is_some()
-                        || end >= b.t1.min(last_start)
-                }
-                _ => false,
-            };
+            // Analyse has finished. Until then a box added by a lower
+            // minimum confidence reads "Sound", not "Bird sp.".
+            let scored = run.is_some_and(|r| {
+                scores_boxes(Some(r))
+                    && (finished || grid_scores(r, b.t0, b.t1, samples).next().is_some())
+            });
             let species = match (run, &is_bird) {
                 (Some(r), Some(test)) => box_species(grid_scores(r, b.t0, b.t1, samples), test),
                 _ => Vec::new(),
@@ -638,10 +629,10 @@ mod tests {
         assert!(alone.name.is_none());
         assert_eq!(alone.label(), NOT_NAMED);
         assert_eq!(alone.card_none(), CARD_NOT_NAMED);
-        // An Analyse stopped after its windows at 0 and 1.5 s (to 4.5 s) in a
-        // 30 s recording: a box it has not reached is still not named, and a
-        // box in the last second counts as reached once the windows are
-        // within 2.5 s of the end.
+        // An Analyse still running, with windows at 0 and 1.5 s and round a
+        // box at 24 s (the windows round the boxes come first, in no order
+        // of time): a box with no window of its own is not named yet, also
+        // when later windows are there.
         let mut part = ClassifierRun::empty(
             Method::BirdNetV3,
             None,
@@ -651,19 +642,19 @@ mod tests {
             run.labels.clone(),
             3.0,
         );
-        for start in [0.0, 1.5] {
+        for start in [0.0, 1.5, 24.0, 25.5] {
             part.insert_reading(&mut e, start, start + 3.0, vec![], &[]);
         }
         let long = 30 * 32_000;
-        let d = name_boxes(&[mb(0.2, 0.6), mb(20.0, 20.4)], Some(&part), long);
+        let boxes = [mb(0.2, 0.6), mb(20.0, 20.4), mb(25.0, 25.4)];
+        let d = name_boxes(&boxes, Some(&part), long);
         assert_eq!(d[0].label(), UNNAMED);
         assert_eq!(d[1].label(), NOT_NAMED);
         assert_eq!(d[1].card_none(), CARD_NOT_NAMED);
-        for start in [24.0, 25.5] {
-            part.insert_reading(&mut e, start, start + 3.0, vec![], &[]);
-        }
-        let d = name_boxes(&[mb(29.5, 29.9), mb(20.0, 20.4)], Some(&part), long);
-        assert_eq!(d[0].label(), UNNAMED);
+        assert_eq!(d[2].label(), UNNAMED);
+        // Once the Analyse has finished, every box has been tried.
+        part.complete = true;
+        let d = name_boxes(&boxes, Some(&part), long);
         assert_eq!(d[1].label(), UNNAMED);
     }
 

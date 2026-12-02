@@ -1231,6 +1231,8 @@ struct BoxLook {
     stroke: &'static str,
     label: &'static str,
     fill: Option<&'static str>,
+    /// A heavier line: the box under the pointer, or the one picked.
+    bold: bool,
 }
 
 impl BoxLook {
@@ -1241,6 +1243,7 @@ impl BoxLook {
             stroke,
             label: stroke,
             fill,
+            bold: false,
         }
     }
     /// A noise box: a dashed grey line.
@@ -1251,6 +1254,7 @@ impl BoxLook {
             stroke: bc::NOISE_STROKE,
             label: bc::NOISE_LABEL,
             fill: None,
+            bold: false,
         }
     }
 }
@@ -1266,20 +1270,22 @@ fn outline_box(ctx: &CanvasRenderingContext2d, x0: f64, y0: f64, w: f64, h: f64,
     if look.class == BoxClass::Animal {
         bc::set_dash(ctx, BoxClass::Animal);
         ctx.set_stroke_style_str("rgba(0, 0, 0, 0.6)");
-        ctx.set_line_width(3.0);
+        ctx.set_line_width(if look.bold { 4.0 } else { 3.0 });
         ctx.stroke_rect(x0, y0, w, h);
     }
     bc::set_dash(ctx, look.class);
     ctx.set_stroke_style_str(look.stroke);
-    ctx.set_line_width(1.25);
+    ctx.set_line_width(if look.bold { 2.0 } else { 1.25 });
     ctx.stroke_rect(x0, y0, w, h);
     bc::set_dash(ctx, BoxClass::Animal);
 }
 
 /// Places box labels so that none covers another: above its box's top left
 /// corner, or just inside it when a label is there already, or not at all.
-/// Set the font and a "bottom" text baseline before the first label.
-struct BoxLabels {
+/// One of these serves every kind of box drawn in a frame (call groups,
+/// bird boxes, noise boxes), so their labels keep clear of each other; the
+/// kinds drawn first get the places.
+pub struct BoxLabels {
     /// Labels drawn so far, as x0, y0, x1, y1.
     placed: Vec<[f64; 4]>,
     /// Labels stay below this y (the label strip along the top).
@@ -1290,7 +1296,8 @@ struct BoxLabels {
 impl BoxLabels {
     const HEIGHT: f64 = 13.0;
 
-    fn new(top: f64, canvas_width: f64) -> Self {
+    /// `top`: labels stay below this y (the label strip along the top).
+    pub fn new(top: f64, canvas_width: f64) -> Self {
         Self {
             placed: Vec::new(),
             top,
@@ -1301,8 +1308,27 @@ impl BoxLabels {
     /// Draw `text` for the box from `x0` to `x1` whose top is at `y0`, when
     /// it fits the box's width and a free place.
     fn draw(&mut self, ctx: &CanvasRenderingContext2d, text: &str, x0: f64, x1: f64, y0: f64, colour: &str) {
+        self.place(ctx, text, x0, x1, y0, colour, false)
+    }
+
+    /// [`Self::draw`]; with `always` (the box under the pointer, or the one
+    /// picked) the label is drawn above its box whatever its width and
+    /// whatever is there.
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &mut self,
+        ctx: &CanvasRenderingContext2d,
+        text: &str,
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        colour: &str,
+        always: bool,
+    ) {
+        ctx.set_font("11px sans-serif");
+        ctx.set_text_baseline("bottom");
         let w = ctx.measure_text(text).map_or(0.0, |m| m.width()) + 6.0;
-        if w > (x1 - x0).max(0.0) {
+        if w > (x1 - x0).max(0.0) && !always {
             return;
         }
         let lx = x0.min(self.canvas_width - w).max(0.0);
@@ -1315,8 +1341,10 @@ impl BoxLabels {
                 .iter()
                 .any(|p| lx < p[2] && lx + w > p[0] && ly - Self::HEIGHT < p[3] && ly > p[1])
         };
-        let Some(ly) = [above, inside].into_iter().find(|&ly| free(ly)) else {
-            return;
+        let ly = match [above, inside].into_iter().find(|&ly| free(ly)) {
+            Some(ly) => ly,
+            None if always => above,
+            None => return,
         };
         self.placed.push([lx, ly - Self::HEIGHT, lx + w, ly]);
         ctx.set_fill_style_str(BIRD_BOX_LABEL_BG);
@@ -1348,6 +1376,7 @@ pub fn draw_calls(
     as_noise: &[bool],
     groups: Option<&[crate::dsp::call_detect::DetectionRun]>,
     view: &BoxView,
+    labels: &mut BoxLabels,
 ) {
     use crate::canvas::box_class::{self as bc, call_class, BoxClass};
     use crate::dsp::call_detect::CallKind;
@@ -1407,9 +1436,6 @@ pub fn draw_calls(
                 }
             }
         };
-        ctx.set_font("11px sans-serif");
-        // Under the species strip and the train line along the top.
-        let mut labels = BoxLabels::new(18.0, canvas_width);
         let mut group_box = |g: &crate::dsp::call_detect::DetectionRun, look: BoxLook, label: Option<String>| {
             // Past the canvas edges, so a box that runs off screen has no
             // side line there.
@@ -1476,6 +1502,7 @@ pub fn draw_calls(
     }
 
     ctx.set_font("9px sans-serif");
+    ctx.set_text_baseline("bottom");
     for (i, call) in calls.iter().enumerate() {
         if call.end_s < start_time || call.start_s > end_time {
             continue;
@@ -1614,71 +1641,47 @@ const BIRD_BOX_CARD_MUTED: &str = "rgba(220, 225, 210, 0.85)";
 /// box confidence and its species (`DrawnBox::card_none` when it has none).
 /// `top` is the height of the label strip along the top, which labels stay
 /// under.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_bird_boxes(
     ctx: &CanvasRenderingContext2d,
     boxes: &[crate::classifier::boxes::DrawnBox],
     focus: Option<(f64, f64)>,
     card_first: &dyn Fn(f32) -> String,
-    min_freq: f64,
-    max_freq: f64,
-    scroll_offset: f64,
-    time_resolution: f64,
-    zoom: f64,
-    canvas_width: f64,
-    canvas_height: f64,
-    top: f64,
+    view: &BoxView,
+    labels: &mut BoxLabels,
 ) {
-    if boxes.is_empty() || max_freq <= min_freq {
+    if boxes.is_empty() || view.is_empty() {
         return;
     }
-    let visible_time = (canvas_width / zoom) * time_resolution;
-    let start_time = scroll_offset;
-    let end_time = start_time + visible_time;
-    let px_per_sec = canvas_width / visible_time;
-    let x_of = |t: f64| (t - start_time) * px_per_sec;
-    let y_of = |f: f64| freq_to_y(f, min_freq, max_freq, canvas_height).clamp(0.0, canvas_height);
+    let BoxView {
+        canvas_width,
+        canvas_height,
+        ..
+    } = *view;
+    let top = labels.top;
     const MIN_BOX_PX: f64 = 2.0;
-    let no_dashes = js_sys::Array::new();
-    let _ = ctx.set_line_dash(&no_dashes);
-    ctx.set_font("11px sans-serif");
-    ctx.set_text_baseline("bottom");
     let mut focused = None;
     for b in boxes {
-        if b.t1 < start_time || b.t0 > end_time || b.f1 < min_freq || b.f0 > max_freq {
+        if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq {
             continue;
         }
-        let x0 = x_of(b.t0);
-        let x1 = x_of(b.t1).max(x0 + MIN_BOX_PX);
-        let (y0, y1) = (y_of(b.f1), y_of(b.f0));
+        let x0 = view.x_of(b.t0);
+        let x1 = view.x_of(b.t1).max(x0 + MIN_BOX_PX);
+        let (y0, y1) = (view.y_of(b.f1), view.y_of(b.f0));
         if y1 <= y0 {
             continue;
         }
         let is_focus = focus == Some(b.key());
         if is_focus {
-            ctx.set_fill_style_str(BIRD_BOX_FILL);
-            ctx.fill_rect(x0, y0, x1 - x0, y1 - y0);
             focused = Some((b, x0, x1, y0, y1));
         }
-        ctx.set_stroke_style_str("rgba(0, 0, 0, 0.6)");
-        ctx.set_line_width(if is_focus { 4.0 } else { 3.0 });
-        ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
-        ctx.set_stroke_style_str(BIRD_BOX_STROKE);
-        ctx.set_line_width(if is_focus { 2.0 } else { 1.25 });
-        ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
-        // The label over the box's top edge, when it fits the box's width.
-        let label = b.label();
-        let w = ctx.measure_text(label).map_or(0.0, |m| m.width());
-        if w + 6.0 <= (x1 - x0).max(0.0) || is_focus {
-            let ly = (y0 - 1.0).max(top + 14.0);
-            // Kept on the canvas: a box running off the right edge has its
-            // label moved left, not cut off.
-            let lx = x0.min(canvas_width - w - 6.0).max(0.0);
-            ctx.set_fill_style_str(BIRD_BOX_LABEL_BG);
-            ctx.fill_rect(lx, ly - 13.0, w + 6.0, 13.0);
-            ctx.set_fill_style_str(BIRD_BOX_STROKE);
-            let _ = ctx.fill_text(label, lx + 3.0, ly - 1.0);
-        }
+        let look = BoxLook {
+            bold: is_focus,
+            ..BoxLook::animal(BIRD_BOX_STROKE, is_focus.then_some(BIRD_BOX_FILL))
+        };
+        outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
+        // The label over the box's top edge, when it fits the box's width
+        // and no other label is there; always for the box in focus.
+        labels.place(ctx, b.label(), x0, x1, y0, look.label, is_focus);
     }
     let Some((b, x0, x1, y0, y1)) = focused else {
         return;
@@ -1763,15 +1766,12 @@ pub fn draw_labelled_boxes(
     ctx: &CanvasRenderingContext2d,
     boxes: &[LabelledBox],
     view: &BoxView,
-    top: f64,
+    labels: &mut BoxLabels,
 ) {
     use crate::canvas::box_class::{self as bc, BoxClass};
     if boxes.is_empty() || view.is_empty() {
         return;
     }
-    ctx.set_font("11px sans-serif");
-    ctx.set_text_baseline("bottom");
-    let mut labels = BoxLabels::new(top, view.canvas_width);
     for b in boxes {
         if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq {
             continue;
