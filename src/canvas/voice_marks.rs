@@ -1,22 +1,20 @@
-//! The Voice tab's marks over the spectrogram: the pitch as a line, and each
-//! frame's formants as dots, inside the measured stretch only.
+//! The Voice tab's marks over the spectrogram: each frame's formants as
+//! dots, inside the measured stretch only. The pitch has its own strip below
+//! the spectrogram (`components::pitch_strip`).
 //!
-//! The pitch line joins consecutive voiced frames and breaks at every
-//! unvoiced frame. Formants are dots with nothing joining them, and a frame
-//! without formants draws nothing: the marks show only what was measured.
+//! Formants are dots with nothing joining them, and a frame without
+//! formants draws nothing: the marks show only what was measured.
 
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::voice::VoiceResult;
 use web_sys::CanvasRenderingContext2d;
 
-/// Light blue, apart from the warm formant dots and from the white line of
-/// the Reassignment view.
-const PITCH_COLOR: &str = "#8fd8ff";
-const PITCH_WIDTH: f64 = 2.0;
-/// Dark edge under the pitch line and round each dot, so the marks read on
-/// every colour of every colour map.
+/// The pitch line's colour, in the pitch strip: light blue, apart from the
+/// formant dots and from the white line of the Reassignment view.
+pub const PITCH_COLOR: &str = "#8fd8ff";
+/// Dark edge round each dot, so the marks read on every colour of every
+/// colour map.
 const EDGE_COLOR: &str = "rgba(0, 0, 0, 0.7)";
-const PITCH_EDGE_WIDTH: f64 = 4.0;
 
 // ── Formant colours ─────────────────────────────────────────────────────
 // F1 to F4 in order. To try another option, change the one line that sets
@@ -55,8 +53,7 @@ const MIN_DOT_SPACING: f64 = 6.0;
 const LABEL_FONT: &str = "11px \"Segoe UI\", system-ui, sans-serif";
 const LABEL_HEIGHT: f64 = 14.0;
 const LABEL_PAD: f64 = 3.0;
-/// Room in each label for the mark it names (a dot, or a short line for
-/// the pitch).
+/// Room in each label for the dot it names.
 const SWATCH_W: f64 = 10.0;
 const LABEL_TEXT: &str = "#e6e6e6";
 
@@ -81,7 +78,7 @@ pub struct MarksView {
     pub axis_width: f64,
 }
 
-/// Draws the pitch line, the formant dots and, where they fit, the labels.
+/// Draws the formant dots and, where they fit, their labels.
 pub fn draw_voice_marks(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &MarksView) {
     let track = &result.track;
     let frames = &track.frames;
@@ -110,33 +107,6 @@ pub fn draw_voice_marks(ctx: &CanvasRenderingContext2d, result: &VoiceResult, vi
     ctx.begin_path();
     ctx.rect(0.0, 0.0, view.width, view.height);
     ctx.clip();
-
-    // Pitch: one path, broken at unvoiced frames and where the pitch is off
-    // the visible frequency range.
-    ctx.begin_path();
-    let mut pen_down = false;
-    for frame in shown {
-        match frame.f0_hz.map(f64::from).filter(|f| in_band(*f)) {
-            Some(f0) => {
-                let (x, y) = (x_of(frame.time_s), y_of(f0));
-                if pen_down {
-                    ctx.line_to(x, y);
-                } else {
-                    ctx.move_to(x, y);
-                    pen_down = true;
-                }
-            }
-            None => pen_down = false,
-        }
-    }
-    ctx.set_line_join("round");
-    ctx.set_line_cap("round");
-    ctx.set_stroke_style_str(EDGE_COLOR);
-    ctx.set_line_width(PITCH_EDGE_WIDTH);
-    ctx.stroke();
-    ctx.set_stroke_style_str(PITCH_COLOR);
-    ctx.set_line_width(PITCH_WIDTH);
-    ctx.stroke();
 
     // Formants F1 to F4, as the table lists them. Every n-th frame, counted
     // from the start of the stretch, so the same dots stay while scrolling.
@@ -180,20 +150,17 @@ pub fn draw_voice_marks(ctx: &CanvasRenderingContext2d, result: &VoiceResult, vi
     ctx.restore();
 }
 
-/// "Pitch" and "F1" to "F4" at the right end of the measured stretch, at the
+/// "F1" to "F4" at the right end of the measured stretch, at the
 /// median values. A label that would overlap another or the edge of the view
 /// is left out; all are left out when they would cover the frequency axis.
 fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &MarksView, x_end: f64) {
     let s = &result.summary;
-    // (text, frequency, colour of its mark, formant index or None for pitch)
+    // (text, frequency, colour of its dot)
     let colors = formant_colors();
-    let mut wanted: Vec<(&str, f32, &str, Option<usize>)> = Vec::new();
-    if let Some(f0) = s.f0_median_hz {
-        wanted.push(("Pitch", f0, PITCH_COLOR, None));
-    }
+    let mut wanted: Vec<(&str, f32, &str)> = Vec::new();
     for (i, f) in s.formant_medians.iter().enumerate() {
         if let Some(f) = f {
-            wanted.push((["F1", "F2", "F3", "F4"][i], f.freq_hz, colors[i], Some(i)));
+            wanted.push((["F1", "F2", "F3", "F4"][i], f.freq_hz, colors[i]));
         }
     }
     // The labels go just after the stretch when the view has room there
@@ -203,7 +170,7 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
     ctx.set_text_baseline("middle");
     let widest = wanted
         .iter()
-        .map(|(text, _, _, _)| ctx.measure_text(text).map_or(30.0, |m| m.width()))
+        .map(|(text, _, _)| ctx.measure_text(text).map_or(30.0, |m| m.width()))
         .fold(0.0, f64::max)
         + 2.0 * LABEL_PAD
         + SWATCH_W;
@@ -216,7 +183,7 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
         return;
     }
     let mut placed: Vec<f64> = Vec::new();
-    for (text, freq, color, formant) in wanted {
+    for (text, freq, color) in wanted {
         let freq = f64::from(freq);
         if freq < view.min_freq || freq > view.max_freq {
             continue;
@@ -235,17 +202,12 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
         placed.push(y);
         ctx.set_fill_style_str("rgba(0, 0, 0, 0.72)");
         ctx.fill_rect(left, top, width, LABEL_HEIGHT);
-        // The mark it names, then the name in the label colour.
+        // The dot it names, then the name in the label colour.
         let mark_x = left + LABEL_PAD + SWATCH_W / 2.0 - 1.0;
-        if formant.is_some() {
-            ctx.begin_path();
-            let _ = ctx.arc(mark_x, y, DOT_RADIUS + 0.7, 0.0, std::f64::consts::TAU);
-            ctx.set_fill_style_str(color);
-            ctx.fill();
-        } else {
-            ctx.set_fill_style_str(color);
-            ctx.fill_rect(mark_x - 3.5, y - PITCH_WIDTH / 2.0, 7.0, PITCH_WIDTH);
-        }
+        ctx.begin_path();
+        let _ = ctx.arc(mark_x, y, DOT_RADIUS + 0.7, 0.0, std::f64::consts::TAU);
+        ctx.set_fill_style_str(color);
+        ctx.fill();
         ctx.set_fill_style_str(LABEL_TEXT);
         let _ = ctx.fill_text(text, left + LABEL_PAD + SWATCH_W, y);
     }

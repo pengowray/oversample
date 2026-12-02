@@ -80,4 +80,20 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   expect(hz).toBeLessThanOrEqual(123);
   await expect(value(page, "F1")).toHaveText(/^\d[\d,]* Hz$/);
   await expect(page.locator(".voice-message")).toHaveText("");
+
+  // The pitch strip under the spectrogram, with its own Hz scale round the
+  // 120 Hz pitch, shown only while "Show on spectrogram" is on.
+  const strip = page.locator(".pitch-strip-row");
+  await expect(strip).toBeVisible();
+  const ticks = (await strip.locator(".pitch-strip-tick").allTextContents()).map(Number);
+  expect(ticks.length).toBeGreaterThanOrEqual(2);
+  expect(Math.min(...ticks)).toBeLessThanOrEqual(120);
+  expect(Math.max(...ticks)).toBeGreaterThanOrEqual(120);
+  const spectrogramHeight = async () =>
+    (await page.locator(".main-view .chart-stage > canvas").boundingBox())!.height;
+  const withStrip = await spectrogramHeight();
+  await page.locator(".voice-check-row input").uncheck();
+  await expect(strip).toBeHidden();
+  // The spectrogram takes the strip's height back.
+  await expect.poll(spectrogramHeight).toBeGreaterThan(withStrip + 40);
 });

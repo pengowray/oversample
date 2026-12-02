@@ -39,6 +39,7 @@ pub mod item_play;
 pub mod overview;
 pub mod pinch;
 pub mod play_controls;
+pub mod pitch_strip;
 pub mod playhead;
 pub mod popup;
 pub mod score_strips;
