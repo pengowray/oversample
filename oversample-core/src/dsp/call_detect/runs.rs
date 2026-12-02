@@ -35,6 +35,26 @@ pub struct DetectionRun {
     /// The run's detections, as indices into the slice given to
     /// [`group_runs`], in time order.
     pub calls: Vec<usize>,
+    /// The usual time from the start of one detection to the start of the
+    /// next, in seconds: the median, so the pauses in a long run do not
+    /// count. 0 for a run of one.
+    pub median_step_s: f64,
+}
+
+/// Fill in [`DetectionRun::median_step_s`]; `run.calls` must be in time
+/// order.
+fn set_median_step(run: &mut DetectionRun, calls: &[DetectedCall]) {
+    let mut steps: Vec<f64> = run
+        .calls
+        .windows(2)
+        .filter_map(|w| Some(calls.get(w[1])?.start_s - calls.get(w[0])?.start_s))
+        .collect();
+    run.median_step_s = if steps.is_empty() {
+        0.0
+    } else {
+        let mid = steps.len() / 2;
+        *steps.select_nth_unstable_by(mid, f64::total_cmp).1
+    };
 }
 
 /// Group the detections in `calls` (in time order, as a scan gives them)
@@ -45,6 +65,19 @@ pub fn group_runs(
     max_gap_s: f64,
     max_freq_step_hz: f32,
 ) -> Vec<DetectionRun> {
+    group_runs_of(calls, max_gap_s, max_freq_step_hz, |_, c| {
+        !matches!(c.kind, CallKind::Bat | CallKind::Single)
+    })
+}
+
+/// [`group_runs`] over the detections `wanted(index, detection)` picks, of
+/// any kind.
+pub fn group_runs_of(
+    calls: &[DetectedCall],
+    max_gap_s: f64,
+    max_freq_step_hz: f32,
+    wanted: impl Fn(usize, &DetectedCall) -> bool,
+) -> Vec<DetectionRun> {
     let mut runs: Vec<DetectionRun> = Vec::new();
     // Peak frequency of each run's latest detection.
     let mut last_peak: Vec<f32> = Vec::new();
@@ -52,7 +85,7 @@ pub fn group_runs(
     let mut open: Vec<usize> = Vec::new();
 
     for (i, call) in calls.iter().enumerate() {
-        if matches!(call.kind, CallKind::Bat | CallKind::Single) {
+        if !wanted(i, call) {
             continue;
         }
         let peak = call.event.peak_freq_hz;
@@ -91,9 +124,13 @@ pub fn group_runs(
                     min_freq_hz: lo,
                     max_freq_hz: hi,
                     calls: vec![i],
+                    median_step_s: 0.0,
                 });
             }
         }
+    }
+    for run in &mut runs {
+        set_median_step(run, calls);
     }
     runs
 }
@@ -140,6 +177,7 @@ pub fn group_bat_calls(calls: &[DetectedCall], trains: &[CallTrain]) -> Vec<Dete
                     min_freq_hz: t.min_freq_hz,
                     max_freq_hz: t.max_freq_hz,
                     calls: t.calls.clone(),
+                    median_step_s: 0.0,
                 });
             }
         }
@@ -163,6 +201,7 @@ pub fn group_bat_calls(calls: &[DetectedCall], trains: &[CallTrain]) -> Vec<Dete
     }
     for g in &mut groups {
         g.calls.sort_unstable();
+        set_median_step(g, calls);
     }
     groups
 }
@@ -211,6 +250,7 @@ mod tests {
         assert_eq!(r[0].start_s, calls[0].start_s);
         assert_eq!(r[0].end_s, calls[19].end_s);
         assert_eq!((r[0].min_freq_hz, r[0].max_freq_hz), (28_000.0, 32_000.0));
+        assert!((r[0].median_step_s - 0.05).abs() < 1e-4);
     }
 
     #[test]
@@ -296,6 +336,24 @@ mod tests {
             call(3.1, 40.0, CallKind::Tone),
         ];
         assert_eq!(bat_groups(&calls), [vec![0, 1, 3]]);
+    }
+
+    #[test]
+    fn picked_detections_of_any_kind_can_be_grouped() {
+        let calls = [
+            call(1.0, 95.0, CallKind::Single),
+            call(1.3, 30.0, CallKind::Tone),
+            call(1.4, 95.0, CallKind::Single),
+            call(1.8, 96.0, CallKind::Single),
+        ];
+        let r = group_runs_of(&calls, 0.5, 5_000.0, |i, c| {
+            c.kind == CallKind::Single && i != 3
+        });
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].kind, r[0].calls.clone()),
+            (CallKind::Single, vec![0, 2])
+        );
     }
 
     #[test]

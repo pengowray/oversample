@@ -38,7 +38,7 @@ pub use scan::{
     scan_calls, CallScanParams, CallScanResult, CallScanner, ContourPoint, DetectedCall,
 };
 pub use spectrum::{Column, SpectrumAnalyzer};
-pub use runs::{group_bat_calls, group_runs, DetectionRun};
+pub use runs::{group_bat_calls, group_runs, group_runs_of, DetectionRun};
 pub use trains::{group_trains, CallTrain, TrainParams};
 
 /// Names this detector and its settings in annotations it makes

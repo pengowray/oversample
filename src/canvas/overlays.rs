@@ -1249,36 +1249,17 @@ pub fn draw_calls(
         let y_of = |f: f32| {
             freq_to_y(f as f64, min_freq, max_freq, canvas_height).clamp(0.0, canvas_height)
         };
-        // Crowded: the usual (median) step from one of the group's boxes on
-        // screen to the next is under the limit. The median, so the pauses
-        // in a long run do not count against it. With under two on screen,
-        // the group's average step.
+        // Crowded: the group's usual step from one box to the next
+        // (`DetectionRun::median_step_s`) is under the limit. A property of
+        // the group and the zoom only, so a group does not change between
+        // one box and many as the view scrolls.
         let crowded = |g: &crate::dsp::call_detect::DetectionRun| {
-            if g.calls.len() < 2 {
-                return false;
-            }
-            let mut steps: Vec<f64> = g
-                .calls
-                .iter()
-                .filter_map(|&i| calls.get(i))
-                .filter(|c| c.end_s >= start_time && c.start_s <= end_time)
-                .map(|c| c.start_s)
-                .collect::<Vec<_>>()
-                .windows(2)
-                .map(|w| w[1] - w[0])
-                .collect();
-            let step = if steps.is_empty() {
-                (g.end_s - g.start_s) / (g.calls.len() as f64 - 1.0)
-            } else {
-                let mid = steps.len() / 2;
-                *steps.select_nth_unstable_by(mid, f64::total_cmp).1
-            };
-            let limit = if g.kind == CallKind::Bat {
+            let limit = if matches!(g.kind, CallKind::Bat | CallKind::Single) {
                 CROWDED_SPACING_PX
             } else {
                 NOISE_CROWDED_SPACING_PX
             };
-            step * px_per_sec < limit
+            g.calls.len() >= 2 && g.median_step_s * px_per_sec < limit
         };
         let mut hide = |members: &[usize]| {
             for &i in members {
@@ -1353,6 +1334,13 @@ pub fn draw_calls(
                     });
                     (Some(style), Some(format!("Bat calls ({n})")))
                 }
+            } else if g.kind == CallKind::Single {
+                // Bat calls with no train: the fainter line of a single
+                // call, and no fill.
+                (
+                    Some((bc::ANIMAL_UNSURE_STROKE, "rgba(0, 0, 0, 0)")),
+                    Some(format!("Single calls ({n})")),
+                )
             } else {
                 let kind = crate::call_annotations::kind_label(g.kind);
                 (None, Some(format!("{kind} ({n})")))

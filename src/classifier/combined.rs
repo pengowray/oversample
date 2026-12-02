@@ -263,20 +263,40 @@ pub fn calls_in_modulated(state: AppState, file: u64) -> Vec<bool> {
 }
 
 /// The call detector's detections grouped for drawing as one box per group
-/// when their own boxes would crowd (`overlays::draw_calls`): noise
-/// detections in runs of one kind, with the gap and frequency step that
-/// group bat calls into trains, and bat calls by overlapping trains
-/// (`oversample_core::dsp::call_detect::runs`). Reactive.
+/// when their own boxes would crowd (`overlays::draw_calls`), with the gap
+/// and frequency step that group bat calls into trains
+/// (`oversample_core::dsp::call_detect::runs`):
+///
+/// - noise detections in runs of one kind;
+/// - bat calls by overlapping trains, with the bat calls and single calls
+///   inside each group's box;
+/// - the other single calls and bat calls in no train, in runs
+///   (`CallKind::Single`).
+///
+/// Reactive.
 pub fn box_groups(state: AppState) -> Vec<crate::dsp::call_detect::DetectionRun> {
     use crate::dsp::call_detect::{
-        classify::DEFAULT_TRAIN_FREQ_HZ, group_bat_calls, group_runs, trains::DEFAULT_MAX_GAP_S,
+        classify::DEFAULT_TRAIN_FREQ_HZ, group_bat_calls, group_runs, group_runs_of,
+        trains::DEFAULT_MAX_GAP_S, CallKind,
     };
     state.call_detection.detected().with(|calls| {
         let mut out = group_runs(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ);
-        state
+        let bats = state
             .call_detection
             .trains()
-            .with(|trains| out.extend(group_bat_calls(calls, trains)));
+            .with(|trains| group_bat_calls(calls, trains));
+        let mut grouped = vec![false; calls.len()];
+        for &i in bats.iter().flat_map(|g| &g.calls) {
+            grouped[i] = true;
+        }
+        let mut loose = group_runs_of(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ, |i, c| {
+            !grouped[i] && matches!(c.kind, CallKind::Bat | CallKind::Single)
+        });
+        for g in &mut loose {
+            g.kind = CallKind::Single;
+        }
+        out.extend(bats);
+        out.extend(loose);
         out
     })
 }
