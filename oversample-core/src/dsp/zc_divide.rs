@@ -1,23 +1,41 @@
-use crate::dsp::filters::lowpass_filter;
+use crate::dsp::filters::{lowpass_filter, Butterworth};
 use crate::dsp::ultrasonic::bat_band_lo_hz;
 use crate::dsp::zero_crossing::{crossings_to_hz, CROSSINGS_PER_CYCLE};
 
 /// Bandpass-filter samples to the bat range (`band_lo_hz` to Nyquist, 15 kHz
 /// for the default lowest bat frequency). Shared by both `zc_divide` and
 /// `zc_rate_per_bin`.
+///
+/// 4th-order Butterworth filters: a high-pass at `band_lo_hz` and, above
+/// 300 kHz sample rates, a low-pass at 150 kHz. The high-pass has to be
+/// steep: insects, wind or hum at a few kHz are often louder than the calls,
+/// and when they pass they make the crossings instead of the calls.
+///
+/// The filters first run on 10 ms of the first sample's value, as if the
+/// sound had been at that level before it started. Started from rest
+/// instead, a recording with a DC offset begins with a step, and the
+/// filtered step can be many times louder than the calls, which then sets
+/// the detector's threshold above them (see [`adaptive_threshold`]).
 fn bandpass_ultrasonic(samples: &[f32], sample_rate: u32, band_lo_hz: f64) -> Vec<f32> {
-    // High-pass via subtracting lowpass from original
-    let lp = cascaded_lp(samples, band_lo_hz, sample_rate, 4);
-    let filtered: Vec<f32> = samples.iter().zip(lp.iter()).map(|(s, l)| s - l).collect();
-
-    // Low-pass at 150 kHz (only matters if sample rate > 300 kHz)
-    let nyquist = sample_rate as f64 / 2.0;
-    if nyquist > 150_000.0 {
-        cascaded_lp(&filtered, 150_000.0, sample_rate, 4)
-    } else {
-        filtered
+    let Some(&first) = samples.first() else {
+        return Vec::new();
+    };
+    let sr = sample_rate as f32;
+    let mut highpass = Butterworth::highpass(4, sr, band_lo_hz as f32);
+    let mut lowpass = (sample_rate as f64 / 2.0 > ZC_TOP_HZ)
+        .then(|| Butterworth::lowpass(4, sr, ZC_TOP_HZ as f32));
+    let mut step = |x: f32| {
+        let y = highpass.process(x);
+        lowpass.as_mut().map_or(y, |lp| lp.process(y))
+    };
+    for _ in 0..(sample_rate / 100).max(1) {
+        step(first);
     }
+    samples.iter().map(|&x| step(x)).collect()
 }
+
+/// Top of the band the detector listens to.
+const ZC_TOP_HZ: f64 = 150_000.0;
 
 /// Compute an adaptive Schmitt trigger threshold from the filtered signal.
 /// Uses the peak amplitude: threshold = peak * fraction, with a tiny minimum
@@ -205,11 +223,17 @@ pub fn zc_divide(
     cascaded_lp(&output, 12_000.0, sample_rate, 2)
 }
 
+/// Fewest counted crossings (two cycles) for a bin of [`zc_rate_per_bin`]
+/// to read a frequency.
+const MIN_BIN_CROSSINGS: usize = 4;
+
 /// Compute the zero-crossing frequency per time bin for visualization.
 ///
-/// Returns a Vec of (frequency_hz, is_armed) per bin. The frequency is the
-/// number of zero crossings per second divided by two, so a 40 kHz tone reads
-/// 40 kHz.
+/// Returns a Vec of (frequency_hz, is_armed) per bin. The frequency comes
+/// from the time between the counted crossings in the bin, as an FD
+/// detector's period meter reads it: half a cycle per crossing, so a 40 kHz
+/// tone reads 40 kHz even when it fills only part of the bin. A bin with
+/// fewer than 4 counted crossings (two cycles) reads 0.
 /// `bin_duration` is in seconds (e.g. 0.001 for 1ms bins).
 /// Counts the same crossings as `zc_divide`: only while armed (signal
 /// present), and only those that continue a count (see [`CrossingDetector`]).
@@ -239,27 +263,36 @@ pub fn zc_rate_per_bin(
     let mut bins = Vec::with_capacity(num_bins);
 
     let mut bin_crossings: usize = 0;
+    // Samples between each counted crossing and the crossing before it.
+    let mut bin_span: usize = 0;
     let mut bin_armed = false;
+    let mut last_crossing = 0;
 
     for i in 1..filtered.len() {
         match detector.step(i, filtered[i], envelope[i]) {
             Crossing::None => {}
-            Crossing::Start => bin_armed = true,
+            Crossing::Start => {
+                bin_armed = true;
+                last_crossing = i;
+            }
             Crossing::Next => {
                 bin_crossings += 1;
+                bin_span += i - last_crossing;
                 bin_armed = true;
+                last_crossing = i;
             }
         }
 
         // End of bin?
         if (i % bin_samples) == 0 || i == filtered.len() - 1 {
-            let actual_bin_dur = if i == filtered.len() - 1 {
-                (i % bin_samples + 1) as f64 / sample_rate as f64
+            let hz = if bin_crossings >= MIN_BIN_CROSSINGS {
+                crossings_to_hz(bin_crossings, bin_span as f64 / sample_rate as f64)
             } else {
-                bin_duration
+                0.0
             };
-            bins.push((crossings_to_hz(bin_crossings, actual_bin_dur), bin_armed));
+            bins.push((hz, bin_armed));
             bin_crossings = 0;
+            bin_span = 0;
             bin_armed = false;
         }
     }
@@ -327,6 +360,30 @@ mod tests {
         let peak = output.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         assert!(peak > 0.2, "Clicks should be near the input level, peak={peak}");
         assert!(peak <= 0.8, "Clicks should not exceed the input, peak={peak}");
+    }
+
+    #[test]
+    fn test_quiet_call_over_a_dc_offset_is_read() {
+        // The filters start as if the offset had always been there, so the
+        // first sample makes no step louder than the call.
+        let sr = 384_000;
+        let input: Vec<f32> = make_sine(45_000.0, sr, 0.05)
+            .iter()
+            .map(|s| s * 0.01 + 0.3)
+            .collect();
+        let bins = zc_rate_per_bin(&input, sr, 0.001, false, DEFAULT_LOWEST_BAT_HZ);
+        for &(freq, _) in &bins[1..bins.len() - 1] {
+            let error = (freq - 45_000.0).abs() / 45_000.0;
+            assert!(
+                error < 0.05,
+                "the call should read 45 kHz, got {freq:.0} Hz"
+            );
+        }
+        let output = zc_divide(&input, sr, 8, false, DEFAULT_LOWEST_BAT_HZ);
+        assert!(
+            output.iter().any(|s| s.abs() > 0.001),
+            "the call should make clicks"
+        );
     }
 
     #[test]
@@ -412,6 +469,50 @@ mod tests {
                 "a 40 kHz tone should read 40 kHz, got {freq:.0} Hz"
             );
         }
+    }
+
+    #[test]
+    fn test_zc_rate_bins_read_a_call_over_louder_low_sound() {
+        // A 5 kHz sound three times as loud as a 45 kHz call, as insects or
+        // wind often are. The high-pass removes it, so the call's crossings
+        // are counted.
+        for sr in [192_000, 384_000, 500_000] {
+            let low = make_sine(5_000.0, sr, 0.05);
+            let call = make_sine(45_000.0, sr, 0.05);
+            let input: Vec<f32> = low
+                .iter()
+                .zip(&call)
+                .map(|(l, c)| l * 0.3 + c * 0.1)
+                .collect();
+            let bins = zc_rate_per_bin(&input, sr, 0.001, false, DEFAULT_LOWEST_BAT_HZ);
+            // Leave out the first bins, while the filters settle.
+            for &(freq, _) in &bins[3..bins.len() - 1] {
+                let error = (freq - 45_000.0).abs() / 45_000.0;
+                assert!(
+                    error < 0.05,
+                    "at {sr} Hz, the call should read 45 kHz, got {freq:.0} Hz"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_zc_rate_bin_partly_filled_reads_the_tone() {
+        // A 40 kHz tone that stops 0.3 ms into a 1 ms bin reads 40 kHz in
+        // that bin, not 30% of it.
+        let sr = 384_000;
+        let mut input: Vec<f32> = make_sine(40_000.0, sr, 0.0203)
+            .iter()
+            .map(|s| s * 0.5)
+            .collect();
+        input.resize((sr as f64 * 0.03) as usize, 0.0);
+        let bins = zc_rate_per_bin(&input, sr, 0.001, false, DEFAULT_LOWEST_BAT_HZ);
+        let (freq, armed) = bins[20];
+        assert!(armed);
+        assert!(
+            (freq - 40_000.0).abs() / 40_000.0 < 0.05,
+            "the last, partly filled bin should read 40 kHz, got {freq:.0} Hz"
+        );
     }
 
     /// Uniform noise in -amp..amp from a fixed seed.
