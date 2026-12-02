@@ -592,11 +592,12 @@ pub fn finds_boxes_for(state: AppState, file_id: u64) -> bool {
 pub enum BirdBoxes {
     /// No bird boxes.
     None,
-    /// Just-Bird finds the boxes, and the run adds BirdNET+ V3.0's windows on
-    /// the 1.5 s grid that name them.
+    /// Just-Bird finds the boxes first, then the run goes on as for
+    /// [`BirdBoxes::Name`].
     Find,
-    /// The file has every box already (from [`find_boxes`]): the run only
-    /// adds the windows that name them.
+    /// The file has every box already (from [`find_boxes`]): the run adds
+    /// BirdNET+ V3.0's windows on the 1.5 s grid that name them, and scores
+    /// the windows round the boxes before the rest.
     Name,
 }
 
@@ -654,6 +655,8 @@ pub async fn ensure_files(
 /// than once (`oversample_ipc::classifier::refine_passes`): first the windows
 /// end to end, so the whole recording has results soon, then passes that
 /// each add windows between those already done, over the whole recording.
+/// With bird boxes ([`BirdBoxes`]), the windows end to end and on the 1.5 s
+/// grid that overlap a box come first ([`plan_steps`]).
 pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
     cancel(state);
     let generation = next_generation(state);
@@ -808,57 +811,65 @@ async fn run_task(
     state.classifier.embeddings().update(|m| {
         m.insert(key, kept_embeddings);
     });
-    if finds {
-        state.classifier.boxes().update(|m| {
-            m.insert(file_id, boxes::BoxRun::new(rate));
-        });
-    }
-    let run_id = generation;
-    // The spacing the results have after each pass: the extra pass for the
-    // bird boxes does not change it.
-    let mut spacing = window;
-    for (p, pass) in passes.iter().enumerate() {
-        let naming_boxes = naming_pass && p == 1;
-        if !naming_boxes {
-            spacing = pass.spacing;
-        }
-        let refining = (p > 0 && !naming_boxes).then(|| pass.spacing as f64 / model_rate);
+    let running = |fraction, refining, naming_boxes, finding_boxes| {
         state.classifier.run().set(RunStatus::Running {
             file_id,
             method,
-            fraction: 0.0,
+            fraction,
             refining,
             naming_boxes,
-        });
-        let box_pass = if finds && p == 0 {
-            worker::BoxPass::WithScores
-        } else {
-            worker::BoxPass::None
-        };
-        worker::start(run_id, key, rate, pass.offsets.clone(), box_pass)?;
-        // About two windows per piece, as for the windows end to end, so a
-        // Stop never waits behind many slow windows.
-        let piece_secs = WINDOWS_PER_PIECE * method.window_secs() / pass.offsets.len() as f64;
-        let piece = ((piece_secs * rate as f64) as u64).max(4096);
+            finding_boxes,
+        })
+    };
+    // Bird boxes are named first: Just-Bird finds them if the file does not
+    // have them yet, then the windows round them are scored before the rest.
+    let mut spans = Vec::new();
+    if names {
+        if finds {
+            let progress = |fraction| running(fraction, None, false, true);
+            progress(0.0);
+            box_pass(state, generation, file_id, &*source, rate, progress).await?;
+        }
+        spans = boxes::box_spans(state, file_id);
+    }
+    let run_id = generation;
+    for step in plan_steps(&passes, naming_pass, &spans, model_rate) {
+        let Step {
+            offsets,
+            filter,
+            refining,
+            naming_boxes,
+            share: (i, n),
+            done,
+        } = step;
         let progress = |fraction| {
-            state.classifier.run().set(RunStatus::Running {
-                file_id,
-                method,
-                fraction,
+            running(
+                (i as f64 + fraction) / n as f64,
                 refining,
                 naming_boxes,
-            })
+                false,
+            )
         };
+        progress(0.0);
+        // About two windows per piece, as for the windows end to end, so a
+        // Stop never waits behind many slow windows.
+        let piece_secs = WINDOWS_PER_PIECE * method.window_secs() / offsets.len() as f64;
+        let piece = ((piece_secs * rate as f64) as u64).max(4096);
+        worker::start(run_id, key, rate, offsets, filter, worker::BoxPass::None)?;
         stream_pass(
             state, generation, file_id, &*source, run_id, piece, progress,
         )
         .await?;
-        state.classifier.results().update(|m| {
-            if let Some(r) = m.get_mut(&key) {
-                r.whole_file = true;
-                r.spacing_secs = spacing as f64 / model_rate;
-            }
-        });
+        if let Some(spacing) = done {
+            state.classifier.results().update(|m| {
+                if let Some(r) = m.get_mut(&key) {
+                    r.whole_file = true;
+                    if let Some(spacing) = spacing {
+                        r.spacing_secs = spacing as f64 / model_rate;
+                    }
+                }
+            });
+        }
     }
     state.classifier.results().update(|m| {
         if let Some(r) = m.get_mut(&key) {
@@ -866,6 +877,87 @@ async fn run_task(
         }
     });
     Ok(())
+}
+
+/// One stream of the recording through the worker in an Analyse.
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    /// The windows it cuts (`oversample_ipc::classifier::Pass::offsets`).
+    offsets: Vec<u32>,
+    /// The ones of those it scores; all without a filter.
+    filter: Option<oversample_ipc::classifier::WindowFilter>,
+    /// For [`RunStatus::Running`].
+    refining: Option<f64>,
+    naming_boxes: bool,
+    /// Its place among the steps that share one progress line, and how many
+    /// share it.
+    share: (u32, u32),
+    /// `Some` when it completes a pass over the whole recording, with the
+    /// spacing the results then have between window starts, in model
+    /// samples (`None` leaves the spacing as it was).
+    done: Option<Option<u32>>,
+}
+
+/// The steps of an Analyse with `passes` (`refine_passes`, with the 1.5 s
+/// grid's pass second when `naming_pass` added it). With bird box `spans`,
+/// the windows end to end and the 1.5 s grid's (the first two passes) that
+/// overlap a box are scored first, under one progress line, and then the
+/// rest of each. The windows scored are the same as without spans, each
+/// once.
+fn plan_steps(
+    passes: &[oversample_ipc::classifier::Pass],
+    naming_pass: bool,
+    spans: &[(f64, f64)],
+    model_rate: f64,
+) -> Vec<Step> {
+    use oversample_ipc::classifier::WindowFilter;
+    let filter = |inside| {
+        (!spans.is_empty()).then(|| WindowFilter {
+            spans: spans.to_vec(),
+            inside,
+        })
+    };
+    let mut steps = Vec::new();
+    for (p, pass) in passes.iter().enumerate() {
+        let naming = naming_pass && p == 1;
+        // The extra pass for the bird boxes does not change the spacing.
+        let done = Some((!naming).then_some(pass.spacing));
+        let refining = (p > 0 && !naming).then(|| pass.spacing as f64 / model_rate);
+        if p < 2 && !spans.is_empty() {
+            steps.insert(
+                p,
+                Step {
+                    offsets: pass.offsets.clone(),
+                    filter: filter(true),
+                    refining: None,
+                    naming_boxes: true,
+                    share: (p as u32, 2),
+                    done: None,
+                },
+            );
+            // The boxes have their names by now: the rest of the grid is
+            // more windows over the whole recording.
+            let grid_step = pass.offsets.first().map(|&o| o as f64 / model_rate);
+            steps.push(Step {
+                offsets: pass.offsets.clone(),
+                filter: filter(false),
+                refining: if naming { grid_step } else { refining },
+                naming_boxes: false,
+                share: (0, 1),
+                done,
+            });
+        } else {
+            steps.push(Step {
+                offsets: pass.offsets.clone(),
+                filter: None,
+                refining,
+                naming_boxes: naming,
+                share: (0, 1),
+                done,
+            });
+        }
+    }
+    steps
 }
 
 /// Find the bird boxes of file `file_id` (the current file) with BirdBox's
@@ -917,9 +1009,6 @@ async fn find_boxes_task(state: AppState, generation: u32, file_id: u64) -> Resu
     if !is_latest(state, generation) {
         return Err(Stopped::Superseded);
     }
-    state.classifier.boxes().update(|m| {
-        m.insert(file_id, boxes::BoxRun::new(rate));
-    });
     let progress = |fraction| {
         state.classifier.run().set(RunStatus::FindingBoxes {
             file_id,
@@ -927,12 +1016,37 @@ async fn find_boxes_task(state: AppState, generation: u32, file_id: u64) -> Resu
         })
     };
     progress(0.0);
+    box_pass(state, generation, file_id, &*source, rate, progress).await
+}
+
+/// Find the bird boxes of file `file_id` with Just-Bird alone, over the
+/// whole recording, replacing any it had. Just-Bird must be loaded in the
+/// worker. `progress` gets the share of the recording done.
+async fn box_pass(
+    state: AppState,
+    generation: u32,
+    file_id: u64,
+    source: &dyn oversample_core::audio::source::AudioSource,
+    rate: u32,
+    progress: impl Fn(f64),
+) -> Result<(), Stopped> {
+    let method = Method::BirdNetV3;
+    state.classifier.boxes().update(|m| {
+        m.insert(file_id, boxes::BoxRun::new(rate));
+    });
     let run_id = generation;
-    worker::start(run_id, (file_id, method), rate, vec![0], worker::BoxPass::Only)?;
+    worker::start(
+        run_id,
+        (file_id, method),
+        rate,
+        vec![0],
+        None,
+        worker::BoxPass::Only,
+    )?;
     let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
     let piece = ((piece_secs * rate as f64) as u64).max(4096);
     stream_pass(
-        state, generation, file_id, &*source, run_id, piece, progress,
+        state, generation, file_id, source, run_id, piece, progress,
     )
     .await
 }
@@ -1108,4 +1222,94 @@ async fn rescore_task(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plan_steps, Step};
+    use oversample_ipc::classifier::{refine_passes, Pass};
+
+    const RATE: f64 = 32_000.0;
+    const WINDOW: u32 = 96_000;
+    const GRID: u32 = 48_000;
+
+    /// BirdNET+ V3.0's passes for `step` samples, with the 1.5 s grid's pass
+    /// second, as `run_task` makes them.
+    fn passes(step: u32) -> (Vec<Pass>, bool) {
+        let mut passes = refine_passes(WINDOW, step);
+        let naming_pass = !passes.iter().any(|p| p.offsets.contains(&GRID));
+        if naming_pass {
+            passes.insert(
+                1,
+                Pass {
+                    offsets: vec![GRID],
+                    spacing: WINDOW,
+                },
+            );
+        }
+        (passes, naming_pass)
+    }
+
+    type Brief = (Vec<u32>, Option<bool>, bool, (u32, u32), Option<Option<u32>>);
+
+    fn brief(s: &Step) -> Brief {
+        (
+            s.offsets.clone(),
+            s.filter.as_ref().map(|f| f.inside),
+            s.naming_boxes,
+            s.share,
+            s.done,
+        )
+    }
+
+    #[test]
+    fn without_boxes_the_steps_are_the_passes() {
+        let (p, naming) = passes(WINDOW);
+        let steps = plan_steps(&p, naming, &[], RATE);
+        let got: Vec<_> = steps.iter().map(brief).collect();
+        assert_eq!(
+            got,
+            vec![
+                (vec![0], None, false, (0, 1), Some(Some(WINDOW))),
+                (vec![GRID], None, true, (0, 1), Some(None)),
+            ]
+        );
+        assert_eq!(steps[0].refining, None);
+    }
+
+    #[test]
+    fn the_windows_round_the_boxes_come_first_then_the_rest() {
+        let spans = [(4.0, 4.2)];
+        // Step 3 s: the grid's pass is the extra one.
+        let (p, naming) = passes(WINDOW);
+        let steps = plan_steps(&p, naming, &spans, RATE);
+        let got: Vec<_> = steps.iter().map(brief).collect();
+        assert_eq!(
+            got,
+            vec![
+                (vec![0], Some(true), true, (0, 2), None),
+                (vec![GRID], Some(true), true, (1, 2), None),
+                (vec![0], Some(false), false, (0, 1), Some(Some(WINDOW))),
+                (vec![GRID], Some(false), false, (0, 1), Some(None)),
+            ]
+        );
+        assert_eq!(steps[2].refining, None);
+        assert_eq!(steps[3].refining, Some(1.5));
+        // Step 0.5 s: the grid's pass is the first refine pass, and the
+        // later ones follow unchanged.
+        let (p, naming) = passes(16_000);
+        let steps = plan_steps(&p, naming, &spans, RATE);
+        let got: Vec<_> = steps.iter().map(brief).collect();
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0], (vec![0], Some(true), true, (0, 2), None));
+        assert_eq!(got[1], (vec![GRID], Some(true), true, (1, 2), None));
+        assert_eq!(
+            got[3],
+            (vec![GRID], Some(false), false, (0, 1), Some(Some(GRID)))
+        );
+        assert_eq!(steps[3].refining, Some(1.5));
+        assert_eq!(steps[4].filter, None);
+        assert_eq!(steps[4].done, Some(Some(16_000)));
+        assert_eq!(steps[4].offsets, p[2].offsets);
+    }
 }

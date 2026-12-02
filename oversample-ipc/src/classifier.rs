@@ -617,6 +617,30 @@ fn default_smooth_frames() -> u32 {
     DEFAULT_SMOOTH_FRAMES
 }
 
+/// Which of a pass's windows the worker scores (`ToWorker::Start`): those
+/// that overlap one of `spans` (with `inside`), or those that overlap none
+/// of them. Two passes with the same windows and spans, one each way, score
+/// every window once. The app uses it to score the windows round the bird
+/// boxes first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowFilter {
+    /// Stretches of the recording, start and end in seconds.
+    pub spans: Vec<(f64, f64)>,
+    pub inside: bool,
+}
+
+impl WindowFilter {
+    /// True when the window from `start_s` to `end_s` is scored. A window
+    /// overlaps a span when they share more than a point.
+    pub fn keeps(&self, start_s: f64, end_s: f64) -> bool {
+        let overlaps = self
+            .spans
+            .iter()
+            .any(|&(t0, t1)| start_s < t1 && t0 < end_s);
+        overlaps == self.inside
+    }
+}
+
 /// App to worker.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd")]
@@ -648,6 +672,10 @@ pub enum ToWorker {
     /// With `boxes_only` as well, only the bird box detector runs: BirdNET+
     /// V3.0 need not be loaded, no `Window` is sent, and `Done` counts the
     /// windows that were cut but not scored.
+    ///
+    /// With `filter`, every window is still cut, but only those it keeps
+    /// are scored and sent ([`WindowFilter`]); `Done` counts every window
+    /// cut.
     Start {
         run: u32,
         method: Method,
@@ -658,6 +686,8 @@ pub enum ToWorker {
         boxes: bool,
         #[serde(default)]
         boxes_only: bool,
+        #[serde(default)]
+        filter: Option<WindowFilter>,
     },
     /// The next piece of source-rate mono audio, in [`attach::SAMPLES`].
     /// Answered by `ChunkDone` after the windows it completed.
@@ -983,7 +1013,47 @@ mod tests {
                 .unwrap();
         assert!(matches!(
             msg,
-            ToWorker::Start { offsets, boxes: false, boxes_only: false, .. } if offsets.is_empty()
+            ToWorker::Start { offsets, boxes: false, boxes_only: false, filter: None, .. }
+                if offsets.is_empty()
+        ));
+    }
+
+    #[test]
+    fn a_window_filter_and_its_opposite_score_each_window_once() {
+        let spans = vec![(4.0, 4.2), (10.0, 16.0)];
+        let inside = WindowFilter {
+            spans: spans.clone(),
+            inside: true,
+        };
+        let outside = WindowFilter {
+            spans,
+            inside: false,
+        };
+        let starts: Vec<f64> = (0..20).map(|k| k as f64 * 1.5).collect();
+        let kept: Vec<f64> = starts
+            .iter()
+            .copied()
+            .filter(|&s| inside.keeps(s, s + 3.0))
+            .collect();
+        // 4 to 4.2 s: the windows from 1.5 s and 3 s. 10 to 16 s: from 7.5 s
+        // to 15 s. A window that ends where a span starts does not overlap it.
+        assert_eq!(kept, vec![1.5, 3.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0]);
+        for &s in &starts {
+            assert_ne!(inside.keeps(s, s + 3.0), outside.keeps(s, s + 3.0));
+        }
+        // No spans: nothing is inside, everything outside.
+        let none = WindowFilter::default();
+        assert!(none.keeps(0.0, 3.0));
+        assert!(!WindowFilter { inside: true, ..none }.keeps(0.0, 3.0));
+        // The filter crosses to the worker.
+        let msg: ToWorker = serde_json::from_str(
+            r#"{"cmd":"Start","run":1,"method":"BirdNetV3","source_rate":48000,
+                "filter":{"spans":[[1.0,2.0]],"inside":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            msg,
+            ToWorker::Start { filter: Some(f), .. } if f.spans == [(1.0, 2.0)] && f.inside
         ));
     }
 

@@ -32,7 +32,8 @@ pub enum RunStatus {
         method: Method,
     },
     /// Analysing; `fraction` (0 to 1) is the share of the recording done
-    /// in this pass. Results fill in as it goes. `refining` is `None` for the
+    /// in this pass (for the passes round the bird boxes, of both of them
+    /// together). Results fill in as it goes. `refining` is `None` for the
     /// windows end to end, and for each later pass of a run with a shorter
     /// step, the step between window starts it brings the whole recording to
     /// (`oversample_ipc::classifier::refine_passes`), in seconds.
@@ -43,8 +44,13 @@ pub enum RunStatus {
         refining: Option<f64>,
         /// The pass that adds BirdNET+ V3.0's windows on the 1.5 s grid
         /// that name the bird boxes (`crate::classifier::boxes`), when the
-        /// step picked does not give them.
+        /// step picked does not give them, or the passes that score the
+        /// windows round the boxes before the rest.
         naming_boxes: bool,
+        /// BirdBox's Just-Bird finding the bird boxes, at the start of an
+        /// Analyse with BirdNET+ V3.0 that names them. `fraction` is its
+        /// share done.
+        finding_boxes: bool,
     },
     /// BirdBox's Just-Bird finding bird boxes on its own, without BirdNET+
     /// V3.0's scores (`crate::classifier::find_boxes`). `fraction` is the
@@ -414,6 +420,19 @@ impl ClassifierRun {
     /// Windows Analyse made (not [`WindowScores::live`]).
     pub fn analysed_windows(&self) -> usize {
         self.windows.iter().filter(|w| !w.live).count()
+    }
+
+    /// [`Self::analysed_windows`] that start a whole number of windows into
+    /// the recording: the windows end to end, without those of later passes
+    /// or of the 1.5 s grid that names bird boxes.
+    pub fn end_to_end_windows(&self) -> usize {
+        let len = self.window_secs;
+        self.windows
+            .iter()
+            .filter(|w| {
+                !w.live && (w.start_s - (w.start_s / len).round() * len).abs() < SAME_WINDOW_S
+            })
+            .count()
     }
 
     /// The whole window starting at `start_s` (within [`SAME_WINDOW_S`]):
