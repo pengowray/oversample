@@ -60,16 +60,22 @@
 //! 8. Formants are measured only on voiced frames that pass
 //!    `min_voiced_hnr_db` themselves, are no more than
 //!    `silence_db` below the reference level and whose pitch is no higher
-//!    than `formant_f0_limit_hz`, and not while a sound is dying away (see
-//!    `formant_tail_drop_db`; this looks back [`TAIL_WINDOW_S`] at the
-//!    levels, which depend only on the samples). Other frames have none.
-//!    Nothing is smoothed or carried across gaps.
-//! 9. Centroid and tilt, on voiced frames: the power spectrum of the
-//!    Gaussian-windowed frame, without pre-emphasis. The centroid is taken
-//!    over `f0_min_hz` to the ceiling. The tilt is a straight-line fit of the
-//!    harmonic peaks' levels (dB) against log2 of frequency, up to the
-//!    ceiling, with each harmonic weighted by 1 / its number so that every
-//!    octave counts equally.
+//!    than `formant_f0_limit_hz`, that have at least
+//!    `formant_min_harmonics` harmonics (step 9), and not while a sound is
+//!    dying away (see `formant_tail_drop_db`; this looks back
+//!    [`TAIL_WINDOW_S`] at the levels, which depend only on the samples).
+//!    Other frames have none. Nothing is smoothed or carried across gaps.
+//! 9. Centroid, tilt and harmonic count, on voiced frames: the power
+//!    spectrum of the Gaussian-windowed frame, without pre-emphasis. The
+//!    centroid is taken over `f0_min_hz` to the ceiling. Each harmonic's
+//!    peak is the strongest bin within a quarter of f0 of it. The tilt is a
+//!    straight-line fit of the harmonic peaks' levels (dB) against log2 of
+//!    frequency, up to the ceiling, with each harmonic weighted by 1 / its
+//!    number so that every octave counts equally. A harmonic counts when its
+//!    peak is inside that range (not at either end) and at least
+//!    `harmonic_min_db` above the noise per bin, which is the frame's power
+//!    times 1 - r (r: the pitch correlation, at most
+//!    [`HARMONIC_FLOOR_MAX_R`]) spread evenly over the bins.
 //!
 //! Limits, from the synthetic vowels in `tests/voice.rs`: LPC pulls each
 //! formant towards the nearest harmonic. Up to F0 100 Hz, F1 to F3 are
@@ -180,6 +186,25 @@ pub struct VoiceParams {
     /// 0 dB SNR. At 0 a pure tone still read at half its frequency in 40% of
     /// frames. Negative turns the check off.
     pub above_range_margin: f32,
+    /// The subharmonic check of `above_range_margin` looks at the pitch
+    /// times 2, 3, and so on up to this many times. At 3 a steady 1 kHz tone
+    /// still read 250 Hz (a quarter); at 4 bat recordings lost 2,195 more
+    /// voiced frames (13% of what was left) and synthetic vowels 519 (0.3%),
+    /// mostly at 0 dB SNR.
+    pub above_range_multiples: usize,
+    /// A harmonic counts (see [`VoiceFrame::harmonics`]) when its peak stands
+    /// at least this many dB above the noise per bin, which is taken from the
+    /// frame's HNR.
+    pub harmonic_min_db: f32,
+    /// Frames with fewer harmonics than this get no formants. A formant is a
+    /// resonance that shapes several harmonics; a pure tone or a pair of
+    /// harmonics has none, though LPC still puts poles on them. At 3 (with
+    /// `harmonic_min_db` 10), tones of one or two harmonics in noise lost
+    /// 99.6% of their formant marks, and synthetic vowels lost 936 right and
+    /// 1,273 wrong F1 to F3 marks of 258,577 and 43,982. Counting at 15 dB
+    /// cleared the tones completely but cost the vowels more right marks
+    /// (6,631) than wrong (4,583).
+    pub formant_min_harmonics: usize,
 }
 
 impl Default for VoiceParams {
@@ -204,6 +229,9 @@ impl Default for VoiceParams {
             pitch_tail_drop_db: 15.0,
             pitch_tail_rise_db: 3.0,
             above_range_margin: 0.02,
+            above_range_multiples: 4,
+            harmonic_min_db: 10.0,
+            formant_min_harmonics: 3,
         }
     }
 }
@@ -260,6 +288,10 @@ pub struct VoiceFrame {
     /// Slope of the harmonic peaks' levels, dB per octave. Voiced frames with
     /// at least 3 harmonics below the ceiling only.
     pub tilt_db_per_octave: Option<f32>,
+    /// Harmonics of the pitch below the ceiling whose peak stands at least
+    /// `harmonic_min_db` above the noise per bin (from the HNR). Voiced
+    /// frames only.
+    pub harmonics: Option<u32>,
 }
 
 /// Result of [`analyze_voice`] or [`analyze_voice_range`].
@@ -306,6 +338,11 @@ pub struct VoiceSummary {
     pub voiced_stretches: usize,
     /// `voiced_stretches` per second of `duration_s`.
     pub voiced_stretches_per_s: Option<f32>,
+    /// Frames with at least three formants (F1 to F3), from which
+    /// `formant_spacing_hz` and `vocal_tract_cm` mostly come.
+    pub frames_with_f1_to_f3: usize,
+    /// `frames_with_f1_to_f3` over all frames. `None` when there are none.
+    pub share_with_f1_to_f3: Option<f32>,
 }
 
 /// Level given to frames of digital silence.
@@ -332,6 +369,10 @@ pub const MAX_BANDWIDTH_OF_CEILING: f32 = 0.15;
 pub const TAIL_WINDOW_S: f64 = 0.5;
 /// Formant roots this close to 0 Hz or to the ceiling are not formants.
 const EDGE_HZ: f64 = 50.0;
+/// The highest correlation [`VoiceFrame::harmonics`] takes the noise from:
+/// an HNR of 30 dB. Above it a tone 40 dB over the noise counted dozens of
+/// harmonics, because the correlation was a little too high.
+pub const HARMONIC_FLOOR_MAX_R: f64 = 0.999;
 /// Pitch window length in periods of `f0_min_hz`.
 const PITCH_PERIODS: f64 = 3.0;
 /// Pitch candidates up to this fraction outside `f0_min_hz..f0_max_hz` are
@@ -560,6 +601,7 @@ pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
         }
         prev = v;
     }
+    let frames_with_f1_to_f3 = frames.iter().filter(|f| f.formants.len() >= 3).count();
     let voiced_stretches_per_s =
         (track.duration_s > 0.0).then(|| (voiced_stretches as f64 / track.duration_s) as f32);
 
@@ -577,6 +619,9 @@ pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
         tilt_db_per_octave: percentile(&tilt, 50.0),
         voiced_stretches,
         voiced_stretches_per_s,
+        frames_with_f1_to_f3,
+        share_with_f1_to_f3: (!frames.is_empty())
+            .then(|| frames_with_f1_to_f3 as f32 / frames.len() as f32),
     }
 }
 
@@ -645,6 +690,7 @@ impl Setup {
             || !p.pitch_tail_drop_db.is_finite()
             || !p.pitch_tail_rise_db.is_finite()
             || !p.above_range_margin.is_finite()
+            || !p.harmonic_min_db.is_finite()
             || p.reference_level_db.is_some_and(|r| !r.is_finite())
             || p.max_formants == 0
         {
@@ -905,9 +951,15 @@ impl Setup {
                     formants: Vec::new(),
                     centroid_hz: None,
                     tilt_db_per_octave: None,
+                    harmonics: None,
                 };
                 if voiced {
+                    let shape = self.spectrum_shape(&sig, i, chosen.freq, chosen.r, &mut ffts);
+                    frame.centroid_hz = shape.centroid;
+                    frame.tilt_db_per_octave = shape.tilt;
+                    frame.harmonics = Some(shape.harmonics);
                     if chosen.passes
+                        && shape.harmonics as usize >= self.params.formant_min_harmonics
                         && level_db >= reference_at(i) - silence_db
                         && chosen.freq <= f0_limit
                         && !self.dying_away(
@@ -920,9 +972,6 @@ impl Setup {
                     {
                         frame.formants = self.formants(&sig, i);
                     }
-                    let (centroid, tilt) = self.spectrum_shape(&sig, i, chosen.freq, &mut ffts);
-                    frame.centroid_hz = centroid;
-                    frame.tilt_db_per_octave = tilt;
                 }
                 frame
             })
@@ -1075,7 +1124,7 @@ impl Setup {
             return false;
         }
         let f0_max = self.params.f0_max_hz as f64 * (1.0 + RANGE_TOLERANCE);
-        (2..=3).any(|k| {
+        (2..=self.params.above_range_multiples).any(|k| {
             let lag = tau / k as f64;
             if self.fs / lag <= f0_max || lag < 3.0 {
                 return false;
@@ -1129,14 +1178,15 @@ impl Setup {
         found
     }
 
-    /// Spectral centroid and harmonic tilt of a voiced frame.
+    /// Spectral centroid, harmonic tilt and harmonic count of a voiced frame.
     fn spectrum_shape(
         &self,
         sig: &Signal,
         frame: usize,
         f0: f64,
+        r: f64,
         ffts: &mut Ffts,
-    ) -> (Option<f32>, Option<f32>) {
+    ) -> Shape {
         let len = self.gauss.len();
         let start = self.window_start(frame, len);
         let mean = (0..len as isize).map(|k| sig.at(start + k)).sum::<f64>() / len as f64;
@@ -1157,6 +1207,13 @@ impl Setup {
         // Harmonic peaks: the strongest bin within a quarter of f0 of each
         // harmonic.
         let mut pts: Vec<(f64, f64, f64)> = Vec::new();
+        // Noise per bin: the share of the power that is not periodic, by
+        // the HNR, spread over every bin. The HNR is capped: near 1 the
+        // correlation is not exact enough to give the noise.
+        let mean = power.iter().sum::<f64>() / power.len() as f64;
+        let r = r.clamp(R_MARGIN, HARMONIC_FLOOR_MAX_R);
+        let noise_floor = (1.0 - r) * mean * 10f64.powf(self.params.harmonic_min_db as f64 / 10.0);
+        let mut harmonics = 0u32;
         let mut h = 1usize;
         while h as f64 * f0 <= self.top_hz {
             let centre = h as f64 * f0;
@@ -1166,14 +1223,40 @@ impl Setup {
             if peak > 0.0 {
                 pts.push((centre.log2(), 10.0 * peak.log10(), 1.0 / h as f64));
             }
+            // A harmonic peaks inside its range. A maximum at either end is
+            // the skirt of a neighbouring harmonic (a 120 Hz tone 40 dB over
+            // the noise counted its second harmonic that way).
+            let a = a.min(b);
+            let at = a + power[a..=b]
+                .iter()
+                .enumerate()
+                .fold(
+                    (0, 0.0),
+                    |acc, (k, &p)| if p > acc.1 { (k, p) } else { acc },
+                )
+                .0;
+            if peak >= noise_floor && peak > 0.0 && at > a && at < b {
+                harmonics += 1;
+            }
             h += 1;
         }
         let tilt = (pts.len() >= 3)
             .then(|| weighted_slope(&pts))
             .flatten()
             .map(|s| s as f32);
-        (centroid, tilt)
+        Shape {
+            centroid,
+            tilt,
+            harmonics,
+        }
     }
+}
+
+/// Spectrum measures of a voiced frame.
+struct Shape {
+    centroid: Option<f32>,
+    tilt: Option<f32>,
+    harmonics: u32,
 }
 
 /// Slope of a weighted least-squares line through (x, y, weight) points.

@@ -522,10 +522,8 @@ fn voice_tone_in_noise() {
     // is at least `min_voiced_hnr_db` (3 dB), and unvoiced elsewhere. For a
     // tone in white noise the HNR is about the SNR, so a tone 1 dB above the
     // noise is unvoiced, though Praat's voicing threshold alone (0.45, about
-    // -1 dB) calls it voiced. Formants are not judged by whether the sound
-    // is a tone: a pure tone has none, but where it is voiced LPC still
-    // gives marks, on the tone and on the noise (a known fault; the test
-    // prints how many).
+    // -1 dB) calls it voiced. A pure tone has no formants: it has one
+    // harmonic, under `formant_min_harmonics`.
     let sr = 16_000;
     let p = VoiceParams::default();
     let open = VoiceParams {
@@ -552,6 +550,7 @@ fn voice_tone_in_noise() {
             share * 100.0,
             share_open * 100.0
         );
+        assert_eq!(marks, 0, "{f} at {snr} dB");
         for fr in track.frames.iter().filter(|fr| fr.f0_hz.is_some()) {
             assert!(fr.hnr_db.unwrap() >= p.min_voiced_hnr_db);
             let got = fr.f0_hz.unwrap() as f64;
@@ -593,6 +592,50 @@ fn voice_vowel_in_10_db_noise_keeps_its_pitch() {
                 share * 100.0
             );
             assert!(share > 0.97, "{sr} /{name}/ F0 {f0}: {share}");
+            let with_formants = track
+                .frames
+                .iter()
+                .filter(|fr| fr.formants.len() >= 3)
+                .count();
+            let s = summarize_voice(&track);
+            assert_eq!(s.frames_with_f1_to_f3, with_formants);
+        }
+    }
+}
+
+#[test]
+fn voice_tones_of_one_or_two_harmonics_have_no_formants() {
+    // A formant shapes several harmonics. Tones of one or two harmonics in
+    // noise are voiced but count fewer than `formant_min_harmonics` (3), so
+    // they get no formants.
+    let sr = 16_000;
+    let p = VoiceParams::default();
+    for f in [120.0, 220.0, 330.0] {
+        for harmonics in [&[1usize][..], &[1, 2], &[1, 3]] {
+            for snr in [40.0, 20.0, 10.0] {
+                let x = with_noise(&sine(sr, 1.0, |_| f, harmonics), snr, 9);
+                let track = analyze_voice(&x, sr, &p);
+                let voiced = track.frames.iter().filter(|fr| fr.f0_hz.is_some()).count();
+                let marks: usize = track.frames.iter().map(|fr| fr.formants.len()).sum();
+                let off = analyze_voice(
+                    &x,
+                    sr,
+                    &VoiceParams {
+                        formant_min_harmonics: 0,
+                        ..p.clone()
+                    },
+                );
+                let marks_off: usize = off.frames.iter().map(|fr| fr.formants.len()).sum();
+                println!("{f} Hz, harmonics {harmonics:?}, {snr} dB: {voiced} voiced, marks {marks_off} -> {marks}");
+                assert!(voiced as f64 > 0.9 * track.frames.len() as f64);
+                // A noise peak can make a third harmonic in a frame or two.
+                assert!(
+                    marks * 50 <= marks_off.max(1) || marks <= 3,
+                    "{f} Hz {harmonics:?} at {snr} dB: {marks_off} -> {marks}"
+                );
+                let s = summarize_voice(&track);
+                assert!(s.share_with_f1_to_f3.unwrap() < 0.02, "{s:?}");
+            }
         }
     }
 }
@@ -732,4 +775,48 @@ fn voice_tone_above_the_range_is_not_read_at_half() {
         .frames
         .iter()
         .all(|f| f.f0_hz.is_some_and(|g| (g - 1000.0).abs() < 5.0)));
+    // A 1200 Hz tone has subharmonics at 600, 400 and 300 Hz, all in the
+    // range; the check reaches the fourth.
+    let x = with_noise(&sine(sr, 1.0, |_| 1200.0, &[1]), 30.0, 4);
+    let t = analyze_voice(&x, sr, &p);
+    let voiced: Vec<f32> = t.frames.iter().filter_map(|f| f.f0_hz).collect();
+    println!(
+        "1200 Hz tone: {} of {} frames voiced, {:?}",
+        voiced.len(),
+        t.frames.len(),
+        &voiced[..voiced.len().min(5)]
+    );
+    assert!(voiced.len() * 20 <= t.frames.len(), "{voiced:?}");
+}
+
+#[test]
+fn voice_vowels_keep_their_formants_under_the_harmonics_rule() {
+    // Vowels have many harmonics: the rule takes few of their formant frames.
+    for sr in [16_000u32, 48_000] {
+        for (f0, name) in [(110.0, "a"), (220.0, "i"), (300.0, "u")] {
+            for snr in [None, Some(20.0)] {
+                let clean = vowel(sr, 1.0, |_| f0, &vowel_formants(name), 0.0);
+                let x = snr.map_or(clean.clone(), |s| with_noise(&clean, s, 13));
+                let count = |p: &VoiceParams| {
+                    analyze_voice(&x, sr, p)
+                        .frames
+                        .iter()
+                        .filter(|fr| fr.formants.len() >= 3)
+                        .count()
+                };
+                let on = count(&VoiceParams::default());
+                let off = count(&VoiceParams {
+                    formant_min_harmonics: 0,
+                    ..VoiceParams::default()
+                });
+                println!(
+                    "{sr} /{name}/ F0 {f0}, noise {snr:?}: frames with F1 to F3 {off} -> {on}"
+                );
+                assert!(
+                    on as f64 >= 0.9 * off as f64,
+                    "{sr} /{name}/ {f0} {snr:?}: {off} -> {on}"
+                );
+            }
+        }
+    }
 }

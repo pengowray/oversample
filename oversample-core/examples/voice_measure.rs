@@ -17,7 +17,8 @@
 //! The gates against wrong marks take their defaults unless set:
 //! `--min-voiced-hnr DB`, `--formant-max-bw HZ`, `--tail-drop DB`,
 //! `--tail-rise DB`, `--bridge FRAMES`, `--pitch-tail-drop DB`,
-//! `--pitch-tail-rise DB`, `--above-range-margin R` (see `VoiceParams`).
+//! `--pitch-tail-rise DB`, `--above-range-margin R`, `--above-range-multiples N`,
+//! `--harmonic-min-db DB`, `--formant-min-harmonics N` (see `VoiceParams`).
 //! `--no-gates` turns them all off.
 //! `--scale F` starts from `VoiceParams::default().scaled(F)` (the app's
 //! "Formants up to" choice is 5500 Hz x F); give it before other options.
@@ -30,7 +31,9 @@ const USAGE: &str = "usage: voice_measure <audio file> [--ceiling HZ] [--f0-min 
                      [--f0-max HZ] [--formants N] [--formant-f0-limit HZ] \
                      [--min-voiced-hnr DB] [--formant-max-bw HZ] [--tail-drop DB] \
                      [--tail-rise DB] [--bridge FRAMES] [--pitch-tail-drop DB] \
-                     [--pitch-tail-rise DB] [--above-range-margin R] [--no-gates] [--scale F]";
+                     [--pitch-tail-rise DB] [--above-range-margin R] \
+                     [--above-range-multiples N] [--harmonic-min-db DB] \
+                     [--formant-min-harmonics N] [--no-gates] [--scale F]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,6 +81,9 @@ fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
             "--pitch-tail-drop" => params.pitch_tail_drop_db = value(a)? as f32,
             "--pitch-tail-rise" => params.pitch_tail_rise_db = value(a)? as f32,
             "--above-range-margin" => params.above_range_margin = value(a)? as f32,
+            "--above-range-multiples" => params.above_range_multiples = value(a)? as usize,
+            "--harmonic-min-db" => params.harmonic_min_db = value(a)? as f32,
+            "--formant-min-harmonics" => params.formant_min_harmonics = value(a)? as usize,
             "--no-gates" => {
                 params.min_voiced_hnr_db = -1e6;
                 params.formant_max_bandwidth_hz = 1e6;
@@ -85,6 +91,7 @@ fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
                 params.voiced_bridge_frames = 0;
                 params.pitch_tail_drop_db = 1e6;
                 params.above_range_margin = -1.0;
+                params.formant_min_harmonics = 0;
             }
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
@@ -122,6 +129,7 @@ fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
                     .collect::<Vec<_>>(),
                 "centroid_hz": f.centroid_hz.map(|v| round(v as f64, 1)),
                 "tilt_db_per_octave": f.tilt_db_per_octave.map(|v| round(v as f64, 2)),
+                "harmonics": f.harmonics,
             })
         })
         .collect();
