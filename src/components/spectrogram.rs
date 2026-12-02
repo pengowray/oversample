@@ -1286,6 +1286,15 @@ pub fn Spectrogram() -> impl IntoView {
                 // hide them.
                 // The call hovered in the list is drawn also with the boxes
                 // switched off.
+                let box_view = crate::canvas::overlays::BoxView {
+                    min_freq,
+                    max_freq,
+                    scroll_offset: scroll,
+                    time_resolution: time_res,
+                    zoom,
+                    canvas_width: display_w as f64,
+                    canvas_height: display_h as f64,
+                };
                 if (detection_overlay || hovered_detection.is_some())
                     && detection_method.classifier().is_none_or(|m| {
                         use crate::classifier::MethodFacts;
@@ -1307,13 +1316,7 @@ pub fn Spectrogram() -> impl IntoView {
                                 detection_method == crate::state::DetectionMethod::Combined,
                                 &calls_as_noise.read_untracked(),
                                 box_groups.read_untracked().as_deref(),
-                                min_freq,
-                                max_freq,
-                                scroll,
-                                time_res,
-                                zoom,
-                                display_w as f64,
-                                display_h as f64,
+                                &box_view,
                             );
                         })
                     });
@@ -1340,13 +1343,7 @@ pub fn Spectrogram() -> impl IntoView {
                         spectrogram_renderer::draw_labelled_boxes(
                             &ctx,
                             boxes,
-                            min_freq,
-                            max_freq,
-                            scroll,
-                            time_res,
-                            zoom,
-                            display_w as f64,
-                            display_h as f64,
+                            &box_view,
                             species_strip.as_ref().map_or(0.0, SpeciesStrip::height),
                         );
                     });
