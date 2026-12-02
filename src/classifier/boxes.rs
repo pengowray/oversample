@@ -451,6 +451,33 @@ pub fn complete_for(state: crate::state::AppState, file: u64) -> bool {
     })
 }
 
+/// The stretches of file `file` that its bird boxes cover, as drawn now
+/// (minimum confidence and box size as picked), start and end in seconds;
+/// empty when it has no boxes at its present sample rate. Every window on
+/// the 1.5 s grid that names a box ([`grid_windows`]) overlaps its box, so
+/// an Analyse scores the windows that overlap these first
+/// (`super::run_task`) and every box has its name early.
+pub fn box_spans(state: crate::state::AppState, file: u64) -> Vec<(f64, f64)> {
+    use crate::state::store_fields::*;
+    use crate::state::ClassifierStateStoreFields;
+    use leptos::prelude::*;
+    let cd = state.call_detection;
+    let min = cd.box_min_confidence().get_untracked();
+    let gap = phrase_gap(cd.box_calls().get_untracked());
+    let rate = state.library.files().with_untracked(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file)
+            .map(|f| f.audio.sample_rate)
+    });
+    state.classifier.boxes().with_untracked(|m| {
+        m.get(&file)
+            .filter(|b| Some(b.source_rate) == rate)
+            .map(|b| b.merged(min, gap).iter().map(|b| (b.t0, b.t1)).collect())
+            .unwrap_or_default()
+    })
+}
+
 /// The boxes drawn last ([`drawn`]), without tracking.
 pub fn last_drawn() -> Arc<Vec<DrawnBox>> {
     DRAWN.with(|d| d.borrow().clone())
@@ -499,6 +526,32 @@ mod tests {
         assert_eq!(grid_windows(59.5, 59.9, n), 38..=38);
         // A recording shorter than a window has one.
         assert_eq!(grid_windows(0.5, 2.5, 50_000), 0..=0);
+    }
+
+    #[test]
+    fn every_window_that_names_a_box_overlaps_it() {
+        use oversample_ipc::classifier::WindowFilter;
+        // A 60 s recording and one 61.3 s long, whose last window is padded.
+        for n in [60 * 32_000, 1_961_600] {
+            let mut t0 = 0.0;
+            while t0 < n as f64 / RATE {
+                for len in [0.05, 0.4, 1.4, 1.6, 2.9, 4.0, 9.3] {
+                    let t1 = (t0 + len).min(n as f64 / RATE);
+                    let inside = WindowFilter {
+                        spans: vec![(t0, t1)],
+                        inside: true,
+                    };
+                    for k in grid_windows(t0, t1, n) {
+                        let start = k as f64 * CLIP_HOP_S;
+                        assert!(
+                            inside.keeps(start, start + CLIP_S),
+                            "box {t0} to {t1}: window {k}"
+                        );
+                    }
+                }
+                t0 += 0.13;
+            }
+        }
     }
 
     #[test]

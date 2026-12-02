@@ -17,7 +17,7 @@
 use birdnet_worker::session::{Attached, Session};
 use oversample_ipc::classifier::{
     FromWorker, Method, ModelPart, Score, ToWorker, EMBEDDING_LEN, PERCH_CLASSES,
-    PERCH_EMBEDDING_LEN, V3_CLASSES, V3_EMBEDDING_LEN,
+    PERCH_EMBEDDING_LEN, V3_CLASSES, V3_EMBEDDING_LEN, WindowFilter,
 };
 use std::path::{Path, PathBuf};
 
@@ -121,6 +121,18 @@ fn analyse_pass(
     rate: u32,
     offsets: Vec<u32>,
 ) -> Out {
+    analyse_filtered(s, method, samples, rate, offsets, None)
+}
+
+/// [`analyse_pass`] scoring only the windows `filter` keeps.
+fn analyse_filtered(
+    s: &mut Session,
+    method: Method,
+    samples: &[f32],
+    rate: u32,
+    offsets: Vec<u32>,
+    filter: Option<WindowFilter>,
+) -> Out {
     let mut out = new_out();
     send(
         s,
@@ -131,6 +143,7 @@ fn analyse_pass(
             offsets,
             boxes: false,
             boxes_only: false,
+            filter,
         },
         Attached::default(),
         &mut out,
@@ -422,6 +435,7 @@ fn bats_refuse_low_sample_rate() {
             offsets: Vec::new(),
             boxes: false,
             boxes_only: false,
+            filter: None,
         },
         Attached::default(),
         &mut out,
@@ -962,6 +976,55 @@ fn v3_model() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// A pass scoring only the windows that overlap some spans, then one
+/// scoring only the others, give the windows of the pass without a filter
+/// between them, each once, with the same scores and embeddings: for the
+/// windows end to end (with the zero-padded last one) and for the 1.5 s
+/// grid's.
+#[test]
+fn birdnet_v3_filtered_passes_add_up_to_the_whole_pass() {
+    let Some(model) = v3_model() else {
+        eprintln!("BIRDNET_V3_MODEL not set; skipped");
+        return;
+    };
+    let mut s = Session::new();
+    load_part(&mut s, ModelPart::BirdNetV3, &model);
+    let (samples, rate) = load(
+        &sounds_dir()
+            .join("bat-demo-sounds/sounds/XC540767 - Gentoo Penguin - Pygoscelis papua.mp3"),
+        13.5,
+    );
+    let spans = vec![(4.0, 4.2), (9.0, 13.4)];
+    for offsets in [vec![0], vec![48_000]] {
+        let whole = analyse_pass(&mut s, Method::BirdNetV3, &samples, rate, offsets.clone());
+        let part = |s: &mut Session, inside| {
+            let filter = WindowFilter {
+                spans: spans.clone(),
+                inside,
+            };
+            analyse_filtered(s, Method::BirdNetV3, &samples, rate, offsets.clone(), Some(filter))
+        };
+        let inside = part(&mut s, true);
+        let outside = part(&mut s, false);
+        assert!(!inside.windows.is_empty() && !outside.windows.is_empty());
+        let mut both: Vec<(f64, f64, Vec<Score>, &[f32])> = Vec::new();
+        for out in [&inside, &outside] {
+            for (i, w) in out.windows.iter().enumerate() {
+                let e = &out.embeddings[i * V3_EMBEDDING_LEN..(i + 1) * V3_EMBEDDING_LEN];
+                both.push((w.0, w.1, w.2.clone(), e));
+            }
+        }
+        both.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(both.len(), whole.windows.len(), "offsets {offsets:?}");
+        for (i, (w, b)) in whole.windows.iter().zip(&both).enumerate() {
+            assert_eq!((w.0, w.1), (b.0, b.1));
+            assert_eq!(w.2, b.2, "scores of the window at {} s", w.0);
+            let e = &whole.embeddings[i * V3_EMBEDDING_LEN..(i + 1) * V3_EMBEDDING_LEN];
+            assert_eq!(e, b.3);
+        }
+    }
+}
+
 /// BirdNET+ V3.0's `Live` request on the 3 s of a run's window gives the same
 /// top class and nearly the same confidence as the run, and the same
 /// embedding; on digital silence it gives no scores and an embedding of
@@ -1107,6 +1170,7 @@ fn birdbox_boxes_match_birdbox_cli_on_gentoo_penguins() {
             offsets: Vec::new(),
             boxes: true,
             boxes_only: false,
+            filter: None,
         },
         Attached::default(),
         &mut sink,
@@ -1208,6 +1272,7 @@ fn birdbox_runs_alone_without_birdnet_v3() {
             offsets: Vec::new(),
             boxes: true,
             boxes_only: true,
+            filter: None,
         },
         Attached::default(),
         &mut sink,

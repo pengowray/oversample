@@ -10,7 +10,7 @@ use crate::resample::StreamResampler;
 use crate::v3;
 use crate::windows::{Window, Windower};
 use oversample_ipc::classifier::{
-    ClassifierError, FromWorker, Method, ModelPart, ModelSlot, ToWorker,
+    ClassifierError, FromWorker, Method, ModelPart, ModelSlot, ToWorker, WindowFilter,
 };
 
 /// Arrays that arrive next to a [`ToWorker`] message.
@@ -42,6 +42,8 @@ struct Run {
     /// False when only the bird box detector runs: the windows are cut (the
     /// detector's 32 kHz audio comes from the windower) but not scored.
     score: bool,
+    /// Only the windows it keeps are scored; the rest are cut but skipped.
+    filter: Option<WindowFilter>,
 }
 
 /// The model that takes the audio.
@@ -179,6 +181,7 @@ impl Session {
                 offsets,
                 boxes,
                 boxes_only,
+                filter,
             } => {
                 self.run = None;
                 if let Some(min) = method.min_source_rate() {
@@ -230,6 +233,7 @@ impl Session {
                     windower: if boxes { windower.tap() } else { windower },
                     boxes: boxes.then(birdbox::BoxStream::new),
                     score: !boxes_only,
+                    filter,
                 });
             }
             ToWorker::Chunk { run, seq } => {
@@ -596,7 +600,7 @@ impl Session {
     /// Run the models on `windows` and send each result. Returns false (and ends
     /// the run) after an error.
     fn score_windows(&mut self, run: u32, windows: Vec<Window>, out: &mut dyn Outbox) -> bool {
-        if windows.is_empty() || self.run.as_ref().is_some_and(|r| !r.score) {
+        if self.run.as_ref().is_some_and(|r| !r.score) {
             return true;
         }
         let method = self
@@ -604,6 +608,14 @@ impl Session {
             .as_ref()
             .map(|r| r.method)
             .unwrap_or(Method::BirdNet);
+        let windows = filtered(
+            windows,
+            self.run.as_ref().and_then(|r| r.filter.as_ref()),
+            method.window_secs(),
+        );
+        if windows.is_empty() {
+            return true;
+        }
         let fail = |this: &mut Self, out: &mut dyn Outbox, message: String| {
             this.run = None;
             out.send(inference_error(run, message), None);
@@ -665,6 +677,23 @@ impl Session {
             }
         }
         true
+    }
+}
+
+/// The windows of `windows` that `filter` keeps (all of them without one),
+/// each taken as a whole window of `window_secs` from its start, so a
+/// zero-padded last window counts as long as the others.
+pub fn filtered(
+    windows: Vec<Window>,
+    filter: Option<&WindowFilter>,
+    window_secs: f64,
+) -> Vec<Window> {
+    match filter {
+        Some(f) => windows
+            .into_iter()
+            .filter(|w| f.keeps(w.start_s, w.start_s + window_secs))
+            .collect(),
+        None => windows,
     }
 }
 

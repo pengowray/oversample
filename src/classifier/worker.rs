@@ -13,6 +13,7 @@ use leptos::prelude::*;
 use oversample_ipc::classifier::boxes::RawBox;
 use oversample_ipc::classifier::{
     attach, BatHeadPart, FromWorker, Method, ModelFamily, ModelSlot, Score, ToWorker,
+    WindowFilter,
 };
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -560,25 +561,25 @@ pub async fn ensure_bat_heads(
     Ok(())
 }
 
-/// Whether a run also finds bird boxes with BirdBox's Just-Bird.
+/// Whether a run finds bird boxes with BirdBox's Just-Bird.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxPass {
     /// No bird boxes.
     None,
-    /// Bird boxes beside BirdNET+ V3.0's scores.
-    WithScores,
     /// Bird boxes only: BirdNET+ V3.0 is not run, and need not be loaded.
     Only,
 }
 
 /// Start run `run`, or one pass of it: the windows at `offsets` in each
-/// window length (`ToWorker::Start`). Windows go to the results under `key`;
-/// with `boxes`, bird boxes go to the file's `BoxRun`.
+/// window length (`ToWorker::Start`), only those `filter` keeps when there
+/// is one. Windows go to the results under `key`; with `boxes`, bird boxes
+/// go to the file's `BoxRun`.
 pub fn start(
     run: u32,
     key: (u64, Method),
     source_rate: u32,
     offsets: Vec<u32>,
+    filter: Option<WindowFilter>,
     boxes: BoxPass,
 ) -> Result<(), Stopped> {
     CLIENT.with(|c| {
@@ -602,6 +603,7 @@ pub fn start(
                 offsets,
                 boxes: boxes != BoxPass::None,
                 boxes_only: boxes == BoxPass::Only,
+                filter,
             },
             None,
             None,

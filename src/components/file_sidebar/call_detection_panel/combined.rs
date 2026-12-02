@@ -416,11 +416,14 @@ pub(super) fn run_progress(
                 method,
                 fraction,
                 naming_boxes,
+                finding_boxes,
                 ..
             },
             Some((_, i, n)),
         ) => {
-            let what = if *naming_boxes {
+            let what = if *finding_boxes {
+                "finding sounds with BirdBox".to_string()
+            } else if *naming_boxes {
                 "naming the sounds".to_string()
             } else {
                 method.info().name.to_string()

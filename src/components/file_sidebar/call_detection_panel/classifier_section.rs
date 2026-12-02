@@ -91,6 +91,8 @@ pub(super) struct RunInfo {
     pub(super) windows: usize,
     /// Windows Analyse made; the rest are readings at the play position.
     pub(super) analysed: usize,
+    /// Of those, the windows end to end (`ClassifierRun::end_to_end_windows`).
+    pub(super) end_to_end: usize,
     /// Time the windows' cells cover, in seconds.
     pub(super) covered_secs: f64,
     pub(super) complete: bool,
@@ -252,6 +254,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             m.get(&(file, method)).map(|r| RunInfo {
                 windows: r.windows.len(),
                 analysed: r.analysed_windows(),
+                end_to_end: r.end_to_end_windows(),
                 covered_secs: classifier::types::cells_secs(r.cells().iter()),
                 complete: r.complete,
                 whole_file: r.whole_file,
@@ -443,7 +446,19 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 RunStatus::Rescoring { scope, .. } => {
                     (format!("Relabelling for {}\u{2026}", scope.label()), None)
                 }
-                // The pass that scores the windows that name the bird boxes.
+                // Just-Bird finding the bird boxes, before they are named.
+                RunStatus::Running {
+                    fraction,
+                    finding_boxes: true,
+                    ..
+                } => (
+                    format!(
+                        "Finding bird sound boxes: {:.0}%",
+                        (fraction * 100.0).floor()
+                    ),
+                    Some(fraction * 100.0),
+                ),
+                // The passes that score the windows that name the bird boxes.
                 RunStatus::Running {
                     fraction,
                     naming_boxes: true,
@@ -470,11 +485,12 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                     Some(fraction * 100.0),
                 ),
                 RunStatus::Running { fraction, .. } => {
-                    // Windows Analyse made: the readings at the play position
-                    // kept in the results are not part of the count.
+                    // Windows end to end Analyse made: the readings at the
+                    // play position kept in the results, and the windows
+                    // round the bird boxes between them, are not counted.
                     let (done, len) = results_info
                         .get()
-                        .map(|r| (r.analysed, r.window_secs))
+                        .map(|r| (r.end_to_end, r.window_secs))
                         .unwrap_or((0, method.window_secs()));
                     let total = source_rate
                         .get()
