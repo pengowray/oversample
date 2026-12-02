@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { xformSwitch } from "./xform_util";
 
 /**
  * The Voice tab. Opens a generated vowel (harmonics of 120 Hz shaped by three
@@ -96,4 +97,12 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(strip).toBeHidden();
   // The spectrogram takes the strip's height back.
   await expect.poll(spectrogramHeight).toBeGreaterThan(withStrip + 40);
+  // Under XForm the picture is the transformed audio, and the strip (measured
+  // on the recording) is hidden even with "Show on spectrogram" on.
+  await page.locator(".voice-check-row input").check();
+  await expect(strip).toBeVisible();
+  await xformSwitch(page).click();
+  await expect(strip).toBeHidden();
+  await xformSwitch(page).click();
+  await expect(strip).toBeVisible();
 });

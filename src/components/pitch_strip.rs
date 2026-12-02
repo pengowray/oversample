@@ -159,6 +159,15 @@ pub fn PitchStrip() -> impl IntoView {
             if !state.voice.show_on_spectrogram().get() || state.timeline.active().get().is_some() {
                 return None;
             }
+            // Pitch is measured on the original audio. Under XForm or
+            // decimation the picture and its axes show transformed audio, so
+            // the strip is hidden, as the formant dots are.
+            if state.display.transform().get()
+                || state.display.xform_enabled().get()
+                || state.display.decimate_effective().get() > 0
+            {
+                return None;
+            }
             let r = state.voice.result().get()?;
             let index = state.library.current_index().get()?;
             let current = state
