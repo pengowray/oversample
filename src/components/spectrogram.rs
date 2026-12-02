@@ -1279,13 +1279,6 @@ pub fn Spectrogram() -> impl IntoView {
                 // <TimeGutter/> strip below, which keeps the bottom rows of
                 // the spectrogram readable for low frequencies.
 
-                // Call detection overlay, for the file the calls came from.
-                // Also under the classifiers with `MethodInfo::call_boxes`
-                // (BattyBirdNET), so each call box sits under the species
-                // label of its window; BirdNET and Perch (mostly not bats)
-                // hide them.
-                // The call hovered in the list is drawn also with the boxes
-                // switched off.
                 let box_view = crate::canvas::overlays::BoxView {
                     min_freq,
                     max_freq,
@@ -1295,6 +1288,13 @@ pub fn Spectrogram() -> impl IntoView {
                     canvas_width: display_w as f64,
                     canvas_height: display_h as f64,
                 };
+                // Call detection overlay, for the file the calls came from.
+                // Also under the classifiers with `MethodInfo::call_boxes`
+                // (BattyBirdNET), so each call box sits under the species
+                // label of its window; BirdNET and Perch (mostly not bats)
+                // hide them.
+                // The call hovered in the list is drawn also with the boxes
+                // switched off.
                 if (detection_overlay || hovered_detection.is_some())
                     && detection_method.classifier().is_none_or(|m| {
                         use crate::classifier::MethodFacts;

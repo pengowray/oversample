@@ -2010,12 +2010,12 @@ pub enum DetectionMethod {
     /// Perch 2.0: birds, frogs, insects, some mammals and everyday sounds.
     Perch,
     /// BirdNET+ V3.0: birds, insects, frogs, mammals and some other sounds.
-    BirdNetV3,
-}
-
     /// The method a session starts with (the user's choice, 2026-12-02:
     /// Birds and bats stays an option until its bat boxes improve).
     #[default]
+    BirdNetV3,
+}
+
 impl DetectionMethod {
     /// The classifier method, `None` for the in-built detector.
     pub fn classifier(self) -> Option<Method> {
