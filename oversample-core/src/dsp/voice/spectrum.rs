@@ -1,7 +1,8 @@
 //! Spectral centroid, harmonic tilt and harmonic count of a voiced frame.
 
+use super::gates::R_MARGIN;
 use super::signal::{Ffts, Signal};
-use super::{Setup, HARMONIC_FLOOR_MAX_R, R_MARGIN};
+use super::{Setup, HARMONIC_FLOOR_MAX_R};
 
 impl Setup {
     /// Spectral centroid, harmonic tilt and harmonic count of a voiced frame.

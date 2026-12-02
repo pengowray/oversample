@@ -96,7 +96,7 @@ mod signal;
 mod spectrum;
 mod summary;
 
-use gates::Picked;
+use gates::{Levels, Picked, PickedFrames};
 use pitch::{viterbi, Candidates};
 use serde::{Deserialize, Serialize};
 use signal::{decimated_span, Ffts, Signal};
@@ -399,8 +399,6 @@ pub const VITERBI_BLOCK: usize = 256;
 pub const VITERBI_MARGIN: usize = 64;
 /// Half-width, in lags, of the windowed sinc used to refine pitch peaks.
 const SINC_DEPTH: isize = 24;
-/// Correlations are kept below 1 by this much, which caps HNR at 60 dB.
-const R_MARGIN: f64 = 1e-6;
 
 /// Number of frames [`analyze_voice`] gives for `n_samples` samples.
 pub fn voice_frame_count(n_samples: usize, sample_rate: u32, params: &VoiceParams) -> usize {
@@ -748,22 +746,18 @@ impl Setup {
         let longest = self.gauss.len().max(self.hann.len()).max(self.level_len);
         let sig = self.signal(samples, sample_rate, lev_lo, lev_hi, longest);
 
-        let levels: Vec<f32> = (lev_lo..lev_hi).map(|i| self.level(&sig, i)).collect();
-        let level_at = |i: usize| levels[i - lev_lo];
-        let whole = levels.iter().copied().fold(LEVEL_FLOOR_DB, f32::max);
-        let reference_at = |i: usize| match reference {
-            Reference::Fixed(level) => level,
-            Reference::WholeInput => whole,
-            Reference::Local => {
-                let lo = i.saturating_sub(ref_frames).max(lev_lo);
-                let hi = (i + ref_frames + 1).min(lev_hi);
-                (lo..hi).map(level_at).fold(LEVEL_FLOOR_DB, f32::max)
-            }
-        };
+        let levels = Levels::new(
+            lev_lo,
+            (lev_lo..lev_hi).map(|i| self.level(&sig, i)).collect(),
+            reference,
+            ref_frames,
+        );
 
         let mut ffts = Ffts::new(self);
         let cands: Vec<Candidates> = (cand_lo..cand_hi)
-            .map(|i| self.pitch_candidates(&sig, i, level_at(i), reference_at(i), &mut ffts))
+            .map(|i| {
+                self.pitch_candidates(&sig, i, levels.at(i), levels.reference_at(i), &mut ffts)
+            })
             .collect();
 
         // Choose a candidate per frame, block by block.
@@ -778,67 +772,24 @@ impl Setup {
                 .copy_from_slice(&path[keep_lo - s..keep_hi - s]);
         }
 
-        // Each frame's chosen candidate: voiced on the path (and not a
-        // subharmonic of a pitch above the range), and passing the HNR limit.
+        // Each frame's chosen candidate, over the range and the bridging
+        // distance either side.
         let min_hnr = self.params.min_voiced_hnr_db;
-        let picked: Vec<Picked> = (ext_lo..ext_hi)
-            .map(|i| {
-                let c = &cands[i - cand_lo];
-                let chosen = &c.list[choice[i - ext_lo]];
-                let r = chosen.r.clamp(R_MARGIN, 1.0 - R_MARGIN);
-                let hnr = (10.0 * (r / (1.0 - r)).log10()) as f32;
-                let on_path = chosen.freq > 0.0 && !chosen.above_range;
-                Picked {
-                    freq: chosen.freq,
-                    r: chosen.r,
-                    hnr,
-                    on_path,
-                    passes: on_path && hnr >= min_hnr,
-                }
-            })
-            .collect();
-        let at = |i: usize| &picked[i - ext_lo];
-        // The nearest passing frame within `bridge` frames in direction
-        // `step`, reached through frames on the path.
-        let passing_near = |i: usize, step: isize| -> Option<usize> {
-            let mut j = i as isize;
-            for _ in 0..bridge {
-                j += step;
-                if j < ext_lo as isize || j >= ext_hi as isize {
-                    return None;
-                }
-                let p = at(j as usize);
-                if !p.on_path {
-                    return None;
-                }
-                if p.passes {
-                    return Some(j as usize);
-                }
-            }
-            None
-        };
-        let bridged = |i: usize| {
-            let f = at(i).freq;
-            let agrees = |j: Option<usize>| j.is_some_and(|j| (f / at(j).freq - 1.0).abs() < 0.1);
-            agrees(passing_near(i, -1)) && agrees(passing_near(i, 1))
-        };
+        let picked = PickedFrames::new(
+            ext_lo,
+            (ext_lo..ext_hi)
+                .map(|i| Picked::new(&cands[i - cand_lo].list[choice[i - ext_lo]], min_hnr))
+                .collect(),
+            bridge,
+        );
 
-        let silence_db = self.params.silence_db;
-        let f0_limit = self.params.formant_f0_limit_hz as f64;
         let frames = (first..last)
             .map(|i| {
                 let c = &cands[i - cand_lo];
-                let chosen = at(i);
+                let chosen = picked.at(i);
                 let hnr = chosen.hnr;
-                let voiced = (chosen.passes || (chosen.on_path && bridged(i)))
-                    && !self.dying_away(
-                        i,
-                        &level_at,
-                        lev_lo,
-                        self.params.pitch_tail_drop_db,
-                        self.params.pitch_tail_rise_db,
-                    );
-                let level_db = level_at(i);
+                let voiced = self.voiced(&picked, &levels, i);
+                let level_db = levels.at(i);
                 let mut frame = VoiceFrame {
                     time_s: self.time(i),
                     level_db,
@@ -855,25 +806,14 @@ impl Setup {
                     frame.centroid_hz = shape.centroid;
                     frame.tilt_db_per_octave = shape.tilt;
                     frame.harmonics = Some(shape.harmonics);
-                    if chosen.passes
-                        && shape.harmonics as usize >= self.params.formant_min_harmonics
-                        && level_db >= reference_at(i) - silence_db
-                        && chosen.freq <= f0_limit
-                        && !self.dying_away(
-                            i,
-                            &level_at,
-                            lev_lo,
-                            self.params.formant_tail_drop_db,
-                            self.params.formant_tail_rise_db,
-                        )
-                    {
+                    if self.formants_allowed(chosen, shape.harmonics, &levels, i) {
                         frame.formants = self.formants(&sig, i);
                     }
                 }
                 frame
             })
             .collect();
-        let measured = matches!(reference, Reference::WholeInput).then_some(whole);
+        let measured = matches!(reference, Reference::WholeInput).then_some(levels.whole);
         (frames, measured)
     }
 
