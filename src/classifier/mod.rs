@@ -936,12 +936,12 @@ fn plan_steps(
                 },
             );
             // The boxes have their names by now: the rest of the grid is
-            // more windows over the whole recording.
-            let grid_step = pass.offsets.first().map(|&o| o as f64 / model_rate);
+            // more 3 s windows over the whole recording. Not "refining":
+            // the step the results report stays as it was.
             steps.push(Step {
                 offsets: pass.offsets.clone(),
                 filter: filter(false),
-                refining: if naming { grid_step } else { refining },
+                refining,
                 naming_boxes: false,
                 share: (0, 1),
                 done,
@@ -1293,8 +1293,9 @@ mod tests {
                 (vec![GRID], Some(false), false, (0, 1), Some(None)),
             ]
         );
+        // The step stays 3 s, so neither is "refining".
         assert_eq!(steps[2].refining, None);
-        assert_eq!(steps[3].refining, Some(1.5));
+        assert_eq!(steps[3].refining, None);
         // Step 0.5 s: the grid's pass is the first refine pass, and the
         // later ones follow unchanged.
         let (p, naming) = passes(16_000);
