@@ -282,6 +282,7 @@ pub fn FindRecordings() -> impl IntoView {
         admin_error: RwSignal::new(None),
         show_hidden: RwSignal::new(false),
         recs_reload: RwSignal::new(0),
+        quality_rev: RwSignal::new(0),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
         scope_cc,
@@ -297,6 +298,7 @@ pub fn FindRecordings() -> impl IntoView {
         let _ = f.set_near_mode(NearMode::File);
     }
     f.watch_admin();
+    f.watch_quality();
     let Find {
         show_detail,
         availability,

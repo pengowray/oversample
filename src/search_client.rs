@@ -750,6 +750,71 @@ pub async fn admin_list(list: AdminList) -> Result<Option<Vec<AdminItem>>, Admin
     parse_admin_list(status, &body)
 }
 
+/// `/search/admin/quality`'s answer for one recording: where it sorts among recordings
+/// of the same grade, why, and the measurements behind that. A value that was not
+/// measured is None.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct QualityTag {
+    pub id: String,
+    /// "better", "normal" or "worse".
+    pub tier: String,
+    /// For "worse": "talking", "silent", "quiet", "wind", "handling", "clipped",
+    /// "low_bit_rate", "low_snr", "low_sample_rate". For "better": "lossless" and
+    /// "high_sample_rate" or "high_snr". Keys from a newer server are kept and not shown.
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    /// Container, such as "wav", "flac", "mp3" or "m4a".
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub lossless: Option<bool>,
+    /// Hz.
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    /// kbit/s.
+    #[serde(default)]
+    pub kbps: Option<f64>,
+    /// Weighted signal-to-noise ratio in dB; None for ultrasonic recordings.
+    #[serde(default)]
+    pub wsnr_db: Option<f64>,
+    /// Share (0 to 1) of the recording with wind noise.
+    #[serde(default)]
+    pub wind_share: Option<f64>,
+    /// Share (0 to 1) of the recording with handling noise.
+    #[serde(default)]
+    pub handling_share: Option<f64>,
+    #[serde(default)]
+    pub clipped: Option<bool>,
+}
+
+/// Most ids one `/search/admin/quality` request may carry.
+pub const QUALITY_MAX_IDS: usize = 200;
+
+/// `/search/admin/quality`'s reply: None when the server does not have the route (a
+/// 404 from a server older than it). Unmeasured recordings are not in the list.
+fn parse_admin_quality(status: u16, body: &str) -> Result<Option<Vec<QualityTag>>, AdminError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        items: Vec<QualityTag>,
+    }
+    match status {
+        404 => Ok(None),
+        200..=299 => serde_json::from_str::<Reply>(body)
+            .map(|r| Some(r.items))
+            .map_err(|e| AdminError::Other(format!("unexpected reply: {e}"))),
+        _ => Err(admin_error(status, body)),
+    }
+}
+
+/// The measured quality of up to [`QUALITY_MAX_IDS`] recordings, for site admins.
+/// None when the server does not have the route.
+pub async fn admin_quality(ids: &[String]) -> Result<Option<Vec<QualityTag>>, AdminError> {
+    let mut path = "admin/quality".to_string();
+    push(&mut path, "ids", &ids.join(","));
+    let (status, body) = admin_send("GET", &path, None).await?;
+    parse_admin_quality(status, &body)
+}
+
 /// The English name of an ISO country code: the name the location map shows
 /// (`recording_place::country_code`), so the menus and the map agree; else the
 /// browser's `Intl.DisplayNames`; else the code itself.
@@ -880,6 +945,24 @@ mod tests {
         // A server older than the review lists.
         assert_eq!(parse_admin_list(404, "Not Found"), Ok(None));
         assert_eq!(AdminList::Talking.path(), "admin/review?list=talking");
+    }
+
+    #[test]
+    fn parses_quality_tags() {
+        let tags = parse_admin_quality(
+            200,
+            r#"{"items":[{"id":"inat:1/0","tier":"worse","reasons":["wind","low_bit_rate"],"format":"mp3","lossless":false,"sample_rate":44100,"kbps":48.0,"wsnr_db":null,"wind_share":0.67,"handling_share":0.0,"clipped":false},{"id":"inat:2/0","tier":"normal"}]}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].reasons, ["wind", "low_bit_rate"]);
+        assert_eq!(tags[0].sample_rate, Some(44100));
+        assert_eq!(tags[0].wsnr_db, None);
+        assert_eq!((tags[1].format.clone(), tags[1].reasons.len()), (None, 0));
+        // A server older than the route.
+        assert_eq!(parse_admin_quality(404, "Not Found"), Ok(None));
+        assert_eq!(parse_admin_quality(403, ""), Err(AdminError::NotAdmin));
     }
 
     #[test]

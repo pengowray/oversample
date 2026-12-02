@@ -571,6 +571,9 @@ pub(super) struct Find {
     /// Bumped to ask for the recordings list again with the same selection and filters,
     /// after a recording was put back in search.
     pub recs_reload: RwSignal<u32>,
+    /// Admins only: bumped when measured quality tags arrive for some rows
+    /// (`admin.rs`, `watch_quality`).
+    pub quality_rev: RwSignal<u32>,
 
     /// The two scrolling panes, watched for their end.
     pub species_el: NodeRef<html::Div>,

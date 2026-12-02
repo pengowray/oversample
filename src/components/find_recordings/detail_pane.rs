@@ -245,6 +245,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 </span>
                 <span class="find-rec-detail">
                     <span>{detail}</span>
+                    {admin::quality_tag(find, item.id.clone())}
                     {admin_action}
                 </span>
             </div>

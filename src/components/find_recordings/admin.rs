@@ -5,14 +5,15 @@
 //! (`detail_pane.rs`). The server decides who is an admin (`search_client::admin_me`);
 //! everyone else sees none of this.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::search_client::{
-    self as search, AdminError, AdminItem, AdminList, RecordingItem, ADMIN_LIST_MAX,
+    self as search, AdminError, AdminItem, AdminList, QualityTag, RecordingItem, ADMIN_LIST_MAX,
+    QUALITY_MAX_IDS,
 };
 use crate::state::store_fields::*;
 
@@ -24,6 +25,22 @@ thread_local! {
     /// few seconds after a hide and the browser may hold older pages, so result pages
     /// and the review lists leave these out until they are put back.
     static HIDDEN_NOW: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+thread_local! {
+    /// Measured quality tags asked for while the app has been open, by recording id:
+    /// None for a recording the server has no measurement of. Kept until the page is
+    /// reloaded; the measurements change only when the server reads new ones.
+    static QUALITY: RefCell<HashMap<String, Option<QualityTag>>> = RefCell::new(HashMap::new());
+    /// Ids asked for and not answered yet.
+    static QUALITY_ASKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// The server has no `/search/admin/quality`: nothing more is asked.
+    static QUALITY_MISSING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The measured quality tag of a recording, if the server sent one.
+pub(super) fn quality_of(id: &str) -> Option<QualityTag> {
+    QUALITY.with(|q| q.borrow().get(id).cloned().flatten())
 }
 
 /// Whether a recording was hidden while the app has been open.
@@ -102,6 +119,77 @@ impl Find {
         });
     }
 
+    /// Admins only: asks the server for the measured quality of the rows the dialog
+    /// shows (the recordings list and the admin lists), in batches, each id once while
+    /// the app is open. No request is made for anyone else, and none after a server
+    /// without the route answered 404.
+    pub(super) fn watch_quality(self) {
+        let Find {
+            admin,
+            recs,
+            lists,
+            quality_rev,
+            ..
+        } = self;
+        Effect::new(move |_| {
+            if !admin.get() || QUALITY_MISSING.with(Cell::get) {
+                return;
+            }
+            let mut ids: Vec<String> = recs
+                .items
+                .with(|items| items.iter().map(|i| i.id.clone()).collect());
+            for list in AdminList::ALL {
+                lists.get(list).with(|l| {
+                    if let ListState::Loaded { items, .. } = l {
+                        ids.extend(items.iter().map(|h| h.item.id.clone()));
+                    }
+                });
+            }
+            let new: Vec<String> = QUALITY_ASKED.with(|asked| {
+                let mut asked = asked.borrow_mut();
+                QUALITY.with(|known| {
+                    let known = known.borrow();
+                    ids.into_iter()
+                        .filter(|id| !known.contains_key(id) && asked.insert(id.clone()))
+                        .collect()
+                })
+            });
+            if new.is_empty() {
+                return;
+            }
+            spawn_local(async move {
+                for batch in new.chunks(QUALITY_MAX_IDS) {
+                    if QUALITY_MISSING.with(Cell::get) {
+                        break;
+                    }
+                    match search::admin_quality(batch).await {
+                        Ok(Some(tags)) => {
+                            QUALITY.with(|q| {
+                                let mut q = q.borrow_mut();
+                                for id in batch {
+                                    q.insert(id.clone(), None);
+                                }
+                                for t in tags {
+                                    q.insert(t.id.clone(), Some(t));
+                                }
+                            });
+                            quality_rev.try_update(|n| *n += 1);
+                        }
+                        Ok(None) => QUALITY_MISSING.with(|m| m.set(true)),
+                        // Asked again the next time the rows change.
+                        Err(_) => break,
+                    }
+                }
+                QUALITY_ASKED.with(|asked| {
+                    let mut asked = asked.borrow_mut();
+                    for id in &new {
+                        asked.remove(id);
+                    }
+                });
+            });
+        });
+    }
+
     pub(super) fn load_list(self, list: AdminList) {
         self.lists.get(list).set(ListState::Loading);
         self.refresh_list(list);
@@ -173,6 +261,10 @@ impl Find {
             }
             // The server takes the recording off both lists, and puts it back on both.
             AdminAct::Remove | AdminAct::Restore => {
+                // Talking and quiet count toward the tier only while the recording is on
+                // the lists, so its tag is asked for again (the list update below makes
+                // `watch_quality` run).
+                QUALITY.with(|q| q.borrow_mut().remove(id));
                 for list in REVIEW_LISTS {
                     lists
                         .get(list)
@@ -241,6 +333,34 @@ impl Find {
         for list in AdminList::ALL {
             self.refresh_list(list);
         }
+    }
+}
+
+/// Admins only: the recording's measured quality on its second line, after the
+/// recordist and licence, once the server has sent it: "Better: WAV, 384 kHz",
+/// "Worse: wind noise 67%, clipped", or for a Normal row the file only. The tooltip
+/// has every measurement. Nothing for a recording that was not measured.
+pub(super) fn quality_tag(f: Find, id: String) -> impl IntoView {
+    let Find {
+        admin, quality_rev, ..
+    } = f;
+    move || {
+        if !admin.get() {
+            return None;
+        }
+        quality_rev.track();
+        let t = quality_of(&id)?;
+        let (tier, facts) = quality_tag_text(&t);
+        let class = match t.tier.as_str() {
+            "better" => "find-tier find-tier-better",
+            _ => "find-tier find-tier-worse",
+        };
+        Some(view! {
+            <span class="find-quality" title=quality_tip(&t)>
+                {tier.map(|w| view! { <span class=class>{w}</span>" " })}
+                {facts}
+            </span>
+        })
     }
 }
 

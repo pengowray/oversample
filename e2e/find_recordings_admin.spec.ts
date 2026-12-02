@@ -4,8 +4,8 @@ import { MockDrive, mockServer } from "./drive_mock";
 /**
  * Find recordings, signed in as a site admin (the admin routes are stubbed): the
  * Likely talking and Silent lists, Hide from search and Remove from list on their rows,
- * a server older than the lists or than Remove from list, and a species' hidden
- * recordings listed under it.
+ * a server older than the lists or than Remove from list, a species' hidden
+ * recordings listed under it, and the measured quality tag on each row.
  */
 
 function json(route: Route, body: unknown, status = 200) {
@@ -31,13 +31,21 @@ function rec(i: number, extra: object) {
 
 const blackbird = { key: "t:17", gen: "Turdus", sp: "merula", grp: "birds", en: "Common Blackbird", n: 2, sources: { xc: 2 } };
 
+/** The measured quality of the two listed Blackbird recordings; the others have none. */
+const qualityTags = [
+  { id: "xc:200010", tier: "better", reasons: ["lossless", "high_snr"], format: "flac", lossless: true, sample_rate: 48000, kbps: 800.0, wsnr_db: 51.6, wind_share: 0.02, handling_share: 0.0, clipped: false },
+  { id: "xc:200011", tier: "worse", reasons: ["wind", "clipped"], format: "mp3", lossless: false, sample_rate: 44100, kbps: 128.0, wsnr_db: 31.2, wind_share: 0.67, handling_share: 0.0, clipped: true },
+];
+
 /**
  * Signs in as an admin. `review` false answers the review lists with 404; `dismiss`
  * false answers Remove from list and Undo as a server without those routes (a 404 with
- * no JSON error). xc:200050 starts hidden; it and the two listed Blackbird recordings
- * are Common Blackbird.
+ * no JSON error); `quality` false answers the quality tags the same way. xc:200050
+ * starts hidden; it and the two listed Blackbird recordings are Common Blackbird.
+ * Returns the ids asked for in each quality request.
  */
-async function setup(page: Page, review: boolean, dismiss = true) {
+async function setup(page: Page, review: boolean, dismiss = true, quality = true) {
+  const qualityAsked: string[][] = [];
   await mockServer(page, new MockDrive());
   const hidden = new Map<string, object>([
     ["xc:200050", rec(50, { place: "Old quarry", hidden_by: "admin@example.com", hidden_at: 1764547200 })],
@@ -83,6 +91,12 @@ async function setup(page: Page, review: boolean, dismiss = true) {
       else dismissed.delete(id());
       return json(route, { ok: true });
     }
+    if (url.pathname.endsWith("/admin/quality")) {
+      const ids = (url.searchParams.get("ids") ?? "").split(",");
+      qualityAsked.push(ids);
+      if (!quality) return route.fulfill({ status: 404, body: "" });
+      return json(route, { items: qualityTags.filter((t) => ids.includes(t.id)) });
+    }
     if (url.pathname.endsWith("/admin/review")) {
       if (!review) return route.fulfill({ status: 404, body: "Not Found" });
       const list = url.searchParams.get("list") === "talking" ? talking : silent;
@@ -93,6 +107,7 @@ async function setup(page: Page, review: boolean, dismiss = true) {
   await page.goto("/");
   await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click({ timeout: 30_000 });
   await expect(page.locator(".find-modal")).toBeVisible();
+  return qualityAsked;
 }
 
 const listRow = (page: Page, name: string) =>
@@ -214,4 +229,68 @@ test("a species' hidden recordings, shown on request", async ({ page }) => {
   await button(page.locator(".find-rec-row.find-rec-off"), "Show in search again").click();
   await expect(page.locator(".find-show-hidden")).toHaveCount(0);
   await expect(rows).toHaveCount(3);
+});
+
+test("measured quality tags on an admin's rows", async ({ page }) => {
+  const asked = await setup(page, true);
+  await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+  const rows = page.locator(".find-rec-row");
+  await expect(rows).toHaveCount(2);
+  const better = rows.nth(0).locator(".find-quality");
+  await expect(better).toHaveText("Better: FLAC, wSNR\u00A052\u00A0dB");
+  await expect(better.locator(".find-tier-better")).toHaveText("Better:");
+  await expect(better).toHaveAttribute("title", /Sorted above other recordings of the same quality grade/);
+  await expect(rows.nth(1).locator(".find-quality")).toHaveText("Worse: wind noise 67%, clipped");
+
+  // The Likely talking rows were asked for too; they have no measurement, so no tag.
+  await listRow(page, "Likely talking").click();
+  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(".find-quality")).toHaveCount(0);
+  // Each id is asked for once, in requests of at most 200.
+  const all = asked.flat();
+  expect(new Set(all).size).toBe(all.length);
+  expect(all).toEqual(expect.arrayContaining(["xc:200010", "xc:200011", "xc:200000", "xc:200001"]));
+  expect(asked.every((ids) => ids.length <= 200)).toBe(true);
+});
+
+test("a server without quality tags shows none and no error", async ({ page }) => {
+  const asked = await setup(page, true, true, false);
+  await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  const before = asked.length;
+  await listRow(page, "Likely talking").click();
+  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await page.waitForTimeout(500);
+  await expect(page.locator(".find-quality")).toHaveCount(0);
+  await expect(page.locator(".find-modal")).not.toContainText("Could not");
+  // After the 404 nothing more is asked.
+  expect(asked.length).toBe(before);
+});
+
+test("no quality request for a signed-out user", async ({ page }) => {
+  const asked: string[] = [];
+  await page.route("**/search/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.includes("/search/admin/")) {
+      asked.push(path);
+      return json(route, { error: "not stubbed" }, 404);
+    }
+    if (path.endsWith("/search/facets"))
+      return json(route, { groups: [], countries: [], sources: [{ source: "xc", n: 2 }], rates: [], status: { xc: "ready" } });
+    if (path.endsWith("/search/species"))
+      return json(route, { total: 1, cursor: null, species: [blackbird], status: { xc: "ready" }, approx: false });
+    if (path.endsWith("/search/recordings")) {
+      const items = [rec(10, { place: "Riverside" }), rec(11, { place: "Garden" })];
+      return json(route, { total: 2, total_exact: true, cursor: null, truncated: false, items, status: { xc: "ready" } });
+    }
+    return json(route, { error: "not stubbed" }, 404);
+  });
+  await page.goto("/");
+  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click({ timeout: 30_000 });
+  await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await page.waitForTimeout(1000);
+  await expect(page.locator(".find-quality")).toHaveCount(0);
+  expect(asked.filter((p) => p.endsWith("/admin/quality"))).toEqual([]);
 });

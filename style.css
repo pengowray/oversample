@@ -8872,6 +8872,22 @@ button.toolbar-overflow-btn {
     gap: 2px 10px;
 }
 
+/* Site admins only: the measured quality after the recordist and licence, in the
+   line's own grey and size, so it adds no height on a desktop. Only the tier word is
+   coloured, since Better and Worse rows are the exceptions: amber as the app's other
+   warnings (.bit-warning), green for Better. Normal rows show the file in grey. */
+.find-quality {
+    cursor: help;
+}
+
+.find-tier-worse {
+    color: #fc8;
+}
+
+.find-tier-better {
+    color: #8d8;
+}
+
 /* Site admins only: "Hide from search" or "Show in search again" at the right end
    of a row's second line, with when the recording was hidden and any error before
    it. A plain text button in the line's own grey, so a column of them stays quiet

@@ -2,7 +2,7 @@
 
 use crate::fetch_progress::Progress;
 use crate::search_client::{
-    self as search, AdminItem, AdminList, RecSort, RecordingItem, SearchError, GROUPS,
+    self as search, AdminItem, AdminList, QualityTag, RecSort, RecordingItem, SearchError, GROUPS,
     RETIRED_GROUPS,
 };
 
@@ -188,6 +188,152 @@ pub(super) const TALKING_SHARE: &str = "Talking for {percent}% of the recording"
 /// recording is very quiet.
 pub(super) const LEVEL_NONE: &str = "No sound";
 pub(super) const LEVEL_QUIET: &str = "Very quiet";
+
+// Admins only: the measured quality tag at the end of a row's second line, and its
+// tooltip. Better and Worse rows start with the tier; Normal rows show the file only.
+pub(super) const TIER_BETTER: &str = "Better:";
+pub(super) const TIER_WORSE: &str = "Worse:";
+pub(super) const SORTED_ABOVE: &str = "Sorted above other recordings of the same quality grade.";
+pub(super) const SORTED_BELOW: &str = "Sorted below other recordings of the same quality grade.";
+pub(super) const SORTED_NORMAL: &str = "Sorted by quality grade and date.";
+
+/// A share (0 to 1) as a whole percent: "67%", "<1%" for a share above 0 that rounds
+/// to 0.
+fn percent(share: f64) -> String {
+    let pct = (share.clamp(0.0, 1.0) * 100.0).round();
+    if pct == 0.0 && share > 0.0 {
+        "<1%".into()
+    } else {
+        format!("{pct:.0}%")
+    }
+}
+
+fn kbps_text(kbps: f64) -> String {
+    format!("{:.0}\u{00A0}kbps", kbps.round())
+}
+
+fn wsnr_text(db: f64) -> String {
+    format!("wSNR {:.0}\u{00A0}dB", db.round())
+}
+
+/// The file in a few words: "WAV, 384 kHz" for a lossless file, "MP3 48 kbps" for a
+/// lossy one; then the wSNR when `with_snr` and it was measured.
+fn file_facts(t: &QualityTag, with_snr: bool) -> Vec<String> {
+    let format = t
+        .format
+        .as_deref()
+        .map(str::to_uppercase)
+        .filter(|f| !f.is_empty());
+    let rate = t.sample_rate.map(crate::format_units::sample_rate_khz);
+    let mut out = Vec::new();
+    match (t.lossless, format) {
+        (Some(false), Some(f)) => out.push(match t.kbps {
+            Some(k) => format!("{f} {}", kbps_text(k)),
+            None => f,
+        }),
+        (_, Some(f)) => {
+            out.push(f);
+            out.extend(rate);
+        }
+        (_, None) => out.extend(rate),
+    }
+    if with_snr {
+        out.extend(t.wsnr_db.map(wsnr_text));
+    }
+    out
+}
+
+/// What a Worse reason key says on the tag; None for a key this app does not know.
+fn reason_text(t: &QualityTag, key: &str) -> Option<String> {
+    Some(match key {
+        "talking" => "talking".into(),
+        "silent" => "no sound".into(),
+        "quiet" => "very quiet".into(),
+        "wind" => format!("wind noise {}", percent(t.wind_share?)),
+        "handling" => format!("handling noise {}", percent(t.handling_share?)),
+        "clipped" => "clipped".into(),
+        "low_bit_rate" => {
+            let f = t.format.as_deref().unwrap_or("").to_uppercase();
+            format!("{f} {}", kbps_text(t.kbps?)).trim().to_string()
+        }
+        "low_snr" => wsnr_text(t.wsnr_db?),
+        "low_sample_rate" => crate::format_units::sample_rate_khz(t.sample_rate?),
+        _ => return None,
+    })
+}
+
+/// The tag's tier word ([`TIER_BETTER`], [`TIER_WORSE`] or None) and its facts:
+/// - Better: the file facts that earned it ("WAV, 384 kHz", "FLAC, wSNR 52 dB").
+/// - Worse: each problem ("wind noise 67%, clipped, MP3 48 kbps, 44.1 kHz").
+/// - Normal: the file ("M4A 72 kbps, wSNR 34 dB").
+pub(super) fn quality_tag_text(t: &QualityTag) -> (Option<&'static str>, String) {
+    match t.tier.as_str() {
+        "better" => {
+            // Other animals: the wSNR earned it, so it replaces the sample rate.
+            let facts = if t.reasons.iter().any(|r| r == "high_snr") {
+                let format = t.format.as_deref().map(str::to_uppercase);
+                format.into_iter().chain(t.wsnr_db.map(wsnr_text)).collect()
+            } else {
+                file_facts(t, false)
+            };
+            (Some(TIER_BETTER), facts.join(", "))
+        }
+        "worse" => {
+            let facts: Vec<String> = t.reasons.iter().filter_map(|r| reason_text(t, r)).collect();
+            (Some(TIER_WORSE), facts.join(", "))
+        }
+        _ => (None, file_facts(t, true).join(", ")),
+    }
+}
+
+/// The tag's tooltip: every measurement, then what the tier did to the order.
+/// "Lossless WAV, 384 kHz, 6144 kbps. Wind noise 0%, handling noise 0%. Not clipped."
+pub(super) fn quality_tip(t: &QualityTag) -> String {
+    let mut file = Vec::new();
+    let format = t.format.as_deref().unwrap_or("").to_uppercase();
+    let kind = match t.lossless {
+        Some(true) => "Lossless ",
+        Some(false) => "Lossy ",
+        None => "",
+    };
+    if !format.is_empty() {
+        file.push(format!("{kind}{format}"));
+    }
+    file.extend(t.sample_rate.map(crate::format_units::sample_rate_khz));
+    file.extend(t.kbps.map(kbps_text));
+    file.extend(t.wsnr_db.map(wsnr_text));
+    let noise: Vec<String> = [
+        t.wind_share.map(|w| format!("wind noise {}", percent(w))),
+        t.handling_share
+            .map(|h| format!("handling noise {}", percent(h))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut parts = Vec::new();
+    if !file.is_empty() {
+        parts.push(file.join(", ") + ".");
+    }
+    if !noise.is_empty() {
+        let n = noise.join(", ");
+        parts.push(format!("{}{}.", n[..1].to_uppercase(), &n[1..]));
+    }
+    match t.clipped {
+        Some(true) => parts.push("Clipped.".into()),
+        Some(false) => parts.push("Not clipped.".into()),
+        None => {}
+    }
+    let order = match t.tier.as_str() {
+        "better" => SORTED_ABOVE,
+        "worse" => SORTED_BELOW,
+        _ => SORTED_NORMAL,
+    };
+    if parts.is_empty() {
+        order.to_string()
+    } else {
+        format!("{}\n{order}", parts.join(" "))
+    }
+}
 
 /// An admin list's row label and heading.
 pub(super) fn list_title(list: AdminList) -> &'static str {
@@ -532,6 +678,65 @@ pub(super) fn group_label(grp: &str) -> &str {
 mod tests {
     use super::super::test_items::rec;
     use super::*;
+
+    fn tag(json: serde_json::Value) -> QualityTag {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn quality_tags() {
+        let nb = |s: &str| s.replace('\u{00A0}', " ");
+        let shown = |t: &QualityTag| {
+            let (tier, facts) = quality_tag_text(t);
+            nb(&match tier {
+                Some(w) => format!("{w} {facts}"),
+                None => facts,
+            })
+        };
+        let better_bat = tag(
+            serde_json::json!({"id": "a", "tier": "better", "reasons": ["lossless", "high_sample_rate"],
+            "format": "wav", "lossless": true, "sample_rate": 384000, "kbps": 6144.0, "wsnr_db": null,
+            "wind_share": 0.0, "handling_share": 0.0, "clipped": false}),
+        );
+        assert_eq!(shown(&better_bat), "Better: WAV, 384 kHz");
+        assert_eq!(
+            nb(&quality_tip(&better_bat)),
+            "Lossless WAV, 384 kHz, 6144 kbps. Wind noise 0%, handling noise 0%. Not clipped.\n\
+             Sorted above other recordings of the same quality grade."
+        );
+        let better_bird = tag(
+            serde_json::json!({"id": "b", "tier": "better", "reasons": ["lossless", "high_snr"],
+            "format": "flac", "lossless": true, "sample_rate": 48000, "wsnr_db": 51.6}),
+        );
+        assert_eq!(shown(&better_bird), "Better: FLAC, wSNR 52 dB");
+        let worse = tag(serde_json::json!({"id": "c", "tier": "worse",
+            "reasons": ["wind", "clipped", "low_bit_rate", "low_sample_rate", "from_the_future"],
+            "format": "mp3", "lossless": false, "sample_rate": 44100, "kbps": 48.0, "wsnr_db": 31.2,
+            "wind_share": 0.67, "handling_share": 0.004, "clipped": true}));
+        assert_eq!(
+            shown(&worse),
+            "Worse: wind noise 67%, clipped, MP3 48 kbps, 44.1 kHz"
+        );
+        assert_eq!(
+            nb(&quality_tip(&worse)),
+            "Lossy MP3, 44.1 kHz, 48 kbps, wSNR 31 dB. Wind noise 67%, handling noise <1%. Clipped.\n\
+             Sorted below other recordings of the same quality grade."
+        );
+        let talking =
+            tag(serde_json::json!({"id": "d", "tier": "worse", "reasons": ["talking", "quiet"]}));
+        assert_eq!(shown(&talking), "Worse: talking, very quiet");
+        assert_eq!(quality_tip(&talking), SORTED_BELOW);
+        let normal = tag(
+            serde_json::json!({"id": "e", "tier": "normal", "reasons": [],
+            "format": "m4a", "lossless": false, "sample_rate": 48000, "kbps": 72.4, "wsnr_db": 34.0}),
+        );
+        assert_eq!(shown(&normal), "M4A 72 kbps, wSNR 34 dB");
+        let normal_bat = tag(
+            serde_json::json!({"id": "f", "tier": "normal", "format": "wav",
+            "lossless": true, "sample_rate": 96000}),
+        );
+        assert_eq!(shown(&normal_bat), "WAV, 96 kHz");
+    }
 
     #[test]
     fn result_rows_show_the_licence_label() {
