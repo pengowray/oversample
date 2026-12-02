@@ -73,6 +73,10 @@ pub(super) enum ListState {
         /// The server sent as many as it lists, so there may be more. Kept from the
         /// answer, since rows hidden or put back here leave the list.
         capped: bool,
+        /// Ids of the rows taken off Likely talking or Silent with Remove from list.
+        /// They stay in `items`, greyed with Undo, until the list is opened again, and
+        /// are not counted.
+        removed: HashSet<String>,
     },
     /// Why it could not be listed.
     Failed(String),
@@ -82,14 +86,32 @@ pub(super) enum ListState {
 }
 
 impl ListState {
+    /// A list as the server sent it.
+    pub fn loaded(items: Vec<AdminItem>, capped: bool) -> Self {
+        ListState::Loaded {
+            items,
+            capped,
+            removed: HashSet::new(),
+        }
+    }
+
+    /// How many recordings the list has, leaving out the rows taken off with Remove
+    /// from list.
+    pub fn count(&self) -> usize {
+        match self {
+            ListState::Loaded { items, removed, .. } => items.len().saturating_sub(removed.len()),
+            _ => 0,
+        }
+    }
+
     /// The count on the list's row in the left pane: nothing until the list has
     /// arrived, and "500+" when the server sent as many as it lists.
     pub fn row_count(&self) -> Option<String> {
         match self {
-            ListState::Loaded { items, capped } => Some(if *capped {
-                format!("{}+", items.len())
+            ListState::Loaded { capped, .. } => Some(if *capped {
+                format!("{}+", self.count())
             } else {
-                items.len().to_string()
+                self.count().to_string()
             }),
             _ => None,
         }
@@ -98,7 +120,8 @@ impl ListState {
     /// Takes a recording out of the list; true if it was there.
     pub fn remove(&mut self, id: &str) -> bool {
         match self {
-            ListState::Loaded { items, .. } => {
+            ListState::Loaded { items, removed, .. } => {
+                removed.remove(id);
                 let before = items.len();
                 items.retain(|i| i.item.id != id);
                 items.len() < before
@@ -106,6 +129,92 @@ impl ListState {
             _ => false,
         }
     }
+
+    /// Whether the row was taken off the list with Remove from list.
+    pub fn is_removed(&self, id: &str) -> bool {
+        matches!(self, ListState::Loaded { removed, .. } if removed.contains(id))
+    }
+
+    /// Marks a row as taken off the list (`off`), or as back on it. Rows the list does
+    /// not have are left alone.
+    pub fn set_removed(&mut self, id: &str, off: bool) {
+        if let ListState::Loaded { items, removed, .. } = self {
+            if off && items.iter().any(|i| i.item.id == id) {
+                removed.insert(id.to_string());
+            } else if !off {
+                removed.remove(id);
+            }
+        }
+    }
+
+    /// Replaces the list with a new answer from the server, keeping the rows taken off
+    /// in the old one at their old places, so asking again in the background (after a
+    /// hide) does not move the rows or take away their Undo.
+    pub fn replace_keeping_removed(&mut self, mut new: ListState) {
+        if let (
+            ListState::Loaded {
+                items: old_items,
+                removed: old_removed,
+                ..
+            },
+            ListState::Loaded { items, removed, .. },
+        ) = (&*self, &mut new)
+        {
+            for (at, old) in old_items.iter().enumerate() {
+                let id = &old.item.id;
+                if !old_removed.contains(id) {
+                    continue;
+                }
+                if !items.iter().any(|i| i.item.id == *id) {
+                    items.insert(at.min(items.len()), old.clone());
+                }
+                removed.insert(id.clone());
+            }
+        }
+        *self = new;
+    }
+}
+
+/// Whether a recording is filed under a species, or under the genus alone when `sp` is
+/// empty. Recordings carry no species key, so names are compared, ignoring letter case.
+/// A species whose key covers other names (synonyms) is matched by its own name only.
+pub(super) fn same_species(gen: &str, sp: &str, item: &RecordingItem) -> bool {
+    gen.trim().eq_ignore_ascii_case(item.gen.trim())
+        && sp.trim().eq_ignore_ascii_case(item.sp.trim())
+}
+
+impl Selected {
+    /// The hidden recordings filed under the selected species (or Soundscapes), in the
+    /// Hidden recordings list's order. None for a selection that is not one species.
+    pub fn hidden_of(&self, hidden: &ListState) -> Option<Vec<AdminItem>> {
+        let (gen, sp) = match self {
+            Selected::Species(hit) => (hit.gen.as_str(), hit.sp.as_str()),
+            Selected::Soundscapes => SOUNDSCAPES_KEY
+                .strip_prefix("b:")
+                .and_then(|n| n.split_once(' '))
+                .unwrap_or_default(),
+            Selected::All | Selected::Admin(_) => return None,
+        };
+        Some(match hidden {
+            ListState::Loaded { items, .. } => items
+                .iter()
+                .filter(|h| same_species(gen, sp, &h.item))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        })
+    }
+}
+
+/// An admin's action on one recording (`admin.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AdminAct {
+    Hide,
+    Unhide,
+    /// Remove from list (Likely talking and Silent).
+    Remove,
+    /// Undo after Remove from list.
+    Restore,
 }
 
 /// The three admin lists.
@@ -451,11 +560,17 @@ pub(super) struct Find {
     /// The server says the signed-in account is a site admin (`admin.rs`).
     pub admin: RwSignal<bool>,
     pub lists: AdminLists,
-    /// Id of the recording being hidden or put back. While it is set, the other hide
-    /// buttons are disabled.
-    pub admin_busy: RwSignal<Option<String>>,
-    /// The recording whose hide (or put back) failed, and why.
+    /// The recording being hidden, put back, removed from a list or restored, and
+    /// which of these. While it is set, the other admin buttons are disabled.
+    pub admin_busy: RwSignal<Option<(String, AdminAct)>>,
+    /// The recording whose last admin action failed, and why.
     pub admin_error: RwSignal<Option<(String, String)>>,
+    /// Under a species' heading: list its hidden recordings after the others. Kept
+    /// while the dialog is open.
+    pub show_hidden: RwSignal<bool>,
+    /// Bumped to ask for the recordings list again with the same selection and filters,
+    /// after a recording was put back in search.
+    pub recs_reload: RwSignal<u32>,
 
     /// The two scrolling panes, watched for their end.
     pub species_el: NodeRef<html::Div>,
@@ -531,5 +646,92 @@ impl Find {
     pub fn open_wiki_browser(self) {
         self.close();
         self.state.dialogs.wiki_browser_open().set(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn admin_item(id: &str, gen: &str, sp: &str) -> AdminItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "source": "xc", "gen": gen, "sp": sp, "audio_url": "",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn removed_rows_stay_through_a_new_answer() {
+        let a = admin_item("xc:1", "Homo", "sapiens");
+        let b = admin_item("xc:2", "Homo", "sapiens");
+        let c = admin_item("xc:3", "Homo", "sapiens");
+        let mut list = ListState::loaded(vec![a.clone(), b.clone(), c.clone()], false);
+        list.set_removed("xc:2", true);
+        list.set_removed("xc:9", true);
+        assert_eq!(
+            (list.count(), list.row_count().unwrap()),
+            (2, "2".to_string())
+        );
+        assert!(list.is_removed("xc:2") && !list.is_removed("xc:9"));
+
+        // The server leaves out the row taken off; it keeps its place.
+        list.replace_keeping_removed(ListState::loaded(vec![a.clone(), c.clone()], false));
+        let ListState::Loaded { items, .. } = &list else {
+            panic!()
+        };
+        let ids: Vec<&str> = items.iter().map(|i| i.item.id.as_str()).collect();
+        assert_eq!(ids, ["xc:1", "xc:2", "xc:3"]);
+        assert!(list.is_removed("xc:2"));
+        assert_eq!(list.count(), 2);
+
+        // An answer asked for before the removal still has it: still greyed.
+        list.replace_keeping_removed(ListState::loaded(
+            vec![a.clone(), b.clone(), c.clone()],
+            false,
+        ));
+        assert!(list.is_removed("xc:2"));
+        assert_eq!(list.count(), 2);
+
+        list.set_removed("xc:2", false);
+        assert_eq!(list.count(), 3);
+        assert!(list.remove("xc:2"));
+        assert_eq!(list.count(), 2);
+    }
+
+    #[test]
+    fn hidden_recordings_of_a_species() {
+        let hidden = ListState::loaded(
+            vec![
+                admin_item("xc:1", "Myotis", "daubentonii"),
+                admin_item("xc:2", "myotis", "Daubentonii"),
+                admin_item("xc:3", "Myotis", ""),
+                admin_item("xc:4", "Sonus", "naturalis"),
+            ],
+            false,
+        );
+        let hit: SpeciesHit = serde_json::from_value(serde_json::json!({
+            "key": "t:1", "gen": "Myotis", "sp": "daubentonii", "grp": "bats", "n": 1,
+        }))
+        .unwrap();
+        let ids = |sel: Selected| -> Vec<String> {
+            sel.hidden_of(&hidden)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.item.id)
+                .collect()
+        };
+        assert_eq!(ids(Selected::Species(hit.clone())), ["xc:1", "xc:2"]);
+        let genus = SpeciesHit {
+            sp: String::new(),
+            rank: 1,
+            ..hit
+        };
+        assert_eq!(ids(Selected::Species(genus)), ["xc:3"]);
+        assert_eq!(ids(Selected::Soundscapes), ["xc:4"]);
+        assert!(Selected::All.hidden_of(&hidden).is_none());
+        assert_eq!(
+            Selected::Soundscapes.hidden_of(&ListState::Loading),
+            Some(vec![])
+        );
     }
 }

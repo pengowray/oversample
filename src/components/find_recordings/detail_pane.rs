@@ -29,9 +29,23 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         filter,
         supports_sort,
         rec_sort_sent,
+        show_hidden,
         ..
     } = find;
     let near_on = move || find.near_on();
+
+    // Admins only: the hidden recordings of the selected species (or Soundscapes),
+    // matched by name (`Selected::hidden_of`), for "Show hidden recordings".
+    let species_hidden = Memo::new(move |_| {
+        if !find.admin.get() {
+            return Vec::new();
+        }
+        find.lists
+            .hidden
+            .with(|h| selected.with(|s| s.hidden_of(h)))
+            .unwrap_or_default()
+    });
+    let hidden_rows_on = move || show_hidden.get() && species_hidden.with(|h| !h.is_empty());
 
     // "All recordings" lists rows, or is loading them; false while it shows
     // "No recordings match the filters above".
@@ -108,14 +122,24 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         }
     };
 
-    // `listed`: a row of an admin list, with the list's fact about the recording and
-    // its action (`admin::list_row_end`) in place of the hover-only "Hide from search".
+    // `listed`: a row of an admin list, or a hidden row under a species, with the list's
+    // fact about the recording and its actions (`admin::list_row_end`) in place of the
+    // hover-only "Hide from search". `greyed`: a hidden row under a species. A row
+    // removed from Likely talking or Silent is greyed too.
     let rec_row = move |item: RecordingItem,
                         show_species: bool,
-                        listed: Option<(AdminList, AdminItem)>| {
-        let dist_col = listed.is_none();
+                        listed: Option<(AdminList, AdminItem)>,
+                        greyed: bool| {
+        // The admin lists have no distance column; hidden rows under a species keep it,
+        // empty, so they line up with the rows above.
+        let dist_col = selected.with_untracked(|s| s.admin_list().is_none());
         let dist_on = move || dist_col && near_on();
         let id = item.id.clone();
+        let off = {
+            let list_state = listed.as_ref().map(|(l, _)| find.lists.get(*l));
+            let id = id.clone();
+            Memo::new(move |_| greyed || list_state.is_some_and(|s| s.with(|s| s.is_removed(&id))))
+        };
         let id_for_btn = id.clone();
         let admin_action = match &listed {
             Some((list, h)) => admin::list_row_end(find, *list, h).into_any(),
@@ -183,7 +207,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let preview_btn = find.preview_button(&item, grp.as_deref());
         let busy = Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())));
         view! {
-            <div class="find-rec-row" class:with-species=show_species class:named=named class:with-dist=dist_on>
+            <div class="find-rec-row" class:with-species=show_species class:named=named class:with-dist=dist_on class:find-rec-off=move || off.get()>
                 {species_cell}
                 // The distance is drawn also when empty, since it is a column of its own
                 // on a desktop.
@@ -248,8 +272,18 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     recs.items.get().into_iter().map(move |i| (e, i)).collect::<Vec<_>>()
                 }
                 key=|(e, i)| (*e, i.id.clone())
-                children=move |(_, item)| rec_row(item, show_species, None)
+                children=move |(_, item)| rec_row(item, show_species, None, false)
             />
+            // Admins, with "Show hidden recordings" on: the species' hidden recordings,
+            // greyed, after the others. Putting one back takes it from here and reloads
+            // the list above.
+            {move || hidden_rows_on().then(|| view! {
+                <For
+                    each=move || species_hidden.get()
+                    key=|h| h.item.id.clone()
+                    children=move |h| rec_row(h.item.clone(), show_species, Some((AdminList::Hidden, h)), true)
+                />
+            })}
             {move || (recs_truncated.get() && near_on()).then(|| view! {
                 <p class="find-empty">{fill(TRUNCATED, &[("km", &km.get().to_string())])}</p>
             })}
@@ -337,6 +371,23 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             )
         })
     };
+    // Admins only, under a species' heading when some of its recordings are hidden.
+    let show_hidden_box = move || {
+        let n = species_hidden.with(Vec::len);
+        (n > 0).then(|| {
+            view! {
+                <label class="find-show-hidden">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || show_hidden.get()
+                        on:change=move |ev| show_hidden.set(event_target_checked(&ev))
+                    />
+                    {fill(SHOW_HIDDEN, &[("count", &n.to_string())])}
+                </label>
+            }
+        })
+    };
+
     let loading_line = move || {
         recs.loading
             .get()
@@ -366,7 +417,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         });
         let count_line = move || {
             state.with(|s| match s {
-                ListState::Loaded { items, capped } => list_count_line(list, items.len(), *capped),
+                ListState::Loaded { capped, .. } => list_count_line(list, s.count(), *capped),
                 _ => None,
             })
         };
@@ -389,7 +440,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                         _ => Vec::new(),
                     })
                     key=|h| h.item.id.clone()
-                    children=move |h| rec_row(h.item.clone(), true, Some((list, h)))
+                    children=move |h| rec_row(h.item.clone(), true, Some((list, h)), false)
                 />
             }
             .into_any(),
@@ -425,9 +476,10 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     <p class="find-detail-sub">{SOUNDSCAPES_NOTE}</p>
                     <p class="find-detail-sub">{count_line}</p>
                     {no_rate_note}
+                    {show_hidden_box}
                 </div>
                 {empty_text(NO_SOUNDSCAPES)}
-                {move || (recs.total.get() > 0).then(|| recordings_table(false))}
+                {move || (recs.total.get() > 0 || hidden_rows_on()).then(|| recordings_table(false))}
                 {loading_line}
             }
             .into_any(),
@@ -479,9 +531,10 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                             <a href=bb target="_blank" rel="noopener">"BeastieBot"</a>
                         </p>
                         {no_rate_note}
+                        {show_hidden_box}
                     </div>
                     {empty_text(NO_RECORDINGS_SPECIES)}
-                    {move || (recs.total.get() > 0).then(|| recordings_table(false))}
+                    {move || (recs.total.get() > 0 || hidden_rows_on()).then(|| recordings_table(false))}
                     {loading_line}
                 }
                 .into_any()

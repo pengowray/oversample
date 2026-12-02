@@ -131,7 +131,7 @@ impl Find {
         let my = recs.gen.get_value();
         recs.loading_more.set(true);
         spawn_local(async move {
-            let result = search::recordings(key.as_deref(), &f, sort, Some(&cursor)).await;
+            let result = search::recordings(key.as_deref(), &f, sort, Some(&cursor), false).await;
             if !recs.is_current(my) {
                 return;
             }
@@ -280,6 +280,8 @@ pub fn FindRecordings() -> impl IntoView {
         lists: AdminLists::new(),
         admin_busy: RwSignal::new(None),
         admin_error: RwSignal::new(None),
+        show_hidden: RwSignal::new(false),
+        recs_reload: RwSignal::new(0),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
         scope_cc,
@@ -310,9 +312,13 @@ pub fn FindRecordings() -> impl IntoView {
         no_rate,
         species_el,
         detail_el,
+        recs_reload,
         ..
     } = f;
     let facets_gen = StoredValue::new(0u64);
+    // The `recs_reload` count, selection, filters and order of the last recordings
+    // request: a run with a new count and the same list is a reload.
+    let recs_asked: StoredValue<Option<(u32, Selected, Filter, RecSort)>> = StoredValue::new(None);
 
     // ── Preview ─────────────────────────────────────────────────────────
     // One audio element for the dialog: starting a row's preview stops the one before.
@@ -460,14 +466,26 @@ pub fn FindRecordings() -> impl IntoView {
     });
 
     // Recordings of the selected species, or of every species under the filters.
+    // `recs_reload` asks again for the same list (after a recording was put back in
+    // search): the old rows stay until the new page arrives, and the pane keeps its
+    // scroll position.
     Effect::new(move |_| {
+        let count = recs_reload.get();
         let sel = selected.get();
         let flt = filter.get();
         let sort = rec_sort_sent.get();
+        let reload = recs_asked.with_value(|a| {
+            a.as_ref().is_some_and(|(n, s, f, o)| {
+                *n != count && *s == sel && *f == flt && *o == sort
+            })
+        });
+        recs_asked.set_value(Some((count, sel.clone(), flt.clone(), sort)));
         let my = recs.start();
-        recs.clear();
-        recs_loaded.set(false);
-        no_rate.set(BTreeMap::new());
+        if !reload {
+            recs.clear();
+            recs_loaded.set(false);
+            no_rate.set(BTreeMap::new());
+        }
         // The admin lists have their own requests (`admin.rs`).
         if sel.admin_list().is_some() {
             recs.loading.set(false);
@@ -481,11 +499,13 @@ pub fn FindRecordings() -> impl IntoView {
         if f.waiting_for_point() {
             return;
         }
-        if let Some(el) = detail_el.get_untracked() {
-            el.set_scroll_top(0);
+        if !reload {
+            if let Some(el) = detail_el.get_untracked() {
+                el.set_scroll_top(0);
+            }
         }
         spawn_local(async move {
-            let result = search::recordings(key.as_deref(), &flt, sort, None).await;
+            let result = search::recordings(key.as_deref(), &flt, sort, None, reload).await;
             if !recs.is_current(my) {
                 return;
             }

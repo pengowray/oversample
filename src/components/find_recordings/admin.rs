@@ -1,7 +1,9 @@
 //! Site admins only: hiding a recording from the search listings, and three lists:
 //! Hidden recordings, where each one can be put back, and Likely talking and Silent,
-//! for finding recordings to hide. The server decides who is an admin
-//! (`search_client::admin_me`); everyone else sees none of this.
+//! for finding recordings to hide, where a false alarm can be removed from the list.
+//! A species' hidden recordings can also be listed under its own recordings
+//! (`detail_pane.rs`). The server decides who is an admin (`search_client::admin_me`);
+//! everyone else sees none of this.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -9,10 +11,12 @@ use std::collections::HashSet;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::search_client::{self as search, AdminError, AdminItem, AdminList, ADMIN_LIST_MAX};
+use crate::search_client::{
+    self as search, AdminError, AdminItem, AdminList, RecordingItem, ADMIN_LIST_MAX,
+};
 use crate::state::store_fields::*;
 
-use super::model::{Find, ListState, Selected};
+use super::model::{AdminAct, Find, ListState, Selected};
 use super::text::*;
 
 thread_local! {
@@ -27,12 +31,13 @@ pub(super) fn hidden_now(id: &str) -> bool {
     HIDDEN_NOW.with(|h| h.borrow().contains(id))
 }
 
-/// Why an admin request failed, after "Could not hide: ".
+/// Why an admin request failed, after "Could not hide: " and the like.
 fn reason(e: AdminError) -> String {
     match e {
         AdminError::SignedOut => ADMIN_SIGNED_OUT.into(),
         AdminError::NotAdmin => ADMIN_NOT_ADMIN.into(),
         AdminError::NotFound => ADMIN_NOT_FOUND.into(),
+        AdminError::Outdated => ADMIN_OUTDATED.into(),
         AdminError::Unreachable => "the search server can't be reached".into(),
         AdminError::Other(m) => m,
     }
@@ -103,7 +108,8 @@ impl Find {
     }
 
     /// Asks for a list again and keeps showing the old one until it arrives, so the
-    /// count on its row does not blink.
+    /// count on its row does not blink. Rows removed from the list with Remove from
+    /// list keep their place (`load_list` starts the list afresh).
     fn refresh_list(self, list: AdminList) {
         let state = self.lists.get(list);
         spawn_local(async move {
@@ -114,119 +120,164 @@ impl Find {
                     if list != AdminList::Hidden {
                         items.retain(|i| !hidden_now(&i.item.id));
                     }
-                    ListState::Loaded { items, capped }
+                    ListState::loaded(items, capped)
                 }
                 Ok(None) => ListState::Missing,
                 Err(e) => ListState::Failed(reason(e)),
             };
-            state.try_set(new);
+            state.try_update(|old| old.replace_keeping_removed(new));
         });
     }
 
-    fn hide(self, id: String) {
+    /// Sends one admin action for a recording, and updates the lists when it succeeds.
+    fn run(self, id: String, act: AdminAct) {
         let Find {
-            recs,
-            lists,
             admin_busy,
             admin_error,
             ..
         } = self;
         admin_error.set(None);
-        admin_busy.set(Some(id.clone()));
+        admin_busy.set(Some((id.clone(), act)));
         spawn_local(async move {
-            let result = search::hide(&id).await;
+            let result = match act {
+                AdminAct::Hide => search::hide(&id).await,
+                AdminAct::Unhide => search::unhide(&id).await,
+                AdminAct::Remove => search::dismiss(&id).await,
+                AdminAct::Restore => search::restore(&id).await,
+            };
             admin_busy.try_set(None);
             match result {
-                Ok(()) => {
-                    HIDDEN_NOW.with(|h| h.borrow_mut().insert(id.clone()));
-                    // The row goes from the lists now; the server's counts follow later.
-                    let mut removed = false;
-                    recs.items.try_update(|items| {
-                        let before = items.len();
-                        items.retain(|i| i.id != id);
-                        removed = items.len() < before;
-                    });
-                    if removed {
-                        recs.total.try_update(|t| *t = t.saturating_sub(1));
-                    }
-                    for list in REVIEW_LISTS {
-                        lists.get(list).try_update(|l| l.remove(&id));
-                    }
-                    // Asked again: the hidden list gains the recording, and a review
-                    // list that the server cut at its limit gains the next one.
-                    for list in AdminList::ALL {
-                        self.refresh_list(list);
-                    }
-                }
+                Ok(()) => self.done(&id, act),
                 Err(e) => {
-                    admin_error.try_set(Some((id, fill(HIDE_FAILED, &[("reason", &reason(e))]))));
+                    let template = match act {
+                        AdminAct::Hide => HIDE_FAILED,
+                        AdminAct::Unhide => UNHIDE_FAILED,
+                        AdminAct::Remove => REMOVE_FAILED,
+                        AdminAct::Restore => RESTORE_FAILED,
+                    };
+                    admin_error.try_set(Some((id, fill(template, &[("reason", &reason(e))]))));
                 }
             }
         });
     }
 
-    fn unhide(self, id: String) {
-        let Find {
-            lists,
-            admin_busy,
-            admin_error,
-            ..
-        } = self;
-        admin_error.set(None);
-        admin_busy.set(Some(id.clone()));
-        spawn_local(async move {
-            let result = search::unhide(&id).await;
-            admin_busy.try_set(None);
-            match result {
-                Ok(()) => {
-                    HIDDEN_NOW.with(|h| h.borrow_mut().remove(&id));
-                    lists.hidden.try_update(|l| l.remove(&id));
-                }
-                Err(e) => {
-                    admin_error.try_set(Some((id, fill(UNHIDE_FAILED, &[("reason", &reason(e))]))));
+    fn done(self, id: &str, act: AdminAct) {
+        let lists = self.lists;
+        match act {
+            AdminAct::Hide => self.hidden_here(id),
+            AdminAct::Unhide => {
+                HIDDEN_NOW.with(|h| h.borrow_mut().remove(id));
+                lists.hidden.try_update(|l| l.remove(id));
+                // A species' list gets the recording back.
+                self.recs_reload.try_update(|n| *n += 1);
+            }
+            // The server takes the recording off both lists, and puts it back on both.
+            AdminAct::Remove | AdminAct::Restore => {
+                for list in REVIEW_LISTS {
+                    lists
+                        .get(list)
+                        .try_update(|l| l.set_removed(id, act == AdminAct::Remove));
                 }
             }
+        }
+    }
+
+    /// After a hide: the row goes from the lists now and joins Hidden recordings, so
+    /// a species' "Show hidden recordings" count goes up at once; the server's counts
+    /// follow later.
+    fn hidden_here(self, id: &str) {
+        let Find { recs, lists, .. } = self;
+        HIDDEN_NOW.with(|h| h.borrow_mut().insert(id.to_string()));
+        let item: Option<RecordingItem> = recs
+            .items
+            .with_untracked(|items| items.iter().find(|i| i.id == id).cloned())
+            .or_else(|| {
+                REVIEW_LISTS.iter().find_map(|l| {
+                    lists.get(*l).with_untracked(|s| match s {
+                        ListState::Loaded { items, .. } => items
+                            .iter()
+                            .find(|h| h.item.id == id)
+                            .map(|h| h.item.clone()),
+                        _ => None,
+                    })
+                })
+            });
+        if let Some(item) = item {
+            let now = (js_sys::Date::now() / 1000.0) as i64;
+            lists.hidden.try_update(|l| {
+                if let ListState::Loaded { items, .. } = l {
+                    if !items.iter().any(|h| h.item.id == id) {
+                        // Who hid it arrives with the list from the server.
+                        items.insert(
+                            0,
+                            AdminItem {
+                                item,
+                                hidden_by: String::new(),
+                                hidden_at: now,
+                                speech: None,
+                                peak_db: None,
+                                p95_db: None,
+                                level: None,
+                            },
+                        );
+                    }
+                }
+            });
+        }
+        let mut removed = false;
+        recs.items.try_update(|items| {
+            let before = items.len();
+            items.retain(|i| i.id != id);
+            removed = items.len() < before;
         });
+        if removed {
+            recs.total.try_update(|t| *t = t.saturating_sub(1));
+        }
+        for list in REVIEW_LISTS {
+            lists.get(list).try_update(|l| l.remove(id));
+        }
+        // Asked again: the hidden list gets who hid the recording, and a review list
+        // that the server cut at its limit gains the next one.
+        for list in AdminList::ALL {
+            self.refresh_list(list);
+        }
     }
 }
 
-/// The action at the end of a row's second line: "Hide from search" on a result row,
-/// "Show in search again" on a hidden one, then the error of the last try, if it failed.
-/// `always`: "Hide from search" shows without hovering over the row.
-fn action(f: Find, id: String, unhide: bool, always: bool) -> impl IntoView {
-    let Find {
-        admin_busy,
-        admin_error,
-        ..
-    } = f;
-    let id_busy = id.clone();
-    let busy = Memo::new(move |_| admin_busy.with(|b| b.as_deref() == Some(id_busy.as_str())));
-    let id_err = id.clone();
-    let error = move || {
+/// The error of the last admin action on a recording, if it failed: on a line of its
+/// own under the row's buttons (style.css).
+fn error_line(f: Find, id: String) -> impl IntoView {
+    let admin_error = f.admin_error;
+    move || {
         admin_error.with(|e| {
             e.as_ref()
-                .filter(|(eid, _)| *eid == id_err)
+                .filter(|(eid, _)| *eid == id)
                 .map(|(_, msg)| view! { <span class="find-more-error">{msg.clone()}</span> })
         })
+    }
+}
+
+/// A button for one admin action on one recording. While its request runs: a spinner
+/// before the same label, so the row does not move. While any admin request runs, the
+/// other admin buttons are disabled.
+fn act_button(f: Find, id: String, act: AdminAct, class: &'static str) -> impl IntoView {
+    let admin_busy = f.admin_busy;
+    let id_busy = id.clone();
+    let busy = Memo::new(move |_| {
+        admin_busy.with(|b| b.as_ref().is_some_and(|(i, a)| *i == id_busy && *a == act))
+    });
+    let label = match act {
+        AdminAct::Hide => HIDE,
+        AdminAct::Unhide => UNHIDE,
+        AdminAct::Remove => REMOVE_FROM_LIST,
+        AdminAct::Restore => UNDO,
     };
-    let label = if unhide { UNHIDE } else { HIDE };
-    // While the request runs: a spinner before the same label, so the row does not
-    // move.
     view! {
-        {error}
         <button
-            class="find-admin-btn"
-            class:find-admin-hide=!unhide
-            class:find-admin-always=always
+            class=class
             disabled=move || admin_busy.with(Option::is_some)
             aria-busy=move || busy.get().then_some("true")
-            on:click=move |_| {
-                if unhide {
-                    f.unhide(id.clone());
-                } else {
-                    f.hide(id.clone());
-                }
-            }
+            on:click=move |_| f.run(id.clone(), act)
         >
             {move || busy.get().then(|| view! { <span class="find-spinner" aria-hidden="true"></span> })}
             {label}
@@ -234,23 +285,68 @@ fn action(f: Find, id: String, unhide: bool, always: bool) -> impl IntoView {
     }
 }
 
-/// "Hide from search", for admins, on a result row.
+/// "Hide from search", for admins, on a result row: a text button that shows when the
+/// row is hovered (style.css).
 pub(super) fn hide_action(f: Find, id: String) -> impl IntoView {
-    move || f.admin.get().then(|| action(f, id.clone(), false, false))
+    move || {
+        f.admin.get().then(|| {
+            view! {
+                {error_line(f, id.clone())}
+                {act_button(f, id.clone(), AdminAct::Hide, "find-admin-btn find-admin-hide")}
+            }
+        })
+    }
 }
 
-/// The end of a row in an admin list: the list's fact about the recording, then
-/// "Show in search again" (Hidden recordings) or "Hide from search" (the review lists).
+/// The end of a row in an admin list, or of a hidden row under a species: the list's
+/// fact about the recording, then its actions.
+/// - Hidden recordings: "Hidden {date} by {who}", "Show in search again".
+/// - Likely talking and Silent: the measure, "Hide from search" (a bordered button, as
+///   hiding is what these lists are for) and "Remove from list" (a text button). After
+///   Remove from list: "Removed from this list" and "Undo", a bordered button, as it is
+///   then the row's one action, in the place of Remove from list.
 pub(super) fn list_row_end(f: Find, list: AdminList, h: &AdminItem) -> impl IntoView {
-    let (text, unhide) = match list {
-        AdminList::Hidden => (hidden_text(h), true),
-        AdminList::Talking | AdminList::Silent => (review_measure(list, h), false),
+    let id = h.item.id.clone();
+    let end = match list {
+        AdminList::Hidden => view! {
+            <span class="find-admin-end">
+                <span>{hidden_text(h)}</span>
+                {act_button(f, id.clone(), AdminAct::Unhide, "find-admin-btn")}
+            </span>
+        }
+        .into_any(),
+        AdminList::Talking | AdminList::Silent => {
+            let state = f.lists.get(list);
+            let id_removed = id.clone();
+            let removed = Memo::new(move |_| state.with(|s| s.is_removed(&id_removed)));
+            let id = id.clone();
+            let actions = move || {
+                if removed.get() {
+                    view! {
+                        <span>{REMOVED_FROM_LIST}</span>
+                        {act_button(f, id.clone(), AdminAct::Restore, "xc-btn xc-btn-small find-admin-outline")}
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        {act_button(f, id.clone(), AdminAct::Hide, "xc-btn xc-btn-small find-admin-outline")}
+                        {act_button(f, id.clone(), AdminAct::Remove, "find-admin-btn")}
+                    }
+                    .into_any()
+                }
+            };
+            view! {
+                <span class="find-admin-end">
+                    <span class="find-admin-fact">{review_measure(list, h)}</span>
+                    <span class="find-admin-actions">{actions}</span>
+                </span>
+            }
+            .into_any()
+        }
     };
     view! {
-        <span class="find-admin-end">
-            <span>{text}</span>
-            {action(f, h.item.id.clone(), unhide, !unhide)}
-        </span>
+        {error_line(f, id)}
+        {end}
     }
 }
 

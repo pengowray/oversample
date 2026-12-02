@@ -1025,6 +1025,17 @@ async fn server_taxonomy(
 ///
 /// `throttled` waits for the shared request slot first, as XC requests do.
 pub(crate) async fn server_get(url: &str, throttled: bool) -> Result<ServerReply, XcError> {
+    server_get_with(url, throttled, false).await
+}
+
+/// [`server_get`], skipping the browser's HTTP cache and storing the new answer in it.
+/// For an answer that must show a change just made on the server: the search answers
+/// may be kept for 10 minutes.
+pub(crate) async fn server_get_fresh(url: &str) -> Result<ServerReply, XcError> {
+    server_get_with(url, false, true).await
+}
+
+async fn server_get_with(url: &str, throttled: bool, fresh: bool) -> Result<ServerReply, XcError> {
     use wasm_bindgen::closure::Closure;
 
     if throttled {
@@ -1043,7 +1054,7 @@ pub(crate) async fn server_get(url: &str, throttled: bool) -> Result<ServerReply
         .ok();
 
     let result = async {
-        let resp = fetch_unthrottled(&window, url, Some(&signal)).await?;
+        let resp = fetch_unthrottled(&window, url, Some(&signal), fresh).await?;
         let status = resp.status();
         // Only readable if the server lists it in Access-Control-Expose-Headers.
         let retry_after = resp.headers().get("Retry-After").ok().flatten();
@@ -1108,23 +1119,29 @@ async fn throttle() {
 async fn fetch(url: &str) -> Result<web_sys::Response, XcError> {
     throttle().await;
     let window = web_sys::window().ok_or_else(|| XcError::Other("no window".into()))?;
-    fetch_unthrottled(&window, url, None).await
+    fetch_unthrottled(&window, url, None, false).await
 }
 
 /// GET `url` now, with an optional abort signal. An aborted request is
 /// [`XcError::Network`].
+/// `fresh`: fetch with `cache: "reload"`, which skips the browser's HTTP cache and
+/// stores the new answer in it.
 async fn fetch_unthrottled(
     window: &web_sys::Window,
     url: &str,
     signal: Option<&web_sys::AbortSignal>,
+    fresh: bool,
 ) -> Result<web_sys::Response, XcError> {
-    let promise = match signal {
-        Some(signal) => {
-            let init = web_sys::RequestInit::new();
-            init.set_signal(Some(signal));
-            window.fetch_with_str_and_init(url, &init)
+    let promise = if signal.is_some() || fresh {
+        let init = web_sys::RequestInit::new();
+        init.set_signal(signal);
+        if fresh {
+            // Set by name: the RequestCache enum needs another web-sys feature.
+            let _ = js_sys::Reflect::set(&init, &"cache".into(), &"reload".into());
         }
-        None => window.fetch_with_str(url),
+        window.fetch_with_str_and_init(url, &init)
+    } else {
+        window.fetch_with_str(url)
     };
     JsFuture::from(promise)
         .await

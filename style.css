@@ -8684,8 +8684,7 @@ button.toolbar-overflow-btn {
     }
     .find-rec-row:hover .find-admin-hide,
     .find-rec-row:focus-within .find-admin-hide,
-    .find-rec-row .find-admin-hide[aria-busy="true"],
-    .find-rec-row .find-admin-hide.find-admin-always:not(:disabled) {
+    .find-rec-row .find-admin-hide[aria-busy="true"] {
         opacity: 1;
     }
 }
@@ -8699,10 +8698,9 @@ button.toolbar-overflow-btn {
     opacity: 1;
 }
 
-/* On a row of an admin list, the list's fact ("Hidden … by …", "Speech in 90% of
-   the clip", "No sound") and the button stay together at the line's right end, and
-   wrap to the next line together on a phone. In Likely talking and Silent, "Hide
-   from search" always shows (find-admin-always above): those lists are for hiding. */
+/* On a row of an admin list, the list's fact ("Hidden … by …", "Talking for 90% of
+   the recording", "No sound") and the buttons stay together at the line's right end,
+   and wrap to the next line together on a phone. */
 .find-admin-end {
     margin-left: auto;
     display: inline-flex;
@@ -8716,8 +8714,60 @@ button.toolbar-overflow-btn {
     margin-left: 0;
 }
 
-/* A failed hide or put back: the error on a line of its own under the button,
-   so the button stays where it was clicked. */
+/* The actions of a Likely talking or Silent row wrap as one group, so "Hide from
+   search" and "Remove from list" stay side by side, and Undo takes the place of
+   Remove from list. On a phone the measure has a line of its own above them, so
+   the row keeps its height after Remove from list. */
+.find-admin-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+@media (max-width: 760px) {
+    .find-admin-end .find-admin-fact {
+        flex-basis: 100%;
+        text-align: right;
+    }
+}
+
+/* In Likely talking and Silent, hiding is what the lists are for, so "Hide from
+   search" is the dialog's bordered button (xc-btn-small), shown without hovering;
+   "Remove from list" beside it, for a false alarm, stays a text button. After
+   Remove from list, Undo is the row's one action and gets the bordered button.
+   24 px tall for the minimum target size. */
+.find-admin-outline {
+    min-height: 24px;
+}
+
+/* Greyed rows: a hidden recording listed under its species ("Show hidden
+   recordings"), and a row removed from Likely talking or Silent. The row's own
+   text is dimmed; the fact and the action at the end of the second line keep
+   their colour, so "Removed from this list" and Undo stay easy to read. Preview
+   and Load still work. */
+.find-rec-row.find-rec-off > :not(.find-rec-detail),
+.find-rec-row.find-rec-off .find-rec-detail > :not(.find-admin-end):not(.find-more-error) {
+    opacity: 0.65;
+}
+
+/* Admins only: "Show hidden recordings (2)" under a species' heading. */
+.find-show-hidden {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    margin-top: 2px;
+    color: #aaa;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.find-show-hidden input {
+    margin: 0;
+}
+
+/* A failed admin action: the error on a line of its own under the buttons, so
+   the buttons stay where they were clicked. */
 .find-rec-detail .find-more-error {
     order: 1;
     flex-basis: 100%;

@@ -476,7 +476,17 @@ impl From<XcError> for SearchError {
 }
 
 async fn get<T: for<'de> Deserialize<'de>>(url: &str) -> Result<T, SearchError> {
-    match xc_client::server_get(url, false).await? {
+    get_with(url, false).await
+}
+
+/// `fresh`: skip the browser's HTTP cache (`xc_client::server_get_fresh`).
+async fn get_with<T: for<'de> Deserialize<'de>>(url: &str, fresh: bool) -> Result<T, SearchError> {
+    let reply = if fresh {
+        xc_client::server_get_fresh(url).await?
+    } else {
+        xc_client::server_get(url, false).await?
+    };
+    match reply {
         ServerReply::Ready(body) => serde_json::from_str(&body)
             .map_err(|e| SearchError::Other(format!("unexpected reply: {e}"))),
         ServerReply::Indexing { .. } => Err(SearchError::Indexing),
@@ -514,12 +524,14 @@ pub async fn species(
 }
 
 /// Recordings under `filter`, of one species when `species` is a key from
-/// [`species`].
+/// [`species`]. `fresh`: skip the browser's HTTP cache, after a change on the server
+/// (a recording put back in search).
 pub async fn recordings(
     species: Option<&str>,
     filter: &Filter,
     sort: RecSort,
     cursor: Option<&str>,
+    fresh: bool,
 ) -> Result<RecordingsPage, SearchError> {
     let mut url = base("recordings");
     if let Some(s) = species {
@@ -532,7 +544,7 @@ pub async fn recordings(
     if let Some(c) = cursor {
         push(&mut url, "cursor", c);
     }
-    get(&url).await
+    get_with(&url, fresh).await
 }
 
 /// Counts per group, country, source and sample rate under `filter`, for the filter
@@ -612,8 +624,11 @@ pub enum AdminError {
     SignedOut,
     /// The server answered 401 or 403: the account is not an admin.
     NotAdmin,
-    /// The server has no recording with that id (404).
+    /// The server has no recording with that id: a 404 with the server's JSON error.
     NotFound,
+    /// The server does not have the request's route: a 404 with no JSON error, from a
+    /// server older than the action.
+    Outdated,
     /// No answer from the server, or no token from the sign-in server.
     Unreachable,
     Other(String),
@@ -622,7 +637,9 @@ pub enum AdminError {
 fn admin_error(status: u16, body: &str) -> AdminError {
     match status {
         401 | 403 => AdminError::NotAdmin,
-        404 => AdminError::NotFound,
+        // The server's own 404s carry `{"error": ...}`; an unknown route has none.
+        404 if xc_client::error_body_message(body).is_some() => AdminError::NotFound,
+        404 => AdminError::Outdated,
         _ => AdminError::Other(
             xc_client::error_body_message(body).unwrap_or_else(|| format!("HTTP {status}")),
         ),
@@ -710,6 +727,17 @@ pub async fn hide(id: &str) -> Result<(), AdminError> {
 /// Puts a hidden recording back in the listings.
 pub async fn unhide(id: &str) -> Result<(), AdminError> {
     admin_post("admin/unhide", id).await
+}
+
+/// Takes a recording off the Likely talking and Silent lists without hiding it, for a
+/// score that is a false alarm.
+pub async fn dismiss(id: &str) -> Result<(), AdminError> {
+    admin_post("admin/review/dismiss", id).await
+}
+
+/// Puts a recording taken off the Likely talking and Silent lists back on them.
+pub async fn restore(id: &str) -> Result<(), AdminError> {
+    admin_post("admin/review/restore", id).await
 }
 
 /// Most recordings the server sends in an admin list.
@@ -827,6 +855,9 @@ mod tests {
             AdminError::Other("database locked".into())
         );
         assert_eq!(admin_error(502, ""), AdminError::Other("HTTP 502".into()));
+        // axum's answer for a route the server does not have.
+        assert_eq!(admin_error(404, ""), AdminError::Outdated);
+        assert_eq!(admin_error(404, "Not Found"), AdminError::Outdated);
     }
 
     #[test]

@@ -135,16 +135,29 @@ pub(super) const NAME_WITHIN_COUNTRY: &str = "Within {country}";
 pub(super) const NAME_SPECIES_BY_NAME: &str = "Sorted by scientific name";
 
 // Site admins only (`admin.rs`).
-/// On a result row's second line.
+/// On a result row's second line, and on the rows of Likely talking and Silent.
 pub(super) const HIDE: &str = "Hide from search";
 /// On a row of the Hidden recordings list.
 pub(super) const UNHIDE: &str = "Show in search again";
 pub(super) const HIDE_FAILED: &str = "Could not hide: {reason}";
 pub(super) const UNHIDE_FAILED: &str = "Could not show in search again: {reason}";
-/// The {reason} of the two above.
+/// On the rows of Likely talking and Silent, beside "Hide from search": takes a
+/// recording off both lists without hiding it, for a false alarm.
+pub(super) const REMOVE_FROM_LIST: &str = "Remove from list";
+/// On such a row after Remove from list, with Undo, until the list is opened again.
+pub(super) const REMOVED_FROM_LIST: &str = "Removed from this list";
+pub(super) const UNDO: &str = "Undo";
+pub(super) const REMOVE_FAILED: &str = "Could not remove from list: {reason}";
+/// Undo after Remove from list failed.
+pub(super) const RESTORE_FAILED: &str = "Could not put back on list: {reason}";
+/// The {reason} of the errors above.
 pub(super) const ADMIN_SIGNED_OUT: &str = "not signed in to Google";
 pub(super) const ADMIN_NOT_ADMIN: &str = "this Google account is not a site admin";
 pub(super) const ADMIN_NOT_FOUND: &str = "recording not found on the search server";
+/// The server is older than the action (it does not have the action's address).
+pub(super) const ADMIN_OUTDATED: &str = "the search server needs an update";
+/// Under a species' heading, for admins, when some of its recordings are hidden.
+pub(super) const SHOW_HIDDEN: &str = "Show hidden recordings ({count})";
 /// The left pane's row and the right pane's heading.
 pub(super) const HIDDEN_RECORDINGS: &str = "Hidden recordings";
 /// Under the heading: "12 recordings, most recently hidden first".
@@ -170,7 +183,7 @@ pub(super) const REVIEW_NONE: &str = "No recordings in this list.";
 /// {list} is the heading: "Likely talking" or "Silent".
 pub(super) const REVIEW_LIST_FAILED: &str = "Could not load the {list} list: {reason}";
 /// Before "Hide from search" on a row of Likely talking.
-pub(super) const SPEECH_SHARE: &str = "Speech in {percent}% of the clip";
+pub(super) const TALKING_SHARE: &str = "Talking for {percent}% of the recording";
 /// Before "Hide from search" on a row of Silent: every sample is silent, or the
 /// recording is very quiet.
 pub(super) const LEVEL_NONE: &str = "No sound";
@@ -224,8 +237,8 @@ pub(super) fn list_failed(list: AdminList, reason: &str) -> String {
     }
 }
 
-/// The measure a review list is sorted by, for one recording: "Speech in 90% of the
-/// clip", "No sound", "Very quiet". Empty when the server sent none.
+/// The measure a review list is sorted by, for one recording: "Talking for 90% of the
+/// recording", "No sound", "Very quiet". Empty when the server sent none.
 pub(super) fn review_measure(list: AdminList, h: &AdminItem) -> String {
     match list {
         AdminList::Talking => match h.speech.filter(|s| s.is_finite() && *s > 0.0) {
@@ -236,7 +249,7 @@ pub(super) fn review_measure(list: AdminList, h: &AdminItem) -> String {
                 } else {
                     pct.to_string()
                 };
-                fill(SPEECH_SHARE, &[("percent", &pct)])
+                fill(TALKING_SHARE, &[("percent", &pct)])
             }
             None => String::new(),
         },
@@ -579,9 +592,9 @@ mod tests {
                 &item(serde_json::json!({ "speech": s })),
             )
         };
-        assert_eq!(talk(0.9), "Speech in 90% of the clip");
-        assert_eq!(talk(1.0), "Speech in 100% of the clip");
-        assert_eq!(talk(0.004), "Speech in <1% of the clip");
+        assert_eq!(talk(0.9), "Talking for 90% of the recording");
+        assert_eq!(talk(1.0), "Talking for 100% of the recording");
+        assert_eq!(talk(0.004), "Talking for <1% of the recording");
         assert_eq!(talk(0.0), "");
         let silent = |level: serde_json::Value| {
             review_measure(
