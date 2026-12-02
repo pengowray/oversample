@@ -30,10 +30,10 @@ pub const GROUPS: [(&str, &str); 8] = [
     ("other", "Other animals"),
 ];
 
-/// Groups the server no longer lists (December 2026), kept for their labels: favourite
-/// species, saved searches and species rows may still name them. The Group menu offers
-/// one only while it is the current choice (a saved search), and the server answers
-/// such a search with no results.
+/// Groups the server lists only under Soundscapes (December 2026), kept for their
+/// labels: favourite species, saved searches and species rows may still name them. The
+/// Group menu offers one only while it is the current choice (a saved search); the
+/// server answers such a search with no results, except under Soundscapes.
 pub const RETIRED_GROUPS: [(&str, &str); 2] = [("plants", "Plants"), ("fungi", "Fungi")];
 
 /// Groups that servers before November 2026 refuse (400 "Unknown group"). Until the
@@ -353,6 +353,12 @@ impl RecordingItem {
     /// The English name, or None when the recording's species has none.
     pub fn common_name(&self) -> Option<&str> {
         Some(self.en.as_str()).filter(|s| !s.is_empty())
+    }
+
+    /// Whether the recording is filed under Xeno-canto's soundscape name, "Sonus
+    /// naturalis", and not under a species.
+    pub fn is_soundscape_name(&self) -> bool {
+        self.gen.eq_ignore_ascii_case("Sonus") && self.sp.eq_ignore_ascii_case("naturalis")
     }
 
     /// The XC number of an "xc:" recording.

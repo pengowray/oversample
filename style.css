@@ -8508,6 +8508,19 @@ button.toolbar-overflow-btn {
         align-items: center;
     }
 
+    /* Soundscapes: a recording filed under a plant or a fungus has that name on
+       the first line of its row, beside preview and Load. The table has no
+       Species column, since Xeno-canto's soundscapes have no name. */
+    .find-rec-row.named .find-rec-species {
+        grid-column: 1 / -2;
+        font-weight: 600;
+    }
+
+    .find-rec-row.named .find-rec-actions {
+        grid-column: -2 / -1;
+        grid-row: 1;
+    }
+
     /* A pane too narrow for a Species column beside the others (the window at
        1440 px or less): the species takes the first line of its row, beside
        preview and Load, and the place and the data share the second line. A

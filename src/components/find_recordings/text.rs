@@ -67,9 +67,9 @@ pub(super) const NO_RECORDINGS_HEADING: &str = "Species with no recordings";
 pub(super) const LOAD_WIKI_PAGE: &str = "List the audio files of this Wikipedia page";
 pub(super) const SOUNDSCAPES: &str = "Soundscapes";
 /// Under the Soundscapes heading: the word is Xeno-canto's category name, which a new
-/// user may not know, and the table has no species column.
-pub(super) const SOUNDSCAPES_NOTE: &str =
-    "Recordings of the sound of a place, with no single target species.";
+/// user may not know. The table has no species column; the recordings a source filed
+/// under a plant or a fungus, which are listed only here, show that name above their row.
+pub(super) const SOUNDSCAPES_NOTE: &str = "Recordings of the sound of a place. A name above a row is the plant or fungus the recording was filed under.";
 pub(super) const NO_SOUNDSCAPES: &str = "No soundscape recordings found on {sources}.";
 pub(super) const ALL_RECORDINGS: &str = "All recordings";
 pub(super) const XC_BROWSER: &str = "Explore Xeno-canto";

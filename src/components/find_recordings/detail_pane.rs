@@ -7,7 +7,7 @@ use crate::source_site::SourceSite;
 
 use super::admin;
 use super::list_end;
-use super::model::{Availability, Find, ListState, NearMode, Selected};
+use super::model::{Availability, Find, ListState, NearMode, Selected, SOUNDSCAPES_KEY};
 use super::text::*;
 
 pub(super) fn detail_pane(find: Find) -> impl IntoView {
@@ -158,8 +158,15 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let source = search::source_label(&item.source).to_string();
         let source_tip = source.clone();
         let detail = recordist_and_licence(&item);
+        // Under Soundscapes, a recording filed under a plant or a fungus shows that name
+        // on a line above its row; Xeno-canto's own soundscapes have no name to show.
+        let named = !show_species
+            && listed.is_none()
+            // Also when the list was opened from the species list's "Sonus naturalis".
+            && selected.with_untracked(|s| s.species_key().as_deref() == Some(SOUNDSCAPES_KEY))
+            && !item.is_soundscape_name();
         // A species with no common name: the scientific name, and its kind under it.
-        let species_cell = show_species.then(|| match item.common_name() {
+        let species_cell = (show_species || named).then(|| match item.common_name() {
             Some(name) => view! { <span class="find-rec-species">{name.to_string()}</span> }.into_any(),
             None => view! {
                 <span class="find-rec-species">
@@ -176,7 +183,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let preview_btn = find.preview_button(&item, grp.as_deref());
         let busy = Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())));
         view! {
-            <div class="find-rec-row" class:with-species=show_species class:with-dist=dist_on>
+            <div class="find-rec-row" class:with-species=show_species class:named=named class:with-dist=dist_on>
                 {species_cell}
                 // The distance is drawn also when empty, since it is a column of its own
                 // on a desktop.
