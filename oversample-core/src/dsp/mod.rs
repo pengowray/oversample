@@ -31,6 +31,7 @@ pub mod spectrum_level;
 pub mod surface_grid;
 pub mod true_peak;
 pub mod ultrasonic;
+pub mod voice;
 pub mod wsnr;
 pub mod zc_divide;
 pub mod zero_crossing;

@@ -1,0 +1,116 @@
+//! Measure pitch, formants and voice summary measures of one recording.
+//!
+//! Prints one JSON object: the file, the settings used, the summary and
+//! every frame (time, level, f0, voicing, hnr, formants as [Hz, bandwidth]
+//! pairs, centroid, tilt). The whole file is measured, as the loader's mono
+//! mix (the channels averaged). Silence is judged against the loudest frame
+//! of the whole file; `params.reference_level_db` in the output is that
+//! level. A file that cannot be read or decoded gives
+//! `{"path": ..., "error": ...}` and exit code 1.
+//!
+//! Not part of the shipping app: for scripts that measure synthetic scenes.
+//!
+//! Build: `cargo build --release -p oversample-core --example voice_measure`
+//! Run:   `target/release/examples/voice_measure file.wav --ceiling 5000 \
+//!         --f0-min 75 --f0-max 500 --formants 5 --formant-f0-limit 350`
+
+use oversample_core::audio::loader;
+use oversample_core::dsp::voice::{analyze_voice, summarize_voice, VoiceParams};
+use serde_json::{json, Value};
+
+const USAGE: &str = "usage: voice_measure <audio file> [--ceiling HZ] [--f0-min HZ] \
+                     [--f0-max HZ] [--formants N] [--formant-f0-limit HZ]";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (path, params) = match parse_args(&args) {
+        Ok(x) => x,
+        Err(msg) => {
+            eprintln!("{msg}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    match measure(&path, &params) {
+        Ok(v) => println!("{v}"),
+        Err(e) => {
+            println!("{}", json!({ "path": path, "error": e }));
+            std::process::exit(1);
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
+    let mut params = VoiceParams::default();
+    let mut path = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .ok_or_else(|| format!("{name} needs a value"))
+                .and_then(|v| {
+                    v.parse::<f64>()
+                        .map_err(|_| format!("{name}: not a number: {v}"))
+                })
+        };
+        match a.as_str() {
+            "--ceiling" => params.formant_ceiling_hz = value(a)? as f32,
+            "--f0-min" => params.f0_min_hz = value(a)? as f32,
+            "--f0-max" => params.f0_max_hz = value(a)? as f32,
+            "--formants" => params.max_formants = value(a)? as usize,
+            "--formant-f0-limit" => params.formant_f0_limit_hz = value(a)? as f32,
+            "-h" | "--help" => return Err(String::new()),
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            s if path.is_none() => path = Some(s.to_string()),
+            s => return Err(format!("unexpected argument {s}")),
+        }
+    }
+    let path = path.ok_or_else(|| "no audio file given".to_string())?;
+    Ok((path, params))
+}
+
+fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
+    let audio = loader::load_audio(&bytes).map_err(|e| e.to_string())?;
+    drop(bytes);
+    if audio.sample_rate == 0 || audio.samples.is_empty() {
+        return Err("no audio decoded".into());
+    }
+    let track = analyze_voice(&audio.samples, audio.sample_rate, params);
+    let summary = summarize_voice(&track);
+    let frames: Vec<Value> = track
+        .frames
+        .iter()
+        .map(|f| {
+            json!({
+                "t": round(f.time_s, 5),
+                "level_db": round(f.level_db as f64, 2),
+                "f0": f.f0_hz.map(|v| round(v as f64, 2)),
+                "voicing": round(f.voicing as f64, 3),
+                "hnr_db": f.hnr_db.map(|v| round(v as f64, 2)),
+                "formants": f
+                    .formants
+                    .iter()
+                    .map(|x| json!([round(x.freq_hz as f64, 1), round(x.bandwidth_hz as f64, 1)]))
+                    .collect::<Vec<_>>(),
+                "centroid_hz": f.centroid_hz.map(|v| round(v as f64, 1)),
+                "tilt_db_per_octave": f.tilt_db_per_octave.map(|v| round(v as f64, 2)),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "path": path,
+        "sample_rate": audio.sample_rate,
+        "channels": audio.channels,
+        "analysis_rate": track.analysis_rate,
+        "lpc_order": track.lpc_order,
+        "hop_s": track.hop_s,
+        "params": track.params,
+        "summary": summary,
+        "frames": frames,
+    }))
+}
+
+fn round(x: f64, places: i32) -> f64 {
+    let k = 10f64.powi(places);
+    (x * k).round() / k
+}
