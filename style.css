@@ -3379,12 +3379,14 @@ a.open-link-btn {
 }
 
 .band-gutter {
-    /* Width = LABEL_COL_WIDTH (22) + one 20px fog cell = 42px of canvas,
-       plus ~2px visual breathing room. Must stay in sync with
-       gutter_renderer::BAND_GUTTER_WIDTH. One cell, not two, on desktop:
+    /* Width = 8px overview bar + 2px gap + LABEL_COL_WIDTH (22) + one 20px
+       fog cell = 52px of canvas, plus the 2px border. Must stay in sync
+       with gutter_renderer::BAND_GUTTER_WIDTH. The bar shows which part of
+       the recording's frequency range a zoomed picture shows, now that the
+       labels give the picture's own scale. One cell, not two, on desktop:
        a mouse needs no 40px drag surface, and the second cell took width
        from the recording. Phones keep the wide gutter (rule below). */
-    flex: 0 0 44px;
+    flex: 0 0 54px;
     position: relative;
     /* Visible gap between the gutter and the wave canvas so the scale
        distinction (frequency vs. amplitude) reads at a glance. */
@@ -3438,10 +3440,10 @@ a.open-link-btn {
 }
 
 .view-bottom-corner {
-    /* Matches .band-gutter total occupation: flex-basis 44px (border-box,
-       so includes the 2px border) + 3px margin-left = 47px. Kept in sync
+    /* Matches .band-gutter total occupation: flex-basis 54px (border-box,
+       so includes the 2px border) + 3px margin-left = 57px. Kept in sync
        manually so the corner perfectly aligns with the column above. */
-    flex: 0 0 47px;
+    flex: 0 0 57px;
     background: #0a0a0a;
     border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
@@ -3575,25 +3577,39 @@ a.open-link-btn {
    gutter's total occupation (width + 3px margin) so the corner stays
    aligned with the column above it. */
 .app.mobile .band-gutter {
-    /* 22px of labels + two 20px fog cells. 84px (three cells) was a sixth
-       of a phone's width. */
-    flex: 0 0 64px;
+    /* 10px of overview bar and gap + 22px of labels + two 20px fog cells.
+       84px (three cells) was a sixth of a phone's width. */
+    flex: 0 0 74px;
 }
 .app.mobile .view-bottom-row {
     flex: 0 0 40px;
 }
 .app.mobile .view-bottom-corner {
-    flex: 0 0 67px;
+    flex: 0 0 77px;
 }
 /* The phone layout in a narrow window with a mouse (a small desktop window,
    a side pane): no finger to make room for, so the desktop width. */
 @media (pointer: fine) {
     .app.mobile .band-gutter {
-        flex: 0 0 44px;
+        flex: 0 0 54px;
     }
     .app.mobile .view-bottom-corner {
-        flex: 0 0 47px;
+        flex: 0 0 57px;
     }
+}
+
+/* Over the overview bar drawn at the strip's left edge
+   (gutter_renderer::OVERVIEW_BAR_WIDTH), only while the view is zoomed: it
+   carries the bar's hover text, and a drag on it moves the part shown. */
+.band-gutter-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    z-index: 1;
+    cursor: ns-resize;
+    touch-action: none;
 }
 
 .band-gutter-tooltip {

@@ -1213,22 +1213,30 @@ pub fn Spectrogram() -> impl IntoView {
                 } else {
                     marker_state
                 };
-                // Hide the y-axis when the spectrogram is showing its full
-                // [0, Nyquist] range — the sibling <BandGutter/> already
-                // provides the frequency scale there, and the axis just adds
-                // clutter over the data. Draw it only when vertically zoomed
-                // (so the user has a visible cue that a sub-range is active) or
-                // when the transform/decimation label column is in play.
+                // No frequency numbers over the picture: the sibling
+                // <BandGutter/> gives the picture's scale, zoomed or not, and
+                // its thin bar shows which part of the range is in view.
+                // (Numbers drawn here as well, beside a strip of other
+                // numbers, gave two scales side by side.) The axis is drawn
+                // only for the transform/decimation label column, on the
+                // right, whose picture can have a scale of its own.
                 // Note: hovering near the gutter no longer pops up the freq
-                // markers/values/het-conversions — that hover readout was removed
-                // as no longer needed (so `mouse_in_label_area` is not a trigger).
+                // markers/values/het-conversions when the whole range is
+                // shown — that hover readout was removed as no longer needed.
                 let vertically_zoomed = {
                     let nyq = file_max_freq;
                     let lo = min_display_freq.unwrap_or(0.0);
                     let hi = max_display_freq.unwrap_or(nyq);
                     lo > 1.0 || (nyq - hi).abs() > 1.0
                 };
-                let show_freq_axis = vertically_zoomed || xform_on || decim_effective > 0;
+                let show_freq_axis = xform_on || decim_effective > 0;
+                // Zoomed, the hover readout stays: with the pointer over the
+                // picture's left edge (`LABEL_AREA_WIDTH`) the labels fade in
+                // with their unit, the HET/TE/PS conversions ("50 kHz → 5 kHz")
+                // and, for a tuned heterodyne recording, the call frequencies
+                // ("10 → 21.9 or 41.9 kHz"). They sit at the strip's heights.
+                let hover_freq_axis =
+                    !show_freq_axis && vertically_zoomed && label_opacity > 0.001;
                 // Under XForm with TE the picture is the recording's own and
                 // the axis gives the frequencies heard: every frequency handed
                 // to the axis is scaled, so its steps are round heard values.
@@ -1264,7 +1272,10 @@ pub fn Spectrogram() -> impl IntoView {
                 let _ = ctx.translate(0.0, row_top);
                 // Inside the loop `display_h` is the row's height.
                 let display_h = row_height;
-                if show_freq_axis {
+                if show_freq_axis || hover_freq_axis {
+                    if hover_freq_axis {
+                        ctx.set_global_alpha(label_opacity.clamp(0.0, 1.0));
+                    }
                     spectrogram_renderer::draw_freq_markers(
                         &ctx,
                         min_freq * axis_scale,
@@ -1280,6 +1291,7 @@ pub fn Spectrogram() -> impl IntoView {
                         het_cutoff,
                         xform_on,
                     );
+                    ctx.set_global_alpha(1.0);
                 }
 
                 // Time scale moved out of the canvas — it now lives in the

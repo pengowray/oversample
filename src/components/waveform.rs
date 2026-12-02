@@ -1261,7 +1261,9 @@ pub fn Waveform() -> impl IntoView {
             }
         >
             <div class="chart-row">
-            <BandGutter/>
+            // The waveform has no frequency scale: the strip keeps the
+            // whole range whatever the spectrogram's zoom.
+            <BandGutter follow_view=false/>
             <div class="chart-stage">
                 <canvas
                     node_ref=canvas_ref

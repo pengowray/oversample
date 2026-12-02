@@ -73,6 +73,25 @@ fn pointer_is_touch(ev: &web_sys::PointerEvent) -> bool {
     ev.pointer_type() == "touch" || ev.pointer_type() == "pen"
 }
 
+/// Hover text for the thin bar at the strip's left edge.
+const OVERVIEW_BAR_TIP: &str = "Part of the recording's frequency range shown";
+
+/// The frequencies the strip shows, in the recording's Hz: `lo`..`hi` is
+/// the strip's scale and `whole_hi` the top of the recording's whole range
+/// (its bottom is 0).
+#[derive(Clone, Copy, PartialEq)]
+struct StripRange {
+    lo: f64,
+    hi: f64,
+    whole_hi: f64,
+}
+
+impl StripRange {
+    fn zoomed(self) -> bool {
+        gutter_renderer::is_zoomed(self.lo, self.hi, self.whole_hi)
+    }
+}
+
 /// Vertical band-selection gutter. Interactions mirror the spectrogram's
 /// left y-axis so the two feel like one control surface: single tap
 /// toggles HFR off, drag paints a new band (auto-enabling HFR), shift+
@@ -80,8 +99,13 @@ fn pointer_is_touch(ev: &web_sys::PointerEvent) -> bool {
 /// selects the full Nyquist range. All three gestures route through the
 /// shared `apply_axis_drag` / `finalize_axis_drag` helpers so snapping,
 /// focus, and selection-upgrade behaviour stay in lockstep with the axis.
+///
+/// `follow_view`: the strip's numbers give the host view's frequency scale,
+/// zoomed or not (spectrogram, Flow, Resonators, Dots). The Wave view has
+/// no frequency scale, so its strip passes `false` and always shows the
+/// whole range.
 #[component]
-pub fn BandGutter() -> impl IntoView {
+pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     // Start-of-drag anchor in Hz; None when not dragging.
@@ -110,14 +134,8 @@ pub fn BandGutter() -> impl IntoView {
     // box changes height (see Spectrogram for the same pattern and rationale).
     let canvas_size_tick: RwSignal<u32> = RwSignal::new(0);
 
-    // Always paint the gutter at the file's full 0..Nyquist range so it
-    // acts as a stable frequency reference / overview while the main
-    // canvas independently V-zooms. The gutter is wide enough to drag-
-    // select bands at file scale; v-zoom navigation lives on the main
-    // canvas y-axis. When the display is resampled (XForm's Resam), the
-    // picture only reaches the new Nyquist, so the gutter does too and its
-    // labels line up with what is drawn.
-    let display_range = move || -> (f64, f64) {
+    // The recording's whole range, 0..Nyquist.
+    let whole_range = move || -> (f64, f64) {
         let files = state.library.files().get();
         // On a timeline the strip covers the range of the file with the
         // highest sample rate, as the spectrogram does.
@@ -144,6 +162,43 @@ pub fn BandGutter() -> impl IntoView {
         (0.0, nyquist)
     };
 
+    // The strip's numbers give the picture's scale: when the view is zoomed
+    // in frequency they give the zoomed range, at the picture's own heights,
+    // so the picture needs no numbers of its own. The thin bar at the left
+    // edge keeps the whole range and marks the part shown.
+    // When the display is resampled (XForm's Resam), the picture only
+    // reaches the new Nyquist, so the strip does too.
+    // Under XForm with PS the picture is of the audio heard, on its own
+    // scale with its own axis, and the view is in the picture's Hz. The
+    // strip keeps the recording's whole range there, since the band set on
+    // it is the recording's.
+    let display_range = move || -> StripRange {
+        let (_, whole_hi) = whole_range();
+        let whole = StripRange {
+            lo: 0.0,
+            hi: whole_hi,
+            whole_hi,
+        };
+        let heard_picture = crate::heard_axis::heard_axis(&state)
+            .is_some_and(|h| h.picture == crate::heard_axis::Picture::Heard);
+        if !follow_view || heard_picture || whole_hi <= 0.0 {
+            return whole;
+        }
+        // The spectrogram's own rule: the top is clamped to the range, the
+        // bottom is the stored one.
+        let hi = state
+            .view
+            .max_display_freq()
+            .get()
+            .unwrap_or(whole_hi)
+            .min(whole_hi);
+        let lo = state.view.min_display_freq().get().unwrap_or(0.0).max(0.0);
+        if hi - lo < 1.0 {
+            return whole;
+        }
+        StripRange { lo, hi, whole_hi }
+    };
+
     // Redraw when any relevant signal changes.
     Effect::new(move |_| {
         let band_lo = state.filter.band_ff_freq_lo().get();
@@ -160,12 +215,12 @@ pub fn BandGutter() -> impl IntoView {
             (Some(s), Some(c)) => Some((s, c)),
             _ => None,
         };
-        let (min_freq, max_freq) = display_range();
+        let shown = display_range();
         // Under XForm with TE the labels give the frequencies heard. Only
         // what is drawn is scaled: pointer positions stay in the recording's Hz.
         // Under XForm with PS the picture is of the audio heard and has its
         // own axis and range. This strip keeps the recording's whole range
-        // and its labels, since the band set on it is the recording's.
+        // and its labels (see `display_range`).
         let heard = crate::heard_axis::heard_axis(&state)
             .filter(|h| h.picture == crate::heard_axis::Picture::Recording);
         let axis_scale = heard.map_or(1.0, |h| h.label_scale());
@@ -226,8 +281,9 @@ pub fn BandGutter() -> impl IntoView {
                 &ctx,
                 display_w as f64,
                 row_h,
-                min_freq * axis_scale,
-                max_freq * axis_scale,
+                shown.lo * axis_scale,
+                shown.hi * axis_scale,
+                shown.whole_hi * axis_scale,
                 band_lo * axis_scale,
                 band_hi * axis_scale,
                 hfr_on,
@@ -281,7 +337,13 @@ pub fn BandGutter() -> impl IntoView {
             return None;
         }
         let y = ev.client_y() as f64 - rect.top();
-        let (min_freq, max_freq) = display_range();
+        // Drags act on the scale the strip shows: zoomed, a band is set on
+        // the zoomed range.
+        let StripRange {
+            lo: min_freq,
+            hi: max_freq,
+            ..
+        } = display_range();
         if max_freq <= min_freq {
             return None;
         }
@@ -635,6 +697,82 @@ pub fn BandGutter() -> impl IntoView {
         }
     };
 
+    // The thin bar at the left edge, while zoomed: pressing on it outside
+    // the shown part centres the shown part there, and dragging moves it,
+    // like a scroll bar. Unzoomed it is plain and takes no presses, so the
+    // whole strip is a band-drag surface as before.
+    let zoomed = Memo::new(move |_| display_range().zoomed());
+    // While dragging the bar: (row, pointer y in the row, lo, hi, row
+    // height) at the press.
+    let bar_drag: StoredValue<Option<(usize, f64, f64, f64, f64)>> = StoredValue::new(None);
+    // The pointer's row and y within it, and the row's height. A drag
+    // keeps to the row it started in.
+    let bar_pointer = move |ev: &web_sys::PointerEvent, row: Option<usize>| {
+        let canvas_el = canvas_ref.get()?;
+        let canvas: &HtmlCanvasElement = canvas_el.as_ref();
+        let rect = canvas.get_bounding_client_rect();
+        let h = rect.height();
+        if h <= 0.0 {
+            return None;
+        }
+        let y = ev.client_y() as f64 - rect.top();
+        let row_count = state
+            .timeline
+            .active()
+            .with_untracked(|t| t.as_ref().map_or(1, |tl| tl.row_count));
+        let (here, _, _) = crate::timeline::row_at(y, row_count, h);
+        let row = row.unwrap_or(here);
+        let (top, row_h) = crate::timeline::row_rect(row, row_count, h);
+        Some((row, y - top, row_h))
+    };
+    // Moves the shown part to start at `lo`, keeping its span, inside the
+    // recording's range.
+    let show_from = move |lo: f64, span: f64, whole_hi: f64| {
+        let lo = lo.clamp(0.0, (whole_hi - span).max(0.0));
+        state.view.min_display_freq().set(Some(lo));
+        state.view.max_display_freq().set(Some(lo + span));
+    };
+    let on_bar_down = move |ev: web_sys::PointerEvent| {
+        if ev.button() != 0 {
+            return;
+        }
+        let shown = display_range();
+        if !shown.zoomed() {
+            return;
+        }
+        let Some((row, y, h)) = bar_pointer(&ev, None) else {
+            return;
+        };
+        ev.prevent_default();
+        let span = shown.hi - shown.lo;
+        let (top, bottom) = gutter_renderer::shown_part_y(shown.lo, shown.hi, shown.whole_hi, h);
+        let mut lo = shown.lo;
+        if y < top || y > bottom {
+            let centre = gutter_renderer::y_to_freq(y, 0.0, shown.whole_hi, h);
+            lo = (centre - span / 2.0).clamp(0.0, (shown.whole_hi - span).max(0.0));
+            show_from(lo, span, shown.whole_hi);
+        }
+        bar_drag.set_value(Some((row, y, lo, lo + span, h)));
+        if let Some(target) = ev.target() {
+            if let Ok(el) = target.dyn_into::<web_sys::Element>() {
+                let _ = el.set_pointer_capture(ev.pointer_id());
+            }
+        }
+    };
+    let on_bar_move = move |ev: web_sys::PointerEvent| {
+        let Some((row, y0, lo0, hi0, h)) = bar_drag.get_value() else {
+            return;
+        };
+        let Some((_, y, _)) = bar_pointer(&ev, Some(row)) else {
+            return;
+        };
+        let whole_hi = display_range().whole_hi;
+        // Up the bar is up in frequency.
+        let d_hz = (y0 - y) / h.max(1.0) * whole_hi;
+        show_from(lo0 + d_hz, hi0 - lo0, whole_hi);
+    };
+    let on_bar_up = move |_: web_sys::PointerEvent| bar_drag.set_value(None);
+
     // Format "40.0 – 72.5 kHz" for the drag tooltip.
     let format_range = move || {
         let lo = state.filter.band_ff_freq_lo().get();
@@ -664,6 +802,16 @@ pub fn BandGutter() -> impl IntoView {
                 on:touchmove=on_touchmove
                 on:touchend=on_touchend
                 on:touchcancel=on_touchend
+                on:wheel=on_wheel
+            />
+            <div
+                class="band-gutter-bar"
+                title=OVERVIEW_BAR_TIP
+                style:display=move || if zoomed.get() { "block" } else { "none" }
+                on:pointerdown=on_bar_down
+                on:pointermove=on_bar_move
+                on:pointerup=on_bar_up
+                on:pointercancel=on_bar_up
                 on:wheel=on_wheel
             />
             // Drag tooltip: floats next to the pointer while dragging, shows the
