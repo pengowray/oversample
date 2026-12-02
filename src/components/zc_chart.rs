@@ -1,6 +1,5 @@
 use oversample_core::erased_sort::SortErased;
 use crate::canvas::spectrogram_renderer::{self, FreqMarkerState, FreqShiftMode};
-use crate::components::axis_drag::{apply_axis_drag, freq_snap};
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
 use crate::components::spectrogram_events::apply_band_handle_drag;
@@ -16,7 +15,24 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const ZC_BIN_DURATION: f64 = 0.001; // 1ms bins
 const TAU: f64 = std::f64::consts::TAU;
+/// Width (px) of the chart's left edge where hovering shows the frequency
+/// labels with their unit and, in ZC playback, the frequency heard ("50 kHz
+/// → 5 kHz"). The chart has no label column of its own: the frequency strip
+/// beside it (`BandGutter`) gives the scale, so the dots use the whole width.
 const LABEL_AREA_WIDTH: f64 = 60.0;
+
+/// The chart's frequency range: the stored view, or the whole file up to
+/// `file_max_freq`, with the top kept inside the file as the spectrogram
+/// and the frequency strip keep it.
+fn dots_freq_range(lo: Option<f64>, hi: Option<f64>, file_max_freq: f64) -> (f64, f64) {
+    let hi = hi.unwrap_or(file_max_freq).min(file_max_freq);
+    let lo = lo.unwrap_or(0.0).max(0.0);
+    if hi - lo < 1.0 {
+        (0.0, file_max_freq)
+    } else {
+        (lo, hi)
+    }
+}
 
 /// Pick a nice grid interval (in kHz) for the visible frequency range.
 fn grid_interval_khz(range_khz: f64) -> f64 {
@@ -39,7 +55,6 @@ pub fn ZcDotChart() -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let hand_drag_start = RwSignal::new((0.0f64, 0.0f64));
     let pinch_state: RwSignal<Option<crate::components::pinch::PinchState>> = RwSignal::new(None);
-    let axis_drag_raw_start = RwSignal::new(0.0f64);
 
     // BandFF handle hit-test (BandFF-only, no HET)
     let hit_test_band_ff_handles = move |mouse_y: f64,
@@ -241,15 +256,19 @@ pub fn ZcDotChart() -> impl IntoView {
         let file_max_freq = file.spectrogram.max_freq;
 
         // Display frequency range (respects zoom/focus)
-        let min_freq = display_min_freq.unwrap_or(0.0);
-        let max_freq = display_max_freq.unwrap_or(file_max_freq.max(120_000.0));
+        // The same range as the spectrogram and the frequency strip: up to
+        // the file's Nyquist. (A 120 kHz floor here dated from when ZC files
+        // had a silent placeholder; they are now synthesised at 384 kHz, and
+        // a WAV's zero-crossing rate never passes its Nyquist.)
+        let (min_freq, max_freq) =
+            dots_freq_range(display_min_freq, display_max_freq, file_max_freq);
         let freq_range = max_freq - min_freq;
         if freq_range <= 0.0 {
             return;
         }
 
-        // Dot area is to the right of the label area
-        let dot_area_w = (cw - LABEL_AREA_WIDTH).max(0.0);
+        // The dots use the whole width.
+        let dot_area_w = cw;
 
         // Anabat ZC files have no per-sample time_resolution; fall back
         // to a sensible default so the viewport math doesn't divide by zero.
@@ -273,15 +292,13 @@ pub fn ZcDotChart() -> impl IntoView {
         // Clip to dot area for drawing dots and selection
         ctx.save();
         ctx.begin_path();
-        ctx.rect(LABEL_AREA_WIDTH, 0.0, dot_area_w, ch);
+        ctx.rect(0.0, 0.0, dot_area_w, ch);
         ctx.clip();
 
         // Selection highlight
         if let Some(sel) = selection {
-            let x0 =
-                LABEL_AREA_WIDTH + (data_x + (sel.time_start - start_time) * px_per_sec).max(0.0);
-            let x1 = LABEL_AREA_WIDTH
-                + (data_x + (sel.time_end - start_time) * px_per_sec).min(dot_area_w);
+            let x0 = (data_x + (sel.time_start - start_time) * px_per_sec).max(0.0);
+            let x1 = (data_x + (sel.time_end - start_time) * px_per_sec).min(dot_area_w);
             if x1 > x0 {
                 ctx.set_fill_style_str("rgba(50, 120, 200, 0.2)");
                 ctx.fill_rect(x0, 0.0, x1 - x0, ch);
@@ -300,7 +317,7 @@ pub fn ZcDotChart() -> impl IntoView {
         while freq_khz < max_freq_khz {
             let y = spectrogram_renderer::freq_to_y(freq_khz * 1000.0, min_freq, max_freq, ch);
             ctx.begin_path();
-            ctx.move_to(LABEL_AREA_WIDTH, y);
+            ctx.move_to(0.0, y);
             ctx.line_to(cw, y);
             ctx.stroke();
             freq_khz += interval;
@@ -327,7 +344,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 if f < min_freq || f > max_freq {
                     continue;
                 }
-                let x = LABEL_AREA_WIDTH + data_x + (t - start_time) * px_per_sec;
+                let x = data_x + (t - start_time) * px_per_sec;
                 let y = spectrogram_renderer::freq_to_y(f, min_freq, max_freq, ch);
                 ctx.move_to(x + r_on, y);
                 let _ = ctx.arc(x, y, r_on, 0.0, TAU);
@@ -347,7 +364,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 if f < min_freq || f > max_freq {
                     continue;
                 }
-                let x = LABEL_AREA_WIDTH + data_x + (t - start_time) * px_per_sec;
+                let x = data_x + (t - start_time) * px_per_sec;
                 let y = spectrogram_renderer::freq_to_y(f, min_freq, max_freq, ch);
                 ctx.move_to(x + r_off, y);
                 let _ = ctx.arc(x, y, r_off, 0.0, TAU);
@@ -382,7 +399,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 continue;
             }
             let bin_time = bin_idx as f64 * ZC_BIN_DURATION;
-            let x = LABEL_AREA_WIDTH + data_x + (bin_time - start_time) * px_per_sec;
+            let x = data_x + (bin_time - start_time) * px_per_sec;
             let y = spectrogram_renderer::freq_to_y(rate_hz, min_freq, max_freq, ch);
             ctx.move_to(x + radius_armed, y);
             let _ = ctx.arc(x, y, radius_armed, 0.0, TAU);
@@ -402,7 +419,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 continue;
             }
             let bin_time = bin_idx as f64 * ZC_BIN_DURATION;
-            let x = LABEL_AREA_WIDTH + data_x + (bin_time - start_time) * px_per_sec;
+            let x = data_x + (bin_time - start_time) * px_per_sec;
             let y = spectrogram_renderer::freq_to_y(rate_hz, min_freq, max_freq, ch);
             ctx.move_to(x + radius_unarmed, y);
             let _ = ctx.arc(x, y, radius_unarmed, 0.0, TAU);
@@ -414,7 +431,7 @@ pub fn ZcDotChart() -> impl IntoView {
             && !is_playing
             && canvas_tool == CanvasTool::Hand
         {
-            let here_x = LABEL_AREA_WIDTH + dot_area_w * viewport::PLAY_FROM_HERE_FRACTION;
+            let here_x = dot_area_w * viewport::PLAY_FROM_HERE_FRACTION;
             let here_time = viewport::play_from_here_time(scroll, visible_time);
             state.playback.from_here_time().set(here_time);
             ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
@@ -452,20 +469,15 @@ pub fn ZcDotChart() -> impl IntoView {
             );
         }
 
-        // ── Left label area ────────────────────────────────────────────
-        // Background (paints over BandFF dimming in label area)
-        ctx.set_fill_style_str("#0e0e0e");
-        ctx.fill_rect(0.0, 0.0, LABEL_AREA_WIDTH, ch);
-
-        // Separator line
-        ctx.set_stroke_style_str("#333");
-        ctx.set_line_width(1.0);
-        ctx.begin_path();
-        ctx.move_to(LABEL_AREA_WIDTH, 0.0);
-        ctx.line_to(LABEL_AREA_WIDTH, ch);
-        ctx.stroke();
-
-        // Frequency markers (color bars, labels, ticks, cursor indicator)
+        // ── Hover readout at the left edge ─────────────────────────────
+        // No numbers at rest: the frequency strip beside the chart gives the
+        // scale, at the same heights. With the pointer over the left edge the
+        // labels show with their unit and the ZC playback frequency, as the
+        // spectrogram's left edge does.
+        let in_label = mouse_freq.is_some() && mouse_cx < LABEL_AREA_WIDTH;
+        if !in_label {
+            return;
+        }
         let shift_mode = FreqShiftMode::Divide(state.transform.zc_factor().get());
         let (adl, adh) = match (axis_drag_start, axis_drag_current) {
             (Some(a), Some(b)) => (Some(a.min(b)), Some(a.max(b))),
@@ -477,8 +489,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 | Some(SpectrogramHandle::BandFfLower)
                 | Some(SpectrogramHandle::BandFfMiddle)
         );
-        let in_label = mouse_freq.is_some() && mouse_cx < LABEL_AREA_WIDTH;
-        let label_hover_op = if in_label { 1.0 } else { 0.0 };
+        let label_hover_op = 1.0;
 
         let marker_state = FreqMarkerState {
             mouse_freq,
@@ -600,13 +611,11 @@ pub fn ZcDotChart() -> impl IntoView {
             .and_then(|i| files.get(i))
             .map(|f| f.spectrogram.max_freq)
             .unwrap_or(96_000.0);
-        let min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-        let max_freq = state
-            .view
-            .max_display_freq()
-            .get_untracked()
-            .unwrap_or(file_max);
-        (min_freq, max_freq)
+        dots_freq_range(
+            state.view.min_display_freq().get_untracked(),
+            state.view.max_display_freq().get_untracked(),
+            file_max,
+        )
     };
 
     // Helper: convert mouse event to (px_x, px_y, freq)
@@ -694,23 +703,6 @@ pub fn ZcDotChart() -> impl IntoView {
             return;
         }
 
-        // Check for axis drag (left label area)
-        if let Some((px_x, _px_y, freq)) = mouse_to_xf(&ev) {
-            if px_x < LABEL_AREA_WIDTH {
-                let snap = freq_snap(freq, ev.shift_key());
-                let snapped = (freq / snap).round() * snap;
-                axis_drag_raw_start.set(freq);
-                state.interaction.axis_drag_start_freq().set(Some(snapped));
-                state
-                    .interaction
-                    .axis_drag_current_freq()
-                    .set(Some(snapped));
-                state.interaction.is_dragging().set(true);
-                ev.prevent_default();
-                return;
-            }
-        }
-
         if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
             return;
         }
@@ -765,18 +757,6 @@ pub fn ZcDotChart() -> impl IntoView {
                     return;
                 }
 
-                // Axis drag takes second priority
-                if state
-                    .interaction
-                    .axis_drag_start_freq()
-                    .get_untracked()
-                    .is_some()
-                {
-                    let raw_start = axis_drag_raw_start.get_untracked();
-                    apply_axis_drag(state, raw_start, freq, ev.shift_key());
-                    return;
-                }
-
                 // Hand panning
                 if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
                     return;
@@ -810,7 +790,8 @@ pub fn ZcDotChart() -> impl IntoView {
                         from_here_mode,
                     ));
             } else {
-                // Not dragging: do BandFF handle hover detection (skip in label area)
+                // Not dragging: BandFF handle hover detection, except over
+                // the left edge, where hovering shows the frequency labels.
                 if !in_label_area {
                     let Some(canvas_el) = canvas_ref.get() else {
                         return;
@@ -836,23 +817,6 @@ pub fn ZcDotChart() -> impl IntoView {
             .is_some()
         {
             state.interaction.spec_drag_handle().set(None);
-            state.interaction.is_dragging().set(false);
-            return;
-        }
-        // End axis drag
-        if state
-            .interaction
-            .axis_drag_start_freq()
-            .get_untracked()
-            .is_some()
-        {
-            let stack = state.viewmode.focus_stack().get_untracked();
-            let range = stack.effective_range_ignoring_hfr();
-            if range.hi - range.lo > 500.0 && !stack.hfr_enabled() {
-                state.toggle_hfr();
-            }
-            state.interaction.axis_drag_start_freq().set(None);
-            state.interaction.axis_drag_current_freq().set(None);
             state.interaction.is_dragging().set(false);
             return;
         }
@@ -1124,12 +1088,12 @@ pub fn ZcDotChart() -> impl IntoView {
                     on:touchmove=on_touchmove
                     on:touchend=on_touchend
                 />
-                <Playhead x_offset=LABEL_AREA_WIDTH/>
+                <Playhead/>
             </div>
             </div>
             <div class="view-bottom-row">
                 <div class="view-bottom-corner"></div>
-                <TimeGutter data_left_offset=LABEL_AREA_WIDTH/>
+                <TimeGutter/>
             </div>
         </div>
     }

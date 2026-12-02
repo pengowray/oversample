@@ -385,6 +385,8 @@ pub fn install(state: AppState) {
         set(&o, "recording", JsValue::from_bool(recording));
         set(&o, "liveActive", JsValue::from_bool(live_active));
         set(&o, "liveTotalTime", JsValue::from_f64(wf::total_time()));
+        // Top of the live waterfall's frequency range, in Hz.
+        set(&o, "liveMaxFreq", JsValue::from_f64(wf::max_freq()));
         set(
             &o,
             "liveDataCols",

@@ -145,3 +145,52 @@ test("zoomed, the strip's numbers are the picture's scale and the picture has no
   expect(lo2).toBeGreaterThan(lo + 500);
   expect(hi2 - lo2).toBeCloseTo(span, 0);
 });
+
+test("Dots view: the strip gives the scale, the chart's left edge shows the ZC readout on hover", async ({ page }) => {
+  await page.addInitScript(recordCanvasText);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "three-tones.wav", mimeType: "audio/wav", buffer: threeTones(3) });
+  await expect(page.locator(".band-gutter canvas").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator(".view-radio-group button", { hasText: /^Dots/ }).click();
+  const chart = page.locator(".chart-stage canvas").first();
+  await expect(chart).toBeVisible();
+  await page.mouse.move(700, 20);
+
+  // Unzoomed the chart and the strip both run 0 to 24 kHz, and the dots use
+  // the whole width: no label column.
+  await page.waitForTimeout(1000);
+  let drawn = await drawnNow(page);
+  expect(Math.max(...numberLabels(drawn, "band-gutter").keys())).toBe(20);
+  expect([...numberLabels(drawn, "chart-stage").keys()]).toEqual([]);
+  const stage = (await page.locator(".chart-stage").first().boundingBox())!;
+  const time = (await page.locator(".time-gutter").first().boundingBox())!;
+  expect(Math.abs(stage.x - time.x)).toBeLessThanOrEqual(1);
+
+  // Zoomed: the strip's labels are the chart's scale.
+  await zoomLow(page, 11);
+  await page.waitForTimeout(1000);
+  drawn = await drawnNow(page);
+  const strip = numberLabels(drawn, "band-gutter");
+  for (const khz of [1, 2, 3, 4]) expect(strip.has(khz), `strip label ${khz}`).toBe(true);
+  expect([...numberLabels(drawn, "chart-stage").keys()]).toEqual([]);
+
+  // ZC playback: hovering the chart's left edge shows each label with the
+  // frequency heard after the division.
+  await page.locator('button[title^="ZC"]').first().click();
+  const box = (await chart.boundingBox())!;
+  await page.evaluate(() => ((window as any).__canvasText as unknown[]).splice(0));
+  await page.mouse.move(box.x + 20, box.y + box.height / 2);
+  await expect
+    .poll(
+      async () =>
+        (await page.evaluate(() => (window as any).__canvasText as { where: string; text: string }[])).some(
+          (d) => d.where.includes("chart-stage") && /^\d+ kHz → /.test(d.text),
+        ),
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+});
