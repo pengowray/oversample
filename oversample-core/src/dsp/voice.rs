@@ -39,20 +39,25 @@
 //!    either side, so a long recording can be measured in pieces with the
 //!    same result.
 //! 6. HNR from the chosen candidate's correlation r: 10 log10(r / (1 - r)).
+//!    A frame on the path whose HNR is below `min_voiced_hnr_db` becomes
+//!    unvoiced.
 //! 7. Formants (Praat's "To Formant (burg)"): pre-emphasis from
 //!    `pre_emphasis_hz`, a Gaussian window that spans 2 x `frame_s` (so
 //!    `frame_s` is its effective length), Burg LPC, roots of the predictor
 //!    polynomial. Roots outside the unit circle are reflected inside. A root
 //!    is a formant when its frequency is between 50 Hz and the ceiling minus
 //!    50 Hz and its bandwidth is below [`MAX_BANDWIDTH_OF_CEILING`] x the
-//!    ceiling. The lowest `max_formants` are kept. The LPC order is
+//!    ceiling. The lowest `max_formants` are kept, and the list stops before
+//!    the first one wider than `formant_max_bandwidth_hz`. The LPC order is
 //!    2 x `max_formants` when the analysis rate is exactly 2 x the ceiling,
 //!    and grows in proportion when the rate is higher (see step 1), so the
 //!    extra band above the ceiling gets its own poles.
 //! 8. Formants are measured only on voiced frames that are no more than
 //!    `silence_db` below the reference level and whose pitch is no higher
-//!    than `formant_f0_limit_hz`. Other frames have none. Nothing is
-//!    smoothed or carried across gaps.
+//!    than `formant_f0_limit_hz`, and not while a sound is dying away (see
+//!    `formant_tail_drop_db`; this looks back [`TAIL_WINDOW_S`] at the
+//!    levels, which depend only on the samples). Other frames have none.
+//!    Nothing is smoothed or carried across gaps.
 //! 9. Centroid and tilt, on voiced frames: the power spectrum of the
 //!    Gaussian-windowed frame, without pre-emphasis. The centroid is taken
 //!    over `f0_min_hz` to the ceiling. The tilt is a straight-line fit of the
@@ -118,6 +123,28 @@ pub struct VoiceParams {
     /// to 40%, because LPC fits the widely spaced harmonics instead of the
     /// formants.
     pub formant_f0_limit_hz: f32,
+    /// A frame whose chosen pitch has an HNR below this is unvoiced: no
+    /// pitch and no formants. Applied after the pitch path is chosen.
+    /// `voicing_threshold` 0.45 alone lets frames through down to about
+    /// -1 dB, and noise reaches 0 to 3 dB: with no voice in a file the
+    /// silence test passes every frame, and bat recordings read 10% voiced
+    /// on average. At 3 dB that fell to 3%, while synthetic vowels kept their
+    /// pitch down to 10 dB SNR (at 0 dB SNR they kept 9 to 31% of it).
+    pub min_voiced_hnr_db: f32,
+    /// The formant list stops before the first formant wider than this
+    /// (-3 dB bandwidth). In noisy synthetic vowels (pitch 80 to 300 Hz), F2
+    /// and F3 under 300 Hz wide were within 10% of the truth in 91 to 100%
+    /// of frames and F1 under 150 Hz wide in 82 to 94%, but formants 400 to
+    /// 600 Hz wide in 21 to 51%. Stopping the list keeps the later formants'
+    /// numbers right.
+    pub formant_max_bandwidth_hz: f32,
+    /// Echo tails: a frame gets no formants when it is more than this many dB
+    /// below the loudest frame of the previous [`TAIL_WINDOW_S`] and has risen
+    /// less than `formant_tail_rise_db` above the quietest frame since that
+    /// loudest one, that is, while the sound is still dying away.
+    pub formant_tail_drop_db: f32,
+    /// See `formant_tail_drop_db`.
+    pub formant_tail_rise_db: f32,
 }
 
 impl Default for VoiceParams {
@@ -134,6 +161,10 @@ impl Default for VoiceParams {
             silence_db: 30.0,
             reference_level_db: None,
             formant_f0_limit_hz: 350.0,
+            min_voiced_hnr_db: 3.0,
+            formant_max_bandwidth_hz: 500.0,
+            formant_tail_drop_db: 10.0,
+            formant_tail_rise_db: 3.0,
         }
     }
 }
@@ -150,6 +181,7 @@ impl VoiceParams {
             f0_max_hz: self.f0_max_hz * factor,
             pre_emphasis_hz: self.pre_emphasis_hz * factor,
             formant_f0_limit_hz: self.formant_f0_limit_hz * factor,
+            formant_max_bandwidth_hz: self.formant_max_bandwidth_hz * factor,
             frame_s: (self.frame_s / factor).max(0.005),
             hop_s: (self.hop_s / factor).max(0.00125),
             ..self.clone()
@@ -181,8 +213,8 @@ pub struct VoiceFrame {
     /// Harmonics-to-noise ratio. Voiced frames only.
     pub hnr_db: Option<f32>,
     /// Ascending. Empty when the frame gives no trustworthy formants:
-    /// unvoiced, quiet, pitch above `formant_f0_limit_hz`, or no root
-    /// passed the limits.
+    /// unvoiced, quiet, pitch above `formant_f0_limit_hz`, dying away, or no
+    /// root passed the limits.
     pub formants: Vec<Formant>,
     /// Spectral centroid from `f0_min_hz` to the ceiling. Voiced frames only.
     pub centroid_hz: Option<f32>,
@@ -254,6 +286,11 @@ pub const REFERENCE_S: f64 = 1.0;
 /// F0 300 Hz, so F4 was listed as F3. 0.15 and 0.2 gave the same results
 /// up to F0 300 Hz; with no limit, F2 and F3 were often wide poles.
 pub const MAX_BANDWIDTH_OF_CEILING: f32 = 0.15;
+/// How far back `formant_tail_drop_db` looks for the loudest frame, in
+/// seconds. In the synthetic echoes (measured places, 16 kHz), frames from
+/// 60 ms after the voice stopped were 15 dB below the loudest frame of the
+/// previous 0.5 s (median), and voice frames 1.6 dB.
+pub const TAIL_WINDOW_S: f64 = 0.5;
 /// Formant roots this close to 0 Hz or to the ceiling are not formants.
 const EDGE_HZ: f64 = 50.0;
 /// Pitch window length in periods of `f0_min_hz`.
@@ -562,6 +599,10 @@ impl Setup {
             || !p.voicing_threshold.is_finite()
             || !p.silence_db.is_finite()
             || !p.formant_f0_limit_hz.is_finite()
+            || !p.min_voiced_hnr_db.is_finite()
+            || !finite_pos(p.formant_max_bandwidth_hz)
+            || !p.formant_tail_drop_db.is_finite()
+            || !p.formant_tail_rise_db.is_finite()
             || p.reference_level_db.is_some_and(|r| !r.is_finite())
             || p.max_formants == 0
         {
@@ -699,15 +740,17 @@ impl Setup {
         let b1 = (last - 1) / VITERBI_BLOCK;
         let cand_lo = (b0 * VITERBI_BLOCK).saturating_sub(VITERBI_MARGIN);
         let cand_hi = ((b1 + 1) * VITERBI_BLOCK + VITERBI_MARGIN).min(n);
-        // Frames whose level is needed: those, plus the reference stretch.
+        // Frames whose level is needed: those, plus the reference stretch,
+        // plus the tail window before the first frame.
         let ref_frames = match reference {
             Reference::Local => (REFERENCE_S / self.hop_s).ceil() as usize,
             _ => 0,
         };
+        let tail_frames = self.tail_frames();
         let (lev_lo, lev_hi) = match reference {
             Reference::WholeInput => (0, n),
             _ => (
-                cand_lo.saturating_sub(ref_frames),
+                cand_lo.saturating_sub(ref_frames.max(tail_frames)),
                 (cand_hi + ref_frames).min(n),
             ),
         };
@@ -747,27 +790,30 @@ impl Setup {
 
         let silence_db = self.params.silence_db;
         let f0_limit = self.params.formant_f0_limit_hz as f64;
+        let min_hnr = self.params.min_voiced_hnr_db;
         let frames = (first..last)
             .map(|i| {
                 let c = &cands[i - cand_lo];
                 let chosen = &c.list[choice[i - first]];
-                let voiced = chosen.freq > 0.0;
+                let r = chosen.r.clamp(R_MARGIN, 1.0 - R_MARGIN);
+                let hnr = (10.0 * (r / (1.0 - r)).log10()) as f32;
+                let voiced = chosen.freq > 0.0 && hnr >= min_hnr;
                 let level_db = level_at(i);
                 let mut frame = VoiceFrame {
                     time_s: self.time(i),
                     level_db,
                     f0_hz: voiced.then_some(chosen.freq as f32),
                     voicing: if voiced { chosen.r } else { c.best_r }.clamp(0.0, 1.0) as f32,
-                    hnr_db: voiced.then(|| {
-                        let r = chosen.r.clamp(R_MARGIN, 1.0 - R_MARGIN);
-                        (10.0 * (r / (1.0 - r)).log10()) as f32
-                    }),
+                    hnr_db: voiced.then_some(hnr),
                     formants: Vec::new(),
                     centroid_hz: None,
                     tilt_db_per_octave: None,
                 };
                 if voiced {
-                    if level_db >= reference_at(i) - silence_db && chosen.freq <= f0_limit {
+                    if level_db >= reference_at(i) - silence_db
+                        && chosen.freq <= f0_limit
+                        && !self.dying_away(i, &level_at, lev_lo)
+                    {
                         frame.formants = self.formants(&sig, i);
                     }
                     let (centroid, tilt) = self.spectrum_shape(&sig, i, chosen.freq, &mut ffts);
@@ -779,6 +825,34 @@ impl Setup {
             .collect();
         let measured = matches!(reference, Reference::WholeInput).then_some(whole);
         (frames, measured)
+    }
+
+    /// Frames that [`TAIL_WINDOW_S`] spans before a frame.
+    fn tail_frames(&self) -> usize {
+        (TAIL_WINDOW_S / self.hop_s).round() as usize
+    }
+
+    /// Whether frame `i` is in a sound that is dying away (see
+    /// `formant_tail_drop_db`). Looks at frames `i - tail_frames ..= i`, or
+    /// from frame 0, so the answer depends only on the samples.
+    fn dying_away(&self, i: usize, level_at: &impl Fn(usize) -> f32, lev_lo: usize) -> bool {
+        let lo = i.saturating_sub(self.tail_frames());
+        debug_assert!(lo >= lev_lo);
+        // The first loudest frame of the window.
+        let (peak_at, peak) = (lo..=i).fold((lo, f32::NEG_INFINITY), |acc, j| {
+            let l = level_at(j);
+            if l > acc.1 {
+                (j, l)
+            } else {
+                acc
+            }
+        });
+        let now = level_at(i);
+        if peak - now <= self.params.formant_tail_drop_db {
+            return false;
+        }
+        let lowest = (peak_at..=i).map(level_at).fold(f32::INFINITY, f32::min);
+        now - lowest < self.params.formant_tail_rise_db
     }
 
     fn level(&self, sig: &Signal, frame: usize) -> f32 {
@@ -913,6 +987,12 @@ impl Setup {
             .collect();
         found.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
         found.truncate(self.params.max_formants);
+        if let Some(k) = found
+            .iter()
+            .position(|f| f.bandwidth_hz > self.params.formant_max_bandwidth_hz)
+        {
+            found.truncate(k);
+        }
         found
     }
 

@@ -1048,6 +1048,12 @@ details.da-row > summary:focus-visible {
     color: #999;
     text-align: left;
 }
+/* Space after the last formant row, so the rows below are not read as
+   formants. */
+.voice-table .voice-gap td {
+    height: 8px;
+    padding: 0;
+}
 .voice-table .voice-subhead th.voice-num {
     text-align: right;
 }

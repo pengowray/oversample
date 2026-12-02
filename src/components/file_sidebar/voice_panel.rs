@@ -80,6 +80,9 @@ struct Row {
     value_title: Option<&'static str>,
     second_title: Option<&'static str>,
     name_title: Option<&'static str>,
+    /// The value takes the second value's column too (a range of two
+    /// numbers does not fit in one column of the default sidebar width).
+    wide: bool,
 }
 
 impl Row {
@@ -91,6 +94,7 @@ impl Row {
             value_title: None,
             second_title: None,
             name_title: None,
+            wide: false,
         }
     }
 }
@@ -100,16 +104,20 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
     let get = |f: fn(&VoiceSummary) -> Option<String>| s.and_then(f);
     let top = vec![
         Row {
-            name: "Pitch",
-            value: get(|s| s.f0_median_hz.map(hz)),
-            second: get(|s| {
-                s.f0_p5_hz
-                    .zip(s.f0_p95_hz)
-                    .map(|(lo, hi)| format!("{} to {}\u{a0}Hz", hz_value(lo), hz_value(hi)))
-            }),
             value_title: Some("Median pitch of the voiced frames"),
-            second_title: Some("5th to 95th percentile"),
-            name_title: None,
+            ..Row::one("Pitch", get(|s| s.f0_median_hz.map(hz)))
+        },
+        Row {
+            value_title: Some("5th to 95th percentile of the voiced frames"),
+            wide: true,
+            ..Row::one(
+                "Pitch range",
+                get(|s| {
+                    s.f0_p5_hz
+                        .zip(s.f0_p95_hz)
+                        .map(|(lo, hi)| format!("{} to {}\u{a0}Hz", hz_value(lo), hz_value(hi)))
+                }),
+            )
         },
         Row::one(
             "Voiced",
@@ -130,6 +138,7 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
                 value_title: None,
                 second_title: None,
                 name_title: None,
+                wide: false,
             }
         })
         .collect();
@@ -291,12 +300,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             }
         };
         for row in &top {
-            let label = if row.name == "Pitch" {
-                "5th to 95th percentile: "
-            } else {
-                ""
-            };
-            text.push_str(&line(row, label));
+            text.push_str(&line(row, ""));
         }
         for row in &formants {
             text.push_str(&line(row, "bandwidth: "));
@@ -316,22 +320,27 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         let cell = move |text: Option<String>,
                          title: Option<&'static str>,
                          shown: bool,
-                         class: &'static str| {
+                         class: &'static str,
+                         span: &'static str| {
             match (text, shown && measured) {
-                (Some(t), _) => view! { <td class=class title=title>{t}</td> }.into_any(),
+                (Some(t), _) => {
+                    view! { <td class=class title=title colspan=span>{t}</td> }.into_any()
+                }
                 (None, true) => view! {
-                    <td class=format!("{class} voice-missing")>"not found"</td>
+                    <td class=format!("{class} voice-missing") colspan=span>"not found"</td>
                 }
                 .into_any(),
-                (None, false) => view! { <td class=class></td> }.into_any(),
+                (None, false) => view! { <td class=class colspan=span></td> }.into_any(),
             }
         };
         let row_view = move |row: Row| {
             view! {
                 <tr>
                     <th scope="row" title=row.name_title>{row.name}</th>
-                    {cell(row.value, row.value_title, true, "voice-num")}
-                    {cell(row.second, row.second_title, false, "voice-num voice-second")}
+                    {cell(row.value, row.value_title, true, "voice-num", if row.wide { "2" } else { "1" })}
+                    {(!row.wide).then(|| {
+                        cell(row.second, row.second_title, false, "voice-num voice-second", "1")
+                    })}
                 </tr>
             }
         };
@@ -350,6 +359,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                         <th scope="col" class="voice-num voice-second">"Bandwidth"</th>
                     </tr>
                     {formants.into_iter().map(row_view).collect_view()}
+                    <tr class="voice-gap"><td colspan="3"></td></tr>
                     {bottom.into_iter().map(row_view).collect_view()}
                 </tbody>
             </table>

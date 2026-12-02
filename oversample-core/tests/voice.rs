@@ -127,9 +127,11 @@ fn formant_errors(summary: &VoiceSummary, truth: &[(f64, f64)]) -> [Option<f64>;
 #[test]
 fn voice_f0_sweep_formant_errors() {
     let f0s = [80.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 600.0];
-    // Formants at every F0, so the table shows where they go wrong.
+    // Formants at every F0, and of every bandwidth, so the table shows where
+    // LPC goes wrong.
     let params = VoiceParams {
         formant_f0_limit_hz: 1e6,
+        formant_max_bandwidth_hz: 1e6,
         ..VoiceParams::default()
     };
     let mut worst_low = 0.0f64;
@@ -159,6 +161,23 @@ fn voice_f0_sweep_formant_errors() {
                     cell(errs[1]),
                     cell(errs[2]),
                 );
+                // The default bandwidth limit keeps F1 to F3 up to F0 200 Hz.
+                // (At 300 Hz it drops F3 of /u/ at 48 kHz: LPC makes it wider
+                // than 500 Hz.)
+                if f0 <= 200.0 {
+                    let capped = summarize_voice(&analyze_voice(
+                        &x,
+                        sr,
+                        &VoiceParams {
+                            formant_f0_limit_hz: 1e6,
+                            ..VoiceParams::default()
+                        },
+                    ));
+                    assert!(
+                        capped.formant_medians[..3].iter().all(|f| f.is_some()),
+                        "{sr} /{name}/ F0 {f0}: {capped:?}"
+                    );
+                }
                 // Pitch is found at every F0 in the sweep.
                 let f0_err = f0_err.expect("voiced");
                 assert!(
@@ -483,4 +502,143 @@ fn voice_no_formants_above_the_f0_limit() {
         VoiceParams::default().scaled(2.0).formant_f0_limit_hz,
         700.0
     );
+}
+
+/// `x` plus white noise at `snr_db` below `x`'s RMS (uniform noise, seed
+/// `seed`).
+fn with_noise(x: &[f32], snr_db: f64, seed: u64) -> Vec<f32> {
+    let rms = (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    let amp = rms * 10f64.powf(-snr_db / 20.0) * 3f64.sqrt();
+    let mut rng = Lcg(seed);
+    x.iter()
+        .map(|v| (*v as f64 + amp * rng.next()) as f32)
+        .collect()
+}
+
+#[test]
+fn voice_tone_in_noise() {
+    // A steady tone is a periodic sound, so the rule is the same as for a
+    // voice: it is voiced, at its own frequency, in the frames where its HNR
+    // is at least `min_voiced_hnr_db` (3 dB), and unvoiced elsewhere. For a
+    // tone in white noise the HNR is about the SNR, so a tone 1 dB above the
+    // noise is unvoiced, though Praat's voicing threshold alone (0.45, about
+    // -1 dB) calls it voiced. Formants are not judged by whether the sound
+    // is a tone: a pure tone has none, but where it is voiced LPC still
+    // gives marks, on the tone and on the noise (a known fault; the test
+    // prints how many).
+    let sr = 16_000;
+    let p = VoiceParams::default();
+    let open = VoiceParams {
+        min_voiced_hnr_db: -1e6,
+        ..p.clone()
+    };
+    let voiced_share = |t: &oversample_core::dsp::voice::VoiceTrack| {
+        t.frames.iter().filter(|fr| fr.f0_hz.is_some()).count() as f64 / t.frames.len() as f64
+    };
+    for (snr, f) in [
+        (20.0, 220.0),
+        (6.0, 220.0),
+        (1.0, 220.0),
+        (0.0, 220.0),
+        (20.0, 500.0),
+    ] {
+        let x = with_noise(&sine(sr, 2.0, |_| f, &[1]), snr, 5);
+        let track = analyze_voice(&x, sr, &p);
+        let share = voiced_share(&track);
+        let share_open = voiced_share(&analyze_voice(&x, sr, &open));
+        let marks: usize = track.frames.iter().map(|fr| fr.formants.len()).sum();
+        println!(
+            "tone {f} Hz at {snr} dB SNR: {:.0}% voiced ({:.0}% without the HNR limit), {marks} formant marks",
+            share * 100.0,
+            share_open * 100.0
+        );
+        for fr in track.frames.iter().filter(|fr| fr.f0_hz.is_some()) {
+            assert!(fr.hnr_db.unwrap() >= p.min_voiced_hnr_db);
+            let got = fr.f0_hz.unwrap() as f64;
+            assert!((got - f).abs() / f < 0.05, "{f} at {snr} dB: pitch {got}");
+        }
+        if snr >= 6.0 {
+            assert!(share > 0.95, "{f} at {snr} dB: {share}");
+        } else {
+            assert_eq!(share, 0.0, "{f} at {snr} dB");
+            assert!(
+                share_open > 0.9,
+                "{f} at {snr} dB without the limit: {share_open}"
+            );
+        }
+    }
+}
+
+#[test]
+fn voice_vowel_in_10_db_noise_keeps_its_pitch() {
+    for sr in [16_000u32, 48_000] {
+        for (f0, name) in [(110.0, "a"), (220.0, "i"), (300.0, "u")] {
+            let x = with_noise(
+                &vowel(sr, 1.0, |_| f0, &vowel_formants(name), 0.0),
+                10.0,
+                11,
+            );
+            let track = analyze_voice(&x, sr, &VoiceParams::default());
+            let right = track
+                .frames
+                .iter()
+                .filter(|fr| {
+                    fr.f0_hz
+                        .is_some_and(|g| ((g as f64) - f0).abs() / f0 < 0.02)
+                })
+                .count();
+            let share = right as f64 / track.frames.len() as f64;
+            println!(
+                "{sr} /{name}/ F0 {f0} in 10 dB noise: pitch right in {:.1}% of frames",
+                share * 100.0
+            );
+            assert!(share > 0.97, "{sr} /{name}/ F0 {f0}: {share}");
+        }
+    }
+}
+
+#[test]
+fn voice_echo_tail_has_no_formants() {
+    // A vowel that stops at 0.8 s, in a reverb that decays exponentially
+    // (60 dB in 0.8 s), with as much echo energy as direct sound.
+    let sr = 16_000;
+    let dry = vowel(sr, 0.8, |t| 120.0 + 20.0 * t, &vowel_formants("a"), 0.0);
+    let n_ir = (1.2 * sr as f64) as usize;
+    let tau = 0.8 / 6.91;
+    let mut rng = Lcg(21);
+    let mut ir: Vec<f64> = (0..n_ir)
+        .map(|k| rng.next() * (-(k as f64) / sr as f64 / tau).exp())
+        .collect();
+    let e: f64 = ir.iter().map(|v| v * v).sum();
+    ir.iter_mut().for_each(|v| *v /= e.sqrt());
+    ir[0] = 1.0;
+    let mut wet = vec![0.0f64; dry.len() + n_ir];
+    for (i, &d) in dry.iter().enumerate() {
+        if d != 0.0 {
+            for (k, &h) in ir.iter().enumerate() {
+                wet[i + k] += d as f64 * h;
+            }
+        }
+    }
+    let x: Vec<f32> = wet.iter().map(|v| *v as f32).collect();
+    let count = |p: &VoiceParams| {
+        let track = analyze_voice(&x, sr, p);
+        let share = |lo: f64, hi: f64| {
+            let fr: Vec<_> = track
+                .frames
+                .iter()
+                .filter(|f| f.time_s > lo && f.time_s < hi)
+                .collect();
+            fr.iter().filter(|f| !f.formants.is_empty()).count() as f64 / fr.len() as f64
+        };
+        (share(0.1, 0.7), share(0.9, 2.0))
+    };
+    let on = count(&VoiceParams::default());
+    let off = count(&VoiceParams {
+        formant_tail_drop_db: 1e6,
+        ..VoiceParams::default()
+    });
+    println!("frames with formants (voice, tail): gate on {on:?}, gate off {off:?}");
+    assert!(on.0 > 0.95, "{on:?}");
+    assert!(on.1 < 0.5 * off.1, "{on:?} {off:?}");
 }
