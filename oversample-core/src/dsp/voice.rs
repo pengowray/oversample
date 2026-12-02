@@ -39,8 +39,13 @@
 //!    either side, so a long recording can be measured in pieces with the
 //!    same result.
 //! 6. HNR from the chosen candidate's correlation r: 10 log10(r / (1 - r)).
-//!    A frame on the path whose HNR is below `min_voiced_hnr_db` becomes
-//!    unvoiced.
+//!    Then, in this order, a frame on the path becomes unvoiced when:
+//!    its pitch is a subharmonic of a pitch above `f0_max_hz`
+//!    (`above_range_margin`); its HNR is below `min_voiced_hnr_db`, unless
+//!    passing frames within `voiced_bridge_frames` on both sides agree with
+//!    its pitch; the sound is dying away (`pitch_tail_drop_db`). The
+//!    bridging looks at the path up to `voiced_bridge_frames` either side,
+//!    so each call solves the path that far beyond its range.
 //! 7. Formants (Praat's "To Formant (burg)"): pre-emphasis from
 //!    `pre_emphasis_hz`, a Gaussian window that spans 2 x `frame_s` (so
 //!    `frame_s` is its effective length), Burg LPC, roots of the predictor
@@ -52,7 +57,8 @@
 //!    2 x `max_formants` when the analysis rate is exactly 2 x the ceiling,
 //!    and grows in proportion when the rate is higher (see step 1), so the
 //!    extra band above the ceiling gets its own poles.
-//! 8. Formants are measured only on voiced frames that are no more than
+//! 8. Formants are measured only on voiced frames that pass
+//!    `min_voiced_hnr_db` themselves, are no more than
 //!    `silence_db` below the reference level and whose pitch is no higher
 //!    than `formant_f0_limit_hz`, and not while a sound is dying away (see
 //!    `formant_tail_drop_db`; this looks back [`TAIL_WINDOW_S`] at the
@@ -145,6 +151,35 @@ pub struct VoiceParams {
     pub formant_tail_drop_db: f32,
     /// See `formant_tail_drop_db`.
     pub formant_tail_rise_db: f32,
+    /// A frame that fails `min_voiced_hnr_db` stays voiced when, within this
+    /// many frames on each side, the pitch path reaches a frame that passes,
+    /// through voiced frames only, and both of those frames' pitch is within
+    /// 10% of its own. Without it the limit splits voiced stretches: on
+    /// synthetic vowels 2.7 stretches per clip against 1.4 with no limit; at
+    /// 16 frames 1.3, with bat recordings voiced 3.3% of the time against
+    /// 2.7%. 0 turns it off.
+    pub voiced_bridge_frames: usize,
+    /// Echo tails: a frame is unvoiced when it is more than this many dB
+    /// below the loudest frame of the previous [`TAIL_WINDOW_S`] and has risen
+    /// less than `pitch_tail_rise_db` above the quietest frame since that
+    /// loudest one. Real speech dies away at the ends of words too, so this is
+    /// looser than `formant_tail_drop_db`. At 15 dB, in synthetic vowels in
+    /// measured places, 28% of the frames after the voice stopped were still
+    /// voiced (58% without the rule), the voice lost 46 of 45,000 frames,
+    /// and four talking clips lost 2% of their voiced frames; at 10 dB, 19%
+    /// and 410 frames, and the clips 7%.
+    pub pitch_tail_drop_db: f32,
+    /// See `pitch_tail_drop_db`.
+    pub pitch_tail_rise_db: f32,
+    /// A frame is unvoiced when its pitch is a subharmonic of a pitch above
+    /// `f0_max_hz`: the correlation at half or a third of its period, where
+    /// that is a frequency above `f0_max_hz`, is within this much of the
+    /// correlation at the period itself. A steady 1 kHz tone otherwise reads
+    /// 500 Hz. At 0.02 it halved the voiced frames of bat recordings (3.3% to
+    /// 1.4%) and cost synthetic vowels 0.9% of their voiced frames, mostly at
+    /// 0 dB SNR. At 0 a pure tone still read at half its frequency in 40% of
+    /// frames. Negative turns the check off.
+    pub above_range_margin: f32,
 }
 
 impl Default for VoiceParams {
@@ -165,6 +200,10 @@ impl Default for VoiceParams {
             formant_max_bandwidth_hz: 500.0,
             formant_tail_drop_db: 10.0,
             formant_tail_rise_db: 3.0,
+            voiced_bridge_frames: 16,
+            pitch_tail_drop_db: 15.0,
+            pitch_tail_rise_db: 3.0,
+            above_range_margin: 0.02,
         }
     }
 }
@@ -603,6 +642,9 @@ impl Setup {
             || !finite_pos(p.formant_max_bandwidth_hz)
             || !p.formant_tail_drop_db.is_finite()
             || !p.formant_tail_rise_db.is_finite()
+            || !p.pitch_tail_drop_db.is_finite()
+            || !p.pitch_tail_rise_db.is_finite()
+            || !p.above_range_margin.is_finite()
             || p.reference_level_db.is_some_and(|r| !r.is_finite())
             || p.max_formants == 0
         {
@@ -734,10 +776,15 @@ impl Setup {
             return (Vec::new(), None);
         }
 
+        // Frames whose path choice is needed: the range, plus the bridging
+        // distance either side.
+        let bridge = self.params.voiced_bridge_frames;
+        let ext_lo = first.saturating_sub(bridge);
+        let ext_hi = last.saturating_add(bridge).min(n);
         // Frames whose pitch candidates are needed: the path blocks that
-        // cover the range, with their margins.
-        let b0 = first / VITERBI_BLOCK;
-        let b1 = (last - 1) / VITERBI_BLOCK;
+        // cover those, with their margins.
+        let b0 = ext_lo / VITERBI_BLOCK;
+        let b1 = (ext_hi - 1) / VITERBI_BLOCK;
         let cand_lo = (b0 * VITERBI_BLOCK).saturating_sub(VITERBI_MARGIN);
         let cand_hi = ((b1 + 1) * VITERBI_BLOCK + VITERBI_MARGIN).min(n);
         // Frames whose level is needed: those, plus the reference stretch,
@@ -777,27 +824,77 @@ impl Setup {
             .collect();
 
         // Choose a candidate per frame, block by block.
-        let mut choice = vec![0usize; last - first];
+        let mut choice = vec![0usize; ext_hi - ext_lo];
         for b in b0..=b1 {
             let s = (b * VITERBI_BLOCK).saturating_sub(VITERBI_MARGIN);
             let e = ((b + 1) * VITERBI_BLOCK + VITERBI_MARGIN).min(n);
             let path = viterbi(&cands[s - cand_lo..e - cand_lo], self.hop_s);
-            let keep_lo = (b * VITERBI_BLOCK).max(first);
-            let keep_hi = ((b + 1) * VITERBI_BLOCK).min(last);
-            choice[keep_lo - first..keep_hi - first]
+            let keep_lo = (b * VITERBI_BLOCK).max(ext_lo);
+            let keep_hi = ((b + 1) * VITERBI_BLOCK).min(ext_hi);
+            choice[keep_lo - ext_lo..keep_hi - ext_lo]
                 .copy_from_slice(&path[keep_lo - s..keep_hi - s]);
         }
 
+        // Each frame's chosen candidate: voiced on the path (and not a
+        // subharmonic of a pitch above the range), and passing the HNR limit.
+        let min_hnr = self.params.min_voiced_hnr_db;
+        let picked: Vec<Picked> = (ext_lo..ext_hi)
+            .map(|i| {
+                let c = &cands[i - cand_lo];
+                let chosen = &c.list[choice[i - ext_lo]];
+                let r = chosen.r.clamp(R_MARGIN, 1.0 - R_MARGIN);
+                let hnr = (10.0 * (r / (1.0 - r)).log10()) as f32;
+                let on_path = chosen.freq > 0.0 && !chosen.above_range;
+                Picked {
+                    freq: chosen.freq,
+                    r: chosen.r,
+                    hnr,
+                    on_path,
+                    passes: on_path && hnr >= min_hnr,
+                }
+            })
+            .collect();
+        let at = |i: usize| &picked[i - ext_lo];
+        // The nearest passing frame within `bridge` frames in direction
+        // `step`, reached through frames on the path.
+        let passing_near = |i: usize, step: isize| -> Option<usize> {
+            let mut j = i as isize;
+            for _ in 0..bridge {
+                j += step;
+                if j < ext_lo as isize || j >= ext_hi as isize {
+                    return None;
+                }
+                let p = at(j as usize);
+                if !p.on_path {
+                    return None;
+                }
+                if p.passes {
+                    return Some(j as usize);
+                }
+            }
+            None
+        };
+        let bridged = |i: usize| {
+            let f = at(i).freq;
+            let agrees = |j: Option<usize>| j.is_some_and(|j| (f / at(j).freq - 1.0).abs() < 0.1);
+            agrees(passing_near(i, -1)) && agrees(passing_near(i, 1))
+        };
+
         let silence_db = self.params.silence_db;
         let f0_limit = self.params.formant_f0_limit_hz as f64;
-        let min_hnr = self.params.min_voiced_hnr_db;
         let frames = (first..last)
             .map(|i| {
                 let c = &cands[i - cand_lo];
-                let chosen = &c.list[choice[i - first]];
-                let r = chosen.r.clamp(R_MARGIN, 1.0 - R_MARGIN);
-                let hnr = (10.0 * (r / (1.0 - r)).log10()) as f32;
-                let voiced = chosen.freq > 0.0 && hnr >= min_hnr;
+                let chosen = at(i);
+                let hnr = chosen.hnr;
+                let voiced = (chosen.passes || (chosen.on_path && bridged(i)))
+                    && !self.dying_away(
+                        i,
+                        &level_at,
+                        lev_lo,
+                        self.params.pitch_tail_drop_db,
+                        self.params.pitch_tail_rise_db,
+                    );
                 let level_db = level_at(i);
                 let mut frame = VoiceFrame {
                     time_s: self.time(i),
@@ -810,9 +907,16 @@ impl Setup {
                     tilt_db_per_octave: None,
                 };
                 if voiced {
-                    if level_db >= reference_at(i) - silence_db
+                    if chosen.passes
+                        && level_db >= reference_at(i) - silence_db
                         && chosen.freq <= f0_limit
-                        && !self.dying_away(i, &level_at, lev_lo)
+                        && !self.dying_away(
+                            i,
+                            &level_at,
+                            lev_lo,
+                            self.params.formant_tail_drop_db,
+                            self.params.formant_tail_rise_db,
+                        )
                     {
                         frame.formants = self.formants(&sig, i);
                     }
@@ -832,10 +936,19 @@ impl Setup {
         (TAIL_WINDOW_S / self.hop_s).round() as usize
     }
 
-    /// Whether frame `i` is in a sound that is dying away (see
-    /// `formant_tail_drop_db`). Looks at frames `i - tail_frames ..= i`, or
-    /// from frame 0, so the answer depends only on the samples.
-    fn dying_away(&self, i: usize, level_at: &impl Fn(usize) -> f32, lev_lo: usize) -> bool {
+    /// Whether frame `i` is in a sound that is dying away: more than
+    /// `drop_db` below the loudest frame of the window and risen less than
+    /// `rise_db` since (see `formant_tail_drop_db`). Looks at frames
+    /// `i - tail_frames ..= i`, or from frame 0, so the answer depends only
+    /// on the samples.
+    fn dying_away(
+        &self,
+        i: usize,
+        level_at: &impl Fn(usize) -> f32,
+        lev_lo: usize,
+        drop_db: f32,
+        rise_db: f32,
+    ) -> bool {
         let lo = i.saturating_sub(self.tail_frames());
         debug_assert!(lo >= lev_lo);
         // The first loudest frame of the window.
@@ -848,11 +961,11 @@ impl Setup {
             }
         });
         let now = level_at(i);
-        if peak - now <= self.params.formant_tail_drop_db {
+        if peak - now <= drop_db {
             return false;
         }
         let lowest = (peak_at..=i).map(level_at).fold(f32::INFINITY, f32::min);
-        now - lowest < self.params.formant_tail_rise_db
+        now - lowest < rise_db
     }
 
     fn level(&self, sig: &Signal, frame: usize) -> f32 {
@@ -893,6 +1006,7 @@ impl Setup {
             freq: 0.0,
             r: 0.0,
             strength: vt + (2.0 - ratio / (silence / (1.0 + vt))).max(0.0),
+            above_range: false,
         };
         let mut out = Candidates {
             list: vec![unvoiced],
@@ -944,12 +1058,31 @@ impl Setup {
                 freq,
                 r,
                 strength: r - OCTAVE_COST * (self.params.f0_min_hz as f64 / freq).log2(),
+                above_range: self.above_range(&ac, tau, r),
             });
         }
         voiced.sort_by(|a, b| b.strength.total_cmp(&a.strength));
         voiced.truncate(MAX_CANDIDATES);
         out.list.extend(voiced);
         out
+    }
+
+    /// Whether a candidate of period `tau` (lags) and correlation `r` is a
+    /// subharmonic of a pitch above the range: see `above_range_margin`.
+    fn above_range(&self, ac: &[f64], tau: f64, r: f64) -> bool {
+        let margin = self.params.above_range_margin as f64;
+        if margin < 0.0 {
+            return false;
+        }
+        let f0_max = self.params.f0_max_hz as f64 * (1.0 + RANGE_TOLERANCE);
+        (2..=3).any(|k| {
+            let lag = tau / k as f64;
+            if self.fs / lag <= f0_max || lag < 3.0 {
+                return false;
+            }
+            let (_, rk) = refine_peak(ac, &self.window_ac, lag.round() as usize);
+            rk.is_finite() && rk >= r - margin
+        })
     }
 
     fn formants(&self, sig: &Signal, frame: usize) -> Vec<Formant> {
@@ -1059,6 +1192,19 @@ struct Candidate {
     freq: f64,
     r: f64,
     strength: f64,
+    /// A subharmonic of a pitch above the range (see `above_range_margin`).
+    above_range: bool,
+}
+
+/// The path's choice for one frame, before the voicing rules.
+struct Picked {
+    freq: f64,
+    r: f64,
+    hnr: f32,
+    /// Voiced on the path and not above the range.
+    on_path: bool,
+    /// `on_path` and HNR at least `min_voiced_hnr_db`.
+    passes: bool,
 }
 
 struct Candidates {

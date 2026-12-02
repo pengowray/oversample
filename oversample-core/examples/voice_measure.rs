@@ -16,7 +16,9 @@
 //!
 //! The gates against wrong marks take their defaults unless set:
 //! `--min-voiced-hnr DB`, `--formant-max-bw HZ`, `--tail-drop DB`,
-//! `--tail-rise DB` (see `VoiceParams`). `--no-gates` turns all four off.
+//! `--tail-rise DB`, `--bridge FRAMES`, `--pitch-tail-drop DB`,
+//! `--pitch-tail-rise DB`, `--above-range-margin R` (see `VoiceParams`).
+//! `--no-gates` turns them all off.
 //! `--scale F` starts from `VoiceParams::default().scaled(F)` (the app's
 //! "Formants up to" choice is 5500 Hz x F); give it before other options.
 
@@ -27,7 +29,8 @@ use serde_json::{json, Value};
 const USAGE: &str = "usage: voice_measure <audio file> [--ceiling HZ] [--f0-min HZ] \
                      [--f0-max HZ] [--formants N] [--formant-f0-limit HZ] \
                      [--min-voiced-hnr DB] [--formant-max-bw HZ] [--tail-drop DB] \
-                     [--tail-rise DB] [--no-gates] [--scale F]";
+                     [--tail-rise DB] [--bridge FRAMES] [--pitch-tail-drop DB] \
+                     [--pitch-tail-rise DB] [--above-range-margin R] [--no-gates] [--scale F]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,10 +74,17 @@ fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
             "--formant-max-bw" => params.formant_max_bandwidth_hz = value(a)? as f32,
             "--tail-drop" => params.formant_tail_drop_db = value(a)? as f32,
             "--tail-rise" => params.formant_tail_rise_db = value(a)? as f32,
+            "--bridge" => params.voiced_bridge_frames = value(a)? as usize,
+            "--pitch-tail-drop" => params.pitch_tail_drop_db = value(a)? as f32,
+            "--pitch-tail-rise" => params.pitch_tail_rise_db = value(a)? as f32,
+            "--above-range-margin" => params.above_range_margin = value(a)? as f32,
             "--no-gates" => {
                 params.min_voiced_hnr_db = -1e6;
                 params.formant_max_bandwidth_hz = 1e6;
                 params.formant_tail_drop_db = 1e6;
+                params.voiced_bridge_frames = 0;
+                params.pitch_tail_drop_db = 1e6;
+                params.above_range_margin = -1.0;
             }
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),

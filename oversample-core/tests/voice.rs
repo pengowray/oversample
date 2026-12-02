@@ -633,12 +633,103 @@ fn voice_echo_tail_has_no_formants() {
         };
         (share(0.1, 0.7), share(0.9, 2.0))
     };
-    let on = count(&VoiceParams::default());
+    // The formant rule on its own: the pitch tail rule off in both.
+    let on = count(&VoiceParams {
+        pitch_tail_drop_db: 1e6,
+        ..VoiceParams::default()
+    });
     let off = count(&VoiceParams {
         formant_tail_drop_db: 1e6,
+        pitch_tail_drop_db: 1e6,
         ..VoiceParams::default()
     });
     println!("frames with formants (voice, tail): gate on {on:?}, gate off {off:?}");
     assert!(on.0 > 0.95, "{on:?}");
     assert!(on.1 < 0.5 * off.1, "{on:?} {off:?}");
+    // The pitch tail rule: fewer voiced tail frames, the voice untouched.
+    let voiced = |p: &VoiceParams| {
+        let track = analyze_voice(&x, sr, p);
+        let share = |lo: f64, hi: f64| {
+            let fr: Vec<_> = track
+                .frames
+                .iter()
+                .filter(|f| f.time_s > lo && f.time_s < hi)
+                .collect();
+            fr.iter().filter(|f| f.f0_hz.is_some()).count() as f64 / fr.len() as f64
+        };
+        (share(0.1, 0.7), share(0.9, 2.0))
+    };
+    let on = voiced(&VoiceParams::default());
+    let off = voiced(&VoiceParams {
+        pitch_tail_drop_db: 1e6,
+        ..VoiceParams::default()
+    });
+    println!("frames voiced (voice, tail): pitch tail rule on {on:?}, off {off:?}");
+    assert_eq!(on.0, 1.0);
+    assert!(on.1 < off.1, "{on:?} {off:?}");
+}
+
+#[test]
+fn voice_noisy_vowel_is_not_split_into_pieces() {
+    // A vowel 3 dB above white noise: its frames' HNR wanders round the 3 dB
+    // limit. Bridging keeps the stretch whole without adding wrong pitch.
+    let sr = 16_000;
+    let f0 = 140.0;
+    let x = with_noise(&vowel(sr, 1.5, |_| f0, &vowel_formants("a"), 0.0), 3.0, 17);
+    let p = VoiceParams::default();
+    let no_bridge = VoiceParams {
+        voiced_bridge_frames: 0,
+        ..p.clone()
+    };
+    let measure = |p: &VoiceParams| {
+        let t = analyze_voice(&x, sr, p);
+        let s = summarize_voice(&t);
+        let wrong = t
+            .frames
+            .iter()
+            .filter(|f| f.f0_hz.is_some_and(|g| ((g as f64) - f0).abs() / f0 > 0.1))
+            .count();
+        (s.voiced_stretches, s.voiced_fraction.unwrap(), wrong)
+    };
+    let (n0, v0, w0) = measure(&no_bridge);
+    let (n1, v1, w1) = measure(&p);
+    println!("stretches {n0} -> {n1}, voiced {v0:.2} -> {v1:.2}, wrong pitch frames {w0} -> {w1}");
+    assert!(n0 >= 4, "the test needs a split track: {n0}");
+    assert!(n1 * 2 <= n0, "{n0} -> {n1}");
+    assert!(v1 > v0);
+    assert_eq!(w1, w0);
+}
+
+#[test]
+fn voice_tone_above_the_range_is_not_read_at_half() {
+    // A steady 1 kHz tone with f0_max 600 Hz: the path's best candidate is
+    // 500 Hz, its subharmonic. The frame is unvoiced instead.
+    let sr = 16_000;
+    let x = with_noise(&sine(sr, 1.0, |_| 1000.0, &[1]), 30.0, 3);
+    let share = |p: &VoiceParams| {
+        let t = analyze_voice(&x, sr, p);
+        t.frames.iter().filter(|f| f.f0_hz.is_some()).count() as f64 / t.frames.len() as f64
+    };
+    let p = VoiceParams::default();
+    let off = VoiceParams {
+        above_range_margin: -1.0,
+        ..p.clone()
+    };
+    println!(
+        "1 kHz tone voiced: {:.2} with the check, {:.2} without",
+        share(&p),
+        share(&off)
+    );
+    assert!(share(&off) > 0.9);
+    assert_eq!(share(&p), 0.0);
+    // With the range raised to include it, the tone is read at 1 kHz.
+    let wide = VoiceParams {
+        f0_max_hz: 1200.0,
+        ..p.clone()
+    };
+    let t = analyze_voice(&x, sr, &wide);
+    assert!(t
+        .frames
+        .iter()
+        .all(|f| f.f0_hz.is_some_and(|g| (g - 1000.0).abs() < 5.0)));
 }
