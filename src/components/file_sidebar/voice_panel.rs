@@ -83,6 +83,9 @@ struct Row {
     /// The value takes the second value's column too (a range of two
     /// numbers does not fit in one column of the default sidebar width).
     wide: bool,
+    /// F1 to F4 (0 to 3): the name has a swatch of the formant's colour
+    /// on the spectrogram, so the table is the marks' legend.
+    formant: Option<usize>,
 }
 
 impl Row {
@@ -95,6 +98,7 @@ impl Row {
             second_title: None,
             name_title: None,
             wide: false,
+            formant: None,
         }
     }
 }
@@ -113,9 +117,15 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
             ..Row::one(
                 "Pitch range",
                 get(|s| {
-                    s.f0_p5_hz
-                        .zip(s.f0_p95_hz)
-                        .map(|(lo, hi)| format!("{} to {}\u{a0}Hz", hz_value(lo), hz_value(hi)))
+                    s.f0_p5_hz.zip(s.f0_p95_hz).map(|(lo, hi)| {
+                        // A steady pitch: "120 Hz", not "120 to 120 Hz".
+                        let (lo, hi) = (hz_value(lo), hz_value(hi));
+                        if lo == hi {
+                            format!("{lo}\u{a0}Hz")
+                        } else {
+                            format!("{lo} to {hi}\u{a0}Hz")
+                        }
+                    })
                 }),
             )
         },
@@ -139,6 +149,7 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
                 second_title: None,
                 name_title: None,
                 wide: false,
+                formant: Some(i),
             }
         })
         .collect();
@@ -156,14 +167,18 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
                     .map(|v| format!("{}\u{a0}dB/octave", signed(v)))
             }),
         ),
+        // One value across two columns: "9 (9.7 per s)". As two cells, a
+        // two-digit rate ran into the panel's right edge.
         Row {
-            second: get(|s| {
-                s.voiced_stretches_per_s
-                    .map(|v| format!("{v:.1}\u{a0}per\u{a0}s"))
-            }),
+            wide: true,
             ..Row::one(
                 "Voiced stretches",
-                s.map(|s| s.voiced_stretches.to_string()),
+                s.map(|s| match s.voiced_stretches_per_s {
+                    Some(rate) if s.voiced_stretches > 0 => {
+                        format!("{} ({rate:.1}\u{a0}per\u{a0}s)", s.voiced_stretches)
+                    }
+                    _ => s.voiced_stretches.to_string(),
+                }),
             )
         },
     ];
@@ -336,7 +351,18 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         let row_view = move |row: Row| {
             view! {
                 <tr>
-                    <th scope="row" title=row.name_title>{row.name}</th>
+                    <th scope="row" title=row.name_title>
+                        {row.formant.map(|i| {
+                            let colors = crate::canvas::voice_marks::formant_colors();
+                            view! {
+                                <span
+                                    class="voice-swatch"
+                                    style:background-color=colors[i]
+                                ></span>
+                            }
+                        })}
+                        {row.name}
+                    </th>
                     {cell(row.value, row.value_title, true, "voice-num", if row.wide { "2" } else { "1" })}
                     {(!row.wide).then(|| {
                         cell(row.second, row.second_title, false, "voice-num voice-second", "1")

@@ -1048,6 +1048,17 @@ details.da-row > summary:focus-visible {
     color: #999;
     text-align: left;
 }
+/* The colour of the formant's dots on the spectrogram, with the same dark
+   edge, so the table is the legend for the marks. */
+.voice-table .voice-swatch {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 5px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+    vertical-align: 1px;
+}
 /* Space after the last formant row, so the rows below are not read as
    formants. */
 .voice-table .voice-gap td {
