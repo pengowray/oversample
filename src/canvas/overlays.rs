@@ -1172,9 +1172,26 @@ pub struct SpeciesWindow {
 /// "bat call" inside a modulated carrier (Birds and bats). Unlabelled, as
 /// the carrier's own box names it.
 ///
+/// With `groups` (Birds and bats; `classifier::combined::box_groups`), a
+/// group of bat calls or of noise detections whose boxes would be less than
+/// [`CROWDED_SPACING_PX`] apart is drawn as one box round all of them,
+/// labelled with its kind and count ("Bat calls (12)", "Periodic pulse
+/// (140)"). Zooming in brings the single boxes back. The selected and
+/// hovered detections are always drawn.
+///
 /// `hovered_index` is the call under the pointer in the Call detection tab's
 /// list, outlined in white. With `only_hovered` (the boxes are switched off)
 /// it is the only thing drawn.
+/// Boxes of one group closer together than this, start to start, are drawn
+/// as one box: at 12 px a 2 ms call is a sliver with no
+/// room for a gap that reads as a gap.
+const CROWDED_SPACING_PX: f64 = 12.0;
+/// The same for noise detections. Wider, because one tone or click among
+/// many says less than one bat call does, and dashed boxes side by side
+/// run together sooner than solid ones.
+const NOISE_CROWDED_SPACING_PX: f64 = 24.0;
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_calls(
     ctx: &CanvasRenderingContext2d,
     calls: &[crate::dsp::call_detect::DetectedCall],
@@ -1185,6 +1202,7 @@ pub fn draw_calls(
     only_hovered: bool,
     kind_labels: bool,
     as_noise: &[bool],
+    groups: Option<&[crate::dsp::call_detect::DetectionRun]>,
     min_freq: f64,
     max_freq: f64,
     scroll_offset: f64,
@@ -1223,14 +1241,136 @@ pub fn draw_calls(
     }
 
     let no_dashes = js_sys::Array::new();
-    ctx.set_font("9px sans-serif");
     ctx.set_text_baseline("bottom");
+
+    // Crowded trains and runs: one box each, and their detections left out.
+    let mut in_group_box = vec![false; calls.len()];
+    if let Some(groups) = groups.filter(|_| !only_hovered) {
+        let y_of = |f: f32| {
+            freq_to_y(f as f64, min_freq, max_freq, canvas_height).clamp(0.0, canvas_height)
+        };
+        // Crowded: the usual (median) step from one of the group's boxes on
+        // screen to the next is under the limit. The median, so the pauses
+        // in a long run do not count against it. With under two on screen,
+        // the group's average step.
+        let crowded = |g: &crate::dsp::call_detect::DetectionRun| {
+            if g.calls.len() < 2 {
+                return false;
+            }
+            let mut steps: Vec<f64> = g
+                .calls
+                .iter()
+                .filter_map(|&i| calls.get(i))
+                .filter(|c| c.end_s >= start_time && c.start_s <= end_time)
+                .map(|c| c.start_s)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .collect();
+            let step = if steps.is_empty() {
+                (g.end_s - g.start_s) / (g.calls.len() as f64 - 1.0)
+            } else {
+                let mid = steps.len() / 2;
+                *steps.select_nth_unstable_by(mid, f64::total_cmp).1
+            };
+            let limit = if g.kind == CallKind::Bat {
+                CROWDED_SPACING_PX
+            } else {
+                NOISE_CROWDED_SPACING_PX
+            };
+            step * px_per_sec < limit
+        };
+        let mut hide = |members: &[usize]| {
+            for &i in members {
+                if let Some(h) = in_group_box.get_mut(i) {
+                    *h = true;
+                }
+            }
+        };
+        ctx.set_font("11px sans-serif");
+        let group_box = |t0: f64, t1: f64, f0: f32, f1: f32, style: Option<(&str, &str)>, label: Option<String>| {
+            if t1 < start_time || t0 > end_time {
+                return;
+            }
+            // Past the canvas edges, so a box that runs off screen has no
+            // side line there.
+            let x0 = x_of(t0).max(-4.0);
+            let x1 = x_of(t1).min(canvas_width + 4.0).max(x0 + MIN_BOX_PX);
+            let (y0, y1) = (y_of(f1), y_of(f0));
+            if y1 <= y0 {
+                return;
+            }
+            let class = if style.is_some() { BoxClass::Animal } else { BoxClass::Noise };
+            if let Some((_, fill)) = style {
+                ctx.set_fill_style_str(fill);
+                ctx.fill_rect(x0, y0, x1 - x0, y1 - y0);
+                let _ = ctx.set_line_dash(&no_dashes);
+                ctx.set_stroke_style_str("rgba(0, 0, 0, 0.6)");
+                ctx.set_line_width(3.0);
+                ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
+            }
+            bc::set_dash(ctx, class);
+            ctx.set_stroke_style_str(style.map_or(bc::NOISE_STROKE, |s| s.0));
+            ctx.set_line_width(1.25);
+            ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
+            let _ = ctx.set_line_dash(&no_dashes);
+            let Some(label) = label else {
+                return;
+            };
+            let w = ctx.measure_text(&label).map_or(0.0, |m| m.width());
+            let lx = x0.max(0.0);
+            if w + 6.0 <= x1.min(canvas_width) - lx {
+                // Under the species strip and the train line along the top.
+                let ly = (y0 - 1.0).max(32.0);
+                ctx.set_fill_style_str(BIRD_BOX_LABEL_BG);
+                ctx.fill_rect(lx, ly - 13.0, w + 6.0, 13.0);
+                ctx.set_fill_style_str(style.map_or(bc::NOISE_LABEL, |s| s.0));
+                let _ = ctx.fill_text(&label, lx + 3.0, ly - 1.0);
+            }
+        };
+        for g in groups {
+            if g.end_s < start_time || g.start_s > end_time || !crowded(g) {
+                continue;
+            }
+            hide(&g.calls);
+            let n = g.calls.len();
+            let (style, label) = if g.kind == CallKind::Bat {
+                // Mostly inside a modulated carrier: noise, and the
+                // carrier's own box names it.
+                let forced = g
+                    .calls
+                    .iter()
+                    .filter(|&&i| as_noise.get(i).copied().unwrap_or(false))
+                    .count();
+                if forced * 2 > n {
+                    (None, None)
+                } else {
+                    let mid = 0.5 * (g.start_s + g.end_s);
+                    let style = species_windows.map_or((bc::ANIMAL_STROKE, bc::ANIMAL_FILL), |ws| {
+                        ws.iter()
+                            .find(|w| w.start_s <= mid && mid < w.end_s)
+                            .map_or(UNLABELLED_CALL, |w| species_colour(w.slot))
+                    });
+                    (Some(style), Some(format!("Bat calls ({n})")))
+                }
+            } else {
+                let kind = crate::call_annotations::kind_label(g.kind);
+                (None, Some(format!("{kind} ({n})")))
+            };
+            group_box(g.start_s, g.end_s, g.min_freq_hz, g.max_freq_hz, style, label);
+        }
+    }
+
+    ctx.set_font("9px sans-serif");
     for (i, call) in calls.iter().enumerate() {
         if call.end_s < start_time || call.start_s > end_time {
             continue;
         }
         let is_hovered = hovered_index == Some(i);
         if only_hovered && !is_hovered {
+            continue;
+        }
+        if in_group_box[i] && !is_hovered && selected_index != Some(i) {
             continue;
         }
         let x0 = x_of(call.start_s).max(0.0);

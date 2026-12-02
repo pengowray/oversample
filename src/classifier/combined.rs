@@ -262,6 +262,25 @@ pub fn calls_in_modulated(state: AppState, file: u64) -> Vec<bool> {
     })
 }
 
+/// The call detector's detections grouped for drawing as one box per group
+/// when their own boxes would crowd (`overlays::draw_calls`): noise
+/// detections in runs of one kind, with the gap and frequency step that
+/// group bat calls into trains, and bat calls by overlapping trains
+/// (`oversample_core::dsp::call_detect::runs`). Reactive.
+pub fn box_groups(state: AppState) -> Vec<crate::dsp::call_detect::DetectionRun> {
+    use crate::dsp::call_detect::{
+        classify::DEFAULT_TRAIN_FREQ_HZ, group_bat_calls, group_runs, trains::DEFAULT_MAX_GAP_S,
+    };
+    state.call_detection.detected().with(|calls| {
+        let mut out = group_runs(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ);
+        state
+            .call_detection
+            .trains()
+            .with(|trains| out.extend(group_bat_calls(calls, trains)));
+        out
+    })
+}
+
 /// One box the combined scan found, as it is added as an annotation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoundBox {
@@ -283,6 +302,9 @@ pub struct FoundBox {
 /// detector runs ([`detector_runs`]). Reactive.
 pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
     use crate::canvas::box_class::{call_class, BoxClass};
+    use crate::dsp::call_detect::{
+        classify::DEFAULT_TRAIN_FREQ_HZ, group_runs, trains::DEFAULT_MAX_GAP_S,
+    };
     let mut out = Vec::new();
     for b in super::boxes::drawn(state).iter() {
         let score = b
@@ -357,8 +379,20 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
                         class: BoxClass::Animal,
                     });
                 }
+                // The other detections: one box per run.
+                for r in group_runs(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ) {
+                    out.push(FoundBox {
+                        t0: r.start_s,
+                        t1: r.end_s,
+                        f0: r.min_freq_hz as f64,
+                        f1: r.max_freq_hz as f64,
+                        label: crate::call_annotations::kind_label(r.kind).to_string(),
+                        scientific: None,
+                        class: BoxClass::Noise,
+                    });
+                }
                 for (i, c) in calls.iter().enumerate() {
-                    if in_train[i] {
+                    if in_train[i] || call_class(c.kind) != BoxClass::Animal {
                         continue;
                     }
                     let (label, class) = if is_digital(i) {

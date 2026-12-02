@@ -405,6 +405,12 @@ pub fn Spectrogram() -> impl IntoView {
             .map(|f| crate::classifier::combined::calls_in_modulated(state, f))
             .unwrap_or_default()
     });
+    // Birds and bats: the detector's detections in groups, so a crowded
+    // group is drawn as one box.
+    let box_groups = Memo::new(move |_| {
+        (state.call_detection.method().get() == crate::state::DetectionMethod::Combined)
+            .then(|| crate::classifier::combined::box_groups(state))
+    });
     // Birds and bats' other boxes: wind and handling noise.
     let labelled_boxes = Memo::new(move |_| {
         if state.call_detection.method().get() != crate::state::DetectionMethod::Combined {
@@ -470,6 +476,7 @@ pub fn Spectrogram() -> impl IntoView {
             // Detected calls are drawn by reference below; only subscribe here.
             state.call_detection.detected().with(|_| ());
             state.call_detection.trains().with(|_| ());
+            box_groups.track();
             let selected_detection = state.call_detection.selected_index().get();
             let hovered_detection = state.call_detection.hovered_index().get();
             // The method picked in the Call detection tab decides which
@@ -1299,6 +1306,7 @@ pub fn Spectrogram() -> impl IntoView {
                                 !detection_overlay,
                                 detection_method == crate::state::DetectionMethod::Combined,
                                 &calls_as_noise.read_untracked(),
+                                box_groups.read_untracked().as_deref(),
                                 min_freq,
                                 max_freq,
                                 scroll,

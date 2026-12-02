@@ -23,6 +23,7 @@
 pub mod classify;
 pub mod content_top;
 pub mod detector;
+pub mod runs;
 pub mod scan;
 pub mod spectrum;
 pub mod trains;
@@ -37,6 +38,7 @@ pub use scan::{
     scan_calls, CallScanParams, CallScanResult, CallScanner, ContourPoint, DetectedCall,
 };
 pub use spectrum::{Column, SpectrumAnalyzer};
+pub use runs::{group_bat_calls, group_runs, DetectionRun};
 pub use trains::{group_trains, CallTrain, TrainParams};
 
 /// Names this detector and its settings in annotations it makes
