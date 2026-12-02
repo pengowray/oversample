@@ -40,11 +40,12 @@ const qualityTags = [
 /**
  * Signs in as an admin. `review` false answers the review lists with 404; `dismiss`
  * false answers Remove from list and Undo as a server without those routes (a 404 with
- * no JSON error); `quality` false answers the quality tags the same way. xc:200050
- * starts hidden; it and the two listed Blackbird recordings are Common Blackbird.
- * Returns the ids asked for in each quality request.
+ * no JSON error); `quality` false answers the quality tags the same way, and `tags`
+ * are the measurements it sends. xc:200050 starts hidden; it and the two listed
+ * Blackbird recordings are Common Blackbird. Returns the ids asked for in each quality
+ * request.
  */
-async function setup(page: Page, review: boolean, dismiss = true, quality = true) {
+async function setup(page: Page, review: boolean, dismiss = true, quality = true, tags = qualityTags) {
   const qualityAsked: string[][] = [];
   await mockServer(page, new MockDrive());
   const hidden = new Map<string, object>([
@@ -53,7 +54,8 @@ async function setup(page: Page, review: boolean, dismiss = true, quality = true
   const dismissed = new Set<string>();
   const talking = [rec(0, { speech: 0.9 }), rec(1, { speech: 0.42 })];
   const silent = [rec(2, { level: "none" }), rec(3, { level: "quiet" })];
-  const listed = [rec(10, { place: "Riverside" }), rec(11, { place: "Garden" })];
+  const by = { recordist: "Stanislas Wroza", licence: "//creativecommons.org/licenses/by-nc-sa/4.0/" };
+  const listed = [rec(10, { place: "Riverside", ...by }), rec(11, { place: "Garden", ...by })];
   // xc:200051 is another species, so it never shows under Common Blackbird.
   hidden.set("xc:200051", rec(51, { gen: "Erithacus", sp: "rubecula", en: "European Robin", hidden_at: 1764547200 }));
   const all = () => [...listed, ...talking, ...silent, rec(50, { place: "Old quarry" })];
@@ -95,7 +97,7 @@ async function setup(page: Page, review: boolean, dismiss = true, quality = true
       const ids = (url.searchParams.get("ids") ?? "").split(",");
       qualityAsked.push(ids);
       if (!quality) return route.fulfill({ status: 404, body: "" });
-      return json(route, { items: qualityTags.filter((t) => ids.includes(t.id)) });
+      return json(route, { items: tags.filter((t) => ids.includes(t.id)) });
     }
     if (url.pathname.endsWith("/admin/review")) {
       if (!review) return route.fulfill({ status: 404, body: "Not Found" });
@@ -293,4 +295,71 @@ test("no quality request for a signed-out user", async ({ page }) => {
   await page.waitForTimeout(1000);
   await expect(page.locator(".find-quality")).toHaveCount(0);
   expect(asked.filter((p) => p.endsWith("/admin/quality"))).toEqual([]);
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  /** A five-problem Worse tag and a one-problem one, on the two listed rows. */
+  const phoneTags = [
+    { id: "xc:200010", tier: "worse", reasons: ["wind", "handling", "clipped", "low_bit_rate", "low_sample_rate"], format: "mp3", lossless: false, sample_rate: 22050, kbps: 48.0, wsnr_db: 31.2, wind_share: 0.67, handling_share: 0.31, clipped: true },
+    { id: "xc:200011", tier: "worse", reasons: ["clipped"], format: "mp3", lossless: false, sample_rate: 44100, kbps: 128.0, wsnr_db: 31.2, wind_share: 0.0, handling_share: 0.0, clipped: true },
+  ];
+
+  async function blackbirdRows(page: Page, quality: boolean) {
+    await setup(page, true, true, quality, phoneTags);
+    await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+    const rows = page.locator(".find-rec-row");
+    await expect(rows).toHaveCount(2);
+    if (quality) await expect(page.locator(".find-quality-short")).toHaveCount(2);
+    return rows;
+  }
+
+  const heights = (rows: ReturnType<Page["locator"]>) =>
+    rows.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+
+  /** The vertical middle of an element, to check two are on one line. */
+  async function middle(el: ReturnType<Page["locator"]>) {
+    const b = (await el.boundingBox())!;
+    return b.y + b.height / 2;
+  }
+
+  test("a short tag keeps each row's height, and a tap shows the whole tag", async ({ page, browser }) => {
+    // The same rows with no tag, for their height.
+    const plain = await browser.newPage({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+    const before = await heights(await blackbirdRows(plain, false));
+    await plain.close();
+
+    const rows = await blackbirdRows(page, true);
+    expect(await heights(rows)).toEqual(before);
+
+    const five = rows.nth(0).locator(".find-quality-short");
+    await expect(five).toHaveText("Worse: wind noise 67% +4");
+    await expect(rows.nth(1).locator(".find-quality-short")).toHaveText("Worse: clipped");
+    await expect(rows.nth(0).locator(".find-quality")).toBeHidden();
+    for (const i of [0, 1]) {
+      const row = rows.nth(i);
+      const hide = button(row, "Hide from search");
+      // On the tag's line, after it, with nothing overlapping.
+      expect(Math.abs((await middle(hide)) - (await middle(row.locator(".find-quality-short"))))).toBeLessThan(2);
+      const who = (await row.locator(".find-rec-who").boundingBox())!;
+      const tag = (await row.locator(".find-quality-short").boundingBox())!;
+      const hb = (await hide.boundingBox())!;
+      expect(who.x + who.width).toBeLessThanOrEqual(tag.x);
+      expect(tag.x + tag.width).toBeLessThanOrEqual(hb.x);
+    }
+
+    // A tap shows every problem on a line under the row's second line; the tapped tag
+    // and Hide from search stay where they were.
+    const hideBox = await button(rows.nth(0), "Hide from search").boundingBox();
+    await five.tap();
+    const full = rows.nth(0).locator(".find-quality");
+    await expect(full).toBeVisible();
+    await expect(full).toHaveText("Worse: wind noise 67%, handling noise 31%, clipped, MP3 48 kbps, 22.1 kHz");
+    await expect(five).toHaveAttribute("aria-expanded", "true");
+    expect(await button(rows.nth(0), "Hide from search").boundingBox()).toEqual(hideBox);
+    await five.tap();
+    await expect(full).toBeHidden();
+    expect(await heights(rows)).toEqual(before);
+  });
 });

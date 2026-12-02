@@ -263,10 +263,10 @@ fn reason_text(t: &QualityTag, key: &str) -> Option<String> {
 }
 
 /// The tag's tier word ([`TIER_BETTER`], [`TIER_WORSE`] or None) and its facts:
-/// - Better: the file facts that earned it ("WAV, 384 kHz", "FLAC, wSNR 52 dB").
-/// - Worse: each problem ("wind noise 67%, clipped, MP3 48 kbps, 44.1 kHz").
-/// - Normal: the file ("M4A 72 kbps, wSNR 34 dB").
-pub(super) fn quality_tag_text(t: &QualityTag) -> (Option<&'static str>, String) {
+/// - Better: the file facts that earned it ("WAV", "384 kHz"; "FLAC", "wSNR 52 dB").
+/// - Worse: each problem ("wind noise 67%", "clipped", "MP3 48 kbps", "44.1 kHz").
+/// - Normal: the file ("M4A 72 kbps", "wSNR 34 dB").
+pub(super) fn quality_tag_parts(t: &QualityTag) -> (Option<&'static str>, Vec<String>) {
     match t.tier.as_str() {
         "better" => {
             // Other animals: the wSNR earned it, so it replaces the sample rate.
@@ -276,14 +276,30 @@ pub(super) fn quality_tag_text(t: &QualityTag) -> (Option<&'static str>, String)
             } else {
                 file_facts(t, false)
             };
-            (Some(TIER_BETTER), facts.join(", "))
+            (Some(TIER_BETTER), facts)
         }
         "worse" => {
-            let facts: Vec<String> = t.reasons.iter().filter_map(|r| reason_text(t, r)).collect();
-            (Some(TIER_WORSE), facts.join(", "))
+            let facts = t.reasons.iter().filter_map(|r| reason_text(t, r)).collect();
+            (Some(TIER_WORSE), facts)
         }
-        _ => (None, file_facts(t, true).join(", ")),
+        _ => (None, file_facts(t, true)),
     }
+}
+
+/// The tag's tier word and its facts in one line: "wind noise 67%, clipped".
+pub(super) fn quality_tag_text(t: &QualityTag) -> (Option<&'static str>, String) {
+    let (tier, facts) = quality_tag_parts(t);
+    (tier, facts.join(", "))
+}
+
+/// The tag on a phone, where the whole tag would push "Hide from search" onto a line of
+/// its own: the first fact, and for Better and Worse how many more there are
+/// ("wind noise 67%", Some("+3")). A Normal row shows its first fact only.
+pub(super) fn quality_tag_short(t: &QualityTag) -> (Option<&'static str>, String, Option<String>) {
+    let (tier, facts) = quality_tag_parts(t);
+    let first = facts.first().cloned().unwrap_or_default();
+    let more = (tier.is_some() && facts.len() > 1).then(|| format!("+{}", facts.len() - 1));
+    (tier, first, more)
 }
 
 /// The tag's tooltip: every measurement, then what the tier did to the order.
@@ -736,6 +752,22 @@ mod tests {
             "lossless": true, "sample_rate": 96000}),
         );
         assert_eq!(shown(&normal_bat), "WAV, 96 kHz");
+
+        // Phones: the first fact, and a count of the rest after a tier word.
+        let short = |t: &QualityTag| {
+            let (tier, first, more) = quality_tag_short(t);
+            let s = [tier.map(str::to_string), Some(first), more]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            nb(&s)
+        };
+        assert_eq!(short(&worse), "Worse: wind noise 67% +3");
+        assert_eq!(short(&better_bat), "Better: WAV +1");
+        let clipped = tag(serde_json::json!({"id": "g", "tier": "worse", "reasons": ["clipped"]}));
+        assert_eq!(short(&clipped), "Worse: clipped");
+        assert_eq!(short(&normal), "M4A 72 kbps");
     }
 
     #[test]

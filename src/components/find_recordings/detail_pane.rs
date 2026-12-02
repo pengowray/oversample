@@ -182,6 +182,8 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let source = search::source_label(&item.source).to_string();
         let source_tip = source.clone();
         let detail = recordist_and_licence(&item);
+        // An admin's phone cuts it to make room for the quality tag (style.css).
+        let detail_title = detail.clone();
         // Under Soundscapes, a recording filed under a plant or a fungus shows that name
         // on a line above its row; Xeno-canto's own soundscapes have no name to show.
         let named = !show_species
@@ -244,7 +246,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     </button>
                 </span>
                 <span class="find-rec-detail">
-                    <span>{detail}</span>
+                    <span class="find-rec-who" title=detail_title>{detail}</span>
                     {admin::quality_tag(find, item.id.clone())}
                     {admin_action}
                 </span>

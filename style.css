@@ -8880,6 +8880,71 @@ button.toolbar-overflow-btn {
     cursor: help;
 }
 
+/* Phones only (below): the tag cut to the tier word and its first fact, with a count
+   of the rest ("Worse: wind noise 67% +3"), so the row keeps the height it had
+   before the tag. A text button in the line's grey; a tap shows the whole tag under
+   the line, since a tooltip never shows on a touch screen. An invisible strip above
+   and below makes it 24 px tall to a finger (as .badge-btn) without making the line
+   taller: a hidden row's line has no 24 px "Hide from search" to sit beside. */
+.find-quality-short {
+    display: none;
+    position: relative;
+    align-items: center;
+    padding: 0 2px;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.find-quality-short::before {
+    content: "";
+    position: absolute;
+    inset: -5px -2px;
+}
+
+/* The count of facts left out is a grey box, as the app's other buttons
+   (.badge-btn), so "+3" reads as a control and not as part of "67%". */
+.find-quality-more {
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.13);
+    color: #e6e6e6;
+}
+
+@media (max-width: 760px) {
+    .find-quality-short {
+        display: inline-flex;
+    }
+
+    /* The whole tag, after a tap on the short one: on a line of its own under the
+       row's second line, so the tapped tag and "Hide from search" stay where they
+       were. */
+    .find-quality {
+        display: none;
+    }
+
+    .find-quality.open {
+        display: block;
+        order: 1;
+        flex-basis: 100%;
+        cursor: auto;
+    }
+
+    /* On a row with a tag, the recordist and licence take the room the tag and
+       "Hide from search" leave, cut with an ellipsis, instead of pushing them onto
+       a line of their own. Rows without a tag are as before. */
+    .find-rec-detail:has(.find-quality-short) > .find-rec-who {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+
 .find-tier-worse {
     color: #fc8;
 }

@@ -340,10 +340,17 @@ impl Find {
 /// recordist and licence, once the server has sent it: "Better: WAV, 384 kHz",
 /// "Worse: wind noise 67%, clipped", or for a Normal row the file only. The tooltip
 /// has every measurement. Nothing for a recording that was not measured.
+///
+/// On a phone the whole tag would push "Hide from search" onto a line of its own, so a
+/// button shows the tier word and the first fact, with how many more there are
+/// ("Worse: wind noise 67% +3"); a tap on it shows the whole tag on a line under the
+/// row's second line (style.css).
 pub(super) fn quality_tag(f: Find, id: String) -> impl IntoView {
     let Find {
         admin, quality_rev, ..
     } = f;
+    // Outside the closure below, which runs again each time tags arrive.
+    let open = RwSignal::new(false);
     move || {
         if !admin.get() {
             return None;
@@ -351,12 +358,28 @@ pub(super) fn quality_tag(f: Find, id: String) -> impl IntoView {
         quality_rev.track();
         let t = quality_of(&id)?;
         let (tier, facts) = quality_tag_text(&t);
+        let (_, first, more) = quality_tag_short(&t);
         let class = match t.tier.as_str() {
             "better" => "find-tier find-tier-better",
             _ => "find-tier find-tier-worse",
         };
+        let tip = quality_tip(&t);
         Some(view! {
-            <span class="find-quality" title=quality_tip(&t)>
+            <button
+                type="button"
+                class="find-quality-short"
+                title=tip.clone()
+                aria-expanded=move || if open.get() { "true" } else { "false" }
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                // One span, so the spaces stay: the button is a flex box.
+                <span>
+                    {tier.map(|w| view! { <span class=class>{w}</span>" " })}
+                    {first}
+                    {more.map(|m| view! { " "<span class="find-quality-more">{m}</span> })}
+                </span>
+            </button>
+            <span class="find-quality" class:open=move || open.get() title=tip>
                 {tier.map(|w| view! { <span class=class>{w}</span>" " })}
                 {facts}
             </span>
