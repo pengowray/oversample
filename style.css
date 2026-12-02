@@ -1002,19 +1002,32 @@ details.da-row > summary:focus-visible {
     border-collapse: collapse;
     font-size: 12px;
     color: #ddd;
-    /* Fixed column widths, so the value column stays put when the numbers
-       change (auto layout moved it with each file's widest value). 38% fits
-       "−10 dB/octave" in the default 220 px sidebar. */
+}
+/* Name and value only. Values are right-aligned at the panel's edge, so
+   they stay put when the numbers change; auto layout gives the names the
+   room they need, and they wrap only in a sidebar narrower than the
+   default. */
+.voice-table th[scope="row"] {
+    width: 100%;
+}
+/* Formant, frequency, bandwidth: fixed columns, so the frequency column
+   stays put from file to file. */
+.voice-table.voice-formants {
     table-layout: fixed;
+    margin-top: 4px;
+    margin-bottom: 8px;
 }
-.voice-table col.voice-col-name {
+.voice-table.voice-formants th[scope="row"] {
+    width: auto;
+}
+.voice-table col.voice-col-formant {
+    width: 30%;
+}
+.voice-table col.voice-col-freq {
     width: 38%;
 }
-.voice-table col.voice-col-value {
-    width: 38%;
-}
-.voice-table col.voice-col-second {
-    width: 24%;
+.voice-table col.voice-col-bandwidth {
+    width: 32%;
 }
 .voice-table th,
 .voice-table td {
@@ -1058,12 +1071,6 @@ details.da-row > summary:focus-visible {
     border-radius: 50%;
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
     vertical-align: 1px;
-}
-/* Space after the last formant row, so the rows below are not read as
-   formants. */
-.voice-table .voice-gap td {
-    height: 8px;
-    padding: 0;
 }
 .voice-table .voice-subhead th.voice-num {
     text-align: right;
