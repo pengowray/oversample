@@ -8881,8 +8881,7 @@ button.toolbar-overflow-btn {
 }
 
 /* Phones only (below): the tag cut to the tier word and its first fact, with a count
-   of the rest ("Worse: wind noise 67% +3"), so the row keeps the height it had
-   before the tag. A text button in the line's grey; a tap shows the whole tag under
+   of the rest ("Worse: wind noise 67% +3"), so the row grows by one line at most. A text button in the line's grey; a tap shows the whole tag under
    the line, since a tooltip never shows on a touch screen. An invisible strip above
    and below makes it 24 px tall to a finger (as .badge-btn) without making the line
    taller: a hidden row's line has no 24 px "Hide from search" to sit beside. */
@@ -8931,17 +8930,6 @@ button.toolbar-overflow-btn {
         order: 1;
         flex-basis: 100%;
         cursor: auto;
-    }
-
-    /* On a row with a tag, the recordist and licence take the room the tag and
-       "Hide from search" leave, cut with an ellipsis, instead of pushing them onto
-       a line of their own. Rows without a tag are as before. */
-    .find-rec-detail:has(.find-quality-short) > .find-rec-who {
-        flex: 1 1 0;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
     }
 }
 
