@@ -17,5 +17,6 @@ pub mod tile_blit;
 pub mod tile_cache;
 pub mod tile_scheduler;
 pub mod time_markers;
+pub mod voice_marks;
 pub mod wave_cells;
 pub mod waveform_renderer;

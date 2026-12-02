@@ -48,6 +48,7 @@ pub mod test_hook;
 pub mod timeline;
 pub mod types;
 pub mod viewport;
+pub mod voice;
 pub mod web_util;
 pub mod wikimedia;
 pub mod xc_client;

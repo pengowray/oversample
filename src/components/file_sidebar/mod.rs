@@ -21,6 +21,7 @@ mod rate_notes_view;
 pub mod settings_panel;
 mod stereo_image_panel;
 pub(crate) mod streaming_load;
+mod voice_panel;
 mod suggestions;
 pub(crate) mod xc_annotation_export;
 
@@ -49,6 +50,7 @@ use project_panel::ProjectPanel;
 pub(crate) use psd_panel::PsdPanel;
 pub(crate) use stereo_image_panel::StereoImagePanel;
 pub(crate) use settings_panel::{run_resonator_bench, SelectionPanel};
+pub(crate) use voice_panel::VoicePanel;
 
 fn copy_to_clipboard(text: &str) {
     if let Some(window) = web_sys::window() {

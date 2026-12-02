@@ -497,6 +497,13 @@ pub fn Spectrogram() -> impl IntoView {
                 .scanned()
                 .with(|s| s.as_ref().map(|(id, _)| *id));
             let annotate_preview = state.call_detection.preview().get();
+            // The Voice tab's marks: changes only when a measurement finishes.
+            let voice_marks = state
+                .voice
+                .show_on_spectrogram()
+                .get()
+                .then(|| state.voice.result().get())
+                .flatten();
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
             // the XForm toggle reuses the Spectrogram menu's intensity sliders.
@@ -1362,6 +1369,33 @@ pub fn Spectrogram() -> impl IntoView {
                             );
                         }
                     }
+                }
+
+                // Voice tab: pitch line and formant dots. Measured on the
+                // original audio, so left off when XForm or decimation
+                // changes the picture, as the Reassignment line is.
+                if let Some(result) = voice_marks.as_ref().filter(|r| {
+                    timeline.is_none()
+                        && !waterfall_active
+                        && !xform_on
+                        && decim_effective == 0
+                        && Some(r.request.file_id) == state.current_file_id()
+                        && idx.and_then(|i| files.get(i)).map(|f| f.audio.sample_rate)
+                            == Some(r.request.rate)
+                }) {
+                    crate::canvas::voice_marks::draw_voice_marks(
+                        &ctx,
+                        result,
+                        &crate::canvas::voice_marks::MarksView {
+                            scroll_s: scroll,
+                            px_per_sec: zoom / time_res,
+                            min_freq,
+                            max_freq,
+                            width: display_w as f64,
+                            height: display_h as f64,
+                            axis_width: if show_freq_axis { LABEL_AREA_WIDTH } else { 0.0 },
+                        },
+                    );
                 }
 
                 // Notch filter band markers

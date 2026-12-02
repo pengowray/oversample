@@ -670,6 +670,7 @@ pub enum RightSidebarTab {
     Export,
     Psd,
     StereoImage,
+    Voice,
     Analysis,
     Harmonics,
     CallDetection,
@@ -685,6 +686,7 @@ impl RightSidebarTab {
             Self::Export => "Export",
             Self::Psd => "Power spectrum",
             Self::StereoImage => "Stereo image",
+            Self::Voice => "Voice (beta)",
             Self::Analysis => "Data analysis",
             Self::Harmonics => "Harmonics (beta)",
             Self::CallDetection => "Call detection",
@@ -699,6 +701,7 @@ impl RightSidebarTab {
         Self::Selection,
         Self::Psd,
         Self::StereoImage,
+        Self::Voice,
         Self::CallDetection,
         Self::Analysis,
         Self::Harmonics,
@@ -2079,6 +2082,40 @@ pub struct PsdState {
     pub hover_freqs: Vec<(f64, String, String)>,
 }
 
+/// The Voice tab and its marks over the spectrogram (`crate::voice`). The
+/// measurement runs from an Effect in `crate::voice::install`, so the marks
+/// stay up to date while another tab is shown.
+#[derive(Clone, Debug, Store)]
+pub struct VoiceState {
+    /// "Show on spectrogram". Lasts for the session.
+    pub show_on_spectrogram: bool,
+    /// "Formants up to". Lasts for the session.
+    pub ceiling: crate::voice::VoiceCeiling,
+    /// Set when the Voice tab is first shown. Until then nothing is
+    /// measured, even with "Show on spectrogram" on.
+    pub used: bool,
+    /// The latest finished measurement. Cleared when the current file
+    /// changes.
+    pub result: Option<std::sync::Arc<crate::voice::VoiceResult>>,
+    /// Share of the measurement done, 0 to 1, while one runs.
+    pub progress: Option<f32>,
+    /// Why the current stretch was not measured, when it was not.
+    pub not_measured: Option<crate::voice::NotMeasured>,
+}
+
+impl Default for VoiceState {
+    fn default() -> Self {
+        Self {
+            show_on_spectrogram: true,
+            ceiling: crate::voice::VoiceCeiling::default(),
+            used: false,
+            result: None,
+            progress: None,
+            not_measured: None,
+        }
+    }
+}
+
 /// Project (.batproj) state.
 #[derive(Clone, Debug, Store)]
 pub struct ProjectState {
@@ -2413,6 +2450,7 @@ pub mod store_fields {
     // Its own line, so adding it did not reflow the list above.
     pub use super::ClassifierStateStoreFields;
     pub use super::DriveStateStoreFields;
+    pub use super::VoiceStateStoreFields;
 }
 
 /// Microphone capture + recording lifecycle (independent listen + record).
@@ -2915,6 +2953,8 @@ pub struct AppState {
     pub project: Store<ProjectState>,
     /// Google Drive copies of annotation and project files.
     pub drive: Store<DriveState>,
+    /// Voice tab: settings and the latest measurement.
+    pub voice: Store<VoiceState>,
     /// Timeline / multi-file selection state.
     pub timeline: Store<TimelineState>,
     /// Bat Book reference subsystem state.
@@ -3339,6 +3379,7 @@ impl AppState {
 
             classifier: Store::new(ClassifierState::default()),
             drive: Store::new(DriveState::default()),
+            voice: Store::new(VoiceState::default()),
 
             annotations: Store::new(AnnotationsState {
                 store: AnnotationStore::default(),

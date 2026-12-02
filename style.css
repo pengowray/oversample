@@ -936,6 +936,133 @@ details.da-row > summary:focus-visible {
     background: #2fb4e9;
 }
 
+/* Voice tab. */
+.voice-caption {
+    padding: 2px 12px 0;
+    min-height: 16px;
+    font-size: 11px;
+    color: #999;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Always takes its 2px, so nothing moves when a measurement starts. */
+.voice-progress {
+    height: 2px;
+    margin: 2px 12px 4px;
+    background: transparent;
+    overflow: hidden;
+}
+.voice-progress.active {
+    background: #2a2a2a;
+}
+.voice-progress-fill {
+    height: 100%;
+    background: #2fb4e9;
+}
+.voice-progress:not(.active) .voice-progress-fill {
+    display: none;
+}
+
+.voice-check-row {
+    cursor: pointer;
+}
+
+/* "Formants up to" sits above its select: the option labels are long. */
+.voice-setting {
+    padding: 4px 16px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.voice-setting .voice-select {
+    max-width: none;
+    width: 100%;
+    min-height: 24px;
+}
+.voice-hint {
+    font-size: 11px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Keeps its line when empty, so the table does not move when the line
+   appears. */
+.voice-message {
+    min-height: 16px;
+    /* 11px: in line with the table's row names. */
+    padding: 4px 11px 2px;
+    font-size: 11px;
+    color: #ccc;
+}
+
+.voice-table {
+    width: calc(100% - 16px);
+    margin: 0 8px;
+    border-collapse: collapse;
+    font-size: 12px;
+    color: #ddd;
+    /* Fixed column widths, so the value column stays put when the numbers
+       change (auto layout moved it with each file's widest value). 38% fits
+       "−10 dB/octave" in the default 220 px sidebar. */
+    table-layout: fixed;
+}
+.voice-table col.voice-col-name {
+    width: 38%;
+}
+.voice-table col.voice-col-value {
+    width: 38%;
+}
+.voice-table col.voice-col-second {
+    width: 24%;
+}
+.voice-table th,
+.voice-table td {
+    padding: 3px 3px;
+    vertical-align: baseline;
+}
+.voice-table th[scope="row"] {
+    text-align: left;
+    font-weight: normal;
+    color: #aaa;
+}
+.voice-table .voice-num {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+/* The second values ("65 to 125 Hz", bandwidths) may wrap between words in
+   a narrow sidebar; each number keeps its unit. */
+.voice-table .voice-num.voice-second {
+    white-space: normal;
+    color: #bbb;
+}
+.voice-table .voice-missing {
+    color: #999;
+    font-style: italic;
+}
+.voice-table .voice-subhead th {
+    padding-top: 8px;
+    font-size: 10px;
+    font-weight: normal;
+    color: #999;
+    text-align: left;
+}
+.voice-table .voice-subhead th.voice-num {
+    text-align: right;
+}
+
+.voice-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 8px 12px;
+}
+.voice-actions .copy-report-btn {
+    min-height: 24px;
+    /* #aaa: 5.9:1 on the button's #2a2a2a (the shared #888 is 4.05:1). */
+    color: #aaa;
+}
+
 .psd-peak-table {
     width: 100%;
     border-collapse: collapse;
