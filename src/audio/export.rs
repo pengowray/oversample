@@ -434,6 +434,7 @@ fn encode_region(
     params: &PlaybackParams,
     source_filename: &str,
     source_guano: Option<&crate::audio::guano::GuanoMetadata>,
+    loc_position: Option<&str>,
     bits: u16,
     is_float: bool,
     normalize: bool,
@@ -453,7 +454,14 @@ fn encode_region(
         is_float,
     );
 
-    let guano = build_export_guano(output_rate, frames, params, source_filename, source_guano);
+    let guano = build_export_guano(
+        output_rate,
+        frames,
+        params,
+        source_filename,
+        source_guano,
+        loc_position,
+    );
     crate::audio::guano::append_guano_chunk(&mut wav_data, &guano.to_text());
 
     wav_data
@@ -700,7 +708,29 @@ fn short_path(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
-/// Build GUANO metadata for an exported WAV file.
+/// The value an export writes as GUANO `Loc Position` ("59.007432 27.243728"):
+/// the position in the file's own metadata, whichever key it was read from
+/// (GUANO `Loc Position`, `Loc|Lat` with `Loc|Lon`, a vendor key such as
+/// `Anabat|Last Known Loc Position`, a `wamd` chunk's `GPS Position`, a D500X
+/// block's `LAT` and `LON`, an Anabat .zc header). `None` when the file has no
+/// position of its own. Coordinates from the website the file came from are
+/// not written: in the exported file they would read as the recorder's own
+/// position, and sites may round or move them.
+pub(crate) fn export_loc_position(file: &LoadedFile) -> Option<String> {
+    loc_position_value(&crate::recording_place::file_position(file)?)
+}
+
+fn loc_position_value(p: &crate::recording_place::FilePosition) -> Option<String> {
+    use crate::recording_place::PositionSource;
+    match p.source {
+        PositionSource::Recorder | PositionSource::TypedIn => Some(format!("{} {}", p.lat, p.lon)),
+        PositionSource::Site(_) => None,
+    }
+}
+
+/// Build GUANO metadata for an exported WAV file. `loc_position` is written as
+/// `Loc Position` ([`export_loc_position`]); the source's own `Loc Position` is
+/// not copied.
 ///
 /// Field ordering: GUANO|Version first, then standard fields, then Oversample-specific.
 /// For TE exports, Length is the "actual length" (WAV length / TE factor) per GUANO spec.
@@ -710,6 +740,7 @@ fn build_export_guano(
     params: &PlaybackParams,
     source_filename: &str,
     source_guano: Option<&crate::audio::guano::GuanoMetadata>,
+    loc_position: Option<&str>,
 ) -> crate::audio::guano::GuanoMetadata {
     use crate::audio::guano::GuanoMetadata;
     let version = env!("CARGO_PKG_VERSION");
@@ -761,11 +792,15 @@ fn build_export_guano(
 
     g.add("Original Filename", source_filename);
 
-    // Preserve location from source if present
+    // The position from any of the file's own metadata, then the source's
+    // elevation and accuracy.
+    if let Some(position) = loc_position {
+        g.add("Loc Position", position);
+    }
     if let Some(src) = source_guano {
         for (k, v) in &src.fields {
             match k.as_str() {
-                "Loc Position" | "Loc Elevation" | "Loc Accuracy" => {
+                "Loc Elevation" | "Loc Accuracy" => {
                     g.add(k, v);
                 }
                 _ => {}
@@ -1206,6 +1241,7 @@ pub fn export_selected(state: &AppState) {
                 &job.params,
                 &file.name,
                 file.audio.metadata.guano.as_ref(),
+                export_loc_position(&file).as_deref(),
                 bits,
                 is_float,
                 normalize,
@@ -1419,6 +1455,7 @@ async fn export_job_to_file(
         &job.params,
         &file.name,
         file.audio.metadata.guano.as_ref(),
+        export_loc_position(file).as_deref(),
     );
     let after = chunks_after_data(data_bytes, &guano.to_text());
     let header = header_bytes(&fmt, data_bytes, after.len() as u64);
@@ -1846,5 +1883,200 @@ mod tests {
     fn interleave_stereo() {
         let ch = vec![vec![1.0, 2.0], vec![-1.0, -2.0]];
         assert_eq!(interleave(ch), vec![1.0, -1.0, 2.0, -2.0]);
+    }
+
+    /// A 16-bit mono WAV at 256 kHz with these GUANO fields.
+    fn wav_with_guano(fields: &[(&str, &str)]) -> Vec<u8> {
+        let samples: Vec<f32> = (0..2560).map(|i| (i as f32 * 0.1).sin() * 0.3).collect();
+        let mut wav = encode_wav_at(&samples, 1, 256_000, 16, false);
+        if !fields.is_empty() {
+            let mut g = crate::audio::guano::GuanoMetadata::new();
+            g.add("GUANO|Version", "1.0");
+            for (k, v) in fields {
+                g.add(k, v);
+            }
+            crate::audio::guano::append_guano_chunk(&mut wav, &g.to_text());
+        }
+        wav
+    }
+
+    /// A file as the app holds it after opening `wav`.
+    fn opened(wav: &[u8], site: Option<crate::source_site::SiteMetadata>) -> LoadedFile {
+        let audio = crate::audio::loader::load_audio(wav).unwrap();
+        let spectrogram = crate::types::SpectrogramData {
+            columns: std::sync::Arc::new(Vec::new()),
+            total_columns: 0,
+            freq_resolution: 0.0,
+            time_resolution: 0.0,
+            max_freq: audio.sample_rate as f64 / 2.0,
+            sample_rate: audio.sample_rate,
+        };
+        LoadedFile {
+            id: 1,
+            name: "2022-09-17 22-59-30.wav".into(),
+            audio,
+            spectrogram,
+            preview: None,
+            overview_image: None,
+            site_metadata: site,
+            heterodyne_hint: None,
+            species_range: None,
+            xc_hashes: None,
+            is_demo: false,
+            is_recording: false,
+            is_live_listen: false,
+            settings: crate::state::FileSettings::default(),
+            add_order: 0,
+            last_modified_ms: None,
+            origin_clip: None,
+            identity: None,
+            file_handle: None,
+            cached_peak_db: None,
+            cached_full_peak_db: None,
+            read_only: false,
+            had_sidecar: false,
+            beside_only: false,
+            saved_hashes: None,
+            hash_source: None,
+            wav_markers: Vec::new(),
+            loading_id: None,
+            min_display_freq: None,
+            max_display_freq: None,
+            opened_time_expansion: None,
+            hfr_on_at_correction: None,
+        }
+    }
+
+    /// Exports the whole of `file` as the in-memory export does, unprocessed.
+    fn export_whole(file: &LoadedFile) -> Vec<u8> {
+        let params = PlaybackParams {
+            mode: PlaybackMode::Normal,
+            ps_factor: crate::dsp::pitch_shift::PitchFactor::down(1.0),
+            ..ps_params()
+        };
+        encode_region(
+            vec![file.audio.samples.to_vec()],
+            file.audio.sample_rate,
+            &params,
+            &file.name,
+            file.audio.metadata.guano.as_ref(),
+            export_loc_position(file).as_deref(),
+            16,
+            false,
+            false,
+        )
+    }
+
+    fn guano_values<'a>(file: &'a LoadedFile, key: &str) -> Vec<&'a str> {
+        file.audio
+            .metadata
+            .guano
+            .iter()
+            .flat_map(|g| &g.fields)
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    /// An Anabat Scout file (GBIF occurrence 4046029173) has its position only
+    /// under its own key. The export writes it as Loc Position, and opening the
+    /// export gives the same position.
+    #[test]
+    fn export_keeps_a_vendor_key_position() {
+        let file = opened(
+            &wav_with_guano(&[
+                ("Make", "Titley Scientific"),
+                ("Model", "Scout"),
+                ("Anabat|Last Known Loc Position", "59.007432 27.243728"),
+                ("Anabat|Last Known Loc Elevation", "39.1"),
+            ]),
+            None,
+        );
+        assert_eq!(
+            export_loc_position(&file).as_deref(),
+            Some("59.007432 27.243728")
+        );
+        let again = opened(&export_whole(&file), None);
+        assert_eq!(
+            guano_values(&again, "Loc Position"),
+            ["59.007432 27.243728"]
+        );
+        let p = crate::recording_place::file_position(&again).unwrap();
+        assert_eq!((p.lat, p.lon), (59.007432, 27.243728));
+        assert_eq!(p.key, "Loc Position");
+        // Other fields as before: Make and Model are kept, vendor keys are not.
+        assert_eq!(guano_values(&again, "Model"), ["Scout"]);
+        assert!(guano_values(&again, "Anabat|Last Known Loc Elevation").is_empty());
+    }
+
+    /// A Loc Position of 0 0 (no GPS fix) gives way to a vendor key, and the
+    /// export has one Loc Position. Elevation and accuracy are copied.
+    #[test]
+    fn export_replaces_a_no_fix_position() {
+        let file = opened(
+            &wav_with_guano(&[
+                ("Loc Position", "0 0"),
+                ("Loc Elevation", "12"),
+                ("Loc Accuracy", "5"),
+                ("Anabat|Last Known Loc Position", "-37.81 144.96"),
+            ]),
+            None,
+        );
+        let again = opened(&export_whole(&file), None);
+        assert_eq!(guano_values(&again, "Loc Position"), ["-37.81 144.96"]);
+        assert_eq!(guano_values(&again, "Loc Elevation"), ["12"]);
+        assert_eq!(guano_values(&again, "Loc Accuracy"), ["5"]);
+    }
+
+    /// Loc|Lat with Loc|Lon, and the standard key, come out as Loc Position.
+    #[test]
+    fn export_writes_other_guano_positions() {
+        let file = opened(
+            &wav_with_guano(&[("Loc|Lat", "51.5"), ("Loc|Lon", "-0.12")]),
+            None,
+        );
+        assert_eq!(export_loc_position(&file).as_deref(), Some("51.5 -0.12"));
+        let file = opened(&wav_with_guano(&[("Loc Position", "-33.86 151.21")]), None);
+        let again = opened(&export_whole(&file), None);
+        assert_eq!(guano_values(&again, "Loc Position"), ["-33.86 151.21"]);
+    }
+
+    /// No position is made up, and the source site's coordinates are not
+    /// written into the file.
+    #[test]
+    fn export_without_a_file_position() {
+        let file = opened(&wav_with_guano(&[("Make", "Pettersson")]), None);
+        assert_eq!(export_loc_position(&file), None);
+        let again = opened(&export_whole(&file), None);
+        assert!(guano_values(&again, "Loc Position").is_empty());
+
+        let site = crate::source_site::SiteMetadata::new(
+            crate::source_site::SourceSite::XenoCanto,
+            vec![("Coordinates".into(), "52.48, -1.9".into())],
+        );
+        let file = opened(&wav_with_guano(&[]), Some(site));
+        // The app places the file by the site's coordinates...
+        assert!(crate::recording_place::file_position(&file).is_some());
+        // ...but the export does not write them.
+        assert_eq!(export_loc_position(&file), None);
+        let again = opened(&export_whole(&file), None);
+        assert!(guano_values(&again, "Loc Position").is_empty());
+    }
+
+    /// The owner's Anabat Scout file, when it is present.
+    #[test]
+    fn export_keeps_the_anabat_scout_sample_position() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../batchi-extras/bat-sounds-misc/www.gbif.org-occurrence-4046029173/2022-09-17 22-59-30.wav"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("SKIP: {path} not found");
+            return;
+        };
+        let file = opened(&bytes, None);
+        let again = opened(&export_whole(&file), None);
+        let p = crate::recording_place::file_position(&again).unwrap();
+        assert_eq!((p.lat, p.lon), (59.007432, 27.243728));
     }
 }
