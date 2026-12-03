@@ -262,7 +262,9 @@ async fn fetch(
         return Ok(Fetched::Xc { rec, dl });
     }
     let url = preview_url(item, &xc_client::proxy_base()).ok_or("no audio link")?;
-    let bytes = fetch_progress::fetch_bytes_checked(&url, on_progress).await?;
+    let bytes = fetch_progress::fetch_bytes_checked(&url, on_progress)
+        .await
+        .map_err(|e| Failure::fetch(e, crate::search_client::source_label(&item.source)))?;
     Ok(Fetched::Url { bytes })
 }
 

@@ -46,6 +46,8 @@ mod preview_download;
 mod saved_view;
 mod species_pane;
 mod text;
+/// The "Try again in ..." sentence, for the Xeno-canto browser's errors too.
+pub(crate) use text::retry_text;
 
 use std::collections::BTreeMap;
 

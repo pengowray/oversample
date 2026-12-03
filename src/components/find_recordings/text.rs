@@ -143,18 +143,30 @@ pub(super) const OBS_OPEN: &str = "Open on {site}";
 /// A preview or Load the server refused for now (HTTP 429), the same for every source.
 pub(super) const PREVIEW_TOO_MANY: &str = "Could not play preview: too many downloads. {retry}";
 pub(super) const LOAD_TOO_MANY: &str = "Could not load recording: too many downloads. {retry}";
-pub(super) const RETRY_IN: &str = "Try again in {secs}.";
+/// A preview or Load refused because Oversample's server has reached its download limit
+/// for the source (iNaturalist, Xeno-canto, ...), for all users together.
+pub(super) const PREVIEW_DOWNLOAD_LIMIT: &str =
+    "Could not play preview: Oversample's server has reached its download limit for {source}. {retry}";
+pub(super) const LOAD_DOWNLOAD_LIMIT: &str =
+    "Could not load recording: Oversample's server has reached its download limit for {source}. {retry}";
+pub(super) const RETRY_IN: &str = "Try again in {wait}.";
 pub(super) const RETRY_SOON: &str = "Try again in a few seconds.";
 
-/// "Try again in 6 seconds.", or in a few seconds when the server did not say.
-pub(super) fn retry_text(secs: Option<u64>) -> String {
-    match secs {
-        Some(n) => fill(
-            RETRY_IN,
-            &[("secs", &plural(n.max(1), "second", "seconds"))],
-        ),
-        None => RETRY_SOON.to_string(),
-    }
+/// "Try again in 6 seconds.", "in 61 minutes." (minutes up to 2 hours), "in 3 hours.",
+/// rounded up; in a few seconds when the server did not say.
+pub(crate) fn retry_text(secs: Option<u64>) -> String {
+    let Some(secs) = secs else {
+        return RETRY_SOON.to_string();
+    };
+    let secs = secs.max(1);
+    let wait = if secs < 60 {
+        plural(secs, "second", "seconds")
+    } else if secs <= 2 * 3600 {
+        plural(secs.div_ceil(60), "minute", "minutes")
+    } else {
+        plural(secs.div_ceil(3600), "hour", "hours")
+    };
+    fill(RETRY_IN, &[("wait", &wait)])
 }
 pub(super) const ADD_FAVOURITE: &str = "Add to favourites";
 pub(super) const REMOVE_FAVOURITE: &str = "Remove from favourites";
@@ -953,6 +965,35 @@ pub(super) fn group_label(grp: &str) -> &str {
 mod tests {
     use super::super::test_items::rec;
     use super::*;
+
+    #[test]
+    fn retry_wording() {
+        assert_eq!(retry_text(None), "Try again in a few seconds.");
+        assert_eq!(retry_text(Some(0)), "Try again in 1 second.");
+        assert_eq!(retry_text(Some(7)), "Try again in 7 seconds.");
+        assert_eq!(retry_text(Some(60)), "Try again in 1 minute.");
+        assert_eq!(retry_text(Some(61)), "Try again in 2 minutes.");
+        assert_eq!(retry_text(Some(61 * 60)), "Try again in 61 minutes.");
+        assert_eq!(retry_text(Some(7200)), "Try again in 120 minutes.");
+        assert_eq!(retry_text(Some(7201)), "Try again in 3 hours.");
+        assert_eq!(retry_text(Some(86_400)), "Try again in 24 hours.");
+    }
+
+    #[test]
+    fn download_limit_messages() {
+        let r = |download_limit| crate::fetch_progress::Refused {
+            retry_after: Some(10_800),
+            download_limit,
+        };
+        assert_eq!(
+            super::super::load::Failure::refused(r(true), "iNaturalist").load_message("x"),
+            "Could not load recording: Oversample's server has reached its download limit for iNaturalist. Try again in 3 hours."
+        );
+        assert_eq!(
+            super::super::load::Failure::refused(r(false), "iNaturalist").load_message("x"),
+            "Could not load recording: too many downloads. Try again in 3 hours."
+        );
+    }
 
     fn tag(json: serde_json::Value) -> QualityTag {
         serde_json::from_value(json).unwrap()

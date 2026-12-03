@@ -467,6 +467,13 @@ impl Find {
         self.set_preview_state(PreviewState::Failed);
         self.error.try_set(Some(match failure {
             Failure::TooMany(secs) => fill(PREVIEW_TOO_MANY, &[("retry", &retry_text(secs))]),
+            Failure::DownloadLimit {
+                source,
+                retry_after,
+            } => fill(
+                PREVIEW_DOWNLOAD_LIMIT,
+                &[("source", &source), ("retry", &retry_text(retry_after))],
+            ),
             Failure::Other(reason) => fill(PREVIEW_FAILED, &[("name", &name), ("reason", &reason)]),
         }));
     }
@@ -531,10 +538,10 @@ impl Find {
                 p.as_ref()
                     .filter(|p| p.engine == Engine::Stream && p.state != PreviewState::Failed)
                     .filter(|p| p.url.starts_with(&crate::xc_client::proxy_base()))
-                    .map(|p| (p.id.clone(), p.url.clone()))
+                    .map(|p| (p.id.clone(), p.url.clone(), p.item.source.clone()))
             })
             .flatten();
-        let Some((id, url)) = from_server else {
+        let Some((id, url, source)) = from_server else {
             self.fail_preview(reason);
             return;
         };
@@ -548,7 +555,10 @@ impl Find {
                 return;
             }
             match refused {
-                Some(secs) => self.fail_preview_with(Failure::TooMany(secs)),
+                Some(r) => self.fail_preview_with(Failure::refused(
+                    r,
+                    crate::search_client::source_label(&source),
+                )),
                 None => self.fail_preview(reason),
             }
         });

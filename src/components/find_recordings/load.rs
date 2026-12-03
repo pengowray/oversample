@@ -43,6 +43,12 @@ pub(super) enum Failure {
     /// The server refused for now (HTTP 429), the same for every source: the seconds
     /// it asked to wait, when it said.
     TooMany(Option<u64>),
+    /// Oversample's server has reached its download limit for `source` (the source's
+    /// name, such as "iNaturalist"), for all users together: the seconds to wait.
+    DownloadLimit {
+        source: String,
+        retry_after: Option<u64>,
+    },
     /// Anything else, as a reason for the error bar's message.
     Other(String),
 }
@@ -59,22 +65,35 @@ impl From<&str> for Failure {
     }
 }
 
-impl From<fetch_progress::FetchError> for Failure {
-    fn from(e: fetch_progress::FetchError) -> Self {
+impl Failure {
+    /// A failed download of a recording from `source` ("iNaturalist").
+    pub fn fetch(e: fetch_progress::FetchError, source: &str) -> Self {
         match e {
-            fetch_progress::FetchError::TooManyRequests { retry_after } => {
-                Failure::TooMany(retry_after)
-            }
+            fetch_progress::FetchError::TooManyRequests(r) => Failure::refused(r, source),
             fetch_progress::FetchError::Failed(m) => Failure::Other(m),
         }
     }
-}
 
-impl Failure {
+    /// A refusal for now (HTTP 429) of a recording from `source`.
+    pub fn refused(r: fetch_progress::Refused, source: &str) -> Self {
+        if r.download_limit {
+            Failure::DownloadLimit {
+                source: source.to_string(),
+                retry_after: r.retry_after,
+            }
+        } else {
+            Failure::TooMany(r.retry_after)
+        }
+    }
+
     /// A Xeno-canto error, worded for the source as the Xeno-canto browser words it.
     pub fn xc(e: &xc_client::XcError, src: &XcSource) -> Self {
         match e {
             xc_client::XcError::RateLimited(secs) => Failure::TooMany(*secs),
+            xc_client::XcError::DownloadLimit(secs) => Failure::DownloadLimit {
+                source: SourceSite::XenoCanto.name().to_string(),
+                retry_after: *secs,
+            },
             xc_client::XcError::Other(m) if m == fetch_progress::STOPPED => {
                 Failure::Other(m.clone())
             }
@@ -86,6 +105,13 @@ impl Failure {
     pub fn load_message(&self, name: &str) -> String {
         match self {
             Failure::TooMany(secs) => fill(LOAD_TOO_MANY, &[("retry", &retry_text(*secs))]),
+            Failure::DownloadLimit {
+                source,
+                retry_after,
+            } => fill(
+                LOAD_DOWNLOAD_LIMIT,
+                &[("source", source), ("retry", &retry_text(*retry_after))],
+            ),
             Failure::Other(reason) => fill(LOAD_FAILED, &[("name", name), ("reason", reason)]),
         }
     }
@@ -174,7 +200,8 @@ async fn load_item(
                         on_progress(p);
                         true
                     })
-                    .await?
+                    .await
+                    .map_err(|e| Failure::fetch(e, search::source_label(&item.source)))?
                 }
             };
             rep.opening().await;

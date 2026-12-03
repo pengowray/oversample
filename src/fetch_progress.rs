@@ -147,17 +147,49 @@ pub async fn fetch_bytes_while(
 /// or anything else, as [`fetch_bytes`] words it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FetchError {
-    /// The seconds of the server's `Retry-After`, when it sent them.
-    TooManyRequests {
-        retry_after: Option<u64>,
-    },
+    TooManyRequests(Refused),
     Failed(String),
+}
+
+/// A refusal for now (HTTP 429).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refused {
+    /// The seconds of the server's `Retry-After`, when it sent them.
+    pub retry_after: Option<u64>,
+    /// Oversample's server has reached its download limit for the file's source, for
+    /// all users together (its body has `"limit": "download"`). Otherwise it is the
+    /// limit for this user's address.
+    pub download_limit: bool,
+}
+
+/// Whether the body of a 429 from Oversample's server is its download limit for a
+/// source: `{"error": "...", "limit": "download", ...}`.
+pub fn is_download_limit(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|v| v.get("limit").and_then(|l| l.as_str()) == Some("download"))
+}
+
+/// The [`Refused`] of a 429 response, reading its body.
+async fn refused(resp: &web_sys::Response) -> Refused {
+    let retry_after = retry_after(resp);
+    let body = match resp.text() {
+        Ok(p) => JsFuture::from(p)
+            .await
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    Refused {
+        retry_after,
+        download_limit: is_download_limit(&body),
+    }
 }
 
 impl From<FetchError> for String {
     fn from(e: FetchError) -> Self {
         match e {
-            FetchError::TooManyRequests { .. } => "HTTP 429".to_string(),
+            FetchError::TooManyRequests(_) => "HTTP 429".to_string(),
             FetchError::Failed(m) => m,
         }
     }
@@ -187,9 +219,7 @@ pub async fn fetch_bytes_checked(
         .dyn_into()
         .map_err(|_| failed("Response cast failed".to_string()))?;
     if resp.status() == 429 {
-        return Err(FetchError::TooManyRequests {
-            retry_after: retry_after(&resp),
-        });
+        return Err(FetchError::TooManyRequests(refused(&resp).await));
     }
     if !resp.ok() {
         return Err(failed(format!("HTTP {}", resp.status())));
@@ -198,9 +228,9 @@ pub async fn fetch_bytes_checked(
 }
 
 /// Asks `url` for its first byte, to learn why an `<audio>` element could not play it,
-/// since the element does not say. `Some` with the seconds of `Retry-After` (when sent)
-/// if the server refuses for now (HTTP 429); `None` for any other answer.
-pub async fn refused_for_now(url: &str) -> Option<Option<u64>> {
+/// since the element does not say. `Some` if the server refuses for now (HTTP 429);
+/// `None` for any other answer.
+pub async fn refused_for_now(url: &str) -> Option<Refused> {
     let window = web_sys::window()?;
     let init = web_sys::RequestInit::new();
     let headers = web_sys::Headers::new().ok()?;
@@ -211,16 +241,32 @@ pub async fn refused_for_now(url: &str) -> Option<Option<u64>> {
         .ok()?
         .dyn_into()
         .ok()?;
+    if resp.status() == 429 {
+        // A short JSON body, which says which limit it is.
+        return Some(refused(&resp).await);
+    }
     if let Some(body) = resp.body() {
-        // Only the status and headers are wanted.
+        // Only the status is wanted.
         let _ = body.cancel();
     }
-    (resp.status() == 429).then(|| retry_after(&resp))
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_limit_bodies() {
+        assert!(is_download_limit(
+            r#"{"error":"...","limit":"download","host":"inaturalist","source":"iNaturalist","window":"day"}"#
+        ));
+        assert!(!is_download_limit(
+            r#"{"error":"Too many requests. Try again in 2 seconds."}"#
+        ));
+        assert!(!is_download_limit(""));
+        assert!(!is_download_limit("<html>429</html>"));
+    }
 
     #[test]
     fn retry_after_seconds() {

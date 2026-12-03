@@ -115,6 +115,9 @@ pub enum XcError {
     Network,
     /// HTTP 429, with the seconds of `Retry-After` when the server sent them.
     RateLimited(Option<u64>),
+    /// HTTP 429 from Oversample's server: it has reached its download limit for
+    /// Xeno-canto, for all users together. The seconds of `Retry-After`.
+    DownloadLimit(Option<u64>),
     /// HTTP 503: the proxy is busy or has no server key configured.
     Busy(Option<String>),
     /// HTTP 502: the proxy could not reach Xeno-Canto, or XC failed.
@@ -1171,6 +1174,9 @@ async fn get_ok(url: &str, own_key: bool) -> Result<web_sys::Response, XcError> 
     let body = read_text(&resp).await;
     Err(match classify_http_error(resp.status(), &body, own_key) {
         XcError::RateLimited(_) => XcError::RateLimited(crate::fetch_progress::retry_after(&resp)),
+        XcError::DownloadLimit(_) => {
+            XcError::DownloadLimit(crate::fetch_progress::retry_after(&resp))
+        }
         e => e,
     })
 }
@@ -1527,6 +1533,7 @@ pub(crate) fn error_body_message(body: &str) -> Option<String> {
 fn classify_http_error(status: u16, body: &str, own_key: bool) -> XcError {
     let message = error_body_message(body);
     match status {
+        429 if crate::fetch_progress::is_download_limit(body) => XcError::DownloadLimit(None),
         429 => XcError::RateLimited(None),
         503 => XcError::Busy(message),
         502 => XcError::Upstream(message),
@@ -1681,6 +1688,10 @@ mod tests {
         assert_eq!(
             classify_http_error(429, "", false),
             XcError::RateLimited(None)
+        );
+        assert_eq!(
+            classify_http_error(429, r#"{"error":"...","limit":"download"}"#, false),
+            XcError::DownloadLimit(None)
         );
         assert_eq!(
             classify_http_error(503, r#"{"error":"busy"}"#, false),

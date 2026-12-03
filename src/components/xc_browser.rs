@@ -294,6 +294,10 @@ const ERR_NETWORK_PROXY: &str = "Couldn't connect to Oversample's server. Check 
 const ERR_NETWORK_DIRECT: &str =
     "Couldn't connect to xeno-canto.org. Check your internet connection.";
 const ERR_RATE_LIMITED: &str = "Too many requests. Wait a few seconds and try again.";
+/// Oversample's server has reached its download limit for Xeno-canto, for all users
+/// together. `{retry}`: "Try again in 40 minutes."
+const ERR_DOWNLOAD_LIMIT: &str =
+    "Oversample's server has reached its download limit for Xeno-canto. {retry} Or add your own API key.";
 const ERR_BUSY_PROXY: &str = "Oversample's server is busy or unavailable. Try again later, or \
      add your own API key.";
 const ERR_BUSY_DIRECT: &str = "Xeno-canto is busy or unavailable (HTTP 503). Try again later.";
@@ -490,6 +494,10 @@ pub(crate) fn error_text(e: &XcError, src: &XcSource) -> String {
         XcError::Network if is_proxy => ERR_NETWORK_PROXY.to_string(),
         XcError::Network => ERR_NETWORK_DIRECT.to_string(),
         XcError::RateLimited(_) => ERR_RATE_LIMITED.to_string(),
+        XcError::DownloadLimit(secs) => ERR_DOWNLOAD_LIMIT.replace(
+            "{retry}",
+            &crate::components::find_recordings::retry_text(*secs),
+        ),
         XcError::Busy(_) if is_proxy => ERR_BUSY_PROXY.to_string(),
         XcError::Busy(_) => ERR_BUSY_DIRECT.to_string(),
         XcError::Upstream(_) if is_proxy => ERR_UPSTREAM_PROXY.to_string(),
@@ -518,7 +526,9 @@ pub(crate) fn error_text(e: &XcError, src: &XcSource) -> String {
 fn error_actions(e: &XcError, src: &XcSource) -> ErrorActions {
     let is_proxy = *src == XcSource::Proxy;
     match e {
-        XcError::TooLarge { .. } | XcError::Busy(_) if is_proxy => ErrorActions::AddKey,
+        XcError::TooLarge { .. } | XcError::Busy(_) | XcError::DownloadLimit(_) if is_proxy => {
+            ErrorActions::AddKey
+        }
         XcError::BadKey(_) => ErrorActions::FixKey,
         _ => ErrorActions::None,
     }

@@ -5,7 +5,8 @@ import { test, expect, Page, Route } from "@playwright/test";
  * only favourites with recordings under the filters (one counts request for all) and
  * folds; pasted iNaturalist, observation.org and GBIF links list the observation's
  * recordings; and a refusal for now (HTTP 429) on a preview or a Load says when to try
- * again, the same for every source.
+ * again, the same for every source. A 429 that is Oversample's server's download limit
+ * for a source names the source.
  */
 
 function json(route: Route, body: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -352,6 +353,78 @@ test.describe("Find recordings: favourites, observation links, too many requests
     await rows.nth(1).locator(".find-rec-load").click();
     await expect(error).toContainText(
       "Could not load recording: too many downloads. Try again in a few seconds.",
+    );
+    await expect(page.locator(".find-modal")).toBeVisible();
+  });
+
+  test("the server's download limit for a source: preview and Load name the source", async ({
+    page,
+  }) => {
+    const items = [
+      recording("inat:1/0"),
+      recording("xc:300001", {
+        source: "xc",
+        audio_via: "xc",
+        audio_url: "https://xeno-canto.org/300001/download",
+      }),
+    ];
+    await stubServer(page, { counts: true, items });
+    const limit = (route: Route, retry: string, host: string, source: string) =>
+      route.fulfill({
+        status: 429,
+        contentType: "application/json",
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Expose-Headers": "Retry-After",
+          "Retry-After": retry,
+        },
+        body: JSON.stringify({
+          error: `Oversample's server has reached its download limit for ${source}.`,
+          limit: "download",
+          host,
+          source,
+          window: "day",
+        }),
+      });
+    await page.route("**/search/audio/**", (route) =>
+      limit(route, "10800", "inaturalist", "iNaturalist"),
+    );
+    await page.route("**/xc/recording/*", (route) =>
+      json(route, {
+        id: "300001",
+        gen: "Rana",
+        sp: "temporaria",
+        en: "Common Frog",
+        file: "https://xeno-canto.org/300001/download",
+        "file-name": "XC300001.wav",
+        smp: "44100",
+        length: "0:10",
+      }),
+    );
+    await page.route("**/xc/audio/**", (route) =>
+      limit(route, "2400", "xeno-canto", "Xeno-canto"),
+    );
+    await openDialog(page);
+    const rows = page.locator(".find-rec-row");
+    await expect(rows).toHaveCount(2);
+    const error = page.locator(".find-modal .xc-error");
+
+    // A streamed preview: the server is asked why, and its body names the limit.
+    await rows.nth(0).locator(".find-rec-preview").click();
+    await expect(error).toContainText(
+      "Could not play preview: Oversample's server has reached its download limit for iNaturalist. Try again in 3 hours.",
+    );
+    await error.locator(".xc-error-dismiss").click();
+
+    await rows.nth(0).locator(".find-rec-load").click();
+    await expect(error).toContainText(
+      "Could not load recording: Oversample's server has reached its download limit for iNaturalist. Try again in 3 hours.",
+    );
+    await error.locator(".xc-error-dismiss").click();
+
+    await rows.nth(1).locator(".find-rec-load").click();
+    await expect(error).toContainText(
+      "Could not load recording: Oversample's server has reached its download limit for Xeno-canto. Try again in 40 minutes.",
     );
     await expect(page.locator(".find-modal")).toBeVisible();
   });
