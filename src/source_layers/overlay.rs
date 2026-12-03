@@ -13,14 +13,15 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// Each layer's colour, its opacity where the network's picture is at full
 /// brightness, and the power its brightness (0 to 1) is raised to for the
 /// opacity: under 1 makes faint parts stronger. Lines are drawn on top and
-/// most opaque; echo is the broadest picture, so it is drawn underneath,
-/// most transparent and without the boost. Lines are white because the
+/// most opaque; echo is the broadest picture, so it is drawn underneath
+/// and more transparent (at 0.35 and without the boost it could not be seen
+/// on bat calls). Lines are white because the
 /// spectrogram's colour maps have no white: cyan was tried and was hard to
 /// tell from the teal of viridis over loud calls.
 pub const STYLE: [([u8; 3], f32, f32); SOURCE_LAYERS_COUNT] = [
     ([255, 255, 255], 1.0, 0.6), // Lines: white
     ([255, 70, 215], 0.9, 0.6),  // Transients: magenta
-    ([255, 166, 50], 0.35, 1.0), // Echo: amber
+    ([255, 166, 50], 0.7, 0.6),  // Echo: amber
 ];
 
 /// CSS colour of a layer, for its swatch.

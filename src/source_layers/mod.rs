@@ -53,11 +53,12 @@ const STILL_MS: i32 = 1000;
 /// Most tiles computed for one view. A tile takes several seconds, so a
 /// view further out than this is left until the user zooms in.
 pub const MAX_TILES: usize = 16;
-/// The network reads absolute levels, so each chunk is scaled to an RMS of
-/// about 1, but never by more than it would take to bring the whole file
-/// to an RMS of 1 / this, so quiet stretches stay quiet. Each tile has its
-/// own gain, so a level change can show as a step at a tile's edge.
-const QUIET_FLOOR: f32 = 0.25;
+/// The network reads absolute levels. Its training scenes, and the
+/// pictures made outside the app (`examples10.py`), have the loudest stretch
+/// at an RMS of about 1. So every tile of a file gets the same gain: the one
+/// that brings the file's loudest block ([`loudest_rms`]) to an RMS of 1. A
+/// gain for each tile was tried: it raised the hiss between calls until the
+/// network drew faint lines all through it, in blocks one tile wide.
 
 /// The three pictures, in the network's output order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +224,7 @@ thread_local! {
     /// Goes up with every view change; a waiting task that finds it changed
     /// stops.
     static GENERATION: Cell<u32> = const { Cell::new(0) };
-    /// Each file's RMS, by (file id, channel view).
+    /// The RMS of each file's loudest block, by (file id, channel view).
     static FILE_RMS: RefCell<Vec<((u64, u32), f32)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -461,7 +462,7 @@ fn bump_done() {
 }
 
 /// The network's input for `tile`: 384 columns starting 64 columns before
-/// the tile, zeros outside the file, scaled as [`QUIET_FLOOR`] describes.
+/// the tile, zeros outside the file, scaled by the file's gain.
 async fn chunk(t: &Target, tile: u64) -> Option<Vec<f32>> {
     use crate::audio::streaming_source::read_region_ready;
     let from = tile as i64 * TILE_SAMPLES as i64 - (CONTEXT_COLUMNS as i64 * HOP as i64);
@@ -469,8 +470,8 @@ async fn chunk(t: &Target, tile: u64) -> Option<Vec<f32>> {
     let read_from = from.max(0) as u64;
     let read_to = (to.max(0) as u64).min(t.total);
     let mut samples = vec![0.0f32; SOURCE_LAYERS_INPUT];
-    // The RMS of the samples read, not of the zeros added beyond the file's
-    // ends, so the first and last tiles are scaled like the rest.
+    // The RMS of the samples read. It sets the gain only for a tile louder
+    // than every block [`loudest_rms`] looked at in a long file.
     let mut chunk_rms = 0.0;
     if read_to > read_from {
         let got = read_region_ready(
@@ -485,8 +486,7 @@ async fn chunk(t: &Target, tile: u64) -> Option<Vec<f32>> {
         samples[at..at + n].copy_from_slice(&got[..n]);
         chunk_rms = rms(&samples[at..at + n]);
     }
-    let file_rms = file_rms(t).await;
-    let level = chunk_rms.max(QUIET_FLOOR * file_rms);
+    let level = chunk_rms.max(loudest_rms(t).await);
     if level > 1e-9 {
         let gain = 1.0 / level;
         samples.iter_mut().for_each(|s| *s *= gain);
@@ -502,24 +502,30 @@ fn rms(samples: &[f32]) -> f32 {
     (sum / samples.len() as f64).sqrt() as f32
 }
 
-/// Blocks read to estimate a long file's RMS.
+/// Blocks of a long file that [`loudest_rms`] reads.
 const RMS_BLOCKS: u64 = 64;
 const RMS_BLOCK_SAMPLES: u64 = 32_768;
 
-/// The file's RMS: of every sample for a short file, of [`RMS_BLOCKS`]
-/// blocks spread through it for a long one.
-async fn file_rms(t: &Target) -> f32 {
+/// The RMS of the file's loudest block of [`RMS_BLOCK_SAMPLES`] samples:
+/// of all its blocks for a short file, of [`RMS_BLOCKS`] blocks spread
+/// through it for a long one.
+async fn loudest_rms(t: &Target) -> f32 {
     use crate::audio::streaming_source::read_region_ready;
     let key = (t.file_id, view_code(t.view));
     if let Some(v) = FILE_RMS.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|e| e.1)) {
         return v;
     }
-    let mut sum = 0.0f64;
-    let mut count = 0u64;
+    let mut loudest = 0.0f32;
     if t.total <= RMS_BLOCKS * RMS_BLOCK_SAMPLES {
         if let Some(s) = read_region_ready(&*t.source, t.view, 0, t.total as usize).await {
-            sum = s.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
-            count = s.len() as u64;
+            for block in s.chunks(RMS_BLOCK_SAMPLES as usize) {
+                // A short last block would count a single click as loud.
+                if block.len() * 2 >= RMS_BLOCK_SAMPLES as usize
+                    || s.len() < RMS_BLOCK_SAMPLES as usize
+                {
+                    loudest = loudest.max(rms(block));
+                }
+            }
         }
     } else {
         let step = (t.total - RMS_BLOCK_SAMPLES) / (RMS_BLOCKS - 1);
@@ -527,18 +533,12 @@ async fn file_rms(t: &Target) -> f32 {
             if let Some(s) =
                 read_region_ready(&*t.source, t.view, b * step, RMS_BLOCK_SAMPLES as usize).await
             {
-                sum += s.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>();
-                count += s.len() as u64;
+                loudest = loudest.max(rms(&s));
             }
         }
     }
-    let v = if count > 0 {
-        (sum / count as f64).sqrt() as f32
-    } else {
-        0.0
-    };
-    FILE_RMS.with(|m| m.borrow_mut().push((key, v)));
-    v
+    FILE_RMS.with(|m| m.borrow_mut().push((key, loudest)));
+    loudest
 }
 
 #[cfg(test)]
