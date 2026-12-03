@@ -14,13 +14,11 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// brightness, and the power its brightness (0 to 1) is raised to for the
 /// opacity: under 1 makes faint parts stronger. Lines are drawn on top and
 /// most opaque; echo is the broadest picture, so it is drawn underneath,
-/// most transparent and without the boost. Cyan, magenta and amber are far
-/// apart in hue. Cyan is close to the teal of viridis, so over loud calls
-/// in that colour map the lines are only a little brighter than the
-/// spectrogram; the Voice marks use white and magenta there
-/// (`canvas::voice_marks`).
+/// most transparent and without the boost. Lines are white because the
+/// spectrogram's colour maps have no white: cyan was tried and was hard to
+/// tell from the teal of viridis over loud calls.
 pub const STYLE: [([u8; 3], f32, f32); SOURCE_LAYERS_COUNT] = [
-    ([0, 229, 255], 1.0, 0.6),   // Lines: cyan
+    ([255, 255, 255], 1.0, 0.6), // Lines: white
     ([255, 70, 215], 0.9, 0.6),  // Transients: magenta
     ([255, 166, 50], 0.35, 1.0), // Echo: amber
 ];
