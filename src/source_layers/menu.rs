@@ -1,0 +1,101 @@
+//! The overlay's switch in the View menu: "Source layers (beta)", and when
+//! it is on, a checkbox for each layer with its colour, and what the overlay
+//! is doing. Nothing is shown when the model file is not available.
+
+use super::{overlay, Layer, Status};
+use crate::state::store_fields::*;
+use crate::state::AppState;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+fn checked(ev: &web_sys::Event) -> bool {
+    ev.target()
+        .map(|t| t.unchecked_into::<web_sys::HtmlInputElement>().checked())
+        .unwrap_or(false)
+}
+
+/// The line under the layer checkboxes. `None` when there is nothing to say.
+pub fn status_text(status: Status) -> Option<String> {
+    match status {
+        Status::Idle => None,
+        Status::LoadingModel => Some("Loading the source layers model\u{2026}".into()),
+        Status::Computing { done, total } => Some(format!(
+            "Computing the view: {done} of {total} sections done"
+        )),
+        Status::ZoomedOut(seconds) => Some(format!(
+            "Zoom in to {}\u{a0}s or less to compute",
+            seconds_down(seconds)
+        )),
+    }
+}
+
+/// Seconds rounded down to two significant figures, so a view of the length
+/// shown is short enough: "1.2", "0.08", "11".
+fn seconds_down(seconds: f64) -> String {
+    if seconds >= 10.0 {
+        format!("{}", seconds.floor())
+    } else if seconds >= 1.0 {
+        format!("{:.1}", (seconds * 10.0).floor() / 10.0)
+    } else {
+        format!("{:.2}", (seconds * 100.0).floor() / 100.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds_down;
+
+    #[test]
+    fn seconds_round_down() {
+        assert_eq!(seconds_down(1.28), "1.2");
+        assert_eq!(seconds_down(0.0853), "0.08");
+        assert_eq!(seconds_down(10.24), "10");
+    }
+}
+
+#[component]
+pub fn SourceLayersOption() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let sl = state.source_layers;
+    move || {
+        (sl.available().get() == Some(true)).then(|| {
+            view! {
+                <label class="source-layers-switch">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || sl.enabled().get()
+                        on:change=move |ev: web_sys::Event| sl.enabled().set(checked(&ev))
+                    />
+                    "Source layers (beta)"
+                </label>
+                {move || sl.enabled().get().then(|| view! {
+                    <div class="source-layers-legend">
+                        {Layer::ALL.into_iter().map(|layer| {
+                            let i = layer.index();
+                            view! {
+                                <label class="source-layers-layer">
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=move || sl.shown().get()[i]
+                                        on:change=move |ev: web_sys::Event| {
+                                            let on = checked(&ev);
+                                            sl.shown().update(|s| s[i] = on);
+                                        }
+                                    />
+                                    <span
+                                        class="source-layers-swatch"
+                                        style:background-color=overlay::css_color(layer)
+                                    ></span>
+                                    {layer.label()}
+                                </label>
+                            }
+                        }).collect_view()}
+                        {move || status_text(sl.status().get()).map(|text| view! {
+                            <div class="source-layers-status">{text}</div>
+                        })}
+                    </div>
+                })}
+            }
+        })
+    }
+}

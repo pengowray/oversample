@@ -95,6 +95,11 @@
     <link data-trunk rel="copy-file" href="js/driver-1.10.2.LICENSE"/>
     <script data-trunk defer src="js/hfr-tour.js"></script>
     <script data-trunk defer src="js/app-glue.js"></script>
+    <!-- Models for local development only (src/source_layers/): the folder
+         is in git with nothing but .gitkeep, and model files put in it are
+         git-ignored. scripts/trunk-release.sh removes this line, so shipped
+         builds never copy it. -->
+    <link data-trunk rel="copy-dir" href="dev-models"/>
     <!-- The scripts above have `defer`, so the page does not wait for them
          before it shows the start-up screen. The app's own script comes after
          them here because deferred and module scripts run in page order, and

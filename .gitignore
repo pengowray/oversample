@@ -44,6 +44,10 @@ CLAUDE.md
 # Generated e2e fake-audio fixture (created by e2e/global-setup.ts)
 e2e/fixtures/
 
+# Models for local development (src/source_layers/); only .gitkeep is in git
+/dev-models/*
+!/dev-models/.gitkeep
+
 # Claude Code agent worktrees
 .claude/worktrees/
 /index.release.html

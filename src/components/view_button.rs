@@ -317,6 +317,7 @@ pub fn MainViewButton() -> impl IntoView {
                         />
                         "Loudest-frequency line"
                     </label>
+                    <crate::source_layers::menu::SourceLayersOption/>
                 }
             })}
 

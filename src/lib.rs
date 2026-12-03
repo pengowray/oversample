@@ -39,6 +39,7 @@ pub mod recording_place;
 pub mod scope;
 pub mod search_client;
 pub mod settings;
+pub mod source_layers;
 pub mod source_site;
 pub mod species_check;
 pub mod state;

@@ -85,6 +85,7 @@ pub fn App() -> impl IntoView {
     // The Voice tab's measurement, kept running for its marks over the
     // spectrogram while another tab is shown.
     crate::voice::install(state);
+    crate::source_layers::install(state);
     // Expose synth-test start/stop on window for e2e (dev/test feature).
     crate::audio::synthetic_mic::install_test_hooks(state);
     // Google Drive copies of annotations and projects (browser only).

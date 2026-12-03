@@ -1,0 +1,556 @@
+//! Source layers (beta): a neural network's pictures of the sound in view,
+//! drawn over the spectrogram in three colours: the lines of tonal sources
+//! (direct sound), transients (clicks and strikes), and the level of echoes.
+//!
+//! A try-out of the network from `batchi-extras/synth-scenes`
+//! (`app/export.py` there describes its inputs and outputs). The model file
+//! (55 MB) is not part of the repository or of shipped builds. For local
+//! development, put it (or a symlink to it) at
+//! `dev-models/source_layers.onnx`; Trunk copies that folder into the build,
+//! and `scripts/trunk-release.sh` leaves it out of shipped builds. The app
+//! looks for the file only when it is served from localhost over http, and
+//! hides the switch when the file is not there or the worker cannot load it.
+//!
+//! The network runs in a worker of its own: the same WASM as the classifier
+//! worker (`birdnet-worker`), started a third time, as `crate::denoise` does.
+//! One tile is 256 columns of 128 samples (32,768 samples), computed from
+//! 384 columns with 64 columns of context on each side. A tile takes
+//! seconds, so tiles are computed only after the view has been still for
+//! [`STILL_MS`], at most [`MAX_TILES`] at a time from the middle of the view
+//! outwards, and kept in [`cache`].
+
+pub mod cache;
+pub mod menu;
+pub mod overlay;
+mod worker;
+
+use crate::audio::source::ChannelView;
+use crate::state::store_fields::*;
+use crate::state::AppState;
+use leptos::prelude::*;
+use reactive_stores::Store;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use wasm_bindgen_futures::spawn_local;
+
+pub use oversample_ipc::classifier::{
+    SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_INPUT, SOURCE_LAYERS_ROWS,
+};
+
+/// Where the model file is looked for, relative to the page.
+const MODEL_URL: &str = "dev-models/source_layers.onnx";
+/// Samples in one network column.
+pub const HOP: u64 = 128;
+/// Columns kept from each network run.
+pub const TILE_COLUMNS: usize = 256;
+/// Columns of context thrown away on each side.
+pub const CONTEXT_COLUMNS: usize = 64;
+/// Samples one tile covers.
+pub const TILE_SAMPLES: u64 = TILE_COLUMNS as u64 * HOP;
+/// How long the view must stay still before tiles are computed.
+const STILL_MS: i32 = 1000;
+/// Most tiles computed for one view. A tile takes several seconds, so a
+/// view further out than this is left until the user zooms in.
+pub const MAX_TILES: usize = 16;
+/// The network reads absolute levels, so each chunk is scaled to an RMS of
+/// about 1, but never by more than it would take to bring the whole file
+/// to an RMS of 1 / this, so quiet stretches stay quiet. Each tile has its
+/// own gain, so a level change can show as a step at a tile's edge.
+const QUIET_FLOOR: f32 = 0.25;
+
+/// The three pictures, in the network's output order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Lines,
+    Transients,
+    Echo,
+}
+
+impl Layer {
+    pub const ALL: [Layer; SOURCE_LAYERS_COUNT] = [Layer::Lines, Layer::Transients, Layer::Echo];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Layer::Lines => "Lines",
+            Layer::Transients => "Transients",
+            Layer::Echo => "Echo",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// What the overlay is doing, for the line under the switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Status {
+    #[default]
+    Idle,
+    /// Downloading and building the model.
+    LoadingModel,
+    /// Computing `done` of `total` tiles for the view.
+    Computing { done: u32, total: u32 },
+    /// The view holds more than [`MAX_TILES`] tiles. The longest view, in
+    /// seconds, that is always computed.
+    ZoomedOut(f64),
+}
+
+#[derive(Clone, Debug, Store)]
+pub struct SourceLayersState {
+    /// The model file was found. `None` until looked for; the switch is
+    /// shown only when true.
+    pub available: Option<bool>,
+    /// "Source layers (beta)". Off at every start.
+    pub enabled: bool,
+    /// Which of [`Layer::ALL`] are drawn.
+    pub shown: [bool; SOURCE_LAYERS_COUNT],
+    pub status: Status,
+    /// Goes up whenever a tile is added to the cache, so the overlay redraws.
+    pub tiles_ready: u32,
+}
+
+impl Default for SourceLayersState {
+    fn default() -> Self {
+        Self {
+            available: None,
+            enabled: false,
+            shown: [true; SOURCE_LAYERS_COUNT],
+            status: Status::Idle,
+            tiles_ready: 0,
+        }
+    }
+}
+
+/// A channel view as a number, for cache keys.
+pub fn view_code(view: ChannelView) -> u32 {
+    match view {
+        ChannelView::Stereo | ChannelView::MonoMix => 0,
+        ChannelView::Difference => 1,
+        ChannelView::Channel(c) => 2 + c,
+    }
+}
+
+/// The channel view the spectrogram shows: a stereo file's spectrogram is
+/// its mono mix.
+pub fn shown_view(view: ChannelView) -> ChannelView {
+    match view {
+        ChannelView::Stereo => ChannelView::MonoMix,
+        other => other,
+    }
+}
+
+/// The file the overlay is drawn on, when it can be: a single file (no
+/// timeline), not a recording or live input, in the plain spectrogram view.
+#[derive(Clone)]
+pub struct Target {
+    pub file_id: u64,
+    pub view: ChannelView,
+    pub rate: u32,
+    pub total: u64,
+    pub source: Arc<dyn crate::audio::source::AudioSource>,
+}
+
+/// The current file when the overlay can be drawn on it. Tracks the
+/// signals it reads.
+pub fn target(state: AppState) -> Option<Target> {
+    if state.timeline.active().with(|t| t.is_some())
+        || state.viewmode.main_view().get() != crate::state::MainView::Spectrogram
+        || state.display.transform().get()
+        || state.display.xform_enabled().get()
+        || state.display.decimate_effective().get() > 0
+        || state.mic.recording().get()
+        || state.mic.listening().get()
+    {
+        return None;
+    }
+    let index = state.library.current_index().get()?;
+    let view = shown_view(state.viewmode.channel_view().get());
+    state.library.files().with(|files| {
+        let f = files.get(index)?;
+        if f.is_recording || f.is_live_listen {
+            return None;
+        }
+        Some(Target {
+            file_id: f.id,
+            view,
+            rate: f.audio.sample_rate,
+            total: f.audio.source.total_samples(),
+            source: f.audio.source.clone(),
+        })
+    })
+}
+
+/// The tiles that cover samples `start..end`, from the middle outwards.
+pub fn tiles_for(start: f64, end: f64, total: u64) -> Vec<u64> {
+    if total == 0 || end <= 0.0 {
+        return Vec::new();
+    }
+    let last_tile = (total - 1) / TILE_SAMPLES;
+    // Tile k's columns are centred on k * TILE_SAMPLES + j * HOP, each 128
+    // samples wide, so it spans half a column either side of that.
+    let half = (HOP / 2) as f64;
+    let first = ((start.max(0.0) + half) / TILE_SAMPLES as f64).floor() as u64;
+    let last = (((end - half).max(0.0)) / TILE_SAMPLES as f64).floor() as u64;
+    let (first, last) = (first.min(last_tile), last.min(last_tile));
+    if last < first {
+        return Vec::new();
+    }
+    let mid = (first + last) as f64 / 2.0;
+    let mut tiles: Vec<u64> = (first..=last).collect();
+    tiles.sort_by(|a, b| {
+        (*a as f64 - mid)
+            .abs()
+            .total_cmp(&(*b as f64 - mid).abs())
+            .then(a.cmp(b))
+    });
+    tiles
+}
+
+/// Work waiting for the worker: tiles of one file, in order.
+struct Queue {
+    target: Target,
+    tiles: VecDeque<u64>,
+    total: u32,
+    done: u32,
+}
+
+thread_local! {
+    static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
+    /// True while [`run_queue`] is working through the queue.
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// Goes up with every view change; a waiting task that finds it changed
+    /// stops.
+    static GENERATION: Cell<u32> = const { Cell::new(0) };
+    /// Each file's RMS, by (file id, channel view).
+    static FILE_RMS: RefCell<Vec<((u64, u32), f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// True when the page is served from this computer over http, the only
+/// place the model file can be (`trunk serve`).
+fn is_local_dev() -> bool {
+    let Some(loc) = web_sys::window().map(|w| w.location()) else {
+        return false;
+    };
+    let host = loc.hostname().unwrap_or_default();
+    loc.protocol().ok().as_deref() == Some("http:")
+        && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+}
+
+/// Looks for the model file. A dev server answers a missing file with the
+/// page itself, so an HTML answer or a small one counts as missing.
+async fn model_present() -> bool {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let init = web_sys::RequestInit::new();
+    init.set_method("HEAD");
+    let Ok(resp) = JsFuture::from(window.fetch_with_str_and_init(MODEL_URL, &init)).await else {
+        return false;
+    };
+    let Ok(resp) = resp.dyn_into::<web_sys::Response>() else {
+        return false;
+    };
+    let headers = resp.headers();
+    let kind = headers
+        .get("content-type")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let len: u64 = headers
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(0);
+    let found = resp.ok() && !kind.contains("html") && len > 1_000_000;
+    if !found {
+        web_sys::console::log_1(
+            &format!(
+                "source layers: no model at {MODEL_URL} (HTTP {}, {kind}, {len} bytes)",
+                resp.status()
+            )
+            .into(),
+        );
+    }
+    found
+}
+
+/// Starts the overlay's Effects. Call once at startup.
+pub fn install(state: AppState) {
+    let sl = state.source_layers;
+    if is_local_dev() {
+        spawn_local(async move {
+            let present = model_present().await;
+            let _ = sl.available().try_set(Some(present));
+        });
+    } else {
+        sl.available().set(Some(false));
+    }
+
+    // Off: stop the worker, which gives its memory back, and forget the
+    // tiles.
+    Effect::new(move |was_on: Option<bool>| {
+        let on = sl.enabled().get();
+        if was_on == Some(true) && !on {
+            stop();
+            cache::clear();
+            sl.status().set(Status::Idle);
+        }
+        on
+    });
+
+    Effect::new(move || {
+        if !sl.enabled().get() || sl.available().get() != Some(true) {
+            return;
+        }
+        let Some(t) = target(state) else {
+            set_queue(None);
+            set_status(state, Status::Idle);
+            return;
+        };
+        // The view has changed: drop the tiles waiting for the old view. The
+        // tile being computed is finished and kept.
+        GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
+        set_queue(None);
+        // Wait for playback to stop: the view moves every frame while it
+        // follows the playhead.
+        if state.playback.is_playing().get() {
+            return;
+        }
+        let scroll = state.view.scroll_offset().get();
+        let zoom = state.view.zoom_level().get();
+        let width = state.viewmode.spectrogram_canvas_width().get();
+        let index = state.library.current_index().get_untracked();
+        let time_res = state.library.files().with_untracked(|files| {
+            index
+                .and_then(|i| files.get(i))
+                .map(|f| f.spectrogram.time_resolution)
+                .unwrap_or(1.0)
+        });
+        let visible = crate::viewport::visible_time(width, zoom, time_res);
+        let rate = f64::from(t.rate);
+        let tiles = tiles_for(scroll * rate, (scroll + visible) * rate, t.total);
+        if tiles.len() > MAX_TILES {
+            // A view of MAX_TILES - 1 tiles' length touches at most
+            // MAX_TILES tiles, wherever it starts.
+            let longest = (MAX_TILES as u64 - 1) as f64 * TILE_SAMPLES as f64 / rate;
+            set_status(state, Status::ZoomedOut(longest));
+            return;
+        }
+        let missing: VecDeque<u64> = tiles
+            .into_iter()
+            .filter(|&k| !cache::contains(&cache::key(&t, k)))
+            .collect();
+        if missing.is_empty() {
+            if !RUNNING.with(|r| r.get()) {
+                set_status(state, Status::Idle);
+            }
+            return;
+        }
+        let generation = GENERATION.with(|g| g.get());
+        spawn_local(async move {
+            crate::web_util::sleep_ms(STILL_MS).await;
+            if GENERATION.with(|g| g.get()) != generation {
+                return;
+            }
+            let total = missing.len() as u32;
+            set_queue(Some(Queue {
+                target: t,
+                tiles: missing,
+                total,
+                done: 0,
+            }));
+            if !RUNNING.with(|r| r.replace(true)) {
+                run_queue(state).await;
+                RUNNING.with(|r| r.set(false));
+            }
+        });
+    });
+}
+
+fn set_queue(queue: Option<Queue>) {
+    QUEUE.with(|q| *q.borrow_mut() = queue);
+}
+
+fn set_status(state: AppState, status: Status) {
+    if state.source_layers.status().try_get_untracked() != Some(status) {
+        let _ = state.source_layers.status().try_set(status);
+    }
+}
+
+fn stop() {
+    GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
+    set_queue(None);
+    worker::stop();
+}
+
+/// Works through the queue one tile at a time. The queue can be replaced
+/// while a tile is computed; the tile in progress is still finished and
+/// kept.
+async fn run_queue(state: AppState) {
+    let sl = state.source_layers;
+    loop {
+        let next = QUEUE.with(|q| {
+            let mut q = q.borrow_mut();
+            let q = q.as_mut()?;
+            let tile = q.tiles.pop_front()?;
+            Some((q.target.clone(), tile, q.done, q.total))
+        });
+        let Some((t, tile, done, total)) = next else {
+            // Leave "zoom in" in place when that is why the queue was emptied.
+            if matches!(
+                sl.status().try_get_untracked(),
+                Some(Status::Computing { .. } | Status::LoadingModel)
+            ) {
+                set_status(state, Status::Idle);
+            }
+            return;
+        };
+        let key = cache::key(&t, tile);
+        if cache::contains(&key) {
+            bump_done();
+            continue;
+        }
+        if !worker::is_ready() {
+            set_status(state, Status::LoadingModel);
+            let loaded = worker::start().await;
+            if let Err(e) = loaded {
+                // The feature hides itself: a missing or unreadable model is
+                // not something the user can act on.
+                web_sys::console::warn_1(&format!("source layers: {e}").into());
+                stop();
+                let _ = sl.enabled().try_set(false);
+                let _ = sl.available().try_set(Some(false));
+                return;
+            }
+        }
+        set_status(state, Status::Computing { done, total });
+        let Some(samples) = chunk(&t, tile).await else {
+            bump_done();
+            continue;
+        };
+        match worker::run(samples).await {
+            Ok((layers, ms)) => {
+                web_sys::console::log_1(
+                    &format!("source layers: tile {tile} took {ms:.0} ms").into(),
+                );
+                cache::insert(key, layers);
+                bump_done();
+                let _ = sl.tiles_ready().try_update(|n| *n = n.wrapping_add(1));
+            }
+            Err(e) => {
+                web_sys::console::warn_1(&format!("source layers: {e}").into());
+                stop();
+                set_status(state, Status::Idle);
+                return;
+            }
+        }
+    }
+}
+
+fn bump_done() {
+    QUEUE.with(|q| {
+        if let Some(q) = q.borrow_mut().as_mut() {
+            q.done += 1;
+        }
+    });
+}
+
+/// The network's input for `tile`: 384 columns starting 64 columns before
+/// the tile, zeros outside the file, scaled as [`QUIET_FLOOR`] describes.
+async fn chunk(t: &Target, tile: u64) -> Option<Vec<f32>> {
+    use crate::audio::streaming_source::read_region_ready;
+    let from = tile as i64 * TILE_SAMPLES as i64 - (CONTEXT_COLUMNS as i64 * HOP as i64);
+    let to = from + SOURCE_LAYERS_INPUT as i64;
+    let read_from = from.max(0) as u64;
+    let read_to = (to.max(0) as u64).min(t.total);
+    let mut samples = vec![0.0f32; SOURCE_LAYERS_INPUT];
+    // The RMS of the samples read, not of the zeros added beyond the file's
+    // ends, so the first and last tiles are scaled like the rest.
+    let mut chunk_rms = 0.0;
+    if read_to > read_from {
+        let got = read_region_ready(
+            &*t.source,
+            t.view,
+            read_from,
+            (read_to - read_from) as usize,
+        )
+        .await?;
+        let at = (read_from as i64 - from) as usize;
+        let n = got.len().min(SOURCE_LAYERS_INPUT - at);
+        samples[at..at + n].copy_from_slice(&got[..n]);
+        chunk_rms = rms(&samples[at..at + n]);
+    }
+    let file_rms = file_rms(t).await;
+    let level = chunk_rms.max(QUIET_FLOOR * file_rms);
+    if level > 1e-9 {
+        let gain = 1.0 / level;
+        samples.iter_mut().for_each(|s| *s *= gain);
+    }
+    Some(samples)
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    (sum / samples.len() as f64).sqrt() as f32
+}
+
+/// Blocks read to estimate a long file's RMS.
+const RMS_BLOCKS: u64 = 64;
+const RMS_BLOCK_SAMPLES: u64 = 32_768;
+
+/// The file's RMS: of every sample for a short file, of [`RMS_BLOCKS`]
+/// blocks spread through it for a long one.
+async fn file_rms(t: &Target) -> f32 {
+    use crate::audio::streaming_source::read_region_ready;
+    let key = (t.file_id, view_code(t.view));
+    if let Some(v) = FILE_RMS.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|e| e.1)) {
+        return v;
+    }
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    if t.total <= RMS_BLOCKS * RMS_BLOCK_SAMPLES {
+        if let Some(s) = read_region_ready(&*t.source, t.view, 0, t.total as usize).await {
+            sum = s.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+            count = s.len() as u64;
+        }
+    } else {
+        let step = (t.total - RMS_BLOCK_SAMPLES) / (RMS_BLOCKS - 1);
+        for b in 0..RMS_BLOCKS {
+            if let Some(s) =
+                read_region_ready(&*t.source, t.view, b * step, RMS_BLOCK_SAMPLES as usize).await
+            {
+                sum += s.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>();
+                count += s.len() as u64;
+            }
+        }
+    }
+    let v = if count > 0 {
+        (sum / count as f64).sqrt() as f32
+    } else {
+        0.0
+    };
+    FILE_RMS.with(|m| m.borrow_mut().push((key, v)));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_cover_the_view_from_the_middle_out() {
+        // Samples 40,000 to 140,000 touch tiles 1 to 4.
+        assert_eq!(tiles_for(40_000.0, 140_000.0, 1_000_000), vec![2, 3, 1, 4]);
+        // Past the end of the file: only the last tile.
+        assert_eq!(tiles_for(90_000.0, 500_000.0, 100_000), vec![2, 3]);
+        assert!(tiles_for(0.0, 100.0, 0).is_empty());
+    }
+}

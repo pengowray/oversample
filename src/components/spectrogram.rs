@@ -2070,6 +2070,7 @@ pub fn Spectrogram() -> impl IntoView {
                 on:touchmove=on_touchmove
                 on:touchend=on_touchend
             />
+            <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
             <crate::components::species_panel::SpeciesCalls canvas_ref=canvas_ref/>
             <crate::components::timeline_rows::TimelineRowLabels/>
             <Playhead/>

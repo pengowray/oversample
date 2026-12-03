@@ -7,4 +7,4 @@ dist = "dist"
 # checkout's and must not rebuild and reload it.
 # Playwright writes test-results/ and playwright-report/ during a run; a
 # rebuild there would reload the page under test.
-ignore = [".claude", "target", "e2e", "node_modules", "test-results", "playwright-report"]
+ignore = [".claude", "target", "e2e", "node_modules", "test-results", "playwright-report", "dev-models"]

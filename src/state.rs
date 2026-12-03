@@ -2472,6 +2472,7 @@ pub mod store_fields {
     pub use super::ClassifierStateStoreFields;
     pub use super::DriveStateStoreFields;
     pub use super::VoiceStateStoreFields;
+    pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
 /// Microphone capture + recording lifecycle (independent listen + record).
@@ -2980,6 +2981,8 @@ pub struct AppState {
     pub drive: Store<DriveState>,
     /// Voice tab: settings and the latest measurement.
     pub voice: Store<VoiceState>,
+    /// Source layers overlay (beta, local development only).
+    pub source_layers: Store<crate::source_layers::SourceLayersState>,
     /// Timeline / multi-file selection state.
     pub timeline: Store<TimelineState>,
     /// Bat Book reference subsystem state.
@@ -3405,6 +3408,7 @@ impl AppState {
             classifier: Store::new(ClassifierState::default()),
             drive: Store::new(DriveState::new()),
             voice: Store::new(VoiceState::default()),
+            source_layers: Store::new(crate::source_layers::SourceLayersState::default()),
 
             annotations: Store::new(AnnotationsState {
                 store: AnnotationStore::default(),

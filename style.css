@@ -3414,6 +3414,15 @@ a.open-link-btn {
     display: block;
 }
 
+/* Source layers (beta, src/source_layers/): drawn on a canvas of its own
+   over the spectrogram canvas. Clicks go through to the spectrogram. */
+.chart-stage > canvas.source-layers-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+}
+
 /* Spectrogram + chromagram take three parts of the main flex. */
 .spectrogram-container {
     flex: 3;
@@ -13494,4 +13503,36 @@ body.hfr-nudge-on .hfr-switch {
         border-radius: 0;
         border: none;
     }
+}
+
+/* Source layers (beta) in the View menu: the switch, then one row per layer
+   with its colour on the spectrogram, then what is being computed. */
+.source-layers-switch,
+.source-layers-layer {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    min-height: 24px;
+    padding: 2px 8px;
+    font-size: 12px;
+}
+.source-layers-layer {
+    padding-left: 22px;
+}
+/* A square the colour of the layer, with a dark edge as on the spectrogram's
+   dark colour maps. */
+.source-layers-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+    margin-right: 2px;
+}
+.source-layers-status {
+    padding: 2px 8px 4px 22px;
+    font-size: 11px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
 }

@@ -54,6 +54,13 @@ grep -q 'data-type="main" data-wasm-opt="s"' "$page" || {
     echo "trunk-release.sh: index.html has no data-type=\"main\" data-wasm-opt=\"0\" to turn on" >&2
     exit 1
 }
+# dev-models/ holds model files for local development (the source layers
+# overlay's 55 MB network). Shipped builds leave the folder out.
+sed -i '/rel="copy-dir" href="dev-models"/d' "$page"
+if grep -q 'dev-models' "$page"; then
+    echo "trunk-release.sh: could not remove dev-models from $page" >&2
+    exit 1
+fi
 
 # The page goes before --release: with nothing between them, Trunk reads the
 # page's name as --release's value and stops.
