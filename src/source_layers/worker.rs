@@ -1,26 +1,49 @@
-//! The source layers worker: the classifier worker's WASM, started on its
-//! own, with the source layers model loaded. One request at a time; the
-//! caller waits for each answer before sending the next.
+//! The source layers workers: `js/source-layers-worker.js`, which runs the
+//! model with onnxruntime-web. Several workers, each with its own copy of the
+//! model and one thread, each computing one tile at a time: a tile takes
+//! about 4 s on one thread, and the workers compute different tiles side by
+//! side. A worker is started when a tile needs one and no worker is free, up
+//! to [`pool_size`], and all of them are stopped when the overlay is turned
+//! off.
 
 use futures_channel::oneshot;
-use oversample_ipc::classifier::{attach, FromWorker, ModelPart, ToWorker};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{MessageEvent, Worker};
 
-/// The loader Trunk writes for the model worker.
-const WORKER_URL: &str = "birdnet-worker_loader.js";
-const MODEL_KEY: &str = "source-layers";
+/// The worker script, copied to the root of the build by index.html.
+const WORKER_URL: &str = "source-layers-worker.js";
 
-/// What the worker sent: a message and the pictures that came with it.
-type Incoming = Result<(FromWorker, Option<js_sys::Uint8Array>), String>;
+/// Most workers at once. Each holds about 335 MB (the model and the
+/// network's working memory), so the number is kept below the number of
+/// cores and at most 4.
+pub fn pool_size() -> usize {
+    let cores = web_sys::window()
+        .map(|w| w.navigator().hardware_concurrency())
+        .unwrap_or(1.0) as usize;
+    (cores / 2).saturating_sub(1).clamp(1, 4)
+}
 
+/// Why a tile could not be computed.
+pub enum Failure {
+    /// The model could not be downloaded or loaded.
+    Load(String),
+    /// The worker stopped or the network failed.
+    Run(String),
+    /// [`stop`] ended the worker: the overlay was turned off.
+    Stopped,
+}
+
+/// A message from a worker, as JavaScript sent it.
+type Incoming = Result<JsValue, String>;
+
+/// One worker's answers. It is sent one request at a time, so at most one
+/// task waits.
 #[derive(Default)]
 struct Mailbox {
-    queue: VecDeque<Incoming>,
+    queue: Vec<Incoming>,
     waiting: Option<oneshot::Sender<Incoming>>,
 }
 
@@ -30,16 +53,19 @@ impl Mailbox {
             Some(tx) => {
                 let _ = tx.send(item);
             }
-            None => self.queue.push_back(item),
+            None => self.queue.push(item),
         }
     }
 }
 
 struct Link {
+    id: u32,
     worker: Worker,
     mailbox: Rc<RefCell<Mailbox>>,
-    /// The model is loaded and requests can be sent.
+    /// The model is loaded.
     ready: bool,
+    /// A tile or the model load is in progress.
+    busy: bool,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
     _on_error: Closure<dyn FnMut(web_sys::Event)>,
 }
@@ -51,17 +77,20 @@ impl Drop for Link {
 }
 
 thread_local! {
-    static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
+    static POOL: RefCell<Vec<Link>> = const { RefCell::new(Vec::new()) };
+    static NEXT_ID: Cell<u32> = const { Cell::new(1) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(1) };
 }
 
-pub fn is_ready() -> bool {
-    LINK.with(|l| l.borrow().as_ref().is_some_and(|l| l.ready))
+/// True when a worker has its model loaded.
+pub fn any_ready() -> bool {
+    POOL.with(|p| p.borrow().iter().any(|l| l.ready))
 }
 
-/// Stops the worker. A request waiting for an answer gets an error.
+/// Stops every worker. A request waiting for an answer gets an error.
 pub fn stop() {
-    LINK.with(|l| *l.borrow_mut() = None);
+    let links = POOL.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    drop(links);
 }
 
 fn get(obj: &JsValue, name: &str) -> Option<JsValue> {
@@ -70,21 +99,21 @@ fn get(obj: &JsValue, name: &str) -> Option<JsValue> {
         .filter(|v| !v.is_undefined() && !v.is_null())
 }
 
-fn spawn_worker() -> Result<(), String> {
-    let worker = Worker::new(WORKER_URL).map_err(|e| format!("{e:?}"))?;
+fn get_str(obj: &JsValue, name: &str) -> String {
+    get(obj, name)
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+}
+
+/// Starts a worker and adds it to the pool, busy. Gives its id.
+fn spawn_worker() -> Result<u32, String> {
+    let options = web_sys::WorkerOptions::new();
+    options.set_type(web_sys::WorkerType::Module);
+    let worker = Worker::new_with_options(WORKER_URL, &options).map_err(|e| format!("{e:?}"))?;
     let mailbox = Rc::new(RefCell::new(Mailbox::default()));
     let inbox = mailbox.clone();
     let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-        let data = ev.data();
-        let inner = get(&data, attach::MSG).unwrap_or(JsValue::UNDEFINED);
-        let item = match serde_wasm_bindgen::from_value::<FromWorker>(inner) {
-            Ok(msg) => Ok((
-                msg,
-                get(&data, attach::LAYERS).map(|v| v.unchecked_into::<js_sys::Uint8Array>()),
-            )),
-            Err(e) => Err(format!("unreadable message: {e}")),
-        };
-        inbox.borrow_mut().push(item);
+        inbox.borrow_mut().push(Ok(ev.data()));
     });
     let inbox = mailbox.clone();
     let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
@@ -96,128 +125,123 @@ fn spawn_worker() -> Result<(), String> {
     });
     worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    LINK.with(|l| {
-        *l.borrow_mut() = Some(Link {
+    let id = NEXT_ID.with(|n| {
+        let id = n.get();
+        n.set(id.wrapping_add(1));
+        id
+    });
+    POOL.with(|p| {
+        p.borrow_mut().push(Link {
+            id,
             worker,
             mailbox,
             ready: false,
+            busy: true,
             _on_message: on_message,
             _on_error: on_error,
         })
     });
-    Ok(())
+    Ok(id)
 }
 
-fn post(msg: &ToWorker, extra: Option<(&str, &JsValue, &JsValue)>) {
-    LINK.with(|l| {
-        let l = l.borrow();
-        let Some(link) = l.as_ref() else {
-            return;
-        };
-        let Ok(inner) = serde_wasm_bindgen::to_value(msg) else {
-            return;
-        };
-        let obj = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&obj, &attach::MSG.into(), &inner);
-        let _ = match extra {
-            Some((name, value, buffer)) => {
-                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str(name), value);
-                link.worker
-                    .post_message_with_transfer(&obj, &js_sys::Array::of1(buffer))
-            }
-            None => link.worker.post_message(&obj),
-        };
+fn with_link<R>(id: u32, f: impl FnOnce(&mut Link) -> R) -> Option<R> {
+    POOL.with(|p| p.borrow_mut().iter_mut().find(|l| l.id == id).map(f))
+}
+
+fn remove(id: u32) {
+    let link = POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        let at = p.iter().position(|l| l.id == id)?;
+        Some(p.remove(at))
     });
+    drop(link);
 }
 
-/// The worker's next message. An error when the worker is gone.
-async fn next() -> Incoming {
-    let rx = LINK.with(|l| {
-        let l = l.borrow();
-        let link = l.as_ref()?;
+/// The error when [`stop`] ended a worker that a task was waiting for.
+const STOPPED: &str = "the worker was stopped";
+
+/// Worker `id`'s next message. An error when the worker is gone.
+async fn next(id: u32) -> Incoming {
+    let rx = with_link(id, |link| {
         let mut mailbox = link.mailbox.borrow_mut();
-        if let Some(item) = mailbox.queue.pop_front() {
-            return Some(Ok(item));
+        if !mailbox.queue.is_empty() {
+            return Ok(mailbox.queue.remove(0));
         }
         let (tx, rx) = oneshot::channel();
         mailbox.waiting = Some(tx);
-        Some(Err(rx))
+        Err(rx)
     });
     match rx {
-        None => Err("the worker was stopped".into()),
+        None => Err(STOPPED.into()),
         Some(Ok(item)) => item,
-        Some(Err(rx)) => rx
-            .await
-            .unwrap_or_else(|_| Err("the worker was stopped".into())),
+        Some(Err(rx)) => rx.await.unwrap_or_else(|_| Err(STOPPED.into())),
     }
 }
 
-/// The model file as an `ArrayBuffer`. It stays on the JavaScript side, so
-/// the app's WASM memory, which never shrinks, does not hold a copy.
-async fn fetch_model() -> Result<js_sys::ArrayBuffer, String> {
-    use wasm_bindgen_futures::JsFuture;
-    let window = web_sys::window().ok_or("no window")?;
-    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(super::MODEL_URL))
-        .await
-        .map_err(|e| format!("fetch error: {e:?}"))?
-        .dyn_into()
-        .map_err(|_| "not a response".to_string())?;
-    if !resp.ok() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    let body = resp.array_buffer().map_err(|e| format!("{e:?}"))?;
-    JsFuture::from(body)
-        .await
-        .map_err(|e| format!("{e:?}"))?
-        .dyn_into()
-        .map_err(|_| "not an ArrayBuffer".to_string())
+/// The model's address, in full, since the worker resolves addresses from
+/// its own script.
+fn model_url() -> Result<String, String> {
+    let base = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.base_uri().ok().flatten())
+        .ok_or("no page address")?;
+    web_sys::Url::new_with_base(super::MODEL_URL, &base)
+        .map(|u| u.href())
+        .map_err(|e| format!("{e:?}"))
 }
 
-/// Starts the worker, downloads the model and loads it.
-pub async fn start() -> Result<(), String> {
-    stop();
-    let model = fetch_model()
-        .await
-        .map_err(|e| format!("model download failed: {e}"))?;
-    spawn_worker().map_err(|e| format!("the worker could not start: {e}"))?;
-    let mut model = Some(model);
-    loop {
-        let (msg, _) = next().await?;
-        match msg {
-            FromWorker::Ready => {
-                let Some(m) = model.take() else { continue };
-                let buffer: JsValue = m.into();
-                post(
-                    &ToWorker::Load {
-                        key: MODEL_KEY.into(),
-                        part: ModelPart::SourceLayers,
-                    },
-                    Some((attach::BYTES, &buffer, &buffer)),
-                );
-            }
-            FromWorker::Loaded { ms, .. } => {
-                web_sys::console::log_1(
-                    &format!("source layers: model built in {ms:.0} ms").into(),
-                );
-                LINK.with(|l| {
-                    if let Some(l) = l.borrow_mut().as_mut() {
-                        l.ready = true;
-                    }
-                });
-                return Ok(());
-            }
-            FromWorker::Error { error, .. } => {
-                stop();
-                return Err(error.to_string());
-            }
-            _ => {}
+/// Starts a worker and loads the model in it. Gives the worker's id; the
+/// worker is left busy.
+async fn start() -> Result<u32, String> {
+    let model = model_url()?;
+    let id = spawn_worker().map_err(|e| format!("the worker could not start: {e}"))?;
+    let msg = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&msg, &"type".into(), &"load".into());
+    let _ = js_sys::Reflect::set(&msg, &"model".into(), &model.into());
+    with_link(id, |l| l.worker.post_message(&msg));
+    let reply = match next(id).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            remove(id);
+            return Err(e);
+        }
+    };
+    match get_str(&reply, "type").as_str() {
+        "loaded" => {
+            let ms = get(&reply, "ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            web_sys::console::log_1(&format!("source layers: model built in {ms:.0} ms").into());
+            with_link(id, |l| l.ready = true);
+            Ok(id)
+        }
+        _ => {
+            remove(id);
+            Err(get_str(&reply, "error"))
         }
     }
 }
 
-/// Runs the network on `samples` ([`super::SOURCE_LAYERS_INPUT`] of them).
-/// Gives the pictures and the time the network took, in ms.
-pub async fn run(samples: Vec<f32>) -> Result<(Vec<u8>, f64), String> {
+/// A free worker with the model loaded, marked busy; or a new one when none
+/// is free. [`run`] marks it free again.
+pub async fn take() -> Result<u32, Failure> {
+    let free = POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        let link = p.iter_mut().find(|l| l.ready && !l.busy)?;
+        link.busy = true;
+        Some(link.id)
+    });
+    match free {
+        Some(id) => Ok(id),
+        None => start().await.map_err(|e| match e.as_str() {
+            STOPPED => Failure::Stopped,
+            _ => Failure::Load(format!("the model could not be loaded: {e}")),
+        }),
+    }
+}
+
+/// Runs the network on `samples` ([`super::SOURCE_LAYERS_INPUT`] of them) in
+/// worker `id`, from [`take`], and marks it free again. Gives the pictures
+/// and the time the network took, in ms.
+pub async fn run(id: u32, samples: Vec<f32>) -> Result<(Vec<u8>, f64), Failure> {
     let req = NEXT_REQ.with(|n| {
         let r = n.get();
         n.set(r.wrapping_add(1));
@@ -225,21 +249,30 @@ pub async fn run(samples: Vec<f32>) -> Result<(Vec<u8>, f64), String> {
     });
     let array = js_sys::Float32Array::from(samples.as_slice());
     drop(samples);
-    let buffer: JsValue = array.buffer().into();
-    let value: JsValue = array.into();
-    post(
-        &ToWorker::SourceLayers { req },
-        Some((attach::SAMPLES, &value, &buffer)),
-    );
-    loop {
-        let (msg, layers) = next().await?;
-        match msg {
-            FromWorker::SourceLayers { req: r, ms } if r == req => {
-                let layers = layers.ok_or("the worker sent no pictures")?;
-                return Ok((layers.to_vec(), ms));
+    let msg = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&msg, &"type".into(), &"run".into());
+    let _ = js_sys::Reflect::set(&msg, &"req".into(), &req.into());
+    let _ = js_sys::Reflect::set(&msg, &"samples".into(), &array);
+    with_link(id, |l| {
+        l.worker
+            .post_message_with_transfer(&msg, &js_sys::Array::of1(&array.buffer()))
+    });
+    let result = match next(id).await {
+        Ok(reply) if get_str(&reply, "type") == "done" => {
+            let ms = get(&reply, "ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            match get(&reply, "layers") {
+                Some(layers) => Ok((layers.unchecked_into::<js_sys::Uint8Array>().to_vec(), ms)),
+                None => Err(Failure::Run("the worker sent no pictures".into())),
             }
-            FromWorker::Error { error, .. } => return Err(error.to_string()),
-            _ => {}
         }
+        Ok(reply) => Err(Failure::Run(get_str(&reply, "error"))),
+        Err(e) if e == STOPPED => Err(Failure::Stopped),
+        Err(e) => Err(Failure::Run(e)),
+    };
+    if result.is_ok() {
+        with_link(id, |l| l.busy = false);
+    } else {
+        remove(id);
     }
+    result
 }

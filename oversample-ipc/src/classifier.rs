@@ -302,10 +302,6 @@ pub enum ModelPart {
     /// network out of, or the release file; float16 weights become float32
     /// as it loads.
     JustBird,
-    /// The source layers network (beta): pictures of the tonal lines,
-    /// transients and echo in 384 columns of audio. Runs in a worker of its
-    /// own (see `src/source_layers/` in the app).
-    SourceLayers,
 }
 
 /// Where a model sits in the worker.
@@ -322,8 +318,6 @@ pub enum ModelSlot {
     /// The bird box detector (BirdBox's Just-Bird), which runs beside
     /// BirdNET+ V3.0 on the same audio.
     Boxes,
-    /// The source layers network.
-    SourceLayers,
 }
 
 impl ModelPart {
@@ -335,7 +329,6 @@ impl ModelPart {
             ModelPart::BatHead | ModelPart::PerchClassifier => ModelSlot::Head,
             ModelPart::Denoiser => ModelSlot::Denoise,
             ModelPart::JustBird => ModelSlot::Boxes,
-            ModelPart::SourceLayers => ModelSlot::SourceLayers,
         }
     }
 
@@ -347,7 +340,7 @@ impl ModelPart {
             ModelPart::PerchEmbedding | ModelPart::PerchClassifier => Some(ModelFamily::Perch),
             // Its boxes are named by BirdNET+ V3.0, so it shares that worker.
             ModelPart::BirdNetV3 | ModelPart::JustBird => Some(ModelFamily::BirdNetV3),
-            ModelPart::Denoiser | ModelPart::SourceLayers => None,
+            ModelPart::Denoiser => None,
         }
     }
 }
@@ -595,9 +588,6 @@ pub mod attach {
     /// BirdNET+ V3.0 window of digital silence, which is not run) and
     /// [`super::ToWorker::Rescore`] (all windows, back to back).
     pub const EMBEDDING: &str = "embedding";
-    /// `Uint8Array` of the source layers network's pictures, on
-    /// [`super::FromWorker::SourceLayers`].
-    pub const LAYERS: &str = "layers";
 }
 
 /// What the denoiser does to its network's gain `g = 2 * sigmoid(logit) - 1`
@@ -790,20 +780,7 @@ pub enum ToWorker {
         #[serde(default)]
         at: Option<u32>,
     },
-    /// Run the source layers network on [`attach::SAMPLES`]: exactly
-    /// [`SOURCE_LAYERS_INPUT`] samples, already scaled. Answered by
-    /// `SourceLayers`.
-    SourceLayers { req: u32 },
 }
-
-/// Samples the source layers network takes: 384 columns of 128.
-pub const SOURCE_LAYERS_INPUT: usize = 49_152;
-/// Columns the source layers network gives for one input.
-pub const SOURCE_LAYERS_COLUMNS: usize = 384;
-/// Rows of each source layers picture, 0 Hz to half the sample rate.
-pub const SOURCE_LAYERS_ROWS: usize = 1024;
-/// Pictures the source layers network gives: lines, transients, echo.
-pub const SOURCE_LAYERS_COUNT: usize = 3;
 
 /// Worker to app.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -875,11 +852,6 @@ pub enum FromWorker {
         #[serde(default)]
         top: Vec<Score>,
     },
-    /// The answer to `SourceLayers`: [`attach::LAYERS`] holds
-    /// [`SOURCE_LAYERS_COUNT`] x [`SOURCE_LAYERS_ROWS`] x
-    /// [`SOURCE_LAYERS_COLUMNS`] brightness values (0 to 255), picture by
-    /// picture, row 0 at 0 Hz. `ms` is the time the network took.
-    SourceLayers { req: u32, ms: f64 },
     /// Something failed. `run` is `None` for model loading.
     Error {
         run: Option<u32>,

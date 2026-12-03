@@ -373,8 +373,7 @@ fn on_message(ev: MessageEvent) {
             FromWorker::DenoiseProgress { .. }
             | FromWorker::Denoised { .. }
             | FromWorker::DenoiseMeasured { .. }
-            | FromWorker::DenoisedPiece { .. }
-            | FromWorker::SourceLayers { .. } => {}
+            | FromWorker::DenoisedPiece { .. } => {}
             // The live view's answers go to its own worker (`crate::live_embedding`).
             FromWorker::Live { .. } => {}
             FromWorker::Error { run, error } => {
@@ -446,9 +445,8 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
         .part()
         .ok_or_else(|| worker_err(format!("{} is not a model", file.id)))?;
     let key = file.id.to_string();
-    if matches!(part.slot(), ModelSlot::Denoise | ModelSlot::SourceLayers) {
-        // The denoiser and the source layers network have workers of their
-        // own (`crate::denoise`, `crate::source_layers`).
+    if part.slot() == ModelSlot::Denoise {
+        // The denoiser has a worker of its own (`crate::denoise`).
         return Err(worker_err(format!("{} is not a classifier model", file.id)).into());
     }
     let loaded = CLIENT.with(|c| {
@@ -456,7 +454,7 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
             ModelSlot::Audio => cl.audio.as_deref() == Some(&key),
             ModelSlot::Head => cl.head.as_deref() == Some(&key),
             ModelSlot::Boxes => cl.boxer.as_deref() == Some(&key),
-            ModelSlot::Denoise | ModelSlot::SourceLayers => false,
+            ModelSlot::Denoise => false,
         })
     });
     if loaded {
@@ -470,7 +468,7 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
             ModelSlot::Audio => client.audio = None,
             ModelSlot::Head => client.head = None,
             ModelSlot::Boxes => client.boxer = None,
-            ModelSlot::Denoise | ModelSlot::SourceLayers => {}
+            ModelSlot::Denoise => {}
         }
         client.family = part.family();
         let buf = bytes.buffer();
@@ -494,7 +492,7 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
                 ModelSlot::Audio => cl.audio = Some(key),
                 ModelSlot::Head => cl.head = Some(key),
                 ModelSlot::Boxes => cl.boxer = Some(key),
-                ModelSlot::Denoise | ModelSlot::SourceLayers => {}
+                ModelSlot::Denoise => {}
             }
         }
     });

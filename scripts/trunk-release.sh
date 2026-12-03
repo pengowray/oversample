@@ -55,10 +55,12 @@ grep -q 'data-type="main" data-wasm-opt="s"' "$page" || {
     exit 1
 }
 # dev-models/ holds model files for local development (the source layers
-# overlay's 55 MB network). Shipped builds leave the folder out.
-sed -i '/rel="copy-dir" href="dev-models"/d' "$page"
-if grep -q 'dev-models' "$page"; then
-    echo "trunk-release.sh: could not remove dev-models from $page" >&2
+# overlay's 55 MB network and onnxruntime-web, a 15 MB wasm). Shipped builds
+# leave the folder out, and the worker that runs that model.
+sed -i -e '/rel="copy-dir" href="dev-models"/d' \
+    -e '/rel="copy-file" href="js\/source-layers-worker.js"/d' "$page"
+if grep -q -e 'dev-models"' -e 'source-layers-worker' "$page"; then
+    echo "trunk-release.sh: could not remove the source layers files from $page" >&2
     exit 1
 fi
 

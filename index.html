@@ -100,6 +100,11 @@
          git-ignored. scripts/trunk-release.sh removes this line, so shipped
          builds never copy it. -->
     <link data-trunk rel="copy-dir" href="dev-models"/>
+    <!-- The worker that runs the source layers model with onnxruntime-web
+         (src/source_layers/worker.rs). The runtime's own files are in
+         dev-models/ with the model. Only that model uses the worker, so
+         scripts/trunk-release.sh removes this line as well. -->
+    <link data-trunk rel="copy-file" href="js/source-layers-worker.js"/>
     <!-- The scripts above have `defer`, so the page does not wait for them
          before it shows the start-up screen. The app's own script comes after
          them here because deferred and module scripts run in page order, and

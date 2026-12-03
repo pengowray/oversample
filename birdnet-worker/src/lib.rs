@@ -14,8 +14,6 @@
 //! - [`perch`]: Perch's embedding model in tract and its classifier.
 //! - [`v3`]: BirdNET+ V3.0 in tract, patched to float32 as it loads.
 //! - [`birdbox`]: BirdBox's Just-Bird box detector, which runs beside V3.0.
-//! - [`source_layers`]: the source layers network (beta), for the overlay of
-//!   tonal lines, transients and echo on the spectrogram.
 //! - [`session`]: the worker's state and message handling, browser-free so the
 //!   native tests run it.
 
@@ -26,7 +24,6 @@ pub mod geomodel;
 pub mod perch;
 pub mod resample;
 pub mod session;
-pub mod source_layers;
 pub mod v3;
 pub mod windows;
 
@@ -76,27 +73,6 @@ mod wasm {
         }
     }
 
-    /// The browser's [`crate::session::Outbox`].
-    struct Out;
-
-    impl crate::session::Outbox for Out {
-        fn send(&mut self, msg: FromWorker, embedding: Option<&[f32]>) {
-            post(msg, embedding);
-        }
-
-        fn send_bytes(&mut self, msg: FromWorker, bytes: &[u8]) {
-            let Ok(inner) = serde_wasm_bindgen::to_value(&msg) else {
-                return;
-            };
-            let obj = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(&obj, &attach::MSG.into(), &inner);
-            let arr = js_sys::Uint8Array::from(bytes);
-            let _ = js_sys::Reflect::set(&obj, &attach::LAYERS.into(), &arr);
-            let transfer = js_sys::Array::of1(&arr.buffer());
-            let _ = scope().post_message_with_transfer(&obj, &transfer);
-        }
-    }
-
     fn get(obj: &JsValue, name: &str) -> Option<JsValue> {
         js_sys::Reflect::get(obj, &JsValue::from_str(name))
             .ok()
@@ -121,7 +97,7 @@ mod wasm {
                 .map(|s| s.unchecked_into::<js_sys::Float32Array>().to_vec()),
         };
         SESSION.with(|s| {
-            let mut out = Out;
+            let mut out = post;
             s.borrow_mut().handle(msg, att, &mut out, &now_ms);
         });
     }

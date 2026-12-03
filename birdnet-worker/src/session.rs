@@ -7,7 +7,6 @@ use crate::denoise::{check_smooth_frames, Denoiser, TractMask};
 use crate::engine::{sigmoid, top_confidences, top_scores, Backbone, Head, MergedHeads};
 use crate::perch;
 use crate::resample::StreamResampler;
-use crate::source_layers::SourceLayers;
 use crate::v3;
 use crate::windows::{Window, Windower};
 use oversample_ipc::classifier::{
@@ -26,11 +25,6 @@ pub struct Attached {
 /// or for `Denoised` its samples.
 pub trait Outbox {
     fn send(&mut self, msg: FromWorker, embedding: Option<&[f32]>);
-    /// A message with bytes beside it: the source layers network's pictures.
-    /// The default drops the bytes.
-    fn send_bytes(&mut self, msg: FromWorker, _bytes: &[u8]) {
-        self.send(msg, None)
-    }
 }
 
 impl<F: FnMut(FromWorker, Option<&[f32]>)> Outbox for F {
@@ -94,8 +88,6 @@ pub struct Session {
     denoising: Option<(u32, Denoiser)>,
     /// The recording it is working through that arrives in pieces.
     streaming: Option<(u32, StreamDenoiser)>,
-    /// The source layers network (beta).
-    source_layers: Option<(String, SourceLayers)>,
 }
 
 impl Session {
@@ -123,7 +115,6 @@ impl Session {
                         self.denoising = None;
                         self.streaming = None;
                     }
-                    ModelSlot::SourceLayers => self.source_layers = None,
                 }
                 let t = now_ms();
                 let bytes = att.bytes.unwrap_or_default();
@@ -147,9 +138,6 @@ impl Session {
                         .map_err(|e| format!("{e:#}")),
                     ModelPart::Denoiser => TractMask::load(bytes)
                         .map(|m| self.denoiser = Some((key.clone(), m)))
-                        .map_err(|e| format!("{e:#}")),
-                    ModelPart::SourceLayers => SourceLayers::load(&bytes)
-                        .map(|m| self.source_layers = Some((key.clone(), m)))
                         .map_err(|e| format!("{e:#}")),
                 };
                 match built {
@@ -537,27 +525,6 @@ impl Session {
                         Some(&payload),
                     ),
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
-                }
-            }
-            ToWorker::SourceLayers { req } => {
-                let Some((_, model)) = self.source_layers.as_ref() else {
-                    out.send(
-                        inference_error(req, "no source layers model loaded".into()),
-                        None,
-                    );
-                    return;
-                };
-                let t = now_ms();
-                let samples = att.samples.unwrap_or_default();
-                match model.run(&samples) {
-                    Ok(layers) => out.send_bytes(
-                        FromWorker::SourceLayers {
-                            req,
-                            ms: now_ms() - t,
-                        },
-                        &layers,
-                    ),
-                    Err(message) => out.send(inference_error(req, message), None),
                 }
             }
             ToWorker::Occurrence {

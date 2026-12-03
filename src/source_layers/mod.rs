@@ -11,13 +11,18 @@
 //! looks for the file only when it is served from localhost over http, and
 //! hides the switch when the file is not there or the worker cannot load it.
 //!
-//! The network runs in a worker of its own: the same WASM as the classifier
-//! worker (`birdnet-worker`), started a third time, as `crate::denoise` does.
+//! The network runs with onnxruntime-web in workers of its own
+//! (`js/source-layers-worker.js`, see [`worker`]), one thread each, several
+//! tiles side by side. The runtime is not in the repository either (its wasm
+//! is 15 MB): put `ort.wasm.bundle.min.mjs` and
+//! `ort-wasm-simd-threaded.wasm` from the `dist` folder of the npm package
+//! `onnxruntime-web` 1.31.1 in `dev-models/onnxruntime-web-1.31.1/`.
+//! `scripts/trunk-release.sh` leaves the worker out of shipped builds too.
 //! One tile is 256 columns of 128 samples (32,768 samples), computed from
 //! 384 columns with 64 columns of context on each side. A tile takes
 //! seconds, so tiles are computed only after the view has been still for
-//! [`STILL_MS`], at most [`MAX_TILES`] at a time from the middle of the view
-//! outwards, and kept in [`cache`].
+//! [`STILL_MS`], at most [`MAX_TILES`] for one view from the middle of the
+//! view outwards, and kept in [`cache`].
 
 pub mod cache;
 pub mod menu;
@@ -34,9 +39,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
-pub use oversample_ipc::classifier::{
-    SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_INPUT, SOURCE_LAYERS_ROWS,
-};
+/// Samples the network takes: 384 columns of 128.
+pub const SOURCE_LAYERS_INPUT: usize = 49_152;
+/// Columns the network gives for one input.
+pub const SOURCE_LAYERS_COLUMNS: usize = 384;
+/// Rows of each picture, 0 Hz to half the sample rate.
+pub const SOURCE_LAYERS_ROWS: usize = 1024;
+/// Pictures the network gives: lines, transients, echo.
+pub const SOURCE_LAYERS_COUNT: usize = 3;
 
 /// Where the model file is looked for, relative to the page.
 const MODEL_URL: &str = "dev-models/source_layers.onnx";
@@ -219,8 +229,11 @@ struct Queue {
 
 thread_local! {
     static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
-    /// True while [`run_queue`] is working through the queue.
-    static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// Tasks working through the queue ([`runner`]), each with a worker.
+    static RUNNERS: Cell<usize> = const { Cell::new(0) };
+    /// When the runners started, from none running, and the tiles they have
+    /// computed since: logged when the last one stops.
+    static BATCH: Cell<(f64, u32)> = const { Cell::new((0.0, 0)) };
     /// Goes up with every view change; a waiting task that finds it changed
     /// stops.
     static GENERATION: Cell<u32> = const { Cell::new(0) };
@@ -347,7 +360,7 @@ pub fn install(state: AppState) {
             .filter(|&k| !cache::contains(&cache::key(&t, k)))
             .collect();
         if missing.is_empty() {
-            if !RUNNING.with(|r| r.get()) {
+            if RUNNERS.with(|r| r.get()) == 0 {
                 set_status(state, Status::Idle);
             }
             return;
@@ -365,10 +378,7 @@ pub fn install(state: AppState) {
                 total,
                 done: 0,
             }));
-            if !RUNNING.with(|r| r.replace(true)) {
-                run_queue(state).await;
-                RUNNING.with(|r| r.set(false));
-            }
+            start_runners(state);
         });
     });
 }
@@ -389,26 +399,81 @@ fn stop() {
     worker::stop();
 }
 
-/// Works through the queue one tile at a time. The queue can be replaced
-/// while a tile is computed; the tile in progress is still finished and
-/// kept.
-async fn run_queue(state: AppState) {
+/// Starts runners, one for each waiting tile and at most one for each
+/// worker the pool may have ([`worker::pool_size`]). Runners already going
+/// count towards that, and keep going on the new queue.
+fn start_runners(state: AppState) {
+    let waiting = QUEUE.with(|q| q.borrow().as_ref().map_or(0, |q| q.tiles.len()));
+    let running = RUNNERS.with(|r| r.get());
+    let new = worker::pool_size().saturating_sub(running).min(waiting);
+    for _ in 0..new {
+        if RUNNERS.with(|r| r.get()) == 0 {
+            BATCH.with(|b| b.set((js_sys::Date::now(), 0)));
+        }
+        RUNNERS.with(|r| r.set(r.get() + 1));
+        spawn_local(async move {
+            runner(state).await;
+            let left = RUNNERS.with(|r| {
+                r.set(r.get() - 1);
+                r.get()
+            });
+            if left == 0 {
+                finish_batch(state);
+            }
+        });
+    }
+}
+
+/// Called when the last runner stops: logs how long the tiles took
+/// together, and clears the status line unless it says to zoom in.
+fn finish_batch(state: AppState) {
+    let (started, tiles) = BATCH.with(|b| b.get());
+    if tiles > 0 {
+        let ms = js_sys::Date::now() - started;
+        web_sys::console::log_1(
+            &format!(
+                "source layers: {tiles} tiles in {ms:.0} ms, {:.0} ms per tile ({} workers at most)",
+                ms / f64::from(tiles),
+                worker::pool_size()
+            )
+            .into(),
+        );
+    }
+    if matches!(
+        state.source_layers.status().try_get_untracked(),
+        Some(Status::Computing { .. } | Status::LoadingModel)
+    ) {
+        set_status(state, Status::Idle);
+    }
+}
+
+/// The status line while tiles are computed: loading until a worker has the
+/// model, then how many tiles are done. Left alone when the queue was
+/// dropped (the view changed, or it says to zoom in).
+fn show_progress(state: AppState) {
+    let Some((done, total)) = QUEUE.with(|q| q.borrow().as_ref().map(|q| (q.done, q.total))) else {
+        return;
+    };
+    if worker::any_ready() {
+        set_status(state, Status::Computing { done, total });
+    } else {
+        set_status(state, Status::LoadingModel);
+    }
+}
+
+/// Takes tiles from the queue one at a time and computes each in a worker
+/// of its own, until the queue is empty. The queue can be replaced while a
+/// tile is computed; the tile in progress is still finished and kept.
+async fn runner(state: AppState) {
     let sl = state.source_layers;
     loop {
         let next = QUEUE.with(|q| {
             let mut q = q.borrow_mut();
             let q = q.as_mut()?;
             let tile = q.tiles.pop_front()?;
-            Some((q.target.clone(), tile, q.done, q.total))
+            Some((q.target.clone(), tile))
         });
-        let Some((t, tile, done, total)) = next else {
-            // Leave "zoom in" in place when that is why the queue was emptied.
-            if matches!(
-                sl.status().try_get_untracked(),
-                Some(Status::Computing { .. } | Status::LoadingModel)
-            ) {
-                set_status(state, Status::Idle);
-            }
+        let Some((t, tile)) = next else {
             return;
         };
         let key = cache::key(&t, tile);
@@ -416,10 +481,38 @@ async fn run_queue(state: AppState) {
             bump_done();
             continue;
         }
-        if !worker::is_ready() {
-            set_status(state, Status::LoadingModel);
-            let loaded = worker::start().await;
-            if let Err(e) = loaded {
+        let Some(samples) = chunk(&t, tile).await else {
+            bump_done();
+            continue;
+        };
+        // Turned off while the samples were read: start no worker, since
+        // nothing would stop it.
+        if sl.enabled().try_get_untracked() != Some(true) {
+            return;
+        }
+        show_progress(state);
+        let result = match worker::take().await {
+            Ok(id) => {
+                show_progress(state);
+                worker::run(id, samples).await
+            }
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok((layers, ms)) => {
+                web_sys::console::log_1(
+                    &format!("source layers: tile {tile} took {ms:.0} ms").into(),
+                );
+                cache::insert(key, layers);
+                bump_done();
+                BATCH.with(|b| {
+                    let (started, n) = b.get();
+                    b.set((started, n + 1));
+                });
+                let _ = sl.tiles_ready().try_update(|n| *n = n.wrapping_add(1));
+                show_progress(state);
+            }
+            Err(worker::Failure::Load(e)) => {
                 // The feature hides itself: a missing or unreadable model is
                 // not something the user can act on.
                 web_sys::console::warn_1(&format!("source layers: {e}").into());
@@ -428,22 +521,9 @@ async fn run_queue(state: AppState) {
                 let _ = sl.available().try_set(Some(false));
                 return;
             }
-        }
-        set_status(state, Status::Computing { done, total });
-        let Some(samples) = chunk(&t, tile).await else {
-            bump_done();
-            continue;
-        };
-        match worker::run(samples).await {
-            Ok((layers, ms)) => {
-                web_sys::console::log_1(
-                    &format!("source layers: tile {tile} took {ms:.0} ms").into(),
-                );
-                cache::insert(key, layers);
-                bump_done();
-                let _ = sl.tiles_ready().try_update(|n| *n = n.wrapping_add(1));
-            }
-            Err(e) => {
+            // The overlay was turned off, which has stopped the others too.
+            Err(worker::Failure::Stopped) => return,
+            Err(worker::Failure::Run(e)) => {
                 web_sys::console::warn_1(&format!("source layers: {e}").into());
                 stop();
                 set_status(state, Status::Idle);
