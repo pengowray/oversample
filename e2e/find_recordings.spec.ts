@@ -946,10 +946,10 @@ test.describe("Find recordings", () => {
     await quality.click();
     const menu = page.locator(".find-quality-menu");
     await expect(menu.locator("[role=menuitemradio]")).toHaveText([
-      "Best quality firstGrade plus audio checks",
+      "Adjusted gradesChecked for common issues",
       "By source, then grade",
     ]);
-    await expect(menu.locator("[aria-checked=true]")).toHaveText(/Best quality first/);
+    await expect(menu.locator("[aria-checked=true]")).toHaveText(/Adjusted grades/);
     // The menu is drawn above the dialog: the point at its middle is in the menu.
     const onTop = await menu.evaluate((el) => {
       const r = el.getBoundingClientRect();
@@ -974,7 +974,7 @@ test.describe("Find recordings", () => {
     await expect(menu).toHaveCount(0);
     await expect(page.locator(".find-modal")).toBeVisible();
     await quality.click();
-    await menu.locator("[role=menuitemradio]", { hasText: "Best quality first" }).click();
+    await menu.locator("[role=menuitemradio]", { hasText: "Adjusted grades" }).click();
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.has("sort")).toBe(false);
     await expect(page.locator(".find-rec-row")).toHaveCount(50);
   });

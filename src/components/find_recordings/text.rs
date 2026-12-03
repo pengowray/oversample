@@ -68,11 +68,11 @@ pub(super) fn sources_chosen(n: usize, of: usize) -> String {
 /// default: one order over every source, from the source's grade and the search
 /// server's own checks of the audio (`best` on the server). The second groups the
 /// recordings by source, each by its own grade (`source_grade`).
-pub(super) const SORT_BEST: &str = "Best quality first";
-pub(super) const SORT_BEST_NOTE: &str = "Grade plus audio checks";
+pub(super) const SORT_BEST: &str = "Adjusted grades";
+pub(super) const SORT_BEST_NOTE: &str = "Checked for common issues";
 pub(super) const SORT_SOURCE_GRADE: &str = "By source, then grade";
 /// The Quality heading's tooltip, when it opens that menu.
-pub(super) const QUALITY_SORT_TIP: &str = "Sort: best quality first, or by source and grade";
+pub(super) const QUALITY_SORT_TIP: &str = "Sort: adjusted grades, or by source and grade";
 /// A sample-rate menu entry: "96 kHz or more".
 pub(super) const RATE_OPTION: &str = "{khz} kHz or more";
 /// Under the recordings heading when the sample-rate filter is on.
@@ -445,7 +445,7 @@ pub(super) fn review_measure(list: AdminList, h: &AdminItem) -> String {
 /// A recordings order in a saved search's name: "Newest first".
 pub(super) fn sort_name(sort: RecSort) -> &'static str {
     match sort {
-        RecSort::Default | RecSort::Best => "Best quality first",
+        RecSort::Default | RecSort::Best => "Adjusted grades",
         RecSort::SourceGrade => SORT_SOURCE_GRADE,
         RecSort::Nearest => "Nearest first",
         RecSort::Newest => "Newest first",
@@ -609,7 +609,7 @@ pub(super) fn rate_label(min_smp: u32) -> String {
 /// heading that is the other direction.
 pub(super) fn sort_tip(sort: RecSort) -> &'static str {
     match sort {
-        RecSort::Default | RecSort::Best => "Sort: best quality first",
+        RecSort::Default | RecSort::Best => "Sort: adjusted grades",
         RecSort::SourceGrade => "Sort: by source, then grade",
         RecSort::Nearest => "Sort: nearest first",
         RecSort::Newest => "Sort: newest first",

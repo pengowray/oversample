@@ -679,7 +679,7 @@ mod tests {
                 rec_sort: Some("best".into()),
                 ..search(SavedNear::File)
             }),
-            "Within 100 km of current recording \u{b7} Best quality first"
+            "Within 100 km of current recording \u{b7} Adjusted grades"
         );
     }
 }
