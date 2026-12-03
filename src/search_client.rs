@@ -505,7 +505,8 @@ impl From<XcError> for SearchError {
             XcError::Http {
                 message: Some(m), ..
             }
-            | XcError::Busy(Some(m)) => SearchError::Other(m),
+            | XcError::Busy(Some(m))
+            | XcError::Upstream(Some(m)) => SearchError::Other(m),
             XcError::RateLimited(_) => {
                 SearchError::Other("Too many searches. Wait a few seconds.".into())
             }

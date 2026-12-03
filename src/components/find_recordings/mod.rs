@@ -575,6 +575,12 @@ pub fn FindRecordings() -> impl IntoView {
         if let Selected::Observation(obs) = sel {
             obs_unsupported.set(false);
             spawn_local(async move {
+                // A link typed by hand is a link at each digit: ask once typing stops,
+                // as the species list does, since a GBIF lookup can ask GBIF.
+                sleep_ms(250).await;
+                if !recs.is_current(my) {
+                    return;
+                }
                 let result = search::observation(obs.site.key(), obs.id).await;
                 if !recs.is_current(my) {
                     return;

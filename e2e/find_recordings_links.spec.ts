@@ -260,6 +260,30 @@ test.describe("Find recordings: favourites, observation links, too many requests
     await expect(page.locator(".find-species .find-obs-row")).toHaveCount(0);
   });
 
+  test("a typed observation link is looked up once; a failed lookup says why", async ({
+    page,
+  }) => {
+    await stubServer(page);
+    const asked: string[] = [];
+    await page.route("**/search/observation/**", (route) => {
+      asked.push(new URL(route.request().url()).pathname);
+      return json(
+        route,
+        { error: "Could not look up GBIF occurrence 4046029173: GBIF did not answer." },
+        502,
+      );
+    });
+    await openDialog(page);
+    await page
+      .locator("input.find-search")
+      .pressSequentially("https://www.gbif.org/occurrence/4046029173", { delay: 20 });
+    const error = page.locator(".find-modal .xc-error");
+    await expect(error).toContainText(
+      "Could not look up GBIF occurrence 4046029173: GBIF did not answer.",
+    );
+    expect(asked).toEqual(["/search/observation/gbif/4046029173"]);
+  });
+
   test("an observation link on a server without the lookup says so", async ({ page }) => {
     await stubServer(page);
     await openDialog(page);
