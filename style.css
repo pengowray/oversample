@@ -8958,6 +8958,26 @@ button.toolbar-overflow-btn {
     gap: 2px 10px;
 }
 
+/* How a bat recording was made, first on the row's second line, which is about
+   the file and whose it is. Only rows that are not full spectrum have one, so it adds
+   no height. A detector's output (heterodyne, frequency division, a loudspeaker) is in
+   the app's amber for warnings (.find-tier-worse), since its frequencies are not the
+   bat's; a time-expanded file is a normal recording, in the row's own light grey. A
+   guess ends with "?" and is in italics, so it differs without colour too. */
+.find-rec-method {
+    white-space: nowrap;
+    color: #e0e0e0;
+    cursor: help;
+}
+
+.find-rec-method.detector {
+    color: #fc8;
+}
+
+.find-rec-method.guess {
+    font-style: italic;
+}
+
 /* Site admins only: the measured quality after the recordist and licence, in the
    line's own grey and size, so it adds no height on a desktop. Only the tier word is
    coloured, since Better and Worse rows are the exceptions: amber as the app's other

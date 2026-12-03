@@ -1,0 +1,147 @@
+import { test, expect, Page, Route } from "@playwright/test";
+import { MockDrive, mockServer } from "./drive_mock";
+
+/**
+ * Find recordings: the recording method of bat recordings on their rows (heterodyne,
+ * time-expanded, frequency division, a detector's loudspeaker), shown to everyone; a
+ * guess ends with "?"; the evidence is for site admins only, in the quality tag; a
+ * server without the fields shows nothing.
+ */
+
+function json(route: Route, body: unknown, status = 200) {
+  return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+}
+
+function rec(i: number, extra: object) {
+  return {
+    id: `inat:${300 + i}/0`,
+    source: "inat",
+    gen: "Pipistrellus",
+    sp: "pipistrellus",
+    en: "Common Pipistrelle",
+    place: `Pond ${i}`,
+    date: "2023-05-01",
+    quality: "research",
+    smp: 44100,
+    recordist: "Jane Smith",
+    licence: "http://creativecommons.org/licenses/by-nc/4.0/",
+    page_url: `https://www.inaturalist.org/observations/${300 + i}`,
+    audio_url: "",
+    audio_via: "proxy",
+    ...extra,
+  };
+}
+
+const pipistrelle = {
+  key: "t:1",
+  gen: "Pipistrellus",
+  sp: "pipistrellus",
+  grp: "bats",
+  en: "Common Pipistrelle",
+  n: 7,
+  sources: { inat: 7 },
+};
+
+/** One row per case, in this order. */
+const items = [
+  rec(0, { smp: 384000 }),
+  rec(1, { method: "heterodyne" }),
+  rec(2, { smp: 38400, method: "time_expansion", te_factor: 10 }),
+  rec(3, { method: "frequency_division", method_confidence: "low" }),
+  rec(4, { smp: 48000, method: "detector_speaker" }),
+  rec(5, { method: "real_time_audible" }),
+  // A server from before the method: no fields.
+  rec(6, {}),
+];
+
+const tags = [
+  {
+    id: "inat:301/0", tier: "worse", reasons: ["heterodyne"], format: null, lossless: null,
+    sample_rate: null, kbps: null, wsnr_db: null, wind_share: null, handling_share: null,
+    clipped: null, method: "heterodyne", te_factor: null, method_confidence: "high",
+    method_evidence: ["remarks", "het_tuned"],
+  },
+  {
+    id: "inat:300/0", tier: "normal", reasons: [], format: null, lossless: null,
+    sample_rate: null, kbps: null, wsnr_db: null, wind_share: null, handling_share: null,
+    clipped: null, method: "full_spectrum", te_factor: null, method_confidence: "high",
+    method_evidence: ["rate_te_detector"],
+  },
+];
+
+/** Stubs the search. With `admin`, signs in as a site admin whose quality tags are
+ * `tags`. Returns the paths of the admin requests. */
+async function setup(page: Page, admin: boolean): Promise<string[]> {
+  const asked: string[] = [];
+  if (admin) await mockServer(page, new MockDrive());
+  await page.route("**/search/**", (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.includes("/search/admin/")) {
+      asked.push(path);
+      if (!admin) return json(route, { error: "not stubbed" }, 404);
+      if (path.endsWith("/admin/me")) return json(route, { admin: true });
+      if (path.endsWith("/admin/quality")) {
+        const ids = (url.searchParams.get("ids") ?? "").split(",");
+        return json(route, { items: tags.filter((t) => ids.includes(t.id)) });
+      }
+      if (path.endsWith("/admin/hidden")) return json(route, { items: [] });
+      if (path.endsWith("/admin/review")) return json(route, { items: [] });
+      return json(route, { error: "not stubbed" }, 404);
+    }
+    if (path.endsWith("/search/facets"))
+      return json(route, { groups: [{ grp: "bats", n: 7, species: 1 }], countries: [], sources: [{ source: "inat", n: 7 }], rates: [], status: { inat: "ready" } });
+    if (path.endsWith("/search/species"))
+      return json(route, { total: 1, cursor: null, species: [pipistrelle], status: { inat: "ready" }, approx: false });
+    if (path.endsWith("/search/recordings"))
+      return json(route, { total: items.length, total_exact: true, cursor: null, truncated: false, items, status: { inat: "ready" } });
+    return json(route, { error: "not stubbed" }, 404);
+  });
+  await page.goto("/");
+  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click({ timeout: 30_000 });
+  await expect(page.locator(".find-modal")).toBeVisible();
+  await page.locator(".find-species-row", { hasText: "Common Pipistrelle" }).click();
+  await expect(page.locator(".find-rec-row")).toHaveCount(items.length);
+  return asked;
+}
+
+const method = (page: Page, i: number) => page.locator(".find-rec-row").nth(i).locator(".find-rec-method");
+
+test("the recording method on bat rows, for a signed-out user", async ({ page }) => {
+  const asked = await setup(page, false);
+  // Full spectrum, real-time recordings and an older server's rows have no label.
+  for (const i of [0, 5, 6]) await expect(method(page, i)).toHaveCount(0);
+  await expect(method(page, 1)).toHaveText("Heterodyne recording");
+  await expect(method(page, 1)).toHaveClass(/detector/);
+  await expect(method(page, 1)).toHaveAttribute("title", /not the bat's/);
+  await expect(method(page, 2)).toHaveText("Time-expanded ×10");
+  await expect(method(page, 2)).not.toHaveClass(/detector/);
+  await expect(method(page, 2)).toHaveAttribute("title", /bat's call frequencies are 10 times/);
+  // A guess ends with "?", in italics.
+  await expect(method(page, 3)).toHaveText("Frequency division?");
+  await expect(method(page, 3)).toHaveClass(/guess/);
+  await expect(method(page, 3)).toHaveAttribute("title", /This label is a guess/);
+  await expect(method(page, 4)).toHaveText("Detector loudspeaker");
+  // It is first on the row's second line, before the recordist.
+  await expect(page.locator(".find-rec-row").nth(1).locator(".find-rec-detail")).toHaveText(/^Heterodyne recording\s*Jane Smith/);
+  // No evidence and no admin request for anyone else.
+  await expect(page.locator(".find-quality, .find-quality-short")).toHaveCount(0);
+  await expect(page.locator(".find-modal")).not.toContainText("From:");
+  expect(asked.filter((p) => p.endsWith("/admin/quality"))).toEqual([]);
+});
+
+test("the method's evidence in an admin's quality tag", async ({ page }) => {
+  await setup(page, true);
+  const row = (i: number) => page.locator(".find-rec-row").nth(i);
+  // Not measured, so the tag has the method alone.
+  const het = row(1).locator(".find-quality");
+  await expect(het).toHaveText("Worse: heterodyne recording");
+  await expect(het).toHaveAttribute("title", /Method: heterodyne, high confidence\. From: the recording's text, a detector tuned to a frequency\./);
+  // A detector's time expansion at the real rate is full spectrum for everyone; the
+  // admin's tag says so.
+  await expect(method(page, 0)).toHaveCount(0);
+  await expect(row(0).locator(".find-quality")).toHaveText("time expansion detector");
+  await expect(row(0).locator(".find-quality")).toHaveAttribute("title", /From: time expansion detector \(sample rate already ×10\)\./);
+  // The public label stays as it is.
+  await expect(method(page, 1)).toHaveText("Heterodyne recording");
+});
