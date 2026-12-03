@@ -292,6 +292,18 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let source = search::source_label(&item.source).to_string();
         let source_tip = source.clone();
         let detail = recordist_and_licence(&item);
+        // How a bat recording was made, when the file is not full spectrum: first on the
+        // second line, which says what the file is and whose it is (style.css).
+        let method = method_label(&item).map(|m| {
+            view! {
+                <span
+                    class="find-rec-method"
+                    class:detector=m.detector
+                    class:guess=m.guess
+                    title=m.tip
+                >{m.text}</span>
+            }
+        });
         // An admin's phone cuts it to make room for the quality tag (style.css).
         let detail_title = detail.clone();
         // Under Soundscapes, a recording filed under a plant or a fungus shows that name
@@ -356,6 +368,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     </button>
                 </span>
                 <span class="find-rec-detail">
+                    {method}
                     <span class="find-rec-who" title=detail_title>{detail}</span>
                     {admin::quality_tag(find, item.id.clone())}
                     {admin_action}

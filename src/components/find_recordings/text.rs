@@ -215,6 +215,97 @@ pub(super) const SORTED_ABOVE: &str = "Sorted above other recordings of the same
 pub(super) const SORTED_BELOW: &str = "Sorted below other recordings of the same quality grade.";
 pub(super) const SORTED_NORMAL: &str = "Sorted by quality grade and date.";
 
+/// How a bat recording was made, at the start of its row's second line, for the
+/// methods whose file does not hold the bat's real frequencies at real time. Full
+/// spectrum, real-time recordings of audible calls and unknown get no label. "Heterodyne
+/// recording" is the file badge's wording, and "×10" the app's way of writing a factor.
+pub(super) const METHOD_HETERODYNE: &str = "Heterodyne recording";
+pub(super) const METHOD_TIME_EXPANDED: &str = "Time-expanded";
+pub(super) const METHOD_TIME_EXPANDED_BY: &str = "Time-expanded \u{00D7}{factor}";
+pub(super) const METHOD_FREQUENCY_DIVISION: &str = "Frequency division";
+pub(super) const METHOD_DETECTOR_SPEAKER: &str = "Detector loudspeaker";
+/// A low-confidence label: the label with a question mark after it ("Heterodyne
+/// recording?"). The full sentence is in the tooltip ([`METHOD_GUESS_TIP`]).
+pub(super) const METHOD_GUESS: &str = "{label}?";
+pub(super) const METHOD_HETERODYNE_TIP: &str = "The frequencies in this file are not the bat's: a heterodyne detector mixed the calls down to an audible tone.";
+pub(super) const METHOD_TIME_EXPANDED_TIP: &str = "This file is slowed down by an unknown factor (time expansion), so the bat's call frequencies are higher than the frequencies in the file.";
+pub(super) const METHOD_TIME_EXPANDED_BY_TIP: &str = "This file is slowed down by a factor of {factor} (time expansion), so the bat's call frequencies are {factor} times the frequencies in the file.";
+/// A time-expanded file whose header gives the factor: the server's sample rate is
+/// already the real one, and Load applies the factor.
+pub(super) const METHOD_TIME_EXPANDED_HEADER_TIP: &str = "This file is slowed down by a factor of {factor} (time expansion). The factor is in the file's header, so the sample rate shown is the real one, and Load opens the file at real speed.";
+pub(super) const METHOD_FREQUENCY_DIVISION_TIP: &str = "The frequencies in this file are the bat's divided by a factor, usually 10, and the calls' harmonics and most of their shape are lost (frequency division or zero crossing detector).";
+pub(super) const METHOD_DETECTOR_SPEAKER_TIP: &str = "A phone or other device recorded a bat detector's loudspeaker, so the file has the detector's output (usually heterodyne) and room noise, and its frequencies are not the bat's.";
+pub(super) const METHOD_GUESS_TIP: &str = "This label is a guess, from the sound of the recording or from the detector's model name alone.";
+
+/// A recording's method label for its row: the text, whether it is a guess, whether
+/// the file is a detector's output (heterodyne, frequency division or a loudspeaker,
+/// which the server ranks lower), and the tooltip. None for full spectrum, real-time
+/// recordings, unknown, and servers that send no method.
+pub(super) struct MethodLabel {
+    pub text: String,
+    pub guess: bool,
+    pub detector: bool,
+    pub tip: String,
+}
+
+pub(super) fn method_label(item: &RecordingItem) -> Option<MethodLabel> {
+    let factor = item
+        .te_factor
+        .filter(|f| *f > 1.0)
+        .map(|f| format!("{}", (f * 10.0).round() / 10.0));
+    let (text, tip, detector) = match item.method.as_deref()? {
+        "heterodyne" => (
+            METHOD_HETERODYNE.to_string(),
+            METHOD_HETERODYNE_TIP.to_string(),
+            true,
+        ),
+        "frequency_division" => (
+            METHOD_FREQUENCY_DIVISION.to_string(),
+            METHOD_FREQUENCY_DIVISION_TIP.to_string(),
+            true,
+        ),
+        "detector_speaker" => (
+            METHOD_DETECTOR_SPEAKER.to_string(),
+            METHOD_DETECTOR_SPEAKER_TIP.to_string(),
+            true,
+        ),
+        "time_expansion" => match &factor {
+            Some(f) if item.time_expansion.is_some_and(|te| te > 1.0) => (
+                fill(METHOD_TIME_EXPANDED_BY, &[("factor", f)]),
+                fill(METHOD_TIME_EXPANDED_HEADER_TIP, &[("factor", f)]),
+                false,
+            ),
+            Some(f) => (
+                fill(METHOD_TIME_EXPANDED_BY, &[("factor", f)]),
+                fill(METHOD_TIME_EXPANDED_BY_TIP, &[("factor", f)]),
+                false,
+            ),
+            None => (
+                METHOD_TIME_EXPANDED.to_string(),
+                METHOD_TIME_EXPANDED_TIP.to_string(),
+                false,
+            ),
+        },
+        _ => return None,
+    };
+    let guess = item.method_confidence.as_deref() == Some("low");
+    Some(if guess {
+        MethodLabel {
+            text: fill(METHOD_GUESS, &[("label", &text)]),
+            guess,
+            detector,
+            tip: format!("{tip} {METHOD_GUESS_TIP}"),
+        }
+    } else {
+        MethodLabel {
+            text,
+            guess,
+            detector,
+            tip,
+        }
+    })
+}
+
 /// A share (0 to 1) as a whole percent: "67%", "<1%" for a share above 0 that rounds
 /// to 0.
 fn percent(share: f64) -> String {
@@ -276,14 +367,84 @@ fn reason_text(t: &QualityTag, key: &str) -> Option<String> {
         }
         "low_snr" => wsnr_text(t.wsnr_db?),
         "low_sample_rate" => crate::format_units::sample_rate_khz(t.sample_rate?),
+        "heterodyne" => "heterodyne recording".into(),
+        "frequency_division" => "frequency division".into(),
+        "detector_speaker" => "detector loudspeaker".into(),
         _ => return None,
     })
+}
+
+/// Admins only: what a recording-method evidence key says in the tag's tooltip; None
+/// for a key this app does not know.
+fn evidence_text(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "header_te" => "time expansion in the file header",
+        "remarks" => "the recording's text",
+        "speaker" => "a detector's loudspeaker named",
+        "het_word" => "the word heterodyne",
+        "het_tuned" => "a detector tuned to a frequency",
+        "het_detector" => "a heterodyne-only detector named",
+        "fd_word" => "frequency division or zero crossing named",
+        "te_word" => "time expansion named",
+        "te_detector_device" => "a time expansion detector in the device field",
+        "fs_word" => "full spectrum named",
+        "sound_type" => "a sound type other than echolocation",
+        "rate_192k" => "sample rate 192 kHz or more",
+        "rate_96k" => "sample rate 96 to 191 kHz",
+        "rate_te_detector" => "time expansion detector (sample rate already \u{00D7}10)",
+        "rate_tenth_of_range" => "sample rate one tenth of the species' calls",
+        "species_range" => "the species' call range",
+        "species_audible" => "a species that does not echolocate",
+        "no_ultrasound" => "no ultrasound in the sound",
+        "audio_rules" => "the sound of the recording",
+        "no_rate" => "no sample rate",
+        "low_rate" => "low sample rate, nothing else",
+        _ => return None,
+    })
+}
+
+/// Admins only: the recording method on the tag, when it says more than the public
+/// label: a detector's time expansion saved at the real rate (counted as full spectrum
+/// for everyone).
+fn method_fact(t: &QualityTag) -> Option<String> {
+    t.method_evidence
+        .iter()
+        .any(|e| e == "rate_te_detector")
+        .then(|| "time expansion detector".to_string())
+}
+
+/// Admins only: the tooltip's line on the recording method: "Method: heterodyne, high
+/// confidence. From: the recording's text, a detector tuned to a frequency."
+fn method_tip(t: &QualityTag) -> Option<String> {
+    let method = t.method.as_deref()?.replace('_', " ");
+    let factor = t
+        .te_factor
+        .map(|f| format!(" \u{00D7}{}", (f * 10.0).round() / 10.0))
+        .unwrap_or_default();
+    let confidence = t
+        .method_confidence
+        .as_deref()
+        .map(|c| format!(", {c} confidence"))
+        .unwrap_or_default();
+    let from: Vec<&str> = t
+        .method_evidence
+        .iter()
+        .filter_map(|e| evidence_text(e))
+        .collect();
+    let mut line = format!("Method: {method}{factor}{confidence}.");
+    if !from.is_empty() {
+        line.push_str(&format!(" From: {}.", from.join(", ")));
+    }
+    Some(line)
 }
 
 /// The tag's tier word ([`TIER_BETTER`], [`TIER_WORSE`] or None) and its facts:
 /// - Better: the file facts that earned it ("WAV", "384 kHz"; "FLAC", "wSNR 52 dB").
 /// - Worse: each problem ("wind noise 67%", "clipped", "MP3 48 kbps", "44.1 kHz").
-/// - Normal: the file ("M4A 72 kbps", "wSNR 34 dB").
+/// - Normal: the file ("M4A 72 kbps", "wSNR 34 dB"); for a recording with no
+///   measurement, its recording method ("time expansion").
+/// Any of them ends with "time expansion detector" for a file a detector time-expanded
+/// and saved at the real rate.
 pub(super) fn quality_tag_parts(t: &QualityTag) -> (Option<&'static str>, Vec<String>) {
     match t.tier.as_str() {
         "better" => {
@@ -294,13 +455,29 @@ pub(super) fn quality_tag_parts(t: &QualityTag) -> (Option<&'static str>, Vec<St
             } else {
                 file_facts(t, false)
             };
+            let mut facts = facts;
+            facts.extend(method_fact(t));
             (Some(TIER_BETTER), facts)
         }
         "worse" => {
-            let facts = t.reasons.iter().filter_map(|r| reason_text(t, r)).collect();
+            let mut facts: Vec<String> =
+                t.reasons.iter().filter_map(|r| reason_text(t, r)).collect();
+            facts.extend(method_fact(t));
             (Some(TIER_WORSE), facts)
         }
-        _ => (None, file_facts(t, true)),
+        _ => {
+            let mut facts = file_facts(t, true);
+            facts.extend(method_fact(t));
+            // A recording with no measurement is here for its method only.
+            if facts.is_empty() {
+                facts.extend(
+                    t.method
+                        .as_deref()
+                        .map(|m| format!("method: {}", m.replace('_', " "))),
+                );
+            }
+            (None, facts)
+        }
     }
 }
 
@@ -357,6 +534,7 @@ pub(super) fn quality_tip(t: &QualityTag) -> String {
         Some(false) => parts.push("Not clipped.".into()),
         None => {}
     }
+    parts.extend(method_tip(t));
     let order = match t.tier.as_str() {
         "better" => SORTED_ABOVE,
         "worse" => SORTED_BELOW,
@@ -717,6 +895,107 @@ mod tests {
 
     fn tag(json: serde_json::Value) -> QualityTag {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn method_labels() {
+        let label = |json| method_label(&rec(json)).map(|m| (m.text, m.guess, m.detector));
+        // Full spectrum (no field), real-time recordings, unknown and older servers.
+        assert!(label(serde_json::json!({})).is_none());
+        assert!(label(serde_json::json!({"method": "real_time_audible"})).is_none());
+        assert!(label(serde_json::json!({"method": "unknown"})).is_none());
+        assert!(label(serde_json::json!({"method": "full_spectrum"})).is_none());
+        assert_eq!(
+            label(serde_json::json!({"method": "heterodyne"})),
+            Some(("Heterodyne recording".into(), false, true))
+        );
+        assert_eq!(
+            label(serde_json::json!({"method": "time_expansion", "te_factor": 10.0})),
+            Some(("Time-expanded \u{00D7}10".into(), false, false))
+        );
+        assert_eq!(
+            label(serde_json::json!({"method": "time_expansion", "method_confidence": "low"})),
+            Some(("Time-expanded?".into(), true, false))
+        );
+        assert_eq!(
+            label(serde_json::json!({"method": "frequency_division", "method_confidence": "low"})),
+            Some(("Frequency division?".into(), true, true))
+        );
+        assert_eq!(
+            label(serde_json::json!({"method": "detector_speaker"})),
+            Some(("Detector loudspeaker".into(), false, true))
+        );
+        let tip = method_label(&rec(
+            serde_json::json!({"method": "time_expansion", "te_factor": 8.0}),
+        ))
+        .unwrap()
+        .tip;
+        assert!(
+            tip.contains("a factor of 8") && tip.contains("8 times"),
+            "{tip}"
+        );
+        // The header gave the factor: the rate shown is real, and Load corrects it.
+        let header = method_label(&rec(serde_json::json!({"method": "time_expansion",
+            "te_factor": 10.0, "time_expansion": 10.0, "smp": 384000})))
+        .unwrap();
+        assert_eq!(header.text, "Time-expanded \u{00D7}10");
+        assert!(
+            header.tip.contains("in the file's header"),
+            "{}",
+            header.tip
+        );
+    }
+
+    #[test]
+    fn method_on_admin_tags() {
+        let het = tag(
+            serde_json::json!({"id": "a", "tier": "worse", "reasons": ["heterodyne"],
+            "method": "heterodyne", "method_confidence": "high",
+            "method_evidence": ["remarks", "het_tuned", "from_the_future"]}),
+        );
+        assert_eq!(
+            quality_tag_text(&het),
+            (Some(TIER_WORSE), "heterodyne recording".into())
+        );
+        assert_eq!(
+            quality_tip(&het),
+            "Method: heterodyne, high confidence. From: the recording's text, a detector tuned to a frequency.\n\
+             Sorted below other recordings of the same quality grade."
+        );
+        let d240x = tag(
+            serde_json::json!({"id": "b", "tier": "better", "reasons": ["lossless", "high_sample_rate"],
+            "format": "wav", "lossless": true, "sample_rate": 441000,
+            "method": "full_spectrum", "method_confidence": "high", "method_evidence": ["rate_te_detector"]}),
+        );
+        assert_eq!(
+            quality_tag_text(&d240x).1.replace('\u{00A0}', " "),
+            "WAV, 441 kHz, time expansion detector"
+        );
+        let normal = tag(
+            serde_json::json!({"id": "c", "tier": "normal", "reasons": [],
+            "method": "full_spectrum", "method_evidence": ["rate_te_detector"]}),
+        );
+        assert_eq!(
+            quality_tag_text(&normal),
+            (None, "time expansion detector".into())
+        );
+        let te = tag(
+            serde_json::json!({"id": "d", "tier": "normal", "reasons": [],
+            "method": "time_expansion", "te_factor": 10.0, "method_confidence": "medium",
+            "method_evidence": ["rate_tenth_of_range", "species_range"]}),
+        );
+        assert_eq!(
+            quality_tag_text(&te),
+            (None, "method: time expansion".into())
+        );
+        assert!(
+            quality_tip(&te).starts_with("Method: time expansion \u{00D7}10, medium confidence.")
+        );
+        // An older server: no method, nothing about it.
+        let old = tag(
+            serde_json::json!({"id": "e", "tier": "worse", "reasons": ["clipped"], "clipped": true}),
+        );
+        assert!(!quality_tip(&old).contains("Method"));
     }
 
     #[test]

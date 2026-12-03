@@ -344,6 +344,17 @@ pub struct RecordingItem {
     pub demo: bool,
     #[serde(default)]
     pub time_expansion: Option<f64>,
+    /// How a bat recording was made, when it is not full spectrum: "time_expansion",
+    /// "heterodyne", "frequency_division", "detector_speaker" or "real_time_audible".
+    /// None for full spectrum, unknown, other groups, and servers before 2026-12-03.
+    #[serde(default)]
+    pub method: Option<String>,
+    /// The time expansion factor, with `method` "time_expansion", when known.
+    #[serde(default)]
+    pub te_factor: Option<f64>,
+    /// "low" when the method is a guess (from the sound, or a detector model alone).
+    #[serde(default)]
+    pub method_confidence: Option<String>,
     #[serde(default)]
     pub page_url: String,
     #[serde(default)]
@@ -809,6 +820,19 @@ pub struct QualityTag {
     pub handling_share: Option<f64>,
     #[serde(default)]
     pub clipped: Option<bool>,
+    /// The recording method of a bat recording, as [`RecordingItem::method`] but also
+    /// "full_spectrum" and "unknown". None for other groups and older servers.
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub te_factor: Option<f64>,
+    /// "high", "medium" or "low".
+    #[serde(default)]
+    pub method_confidence: Option<String>,
+    /// What the method was decided from: keys such as "remarks", "het_tuned",
+    /// "rate_te_detector" (a detector's time expansion, saved at the real rate).
+    #[serde(default)]
+    pub method_evidence: Vec<String>,
 }
 
 /// Most ids one `/search/admin/quality` request may carry.
