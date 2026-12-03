@@ -3,7 +3,7 @@ import { MockDrive, mockServer } from "./drive_mock";
 
 /**
  * Find recordings, signed in as a site admin (the admin routes are stubbed): the
- * Likely talking and Silent lists, Hide from search and Remove from list on their rows,
+ * Likely talking and Silent or faint lists, Hide from search and Remove from list on their rows,
  * a server older than the lists or than Remove from list, a species' hidden
  * recordings listed under it, and the measured quality tag on each row.
  */
@@ -127,7 +127,7 @@ test("admin review lists: measures, Hide from search, counts", async ({ page }) 
   await setup(page, true);
   await expect(count(page, "Hidden recordings")).toHaveText("2");
   await expect(count(page, "Likely talking")).toHaveText("2");
-  await expect(count(page, "Silent")).toHaveText("2");
+  await expect(count(page, "Silent or faint")).toHaveText("2");
 
   await listRow(page, "Likely talking").click();
   await expect(page.locator(".find-detail-sub").first()).toHaveText("2 recordings, most speech first");
@@ -145,8 +145,8 @@ test("admin review lists: measures, Hide from search, counts", async ({ page }) 
   await expect(count(page, "Likely talking")).toHaveText("1");
   await expect(count(page, "Hidden recordings")).toHaveText("3");
 
-  await listRow(page, "Silent").click();
-  await expect(page.locator(".find-detail-sub").first()).toHaveText("2 recordings, quietest first");
+  await listRow(page, "Silent or faint").click();
+  await expect(page.locator(".find-detail-sub").first()).toHaveText("2 recordings, lowest peak level first");
   await expect(page.locator(".find-rec-row").nth(0)).toContainText("No sound");
   await expect(page.locator(".find-rec-row").nth(1)).toContainText("Very quiet");
 });
@@ -156,7 +156,7 @@ test("a server without the review lists shows neither row", async ({ page }) => 
   await expect(listRow(page, "Hidden recordings")).toBeVisible();
   await page.waitForTimeout(1000);
   await expect(listRow(page, "Likely talking")).toHaveCount(0);
-  await expect(listRow(page, "Silent")).toHaveCount(0);
+  await expect(listRow(page, "Silent or faint")).toHaveCount(0);
   await expect(page.locator(".find-modal")).not.toContainText("Could not");
 });
 
@@ -188,7 +188,7 @@ test("Remove from list greys the row, Undo puts it back", async ({ page }) => {
   await button(rows.nth(1), "Hide from search").click();
   await expect(rows).toHaveCount(1);
   await expect(rows.nth(0)).toContainText("Removed from this list");
-  await listRow(page, "Silent").click();
+  await listRow(page, "Silent or faint").click();
   await listRow(page, "Likely talking").click();
   await expect(page.locator(".find-empty")).toHaveText("No recordings in this list.");
   await expect(count(page, "Likely talking")).toHaveText("0");
@@ -196,12 +196,12 @@ test("Remove from list greys the row, Undo puts it back", async ({ page }) => {
 
 test("Remove from list on a server without it shows an error", async ({ page }) => {
   await setup(page, true, false);
-  await listRow(page, "Silent").click();
+  await listRow(page, "Silent or faint").click();
   const row = page.locator(".find-rec-row").first();
   await button(row, "Remove from list").click();
   await expect(row.locator(".find-more-error")).toHaveText("Could not remove from list: the search server needs an update");
   await expect(row).not.toHaveClass(/find-rec-off/);
-  await expect(count(page, "Silent")).toHaveText("2");
+  await expect(count(page, "Silent or faint")).toHaveText("2");
 });
 
 test("a species' hidden recordings, shown on request", async ({ page }) => {
@@ -336,7 +336,7 @@ test.describe("the Admin tools setting", () => {
     await expect(rows).toHaveCount(2);
     await rows.nth(0).hover();
     await page.waitForTimeout(1000);
-    for (const name of ["Hidden recordings", "Likely talking", "Silent"]) await expect(listRow(page, name)).toHaveCount(0);
+    for (const name of ["Hidden recordings", "Likely talking", "Silent or faint"]) await expect(listRow(page, name)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Hide from search" })).toHaveCount(0);
     await expect(page.locator(".find-show-hidden")).toHaveCount(0);
     await expect(page.locator(".find-quality, .find-quality-short, .find-admin-btn, .find-admin-end")).toHaveCount(0);

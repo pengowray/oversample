@@ -193,13 +193,13 @@ pub(super) const NAME_WITHIN_COUNTRY: &str = "Within {country}";
 pub(super) const NAME_SPECIES_BY_NAME: &str = "Sorted by scientific name";
 
 // Site admins only (`admin.rs`).
-/// On a result row's second line, and on the rows of Likely talking and Silent.
+/// On a result row's second line, and on the rows of Likely talking and Silent or faint.
 pub(super) const HIDE: &str = "Hide from search";
 /// On a row of the Hidden recordings list.
 pub(super) const UNHIDE: &str = "Show in search again";
 pub(super) const HIDE_FAILED: &str = "Could not hide: {reason}";
 pub(super) const UNHIDE_FAILED: &str = "Could not show in search again: {reason}";
-/// On the rows of Likely talking and Silent, beside "Hide from search": takes a
+/// On the rows of Likely talking and Silent or faint, beside "Hide from search": takes a
 /// recording off both lists without hiding it, for a false alarm.
 pub(super) const REMOVE_FROM_LIST: &str = "Remove from list";
 /// On such a row after Remove from list, with Undo, until the list is opened again.
@@ -231,14 +231,16 @@ pub(super) const HIDDEN_BY: &str = "Hidden by {who}";
 /// The left pane's rows and the right pane's headings of the two lists for finding
 /// recordings to hide.
 pub(super) const LIKELY_TALKING: &str = "Likely talking";
-pub(super) const SILENT: &str = "Silent";
+pub(super) const SILENT: &str = "Silent or faint";
 /// Under the headings: "12 recordings, most speech first". The server lists 500 at most.
 pub(super) const TALKING_COUNT: &str = "{count}, most speech first";
 pub(super) const TALKING_COUNT_CAPPED: &str = "The {count} recordings with the most speech";
-pub(super) const SILENT_COUNT: &str = "{count}, quietest first";
-pub(super) const SILENT_COUNT_CAPPED: &str = "The {count} quietest recordings";
+/// The server orders the list by peak level, lowest first.
+pub(super) const SILENT_COUNT: &str = "{count}, lowest peak level first";
+pub(super) const SILENT_COUNT_CAPPED: &str =
+    "The {count} recordings with the lowest peak level, lowest first";
 pub(super) const REVIEW_NONE: &str = "No recordings in this list.";
-/// {list} is the heading: "Likely talking" or "Silent".
+/// {list} is the heading: "Likely talking" or "Silent or faint".
 pub(super) const REVIEW_LIST_FAILED: &str = "Could not load the {list} list: {reason}";
 /// Before "Hide from search" on a row of Likely talking.
 pub(super) const TALKING_SHARE: &str = "Talking for {percent}% of the recording";
@@ -248,7 +250,7 @@ pub(super) const TALKING_SHARE: &str = "Talking for {percent}% of the recording"
 pub(super) const LEVEL_NONE: &str = "No sound";
 pub(super) const LEVEL_FAINT: &str = "Faint noise only";
 pub(super) const LEVEL_QUIET: &str = "Very quiet";
-/// The rule behind "Faint noise only", in the Silent row's and the quality tag's
+/// The rule behind "Faint noise only", in the Silent or faint row's and the quality tag's
 /// tooltips.
 pub(super) const FAINT_TIP: &str = "Loudest point below \u{2212}40\u{00A0}dBFS and less than 15\u{00A0}dB above the level of the quietest tenth of the recording; fewer than 3 bat calls detected.";
 
@@ -286,10 +288,19 @@ pub(super) const METHOD_DETECTOR_SPEAKER: &str = "Detector loudspeaker";
 pub(super) const METHOD_GUESS: &str = "{label}?";
 pub(super) const METHOD_HETERODYNE_TIP: &str = "The frequencies in this file are not the bat's: a heterodyne detector mixed the calls down to an audible tone.";
 pub(super) const METHOD_TIME_EXPANDED_TIP: &str = "This file is slowed down by an unknown factor (time expansion), so the bat's call frequencies are higher than the frequencies in the file.";
+/// A time-expanded file with a factor and no file rate.
 pub(super) const METHOD_TIME_EXPANDED_BY_TIP: &str = "This file is slowed down by a factor of {factor} (time expansion), so the bat's call frequencies are {factor} times the frequencies in the file.";
-/// A time-expanded file whose header gives the factor: the server's sample rate is
-/// already the real one, and Load applies the factor.
-pub(super) const METHOD_TIME_EXPANDED_HEADER_TIP: &str = "This file is slowed down by a factor of {factor} (time expansion). The factor is in the file's header, so the sample rate shown is the real one, and Load opens the file at real speed.";
+/// A time-expanded file whose header gives the factor: the row's sample rate is the
+/// real one, and Load applies the factor. {stored} is the file's own rate ("38.4 kHz").
+pub(super) const METHOD_TIME_EXPANDED_HEADER_TIP: &str = "This file is slowed down by a factor of {factor} (time expansion) and stored at {stored}. The factor is in the file's header, so the sample rate shown is the real one, and Load opens the file at real speed.";
+/// The server worked the factor out from the file's rate or the recording's text, at
+/// medium or high confidence: the row's rate is the real one, and Load applies the
+/// factor ("Corrected for ×10 time expansion" in the Info panel).
+pub(super) const METHOD_TIME_EXPANDED_ESTIMATED_TIP: &str = "This file is slowed down by a factor of {factor} (time expansion) and stored at {stored}. The sample rate shown is the real one, and Load opens the file at real speed. The factor was worked out from the file's sample rate or its description.";
+/// A guess with a factor: the server's only such rule is a detector model with a
+/// time-expansion mode in the recording's device field. Load opens the file at its own
+/// rate, and the Info panel offers the correction.
+pub(super) const METHOD_TIME_EXPANDED_GUESS_TIP: &str = "This file may be slowed down by a factor of {factor} (time expansion): it was recorded with a detector that has a time-expansion mode. If so, the sample rate shown is the real one. Load opens the file at {stored}; to change the rate, use \u{201C}Correct for \u{00D7}{factor} time expansion\u{201D} in the Info panel.";
 pub(super) const METHOD_FREQUENCY_DIVISION_TIP: &str = "The frequencies in this file are the bat's divided by a factor, usually 10, and the calls' harmonics and most of their shape are lost (frequency division or zero crossing detector).";
 pub(super) const METHOD_DETECTOR_SPEAKER_TIP: &str = "A phone or other device recorded a bat detector's loudspeaker, so the file has the detector's output (usually heterodyne) and room noise, and its frequencies are not the bat's.";
 pub(super) const METHOD_GUESS_TIP: &str = "This label is a guess, from the sound of the recording or from the detector's model name alone.";
@@ -310,6 +321,11 @@ pub(super) fn method_label(item: &RecordingItem) -> Option<MethodLabel> {
         .te_factor
         .filter(|f| *f > 1.0)
         .map(|f| format!("{}", (f * 10.0).round() / 10.0));
+    // The file's own rate, which the row's rate (the real one) differs from.
+    let stored = item
+        .file_smp()
+        .filter(|s| item.real_smp().is_some_and(|r| r != *s))
+        .map(crate::format_units::sample_rate_khz);
     let (text, tip, detector) = match item.method.as_deref()? {
         "heterodyne" => (
             METHOD_HETERODYNE.to_string(),
@@ -326,18 +342,42 @@ pub(super) fn method_label(item: &RecordingItem) -> Option<MethodLabel> {
             METHOD_DETECTOR_SPEAKER_TIP.to_string(),
             true,
         ),
-        "time_expansion" => match &factor {
-            Some(f) if item.time_expansion.is_some_and(|te| te > 1.0) => (
+        "time_expansion" => match (&factor, stored.as_deref()) {
+            (Some(f), Some(stored)) if item.header_te().is_some() => (
                 fill(METHOD_TIME_EXPANDED_BY, &[("factor", f)]),
-                fill(METHOD_TIME_EXPANDED_HEADER_TIP, &[("factor", f)]),
+                fill(
+                    METHOD_TIME_EXPANDED_HEADER_TIP,
+                    &[("factor", f), ("stored", stored)],
+                ),
                 false,
             ),
-            Some(f) => (
+            (Some(f), Some(stored)) if item.method_is_guess() => {
+                // The tooltip says it is a guess, and why.
+                let label = fill(METHOD_TIME_EXPANDED_BY, &[("factor", f)]);
+                return Some(MethodLabel {
+                    text: fill(METHOD_GUESS, &[("label", &label)]),
+                    guess: true,
+                    detector: false,
+                    tip: fill(
+                        METHOD_TIME_EXPANDED_GUESS_TIP,
+                        &[("factor", f), ("stored", stored)],
+                    ),
+                });
+            }
+            (Some(f), Some(stored)) => (
+                fill(METHOD_TIME_EXPANDED_BY, &[("factor", f)]),
+                fill(
+                    METHOD_TIME_EXPANDED_ESTIMATED_TIP,
+                    &[("factor", f), ("stored", stored)],
+                ),
+                false,
+            ),
+            (Some(f), None) => (
                 fill(METHOD_TIME_EXPANDED_BY, &[("factor", f)]),
                 fill(METHOD_TIME_EXPANDED_BY_TIP, &[("factor", f)]),
                 false,
             ),
-            None => (
+            (None, _) => (
                 METHOD_TIME_EXPANDED.to_string(),
                 METHOD_TIME_EXPANDED_TIP.to_string(),
                 false,
@@ -629,7 +669,7 @@ pub(super) fn list_title(list: AdminList) -> &'static str {
 }
 
 /// The line under an admin list's heading: "12 recordings, most speech first", or
-/// "The 500 quietest recordings" when the server sent as many as it lists. None while
+/// "The 500 recordings with the lowest peak level, lowest first" when the server sent as many as it lists. None while
 /// the list is loading, failed or empty.
 pub(super) fn list_count_line(list: AdminList, n: usize, capped: bool) -> Option<String> {
     if n == 0 {
@@ -1046,6 +1086,69 @@ mod tests {
             "{}",
             header.tip
         );
+        assert!(
+            header.tip.contains("stored at 38.4\u{a0}kHz"),
+            "{}",
+            header.tip
+        );
+    }
+
+    /// A time-expanded row whose factor the server worked out shows the real rate, and
+    /// its tooltip gives the file's own rate, from this server and from older ones.
+    #[test]
+    fn time_expanded_rows_show_the_real_rate() {
+        let new = rec(
+            serde_json::json!({"method": "time_expansion", "te_factor": 10.0,
+            "smp": 384000, "smp_stored": 38400}),
+        );
+        let old = rec(
+            serde_json::json!({"method": "time_expansion", "te_factor": 10.0,
+            "smp": 38400}),
+        );
+        for item in [&new, &old] {
+            assert_eq!(item.real_smp(), Some(384_000));
+            assert_eq!(item.file_smp(), Some(38_400));
+            assert_eq!(item.preview_smp(), Some(38_400));
+            let label = method_label(item).unwrap();
+            assert_eq!(label.text, "Time-expanded \u{00D7}10");
+            assert!(!label.guess);
+            assert_eq!(
+                label.tip,
+                "This file is slowed down by a factor of 10 (time expansion) and stored at \
+                 38.4\u{a0}kHz. The sample rate shown is the real one, and Load opens the \
+                 file at real speed. The factor was worked out from the file's sample rate or \
+                 its description."
+            );
+        }
+        let guess = rec(
+            serde_json::json!({"method": "time_expansion", "te_factor": 10.0,
+            "method_confidence": "low", "smp": 441000, "smp_stored": 44100}),
+        );
+        let label = method_label(&guess).unwrap();
+        assert_eq!(label.text, "Time-expanded \u{00D7}10?");
+        assert!(label.guess);
+        assert!(label
+            .tip
+            .starts_with("This file may be slowed down by a factor of 10"));
+        assert!(
+            label.tip.contains("Load opens the file at 44.1\u{a0}kHz"),
+            "{}",
+            label.tip
+        );
+        // A file whose header gives the factor: `smp` and `len_s` are real time.
+        let header = rec(
+            serde_json::json!({"method": "time_expansion", "te_factor": 10.0,
+            "time_expansion": 10.0, "smp": 256000, "smp_stored": 25600}),
+        );
+        assert_eq!(header.real_smp(), Some(256_000));
+        assert_eq!(header.file_smp(), Some(25_600));
+        assert_eq!(header.preview_smp(), Some(256_000));
+        // A plain row.
+        let plain = rec(serde_json::json!({"smp": 384000}));
+        assert_eq!(
+            (plain.real_smp(), plain.file_smp()),
+            (Some(384_000), Some(384_000))
+        );
     }
 
     #[test]
@@ -1286,11 +1389,11 @@ mod tests {
         );
         assert_eq!(
             list_count_line(AdminList::Silent, 1, false).unwrap(),
-            "1 recording, quietest first"
+            "1 recording, lowest peak level first"
         );
         assert_eq!(
             list_count_line(AdminList::Silent, 500, true).unwrap(),
-            "The 500 quietest recordings"
+            "The 500 recordings with the lowest peak level, lowest first"
         );
         assert_eq!(list_count_line(AdminList::Hidden, 0, false), None);
         assert_eq!(

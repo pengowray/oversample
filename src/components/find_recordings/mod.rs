@@ -31,7 +31,7 @@
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
 //!   localStorage; `saved_view.rs`: their stars, buttons and lists.
 //! - `admin.rs`: site admins only: Hide from search, and the Hidden recordings, Likely
-//!   talking and Silent lists.
+//!   talking and Silent or faint lists.
 
 mod admin;
 mod detail_pane;

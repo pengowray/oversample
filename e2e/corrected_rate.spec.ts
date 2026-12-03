@@ -263,7 +263,8 @@ test.describe("a correction from Find recordings", () => {
     }
     await showInfo(page);
     await expect(page.locator(TE_NOTE)).toHaveText(
-      "Corrected for ×10 time expansion. Sample rate in the file header: 38.4 kHz." +
+      "Corrected for ×10 time expansion. Time expansion in the Recordings library entry: ×10. " +
+        "Sample rate in the file header: 38.4 kHz." +
         "Remove ×10 correction",
     );
     await expect(page.locator(`.toolbar-badge-row ${MARK}`)).toHaveText("Corrected ×10");
@@ -281,6 +282,194 @@ test.describe("a correction from Find recordings", () => {
     await expect(row(page, "Sample rate")).toHaveText("384 kHz");
     expect((await snap(page)).duration).toBeCloseTo(0.1, 9);
     await expect(page.locator(TE_NOTE)).toContainText("Corrected for ×10 time expansion.");
+    expect(errors).toEqual([]);
+  });
+});
+
+/** Stubs the search with one bat recording, `item` over the fields every row has, whose
+ * file is `audio`, then loads it from the Recordings library and closes the dialog. */
+async function loadFromLibrary(page: Page, item: object, audio: Buffer) {
+  await page.route("https://audio.example.test/**", (route) =>
+    route.fulfill({
+      contentType: "audio/wav",
+      headers: { "Access-Control-Allow-Origin": "*" },
+      body: audio,
+    }),
+  );
+  await page.route("**/search/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/search/facets")) {
+      return json(route, {
+        groups: [{ grp: "bats", n: 1, species: 1 }],
+        countries: [],
+        sources: [{ source: "inat", n: 1 }],
+        status: { inat: "ready" },
+      });
+    }
+    if (path.endsWith("/search/recordings")) {
+      return json(route, {
+        total: 1,
+        total_exact: true,
+        by_source: { inat: 1 },
+        cursor: null,
+        truncated: false,
+        items: [
+          {
+            id: "inat:2",
+            source: "inat",
+            gen: "Pipistrellus",
+            sp: "pipistrellus",
+            en: "Common Pipistrelle",
+            cc: "GB",
+            country: "United Kingdom",
+            place: "Kew",
+            len_s: 1,
+            date: "2024-06-01",
+            recordist: "A Recordist",
+            licence: "//creativecommons.org/licenses/by/4.0/",
+            quality: "",
+            demo: false,
+            time_expansion: null,
+            page_url: "https://www.inaturalist.org/observations/2",
+            audio_url: "https://audio.example.test/te.wav",
+            audio_via: "direct",
+            ...item,
+          },
+        ],
+        status: { inat: "ready" },
+      });
+    }
+    return json(route, { error: "not stubbed" });
+  });
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
+  await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
+  await page.locator(".find-rec-row .find-rec-load").click();
+  await expect(page.locator(".find-modal")).toHaveCount(0, { timeout: 30_000 });
+}
+
+test.describe("a factor the Recordings library worked out", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  // A 38.4 kHz file with no GUANO, which the server labels time-expanded x10 from its
+  // rate: the row's rate is the real one.
+  const estimated = {
+    smp: 384_000,
+    smp_stored: 38_400,
+    method: "time_expansion",
+    te_factor: 10,
+  };
+
+  test("is applied when the file opens, and can be removed", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await loadFromLibrary(page, estimated, wav({ rate: 38_400, frames: 38_400, format: "16" }));
+    await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toHaveText("384kHz", {
+      timeout: 30_000,
+    });
+    await showInfo(page);
+    await expect(row(page, "Sample rate")).toHaveText("384 kHz");
+    await expect(page.locator(TE_NOTE)).toHaveText(
+      "Corrected for ×10 time expansion. Time expansion in the Recordings library entry: ×10. " +
+        "Sample rate in the file header: 38.4 kHz." +
+        "Remove ×10 correction",
+    );
+    expect((await snap(page)).duration).toBeCloseTo(0.1, 9);
+    if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, "library-te-applied-1440.png") });
+    await page.locator(REMOVE).click();
+    await expect(row(page, "Sample rate")).toHaveText("38.4 kHz");
+    await expect(page.locator(`${TE_NOTE} > div`)).toHaveText([
+      "Correction for ×10 time expansion removed. This choice is saved in the recording's .batm file. " +
+        "Time expansion in the Recordings library entry: ×10.",
+    ]);
+    await expect(page.locator(APPLY)).toHaveText("Correct for ×10 time expansion");
+    expect(errors).toEqual([]);
+  });
+
+  test("is applied to a Xeno-canto row too", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    const audio = wav({ rate: 38_400, frames: 38_400, format: "16" });
+    await page.route("**/xc/recording/*", (route) => {
+      const id = route.request().url().split("/").pop()!;
+      return json(route, {
+        id,
+        gen: "Pipistrellus",
+        sp: "pipistrellus",
+        en: "Common Pipistrelle",
+        file: `https://xeno-canto.org/${id}/download`,
+        "file-name": `XC${id}.wav`,
+        smp: "38400",
+        length: "0:01",
+      });
+    });
+    await page.route("**/xc/audio/**", (route) =>
+      route.fulfill({
+        contentType: "audio/wav",
+        headers: { "Access-Control-Allow-Origin": "*" },
+        body: audio,
+      }),
+    );
+    await loadFromLibrary(
+      page,
+      {
+        ...estimated,
+        id: "xc:300002",
+        source: "xc",
+        audio_via: "xc",
+        page_url: "https://xeno-canto.org/300002",
+        audio_url: "https://xeno-canto.org/300002/download",
+      },
+      audio,
+    );
+    await showInfo(page);
+    await expect(row(page, "Sample rate")).toHaveText("384 kHz");
+    await expect(page.locator(TE_NOTE)).toContainText(
+      "Corrected for ×10 time expansion. Time expansion in the Recordings library entry: ×10.",
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test("gives way to a factor in the file's GUANO", async ({ page }) => {
+    await loadFromLibrary(
+      page,
+      { ...estimated, te_factor: 8, smp: 307_200 },
+      wav({ rate: 38_400, frames: 38_400, format: "16", guano: GUANO_TE10 }),
+    );
+    await showInfo(page);
+    await expect(row(page, "Sample rate")).toHaveText("384 kHz");
+    await expect(page.locator(TE_NOTE)).toContainText("Corrected for ×10 time expansion.");
+    await expect(page.locator(TE_NOTE)).not.toContainText("Recordings library");
+  });
+
+  test("is only offered when it is a guess", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await loadFromLibrary(
+      page,
+      { ...estimated, method_confidence: "low" },
+      wav({ rate: 38_400, frames: 38_400, format: "16" }),
+    );
+    await showInfo(page);
+    await expect(row(page, "Sample rate")).toHaveText("38.4 kHz");
+    expect((await snap(page)).duration).toBeCloseTo(1, 9);
+    const suggested = 'button.rate-note-action[data-action="correct-suggested"]';
+    await expect(page.locator(TE_NOTE)).toHaveText(
+      "May be time-expanded ×10: the Recordings library entry names a detector with a " +
+        "time-expansion mode." +
+        "Correct for ×10 time expansion",
+    );
+    // The panel has one correct button: the species note gives the species' calls only.
+    await expect(page.locator(CORRECT)).toHaveCount(0);
+    await expect(page.locator(MARK)).toHaveCount(0);
+    if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, "library-te-guess-1440.png") });
+    await page.locator(suggested).click();
+    await expect(row(page, "Sample rate")).toHaveText("384 kHz");
+    expect((await snap(page)).duration).toBeCloseTo(0.1, 9);
+    await expect(page.locator(TE_NOTE)).toContainText("You set this factor");
+    await page.locator(REMOVE).click();
+    await expect(row(page, "Sample rate")).toHaveText("38.4 kHz");
+    await expect(page.locator(suggested)).toHaveCount(1);
     expect(errors).toEqual([]);
   });
 });

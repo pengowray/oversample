@@ -264,6 +264,45 @@ pub fn to_file_rate(file: &LoadedFile) -> Option<RateChange> {
     to_opening_rate(&file.audio, file.opened_time_expansion)
 }
 
+/// The change from the rate `audio` is read at now to the units of
+/// Xeno-canto's annotations of the file: the rate it opens at
+/// ([`to_opening_rate`]), except for a correction from the file's source
+/// ([`TimeExpansionOrigin::Source`]). Such a correction comes from the
+/// Recordings library or Wikimedia Commons, and Xeno-canto, which holds the
+/// file as it was uploaded, does not know it, so its annotations are in the
+/// seconds and Hz of the file's own rate. So they land on the same samples as
+/// when the user corrects the file after it opens. `None` while the file is
+/// read in those units.
+pub fn to_xc_units(audio: &AudioData, opened: Option<TimeExpansion>) -> Option<RateChange> {
+    match opened {
+        Some(te) if te.origin == TimeExpansionOrigin::Source => {
+            let stored = audio.stored_rate();
+            (audio.sample_rate != stored).then(|| RateChange::new(audio.sample_rate, stored))
+        }
+        _ => to_opening_rate(audio, opened),
+    }
+}
+
+/// [`to_xc_units`] for `file`.
+pub fn to_xc_rate(file: &LoadedFile) -> Option<RateChange> {
+    to_xc_units(&file.audio, file.opened_time_expansion)
+}
+
+/// An Annota-JSON set from Xeno-canto ([`to_xc_units`]), converted to the
+/// rate file `file_idx` is read at now. Untracked.
+pub fn annota_from_xc_units_at(state: AppState, file_idx: usize, mut set: AnnotaSet) -> AnnotaSet {
+    use crate::state::store_fields::*;
+    use leptos::prelude::*;
+    let rc = state
+        .library
+        .files()
+        .with_untracked(|files| files.get(file_idx).and_then(to_xc_rate));
+    if let Some(rc) = rc {
+        rc.inverse().annota_set(&mut set);
+    }
+    set
+}
+
 /// [`to_file_rate`] for file `file_idx`. Untracked.
 pub fn to_file_rate_at(state: AppState, file_idx: usize) -> Option<RateChange> {
     use crate::state::store_fields::*;
@@ -1490,5 +1529,55 @@ mod tests {
             to_opening_rate(&plain, None),
             Some(RateChange::new(256_000, 25_600))
         );
+    }
+
+    /// Xeno-canto's annotations of a file are in the seconds and Hz of the file
+    /// as uploaded. A file the Recordings library corrected when it opened
+    /// takes them from the file's own rate, so they land where they would if
+    /// the user had pressed "Correct for ×10 time expansion" after loading.
+    #[test]
+    fn xc_annotations_are_in_the_rate_xeno_canto_holds() {
+        let xc_set = || {
+            let mut set = AnnotaSet::default();
+            set.annotations
+                .push(oversample_ipc::annota::AnnotaAnnotation {
+                    start_time: Some(0.5),
+                    end_time: Some(0.6),
+                    frequency_low: Some(4_000.0),
+                    frequency_high: Some(5_000.0),
+                    ..Default::default()
+                });
+            set
+        };
+        // Opened corrected from the Recordings library entry.
+        let mut audio = case_t_audio();
+        assert!(audio.apply_time_expansion(10.0, TimeExpansionOrigin::Source));
+        let opened = audio.metadata.time_expansion;
+        let rc = to_xc_units(&audio, opened).unwrap();
+        assert_eq!(rc, RateChange::new(256_000, 25_600));
+        let mut set = xc_set();
+        rc.inverse().annota_set(&mut set);
+        let a = &set.annotations[0];
+        assert!(close(a.start_time.unwrap(), 0.05));
+        assert!(close(a.frequency_low.unwrap(), 40_000.0));
+        // Opened at the file's own rate and corrected by the user: the same
+        // samples.
+        let mut by_user = case_t_audio();
+        assert_eq!(to_xc_units(&by_user, None), None);
+        // merge_xc_set runs while the file opens, before the user's press,
+        // and the press converts what it added.
+        let mut set_user = xc_set();
+        assert!(by_user.set_time_expansion(Some(TENFOLD), TimeExpansionOrigin::User));
+        RateChange::new(25_600, 256_000).annota_set(&mut set_user);
+        assert_eq!(set_user.annotations[0].start_time, a.start_time);
+        assert_eq!(set_user.annotations[0].frequency_low, a.frequency_low);
+        assert_eq!(
+            to_xc_units(&by_user, None),
+            Some(RateChange::new(256_000, 25_600))
+        );
+        // A correction from the file's own GUANO keeps the opening units.
+        let mut guano = case_t_audio();
+        assert!(guano.apply_time_expansion(10.0, TimeExpansionOrigin::File));
+        assert_eq!(to_xc_units(&guano, guano.metadata.time_expansion), None);
     }
 }

@@ -44,6 +44,7 @@ pub(crate) use harmonics::HarmonicsPanel;
 pub(crate) use loading::{
     fetch_bytes, fetch_demo_index, fetch_text, load_named_bytes, load_named_bytes_id,
     load_native_file, load_native_wav, load_single_demo, read_and_load_file, read_file_bytes,
+    SourceFactor,
 };
 pub(crate) use metadata_panel::MetadataPanel;
 use project_panel::ProjectPanel;

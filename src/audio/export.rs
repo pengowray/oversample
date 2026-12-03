@@ -1944,6 +1944,7 @@ mod tests {
             max_display_freq: None,
             opened_time_expansion: None,
             hfr_on_at_correction: None,
+            suggested_time_expansion: None,
         }
     }
 

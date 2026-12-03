@@ -40,7 +40,7 @@ pub(super) enum Selected {
     Soundscapes,
     All,
     Species(SpeciesHit),
-    /// Site admins only: Hidden recordings, Likely talking or Silent (`admin.rs`).
+    /// Site admins only: Hidden recordings, Likely talking or Silent or faint (`admin.rs`).
     Admin(AdminList),
     /// The recordings of an observation whose link is in the search box.
     Observation(ObsLink),
@@ -76,7 +76,7 @@ pub(super) enum ListState {
         /// The server sent as many as it lists, so there may be more. Kept from the
         /// answer, since rows hidden or put back here leave the list.
         capped: bool,
-        /// Ids of the rows taken off Likely talking or Silent with Remove from list.
+        /// Ids of the rows taken off Likely talking or Silent or faint with Remove from list.
         /// They stay in `items`, greyed with Undo, until the list is opened again, and
         /// are not counted.
         removed: HashSet<String>,
@@ -214,7 +214,7 @@ impl Selected {
 pub(super) enum AdminAct {
     Hide,
     Unhide,
-    /// Remove from list (Likely talking and Silent).
+    /// Remove from list (Likely talking and Silent or faint).
     Remove,
     /// Undo after Remove from list.
     Restore,

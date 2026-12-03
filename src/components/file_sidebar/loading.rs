@@ -276,6 +276,28 @@ pub(crate) async fn load_native_wav(
     load_native_file_sized(path, size, state, load_id).await
 }
 
+/// A time expansion factor that the site a file came from gives for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SourceFactor {
+    /// The site states the factor: Wikimedia Commons' P14424 statement, or the search
+    /// server's reading of the file's header. It is used even when the file states
+    /// another.
+    Stated(f64),
+    /// The Recordings library worked the factor out from the file's sample rate or the
+    /// recording's text. It is used only when the file states no factor itself.
+    Estimated(f64),
+}
+
+impl SourceFactor {
+    /// The factor to correct the file with, given the factor the file states.
+    pub(crate) fn to_apply(self, declared: Option<f64>) -> Option<f64> {
+        match self {
+            SourceFactor::Stated(f) => Some(f),
+            SourceFactor::Estimated(f) => declared.is_none().then_some(f),
+        }
+    }
+}
+
 /// Decode `bytes` and add them to the library as a new file.
 ///
 /// `site_metadata` is the site the file came from (Xeno-canto, Wikimedia
@@ -288,7 +310,7 @@ pub(crate) async fn load_named_bytes(
     bytes: &[u8],
     site_metadata: Option<SiteMetadata>,
     xc_hashes: Option<crate::state::SidecarHashes>,
-    time_expansion: Option<f64>,
+    time_expansion: Option<SourceFactor>,
     state: AppState,
     load_id: u64,
     is_demo: bool,
@@ -316,7 +338,7 @@ pub(crate) async fn load_named_bytes_id(
     bytes: &[u8],
     site_metadata: Option<SiteMetadata>,
     xc_hashes: Option<crate::state::SidecarHashes>,
-    time_expansion: Option<f64>,
+    time_expansion: Option<SourceFactor>,
     state: AppState,
     load_id: u64,
     is_demo: bool,
@@ -371,8 +393,9 @@ pub(crate) async fn load_named_bytes_id(
     // scan, spectrogram geometry - is computed below. The factor is the one the
     // source gave, else the one the file itself states (a bat detector's GUANO
     // `TE` field or `wamd` chunk).
-    if let Some((te, origin)) =
-        crate::types::time_expansion_to_apply(time_expansion, &audio.metadata)
+    let from_source =
+        time_expansion.and_then(|f| f.to_apply(audio.metadata.declared_time_expansion()));
+    if let Some((te, origin)) = crate::types::time_expansion_to_apply(from_source, &audio.metadata)
     {
         if audio.apply_time_expansion(te, origin) {
             log::info!(
@@ -485,6 +508,7 @@ pub(crate) async fn load_named_bytes_id(
         max_display_freq: None,
         opened_time_expansion,
         hfr_on_at_correction: None,
+        suggested_time_expansion: None,
     };
     // Needs the built file: the species is looked up as the typical-calls
     // strip does, by the recording's country as well as its name.

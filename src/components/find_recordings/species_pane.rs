@@ -151,7 +151,7 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
     };
 
     // With the search box empty: Saved searches, Soundscapes, All recordings, the admin
-    // lists (site admins only: Hidden recordings, Likely talking, Silent), then
+    // lists (site admins only: Hidden recordings, Likely talking, Silent or faint), then
     // Favourite species. All need the search server, so the unavailable notice takes
     // their place.
     let fixed_rows = move || {

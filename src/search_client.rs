@@ -326,8 +326,18 @@ pub struct RecordingItem {
     /// Distance from the "near" point, only when one was given.
     #[serde(default)]
     pub km: Option<f64>,
+    /// The sample rate the recording was made at. For a time-expanded file it is the
+    /// file's own rate times the factor, except from servers before 2026-12-04, which
+    /// gave the file's own rate when the factor was not in the header: read it with
+    /// [`Self::real_smp`].
     #[serde(default)]
     pub smp: Option<u32>,
+    /// The file's own rate, when it differs from `smp`: a time-expanded file. Servers
+    /// before 2026-12-04 do not send it.
+    #[serde(default)]
+    pub smp_stored: Option<u32>,
+    /// Real time for a file whose header gives the factor (`time_expansion`); otherwise
+    /// the file's own length.
     #[serde(default)]
     pub len_s: Option<f64>,
     #[serde(default)]
@@ -342,6 +352,7 @@ pub struct RecordingItem {
     pub quality: String,
     #[serde(default)]
     pub demo: bool,
+    /// The factor a time-expanded file was slowed down by, from the file's header.
     #[serde(default)]
     pub time_expansion: Option<f64>,
     /// How a bat recording was made, when it is not full spectrum: "time_expansion",
@@ -392,6 +403,60 @@ impl RecordingItem {
     /// The XC number of an "xc:" recording.
     pub fn xc_number(&self) -> Option<u64> {
         self.id.strip_prefix("xc:")?.parse().ok()
+    }
+
+    /// The time expansion factor the file's header gives, as the server read it.
+    pub fn header_te(&self) -> Option<f64> {
+        self.time_expansion.filter(|f| *f > 1.0)
+    }
+
+    /// The time expansion factor of a time-expanded bat recording whose header does not
+    /// give one: the server worked it out from the file's rate or the recording's text.
+    pub fn estimated_te(&self) -> Option<f64> {
+        if self.header_te().is_some() || self.method.as_deref() != Some("time_expansion") {
+            return None;
+        }
+        self.te_factor.filter(|f| f.is_finite() && *f > 1.0)
+    }
+
+    /// Whether the server's recording method is a guess (`method_confidence` "low").
+    pub fn method_is_guess(&self) -> bool {
+        self.method_confidence.as_deref() == Some("low")
+    }
+
+    /// The sample rate the recording was made at. A server before 2026-12-04 sent the
+    /// file's own rate for a file with an [estimated](Self::estimated_te) factor, and no
+    /// `smp_stored`: that rate is multiplied here.
+    pub fn real_smp(&self) -> Option<u32> {
+        match self.estimated_te() {
+            Some(f) if self.smp_stored.is_none() => {
+                self.smp.map(|s| (f64::from(s) * f).round() as u32)
+            }
+            _ => self.smp,
+        }
+    }
+
+    /// The file's own sample rate.
+    pub fn file_smp(&self) -> Option<u32> {
+        if self.smp_stored.is_some() {
+            return self.smp_stored;
+        }
+        match self.header_te() {
+            Some(te) => self.smp.map(|s| (f64::from(s) / te).round() as u32),
+            // From an older server, `smp` is the file's rate.
+            None => self.smp,
+        }
+    }
+
+    /// The rate the preview plays a row at: the file's own rate, except for a file
+    /// whose header gives the factor, which the preview treats at real time (as `len_s`
+    /// is). So `rate * len_s` is the number of samples either way.
+    pub fn preview_smp(&self) -> Option<u32> {
+        if self.header_te().is_some() {
+            self.smp
+        } else {
+            self.file_smp()
+        }
     }
 }
 

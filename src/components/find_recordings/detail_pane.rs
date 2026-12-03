@@ -287,8 +287,10 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 }
             })
             .unwrap_or_default();
+        // The rate the recording was made at: a time-expanded file's own rate times
+        // the factor. The method label's tooltip gives the file's own rate.
         let rate = item
-            .smp
+            .real_smp()
             .map(|r| format!("{} kHz", (r as f64 / 1000.0).round() as i64))
             .unwrap_or_default();
         let source = search::source_label(&item.source).to_string();

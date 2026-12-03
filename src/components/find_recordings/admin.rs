@@ -1,5 +1,5 @@
 //! Site admins only: hiding a recording from the search listings, and three lists:
-//! Hidden recordings, where each one can be put back, and Likely talking and Silent,
+//! Hidden recordings, where each one can be put back, and Likely talking and Silent or faint,
 //! for finding recordings to hide, where a false alarm can be removed from the list.
 //! A species' hidden recordings can also be listed under its own recordings
 //! (`detail_pane.rs`). The server decides who is an admin (`search_client::admin_me`);
@@ -475,7 +475,7 @@ pub(super) fn hide_action(f: Find, id: String) -> impl IntoView {
 /// The end of a row in an admin list, or of a hidden row under a species: the list's
 /// fact about the recording, then its actions.
 /// - Hidden recordings: "Hidden {date} by {who}", "Show in search again".
-/// - Likely talking and Silent: the measure, "Hide from search" (a bordered button, as
+/// - Likely talking and Silent or faint: the measure, "Hide from search" (a bordered button, as
 ///   hiding is what these lists are for) and "Remove from list" (a text button). After
 ///   Remove from list: "Removed from this list" and "Undo", a bordered button, as it is
 ///   then the row's one action, in the place of Remove from list.

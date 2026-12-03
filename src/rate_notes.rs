@@ -74,6 +74,10 @@ pub enum NoteAction {
     /// On the time-expansion note after the user removed the correction the
     /// file was opened with: make that correction again. Holds it.
     ApplyCorrection(TimeExpansion),
+    /// On the note of a factor the Recordings library guessed
+    /// ([`LoadedFile::suggested_time_expansion`]): read the file at that many
+    /// times the rate it states, as the user's correction.
+    CorrectSuggested(f64),
 }
 
 impl NoteAction {
@@ -88,6 +92,9 @@ impl NoteAction {
             }
             NoteAction::ApplyCorrection(te) => {
                 format!("Correct for {} time expansion", format_factor(te.factor))
+            }
+            NoteAction::CorrectSuggested(factor) => {
+                format!("Correct for {} time expansion", format_factor(factor))
             }
         }
     }
@@ -116,6 +123,9 @@ impl NoteAction {
         };
         match self {
             NoteAction::CorrectTenfold => Some(until_closed(stored_rate.saturating_mul(10))),
+            NoteAction::CorrectSuggested(factor) => Some(until_closed(
+                (f64::from(stored_rate) * factor).round() as u32,
+            )),
             NoteAction::RemoveCorrection(te) if te.origin == TimeExpansionOrigin::User => None,
             NoteAction::RemoveCorrection(te) => Some(until_closed(te.stored_rate)),
             NoteAction::ApplyCorrection(te) => Some(format!(
@@ -134,6 +144,7 @@ impl NoteAction {
             NoteAction::CorrectTenfold => {
                 Some((crate::te_correction::TENFOLD, TimeExpansionOrigin::User))
             }
+            NoteAction::CorrectSuggested(factor) => Some((factor, TimeExpansionOrigin::User)),
             NoteAction::RemoveCorrection(_) => None,
             NoteAction::ApplyCorrection(te) => Some((te.factor, te.origin)),
         }
@@ -146,6 +157,7 @@ impl NoteAction {
             NoteAction::CorrectTenfold => "correct-tenfold",
             NoteAction::RemoveCorrection(_) => "remove-correction",
             NoteAction::ApplyCorrection(_) => "apply-correction",
+            NoteAction::CorrectSuggested(_) => "correct-suggested",
         }
     }
 }
@@ -162,11 +174,42 @@ impl NoteAction {
 /// 25.6 kHz." That also tells it apart from a correction made from
 /// the file's metadata, which is made again each time the file is opened.
 pub fn time_expansion_line(te: TimeExpansion, kept: Kept) -> NoteLine {
+    time_expansion_line_from(te, kept, None)
+}
+
+/// [`time_expansion_line`] of a file's correction, naming where a correction
+/// from its source is stated: "Corrected for ×10 time expansion. Time
+/// expansion in the Recordings library entry: ×10. Sample rate in the file
+/// header: 38.4 kHz." The middle sentence is the one the note shows after the
+/// correction is removed ([`removed_line`]).
+pub fn file_time_expansion_line(file: &LoadedFile, te: TimeExpansion) -> NoteLine {
+    let opened = opened_correction(file);
+    time_expansion_line_from(te, Kept::of(file), source_stated_in(te, opened.as_ref()))
+}
+
+/// Where the source a correction came from states it: for a correction with
+/// origin [`TimeExpansionOrigin::Source`] that is the one the file was opened
+/// with.
+fn source_stated_in(te: TimeExpansion, opened: Option<&OpenedCorrection>) -> Option<&StatedIn> {
+    opened
+        .filter(|o| te.origin == TimeExpansionOrigin::Source && o.te.factor == te.factor)
+        .map(|o| &o.stated_in)
+}
+
+fn time_expansion_line_from(
+    te: TimeExpansion,
+    kept: Kept,
+    stated_in: Option<&StatedIn>,
+) -> NoteLine {
     let factor = format_factor(te.factor);
     let first = match (te.origin, kept) {
         (TimeExpansionOrigin::User, Kept::Saved) => user_factor_sentence(&factor),
         (TimeExpansionOrigin::User, Kept::UntilClosed) => format!(
             "Corrected for {factor} time expansion until you close the file or reload the page."
+        ),
+        (TimeExpansionOrigin::Source, _) if stated_in.is_some() => format!(
+            "Corrected for {factor} time expansion. Time expansion {}:\u{a0}{factor}.",
+            stated_in.map(StatedIn::phrase).unwrap_or_default()
         ),
         (TimeExpansionOrigin::File | TimeExpansionOrigin::Source, _) => {
             format!("Corrected for {factor} time expansion.")
@@ -433,13 +476,46 @@ pub const STREAMED_LINE: &str = "Streamed files can't be corrected for time expa
 
 /// The notes under a file's Sample rate row, in the order they are shown.
 pub fn file_rate_notes(file: &LoadedFile) -> Vec<RateNote> {
-    rate_notes(
+    rate_notes_with_suggestion(
         file.audio.metadata.time_expansion,
         opened_correction(file).as_ref(),
+        file.suggested_time_expansion,
         file.heterodyne_hint.as_ref(),
         file.species_range.as_ref(),
         Correction::of(&file.audio),
         Kept::of(file),
+    )
+}
+
+/// The line of the note that offers a factor the Recordings library guessed
+/// ([`LoadedFile::suggested_time_expansion`]), above the "Correct for ×10
+/// time expansion" button. The server guesses a factor only from a detector
+/// model with a time-expansion mode in the recording's device field.
+pub fn suggested_line(factor: f64) -> NoteLine {
+    NoteLine::muted(format!(
+        "May be time-expanded {}: the Recordings library entry names a detector with a \
+         time-expansion mode.",
+        format_factor(factor)
+    ))
+}
+
+/// [`rate_notes_with_suggestion`] for a file with no guessed factor.
+pub fn rate_notes(
+    time_expansion: Option<TimeExpansion>,
+    opened: Option<&OpenedCorrection>,
+    hint: Option<&HeterodyneHint>,
+    finding: Option<&SpeciesRangeFinding>,
+    correction: Correction,
+    kept: Kept,
+) -> Vec<RateNote> {
+    rate_notes_with_suggestion(
+        time_expansion,
+        opened,
+        None,
+        hint,
+        finding,
+        correction,
+        kept,
     )
 }
 
@@ -473,9 +549,16 @@ pub fn file_rate_notes(file: &LoadedFile) -> Vec<RateNote> {
 ///   the note's "If so, ..." line still follows the "Possibly recorded from
 ///   ..." line it refers to.
 /// - No hint: the species note, when there is a finding.
-pub fn rate_notes(
+///
+/// - `suggested`: a factor the Recordings library guessed. While the file is
+///   read at the rate in its header and was opened that way, the
+///   time-expansion note offers it ([`suggested_line`], with the "Correct for
+///   ×10 time expansion" button), and the species note is only the species
+///   line, so that the panel has one such button.
+pub fn rate_notes_with_suggestion(
     time_expansion: Option<TimeExpansion>,
     opened: Option<&OpenedCorrection>,
+    suggested: Option<f64>,
     hint: Option<&HeterodyneHint>,
     finding: Option<&SpeciesRangeFinding>,
     correction: Correction,
@@ -492,7 +575,11 @@ pub fn rate_notes(
             te.origin == TimeExpansionOrigin::User || correction == Correction::Possible;
         notes.push(RateNote {
             kind: NoteKind::TimeExpansion,
-            lines: vec![time_expansion_line(te, kept)],
+            lines: vec![time_expansion_line_from(
+                te,
+                kept,
+                source_stated_in(te, opened),
+            )],
             action: can_remove.then_some(NoteAction::RemoveCorrection(te)),
         });
     } else if let Some(opened) = removed {
@@ -501,6 +588,21 @@ pub fn rate_notes(
             lines: vec![removed_line(opened, kept)],
             action: (correction == Correction::Possible)
                 .then_some(NoteAction::ApplyCorrection(opened.te)),
+        });
+    }
+    let suggested = suggested
+        .and_then(crate::types::usable_factor)
+        .filter(|_| time_expansion.is_none() && opened.is_none());
+    if let Some(factor) = suggested {
+        let mut lines = vec![suggested_line(factor)];
+        if correction == Correction::Streamed {
+            lines.push(NoteLine::muted(STREAMED_LINE));
+        }
+        notes.push(RateNote {
+            kind: NoteKind::TimeExpansion,
+            lines,
+            action: (correction == Correction::Possible)
+                .then_some(NoteAction::CorrectSuggested(factor)),
         });
     }
     match (hint, finding) {
@@ -515,7 +617,7 @@ pub fn rate_notes(
                 action: None,
             });
         }
-        (None, Some(finding)) if removed.is_some() => notes.push(RateNote {
+        (None, Some(finding)) if removed.is_some() || suggested.is_some() => notes.push(RateNote {
             kind: NoteKind::Species,
             lines: vec![crate::species_check::fact_line(finding)],
             action: None,
@@ -1320,5 +1422,107 @@ mod tests {
             let quote = lines.iter().find(|l| l.role == LineRole::Quote).unwrap();
             assert!(quote.text.contains(quoted), "{:?}", quote.text);
         }
+    }
+
+    /// A correction made as the file opened, because of its Recordings library
+    /// entry, names the entry; the note after Remove says the same.
+    #[test]
+    fn a_correction_from_the_recordings_library_names_it() {
+        let te = TimeExpansion {
+            factor: 10.0,
+            stored_rate: 38_400,
+            origin: TimeExpansionOrigin::Source,
+        };
+        let opened = OpenedCorrection {
+            te,
+            stated_in: StatedIn::FindRecordings,
+        };
+        let notes = rate_notes(
+            Some(te),
+            Some(&opened),
+            None,
+            None,
+            Correction::Possible,
+            Kept::Saved,
+        );
+        assert_eq!(kinds(&notes), [NoteKind::TimeExpansion]);
+        assert_eq!(
+            notes[0].lines[0].text,
+            "Corrected for \u{d7}10 time expansion. Time expansion in the Recordings library \
+             entry:\u{a0}\u{d7}10. Sample rate in the file header: 38.4\u{a0}kHz."
+        );
+        assert_eq!(notes[0].action, Some(NoteAction::RemoveCorrection(te)));
+        let commons = OpenedCorrection {
+            te,
+            stated_in: StatedIn::Site("Wikimedia Commons".into()),
+        };
+        assert!(
+            time_expansion_line_from(te, Kept::Saved, Some(&commons.stated_in))
+                .text
+                .contains("Time expansion on Wikimedia Commons:\u{a0}\u{d7}10.")
+        );
+    }
+
+    /// A factor the Recordings library guessed is offered, not applied, and the
+    /// species note then has no button of its own.
+    #[test]
+    fn a_guessed_factor_is_offered_once() {
+        let species = case_t();
+        let notes = rate_notes_with_suggestion(
+            None,
+            None,
+            Some(10.0),
+            None,
+            Some(&species),
+            Correction::Possible,
+            Kept::Saved,
+        );
+        assert_eq!(kinds(&notes), [NoteKind::TimeExpansion, NoteKind::Species]);
+        assert_eq!(
+            notes[0].lines,
+            [NoteLine::muted(
+                "May be time-expanded \u{d7}10: the Recordings library entry names a detector \
+                 with a time-expansion mode."
+            )]
+        );
+        let action = notes[0].action.unwrap();
+        assert_eq!(action, NoteAction::CorrectSuggested(10.0));
+        assert_eq!(action.label(), "Correct for \u{d7}10 time expansion");
+        assert_eq!(action.target(), Some((10.0, TimeExpansionOrigin::User)));
+        assert_eq!(
+            action.tooltip(25_600, Kept::Saved),
+            NoteAction::CorrectTenfold.tooltip(25_600, Kept::Saved)
+        );
+        assert_eq!(notes[1].action, None);
+        assert_eq!(notes[1].lines, [crate::species_check::fact_line(&species)]);
+        // Once corrected (by its button, as the user's), the suggestion is gone.
+        let user = TimeExpansion {
+            factor: 10.0,
+            stored_rate: 25_600,
+            origin: TimeExpansionOrigin::User,
+        };
+        let notes = rate_notes_with_suggestion(
+            Some(user),
+            None,
+            Some(10.0),
+            None,
+            None,
+            Correction::Possible,
+            Kept::Saved,
+        );
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].action, Some(NoteAction::RemoveCorrection(user)));
+        // A streamed file gets the line that says why there is no button.
+        let notes = rate_notes_with_suggestion(
+            None,
+            None,
+            Some(10.0),
+            None,
+            None,
+            Correction::Streamed,
+            Kept::Saved,
+        );
+        assert_eq!(notes[0].action, None);
+        assert_eq!(notes[0].lines[1], NoteLine::muted(STREAMED_LINE));
     }
 }

@@ -45,7 +45,7 @@ pub(super) const LIMIT_BYTES: u64 = 48_000_000;
 
 /// The size of a 16-bit mono WAV of the row's rate and length, when both are known.
 pub(super) fn estimate_bytes(item: &RecordingItem) -> Option<u64> {
-    let (smp, len) = (item.smp?, item.len_s?);
+    let (smp, len) = (item.preview_smp()?, item.len_s?);
     Some((smp as f64 * len * 2.0) as u64)
 }
 
@@ -358,7 +358,7 @@ impl Find {
             return;
         }
         // In the click, so the browser lets the audio start after the download.
-        prepare_audio(mode, item.smp);
+        prepare_audio(mode, item.preview_smp());
         let stage = self.preview_stage;
         stage.set(Some(PreviewStage::Downloading(Progress::new(0, None))));
         let state = self.state;

@@ -574,9 +574,10 @@ pub fn merge_xc_set(state: crate::state::AppState, file_id: u64, announce: bool)
     let Some(new_set) = new_set else {
         return 0;
     };
-    // Xeno-canto's times and frequencies are in the file's own seconds and
-    // Hz; convert them if the user corrected the file's time expansion.
-    let set = crate::te_correction::annota_from_file_units_at(state, file_idx, set);
+    // Xeno-canto's times and frequencies are in the seconds and Hz of the
+    // file as Xeno-canto holds it; convert them if the file is read at
+    // another rate (`to_xc_units`).
+    let set = crate::te_correction::annota_from_xc_units_at(state, file_idx, set);
     let existing: Vec<Annotation> = state.annotations.store().with_untracked(|store| {
         store
             .get(file_id)

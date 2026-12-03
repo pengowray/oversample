@@ -46,6 +46,7 @@ const pipistrelle = {
 const items = [
   rec(0, { smp: 384000, voice: true }),
   rec(1, { method: "heterodyne", voice: true }),
+  // A server before 2026-12-04: the file's own rate, which the row multiplies.
   rec(2, { smp: 38400, method: "time_expansion", te_factor: 10 }),
   rec(3, { method: "frequency_division", method_confidence: "low" }),
   rec(4, { smp: 48000, method: "detector_speaker" }),
@@ -126,7 +127,7 @@ test("the recording method on bat rows, for a signed-out user", async ({ page })
   await expect(method(page, 1)).toHaveAttribute("title", /not the bat's/);
   await expect(method(page, 2)).toHaveText("Time-expanded ×10");
   await expect(method(page, 2)).not.toHaveClass(/detector/);
-  await expect(method(page, 2)).toHaveAttribute("title", /bat's call frequencies are 10 times/);
+  await expect(method(page, 2)).toHaveAttribute("title", /^This file is slowed down by a factor of 10 \(time expansion\) and stored at 38\.4\u00A0kHz\. The sample rate shown is the real one, and Load opens the file at real speed\./);
   // A guess ends with "?", in italics.
   await expect(method(page, 3)).toHaveText("Frequency division?");
   await expect(method(page, 3)).toHaveClass(/guess/);
@@ -147,6 +148,9 @@ test("the recording method on bat rows, for a signed-out user", async ({ page })
   await expect(rate(1)).toHaveClass(/detector/);
   await expect(rate(1)).toHaveAttribute("title", /not the bat's/);
   await expect(rate(2)).toHaveClass(/method/);
+  // A time-expanded row shows the rate the bat was recorded at.
+  await expect(rate(2)).toHaveText("384 kHz");
+  await expect(rate(2)).toHaveAttribute("title", /stored at 38\.4\u00A0kHz/);
   await expect(rate(2)).not.toHaveClass(/detector/);
   await expect(rate(0)).not.toHaveClass(/method/);
   // No evidence and no admin request for anyone else.
@@ -173,8 +177,55 @@ test("the method's evidence in an admin's quality tag", async ({ page }) => {
   await expect(row(5).locator(".find-quality")).toHaveText("voice over bat calls \u00B7 WAV, 44.1\u00A0kHz");
   await expect(row(5).locator(".find-quality")).toHaveAttribute("title", /Sorted a little below other recordings of the same quality grade/);
   // The Silent list's new level.
-  await page.locator(".find-fixed-row", { has: page.locator(".find-sp-name", { hasText: /^Silent$/ }) }).click();
+  await page.locator(".find-fixed-row", { has: page.locator(".find-sp-name", { hasText: /^Silent or faint$/ }) }).click();
   const fact = page.locator(".find-rec-row .find-admin-fact");
   await expect(fact).toHaveText("Faint noise only");
   await expect(fact).toHaveAttribute("title", /Loudest point below/);
+});
+
+/** A row at 38.4 kHz, slowed down 10 times, was recorded at 384 kHz: the server lists it
+ * under "96 kHz or more" (as the stub does below, by `smp`) and the row shows 384 kHz. A
+ * guess has its own tooltip. */
+test("a time-expanded row is listed and shown at its real rate", async ({ page }) => {
+  const plain = rec(10, { smp: 48000 });
+  const te = rec(11, { smp: 384000, smp_stored: 38400, method: "time_expansion", te_factor: 10 });
+  const guess = rec(12, {
+    smp: 441000, smp_stored: 44100, method: "time_expansion", te_factor: 10, method_confidence: "low",
+  });
+  const all = [plain, te, guess];
+  const asked: string[] = [];
+  await page.route("**/search/**", (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith("/search/facets"))
+      return json(route, {
+        groups: [{ grp: "bats", n: 3, species: 1 }], countries: [], sources: [{ source: "inat", n: 3 }],
+        rates: [{ min_smp: 96000, n: 2, species: 1 }, { min_smp: 192000, n: 2, species: 1 }],
+        sorts: ["best", "newest", "oldest", "longest", "shortest", "rate_high", "rate_low"],
+        status: { inat: "ready" },
+      });
+    if (path.endsWith("/search/species"))
+      return json(route, { total: 1, cursor: null, species: [pipistrelle], status: { inat: "ready" }, approx: false });
+    if (path.endsWith("/search/recordings")) {
+      const min = Number(url.searchParams.get("min_smp") ?? 0);
+      asked.push(url.searchParams.get("min_smp") ?? "");
+      const items = all.filter((r) => (r.smp as number) >= min);
+      return json(route, { total: items.length, total_exact: true, cursor: null, truncated: false, items, status: { inat: "ready" } });
+    }
+    return json(route, { error: "not stubbed" }, 404);
+  });
+  await page.goto("/");
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
+  await page.locator(".find-species-row", { hasText: "Common Pipistrelle" }).click();
+  await expect(page.locator(".find-rec-row")).toHaveCount(3);
+  await page.locator("label", { hasText: "Sample rate" }).locator("select").selectOption("96000");
+  await expect.poll(() => asked.at(-1)).toBe("96000");
+  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  const rate = (i: number) => page.locator(".find-rec-row").nth(i).locator(".find-rec-rate");
+  await expect(rate(0)).toHaveText("384 kHz");
+  await expect(method(page, 0)).toHaveText("Time-expanded \u00D710");
+  await expect(rate(0)).toHaveAttribute("title", /stored at 38\.4\u00A0kHz\. The sample rate shown is the real one/);
+  await expect(rate(1)).toHaveText("441 kHz");
+  await expect(method(page, 1)).toHaveText("Time-expanded \u00D710?");
+  await expect(rate(1)).toHaveAttribute("title", /^This file may be slowed down by a factor of 10 \(time expansion\): it was recorded with a detector that has a time-expansion mode\..*Load opens the file at 44\.1\u00A0kHz/);
 });

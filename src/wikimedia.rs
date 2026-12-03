@@ -378,7 +378,8 @@ impl WikiFile {
             insert_field(&mut self.fields, ("Coordinates", v), TAIL);
         }
         self.time_expansion = time_expansion_from(statements);
-        self.fields.retain(|(label, _)| label != TIME_EXPANSION_FIELD);
+        self.fields
+            .retain(|(label, _)| label != TIME_EXPANSION_FIELD);
         if let Some(te) = self.time_expansion {
             let row = format!("{} (P14424)", format_factor(te));
             insert_field(&mut self.fields, (TIME_EXPANSION_FIELD, row), &["URL"]);
@@ -766,7 +767,8 @@ async fn load_file_inner(state: AppState, file: &WikiFile, load_id: u64) -> Resu
         &bytes,
         Some(SiteMetadata::new(file.site(), file.fields.clone())),
         None,
-        file.time_expansion,
+        file.time_expansion
+            .map(crate::components::file_sidebar::SourceFactor::Stated),
         state,
         load_id,
         false,

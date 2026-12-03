@@ -4,7 +4,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::file_sidebar::load_named_bytes;
+use crate::components::file_sidebar::{load_named_bytes_id, SourceFactor};
 use crate::fetch_progress::{self, Progress};
 use crate::search_client::{self as search, RecordingItem};
 use crate::source_site::{SiteMetadata, SourceSite};
@@ -175,16 +175,17 @@ async fn load_item(
     } else {
         item.en.clone()
     };
+    let factor = LibraryFactor::of(&item);
     match item.audio_via.as_str() {
         "xc" => {
             if let Some(Fetched::Xc { rec, dl }) = fetched {
                 rep.opening().await;
-                return Ok(open_xc(state, rec, dl).await?);
+                return Ok(open_xc(state, rec, dl, factor).await?);
             }
             let id = item
                 .xc_number()
                 .ok_or_else(|| format!("unexpected id {}", item.id))?;
-            load_xc(state, id, rep).await
+            load_xc(state, id, rep, factor).await
         }
         via => {
             let url = if via == "proxy" {
@@ -208,21 +209,22 @@ async fn load_item(
             let name = file_name(&item);
             let load_id = state.loading_start(&label);
             let site = SourceSite::from_search_key(&item.source);
-            // The search server reads a factor from the file's header only.
-            // Commons holds one as structured data (P14424), which wins.
-            let mut time_expansion = item.time_expansion;
+            // A factor the search server read from the file's header is stated;
+            // one it worked out is used only when the file states none. Commons
+            // holds one as structured data (P14424), which wins.
+            let mut time_expansion = factor.to_load();
             let mut fields = item_metadata(&item);
             if site == SourceSite::WikimediaCommons {
                 let urls = [item.page_url.as_str(), item.audio_url.as_str()];
                 if let Some(te) = crate::wikimedia::time_expansion_for_urls(&urls).await {
-                    time_expansion = Some(te);
+                    time_expansion = Some(SourceFactor::Stated(te));
                     fields.push((
                         crate::wikimedia::TIME_EXPANSION_FIELD.to_string(),
                         format!("{} (P14424)", crate::wikimedia::format_factor(te)),
                     ));
                 }
             }
-            let result = load_named_bytes(
+            let result = load_named_bytes_id(
                 name,
                 &bytes,
                 Some(SiteMetadata::new(site, fields)),
@@ -234,8 +236,9 @@ async fn load_item(
             )
             .await;
             state.loading_done(load_id);
-            result?;
+            let file_id = result?;
             select_last_file(state);
+            factor.suggest(state, file_id);
             Ok(())
         }
     }
@@ -293,7 +296,61 @@ fn item_metadata(item: &RecordingItem) -> Vec<(String, String)> {
     rows
 }
 
-async fn load_xc(state: AppState, id: u64, rep: Reporter) -> Result<(), Failure> {
+/// The time expansion factor of a Recordings library row, and what Load does with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LibraryFactor {
+    None,
+    /// The search server read it from the file's header: the file opens corrected.
+    Header(f64),
+    /// The server worked it out from the file's rate or text: the file opens
+    /// corrected unless it states a factor itself.
+    Estimated(f64),
+    /// The server guessed it: the file opens at its own rate, and the Info panel
+    /// offers the correction.
+    Guess(f64),
+}
+
+impl LibraryFactor {
+    fn of(item: &RecordingItem) -> Self {
+        match (item.header_te(), item.estimated_te()) {
+            (Some(f), _) => LibraryFactor::Header(f),
+            (None, Some(f)) if item.method_is_guess() => LibraryFactor::Guess(f),
+            (None, Some(f)) => LibraryFactor::Estimated(f),
+            (None, None) => LibraryFactor::None,
+        }
+    }
+
+    /// The factor for the loader.
+    fn to_load(self) -> Option<SourceFactor> {
+        match self {
+            LibraryFactor::Header(f) => Some(SourceFactor::Stated(f)),
+            LibraryFactor::Estimated(f) => Some(SourceFactor::Estimated(f)),
+            LibraryFactor::Guess(_) | LibraryFactor::None => None,
+        }
+    }
+
+    /// After the load: a guessed factor is offered in the Info panel of file
+    /// `file_id`, unless the file states a factor itself (it then opened corrected).
+    fn suggest(self, state: AppState, file_id: u64) {
+        let LibraryFactor::Guess(f) = self else {
+            return;
+        };
+        state.library.files().update(|files| {
+            if let Some(file) = files.iter_mut().find(|file| file.id == file_id) {
+                if file.audio.metadata.declared_time_expansion().is_none() {
+                    file.suggested_time_expansion = Some(f);
+                }
+            }
+        });
+    }
+}
+
+async fn load_xc(
+    state: AppState,
+    id: u64,
+    rep: Reporter,
+    factor: LibraryFactor,
+) -> Result<(), Failure> {
     let src = xc_client::resolve_source(state.is_tauri)
         .await
         .unwrap_or(XcSource::Proxy);
@@ -304,15 +361,17 @@ async fn load_xc(state: AppState, id: u64, rep: Reporter) -> Result<(), Failure>
         .await
         .map_err(|e| Failure::xc(&e, &src))?;
     rep.opening().await;
-    Ok(open_xc(state, rec, dl).await?)
+    Ok(open_xc(state, rec, dl, factor).await?)
 }
 
 /// Adds a downloaded Xeno-canto recording to the library as the current file, with
-/// its annotations.
+/// its annotations. `factor` is the Recordings library row's time expansion factor
+/// (XC itself gives none).
 async fn open_xc(
     state: AppState,
     rec: oversample_ipc::xc::XcRecording,
     dl: xc_client::DownloadedRecording,
+    factor: LibraryFactor,
 ) -> Result<(), String> {
     let load_id = state.loading_start(&dl.filename);
     let result = crate::components::file_sidebar::load_named_bytes_id(
@@ -320,7 +379,7 @@ async fn open_xc(
         &dl.bytes,
         Some(SiteMetadata::new(SourceSite::XenoCanto, dl.metadata)),
         dl.hashes,
-        None,
+        factor.to_load(),
         state,
         load_id,
         false,
@@ -328,6 +387,7 @@ async fn open_xc(
     .await;
     state.loading_done(load_id);
     let file_id = result?;
+    factor.suggest(state, file_id);
     // The recording is found by its id, not as "the last file in the list".
     if let Some(idx) = state.file_idx_for_id(file_id) {
         state.library.current_index().set(Some(idx));
@@ -416,7 +476,7 @@ impl Find {
         let rep = self.start_status(name, stage);
         spawn_local(async move {
             let result = match link {
-                Link::Xc(id) => load_xc(state, id, rep).await,
+                Link::Xc(id) => load_xc(state, id, rep, LibraryFactor::None).await,
                 Link::Wikimedia(text) => {
                     crate::wikimedia::load_from_input(state, &text).await;
                     Ok(())
@@ -442,6 +502,43 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_factors() {
+        let of = |json: &str| LibraryFactor::of(&serde_json::from_str(json).unwrap());
+        let base = r#""id":"inat:1/0","source":"inat","gen":"Myotis","sp":"""#;
+        assert_eq!(
+            of(&format!(
+                r#"{{{base},"method":"time_expansion","te_factor":10.0}}"#
+            )),
+            LibraryFactor::Estimated(10.0)
+        );
+        assert_eq!(
+            of(&format!(
+                r#"{{{base},"method":"time_expansion","te_factor":10.0,"method_confidence":"low"}}"#
+            )),
+            LibraryFactor::Guess(10.0)
+        );
+        assert_eq!(
+            of(&format!(
+                r#"{{{base},"method":"time_expansion","te_factor":10.0,"time_expansion":10.0}}"#
+            )),
+            LibraryFactor::Header(10.0)
+        );
+        assert_eq!(
+            of(&format!(r#"{{{base},"method":"time_expansion"}}"#)),
+            LibraryFactor::None
+        );
+        assert_eq!(
+            LibraryFactor::Estimated(10.0).to_load(),
+            Some(SourceFactor::Estimated(10.0))
+        );
+        assert_eq!(LibraryFactor::Guess(10.0).to_load(), None);
+        // An estimated factor gives way to one the file states.
+        assert_eq!(SourceFactor::Estimated(10.0).to_apply(Some(8.0)), None);
+        assert_eq!(SourceFactor::Estimated(10.0).to_apply(None), Some(10.0));
+        assert_eq!(SourceFactor::Stated(10.0).to_apply(Some(8.0)), Some(10.0));
+    }
 
     #[test]
     fn readable_file_names() {

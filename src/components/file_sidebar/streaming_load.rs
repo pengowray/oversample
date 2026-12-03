@@ -181,6 +181,7 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
         max_display_freq: None,
         opened_time_expansion,
         hfr_on_at_correction: None,
+        suggested_time_expansion: None,
     };
     // A local file's GUANO can name the species.
     new_file.species_range = crate::species_check::file_finding(&new_file);

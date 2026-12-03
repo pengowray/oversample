@@ -87,6 +87,8 @@ pub fn XcAnnotationExport(on_close: Callback<()>) -> impl IntoView {
     // Xeno-canto holds the file as it was uploaded, so the export uses the
     // seconds and Hz the file opens in (its own, or corrected from its
     // GUANO), also while the user has changed its time-expansion correction.
+    // A correction from the Recordings library is one Xeno-canto does not
+    // know, so the export uses the file's own rate then (`to_xc_units`).
     // A memo of its own, so that other changes to the file list do not
     // rebuild the export.
     let to_file_rate = Memo::new(move |_| {
@@ -94,7 +96,7 @@ pub fn XcAnnotationExport(on_close: Callback<()>) -> impl IntoView {
         state
             .library
             .files()
-            .with(|files| files.get(idx).and_then(crate::te_correction::to_file_rate))
+            .with(|files| files.get(idx).and_then(crate::te_correction::to_xc_rate))
     });
 
     let file_name_for_memo = file_name.clone();

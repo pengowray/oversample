@@ -392,6 +392,11 @@ pub struct LoadedFile {
     /// ([`crate::te_correction::set_time_expansion`]). `None` when there is
     /// no such press to undo.
     pub hfr_on_at_correction: Option<bool>,
+    /// A time expansion factor that the Recordings library guessed for the file
+    /// (its entry's method label ends with "?"). The file opens at the rate its
+    /// header states, and the Info panel offers the correction
+    /// ([`crate::rate_notes`]). Only for this session: not saved.
+    pub suggested_time_expansion: Option<f64>,
 }
 
 impl LoadedFile {

@@ -55,7 +55,7 @@ impl Engine {
 /// With no rate, bats are downloaded unless the file is time expanded, and other
 /// groups stream; `grp` is the group of the listed species, or of the Group filter.
 pub(super) fn preview_engine(item: &RecordingItem, grp: Option<&str>) -> Engine {
-    let ultrasonic = match item.smp {
+    let ultrasonic = match item.preview_smp() {
         Some(r) => r >= ULTRASONIC_SMP,
         None => grp == Some("bats") && !item.time_expansion.is_some_and(|te| te > 1.0),
     };
@@ -75,7 +75,7 @@ const BAT_SMP: u32 = 192_000;
 pub(super) fn is_bat_row(item: &RecordingItem, grp: Option<&str>) -> bool {
     match grp.filter(|g| !g.is_empty()) {
         Some(g) => g == "bats",
-        None => item.smp.is_some_and(|r| r >= BAT_SMP),
+        None => item.real_smp().is_some_and(|r| r >= BAT_SMP),
     }
 }
 
@@ -618,10 +618,10 @@ impl Find {
     /// A mode button of a downloaded preview: a playing preview goes on in `mode` from
     /// the playhead. On a bat preview the choice is kept for the next bat preview.
     pub fn set_preview_mode(self, mode: PreviewMode) {
-        let Some((old, state, smp, bats)) = self
-            .preview
-            .with_untracked(|p| p.as_ref().map(|p| (p.mode, p.state, p.item.smp, p.bats)))
-        else {
+        let Some((old, state, smp, bats)) = self.preview.with_untracked(|p| {
+            p.as_ref()
+                .map(|p| (p.mode, p.state, p.item.preview_smp(), p.bats))
+        }) else {
             return;
         };
         if old == mode {
@@ -708,7 +708,8 @@ impl Find {
             engine,
             mode,
             ps_factor: preview_download::ps_factor_for(
-                item.smp.unwrap_or(preview_download::ASSUMED_BAT_SMP),
+                item.preview_smp()
+                    .unwrap_or(preview_download::ASSUMED_BAT_SMP),
             ),
             modes: engine == Engine::Download,
             bats,
