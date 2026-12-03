@@ -35,8 +35,8 @@
 //!    its level ramps over 0.1 ms.
 //! 7. Each edge of the square wave is placed between samples where the
 //!    comparator's threshold was crossed, with a two-sample polyBLEP
-//!    correction, so the edges do not alias into the audio band when the
-//!    caller resamples.
+//!    correction, so the edges alias less into the audio band when the
+//!    caller resamples. How much less is not measured.
 //!
 //! The output is at the input's sample rate. The caller resamples it to an
 //! audio rate (a real detector's output socket is recorded at 44.1 or
@@ -219,9 +219,10 @@ fn makes_silence(sample_rate: u32, params: &FdSquareParams) -> bool {
 /// Feed it chunks with [`process`](Self::process) and call
 /// [`finish`](Self::finish) at the end. The output of all the chunks
 /// together is the same as [`fd_square_divide`] on the whole input. The
-/// divider holds back the last sample of each chunk (it needs the next
-/// sample to place an edge between them), so each call returns one sample
-/// fewer than it was given, and `finish` returns the last one.
+/// divider holds back one output sample (it needs the next input sample to
+/// place an edge between them), so the first `process` call returns one
+/// sample fewer than it was given, later calls return as many as they were
+/// given, and `finish` returns the held sample.
 pub struct FdSquareDivider {
     params: FdSquareParams,
     silent: bool,
