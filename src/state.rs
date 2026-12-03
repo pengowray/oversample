@@ -4921,6 +4921,21 @@ impl AppState {
     }
 
     /// [`Self::lowest_bat_hz`] without tracking.
+    /// The current file's peak sample level (linear), from the whole file
+    /// when it has been scanned and else the first 30 s; 0 when unknown.
+    /// ZC playback compresses its clicks below this level.
+    pub fn zc_reference_untracked(&self) -> f32 {
+        let Some(idx) = self.library.current_index().get_untracked() else {
+            return 0.0;
+        };
+        self.library.files().with_untracked(|files| {
+            files
+                .get(idx)
+                .and_then(|f| f.cached_full_peak_db.or(f.cached_peak_db))
+                .map_or(0.0, |db| 10f64.powf(db / 20.0) as f32)
+        })
+    }
+
     pub fn lowest_bat_hz_untracked(&self) -> f32 {
         match self.library.current_index().get_untracked() {
             Some(idx) => self.lowest_bat_hz_for(idx),

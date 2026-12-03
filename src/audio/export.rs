@@ -1665,6 +1665,7 @@ mod tests {
             ps_shift_hz: 0.0,
             zc_factor: 8.0,
             zc_lowest_bat_hz: crate::dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ,
+            zc_reference: 0.0,
             gain_db: 0.0,
             gain_mode: GainMode::Off,
             auto_peak_gain_db: 0.0,

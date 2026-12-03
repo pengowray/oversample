@@ -2449,12 +2449,13 @@ fn apply_display_transform(samples: &[f32], sample_rate: u32, state: AppState) -
         }
         PlaybackMode::ZeroCrossing => {
             let factor = state.transform.zc_factor().get_untracked() as u32;
-            crate::dsp::zc_divide::zc_divide(
+            crate::dsp::zc_divide::zc_divide_with_level(
                 samples,
                 sample_rate,
                 factor,
                 false,
                 state.lowest_bat_hz_untracked(),
+                crate::dsp::zc_divide::ClickLevel::playback(state.zc_reference_untracked()),
             )
         }
     }

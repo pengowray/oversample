@@ -175,6 +175,72 @@ pub fn zc_divide(
     skip_bandpass: bool,
     lowest_bat_hz: f32,
 ) -> Vec<f32> {
+    zc_divide_with_level(
+        samples,
+        sample_rate,
+        division_factor,
+        skip_bandpass,
+        lowest_bat_hz,
+        ClickLevel::LINEAR,
+    )
+}
+
+/// How click height follows the input envelope.
+///
+/// Below `reference`, a click is `reference × (envelope / reference)^exponent`
+/// high. Exponent 1 is linear: clicks are as high as the envelope. Exponent
+/// 0.5 halves the level differences in dB, so a call 30 dB under the
+/// reference makes clicks 15 dB under it. At or above `reference`, clicks are
+/// as high as the envelope.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClickLevel {
+    pub reference: f32,
+    pub exponent: f32,
+}
+
+impl ClickLevel {
+    pub const LINEAR: Self = Self {
+        reference: 1.0,
+        exponent: 1.0,
+    };
+
+    /// Exponent for playback. Recordings often have calls 25 to 30 dB louder
+    /// than the rest (a bat passing close), and with linear clicks those
+    /// calls were uncomfortably loud next to the quiet ones. The owner chose
+    /// 0.4 from listening files (batchi-extras/zc-loudness-listen) over 0.6
+    /// and linear. Hiss clicks rise with the quiet calls.
+    pub const PLAYBACK_EXPONENT: f32 = 0.4;
+
+    /// Playback's level: compressed below `reference`, the input's peak
+    /// (the file's peak, which Auto gain also reads, or for live input the
+    /// highest level so far). Clicks stay at or below `reference`, so ZC
+    /// cannot clip at a gain where the input does not. A `reference` of 0
+    /// (unknown) gives linear clicks.
+    pub fn playback(reference: f32) -> Self {
+        Self {
+            reference,
+            exponent: Self::PLAYBACK_EXPONENT,
+        }
+    }
+
+    fn height(self, env: f32) -> f32 {
+        if self.exponent == 1.0 || env >= self.reference || self.reference <= 0.0 {
+            env
+        } else {
+            self.reference * (env / self.reference).powf(self.exponent)
+        }
+    }
+}
+
+/// [`zc_divide`] with the click height set by `level`.
+pub fn zc_divide_with_level(
+    samples: &[f32],
+    sample_rate: u32,
+    division_factor: u32,
+    skip_bandpass: bool,
+    lowest_bat_hz: f32,
+    level: ClickLevel,
+) -> Vec<f32> {
     let band_lo_hz = bat_band_lo_hz(lowest_bat_hz) as f64;
     if samples.len() < 2 || division_factor == 0 {
         return vec![0.0; samples.len()];
@@ -209,7 +275,7 @@ pub fn zc_divide(
                 crossing_count += 1;
                 if crossing_count >= crossings_per_click {
                     crossing_count = 0;
-                    let amp = env * CLICK_GAIN;
+                    let amp = level.height(env) * CLICK_GAIN;
                     let end = (i + click_len).min(samples.len());
                     for (k, out_sample) in output[i..end].iter_mut().enumerate() {
                         let phase = k as f64 / click_len as f64 * std::f64::consts::PI;
@@ -358,8 +424,14 @@ mod tests {
         assert_eq!(output.len(), input.len());
 
         let peak = output.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        assert!(peak > 0.2, "Clicks should be near the input level, peak={peak}");
-        assert!(peak <= 0.8, "Clicks should not exceed the input, peak={peak}");
+        assert!(
+            peak > 0.2,
+            "Clicks should be near the input level, peak={peak}"
+        );
+        assert!(
+            peak <= 0.8,
+            "Clicks should not exceed the input, peak={peak}"
+        );
     }
 
     #[test]
@@ -513,6 +585,45 @@ mod tests {
             (freq - 40_000.0).abs() / 40_000.0 < 0.05,
             "the last, partly filled bin should read 40 kHz, got {freq:.0} Hz"
         );
+    }
+
+    #[test]
+    fn test_playback_level_lifts_quiet_calls_and_keeps_loud_ones() {
+        // A loud call (0.5) and one 30 dB quieter, with the loud call's
+        // level as the reference. Linear clicks are 30 dB apart; playback's
+        // are 12 dB apart, and the loud call's clicks are unchanged.
+        let sr = 192_000;
+        let click_peak = |amp: f32, level: ClickLevel| {
+            let input: Vec<f32> = make_sine(40_000.0, sr, 0.02)
+                .iter()
+                .map(|s| s * amp)
+                .collect();
+            let out = zc_divide_with_level(&input, sr, 8, false, DEFAULT_LOWEST_BAT_HZ, level);
+            out.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        let quiet = 0.5 * 10f32.powf(-30.0 / 20.0);
+        let level = ClickLevel::playback(0.5);
+        let db = |a: f32, b: f32| 20.0 * (a / b).log10();
+        let linear_gap = db(
+            click_peak(0.5, ClickLevel::LINEAR),
+            click_peak(quiet, ClickLevel::LINEAR),
+        );
+        let playback_gap = db(click_peak(0.5, level), click_peak(quiet, level));
+        assert!(
+            (linear_gap - 30.0).abs() < 1.5,
+            "linear gap {linear_gap:.1} dB"
+        );
+        assert!(
+            (playback_gap - 12.0).abs() < 1.5,
+            "playback gap {playback_gap:.1} dB"
+        );
+        let loud_change = db(click_peak(0.5, level), click_peak(0.5, ClickLevel::LINEAR));
+        assert!(
+            loud_change.abs() < 1.5,
+            "loud clicks changed by {loud_change:.1} dB"
+        );
+        // An unknown reference gives linear clicks.
+        assert_eq!(ClickLevel::playback(0.0).height(0.01), 0.01);
     }
 
     /// Uniform noise in -amp..amp from a fixed seed.

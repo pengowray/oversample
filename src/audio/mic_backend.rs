@@ -9,7 +9,7 @@ use crate::audio::playback::{apply_gain, snapshot_params};
 use crate::audio::streaming_playback::{apply_filters, PlaybackParams};
 use crate::dsp::heterodyne::RealtimeCombHet;
 use crate::dsp::pitch_shift::pitch_shift_realtime;
-use crate::dsp::zc_divide::zc_divide;
+use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ChannelMode, MicAcquisitionState, MicBackend, PlaybackMode};
 use crate::tauri_bridge::{
@@ -361,6 +361,10 @@ struct ListenDspState {
     /// at the start of each chunk so its transient settles before the
     /// audible portion. Up to FILTER_WARMUP_SAMPLES long.
     filter_tail: Vec<f32>,
+    /// Highest input sample level since listening started: live ZC
+    /// compresses its clicks below it, as file playback does below the
+    /// file's peak.
+    zc_peak: f32,
 }
 
 impl ListenDspState {
@@ -369,6 +373,7 @@ impl ListenDspState {
             context: Vec::new(),
             prev_tail: Vec::new(),
             filter_tail: Vec::new(),
+            zc_peak: 0.0,
         }
     }
 
@@ -376,6 +381,7 @@ impl ListenDspState {
         self.context.clear();
         self.prev_tail.clear();
         self.filter_tail.clear();
+        self.zc_peak = 0.0;
     }
 }
 
@@ -549,12 +555,15 @@ fn process_live_audio(
         PlaybackMode::ZeroCrossing => {
             dsp_state.context.clear();
             dsp_state.prev_tail.clear();
-            zc_divide(
+            let input_peak = input.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            dsp_state.zc_peak = dsp_state.zc_peak.max(input_peak);
+            zc_divide_with_level(
                 &filtered,
                 sample_rate,
                 params.zc_factor as u32,
                 params.filter_enabled,
                 params.zc_lowest_bat_hz,
+                ClickLevel::playback(dsp_state.zc_peak),
             )
         }
         // Normal and TimeExpansion both pass through. TE is unimplementable
@@ -2419,6 +2428,7 @@ mod tests {
             ps_shift_hz: 0.0,
             zc_factor: 8.0,
             zc_lowest_bat_hz: crate::dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ,
+            zc_reference: 0.0,
             gain_db: 0.0,
             gain_mode: GainMode::Off,
             auto_peak_gain_db: 0.0,

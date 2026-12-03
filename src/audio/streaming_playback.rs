@@ -17,7 +17,7 @@ use crate::dsp::agc::{AgcConfig, AgcProcessor};
 use crate::dsp::filters::{apply_eq_filter, apply_eq_filter_fast, BandMode};
 use crate::dsp::heterodyne::{heterodyne_comb_mix, heterodyne_mix};
 use crate::dsp::pitch_shift::{pitch_shift_realtime, PitchFactor};
-use crate::dsp::zc_divide::zc_divide;
+use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::{FilterQuality, GainMode, PlaybackMode};
 
 // Chunk size (~0.5s at 192kHz, ~2s at 44.1kHz) + filter warmup (lets the
@@ -345,6 +345,9 @@ pub(crate) struct PlaybackParams {
     pub zc_factor: f64,
     /// Lowest bat frequency (Hz): ZC division filters from 1 kHz below it.
     pub zc_lowest_bat_hz: f32,
+    /// Peak of the file's samples (linear, 0 when unknown): ZC clicks are
+    /// compressed below it (see [`ClickLevel::playback`]).
+    pub zc_reference: f32,
     pub gain_db: f64,
     pub gain_mode: GainMode,
     pub auto_peak_gain_db: f64,
@@ -396,6 +399,7 @@ impl PlaybackParams {
             ps_shift_hz: 0.0,
             zc_factor: 1.0,
             zc_lowest_bat_hz: 0.0,
+            zc_reference: 0.0,
             gain_db,
             gain_mode: GainMode::Manual,
             auto_peak_gain_db: 0.0,
@@ -550,9 +554,9 @@ pub(crate) fn context_running() -> bool {
 /// None with no context. For the test hook.
 pub(crate) fn context_state() -> Option<String> {
     STREAM_CTX.with(|c| {
-        c.borrow().as_ref().map(|ctx| {
-            format!("{:?}", ctx.state()).to_lowercase()
-        })
+        c.borrow()
+            .as_ref()
+            .map(|ctx| format!("{:?}", ctx.state()).to_lowercase())
     })
 }
 
@@ -1196,12 +1200,13 @@ pub(crate) fn apply_dsp_mode(
             let pitched = pitch_shift_realtime(samples, params.ps_factor);
             ps_post_shift(&pitched, sample_rate, params)
         }
-        PlaybackMode::ZeroCrossing => zc_divide(
+        PlaybackMode::ZeroCrossing => zc_divide_with_level(
             samples,
             sample_rate,
             params.zc_factor as u32,
             params.filter_enabled,
             params.zc_lowest_bat_hz,
+            ClickLevel::playback(params.zc_reference),
         ),
     }
 }
@@ -1419,13 +1424,8 @@ mod tests {
         assert!(te_db > -8.0, "bat call in time expansion: {te_db:.1} dBFS");
 
         let bird = tone(96_000, 4_000.0, 4.0);
-        let normal = PlaybackParams::preview(
-            PlaybackMode::Normal,
-            8.0,
-            PitchFactor::down(8.0),
-            None,
-            0.0,
-        );
+        let normal =
+            PlaybackParams::preview(PlaybackMode::Normal, 8.0, PitchFactor::down(8.0), None, 0.0);
         let bird_ps = PlaybackParams::preview(
             PlaybackMode::PitchShift,
             8.0,

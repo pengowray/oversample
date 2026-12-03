@@ -845,6 +845,7 @@ fn snapshot_dsp_params_with(
         },
         zc_factor,
         zc_lowest_bat_hz: state.lowest_bat_hz_untracked(),
+        zc_reference: state.zc_reference_untracked(),
         gain_db: 0.0,
         gain_mode: GainMode::Off,
         auto_peak_gain_db: 0.0,
