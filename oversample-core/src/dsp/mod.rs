@@ -11,6 +11,7 @@ pub mod digital_signals;
 pub mod dc_offset;
 pub mod depth_range;
 pub mod effective_nyquist;
+pub mod fd_square;
 pub mod fft;
 pub mod filters;
 pub mod float_grid;
