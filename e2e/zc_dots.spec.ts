@@ -16,19 +16,19 @@ const CALL_SECS = 0.005;
 const CALL_TOP = 55_000;
 const CALL_BOTTOM = 42_000;
 
-/** Mono 16-bit WAV: FM calls from 55 to 42 kHz over louder 4 and 6.5 kHz tones and very faint noise. */
+/** Mono 16-bit WAV: FM calls from 55 to 42 kHz over louder 4 and 6.5 kHz tones and faint noise. */
 function callsOverLowSound(): Buffer {
   const n = Math.round(RATE * SECONDS);
   const data = Buffer.alloc(n * 2);
   let seed = 98765;
-  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+  const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
   const starts = CALLS.map((t) => Math.round(t * RATE));
   const len = Math.round(CALL_SECS * RATE);
   let phase = 0;
   for (let i = 0; i < n; i++) {
     const t = i / RATE;
     let s = 0.12 * Math.sin(2 * Math.PI * 4_000 * t) + 0.08 * Math.sin(2 * Math.PI * 6_500 * t);
-    s += rnd() * 0.0005;
+    s += rnd() * 0.003;
     const start = starts.find((st) => i >= st && i < st + len);
     if (start !== undefined) {
       const u = (i - start) / len;
@@ -131,7 +131,7 @@ test("Dots view: calls over louder low sound are drawn at the call's frequency",
 function callsWav(rate: number, seconds: number, calls: number[], seed: number, noise = 0.0005): Buffer {
   const n = Math.round(rate * seconds);
   const data = Buffer.alloc(n * 2);
-  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+  const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
   const top = Math.min(55_000, rate * 0.4);
   const bottom = top * 0.75;
   const len = Math.round(0.005 * rate);

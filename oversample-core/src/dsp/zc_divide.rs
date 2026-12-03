@@ -37,16 +37,47 @@ fn bandpass_ultrasonic(samples: &[f32], sample_rate: u32, band_lo_hz: f64) -> Ve
 /// Top of the band the detector listens to.
 const ZC_TOP_HZ: f64 = 150_000.0;
 
-/// Compute an adaptive Schmitt trigger threshold from the filtered signal.
-/// Uses the peak amplitude: threshold = peak * fraction, with a tiny minimum
-/// so that pure silence doesn't trigger.
-fn adaptive_threshold(filtered: &[f32]) -> (f32, f32) {
+/// Samples per block of the arming threshold. Playback runs `zc_divide` on
+/// chunks of this many samples (plus a short warm-up), so a file's Dots are
+/// worked out over blocks of the same size and show the crossings that
+/// playback clicks on.
+pub const THRESHOLD_BLOCK_SAMPLES: usize = 96_000;
+
+/// The noise floor is this percentile of a block's envelope: the quietest
+/// moments, which the gaps between calls give even when calls fill most of
+/// the block.
+const FLOOR_PERCENTILE: f64 = 0.1;
+/// The detector arms only this many times above the noise floor (+8 dB).
+const FLOOR_MULT: f32 = 2.5;
+/// The floor is at most this fraction of the block's peak, so a steady tone,
+/// whose envelope is about 0.64 of its peak all the time, still arms. Noise
+/// alone peaks at four to five times its envelope and stays below it.
+const FLOOR_CAP: f32 = 0.4;
+
+/// The arming thresholds for one block of the filtered signal and its
+/// envelope: `(arm, disarm)`.
+///
+/// The detector arms when the envelope passes the larger of 5% of the
+/// block's peak, which keeps the noise between loud calls out, and 2.5 times
+/// the block's noise floor, which keeps noise out of a block whose loudest
+/// sound is the noise or a quiet call. A tiny minimum stops digital silence
+/// arming it.
+fn adaptive_threshold(filtered: &[f32], envelope: &[f32]) -> (f32, f32) {
     let peak = filtered.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-    // Trigger at 5% of peak — catches quiet calls while rejecting noise floor.
-    // Minimum of 1e-5 so pure digital silence never arms.
-    let threshold_high = (peak * 0.05).max(1e-5);
+    let floor = (percentile(envelope, FLOOR_PERCENTILE) * FLOOR_MULT).min(peak * FLOOR_CAP);
+    let threshold_high = (peak * 0.05).max(floor).max(1e-5);
     let threshold_low = threshold_high * 0.4;
     (threshold_high, threshold_low)
+}
+
+/// The `p` percentile (0 to 1) of `values`, from every 16th value.
+fn percentile(values: &[f32], p: f64) -> f32 {
+    let mut picked: Vec<f32> = values.iter().step_by(16).copied().collect();
+    if picked.is_empty() {
+        return 0.0;
+    }
+    let k = ((picked.len() - 1) as f64 * p) as usize;
+    *picked.select_nth_unstable_by(k, f32::total_cmp).1
 }
 
 /// A crossing must pass this fraction of the envelope either side of zero.
@@ -91,8 +122,10 @@ enum Crossing {
 ///   count. With the threshold, this stops noise in the few milliseconds
 ///   after a call, while the envelope decays, from making clicks.
 struct CrossingDetector {
-    threshold_high: f32,
-    threshold_low: f32,
+    /// `(arm, disarm)` thresholds for each block of
+    /// [`THRESHOLD_BLOCK_SAMPLES`]. A last block shorter than half a block
+    /// is joined to the one before it.
+    thresholds: Vec<(f32, f32)>,
     /// Longest gap between crossings, in samples, that still continues a count.
     max_gap: usize,
     armed: bool,
@@ -105,11 +138,25 @@ struct CrossingDetector {
 impl CrossingDetector {
     /// Crossings further apart than one cycle at `band_lo_hz` (the
     /// high-pass cutoff) belong to different signals.
-    fn new(filtered: &[f32], sample_rate: u32, band_lo_hz: f64) -> Self {
-        let (threshold_high, threshold_low) = adaptive_threshold(filtered);
+    fn new(filtered: &[f32], envelope: &[f32], sample_rate: u32, band_lo_hz: f64) -> Self {
+        let block = THRESHOLD_BLOCK_SAMPLES;
+        let mut count = filtered.len() / block;
+        if count == 0 || filtered.len() % block >= block / 2 {
+            count += 1;
+        }
+        let thresholds = (0..count)
+            .map(|k| {
+                let start = k * block;
+                let end = if k + 1 == count {
+                    filtered.len()
+                } else {
+                    start + block
+                };
+                adaptive_threshold(&filtered[start..end], &envelope[start..end])
+            })
+            .collect();
         Self {
-            threshold_high,
-            threshold_low,
+            thresholds,
             max_gap: (sample_rate as f64 / band_lo_hz.max(1.0)).ceil() as usize,
             armed: false,
             high: false,
@@ -119,14 +166,16 @@ impl CrossingDetector {
 
     /// Process sample `i`, with value `x` and envelope `env`.
     fn step(&mut self, i: usize, x: f32, env: f32) -> Crossing {
-        if env > self.threshold_high {
+        let block = (i / THRESHOLD_BLOCK_SAMPLES).min(self.thresholds.len() - 1);
+        let (threshold_high, threshold_low) = self.thresholds[block];
+        if env > threshold_high {
             self.armed = true;
-        } else if env < self.threshold_low {
+        } else if env < threshold_low {
             self.armed = false;
             self.last_crossing = None;
         }
 
-        let threshold = (env * CROSSING_FRACTION).max(self.threshold_low);
+        let threshold = (env * CROSSING_FRACTION).max(threshold_low);
         let crossed = if self.high {
             x < -threshold
         } else {
@@ -256,7 +305,7 @@ pub fn zc_divide_with_level(
     let env_samples = ((sample_rate as f64 * 0.001) as usize).max(1);
     let envelope = smooth_envelope(&filtered, env_samples);
 
-    let mut detector = CrossingDetector::new(&filtered, sample_rate, band_lo_hz);
+    let mut detector = CrossingDetector::new(&filtered, &envelope, sample_rate, band_lo_hz);
 
     // Each cycle has two zero crossings, so a click needs twice
     // `division_factor` of them.
@@ -322,7 +371,7 @@ pub fn zc_rate_per_bin(
     };
     let env_samples = ((sample_rate as f64 * 0.001) as usize).max(1);
     let envelope = smooth_envelope(&filtered, env_samples);
-    let mut detector = CrossingDetector::new(&filtered, sample_rate, band_lo_hz);
+    let mut detector = CrossingDetector::new(&filtered, &envelope, sample_rate, band_lo_hz);
 
     let bin_samples = ((sample_rate as f64 * bin_duration) as usize).max(1);
     let num_bins = filtered.len().div_ceil(bin_samples);
@@ -624,6 +673,78 @@ mod tests {
         );
         // An unknown reference gives linear clicks.
         assert_eq!(ClickLevel::playback(0.0).height(0.01), 0.01);
+    }
+
+    #[test]
+    fn test_steady_tone_arms() {
+        // A tone that fills whole threshold blocks has no quiet moments, so
+        // its noise floor is its own level; the cap keeps it armed.
+        for sr in [192_000, 384_000, 500_000] {
+            let input: Vec<f32> = make_sine(40_000.0, sr, 0.6)
+                .iter()
+                .map(|s| s * 0.3)
+                .collect();
+            let bins = zc_rate_per_bin(&input, sr, 0.001, false, DEFAULT_LOWEST_BAT_HZ);
+            for &(freq, armed) in &bins[2..bins.len() - 1] {
+                assert!(armed, "a steady tone at {sr} Hz should arm");
+                let error = (freq - 40_000.0).abs() / 40_000.0;
+                assert!(
+                    error < 0.05,
+                    "at {sr} Hz the tone should read 40 kHz, got {freq:.0} Hz"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_quiet_call_after_a_loud_click_is_found() {
+        // A click 45 times louder than a later call sets only its own
+        // block's threshold.
+        let sr = 384_000;
+        let mut input = make_noise(0.0005, sr as usize, 3);
+        for x in &mut input[19_200..19_204] {
+            *x = 0.9;
+        }
+        let start = (sr as f64 * 0.6) as usize;
+        for (x, t) in input[start..]
+            .iter_mut()
+            .zip(make_sine(45_000.0, sr, 0.005))
+        {
+            *x += t * 0.02;
+        }
+        let bins = zc_rate_per_bin(&input, sr, 0.001, false, DEFAULT_LOWEST_BAT_HZ);
+        let read: Vec<f64> = bins[601..604].iter().map(|b| b.0).collect();
+        for freq in read {
+            let error = (freq - 45_000.0).abs() / 45_000.0;
+            assert!(
+                error < 0.05,
+                "the call should read 45 kHz, got {freq:.0} Hz"
+            );
+        }
+        let output = zc_divide(&input[start - 4096..], sr, 8, false, DEFAULT_LOWEST_BAT_HZ);
+        assert!(
+            output.iter().any(|s| s.abs() > 0.001),
+            "the call should make clicks"
+        );
+    }
+
+    #[test]
+    fn test_noise_alone_draws_no_dots() {
+        // Noise with nothing louder in its block arms the detector at 5% of
+        // the peak; the noise floor keeps it unarmed.
+        let sr = 384_000;
+        let input = make_noise(0.01, sr as usize / 2, 11);
+        let bins = zc_rate_per_bin(&input, sr, 0.001, false, DEFAULT_LOWEST_BAT_HZ);
+        let dots = bins
+            .iter()
+            .filter(|&&(freq, armed)| armed && freq > 0.0)
+            .count();
+        assert_eq!(dots, 0, "noise alone drew {dots} dots");
+        let output = zc_divide(&input, sr, 8, false, DEFAULT_LOWEST_BAT_HZ);
+        assert!(
+            output.iter().all(|s| s.abs() < 1e-4),
+            "noise alone made clicks"
+        );
     }
 
     /// Uniform noise in -amp..amp from a fixed seed.
