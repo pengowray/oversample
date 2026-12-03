@@ -203,9 +203,19 @@ pub(super) const REVIEW_LIST_FAILED: &str = "Could not load the {list} list: {re
 /// Before "Hide from search" on a row of Likely talking.
 pub(super) const TALKING_SHARE: &str = "Talking for {percent}% of the recording";
 /// Before "Hide from search" on a row of Silent: every sample is silent, or the
-/// recording is very quiet.
+/// recording has faint noise and nothing else (see [`FAINT_TIP`]). "Very quiet" is from
+/// servers before 2026-12-04.
 pub(super) const LEVEL_NONE: &str = "No sound";
+pub(super) const LEVEL_FAINT: &str = "Faint noise only";
 pub(super) const LEVEL_QUIET: &str = "Very quiet";
+/// The rule behind "Faint noise only", in the Silent row's and the quality tag's
+/// tooltips.
+pub(super) const FAINT_TIP: &str = "Loudest point below \u{2212}40\u{00A0}dBFS and less than 15\u{00A0}dB above the level of the quietest tenth of the recording; fewer than 3 bat calls detected.";
+
+/// After the sample rate on a row: a speech-bubble icon when a person talks in at least
+/// half of the recording.
+pub(super) const VOICE_TIP: &str = "Speech detected for at least half of the recording.";
+pub(super) const VOICE_LABEL: &str = "Contains speech";
 
 // Admins only: the measured quality tag at the end of a row's second line, and its
 // tooltip. Better and Worse rows start with the tier; Normal rows show the file only.
@@ -214,6 +224,13 @@ pub(super) const TIER_WORSE: &str = "Worse:";
 pub(super) const SORTED_ABOVE: &str = "Sorted above other recordings of the same quality grade.";
 pub(super) const SORTED_BELOW: &str = "Sorted below other recordings of the same quality grade.";
 pub(super) const SORTED_NORMAL: &str = "Sorted by quality grade and date.";
+pub(super) const SORTED_LOWER: &str =
+    "Sorted a little below other recordings of the same quality grade, and above those marked Worse.";
+/// Admins only: the start of the quality tag of a bat recording with a person talking
+/// over its calls, before the tier word, since it is not a Worse reason.
+pub(super) const VOICE_OVER_CALLS: &str = "voice over bat calls";
+pub(super) const VOICE_OVER_CALLS_TIP: &str =
+    "Speech for at least half of the recording, with 5 or more bat calls.";
 
 /// How a bat recording was made, at the start of its row's second line, for the
 /// methods whose file does not hold the bat's real frequencies at real time. Full
@@ -357,6 +374,7 @@ fn reason_text(t: &QualityTag, key: &str) -> Option<String> {
     Some(match key {
         "talking" => "talking".into(),
         "silent" => "no sound".into(),
+        "faint" => "faint noise only".into(),
         "quiet" => "very quiet".into(),
         "wind" => format!("wind noise {}", percent(t.wind_share?)),
         "handling" => format!("handling noise {}", percent(t.handling_share?)),
@@ -481,6 +499,13 @@ pub(super) fn quality_tag_parts(t: &QualityTag) -> (Option<&'static str>, Vec<St
     }
 }
 
+/// What the tag shows before its tier word: "voice over bat calls" for a bat recording
+/// with a person talking over its calls, which is not under Worse even when the
+/// recording is Worse for something else.
+pub(super) fn quality_tag_prefix(t: &QualityTag) -> Option<&'static str> {
+    t.voice_over_calls.then_some(VOICE_OVER_CALLS)
+}
+
 /// The tag's tier word and its facts in one line: "wind noise 67%, clipped".
 pub(super) fn quality_tag_text(t: &QualityTag) -> (Option<&'static str>, String) {
     let (tier, facts) = quality_tag_parts(t);
@@ -535,9 +560,16 @@ pub(super) fn quality_tip(t: &QualityTag) -> String {
         None => {}
     }
     parts.extend(method_tip(t));
+    if t.reasons.iter().any(|r| r == "faint") {
+        parts.push(FAINT_TIP.to_string());
+    }
+    if t.voice_over_calls {
+        parts.push(VOICE_OVER_CALLS_TIP.to_string());
+    }
     let order = match t.tier.as_str() {
         "better" => SORTED_ABOVE,
         "worse" => SORTED_BELOW,
+        "lower" => SORTED_LOWER,
         _ => SORTED_NORMAL,
     };
     if parts.is_empty() {
@@ -613,6 +645,7 @@ pub(super) fn review_measure(list: AdminList, h: &AdminItem) -> String {
         },
         AdminList::Silent => match h.level.as_deref() {
             Some("none") => LEVEL_NONE.into(),
+            Some("faint") => LEVEL_FAINT.into(),
             Some("quiet") => LEVEL_QUIET.into(),
             _ => String::new(),
         },
@@ -947,6 +980,40 @@ mod tests {
     }
 
     #[test]
+    fn voice_and_faint_on_admin_tags() {
+        // Lower: a voice over bat calls, with the file's facts and no tier word.
+        let lower = tag(serde_json::json!({"id": "a", "tier": "lower",
+            "reasons": ["voice_over_calls"], "format": "wav", "lossless": true,
+            "sample_rate": 256000, "voice_over_calls": true, "calls": 87}));
+        assert_eq!(quality_tag_prefix(&lower), Some("voice over bat calls"));
+        let (tier, facts) = quality_tag_text(&lower);
+        assert_eq!(
+            (tier, facts.replace('\u{00A0}', " ")),
+            (None, "WAV, 256 kHz".into())
+        );
+        let tip = quality_tip(&lower);
+        assert!(
+            tip.contains("Speech for at least half of the recording, with 5 or more bat calls."),
+            "{tip}"
+        );
+        assert!(tip.ends_with(SORTED_LOWER), "{tip}");
+        // Worse for something else: the voice stays out of the Worse facts.
+        let windy = tag(
+            serde_json::json!({"id": "b", "tier": "worse", "reasons": ["wind"],
+            "wind_share": 0.67, "voice_over_calls": true}),
+        );
+        assert_eq!(quality_tag_prefix(&windy), Some("voice over bat calls"));
+        assert_eq!(quality_tag_text(&windy).1, "wind noise 67%");
+        // Faint noise only.
+        let faint = tag(serde_json::json!({"id": "c", "tier": "worse", "reasons": ["faint"]}));
+        assert_eq!(quality_tag_text(&faint).1, "faint noise only");
+        assert!(quality_tip(&faint).contains("Loudest point below"));
+        // An older server: no voice field.
+        let old = tag(serde_json::json!({"id": "d", "tier": "worse", "reasons": ["talking"]}));
+        assert_eq!(quality_tag_prefix(&old), None);
+    }
+
+    #[test]
     fn method_on_admin_tags() {
         let het = tag(
             serde_json::json!({"id": "a", "tier": "worse", "reasons": ["heterodyne"],
@@ -1139,6 +1206,8 @@ mod tests {
             )
         };
         assert_eq!(silent("none".into()), "No sound");
+        assert_eq!(silent("faint".into()), "Faint noise only");
+        // A server before 2026-12-04.
         assert_eq!(silent("quiet".into()), "Very quiet");
         assert_eq!(silent(serde_json::Value::Null), "");
 

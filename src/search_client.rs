@@ -355,6 +355,10 @@ pub struct RecordingItem {
     /// "low" when the method is a guess (from the sound, or a detector model alone).
     #[serde(default)]
     pub method_confidence: Option<String>,
+    /// A person talks in at least half of the recording (the server's speech score).
+    /// False from servers before 2026-12-04.
+    #[serde(default)]
+    pub voice: bool,
     #[serde(default)]
     pub page_url: String,
     #[serde(default)]
@@ -617,7 +621,8 @@ pub struct AdminItem {
     pub peak_db: Option<f64>,
     #[serde(default)]
     pub p95_db: Option<f64>,
-    /// Silent: "none" (every sample is silent), "quiet" (very quiet), or None. Other
+    /// Silent: "none" (every sample is silent), "faint" (faint noise only), "quiet" (very
+    /// quiet, servers before 2026-12-04), or None. Other
     /// values from a newer server are kept and not shown.
     #[serde(default)]
     pub level: Option<String>,
@@ -635,7 +640,7 @@ pub enum AdminList {
     Hidden,
     /// Recordings that are mainly a person talking, most speech first.
     Talking,
-    /// Recordings that are digital silence or very quiet, quietest first.
+    /// Recordings that are digital silence or faint noise only, lowest peak first.
     Silent,
 }
 
@@ -791,7 +796,7 @@ pub async fn admin_list(list: AdminList) -> Result<Option<Vec<AdminItem>>, Admin
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct QualityTag {
     pub id: String,
-    /// "better", "normal" or "worse".
+    /// "better", "normal", "lower" (a voice over bat calls) or "worse".
     pub tier: String,
     /// For "worse": "talking", "silent", "quiet", "wind", "handling", "clipped",
     /// "low_bit_rate", "low_snr", "low_sample_rate". For "better": "lossless" and
@@ -833,6 +838,10 @@ pub struct QualityTag {
     /// "rate_te_detector" (a detector's time expansion, saved at the real rate).
     #[serde(default)]
     pub method_evidence: Vec<String>,
+    /// A bat recording with a person talking over 5 or more detected bat calls, whatever
+    /// its tier (tier "lower" when nothing makes it "worse").
+    #[serde(default)]
+    pub voice_over_calls: bool,
 }
 
 /// Most ids one `/search/admin/quality` request may carry.

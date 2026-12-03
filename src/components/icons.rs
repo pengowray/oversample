@@ -69,6 +69,8 @@ pub enum Icon {
     Star,
     /// Filled star (a favourite).
     StarFilled,
+    /// Speech bubble (a person talking in a recording).
+    Speech,
 }
 
 const STAR: &str = r#"<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/>"#;
@@ -100,6 +102,9 @@ impl Icon {
             }
             Icon::Star => STAR,
             Icon::StarFilled => STAR_FILLED,
+            Icon::Speech => {
+                r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#
+            }
             Icon::MapPin => {
                 r#"<path d="M20 10c0 5-5.5 10.2-7.4 11.8a1 1 0 0 1-1.2 0C9.5 20.2 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>"#
             }

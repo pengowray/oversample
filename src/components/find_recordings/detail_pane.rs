@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::components::icons::Icon;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::search_client::{self as search, AdminItem, AdminList, RecSort, RecordingItem};
 use crate::source_site::SourceSite;
@@ -294,7 +295,21 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let detail = recordist_and_licence(&item);
         // How a bat recording was made, when the file is not full spectrum: first on the
         // second line, which says what the file is and whose it is (style.css).
-        let method = method_label(&item).map(|m| {
+        let label = method_label(&item);
+        // The sample rate of a row with a method label takes the label's colour and
+        // tooltip, which explain the rate (a 44 kHz heterodyne file, a time-expanded file
+        // at 38 kHz).
+        let rate_detector = label.as_ref().is_some_and(|m| m.detector);
+        let rate_labelled = label.is_some();
+        let rate_tip = label.as_ref().map(|m| m.tip.clone());
+        let voice = item.voice.then(|| {
+            view! {
+                <span class="find-rec-voice" title=VOICE_TIP role="img" aria-label=VOICE_LABEL>
+                    <Icon kind=Icon::Speech />
+                </span>
+            }
+        });
+        let method = label.map(|m| {
             view! {
                 <span
                     class="find-rec-method"
@@ -341,7 +356,15 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 </span>
                 <span class="find-rec-date">{item.date.clone()}</span>
                 <span class="find-rec-num">{length}</span>
-                <span class="find-rec-num">{rate}</span>
+                <span
+                    class="find-rec-num find-rec-rate"
+                    class:method=rate_labelled
+                    class:detector=rate_detector
+                    title=rate_tip
+                >
+                    {rate}
+                    {voice}
+                </span>
                 <span class="find-rec-q">{quality_label(&item.quality)}</span>
                 <a class="find-rec-source" href=item.page_url.clone() title=source_tip target="_blank" rel="noopener">{source}</a>
                 <span class="find-rec-actions">

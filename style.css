@@ -9020,6 +9020,29 @@ button.toolbar-overflow-btn {
     font-style: italic;
 }
 
+/* The sample rate of a row with a method label is in the label's colour, with its
+   tooltip: the label explains the rate (a 44 kHz heterodyne file). */
+.find-rec-rate.method {
+    color: #e0e0e0;
+    cursor: help;
+}
+
+.find-rec-rate.detector {
+    color: #fc8;
+}
+
+/* After the sample rate: a speech bubble when a person talks in at least half of the
+   recording. Inline and 11 px, so it fits the rate column without a second line; the
+   column's white-space: nowrap keeps it beside the number. */
+.find-rec-voice {
+    display: inline-block;
+    margin-left: 4px;
+    color: #c8c8c8;
+    font-size: 11px;
+    vertical-align: -1px;
+    cursor: help;
+}
+
 /* Site admins only: the measured quality after the recordist and licence, in the
    line's own grey and size, so it adds no height on a desktop. Only the tier word is
    coloured, since Better and Worse rows are the exceptions: amber as the app's other

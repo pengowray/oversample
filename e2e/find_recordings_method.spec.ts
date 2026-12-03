@@ -44,8 +44,8 @@ const pipistrelle = {
 
 /** One row per case, in this order. */
 const items = [
-  rec(0, { smp: 384000 }),
-  rec(1, { method: "heterodyne" }),
+  rec(0, { smp: 384000, voice: true }),
+  rec(1, { method: "heterodyne", voice: true }),
   rec(2, { smp: 38400, method: "time_expansion", te_factor: 10 }),
   rec(3, { method: "frequency_division", method_confidence: "low" }),
   rec(4, { smp: 48000, method: "detector_speaker" }),
@@ -62,6 +62,11 @@ const tags = [
     sample_rate: null, kbps: null, wsnr_db: null, wind_share: null, handling_share: null,
     clipped: null, method: "heterodyne", te_factor: null, method_confidence: "high",
     method_evidence: ["remarks", "het_tuned"],
+  },
+  {
+    id: "inat:305/0", tier: "lower", reasons: ["voice_over_calls"], format: "wav", lossless: true,
+    sample_rate: 44100, method: "real_time_audible", method_confidence: "high",
+    method_evidence: ["species_range"], voice_over_calls: true,
   },
   {
     id: "inat:300/0", tier: "normal", reasons: [], format: null, lossless: null,
@@ -88,7 +93,10 @@ async function setup(page: Page, admin: boolean): Promise<string[]> {
         return json(route, { items: tags.filter((t) => ids.includes(t.id)) });
       }
       if (path.endsWith("/admin/hidden")) return json(route, { items: [] });
-      if (path.endsWith("/admin/review")) return json(route, { items: [] });
+      if (path.endsWith("/admin/review")) {
+        const silent = url.searchParams.get("list") === "silent";
+        return json(route, { items: silent ? [{ ...rec(9, { place: "Quiet wood" }), speech: 0, peak_db: -46.4, p95_db: -55, level: "faint" }] : [] });
+      }
       return json(route, { error: "not stubbed" }, 404);
     }
     if (path.endsWith("/search/facets"))
@@ -128,6 +136,19 @@ test("the recording method on bat rows, for a signed-out user", async ({ page })
   await expect(method(page, 7)).toHaveAttribute("title", /factor is in the file's header, so the sample rate shown is the real one/);
   // It is first on the row's second line, before the recordist.
   await expect(page.locator(".find-rec-row").nth(1).locator(".find-rec-detail")).toHaveText(/^Heterodyne recording\s*Jane Smith/);
+  // A speech bubble after the sample rate when a person talks in the recording.
+  const voice = page.locator(".find-rec-voice");
+  await expect(voice).toHaveCount(2);
+  await expect(page.locator(".find-rec-row").nth(0).locator(".find-rec-rate .find-rec-voice svg")).toHaveCount(1);
+  await expect(voice.first()).toHaveAttribute("title", "Speech detected for at least half of the recording.");
+  await expect(voice.first()).toHaveAttribute("aria-label", "Contains speech");
+  // The sample rate of a labelled row has the label's colour and tooltip.
+  const rate = (i: number) => page.locator(".find-rec-row").nth(i).locator(".find-rec-rate");
+  await expect(rate(1)).toHaveClass(/detector/);
+  await expect(rate(1)).toHaveAttribute("title", /not the bat's/);
+  await expect(rate(2)).toHaveClass(/method/);
+  await expect(rate(2)).not.toHaveClass(/detector/);
+  await expect(rate(0)).not.toHaveClass(/method/);
   // No evidence and no admin request for anyone else.
   await expect(page.locator(".find-quality, .find-quality-short")).toHaveCount(0);
   await expect(page.locator(".find-modal")).not.toContainText("From:");
@@ -148,4 +169,12 @@ test("the method's evidence in an admin's quality tag", async ({ page }) => {
   await expect(row(0).locator(".find-quality")).toHaveAttribute("title", /From: time expansion detector \(sample rate already ×10\)\./);
   // The public label stays as it is.
   await expect(method(page, 1)).toHaveText("Heterodyne recording");
+  // A voice over bat calls comes before the tier word, and is not under Worse.
+  await expect(row(5).locator(".find-quality")).toHaveText("voice over bat calls \u00B7 WAV, 44.1\u00A0kHz");
+  await expect(row(5).locator(".find-quality")).toHaveAttribute("title", /Sorted a little below other recordings of the same quality grade/);
+  // The Silent list's new level.
+  await page.locator(".find-fixed-row", { has: page.locator(".find-sp-name", { hasText: /^Silent$/ }) }).click();
+  const fact = page.locator(".find-rec-row .find-admin-fact");
+  await expect(fact).toHaveText("Faint noise only");
+  await expect(fact).toHaveAttribute("title", /Loudest point below/);
 });

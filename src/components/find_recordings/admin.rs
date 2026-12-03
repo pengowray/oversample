@@ -381,6 +381,14 @@ pub(super) fn quality_tag(f: Find, id: String) -> impl IntoView {
         let t = quality_of(&id)?;
         let (tier, facts) = quality_tag_text(&t);
         let (_, first, more) = quality_tag_short(&t);
+        // "voice over bat calls" comes before the tier word, as it is not a Worse
+        // reason. On a phone it replaces the file facts of a row with no tier word.
+        let prefix = quality_tag_prefix(&t);
+        let sep = (tier.is_some() || !facts.is_empty()).then_some(" \u{00B7} ");
+        let (first, more) = match (prefix, tier) {
+            (Some(p), None) => (p.to_string(), None),
+            _ => (first, more),
+        };
         let class = match t.tier.as_str() {
             "better" => "find-tier find-tier-better",
             _ => "find-tier find-tier-worse",
@@ -402,6 +410,7 @@ pub(super) fn quality_tag(f: Find, id: String) -> impl IntoView {
                 </span>
             </button>
             <span class="find-quality" class:open=move || open.get() title=tip>
+                {prefix.map(|p| view! { {p}{sep} })}
                 {tier.map(|w| view! { <span class=class>{w}</span>" " })}
                 {facts}
             </span>
@@ -502,7 +511,10 @@ pub(super) fn list_row_end(f: Find, list: AdminList, h: &AdminItem) -> impl Into
             };
             view! {
                 <span class="find-admin-end">
-                    <span class="find-admin-fact">{review_measure(list, h)}</span>
+                    <span
+                        class="find-admin-fact"
+                        title=(h.level.as_deref() == Some("faint")).then_some(FAINT_TIP)
+                    >{review_measure(list, h)}</span>
                     <span class="find-admin-actions">{actions}</span>
                 </span>
             }
