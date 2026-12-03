@@ -3634,8 +3634,9 @@ impl AppState {
     }
 
     /// The file whose levels set the spectrogram's colours: the selected
-    /// file, or on a timeline (which has no selected file) its first file, as
-    /// the spectrogram's other display levels use. Reactive.
+    /// file, or on a timeline (which has no selected file) the file of the
+    /// clip with the highest sample rate, as the spectrogram's other display
+    /// levels use. Reactive.
     pub fn display_file_index(&self) -> Option<usize> {
         match self.timeline.active().with(|tl| {
             tl.as_ref()

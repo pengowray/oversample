@@ -622,7 +622,8 @@ pub fn Spectrogram() -> impl IntoView {
                 state.library.current_index().get_untracked()
             };
 
-            // In timeline mode, use the first segment's file for freq/resolution defaults
+            // In timeline mode, the frequency range and resolution defaults come
+            // from the clip whose file has the highest sample rate.
             let primary_file_idx = if let Some(ref tl) = timeline {
                 tl.primary_segment().map(|s| s.file_index)
             } else {
