@@ -421,6 +421,14 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         if let Some(r) = f.min_smp {
             s.push_str(&format!(" at {}", rate_label(r)));
         }
+        if !f.sources.is_empty() {
+            let names: Vec<String> = f
+                .sources
+                .iter()
+                .map(|k| search::source_label(k).to_string())
+                .collect();
+            s.push_str(&format!(" from {}", join_list(&names, "and")));
+        }
         if let Some((lat, lon)) = f.near {
             let whom = match near_mode.get() {
                 NearMode::Me => "you".to_string(),
@@ -460,7 +468,11 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
     // one, there are none in any indexed source: `none_text` says so.
     let any_filter = move || {
         let f = filter.get();
-        f.group.is_some() || f.country.is_some() || f.near.is_some() || f.min_smp.is_some()
+        f.group.is_some()
+            || f.country.is_some()
+            || f.near.is_some()
+            || f.min_smp.is_some()
+            || !f.sources.is_empty()
     };
     let empty_text = move |none_template: &'static str| {
         move || {

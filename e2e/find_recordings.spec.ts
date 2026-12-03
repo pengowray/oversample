@@ -1003,10 +1003,12 @@ test.describe("Find recordings", () => {
     await expect.poll(() => seen.species.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
     await expect.poll(() => seen.facets.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
     await expect(button).toHaveText(/2 of 3 sources/);
+    await expect(page.locator(".find-detail-head")).toContainText("from Xeno-canto and RBINS");
     await expect(menu.locator("input:checked")).toHaveCount(2);
     await menu.locator(".find-source-opt", { hasText: "RBINS" }).click();
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc");
     await expect(button).toHaveText(/Xeno-canto/);
+    await expect(page.locator(".find-detail-head")).toContainText("from Xeno-canto");
     // A press outside closes the list.
     await page.locator(".find-modal .xc-modal-title").click();
     await expect(menu).toHaveCount(0);
