@@ -138,21 +138,96 @@ pub async fn fetch_bytes_while(
     url: &str,
     on_progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<Vec<u8>, String> {
-    let window = web_sys::window().ok_or("No window")?;
+    fetch_bytes_checked(url, on_progress)
+        .await
+        .map_err(String::from)
+}
+
+/// Why a download failed: a refusal for now (HTTP 429), which says when to try again,
+/// or anything else, as [`fetch_bytes`] words it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FetchError {
+    /// The seconds of the server's `Retry-After`, when it sent them.
+    TooManyRequests {
+        retry_after: Option<u64>,
+    },
+    Failed(String),
+}
+
+impl From<FetchError> for String {
+    fn from(e: FetchError) -> Self {
+        match e {
+            FetchError::TooManyRequests { .. } => "HTTP 429".to_string(),
+            FetchError::Failed(m) => m,
+        }
+    }
+}
+
+/// The seconds of a response's `Retry-After`. The date form is not read. Another
+/// site's header is readable only when it lists it in `Access-Control-Expose-Headers`,
+/// as the search server does.
+pub fn retry_after(resp: &web_sys::Response) -> Option<u64> {
+    parse_retry_after(&resp.headers().get("retry-after").ok().flatten()?)
+}
+
+fn parse_retry_after(v: &str) -> Option<u64> {
+    v.trim().parse().ok()
+}
+
+/// [`fetch_bytes_while`], telling a refusal for now (HTTP 429) from other failures.
+pub async fn fetch_bytes_checked(
+    url: &str,
+    on_progress: &mut dyn FnMut(Progress) -> bool,
+) -> Result<Vec<u8>, FetchError> {
+    let failed = |m: String| FetchError::Failed(m);
+    let window = web_sys::window().ok_or_else(|| failed("No window".into()))?;
     let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
         .await
-        .map_err(|e| format!("fetch error: {e:?}"))?
+        .map_err(|e| failed(format!("fetch error: {e:?}")))?
         .dyn_into()
-        .map_err(|_| "Response cast failed".to_string())?;
-    if !resp.ok() {
-        return Err(format!("HTTP {}", resp.status()));
+        .map_err(|_| failed("Response cast failed".to_string()))?;
+    if resp.status() == 429 {
+        return Err(FetchError::TooManyRequests {
+            retry_after: retry_after(&resp),
+        });
     }
-    read_body_while(&resp, on_progress).await
+    if !resp.ok() {
+        return Err(failed(format!("HTTP {}", resp.status())));
+    }
+    read_body_while(&resp, on_progress).await.map_err(failed)
+}
+
+/// Asks `url` for its first byte, to learn why an `<audio>` element could not play it,
+/// since the element does not say. `Some` with the seconds of `Retry-After` (when sent)
+/// if the server refuses for now (HTTP 429); `None` for any other answer.
+pub async fn refused_for_now(url: &str) -> Option<Option<u64>> {
+    let window = web_sys::window()?;
+    let init = web_sys::RequestInit::new();
+    let headers = web_sys::Headers::new().ok()?;
+    headers.set("Range", "bytes=0-0").ok()?;
+    init.set_headers(&headers);
+    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(url, &init))
+        .await
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    if let Some(body) = resp.body() {
+        // Only the status and headers are wanted.
+        let _ = body.cancel();
+    }
+    (resp.status() == 429).then(|| retry_after(&resp))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_seconds() {
+        assert_eq!(parse_retry_after("6"), Some(6));
+        assert_eq!(parse_retry_after(" 12 "), Some(12));
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+    }
 
     #[test]
     fn percent_is_whole_and_capped() {

@@ -34,6 +34,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         supports_sources,
         rec_sort_sent,
         show_hidden,
+        obs_unsupported,
         ..
     } = find;
     let near_on = move || find.near_on();
@@ -663,6 +664,33 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 {loading_line}
             }
             .into_any(),
+            Selected::Observation(obs) => {
+                let none = fill(OBS_NOT_INDEXED, &[("record", obs.site.record_word())]);
+                // The count is on the link's row on the left and at the list's end.
+                view! {
+                    {back}
+                    <div class="find-detail-head">
+                        <h3>{obs.name()}</h3>
+                        <p class="find-detail-sub">
+                            <a href=obs.page_url() target="_blank" rel="noopener">
+                                {fill(OBS_OPEN, &[("site", obs.site.name())])}
+                            </a>
+                        </p>
+                    </div>
+                    {move || {
+                        let unsupported = obs_unsupported.get();
+                        let empty = recs_loaded.get() && recs.total.get() == 0;
+                        (unsupported || empty).then(|| view! {
+                            <p class="find-empty">
+                                {if unsupported { OBS_UNSUPPORTED.to_string() } else { none.clone() }}
+                            </p>
+                        })
+                    }}
+                    {move || (recs.total.get() > 0).then(|| recordings_table(true))}
+                    {loading_line}
+                }
+                .into_any()
+            }
             Selected::Species(hit) => {
                 let sci = hit.scientific();
                 let wiki = hit.wikipedia_url();

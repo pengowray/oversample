@@ -489,7 +489,7 @@ pub(crate) fn error_text(e: &XcError, src: &XcSource) -> String {
     match e {
         XcError::Network if is_proxy => ERR_NETWORK_PROXY.to_string(),
         XcError::Network => ERR_NETWORK_DIRECT.to_string(),
-        XcError::RateLimited => ERR_RATE_LIMITED.to_string(),
+        XcError::RateLimited(_) => ERR_RATE_LIMITED.to_string(),
         XcError::Busy(_) if is_proxy => ERR_BUSY_PROXY.to_string(),
         XcError::Busy(_) => ERR_BUSY_DIRECT.to_string(),
         XcError::Upstream(_) if is_proxy => ERR_UPSTREAM_PROXY.to_string(),

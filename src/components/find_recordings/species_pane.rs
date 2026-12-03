@@ -114,18 +114,39 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
 
     let link_row = move || {
         detect_link(&query.get()).map(|l| {
+            // An observation's row selects its list in the right pane, as a species
+            // row does, with its count once the list has come.
+            if let Link::Observation(obs) = l {
+                let is_sel = move || selected.with(|s| *s == Selected::Observation(obs));
+                let count = move || {
+                    (is_sel() && f.recs_loaded.get()).then(|| with_commas(f.recs.total.get()))
+                };
+                return view! {
+                    <button
+                        class="find-species-row find-obs-row"
+                        class:selected=is_sel
+                        on:click=move |_| f.select(Selected::Observation(obs))
+                    >
+                        <span class="find-sp-name">{obs.name()}</span>
+                        <span class="find-sp-count">{count}</span>
+                    </button>
+                }
+                .into_any();
+            }
             let text = match &l {
                 Link::Xc(n) => format!("Load XC{n}"),
                 Link::Wikimedia(_) => "Load from Wikimedia".to_string(),
                 Link::WikiPage(_) => LOAD_WIKI_PAGE.to_string(),
                 Link::A2o(crate::a2o::A2oLink::Event { .. }) => "Load A2O event".to_string(),
                 Link::A2o(crate::a2o::A2oLink::Clip { .. }) => "Load A2O clip".to_string(),
+                Link::Observation(_) => unreachable!("listed above"),
             };
             view! {
                 <button class="find-link-row" on:click=move |_| f.load_link(l.clone())>
                     {move || if loading.get().as_deref() == Some("link") { "Loading\u{2026}".to_string() } else { text.clone() }}
                 </button>
             }
+            .into_any()
         })
     };
 

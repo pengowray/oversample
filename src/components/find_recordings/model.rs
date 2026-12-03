@@ -15,6 +15,7 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 
 use super::load::LoadStatus;
+use super::obs_link::ObsLink;
 use super::preview::Preview;
 use super::text::*;
 
@@ -41,6 +42,8 @@ pub(super) enum Selected {
     Species(SpeciesHit),
     /// Site admins only: Hidden recordings, Likely talking or Silent (`admin.rs`).
     Admin(AdminList),
+    /// The recordings of an observation whose link is in the search box.
+    Observation(ObsLink),
 }
 
 impl Selected {
@@ -49,7 +52,7 @@ impl Selected {
     pub fn species_key(&self) -> Option<String> {
         match self {
             Selected::Soundscapes => Some(SOUNDSCAPES_KEY.to_string()),
-            Selected::All | Selected::Admin(_) => None,
+            Selected::All | Selected::Admin(_) | Selected::Observation(_) => None,
             Selected::Species(hit) => Some(hit.key.clone()),
         }
     }
@@ -193,7 +196,7 @@ impl Selected {
                 .strip_prefix("b:")
                 .and_then(|n| n.split_once(' '))
                 .unwrap_or_default(),
-            Selected::All | Selected::Admin(_) => return None,
+            Selected::All | Selected::Admin(_) | Selected::Observation(_) => return None,
         };
         Some(match hidden {
             ListState::Loaded { items, .. } => items
@@ -312,6 +315,9 @@ pub(super) enum Link {
     WikiPage(String),
     /// An Australian Acoustic Observatory event or clip link.
     A2o(crate::a2o::A2oLink),
+    /// An iNaturalist or observation.org observation, or a GBIF occurrence: its
+    /// recordings are listed in the right pane, not loaded at once.
+    Observation(ObsLink),
 }
 
 pub(super) fn detect_link(text: &str) -> Option<Link> {
@@ -328,6 +334,9 @@ pub(super) fn detect_link(text: &str) -> Option<Link> {
     }
     if let Some(link) = crate::a2o::parse_link(t) {
         return Some(Link::A2o(link));
+    }
+    if let Some(link) = super::obs_link::parse(t) {
+        return Some(Link::Observation(link));
     }
     match crate::wikimedia::parse_input(t) {
         Ok(crate::wikimedia::WikiTarget::File { .. }) => Some(Link::Wikimedia(t.to_string())),
@@ -371,6 +380,19 @@ pub(super) fn narrow_screen() -> bool {
         .and_then(|w| w.inner_width().ok())
         .and_then(|w| w.as_f64())
         .is_some_and(|w| w < 600.0)
+}
+
+/// What the Favourite species section knows of its species' recordings under the
+/// filters.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum FavCounts {
+    /// Asked for; the section waits rather than list species it may take away.
+    Waiting,
+    /// Recordings per species key.
+    Known(BTreeMap<String, u64>),
+    /// The server cannot count them (an older server) or did not answer: every
+    /// favourite is listed, with no count.
+    Unknown,
 }
 
 // ── Paged lists ─────────────────────────────────────────────────────────────
@@ -574,6 +596,14 @@ pub(super) struct Find {
     pub preview_image: RwSignal<Option<crate::types::PreviewImage>>,
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
+    /// Recordings of each favourite species under the filters, for the Favourite
+    /// species section (`saved_view.rs`).
+    pub fav_counts: RwSignal<FavCounts>,
+    /// The Favourite species section is folded; kept in localStorage.
+    pub fav_folded: RwSignal<bool>,
+    /// The search server has no observation lookup (an older server), so the
+    /// observation of a pasted link cannot be listed.
+    pub obs_unsupported: RwSignal<bool>,
 
     /// The admin rows, buttons and quality tags show, and admin requests are sent:
     /// the server says the signed-in account is a site admin, and the "Admin tools"

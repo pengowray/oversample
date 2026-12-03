@@ -8,7 +8,7 @@ use crate::components::icons::Icon;
 use crate::search_client::{self as search, SpeciesHit, SpeciesSort};
 
 use super::favourites::{self, FavSpecies, Saved, SavedNear, SavedPick, SavedSearch};
-use super::model::{Find, NearMode, Selected};
+use super::model::{FavCounts, Find, NearMode, Selected};
 use super::text::*;
 
 impl Find {
@@ -46,8 +46,9 @@ impl Find {
             km: self.km.get(),
             whole_country,
             pick: match self.selected.get() {
-                // The admin lists are not searches.
-                Selected::All | Selected::Admin(_) => SavedPick::All,
+                // The admin lists are not searches; an observation is its link, which
+                // is the search text.
+                Selected::All | Selected::Admin(_) | Selected::Observation(_) => SavedPick::All,
                 Selected::Soundscapes => SavedPick::Soundscapes,
                 Selected::Species(h) => SavedPick::Species {
                     species: FavSpecies::from_hit(&h),
@@ -244,37 +245,143 @@ pub(super) fn saved_searches(f: Find) -> impl IntoView {
     }
 }
 
-/// The Favourite species section, from the stored names: no request, and no count,
-/// since the counts under the current filters are not known.
+/// Whether the Favourite species section was left folded.
+pub(super) fn fav_folded_stored() -> bool {
+    crate::settings::get_raw(crate::settings::keys::FIND_FAV_FOLDED).as_deref() == Some("true")
+}
+
+/// The favourites the section lists, each with its recordings under the filters, and
+/// how many it leaves out for having none. `None` while the counts are on their way.
+/// With no counts (an older server) every favourite is listed, with no count.
+pub(super) fn fav_rows(
+    list: &[FavSpecies],
+    counts: &FavCounts,
+) -> Option<(Vec<(FavSpecies, Option<u64>)>, usize)> {
+    let rows: Vec<(FavSpecies, Option<u64>)> = match counts {
+        FavCounts::Waiting => return None,
+        FavCounts::Unknown => list.iter().map(|fav| (fav.clone(), None)).collect(),
+        FavCounts::Known(c) => list
+            .iter()
+            .filter_map(|fav| {
+                let n = c.get(&fav.key).copied().unwrap_or(0);
+                (n > 0).then(|| (fav.clone(), Some(n)))
+            })
+            .collect(),
+    };
+    let left_out = list.len() - rows.len();
+    Some((rows, left_out))
+}
+
+/// The Favourite species section: the favourites with recordings under the filters,
+/// with their counts (one request for all, `FavCounts`). Its heading folds it; when no
+/// favourite has recordings, the heading shows alone, with the number filtered out.
 pub(super) fn favourite_species(f: Find) -> impl IntoView {
+    let folded = f.fav_folded;
     move || {
         let list = f.saved.with(|s| s.species.clone());
-        (!list.is_empty()).then(|| {
-            let rows = list
-                .into_iter()
-                .map(|fav| {
-                    let hit = fav.to_hit();
-                    let key = hit.key.clone();
-                    let (first, second) = super::species_pane::species_lines(&hit, false);
-                    view! {
-                        <button
-                            class="find-species-row"
-                            class:selected=move || f.selected.with(|s| matches!(s, Selected::Species(h) if h.key == key))
-                            on:click={
-                                let hit = hit.clone();
-                                move |_| f.select(Selected::Species(hit.clone()))
-                            }
-                        >
-                            <span class="find-sp-name">{first}</span>
-                            <span class="find-sp-sci">{second}</span>
-                        </button>
-                    }
-                })
-                .collect::<Vec<_>>();
+        if list.is_empty() {
+            return None;
+        }
+        let (rows, left_out) = f.fav_counts.with(|c| fav_rows(&list, c))?;
+        let note = (left_out > 0).then(|| {
+            let text = fill(
+                FAVOURITES_FILTERED,
+                &[
+                    ("n", &left_out.to_string()),
+                    ("total", &list.len().to_string()),
+                ],
+            );
+            view! { <span class="find-fav-note">{format!(" \u{00B7} {text}")}</span> }
+        });
+        if rows.is_empty() {
+            return Some(
+                view! {
+                    <div class="find-list-subhead find-fav-head">{FAVOURITE_SPECIES}{note}</div>
+                }
+                .into_any(),
+            );
+        }
+        let is_folded = folded.get();
+        let rows = rows
+            .into_iter()
+            .filter(|_| !is_folded)
+            .map(|(fav, n)| {
+                let hit = fav.to_hit();
+                let key = hit.key.clone();
+                let (first, second) = super::species_pane::species_lines(&hit, false);
+                view! {
+                    <button
+                        class="find-species-row"
+                        class:selected=move || f.selected.with(|s| matches!(s, Selected::Species(h) if h.key == key))
+                        on:click={
+                            let hit = hit.clone();
+                            move |_| f.select(Selected::Species(hit.clone()))
+                        }
+                    >
+                        <span class="find-sp-name">{first}</span>
+                        {n.map(|n| view! { <span class="find-sp-count">{with_commas(n)}</span> })}
+                        <span class="find-sp-sci">{second}</span>
+                    </button>
+                }
+            })
+            .collect::<Vec<_>>();
+        Some(
             view! {
-                <div class="find-list-subhead">{FAVOURITE_SPECIES}</div>
+                <button
+                    class="find-list-subhead find-fav-head find-fav-toggle"
+                    aria-expanded=if is_folded { "false" } else { "true" }
+                    on:click=move |_| {
+                        let now = !folded.get_untracked();
+                        folded.set(now);
+                        crate::settings::set_raw(
+                            crate::settings::keys::FIND_FAV_FOLDED,
+                            if now { "true" } else { "false" },
+                        );
+                    }
+                >
+                    <span class="find-fav-chevron" class:open=!is_folded>
+                        <Icon kind=Icon::ChevronRight />
+                    </span>
+                    {FAVOURITE_SPECIES}
+                    {note}
+                </button>
                 {rows}
             }
-        })
+            .into_any(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fav(key: &str) -> FavSpecies {
+        FavSpecies {
+            key: key.into(),
+            gen: "G".into(),
+            sp: "s".into(),
+            grp: "frogs".into(),
+            en: String::new(),
+            local: None,
+            iucn_taxon_id: None,
+            wiki_en: None,
+            kind: None,
+        }
+    }
+
+    #[test]
+    fn favourites_without_recordings_are_left_out() {
+        let list = vec![fav("b:A a"), fav("b:B b"), fav("b:C c")];
+        assert_eq!(fav_rows(&list, &FavCounts::Waiting), None);
+        let (rows, left_out) = fav_rows(&list, &FavCounts::Unknown).unwrap();
+        assert_eq!((rows.len(), left_out), (3, 0));
+        assert!(rows.iter().all(|(_, n)| n.is_none()));
+        let counts = FavCounts::Known([("b:A a".to_string(), 4), ("b:B b".to_string(), 0)].into());
+        let (rows, left_out) = fav_rows(&list, &counts).unwrap();
+        let keys: Vec<(&str, Option<u64>)> =
+            rows.iter().map(|(f, n)| (f.key.as_str(), *n)).collect();
+        assert_eq!(keys, [("b:A a", Some(4))]);
+        assert_eq!(left_out, 2);
     }
 }

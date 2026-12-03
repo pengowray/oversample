@@ -8644,6 +8644,37 @@ button.toolbar-overflow-btn {
     border-bottom: 1px solid #2a2a3a;
 }
 
+/* The Favourite species heading folds its section, so it is a button drawn as
+   the other subheadings, with a chevron that turns down while the section is
+   open. The note after it ("2 of 5 filtered out") counts the favourites with no
+   recordings under the filters. */
+.find-fav-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    font-size: 11px;
+}
+button.find-fav-toggle {
+    background: none;
+    border: 0;
+    border-bottom: 1px solid #2a2a3a;
+    cursor: pointer;
+    min-height: 26px;
+}
+button.find-fav-toggle:hover {
+    color: #d0d0d0;
+}
+.find-fav-chevron {
+    display: inline-flex;
+    transition: transform 0.1s;
+}
+.find-fav-chevron.open {
+    transform: rotate(90deg);
+}
+
 /* Species rows: name and count on the first line, scientific name and group
    under the name. The selected row gets a background, not bold, so text
    doesn't rewrap. */

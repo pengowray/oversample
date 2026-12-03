@@ -10,7 +10,9 @@ use super::load::{LoadStage, LoadStatus};
 
 pub(super) const TITLE: &str = "Find recordings";
 pub(super) const SEARCH_PLACEHOLDER: &str =
-    "Species name in any language, or a Xeno-canto, Wikimedia Commons, Wikipedia or A2O link";
+    "Species name in any language, or a link to a recording";
+/// The search box's tooltip: the sites whose links it takes.
+pub(super) const SEARCH_TIP: &str = "Links from Xeno-canto, Wikimedia Commons, Wikipedia, A2O, iNaturalist, observation.org or GBIF";
 /// For screens too narrow for [`SEARCH_PLACEHOLDER`].
 pub(super) const SEARCH_PLACEHOLDER_SHORT: &str = "Species name or link";
 pub(super) const ALL_SPECIES: &str = "All species";
@@ -128,6 +130,32 @@ pub(super) const LOAD: &str = "Load";
 pub(super) const LOAD_OPENING: &str = "Opening";
 
 pub(super) const FAVOURITE_SPECIES: &str = "Favourite species";
+/// After the Favourite species heading when some favourites have no recordings under
+/// the filters: "2 of 5 filtered out".
+pub(super) const FAVOURITES_FILTERED: &str = "{n} of {total} filtered out";
+/// The right pane for a pasted observation link, when the search server has none of
+/// its recordings ({record}: observation, or occurrence for GBIF), or cannot look it up.
+pub(super) const OBS_NOT_INDEXED: &str = "The search server has no recordings from this {record}.";
+pub(super) const OBS_UNSUPPORTED: &str =
+    "Observation links are unavailable: the search server cannot be reached or is out of date.";
+/// Under the observation's heading: its page on its own site ("Open on iNaturalist").
+pub(super) const OBS_OPEN: &str = "Open on {site}";
+/// A preview or Load the server refused for now (HTTP 429), the same for every source.
+pub(super) const PREVIEW_TOO_MANY: &str = "Could not play preview: too many downloads. {retry}";
+pub(super) const LOAD_TOO_MANY: &str = "Could not load recording: too many downloads. {retry}";
+pub(super) const RETRY_IN: &str = "Try again in {secs}.";
+pub(super) const RETRY_SOON: &str = "Try again in a few seconds.";
+
+/// "Try again in 6 seconds.", or in a few seconds when the server did not say.
+pub(super) fn retry_text(secs: Option<u64>) -> String {
+    match secs {
+        Some(n) => fill(
+            RETRY_IN,
+            &[("secs", &plural(n.max(1), "second", "seconds"))],
+        ),
+        None => RETRY_SOON.to_string(),
+    }
+}
 pub(super) const ADD_FAVOURITE: &str = "Add to favourites";
 pub(super) const REMOVE_FAVOURITE: &str = "Remove from favourites";
 /// The star after the Where menu while it is set to a country.

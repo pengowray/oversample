@@ -26,6 +26,8 @@
 //! - `player.rs`: the player bar at the bottom, for the preview and for Load's
 //!   progress.
 //! - `load.rs`: Load, for result rows and pasted links.
+//! - `obs_link.rs`: pasted iNaturalist, observation.org and GBIF links, whose
+//!   recordings the right pane lists.
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
 //!   localStorage; `saved_view.rs`: their stars, buttons and lists.
 //! - `admin.rs`: site admins only: Hide from search, and the Hidden recordings, Likely
@@ -37,6 +39,7 @@ mod favourites;
 mod filters;
 mod load;
 mod model;
+mod obs_link;
 mod player;
 mod preview;
 mod preview_download;
@@ -61,8 +64,8 @@ use crate::web_util::sleep_ms;
 pub use admin::watch_site_admin;
 pub use model::open_with_search;
 use model::{
-    detect_link, narrow_screen, near_end, AdminLists, Availability, Find, Memory, NearMode, Pages,
-    Selected, MEMORY, NEXT_QUERY,
+    detect_link, narrow_screen, near_end, AdminLists, Availability, FavCounts, Find, Link, Memory,
+    NearMode, Pages, Selected, MEMORY, NEXT_QUERY,
 };
 use preview::{silence_preview, Preview, PreviewState, SESSION};
 pub(crate) use preview_download::last_played as last_preview_played;
@@ -294,6 +297,9 @@ pub fn FindRecordings() -> impl IntoView {
         preview_stage: RwSignal::new(None),
         preview_image: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
+        fav_counts: RwSignal::new(FavCounts::Waiting),
+        fav_folded: RwSignal::new(saved_view::fav_folded_stored()),
+        obs_unsupported: RwSignal::new(false),
         admin_tools: Memo::new(move |_| {
             state.drive.search_admin().get() && state.drive.admin_tools_on().get()
         }),
@@ -336,6 +342,8 @@ pub fn FindRecordings() -> impl IntoView {
         species_el,
         detail_el,
         recs_reload,
+        fav_counts,
+        obs_unsupported,
         ..
     } = f;
     let facets_gen = StoredValue::new(0u64);
@@ -407,9 +415,27 @@ pub fn FindRecordings() -> impl IntoView {
             return;
         }
         let my = species.start();
-        if detect_link(&q).is_some() {
+        let link = detect_link(&q);
+        // The box no longer holds the observation's link, so its row is gone from the
+        // left: the right pane goes back to All recordings.
+        let obs_in_box = match &link {
+            Some(Link::Observation(obs)) => Some(*obs),
+            _ => None,
+        };
+        if selected
+            .with_untracked(|s| matches!(s, Selected::Observation(o) if Some(*o) != obs_in_box))
+        {
+            selected.set(Selected::All);
+        }
+        if let Some(link) = link {
             species.clear();
             species.loading.set(false);
+            // An observation link lists its recordings at once.
+            if let Link::Observation(obs) = link {
+                if selected.with_untracked(|s| *s != Selected::Observation(obs)) {
+                    f.select(Selected::Observation(obs));
+                }
+            }
             return;
         }
         spawn_local(async move {
@@ -489,6 +515,36 @@ pub fn FindRecordings() -> impl IntoView {
         }
     });
 
+    // Recordings of each favourite species under the filters, in one request, so the
+    // Favourite species section lists only those with recordings. Asked only while the
+    // section shows (search box empty).
+    let fav_gen = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        retry.track();
+        let keys: Vec<String> = f
+            .saved
+            .with(|s| s.species.iter().map(|fav| fav.key.clone()).collect());
+        let shown = query.with(|q| q.trim().is_empty());
+        let flt = filter.get();
+        fav_gen.update_value(|g| *g += 1);
+        let my = fav_gen.get_value();
+        if keys.is_empty() || !shown || f.waiting_for_point() {
+            return;
+        }
+        // The last counts stay until the new ones come, as the species list's rows do,
+        // so the section does not vanish and come back on each change.
+        spawn_local(async move {
+            let result = search::species_counts(&keys, &flt).await;
+            if fav_gen.try_get_value() != Some(my) {
+                return;
+            }
+            fav_counts.try_set(match result {
+                Ok(counts) => FavCounts::Known(counts),
+                Err(_) => FavCounts::Unknown,
+            });
+        });
+    });
+
     // Recordings of the selected species, or of every species under the filters.
     // `recs_reload` asks again for the same list (after a recording was put back in
     // search): the old rows stay until the new page arrives, and the pane keeps its
@@ -513,6 +569,35 @@ pub fn FindRecordings() -> impl IntoView {
         // The admin lists have their own requests (`admin.rs`).
         if sel.admin_list().is_some() {
             recs.loading.set(false);
+            return;
+        }
+        // A pasted observation link: its recordings, whatever the filters.
+        if let Selected::Observation(obs) = sel {
+            obs_unsupported.set(false);
+            spawn_local(async move {
+                let result = search::observation(obs.site.key(), obs.id).await;
+                if !recs.is_current(my) {
+                    return;
+                }
+                match result {
+                    Ok(mut items) => {
+                        items.retain(|r| !admin::hidden_now(&r.id));
+                        let n = items.len() as u64;
+                        recs_exact.try_set(true);
+                        recs_truncated.try_set(false);
+                        recs.replace(items, n, None);
+                        recs_loaded.try_set(true);
+                    }
+                    Err(SearchError::Unavailable) => {
+                        obs_unsupported.try_set(true);
+                    }
+                    Err(SearchError::Indexing) => {}
+                    Err(SearchError::Other(m)) => {
+                        error.try_set(Some(m));
+                    }
+                }
+                recs.loading.try_set(false);
+            });
             return;
         }
         // A species is always asked: its count in the list was taken under the
@@ -586,6 +671,7 @@ pub fn FindRecordings() -> impl IntoView {
                         class="xc-input find-search"
                         r#type="search"
                         placeholder=if narrow_screen() { SEARCH_PLACEHOLDER_SHORT } else { SEARCH_PLACEHOLDER }
+                        title=SEARCH_TIP
                         prop:value=move || query.get()
                         on:input=move |ev| query.set(event_target_value(&ev))
                         on:keydown=move |ev: web_sys::KeyboardEvent| {

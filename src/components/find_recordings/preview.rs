@@ -19,6 +19,7 @@ use crate::components::icons::Icon;
 use crate::search_client::RecordingItem;
 use crate::state::store_fields::*;
 
+use super::load::Failure;
 use super::model::Find;
 use super::preview_download;
 use super::text::*;
@@ -445,6 +446,11 @@ impl Find {
 
     /// Marks the current row as failed and says why in the error bar.
     pub(super) fn fail_preview(self, reason: &str) {
+        self.fail_preview_with(Failure::Other(reason.to_string()));
+    }
+
+    /// [`Find::fail_preview`], with a refusal for now (HTTP 429) worded as Load words it.
+    pub(super) fn fail_preview_with(self, failure: Failure) {
         let Some(name) = self
             .preview
             .try_with_untracked(|p| {
@@ -459,10 +465,10 @@ impl Find {
         silence_preview();
         self.preview_stage.try_set(None);
         self.set_preview_state(PreviewState::Failed);
-        self.error.try_set(Some(fill(
-            PREVIEW_FAILED,
-            &[("name", &name), ("reason", reason)],
-        )));
+        self.error.try_set(Some(match failure {
+            Failure::TooMany(secs) => fill(PREVIEW_TOO_MANY, &[("retry", &retry_text(secs))]),
+            Failure::Other(reason) => fill(PREVIEW_FAILED, &[("name", &name), ("reason", &reason)]),
+        }));
     }
 
     /// Sets the state of the preview in the bar. A failed preview stays failed until
@@ -514,9 +520,38 @@ impl Find {
         let Some(code) = code else {
             return;
         };
-        if let Some(reason) = media_error_reason(code as u16) {
+        let Some(reason) = media_error_reason(code as u16) else {
+            return;
+        };
+        // The element does not say why. A file from the search server may have been
+        // refused for now (HTTP 429): ask the server once for its first byte.
+        let from_server = self
+            .preview
+            .try_with_untracked(|p| {
+                p.as_ref()
+                    .filter(|p| p.engine == Engine::Stream && p.state != PreviewState::Failed)
+                    .filter(|p| p.url.starts_with(&crate::xc_client::proxy_base()))
+                    .map(|p| (p.id.clone(), p.url.clone()))
+            })
+            .flatten();
+        let Some((id, url)) = from_server else {
             self.fail_preview(reason);
-        }
+            return;
+        };
+        spawn_local(async move {
+            let refused = crate::fetch_progress::refused_for_now(&url).await;
+            let same = self
+                .preview
+                .try_with_untracked(|p| p.as_ref().is_some_and(|p| p.id == id))
+                .unwrap_or(false);
+            if !same {
+                return;
+            }
+            match refused {
+                Some(secs) => self.fail_preview_with(Failure::TooMany(secs)),
+                None => self.fail_preview(reason),
+            }
+        });
     }
 
     /// Plays the preview in the bar from the playhead, or stops it while it loads or

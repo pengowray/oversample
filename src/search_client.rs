@@ -506,7 +506,7 @@ impl From<XcError> for SearchError {
                 message: Some(m), ..
             }
             | XcError::Busy(Some(m)) => SearchError::Other(m),
-            XcError::RateLimited => {
+            XcError::RateLimited(_) => {
                 SearchError::Other("Too many searches. Wait a few seconds.".into())
             }
             other => SearchError::Other(format!("{other:?}")),
@@ -584,6 +584,39 @@ pub async fn recordings(
         push(&mut url, "cursor", c);
     }
     get_with(&url, fresh).await
+}
+
+#[derive(Deserialize)]
+struct CountsReply {
+    counts: BTreeMap<String, u64>,
+}
+
+/// Recordings of each species key under `filter`, in one request: the counts of the
+/// favourite species. Keys the server does not send count as 0.
+/// [`SearchError::Unavailable`] from a server older than the request.
+pub async fn species_counts(
+    keys: &[String],
+    filter: &Filter,
+) -> Result<BTreeMap<String, u64>, SearchError> {
+    let mut url = base("species/counts");
+    push(&mut url, "keys", &keys.join(","));
+    filter.push_params(&mut url);
+    let reply: CountsReply = get(&url).await?;
+    Ok(reply.counts)
+}
+
+#[derive(Deserialize)]
+struct ObservationReply {
+    items: Vec<RecordingItem>,
+}
+
+/// The recordings of an observation, one per sound file, from the server's index:
+/// `site` is `inat`, `obsorg` or `gbif`. Empty when the index does not have it.
+/// [`SearchError::Unavailable`] from a server older than the request.
+pub async fn observation(site: &str, id: u64) -> Result<Vec<RecordingItem>, SearchError> {
+    let url = base(&format!("observation/{site}/{id}"));
+    let reply: ObservationReply = get(&url).await?;
+    Ok(reply.items)
 }
 
 /// Counts per group, country, source and sample rate under `filter`, for the filter

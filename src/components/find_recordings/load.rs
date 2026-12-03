@@ -13,8 +13,8 @@ use crate::state::AppState;
 use crate::xc_client::{self, XcSource};
 
 use super::model::{Find, Link};
-use super::preview_download::Fetched;
 use super::preview::relay_url;
+use super::preview_download::Fetched;
 use super::text::*;
 
 /// What a Load in progress is doing, for its row's button and the status line.
@@ -35,6 +35,60 @@ pub(super) struct LoadStatus {
     /// the kind of link ("Wikimedia Commons file").
     pub name: String,
     pub stage: LoadStage,
+}
+
+/// Why a Load or a preview failed.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Failure {
+    /// The server refused for now (HTTP 429), the same for every source: the seconds
+    /// it asked to wait, when it said.
+    TooMany(Option<u64>),
+    /// Anything else, as a reason for the error bar's message.
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(m: String) -> Self {
+        Failure::Other(m)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(m: &str) -> Self {
+        Failure::Other(m.to_string())
+    }
+}
+
+impl From<fetch_progress::FetchError> for Failure {
+    fn from(e: fetch_progress::FetchError) -> Self {
+        match e {
+            fetch_progress::FetchError::TooManyRequests { retry_after } => {
+                Failure::TooMany(retry_after)
+            }
+            fetch_progress::FetchError::Failed(m) => Failure::Other(m),
+        }
+    }
+}
+
+impl Failure {
+    /// A Xeno-canto error, worded for the source as the Xeno-canto browser words it.
+    pub fn xc(e: &xc_client::XcError, src: &XcSource) -> Self {
+        match e {
+            xc_client::XcError::RateLimited(secs) => Failure::TooMany(*secs),
+            xc_client::XcError::Other(m) if m == fetch_progress::STOPPED => {
+                Failure::Other(m.clone())
+            }
+            e => Failure::Other(crate::components::xc_browser::error_text(e, src)),
+        }
+    }
+
+    /// The error bar's message for a Load of `name` that failed.
+    pub fn load_message(&self, name: &str) -> String {
+        match self {
+            Failure::TooMany(secs) => fill(LOAD_TOO_MANY, &[("retry", &retry_text(*secs))]),
+            Failure::Other(reason) => fill(LOAD_FAILED, &[("name", name), ("reason", reason)]),
+        }
+    }
 }
 
 /// Moves the dialog's [`LoadStatus`] on as a load goes. Does nothing once the dialog
@@ -89,7 +143,7 @@ async fn load_item(
     item: RecordingItem,
     rep: Reporter,
     fetched: Option<Fetched>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let label = if item.en.is_empty() {
         format!("{} {}", item.gen, item.sp)
     } else {
@@ -99,7 +153,7 @@ async fn load_item(
         "xc" => {
             if let Some(Fetched::Xc { rec, dl }) = fetched {
                 rep.opening().await;
-                return open_xc(state, rec, dl).await;
+                return Ok(open_xc(state, rec, dl).await?);
             }
             let id = item
                 .xc_number()
@@ -114,7 +168,14 @@ async fn load_item(
             };
             let bytes = match fetched {
                 Some(Fetched::Url { bytes }) => bytes,
-                _ => fetch_progress::fetch_bytes(&url, &mut rep.on_progress()).await?,
+                _ => {
+                    let mut on_progress = rep.on_progress();
+                    fetch_progress::fetch_bytes_checked(&url, &mut |p| {
+                        on_progress(p);
+                        true
+                    })
+                    .await?
+                }
             };
             rep.opening().await;
             let name = file_name(&item);
@@ -205,18 +266,18 @@ fn item_metadata(item: &RecordingItem) -> Vec<(String, String)> {
     rows
 }
 
-async fn load_xc(state: AppState, id: u64, rep: Reporter) -> Result<(), String> {
+async fn load_xc(state: AppState, id: u64, rep: Reporter) -> Result<(), Failure> {
     let src = xc_client::resolve_source(state.is_tauri)
         .await
         .unwrap_or(XcSource::Proxy);
     let rec = xc_client::recording_by_id(&src, id)
         .await
-        .map_err(|e| crate::components::xc_browser::error_text(&e, &src))?;
+        .map_err(|e| Failure::xc(&e, &src))?;
     let dl = xc_client::download_with_progress(&src, &rec, &mut rep.on_progress())
         .await
-        .map_err(|e| crate::components::xc_browser::error_text(&e, &src))?;
+        .map_err(|e| Failure::xc(&e, &src))?;
     rep.opening().await;
-    open_xc(state, rec, dl).await
+    Ok(open_xc(state, rec, dl).await?)
 }
 
 /// Adds a downloaded Xeno-canto recording to the library as the current file, with
@@ -285,12 +346,9 @@ impl Find {
             rep.status.try_set(None);
             match result {
                 Ok(()) => self.close(),
-                Err(reason) => {
-                    log::error!("Find recordings: {name}: {reason}");
-                    error.try_set(Some(fill(
-                        LOAD_FAILED,
-                        &[("name", &name), ("reason", &reason)],
-                    )));
+                Err(failure) => {
+                    log::error!("Find recordings: {name}: {failure:?}");
+                    error.try_set(Some(failure.load_message(&name)));
                 }
             }
         });
@@ -302,6 +360,11 @@ impl Find {
         if let Link::WikiPage(text) = &link {
             crate::components::wiki_browser::open_with(state, text);
             state.dialogs.find_recordings_open().set(false);
+            return;
+        }
+        // Its recordings are listed in the right pane, each with its own Load.
+        if let Link::Observation(obs) = link {
+            self.select(super::model::Selected::Observation(obs));
             return;
         }
         if loading.get_untracked().is_some() {
@@ -321,7 +384,7 @@ impl Find {
             Link::A2o(crate::a2o::A2oLink::Clip { .. }) => {
                 ("A2O clip".to_string(), LoadStage::Link)
             }
-            Link::WikiPage(_) => (String::new(), LoadStage::Link),
+            Link::WikiPage(_) | Link::Observation(_) => (String::new(), LoadStage::Link),
         };
         let rep = self.start_status(name, stage);
         spawn_local(async move {
@@ -331,18 +394,18 @@ impl Find {
                     crate::wikimedia::load_from_input(state, &text).await;
                     Ok(())
                 }
-                Link::WikiPage(_) => Ok(()),
-                Link::A2o(link) => crate::a2o::load_link(state, &link).await.map(|_| ()),
+                Link::WikiPage(_) | Link::Observation(_) => Ok(()),
+                Link::A2o(link) => crate::a2o::load_link(state, &link)
+                    .await
+                    .map(|_| ())
+                    .map_err(Failure::from),
             };
             loading.try_set(None);
             rep.status.try_set(None);
             match result {
                 Ok(()) => self.close(),
-                Err(reason) => {
-                    error.try_set(Some(fill(
-                        LOAD_FAILED,
-                        &[("name", "the link"), ("reason", &reason)],
-                    )));
+                Err(failure) => {
+                    error.try_set(Some(failure.load_message("the link")));
                 }
             }
         });

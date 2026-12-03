@@ -27,7 +27,9 @@ use crate::search_client::RecordingItem;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::types::PreviewImage;
-use crate::xc_client::{self, XcError, XcSource};
+use crate::xc_client::{self, XcSource};
+
+use super::load::Failure;
 
 use super::model::Find;
 use super::preview::{
@@ -243,7 +245,7 @@ async fn fetch(
     state: AppState,
     item: &RecordingItem,
     on_progress: &mut dyn FnMut(Progress) -> bool,
-) -> Result<Fetched, String> {
+) -> Result<Fetched, Failure> {
     if item.audio_via == "xc" {
         let id = item
             .xc_number()
@@ -251,20 +253,16 @@ async fn fetch(
         let src = xc_client::resolve_source(state.is_tauri)
             .await
             .unwrap_or(XcSource::Proxy);
-        let text = |e: &XcError| match e {
-            XcError::Other(m) if m == fetch_progress::STOPPED => m.clone(),
-            e => crate::components::xc_browser::error_text(e, &src),
-        };
         let rec = xc_client::recording_by_id(&src, id)
             .await
-            .map_err(|e| text(&e))?;
+            .map_err(|e| Failure::xc(&e, &src))?;
         let dl = xc_client::download_while(&src, &rec, on_progress)
             .await
-            .map_err(|e| text(&e))?;
+            .map_err(|e| Failure::xc(&e, &src))?;
         return Ok(Fetched::Xc { rec, dl });
     }
     let url = preview_url(item, &xc_client::proxy_base()).ok_or("no audio link")?;
-    let bytes = fetch_progress::fetch_bytes_while(&url, on_progress).await?;
+    let bytes = fetch_progress::fetch_bytes_checked(&url, on_progress).await?;
     Ok(Fetched::Url { bytes })
 }
 
@@ -403,8 +401,8 @@ impl Find {
                     self.set_preview_state(PreviewState::TooLong);
                     return;
                 }
-                Err(e) => {
-                    self.fail_preview(&e);
+                Err(failure) => {
+                    self.fail_preview_with(failure);
                     return;
                 }
             };

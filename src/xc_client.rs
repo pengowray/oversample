@@ -113,8 +113,8 @@ impl XcSource {
 pub enum XcError {
     /// The request never got a response (offline, DNS, blocked by CORS).
     Network,
-    /// HTTP 429.
-    RateLimited,
+    /// HTTP 429, with the seconds of `Retry-After` when the server sent them.
+    RateLimited(Option<u64>),
     /// HTTP 503: the proxy is busy or has no server key configured.
     Busy(Option<String>),
     /// HTTP 502: the proxy could not reach Xeno-Canto, or XC failed.
@@ -1169,7 +1169,10 @@ async fn get_ok(url: &str, own_key: bool) -> Result<web_sys::Response, XcError> 
         return Ok(resp);
     }
     let body = read_text(&resp).await;
-    Err(classify_http_error(resp.status(), &body, own_key))
+    Err(match classify_http_error(resp.status(), &body, own_key) {
+        XcError::RateLimited(_) => XcError::RateLimited(crate::fetch_progress::retry_after(&resp)),
+        e => e,
+    })
 }
 
 async fn get_text(url: &str, own_key: bool) -> Result<String, XcError> {
@@ -1524,7 +1527,7 @@ pub(crate) fn error_body_message(body: &str) -> Option<String> {
 fn classify_http_error(status: u16, body: &str, own_key: bool) -> XcError {
     let message = error_body_message(body);
     match status {
-        429 => XcError::RateLimited,
+        429 => XcError::RateLimited(None),
         503 => XcError::Busy(message),
         502 => XcError::Upstream(message),
         413 => XcError::TooLarge { id: None },
@@ -1675,7 +1678,10 @@ mod tests {
 
     #[test]
     fn classify_statuses() {
-        assert_eq!(classify_http_error(429, "", false), XcError::RateLimited);
+        assert_eq!(
+            classify_http_error(429, "", false),
+            XcError::RateLimited(None)
+        );
         assert_eq!(
             classify_http_error(503, r#"{"error":"busy"}"#, false),
             XcError::Busy(Some("busy".into()))
@@ -1979,7 +1985,7 @@ mod tests {
             XcError::Network,
             XcError::Busy(None),
             XcError::Upstream(None),
-            XcError::RateLimited,
+            XcError::RateLimited(None),
             http(404),
             http(500),
             XcError::Other("bad json".into()),
