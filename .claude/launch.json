@@ -75,6 +75,15 @@
       "port": 21259
     },
     {
+      "name": "synth-bench",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "../batchi-extras/synth-scenes/bench/serve.py",
+        "21377"
+      ],
+      "port": 21377
+    },
+    {
       "name": "static-dist-tests",
       "runtimeExecutable": "python3",
       "runtimeArgs": [
