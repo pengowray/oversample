@@ -324,6 +324,31 @@ pub fn install(state: AppState) {
                 "timelineDuration",
                 JsValue::from_f64(tl.total_duration_secs),
             );
+            // Seconds across the main view and the frequencies it shows,
+            // from the clip with the highest sample rate, as on one file.
+            if let Some(primary) = tl.primary_segment().and_then(|s| files.get(s.file_index)) {
+                let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
+                let zoom = state.view.zoom_level().get_untracked();
+                set(
+                    &o,
+                    "visibleTime",
+                    JsValue::from_f64(crate::viewport::visible_time(
+                        canvas_w,
+                        zoom,
+                        primary.spectrogram.time_resolution,
+                    )),
+                );
+                let max_freq = primary.spectrogram.max_freq;
+                let lo = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
+                let hi = state
+                    .view
+                    .max_display_freq()
+                    .get_untracked()
+                    .unwrap_or(max_freq)
+                    .min(max_freq);
+                set(&o, "displayFreqLo", JsValue::from_f64(lo));
+                set(&o, "displayFreqHi", JsValue::from_f64(hi));
+            }
         }
         set(
             &o,

@@ -26,7 +26,7 @@ pub fn row_height(state: &AppState, canvas_height: f64) -> f64 {
 /// With one row that is `(px_y, canvas_height)`. During a drag the row is
 /// the one the drag started in, and y is kept inside it, so a drag that
 /// leaves the row stops at the row's top or bottom frequency.
-fn y_in_row(state: &AppState, px_y: f64, canvas_height: f64) -> (f64, f64) {
+pub(crate) fn y_in_row(state: &AppState, px_y: f64, canvas_height: f64) -> (f64, f64) {
     let rows = state
         .timeline
         .active()

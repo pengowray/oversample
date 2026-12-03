@@ -47,29 +47,90 @@ pub(crate) struct TimelineDraw<'a> {
     pub disposed: &'a Arc<AtomicBool>,
 }
 
+/// Where a timeline's clips are on a canvas. The spectrogram and the Dots
+/// view both place clips, gaps and rows with this, so a clip is at the same
+/// place in both.
+#[derive(Clone, Copy)]
+pub(crate) struct TimelineFrame {
+    /// Canvas width and height in px.
+    pub display_w: f64,
+    pub display_h: f64,
+    /// Timeline time at the left edge of the canvas, in seconds.
+    pub scroll: f64,
+    pub px_per_sec: f64,
+    /// How many rows the clips take.
+    pub row_count: usize,
+}
+
+/// The visible part of one clip on the canvas, in px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClipRect {
+    /// x of the clip's start, which is left of the canvas when the clip
+    /// starts before the view.
+    pub start_x: f64,
+    /// The visible part: `left`..`right`, inside the canvas.
+    pub left: f64,
+    pub right: f64,
+    /// The clip's row.
+    pub row_top: f64,
+    pub row_h: f64,
+}
+
+impl TimelineFrame {
+    /// The visible part of a clip that starts at `offset_secs` on the
+    /// timeline, lasts `duration_secs` and is on row `row`. `None` when no
+    /// part of it is in view.
+    pub fn clip_rect(&self, offset_secs: f64, duration_secs: f64, row: usize) -> Option<ClipRect> {
+        let start_x = (offset_secs - self.scroll) * self.px_per_sec;
+        let end_x = (offset_secs + duration_secs - self.scroll) * self.px_per_sec;
+        let left = start_x.max(0.0);
+        let right = end_x.min(self.display_w);
+        if left >= right {
+            return None;
+        }
+        let (row_top, row_h) = crate::timeline::row_rect(row, self.row_count, self.display_h);
+        Some(ClipRect {
+            start_x,
+            left,
+            right,
+            row_top,
+            row_h,
+        })
+    }
+}
+
 /// Draws the timeline view. Returns true when any clip drew tiles.
 pub(crate) fn draw_timeline(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>) -> bool {
-    let px_per_sec = args.zoom / args.time_res;
+    let frame = TimelineFrame {
+        display_w: args.display_w,
+        display_h: args.display_h,
+        scroll: args.scroll,
+        px_per_sec: args.zoom / args.time_res,
+        row_count: args.timeline.row_count,
+    };
 
     // Fill entire canvas with black first (covers gaps)
     ctx.set_fill_style_str("#000");
     ctx.fill_rect(0.0, 0.0, args.display_w, args.display_h);
 
-    let any_drawn = draw_clips(ctx, args, px_per_sec);
-    draw_gaps(ctx, args, px_per_sec);
-    draw_missing(ctx, args, px_per_sec);
-    draw_row_lines(ctx, args);
+    let any_drawn = draw_clips(ctx, args, &frame);
+    draw_gaps(ctx, args.timeline, &frame);
+    draw_missing(ctx, args.timeline, &frame);
+    draw_row_lines(ctx, &frame);
     any_drawn
 }
 
 /// Draws each visible clip in its row and schedules its missing tiles.
-fn draw_clips(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_sec: f64) -> bool {
+fn draw_clips(
+    ctx: &CanvasRenderingContext2d,
+    args: &TimelineDraw<'_>,
+    frame: &TimelineFrame,
+) -> bool {
+    let px_per_sec = frame.px_per_sec;
     let TimelineDraw {
         state,
         timeline: tl,
         files,
-        display_w,
-        display_h,
         scroll,
         visible_time,
         min_freq,
@@ -110,18 +171,14 @@ fn draw_clips(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_se
             continue;
         }
 
-        // Canvas pixel range for this segment
-        let seg_canvas_start = (seg.timeline_offset_secs - scroll) * px_per_sec;
-        let seg_canvas_end = ((seg.timeline_offset_secs + seg.duration_secs) - scroll) * px_per_sec;
-        let clip_left = seg_canvas_start.max(0.0);
-        let clip_right = seg_canvas_end.min(display_w);
-        if clip_left >= clip_right {
+        // Canvas pixel range for this segment, and the row it is drawn in.
+        // One row is the whole view.
+        let Some(rect) = frame.clip_rect(seg.timeline_offset_secs, seg.duration_secs, seg.row)
+        else {
             continue;
-        }
-
-        // The row this clip is drawn in. One row is the
-        // whole view.
-        let (row_top, row_h) = crate::timeline::row_rect(seg.row, tl.row_count, display_h);
+        };
+        let (clip_left, clip_right, row_top, row_h) =
+            (rect.left, rect.right, rect.row_top, rect.row_h);
 
         // The part of this clip's own frequency range that
         // the view shows. A clip with a lower sample rate
@@ -267,14 +324,14 @@ fn draw_clips(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_se
 }
 
 /// Draws a dashed line in each gap between recordings.
-fn draw_gaps(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_sec: f64) {
-    let TimelineDraw {
-        timeline: tl,
+pub(crate) fn draw_gaps(ctx: &CanvasRenderingContext2d, tl: &TimelineView, frame: &TimelineFrame) {
+    let TimelineFrame {
         display_w,
         display_h,
         scroll,
+        px_per_sec,
         ..
-    } = *args;
+    } = *frame;
 
     // Draw gap indicators between recordings. A place left
     // empty by a channel that is not loaded is not a gap: it
@@ -310,14 +367,18 @@ fn draw_gaps(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_sec
 
 /// Outlines each place where the chosen channel's file is not open and
 /// says which file it is.
-fn draw_missing(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_sec: f64) {
-    let TimelineDraw {
-        timeline: tl,
+pub(crate) fn draw_missing(
+    ctx: &CanvasRenderingContext2d,
+    tl: &TimelineView,
+    frame: &TimelineFrame,
+) {
+    let TimelineFrame {
         display_w,
         display_h,
         scroll,
+        px_per_sec,
         ..
-    } = *args;
+    } = *frame;
 
     // A recording whose file for the chosen channel is not
     // open: outline its place and say which file is missing,
@@ -383,15 +444,13 @@ fn draw_missing(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>, px_per_
 }
 
 /// Draws a line between rows when the timeline has more than one row.
-fn draw_row_lines(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>) {
-    let tl = args.timeline;
-
+pub(crate) fn draw_row_lines(ctx: &CanvasRenderingContext2d, frame: &TimelineFrame) {
     // A line between rows.
-    if tl.row_count > 1 {
+    if frame.row_count > 1 {
         ctx.set_fill_style_str("#555");
-        for row in 1..tl.row_count {
-            let (top, _) = crate::timeline::row_rect(row, tl.row_count, args.display_h);
-            ctx.fill_rect(0.0, top.round(), args.display_w, 1.0);
+        for row in 1..frame.row_count {
+            let (top, _) = crate::timeline::row_rect(row, frame.row_count, frame.display_h);
+            ctx.fill_rect(0.0, top.round(), frame.display_w, 1.0);
         }
     }
 }
