@@ -2900,6 +2900,10 @@ pub struct ViewModeState {
     /// The spectrogram kind (`MainView::SPECTROGRAM_KINDS`) shown most
     /// recently. The View bar's first button returns to it from Wave or Dots.
     pub last_spectrogram_kind: MainView,
+    /// The view shown before a .zc file switched to Dots by itself. When a
+    /// file that is not .zc becomes current while Dots is still shown, this
+    /// view comes back. Cleared when the user picks a view.
+    pub zc_auto_from: Option<MainView>,
     /// Output frequency range to highlight (set by hover in HFR panel).
     pub output_freq_highlight: Option<(f64, f64)>,
     pub output_snap: OutputSnap,
@@ -3558,6 +3562,7 @@ impl AppState {
                 spectrogram_canvas_width: 1000.0,
                 main_view: MainView::Spectrogram,
                 last_spectrogram_kind: MainView::Spectrogram,
+                zc_auto_from: None,
                 output_freq_highlight: None,
                 output_snap: OutputSnap::Free,
                 fine_output_open: false,

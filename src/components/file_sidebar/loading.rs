@@ -528,7 +528,11 @@ pub(crate) async fn load_named_bytes_id(
             .and_then(|f| f.audio.metadata.zc_data.as_ref())
             .is_some()
     });
-    if is_zc_file && state.viewmode.main_view().get_untracked() != crate::state::MainView::ZcChart {
+    let shown = state.viewmode.main_view().get_untracked();
+    if is_zc_file && shown != crate::state::MainView::ZcChart {
+        if state.viewmode.zc_auto_from().get_untracked().is_none() {
+            state.viewmode.zc_auto_from().set(Some(shown));
+        }
         state
             .viewmode
             .main_view()

@@ -409,9 +409,24 @@ pub fn App() -> impl IntoView {
     // Chromagram, transformed spec), bounce back to the dot plot. The
     // initial-load path in loading.rs only catches first-load; this covers
     // file-list switching, project navigation, etc.
+    //
+    // The view the user had before either switch is kept in `zc_auto_from`
+    // and comes back when a file that is not .zc becomes current while Dots
+    // is still shown, so a WAV opened after a .zc file does not open in Dots.
     Effect::new(move |_| {
-        if state.current_is_zc() && !state.viewmode.main_view().get().is_sensible_for_zc() {
-            state.viewmode.main_view().set(MainView::ZcChart);
+        let view = state.viewmode.main_view().get();
+        if state.current_is_zc() {
+            if !view.is_sensible_for_zc() {
+                if state.viewmode.zc_auto_from().get_untracked().is_none() {
+                    state.viewmode.zc_auto_from().set(Some(view));
+                }
+                state.viewmode.main_view().set(MainView::ZcChart);
+            }
+        } else if let Some(before) = state.viewmode.zc_auto_from().get_untracked() {
+            state.viewmode.zc_auto_from().set(None);
+            if view == MainView::ZcChart {
+                state.viewmode.main_view().set(before);
+            }
         }
     });
 
