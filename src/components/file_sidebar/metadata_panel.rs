@@ -9,7 +9,7 @@ use oversample_core::audio::source::ChannelView;
 use oversample_core::dsp::chime_scan::{
     self, ChimeScanResult, ChimeScanner, FoundChime, RemoteCommand,
 };
-use oversample_core::position::parse_lat_lon;
+use oversample_core::position::{is_guano_position_key, parse_lat_lon};
 
 /// Classify a metadata field by its display label. Drives formatted-mode
 /// transforms (humanized dates, °F conversion, coordinate parsing, JSON
@@ -475,7 +475,7 @@ fn render_value_body(
         FieldKind::GpsPosition | FieldKind::TypedPosition => {
             let note = (kind == FieldKind::TypedPosition).then_some("Typed into the recorder");
             if let Some((lat, lon)) = parse_lat_lon(value) {
-                gps_block(lat, lon, value.to_string(), note).into_any()
+                gps_block(lat, lon, note).into_any()
             } else {
                 raw()
             }
@@ -965,26 +965,59 @@ fn date_section(f: &crate::state::LoadedFile, view_mode: MetadataView) -> impl I
     }
 }
 
-/// World-map block with a pin and out-links. Coordinates are in WGS84
-/// decimal degrees. The map asset lives at `world-map.png` (declared
-/// as a Trunk `copy-file` in index.html, relative path so it works
-/// under both the root domain and the /oversample/ subpath build) and
-/// is expected to be an equirectangular projection (lon −180→+180 maps
-/// linearly across width, lat +90→−90 across height).
-fn gps_block(lat: f64, lon: f64, raw_value: String, note: Option<&'static str>) -> impl IntoView {
-    let pin_left_pct = (lon + 180.0) / 360.0 * 100.0;
-    let pin_top_pct = (90.0 - lat) / 180.0 * 100.0;
+/// The position in GUANO's `Loc|Lat` and `Loc|Lon` rows, and the key of
+/// whichever of the two comes last in the file, for a Position row with the
+/// map after it.
+fn lat_lon_rows(
+    fields: &[(String, String)],
+    labelled: bool,
+) -> (Option<(f64, f64)>, Option<String>) {
+    let at = |key: &str| {
+        fields
+            .iter()
+            .position(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+    };
+    let (Some(i), Some(j), true) = (at("Loc|Lat"), at("Loc|Lon"), labelled) else {
+        return (None, None);
+    };
+    let p = parse_lat_lon(&format!("{} {}", fields[i].1.trim(), fields[j].1.trim()));
+    (p, p.map(|_| fields[i.max(j)].0.clone()))
+}
+
+/// A position's coordinates, the country they are in, a map of the country
+/// round them with a marker, and links to open the place in OpenStreetMap or
+/// Google Maps. The map is drawn from the app's own country outlines
+/// (`recording_place::map`), so showing it sends nothing over the network.
+/// The links send the position only when one is clicked.
+fn gps_block(lat: f64, lon: f64, note: Option<&'static str>) -> impl IntoView {
+    use crate::recording_place::map::{locator_map_cached, HEIGHT, WIDTH};
     let osm = format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=10/{lat}/{lon}");
     let gmaps = format!("https://www.google.com/maps?q={lat},{lon}");
     let coord_text = format!("{lat:.5}, {lon:.5}");
+    let map = locator_map_cached(lat, lon);
+    let country = map.country;
+    let hover = match country {
+        Some(c) => format!("{coord_text} ({c})"),
+        None => coord_text.clone(),
+    };
+    let label = match country {
+        Some(c) => format!("Map of {c} with the position marked"),
+        None => "Map with the position marked".to_string(),
+    };
+    let (mx, my) = map.marker;
     view! {
         <div class="metadata-value-block">{coord_text}</div>
+        {country.map(|c| view! { <div class="metadata-value-relative">{c}</div> })}
         {note.map(|n| view! { <div class="metadata-value-relative">{n}</div> })}
-        <div class="metadata-map-wrap">
-            <img class="metadata-map-img" src="world-map.png" alt="World map" />
-            <div class="metadata-map-pin"
-                 style=format!("left: {pin_left_pct:.3}%; top: {pin_top_pct:.3}%;")
-                 title=raw_value.clone()></div>
+        <div class="metadata-map" data-testid="info-map" title=hover role="img" aria-label=label>
+            <svg viewBox=format!("0 0 {WIDTH} {HEIGHT}") preserveAspectRatio="xMidYMid meet">
+                <path class="metadata-map-land" fill-rule="evenodd" d=map.land.clone() />
+                <path class="metadata-map-home" fill-rule="evenodd" d=map.home.clone() />
+                // A ring, so a small island under it still shows.
+                <circle class="metadata-map-marker-edge" cx=format!("{mx:.1}") cy=format!("{my:.1}") r="6" />
+                <circle class="metadata-map-marker" cx=format!("{mx:.1}") cy=format!("{my:.1}") r="6"
+                    data-lat=lat.to_string() data-lon=lon.to_string() />
+            </svg>
         </div>
         <div class="metadata-map-links">
             <a href=osm target="_blank" rel="noopener noreferrer">"OpenStreetMap"</a>
@@ -1772,14 +1805,13 @@ fn chime_section(
             .into_any(),
         );
         if let Some((lat, lon)) = chime.location {
-            let raw = format!("{lat:.6}, {lon:.6}");
             items.push(
                 view! {
                     <div class="metadata-row metadata-row-spacious">
                         <div class="metadata-key-line">
                             <span class="metadata-key">{CHIME_LOCATION_LABEL}</span>
                         </div>
-                        {gps_block(lat, lon, raw, None)}
+                        {gps_block(lat, lon, None)}
                     </div>
                 }
                 .into_any(),
@@ -1986,6 +2018,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                     "Audio file metadata"
                                 };
                                 let mut items: Vec<leptos::tachys::view::any_view::AnyView> = Vec::new();
+                                let (lat_lon, lat_lon_after) = lat_lon_rows(&guano_fields, is_guano_source);
                                 let sections = super::guano_labels::guano_sections(&guano_fields, is_guano_source);
                                 for (i, section) in sections.into_iter().enumerate() {
                                     let heading_class = if i == 0 {
@@ -2001,11 +2034,28 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                         <div class=heading_class>{heading}{badge}</div>
                                     }.into_any());
                                     for r in section.rows {
+                                        let after_lat_lon = lat_lon_after.as_deref() == Some(r.key.as_str());
                                         items.push(if r.inline {
                                             inline_row_wrapping(r.label, r.value, Some(r.key)).into_any()
+                                        } else if is_guano_position_key(&r.key) {
+                                            // Matched by key, so a vendor's label
+                                            // ("Last Known Loc Position") gets the map too.
+                                            spacious_row_as(r.label, r.value, Some(r.key), view_mode, FieldKind::GpsPosition, None).into_any()
                                         } else {
                                             spacious_row(r.label, r.value, Some(r.key), view_mode).into_any()
                                         });
+                                        // Loc|Lat and Loc|Lon are two rows; the
+                                        // map goes in a Position row after them.
+                                        if let (true, Some((lat, lon))) = (after_lat_lon, lat_lon) {
+                                            items.push(spacious_row_as(
+                                                "Position".into(),
+                                                format!("{lat:.5}, {lon:.5}"),
+                                                Some("From the Latitude and Longitude rows".into()),
+                                                view_mode,
+                                                FieldKind::GpsPosition,
+                                                None,
+                                            ).into_any());
+                                        }
                                     }
                                 }
                                 view! {

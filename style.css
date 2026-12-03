@@ -2577,37 +2577,48 @@ a.open-link-btn {
 .metadata-json-sep { color: #666; }
 .metadata-json-val { color: #ddd; word-break: break-word; }
 
-/* GPS world-map block — equirectangular projection, pin positioned by
-   percentage. The world-map.png asset is loaded from the site root. */
-.metadata-map-wrap {
-    position: relative;
+/* Map of the country round a GPS position (gps_block in metadata_panel.rs,
+   paths from src/recording_place/map.rs). Colours as the Find recordings
+   map (js/map-pick.js): land lighter than the sea so coasts read without
+   tiles, the marker amber as a chosen point is there. The country the
+   position is in is a step lighter, so its borders stand out from the
+   neighbours'. 3:2 matches the map's viewBox. */
+.metadata-map {
     margin-top: 6px;
     border: 1px solid #333;
     border-radius: 3px;
     overflow: hidden;
-    background: #0a0a0a;
-    aspect-ratio: 2 / 1;
+    background: #141a22;
+    aspect-ratio: 3 / 2;
 }
-.metadata-map-img {
+.metadata-map svg {
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: fill;
-    /* Source PNG is white ocean / grey land; invert so it reads as
-       light land on dark ocean against the dark UI. */
-    filter: invert(0.9) brightness(0.7);
 }
-.metadata-map-pin {
-    position: absolute;
-    width: 10px;
-    height: 10px;
-    margin-left: -5px;
-    margin-top: -5px;
-    border-radius: 50%;
-    background: #ff4444;
-    border: 1.5px solid #fff;
-    box-shadow: 0 0 4px rgba(255, 68, 68, 0.8), 0 0 2px rgba(0, 0, 0, 0.8);
-    pointer-events: none;
+.metadata-map-land {
+    fill: #2a3038;
+    stroke: #5f6874;
+    stroke-width: 0.8;
+    stroke-linejoin: round;
+}
+.metadata-map-home {
+    fill: #3d4652;
+    stroke: #9aa4b1;
+    stroke-width: 1;
+    stroke-linejoin: round;
+}
+/* The marker is an amber ring over a wider dark ring, with no fill, so a
+   small island under it (Malta) is not hidden. */
+.metadata-map-marker-edge {
+    fill: none;
+    stroke: #000;
+    stroke-width: 5;
+}
+.metadata-map-marker {
+    fill: none;
+    stroke: #f5b041;
+    stroke-width: 2.5;
 }
 .metadata-map-links {
     display: flex;

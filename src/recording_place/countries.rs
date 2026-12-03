@@ -70,7 +70,9 @@ pub fn all_country_names() -> impl Iterator<Item = &'static [String]> {
 /// Every country's name variants and outline rings (flat [lon, lat, ...] in
 /// degrees, holes included as rings of their own), for drawing a map.
 pub fn outlines() -> impl Iterator<Item = (&'static [String], &'static [Vec<f32>])> {
-    countries().iter().map(|c| (c.names.as_slice(), c.rings.as_slice()))
+    countries()
+        .iter()
+        .map(|c| (c.names.as_slice(), c.rings.as_slice()))
 }
 
 /// Even-odd point in polygon over all of a country's rings (holes are rings
@@ -79,18 +81,26 @@ fn contains(c: &Country, lon: f32, lat: f32) -> bool {
     if lon < c.bbox[0] || lon > c.bbox[2] || lat < c.bbox[1] || lat > c.bbox[3] {
         return false;
     }
+    c.rings
+        .iter()
+        .filter(|ring| ring_contains(ring, lon, lat))
+        .count()
+        % 2
+        == 1
+}
+
+/// Whether one ring (flat [lon, lat, ...]) encloses the point.
+pub(super) fn ring_contains(ring: &[f32], lon: f32, lat: f32) -> bool {
     let mut inside = false;
-    for ring in &c.rings {
-        let n = ring.len() / 2;
-        let mut j = n.wrapping_sub(1);
-        for i in 0..n {
-            let (xi, yi) = (ring[2 * i], ring[2 * i + 1]);
-            let (xj, yj) = (ring[2 * j], ring[2 * j + 1]);
-            if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
-                inside = !inside;
-            }
-            j = i;
+    let n = ring.len() / 2;
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (xi, yi) = (ring[2 * i], ring[2 * i + 1]);
+        let (xj, yj) = (ring[2 * j], ring[2 * j + 1]);
+        if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
+            inside = !inside;
         }
+        j = i;
     }
     inside
 }
@@ -103,22 +113,29 @@ const NEAR_DEG: f32 = 0.15;
 /// Squared distance, in degrees of latitude, from a position to the nearest
 /// edge of a country's outline. Longitude is scaled by cos(latitude).
 fn distance2(c: &Country, lon: f32, lat: f32) -> f32 {
+    c.rings
+        .iter()
+        .map(|ring| ring_distance2(ring, lon, lat))
+        .fold(f32::MAX, f32::min)
+}
+
+/// Squared distance, in degrees of latitude, from a position to the nearest
+/// edge of one ring. Longitude is scaled by cos(latitude).
+pub(super) fn ring_distance2(ring: &[f32], lon: f32, lat: f32) -> f32 {
     let k = lat.to_radians().cos();
     let mut best = f32::MAX;
-    for ring in &c.rings {
-        for seg in ring.windows(4).step_by(2) {
-            let (ax, ay) = ((seg[0] - lon) * k, seg[1] - lat);
-            let (bx, by) = ((seg[2] - lon) * k, seg[3] - lat);
-            let (dx, dy) = (bx - ax, by - ay);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 0.0 {
-                (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let (px, py) = (ax + t * dx, ay + t * dy);
-            best = best.min(px * px + py * py);
-        }
+    for seg in ring.windows(4).step_by(2) {
+        let (ax, ay) = ((seg[0] - lon) * k, seg[1] - lat);
+        let (bx, by) = ((seg[2] - lon) * k, seg[3] - lat);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (px, py) = (ax + t * dx, ay + t * dy);
+        best = best.min(px * px + py * py);
     }
     best
 }
@@ -126,22 +143,53 @@ fn distance2(c: &Country, lon: f32, lat: f32) -> f32 {
 /// The English name variants of the country at `lat`, `lon`: the country
 /// whose outline contains it, or else the nearest within `NEAR_DEG`.
 pub fn country_names_at(lat: f32, lon: f32) -> Option<&'static [String]> {
+    country_index_at(lat, lon).map(|i| countries()[i].names.as_slice())
+}
+
+/// The index, in [`outline_at`] order, of the country at `lat`, `lon`, found
+/// as [`country_names_at`] finds it.
+pub(super) fn country_index_at(lat: f32, lon: f32) -> Option<usize> {
     let all = countries();
-    if let Some(c) = all.iter().find(|c| contains(c, lon, lat)) {
-        return Some(&c.names);
+    if let Some(i) = all.iter().position(|c| contains(c, lon, lat)) {
+        return Some(i);
     }
     let margin_lon = NEAR_DEG / lat.to_radians().cos().max(0.05);
     all.iter()
-        .filter(|c| {
+        .enumerate()
+        .filter(|(_, c)| {
             lon >= c.bbox[0] - margin_lon
                 && lon <= c.bbox[2] + margin_lon
                 && lat >= c.bbox[1] - NEAR_DEG
                 && lat <= c.bbox[3] + NEAR_DEG
         })
-        .map(|c| (distance2(c, lon, lat), c))
+        .map(|(i, c)| (distance2(c, lon, lat), i))
         .filter(|(d2, _)| *d2 <= NEAR_DEG * NEAR_DEG)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, c)| c.names.as_slice())
+        .map(|(_, i)| i)
+}
+
+/// A country's outline, for drawing a map.
+pub(super) struct Outline {
+    pub names: &'static [String],
+    /// Rings as flat [lon, lat, lon, lat, ...] in degrees, holes included.
+    pub rings: &'static [Vec<f32>],
+    /// lon_min, lat_min, lon_max, lat_max over all rings.
+    pub bbox: [f32; 4],
+}
+
+/// The number of countries, for [`outline_at`].
+pub(super) fn outline_count() -> usize {
+    countries().len()
+}
+
+/// The outline of country number `i` (0 to [`outline_count`] - 1).
+pub(super) fn outline_at(i: usize) -> Outline {
+    let c = &countries()[i];
+    Outline {
+        names: &c.names,
+        rings: &c.rings,
+        bbox: c.bbox,
+    }
 }
 
 #[cfg(test)]

@@ -10,7 +10,8 @@
 //!
 //! Sources, first found wins:
 //! - Place ([`file_position`]): GUANO `Loc Position` ("lat lon"), or `Loc|Lat`
-//!   with `Loc|Lon`; then a Wildlife Acoustics `wamd` chunk's GPS position; a
+//!   with `Loc|Lon`, or a vendor's key such as `Anabat|Last Known Loc Position`
+//!   (`oversample_core::position::guano_position`); then a Wildlife Acoustics `wamd` chunk's GPS position; a
 //!   Pettersson D500X block's LAT and LON; an Anabat header's GPS text; then
 //!   the source website's "Coordinates" ("lat, lon").
 //! - Date: GUANO `Timestamp`, then the `wamd` timestamp, then Xeno-Canto's
@@ -22,14 +23,15 @@
 pub mod areas;
 pub mod countries;
 pub mod country_code;
+pub mod map;
 
 pub use areas::Area;
 
-use oversample_core::position::parse_lat_lon;
 use crate::bat_book::country_map::country_to_region;
 use crate::source_site::SourceSite;
 use crate::state::LoadedFile;
 use countries::country_names_at;
+use oversample_core::position::{guano_position, parse_lat_lon};
 
 /// A recording's place and week.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +110,11 @@ pub struct FilePosition {
     pub lat: f64,
     pub lon: f64,
     pub source: PositionSource,
+    /// The metadata key or keys it was read from, as written in the file or
+    /// as the Info panel labels them: "Loc Position", "Anabat|Last Known Loc
+    /// Position", "Loc|Lat, Loc|Lon" (GUANO), "GPS Position" (`wamd`), "LAT,
+    /// LON" (D500X), "GPS" (Anabat .zc header), "Coordinates" (source site).
+    pub key: String,
 }
 
 /// The recording's position from its own metadata. The first of these that
@@ -119,39 +126,46 @@ pub fn file_position(file: &LoadedFile) -> Option<FilePosition> {
     let meta = &file.audio.metadata;
     let wav = meta.wav.as_ref();
     let from_guano = || {
-        let g = meta.guano.as_ref()?.fields.as_slice();
-        field(g, "Loc Position").and_then(parse_lat_lon).or_else(|| {
-            let lat = field(g, "Loc|Lat")?.trim();
-            let lon = field(g, "Loc|Lon")?.trim();
-            parse_lat_lon(&format!("{lat} {lon}"))
-        })
+        let g = guano_position(&meta.guano.as_ref()?.fields)?;
+        Some(((g.lat, g.lon), g.key))
     };
     let from_wamd = || {
         wamd_fields(file)
             .and_then(|w| field(w, "GPS Position"))
             .and_then(parse_lat_lon)
+            .map(|p| (p, "GPS Position".to_string()))
     };
     let from_d500x = || {
         let block = wav?.recorder_block.as_ref()?;
         oversample_core::audio::wav::d500x_position(&block.fields)
+            .map(|p| (p, "LAT, LON".to_string()))
     };
     let from_zc = || {
         let zc = meta.zc_data.as_ref()?;
-        oversample_core::audio::zc::gps_position(&zc.metadata.gps)
+        oversample_core::audio::zc::gps_position(&zc.metadata.gps).map(|p| (p, "GPS".to_string()))
     };
     let from_site = || {
         let site = file.site_metadata.as_ref()?;
         let position = field(&site.fields, "Coordinates").and_then(parse_lat_lon)?;
-        Some((position, PositionSource::Site(site.site.clone())))
+        Some((
+            position,
+            "Coordinates".to_string(),
+            PositionSource::Site(site.site.clone()),
+        ))
     };
-    let recorder = |p| (p, PositionSource::Recorder);
-    let ((lat, lon), source) = from_guano()
+    let recorder = |(p, key)| (p, key, PositionSource::Recorder);
+    let ((lat, lon), key, source) = from_guano()
         .or_else(from_wamd)
         .map(recorder)
-        .or_else(|| from_d500x().map(|p| (p, PositionSource::TypedIn)))
+        .or_else(|| from_d500x().map(|(p, key)| (p, key, PositionSource::TypedIn)))
         .or_else(|| from_zc().map(recorder))
         .or_else(from_site)?;
-    Some(FilePosition { lat, lon, source })
+    Some(FilePosition {
+        lat,
+        lon,
+        source,
+        key,
+    })
 }
 
 /// The recording's place and week from its own metadata, if it has a place.

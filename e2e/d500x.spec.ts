@@ -115,9 +115,11 @@ test.describe("Pettersson D500X recording", () => {
     const position = row(page, "Position");
     await expect(position).toContainText("-12.51000, 100.25000");
     await expect(position).toContainText("Typed into the recorder");
-    // The pin, as a share of the map: longitude across, latitude down.
-    const pin = position.locator(".metadata-map-pin");
-    await expect(pin).toHaveAttribute("style", /left: 77\.847%; top: 56\.950%/);
+    // The marker on the map of the country round the position (at sea here:
+    // the nearest land, the Cocos (Keeling) Islands, is about 370 km away).
+    const marker = position.locator("circle.metadata-map-marker");
+    await expect(marker).toHaveAttribute("data-lat", /^-12\.51/);
+    await expect(marker).toHaveAttribute("data-lon", /^100\.25/);
     await expect(position.getByRole("link", { name: "OpenStreetMap" })).toHaveAttribute(
       "href",
       "https://www.openstreetmap.org/?mlat=-12.51&mlon=100.25#map=10/-12.51/100.25",
@@ -133,7 +135,7 @@ test.describe("Pettersson D500X recording", () => {
     await open(page, "d500x-unset.wav", d500xWav({ lat: "00 00 00 N", lon: "000 00 00 E" }));
     await expect(row(page, "LAT")).toContainText("00 00 00 N");
     await expect(row(page, "Position")).toHaveCount(0);
-    await expect(sidebar(page).locator(".metadata-map-pin")).toHaveCount(0);
+    await expect(sidebar(page).locator(".metadata-map-marker")).toHaveCount(0);
 
     await open(page, "d500x-none.wav", d500xWav());
     await expect(sidebar(page)).toContainText("Pettersson D500X metadata");
