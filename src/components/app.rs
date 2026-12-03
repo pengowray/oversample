@@ -89,6 +89,8 @@ pub fn App() -> impl IntoView {
     crate::audio::synthetic_mic::install_test_hooks(state);
     // Google Drive copies of annotations and projects (browser only).
     crate::cloud::sync::init(state);
+    // Whether the signed-in account is a Find recordings site admin.
+    crate::components::find_recordings::watch_site_admin(state);
 
     // Detect browser's default audio output sample rate. After the first
     // frame: making an audio context can be slow on a phone, and nothing on

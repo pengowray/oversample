@@ -245,7 +245,7 @@ fn admin_row(f: Find, list: AdminList) -> impl IntoView {
     let is_selected = move || selected.with(|s| s.admin_list() == Some(list));
     // A memo, so a new count redraws the count only, not the row.
     let shown = Memo::new(move |_| {
-        f.admin.get()
+        f.admin_tools.get()
             && state.with(|s| match s {
                 ListState::Loaded { .. } | ListState::Failed(_) => true,
                 ListState::Loading => is_selected(),

@@ -100,6 +100,9 @@ pub mod keys {
     /// How Find recordings plays previews of ultrasonic recordings, as last chosen in
     /// its player bar: "normal", "ps" or "te".
     pub const FIND_PREVIEW_MODE: &str = "oversample_find_preview_mode";
+    /// Site admins: show Find recordings' admin rows, buttons and quality tags
+    /// ("true", the default, or "false").
+    pub const FIND_ADMIN_TOOLS: &str = "oversample_find_admin_tools";
 }
 
 /// Load the persisted per-device effective-bit-depth map (device name -> bits).

@@ -37,7 +37,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
     // Admins only: the hidden recordings of the selected species (or Soundscapes),
     // matched by name (`Selected::hidden_of`), for "Show hidden recordings".
     let species_hidden = Memo::new(move |_| {
-        if !find.admin.get() {
+        if !find.admin_tools.get() {
             return Vec::new();
         }
         find.lists

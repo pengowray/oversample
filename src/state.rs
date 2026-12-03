@@ -2172,6 +2172,27 @@ pub struct DriveState {
     pub moving: bool,
     /// Files the last move could not move.
     pub move_failed: usize,
+    /// The search server says the signed-in account is a site admin (Find
+    /// recordings' Hide from search and its lists). Asked at each sign-in
+    /// (`find_recordings::watch_site_admin`).
+    pub search_admin: bool,
+    /// The "Admin tools" setting: a site admin sees the admin rows, buttons and
+    /// quality tags in Find recordings. Off, the dialog looks as it does for
+    /// everyone else and sends no admin request. Kept in localStorage.
+    pub admin_tools_on: bool,
+}
+
+impl DriveState {
+    /// The "Admin tools" setting from localStorage; on by default.
+    fn new() -> Self {
+        Self {
+            admin_tools_on: crate::settings::get_bool(
+                crate::settings::keys::FIND_ADMIN_TOOLS,
+                true,
+            ),
+            ..Self::default()
+        }
+    }
 }
 
 /// Annotation sets and projects in the device store (see `DriveState`).
@@ -3378,7 +3399,7 @@ impl AppState {
             }),
 
             classifier: Store::new(ClassifierState::default()),
-            drive: Store::new(DriveState::default()),
+            drive: Store::new(DriveState::new()),
             voice: Store::new(VoiceState::default()),
 
             annotations: Store::new(AnnotationsState {

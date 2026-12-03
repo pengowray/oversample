@@ -557,8 +557,11 @@ pub(super) struct Find {
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
 
-    /// The server says the signed-in account is a site admin (`admin.rs`).
-    pub admin: RwSignal<bool>,
+    /// The admin rows, buttons and quality tags show, and admin requests are sent:
+    /// the server says the signed-in account is a site admin, and the "Admin tools"
+    /// setting is on (`admin.rs`). Every admin view and request checks this, except
+    /// the `/search/admin/me` request that asks whether the account is an admin.
+    pub admin_tools: Memo<bool>,
     pub lists: AdminLists,
     /// The recording being hidden, put back, removed from a list or restored, and
     /// which of these. While it is set, the other admin buttons are disabled.

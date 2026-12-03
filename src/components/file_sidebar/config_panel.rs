@@ -435,6 +435,30 @@ pub(super) fn ConfigPanel() -> impl IntoView {
 
             <super::drive_settings::DriveSettings />
 
+            // Site admins only: off, Find recordings looks as it does for everyone
+            // else (for demos and screenshots). Admin status comes from the Google
+            // sign-in, so the group sits under Google Drive.
+            {move || state.drive.search_admin().get().then(|| view! {
+                <div class="setting-group find-admin-settings">
+                    <div class="setting-group-title">"Find recordings"</div>
+                    <label class="setting-row">
+                        <span class="setting-label">"Admin tools"</span>
+                        <input
+                            type="checkbox"
+                            class="setting-checkbox"
+                            prop:checked=move || state.drive.admin_tools_on().get()
+                            on:change=move |ev: web_sys::Event| {
+                                let target = ev.target().unwrap();
+                                let input: web_sys::HtmlInputElement = target.unchecked_into();
+                                let checked = input.checked();
+                                state.drive.admin_tools_on().set(checked);
+                                crate::settings::set_bool(crate::settings::keys::FIND_ADMIN_TOOLS, checked);
+                            }
+                        />
+                    </label>
+                </div>
+            })}
+
         </div>
     }
 }

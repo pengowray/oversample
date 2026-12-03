@@ -29,6 +29,9 @@ function rec(i: number, extra: object) {
   };
 }
 
+/** The path of every `/search/admin/*` request since the last `setup`. */
+let adminAsked: string[] = [];
+
 const blackbird = { key: "t:17", gen: "Turdus", sp: "merula", grp: "birds", en: "Common Blackbird", n: 2, sources: { xc: 2 } };
 
 /** The measured quality of the two listed Blackbird recordings; the others have none. */
@@ -72,9 +75,11 @@ async function setup(page: Page, review: boolean, dismiss = true, quality = true
     return json(route, { error: "not stubbed" }, 404);
   });
   // Registered last, so it is matched first.
+  adminAsked = [];
   await page.route("**/search/admin/**", (route) => {
     const req = route.request();
     const url = new URL(req.url());
+    adminAsked.push(url.pathname);
     if (url.pathname.endsWith("/admin/me")) return json(route, { admin: true });
     const id = () => JSON.parse(req.postData() ?? "{}").id as string;
     if (url.pathname.endsWith("/admin/hidden")) return json(route, { items: [...hidden.values()].reverse() });
@@ -295,6 +300,80 @@ test("no quality request for a signed-out user", async ({ page }) => {
   await page.waitForTimeout(1000);
   await expect(page.locator(".find-quality")).toHaveCount(0);
   expect(asked.filter((p) => p.endsWith("/admin/quality"))).toEqual([]);
+});
+
+test.describe("the Admin tools setting", () => {
+  const adminTools = (page: Page) => page.getByLabel("Admin tools", { exact: true });
+
+  async function openSettings(page: Page) {
+    await page.locator(".xc-modal-close").click();
+    await expect(page.locator(".find-modal")).toHaveCount(0);
+    await page.locator(".sidebar-settings-btn").click();
+  }
+
+  async function openFind(page: Page) {
+    await page.locator(".sidebar-tabs .sidebar-header-label", { hasText: "Files" }).click();
+    await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+    await expect(page.locator(".find-modal")).toBeVisible();
+  }
+
+  test("off: no admin rows, buttons, tags or requests; on again: all back, no reload", async ({ page }) => {
+    // Turned off earlier in this browser.
+    await page.addInitScript(() => {
+      if (localStorage.getItem("oversample_find_admin_tools") === null)
+        localStorage.setItem("oversample_find_admin_tools", "false");
+    });
+    await setup(page, true);
+    // The setting shows only once the server has said the account is an admin.
+    await openSettings(page);
+    await expect(adminTools(page)).toBeVisible();
+    await expect(adminTools(page)).not.toBeChecked();
+
+    await openFind(page);
+    await expect(listRow(page, "All recordings")).toBeVisible();
+    await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+    const rows = page.locator(".find-rec-row");
+    await expect(rows).toHaveCount(2);
+    await rows.nth(0).hover();
+    await page.waitForTimeout(1000);
+    for (const name of ["Hidden recordings", "Likely talking", "Silent"]) await expect(listRow(page, name)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Hide from search" })).toHaveCount(0);
+    await expect(page.locator(".find-show-hidden")).toHaveCount(0);
+    await expect(page.locator(".find-quality, .find-quality-short, .find-admin-btn, .find-admin-end")).toHaveCount(0);
+    expect(adminAsked.length).toBeGreaterThan(0);
+    expect(adminAsked.filter((p) => !p.endsWith("/admin/me"))).toEqual([]);
+
+    await openSettings(page);
+    await adminTools(page).check();
+    expect(await page.evaluate(() => localStorage.getItem("oversample_find_admin_tools"))).toBe("true");
+    await openFind(page);
+    await expect(count(page, "Hidden recordings")).toHaveText("2");
+    await expect(count(page, "Likely talking")).toHaveText("2");
+    await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).locator(".find-quality")).toHaveText("Better: FLAC, wSNR\u00A052\u00A0dB");
+    await expect(page.getByLabel("Show hidden recordings (1)")).toBeVisible();
+    await rows.nth(1).hover();
+    await expect(button(rows.nth(1), "Hide from search")).toBeVisible();
+    expect(adminAsked.some((p) => p.endsWith("/admin/quality"))).toBe(true);
+    expect(adminAsked.some((p) => p.endsWith("/admin/hidden"))).toBe(true);
+  });
+
+  test("not shown to an account that is not an admin", async ({ page }) => {
+    await mockServer(page, new MockDrive());
+    let asked = false;
+    await page.route("**/search/admin/**", (route) => {
+      asked = true;
+      return json(route, { admin: false });
+    });
+    await page.goto("/");
+    await page.locator(".sidebar-settings-btn").click({ timeout: 30_000 });
+    await expect(page.locator(".drive-account")).toBeVisible();
+    await expect.poll(() => asked).toBe(true);
+    await page.waitForTimeout(500);
+    await expect(adminTools(page)).toHaveCount(0);
+    await expect(page.locator(".find-admin-settings")).toHaveCount(0);
+  });
 });
 
 test.describe("on a phone", () => {

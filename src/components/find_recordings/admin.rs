@@ -3,7 +3,8 @@
 //! for finding recordings to hide, where a false alarm can be removed from the list.
 //! A species' hidden recordings can also be listed under its own recordings
 //! (`detail_pane.rs`). The server decides who is an admin (`search_client::admin_me`);
-//! everyone else sees none of this.
+//! everyone else sees none of this, and neither does an admin who turned off the
+//! "Admin tools" setting (`Find::admin_tools`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,7 @@ use crate::search_client::{
     QUALITY_MAX_IDS,
 };
 use crate::state::store_fields::*;
+use crate::state::AppState;
 
 use super::model::{AdminAct, Find, ListState, Selected};
 use super::text::*;
@@ -69,29 +71,36 @@ fn date_of(secs: i64) -> String {
 /// The two lists for finding recordings to hide.
 const REVIEW_LISTS: [AdminList; 2] = [AdminList::Talking, AdminList::Silent];
 
-impl Find {
-    /// Asks the server whether the signed-in account is an admin, whenever the sign-in
-    /// changes. Signed out, nobody is: no request is made.
-    pub(super) fn watch_admin(self) {
-        let gen = StoredValue::new(0u64);
-        let admin = self.admin;
-        let signed_in = self.state.drive.signed_in();
-        Effect::new(move |_| {
-            gen.update_value(|g| *g += 1);
-            if !signed_in.get() {
-                admin.set(false);
-                return;
+/// Asks the server whether the signed-in account is a site admin, whenever the
+/// sign-in changes, for the whole app: the "Admin tools" setting shows only to admins.
+/// Signed out, nobody is: no request is made.
+pub fn watch_site_admin(state: AppState) {
+    let gen = StoredValue::new(0u64);
+    let admin = state.drive.search_admin();
+    let signed_in = state.drive.signed_in();
+    Effect::new(move |_| {
+        gen.update_value(|g| *g += 1);
+        if !signed_in.get() {
+            admin.set(false);
+            return;
+        }
+        let my = gen.get_value();
+        spawn_local(async move {
+            let yes = search::admin_me().await;
+            if gen.try_get_value() == Some(my) {
+                admin.try_set(yes);
             }
-            let my = gen.get_value();
-            spawn_local(async move {
-                let yes = search::admin_me().await;
-                if gen.try_get_value() == Some(my) {
-                    admin.try_set(yes);
-                }
-            });
         });
-        // Signed out (or no longer an admin) while an admin list shows, or the server
-        // turned out not to have the list: back to All recordings.
+    });
+}
+
+impl Find {
+    /// Keeps the admin lists in step with `admin_tools`: asked for when it turns on
+    /// (so turning the setting back on brings them back), and left when it turns off.
+    pub(super) fn watch_admin(self) {
+        let admin = self.admin_tools;
+        // Signed out, no longer an admin or Admin tools turned off while an admin list
+        // shows, or the server turned out not to have the list: back to All recordings.
         let selected = self.selected;
         let lists = self.lists;
         Effect::new(move |_| {
@@ -125,7 +134,7 @@ impl Find {
     /// without the route answered 404.
     pub(super) fn watch_quality(self) {
         let Find {
-            admin,
+            admin_tools: admin,
             recs,
             lists,
             quality_rev,
@@ -159,7 +168,8 @@ impl Find {
             }
             spawn_local(async move {
                 for batch in new.chunks(QUALITY_MAX_IDS) {
-                    if QUALITY_MISSING.with(Cell::get) {
+                    // Admin tools turned off while the batches went out.
+                    if QUALITY_MISSING.with(Cell::get) || admin.try_get_untracked() != Some(true) {
                         break;
                     }
                     match search::admin_quality(batch).await {
@@ -191,6 +201,9 @@ impl Find {
     }
 
     pub(super) fn load_list(self, list: AdminList) {
+        if !self.admin_tools.get_untracked() {
+            return;
+        }
         self.lists.get(list).set(ListState::Loading);
         self.refresh_list(list);
     }
@@ -199,6 +212,9 @@ impl Find {
     /// count on its row does not blink. Rows removed from the list with Remove from
     /// list keep their place (`load_list` starts the list afresh).
     fn refresh_list(self, list: AdminList) {
+        if !self.admin_tools.get_untracked() {
+            return;
+        }
         let state = self.lists.get(list);
         spawn_local(async move {
             let new = match search::admin_list(list).await {
@@ -220,10 +236,14 @@ impl Find {
     /// Sends one admin action for a recording, and updates the lists when it succeeds.
     fn run(self, id: String, act: AdminAct) {
         let Find {
+            admin_tools,
             admin_busy,
             admin_error,
             ..
         } = self;
+        if !admin_tools.get_untracked() {
+            return;
+        }
         admin_error.set(None);
         admin_busy.set(Some((id.clone(), act)));
         spawn_local(async move {
@@ -347,7 +367,9 @@ impl Find {
 /// row's second line (style.css).
 pub(super) fn quality_tag(f: Find, id: String) -> impl IntoView {
     let Find {
-        admin, quality_rev, ..
+        admin_tools: admin,
+        quality_rev,
+        ..
     } = f;
     // Outside the closure below, which runs again each time tags arrive.
     let open = RwSignal::new(false);
@@ -432,7 +454,7 @@ fn act_button(f: Find, id: String, act: AdminAct, class: &'static str) -> impl I
 /// row is hovered (style.css).
 pub(super) fn hide_action(f: Find, id: String) -> impl IntoView {
     move || {
-        f.admin.get().then(|| {
+        f.admin_tools.get().then(|| {
             view! {
                 {error_line(f, id.clone())}
                 {act_button(f, id.clone(), AdminAct::Hide, "find-admin-btn find-admin-hide")}

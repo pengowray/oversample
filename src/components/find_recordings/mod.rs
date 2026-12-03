@@ -54,9 +54,11 @@ use crate::search_client::{
     self as search, Facets, Filter, RecSort, RecordingItem, SearchError, SpeciesHit, SpeciesSort,
     DEFAULT_KM,
 };
+use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::sleep_ms;
 
+pub use admin::watch_site_admin;
 pub use model::open_with_search;
 use model::{
     detect_link, narrow_screen, near_end, AdminLists, Availability, Find, Memory, NearMode, Pages,
@@ -276,7 +278,9 @@ pub fn FindRecordings() -> impl IntoView {
         preview_stage: RwSignal::new(None),
         preview_image: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
-        admin: RwSignal::new(false),
+        admin_tools: Memo::new(move |_| {
+            state.drive.search_admin().get() && state.drive.admin_tools_on().get()
+        }),
         lists: AdminLists::new(),
         admin_busy: RwSignal::new(None),
         admin_error: RwSignal::new(None),
