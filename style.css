@@ -8271,6 +8271,92 @@ button.toolbar-overflow-btn {
     width: 176px;
 }
 
+/* The Source filter: a button that opens a list of tick boxes, since more than one
+   source can be chosen. Laid out and drawn like the labelled native menus beside
+   it. */
+.find-source-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    color: #aaa;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.find-source-anchor {
+    display: inline-block;
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* 124 px holds "2 of 4 sources" and "Observation.org"; with it the row still fits
+   one line in the widest dialog. */
+.find-filters .find-source-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: 124px;
+    max-width: 100%;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.find-source-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* A chevron like the native menus' beside it. */
+.find-source-caret {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: 0 2px 3px 0;
+    border-right: 1.5px solid #ccc;
+    border-bottom: 1.5px solid #ccc;
+    transform: rotate(45deg);
+}
+
+/* One row per source: tick box, name, and its count at the right in tabular
+   figures, as in the native menus' "(1,234)". */
+.find-source-opt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    cursor: pointer;
+    color: #ccc;
+}
+
+.find-source-opt input {
+    margin: 0;
+}
+
+.find-source-name {
+    flex: 1 1 auto;
+}
+
+.find-source-n {
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+
+/* The Source heading, lit with an arrow while the list is sorted by source, then
+   grade (chosen from the Quality heading's menu). */
+.find-head-sorted {
+    color: #e8e8e8;
+}
+
+/* The Quality heading's menu of the two quality orders is anchored here. */
+.find-quality-anchor {
+    display: inline-block;
+}
+
 .find-filters .find-within-select {
     width: 100px;
 }

@@ -1,15 +1,17 @@
-//! The filter row under the search box: Group, Sample rate, and Where with its
+//! The filter row under the search box: Group, Sample rate, Source, and Where with its
 //! distance ("within") or the favourite star of its country.
 
 use oversample_core::erased_sort::SortErased;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use wasm_bindgen::JsCast;
 
 use crate::components::map_pick::{self, MapPick};
+use crate::components::popup::{Align, PopupPanel, Side};
 use crate::search_client::{self as search, GroupCount, GROUPS, MIN_RATES, NEWER_GROUPS, RADII_KM};
 
-use super::model::{open_file_point, Find, NearMode};
+use super::model::{open_file_point, source_rank, Find, NearMode};
 use super::text::*;
 
 impl Find {
@@ -141,6 +143,163 @@ pub(super) fn group_menu_keys(counts: &[GroupCount], current: Option<&str>) -> V
     keys
 }
 
+/// The sources the Source filter lists, in [`super::model::SOURCE_ORDER`]: those with
+/// recordings under the other filters (`facets`, which leave out the Source filter's
+/// own choice), with their counts, and any chosen source with none.
+pub(super) fn source_entries(
+    counts: &[search::SourceCount],
+    chosen: &[String],
+) -> Vec<(String, Option<u64>)> {
+    let mut list: Vec<(String, Option<u64>)> = counts
+        .iter()
+        .filter(|c| c.n > 0)
+        .map(|c| (c.source.clone(), Some(c.n)))
+        .collect();
+    for k in chosen {
+        if !list.iter().any(|(s, _)| s == k) {
+            list.push((k.clone(), None));
+        }
+    }
+    list.sort_by_key(|(k, _)| source_rank(k));
+    list
+}
+
+/// The Source filter's choice after ticking or unticking `key` in a list of `listed`
+/// sources. `chosen` empty means every source, all ticked; a choice of every listed
+/// source becomes empty again. The last ticked source stays ticked.
+pub(super) fn toggle_source(chosen: &[String], listed: &[String], key: &str) -> Vec<String> {
+    let mut ticked: Vec<String> = if chosen.is_empty() {
+        listed.to_vec()
+    } else {
+        chosen.to_vec()
+    };
+    if ticked.iter().any(|k| k == key) {
+        if ticked.len() > 1 {
+            ticked.retain(|k| k != key);
+        }
+    } else {
+        ticked.push(key.to_string());
+    }
+    ticked.sort_by_key(|k| source_rank(k));
+    ticked.dedup();
+    if listed.iter().all(|k| ticked.contains(k)) {
+        Vec::new()
+    } else {
+        ticked
+    }
+}
+
+/// The Source filter: a button like the other menus that opens a list of the sources,
+/// each with a tick box and its count, after an "All sources" entry. More than one
+/// source can be ticked, so it is not a native menu. Shown only by servers that take
+/// `sources` (`supports_sources`).
+fn source_filter(f: Find) -> impl IntoView {
+    let Find {
+        sources, facets, ..
+    } = f;
+    let open = RwSignal::new(false);
+    let anchor = NodeRef::<leptos::html::Div>::new();
+    let entries = Memo::new(move |_| {
+        let counts = facets.with(|f| f.as_ref().map(|f| f.sources.clone()).unwrap_or_default());
+        sources.with(|chosen| source_entries(&counts, chosen))
+    });
+    let listed = move || entries.with(|e| e.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
+    let button_text = move || {
+        sources.with(|chosen| match chosen.as_slice() {
+            [] => ALL_SOURCES.to_string(),
+            [one] => search::source_label(one).to_string(),
+            many => sources_chosen(many.len(), entries.with(Vec::len)),
+        })
+    };
+    // A press outside the list and its button closes the list. The list is drawn
+    // under <body>, outside the dialog. `try_` reads: the listener can run while the
+    // filter row is being removed.
+    let outside = window_event_listener(leptos::ev::pointerdown, move |ev| {
+        if open.try_get_untracked() != Some(true) {
+            return;
+        }
+        let inside = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|el| {
+                el.closest(".find-source-menu, .find-source-select")
+                    .ok()
+                    .flatten()
+            })
+            .is_some();
+        if !inside {
+            open.try_set(false);
+        }
+    });
+    on_cleanup(move || outside.remove());
+    let close_on_escape = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Escape" && open.get_untracked() {
+            ev.stop_propagation();
+            open.set(false);
+        }
+    };
+    let total = move || entries.with(|e| e.iter().filter_map(|(_, n)| *n).sum::<u64>());
+    view! {
+        // A div, not a label: a label may hold only one control and no div.
+        <div class="find-source-field">
+            <span id="find-source-label">{SOURCE_LABEL}</span>
+            <div node_ref=anchor class="find-source-anchor">
+                <button
+                    class="xc-select find-source-select"
+                    aria-haspopup="true"
+                    aria-labelledby="find-source-label"
+                    aria-expanded=move || if open.get() { "true" } else { "false" }
+                    on:click=move |_| open.update(|o| *o = !*o)
+                    on:keydown=close_on_escape
+                >
+                    <span class="find-source-text">{button_text}</span>
+                    <span class="find-source-caret" aria-hidden="true"></span>
+                </button>
+            </div>
+        </div>
+        // Above the dialog, which is at z-index 1000.
+        <PopupPanel
+            is_open=Signal::derive(move || open.get())
+            anchor=anchor
+            preferred_side=Side::Below
+            preferred_align=Align::Start
+            class="layer-panel find-source-menu"
+            extra_style="z-index: 1100; min-width: 200px;"
+        >
+            <div role="group" aria-label=SOURCE_LABEL on:keydown=close_on_escape>
+                <label class="layer-panel-opt find-source-opt">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || sources.with(Vec::is_empty)
+                        on:change=move |_| sources.set(Vec::new())
+                    />
+                    <span class="find-source-name">{ALL_SOURCES}</span>
+                    <span class="find-source-n">{move || with_commas(total())}</span>
+                </label>
+                {move || entries.get().into_iter().map(|(key, n)| {
+                    let k = key.clone();
+                    let ticked = move || sources.with(|c| c.is_empty() || c.contains(&k));
+                    let toggle = key.clone();
+                    view! {
+                        <label class="layer-panel-opt find-source-opt">
+                            <input
+                                type="checkbox"
+                                prop:checked=ticked
+                                on:change=move |_| {
+                                    let next = sources.with_untracked(|c| toggle_source(c, &listed(), &toggle));
+                                    sources.set(next);
+                                }
+                            />
+                            <span class="find-source-name">{search::source_label(&key).to_string()}</span>
+                            <span class="find-source-n">{n.map(with_commas).unwrap_or_default()}</span>
+                        </label>
+                    }
+                }).collect::<Vec<_>>()}
+            </div>
+        </PopupPanel>
+    }
+}
+
 pub(super) fn filters(f: Find) -> impl IntoView {
     let Find {
         state,
@@ -158,6 +317,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
         locating,
         map_open,
         supports_sort,
+        supports_sources,
         scope_cc,
         saved,
         ..
@@ -371,6 +531,7 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                     }>{rate_menu}</select>
                 </label>
             })}
+            {move || supports_sources.get().then(|| source_filter(f))}
             // Last in the row, since the star and "within" after it come and go. Where
             // and what follows it wrap to a new line together.
             <span class="find-where-group">
@@ -477,5 +638,44 @@ mod tests {
         // A listed group with no recordings keeps its place in the menu.
         let keys = group_menu_keys(&counts, Some("birds"));
         assert_eq!(keys, ["bats", "birds"]);
+    }
+
+    #[test]
+    fn source_choices() {
+        let listed: Vec<String> = ["xc", "inat", "obsorg"].map(String::from).to_vec();
+        // From every source, unticking one keeps the others.
+        assert_eq!(toggle_source(&[], &listed, "inat"), ["xc", "obsorg"]);
+        // Ticking it again is every source, sent as none.
+        let two: Vec<String> = ["xc", "obsorg"].map(String::from).to_vec();
+        assert!(toggle_source(&two, &listed, "inat").is_empty());
+        // The last ticked source stays ticked.
+        let one = vec!["obsorg".to_string()];
+        assert_eq!(toggle_source(&one, &listed, "obsorg"), ["obsorg"]);
+        assert_eq!(toggle_source(&one, &listed, "xc"), ["xc", "obsorg"]);
+
+        // Listed in the server's order, with a chosen source that has no recordings.
+        let counts = [
+            search::SourceCount {
+                source: "obsorg".into(),
+                n: 5,
+            },
+            search::SourceCount {
+                source: "xc".into(),
+                n: 9,
+            },
+            search::SourceCount {
+                source: "gbif".into(),
+                n: 0,
+            },
+        ];
+        let entries = source_entries(&counts, &["rbins".to_string()]);
+        assert_eq!(
+            entries,
+            [
+                ("xc".to_string(), Some(9)),
+                ("obsorg".to_string(), Some(5)),
+                ("rbins".to_string(), None)
+            ]
+        );
     }
 }

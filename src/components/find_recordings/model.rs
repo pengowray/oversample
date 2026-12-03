@@ -252,6 +252,20 @@ pub(super) enum Availability {
 
 /// The dialog's choices, kept while the app runs so reopening the dialog shows the same
 /// search. Not saved across reloads: "All species" and "Anywhere" is the starting point.
+/// The search server's sources in the order the Source filter lists them and the
+/// source-grade order puts them: Xeno-canto first, as the server's `SOURCES` lists them.
+pub(super) const SOURCE_ORDER: [&str; 7] = [
+    "xc", "inat", "obsorg", "rbins", "borror", "humboldt", "gbif",
+];
+
+/// A source's place in [`SOURCE_ORDER`]; sources not listed come after them.
+pub(super) fn source_rank(key: &str) -> usize {
+    SOURCE_ORDER
+        .iter()
+        .position(|s| *s == key)
+        .unwrap_or(SOURCE_ORDER.len())
+}
+
 #[derive(Clone)]
 pub(super) struct Memory {
     pub query: String,
@@ -264,6 +278,7 @@ pub(super) struct Memory {
     pub km: u32,
     pub whole_country: bool,
     pub min_smp: Option<u32>,
+    pub sources: Vec<String>,
     pub rec_sort: RecSort,
     pub species_sort: SpeciesSort,
     pub selected: Selected,
@@ -509,6 +524,9 @@ pub(super) struct Find {
     /// the point. Has no effect while `point_cc` is None.
     pub whole_country: RwSignal<bool>,
     pub min_smp: RwSignal<Option<u32>>,
+    /// The Source filter: search keys of the sources chosen (`xc`, `inat`, ...), in
+    /// [`SOURCE_ORDER`]; empty for every source.
+    pub sources: RwSignal<Vec<String>>,
     pub rec_sort: RwSignal<RecSort>,
     pub species_sort: RwSignal<SpeciesSort>,
     pub selected: RwSignal<Selected>,
@@ -590,6 +608,10 @@ pub(super) struct Find {
     /// Servers before the sample-rate filter refuse `sort` and `min_smp`; their facets
     /// have no `rates`. Until the facets arrive the controls stay hidden.
     pub supports_sort: Memo<bool>,
+    /// Servers before the source-grade order refuse `sources` and that `sort`; their
+    /// facets list no `sorts`. Until the facets arrive the Source filter stays hidden
+    /// and neither is sent.
+    pub supports_sources: Memo<bool>,
     /// The orders sent: the server's default order goes without a `sort` parameter.
     pub species_sort_sent: Memo<SpeciesSort>,
     pub rec_sort_sent: Memo<RecSort>,
@@ -639,6 +661,7 @@ impl Find {
         self.group.set(None);
         self.country.set(None);
         self.min_smp.set(None);
+        self.sources.set(Vec::new());
         self.near_mode.set(NearMode::Anywhere);
         self.clear_point();
         self.whole_country.set(false);

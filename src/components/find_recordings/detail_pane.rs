@@ -1,7 +1,9 @@
 //! The right pane: the selected entry's heading and its recordings table.
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
+use crate::components::popup::{Align, PopupPanel, Side};
 use crate::search_client::{self as search, AdminItem, AdminList, RecSort, RecordingItem};
 use crate::source_site::SourceSite;
 
@@ -28,6 +30,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         load_status,
         filter,
         supports_sort,
+        supports_sources,
         rec_sort_sent,
         show_hidden,
         ..
@@ -87,6 +90,103 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         }
     };
 
+    // The Quality heading. On a server with the source-grade order it opens a menu of
+    // the two quality orders: best first over every source (the default), or by
+    // source, then each source's own grade. On older servers it sorts best first.
+    let quality_heading = move |fixed: bool| {
+        if fixed {
+            return view! { <span>"Quality"</span> }.into_any();
+        }
+        let plain = rec_sort_button("Quality", RecSort::Best, RecSort::Best, false);
+        let open = RwSignal::new(false);
+        let anchor = NodeRef::<leptos::html::Div>::new();
+        // A press outside the menu and its heading closes the menu. The menu is drawn
+        // under <body>, outside the dialog. `try_` reads: the listener can run while
+        // the heading is being removed.
+        let outside = window_event_listener(leptos::ev::pointerdown, move |ev| {
+            if open.try_get_untracked() != Some(true) {
+                return;
+            }
+            let inside = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .and_then(|el| {
+                    el.closest(".find-quality-menu, .find-quality-btn")
+                        .ok()
+                        .flatten()
+                })
+                .is_some();
+            if !inside {
+                open.try_set(false);
+            }
+        });
+        on_cleanup(move || outside.remove());
+        let current = move || rec_sort_sent.get().resolved(near_on());
+        let close_on_escape = move |ev: web_sys::KeyboardEvent| {
+            if ev.key() == "Escape" && open.get_untracked() {
+                ev.stop_propagation();
+                open.set(false);
+            }
+        };
+        let option = move |sort: RecSort, label: &'static str, note: Option<&'static str>| {
+            let chosen = move || current() == sort;
+            view! {
+                <button
+                    role="menuitemradio"
+                    aria-checked=move || if chosen() { "true" } else { "false" }
+                    class=move || if chosen() { "layer-panel-opt sel" } else { "layer-panel-opt" }
+                    on:click=move |_| {
+                        rec_sort.set(sort);
+                        open.set(false);
+                    }
+                    on:keydown=close_on_escape
+                >
+                    <span class="preset-main">{label}</span>
+                    {note.map(|n| view! { <span class="preset-sub">{n}</span> })}
+                </button>
+            }
+        };
+        view! {
+            {move || if supports_sources.get() {
+                let active = move || matches!(current(), RecSort::Best | RecSort::SourceGrade);
+                view! {
+                    <div node_ref=anchor class="find-quality-anchor">
+                        <button
+                            class="find-sort find-quality-btn"
+                            class:active=active
+                            title=QUALITY_SORT_TIP
+                            aria-haspopup="menu"
+                            aria-expanded=move || if open.get() { "true" } else { "false" }
+                            on:click=move |_| open.update(|o| *o = !*o)
+                            on:keydown=close_on_escape
+                        >
+                            "Quality"
+                            {move || active().then(|| view! { <span class="find-sort-arrow">{sort_arrow(RecSort::Best)}</span> })}
+                        </button>
+                    </div>
+                }
+                .into_any()
+            } else {
+                plain().into_any()
+            }}
+            // Above the dialog, which is at z-index 1000.
+            <PopupPanel
+                is_open=Signal::derive(move || open.get())
+                anchor=anchor
+                preferred_side=Side::Below
+                preferred_align=Align::Start
+                class="layer-panel find-quality-menu"
+                extra_style="z-index: 1100; min-width: 190px;"
+            >
+                <div role="menu" aria-label="Quality order">
+                    {option(RecSort::Best, SORT_BEST, Some(SORT_BEST_NOTE))}
+                    {option(RecSort::SourceGrade, SORT_SOURCE_GRADE, None)}
+                </div>
+            </PopupPanel>
+        }
+        .into_any()
+    };
+
     // `fixed`: an admin list, in the server's order with no distance.
     let rec_head = move |show_species: bool, fixed: bool| {
         let dist = move || !fixed && near_on();
@@ -115,8 +215,18 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 <span>{rec_sort_button("Date", RecSort::Newest, RecSort::Oldest, fixed)}</span>
                 <span class="find-rec-num">{rec_sort_button("Length", RecSort::Longest, RecSort::Shortest, fixed)}</span>
                 <span class="find-rec-num">{rec_sort_button("Sample rate", RecSort::RateHigh, RecSort::RateLow, fixed)}</span>
-                <span>{rec_sort_button("Quality", RecSort::Best, RecSort::Best, fixed)}</span>
-                <span class="find-head-plain">"Source"</span>
+                <span>{quality_heading(fixed)}</span>
+                // Sorted by source, then grade: the Source heading is lit too, so the
+                // closed headings show which of the two quality orders is in use.
+                <span
+                    class="find-head-plain"
+                    class:find-head-sorted=move || !fixed && rec_sort_sent.get() == RecSort::SourceGrade
+                >
+                    "Source"
+                    {move || (!fixed && rec_sort_sent.get() == RecSort::SourceGrade).then(|| view! {
+                        <span class="find-sort-arrow">{sort_arrow(RecSort::SourceGrade)}</span>
+                    })}
+                </span>
                 <span class="find-head-plain"></span>
             </div>
         }

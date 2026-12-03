@@ -192,6 +192,12 @@ pub fn FindRecordings() -> impl IntoView {
     let km = RwSignal::new(memory.as_ref().map(|m| m.km).unwrap_or(DEFAULT_KM));
     let whole_country = RwSignal::new(memory.as_ref().is_some_and(|m| m.whole_country));
     let min_smp = RwSignal::new(memory.as_ref().and_then(|m| m.min_smp));
+    let sources = RwSignal::new(
+        memory
+            .as_ref()
+            .map(|m| m.sources.clone())
+            .unwrap_or_default(),
+    );
     let rec_sort = RwSignal::new(memory.as_ref().map(|m| m.rec_sort).unwrap_or_default());
     let species_sort = RwSignal::new(memory.as_ref().map(|m| m.species_sort).unwrap_or_default());
     let selected = RwSignal::new(
@@ -207,6 +213,9 @@ pub fn FindRecordings() -> impl IntoView {
             .then(|| point_cc.get())
             .flatten()
     });
+    let facets: RwSignal<Option<Facets>> = RwSignal::new(None);
+    let supports_sources =
+        Memo::new(move |_| facets.with(|f| f.as_ref().is_some_and(Facets::supports_sources)));
     let filter = Memo::new(move |_| {
         let scope = scope_cc.get();
         Filter {
@@ -219,9 +228,14 @@ pub fn FindRecordings() -> impl IntoView {
             },
             km: km.get(),
             min_smp: min_smp.get(),
+            // Older servers answer 400 to `sources`.
+            sources: if supports_sources.get() {
+                sources.get()
+            } else {
+                Vec::new()
+            },
         }
     });
-    let facets: RwSignal<Option<Facets>> = RwSignal::new(None);
     let supports_sort =
         Memo::new(move |_| facets.with(|f| f.as_ref().is_some_and(Facets::supports_sorting)));
     let species_sort_sent = Memo::new(move |_| {
@@ -237,6 +251,7 @@ pub fn FindRecordings() -> impl IntoView {
         }
         match (rec_sort.get(), filter.with(|f| f.near.is_some())) {
             (RecSort::Default | RecSort::Nearest, _) | (RecSort::Best, false) => RecSort::Default,
+            (RecSort::SourceGrade, _) if !supports_sources.get() => RecSort::Default,
             (s, _) => s,
         }
     });
@@ -253,6 +268,7 @@ pub fn FindRecordings() -> impl IntoView {
         km,
         whole_country,
         min_smp,
+        sources,
         rec_sort,
         species_sort,
         selected,
@@ -292,6 +308,7 @@ pub fn FindRecordings() -> impl IntoView {
         scope_cc,
         filter,
         supports_sort,
+        supports_sources,
         species_sort_sent,
         rec_sort_sent,
     };
@@ -362,6 +379,7 @@ pub fn FindRecordings() -> impl IntoView {
             km: km.get(),
             whole_country: whole_country.get(),
             min_smp: min_smp.get(),
+            sources: sources.get(),
             rec_sort: rec_sort.get(),
             species_sort: species_sort.get(),
             // The next opening does not know yet whether the account is an admin.

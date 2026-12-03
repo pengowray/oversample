@@ -41,6 +41,7 @@ impl Find {
                 None
             },
             min_smp: self.min_smp.get(),
+            sources: self.sources.get(),
             near,
             km: self.km.get(),
             whole_country,
@@ -65,6 +66,7 @@ impl Find {
         self.group.set(s.group.clone());
         self.country.set(s.country.clone());
         self.min_smp.set(s.min_smp);
+        self.sources.set(s.sources.clone());
         self.km.set(s.km);
         self.whole_country.set(s.whole_country);
         self.rec_sort.set(s.rec_sort());

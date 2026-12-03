@@ -121,6 +121,9 @@ pub(super) struct SavedSearch {
     pub country: Option<String>,
     #[serde(default)]
     pub min_smp: Option<u32>,
+    /// The Source filter's sources (`xc`, `inat`, ...); empty for every source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
     pub near: SavedNear,
     #[serde(default = "default_km")]
     pub km: u32,
@@ -167,6 +170,7 @@ impl SavedSearch {
         if s.rec_sort.as_deref().map(RecSort::from_param) == Some(RecSort::Default) {
             s.rec_sort = None;
         }
+        s.sources.sort_by_key(|k| super::model::source_rank(k));
         s
     }
 
@@ -253,6 +257,15 @@ impl SavedSearch {
         parts.extend(near);
         if let Some(r) = self.min_smp {
             parts.push(rate_label(r));
+        }
+        if !self.sources.is_empty() {
+            let mut keys: Vec<&String> = self.sources.iter().collect();
+            keys.sort_by_key(|k| super::model::source_rank(k));
+            let names: Vec<&str> = keys
+                .into_iter()
+                .map(|k| crate::search_client::source_label(k))
+                .collect();
+            parts.push(names.join(", "));
         }
         let near = self.has_distance();
         let sort = self.rec_sort().resolved(near);
@@ -411,6 +424,7 @@ mod tests {
             group: None,
             country: None,
             min_smp: None,
+            sources: Vec::new(),
             near,
             km: DEFAULT_KM,
             whole_country: false,
@@ -438,8 +452,9 @@ mod tests {
             query: "pipistrelle".into(),
             group: Some("bats".into()),
             min_smp: Some(192_000),
+            sources: vec!["xc".into(), "rbins".into()],
             pick: SavedPick::Species { species: pip() },
-            rec_sort: Some("newest".into()),
+            rec_sort: Some("source_grade".into()),
             ..search(SavedNear::Map {
                 lat: -33.9,
                 lon: 151.2,
@@ -448,6 +463,10 @@ mod tests {
         let json = s.to_json();
         assert!(json.starts_with("{") && json.contains("\"v\":1"));
         assert_eq!(Saved::parse(&json), s);
+        // A search with every source saves no `sources`, as before the filter.
+        let mut all = Saved::default();
+        all.add_search(search(SavedNear::Anywhere));
+        assert!(!all.to_json().contains("sources"));
     }
 
     #[test]
@@ -590,6 +609,14 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(name(&search(SavedNear::Anywhere)), "All recordings");
+        assert_eq!(
+            name(&SavedSearch {
+                sources: vec!["inat".into(), "xc".into()],
+                rec_sort: Some("source_grade".into()),
+                ..search(SavedNear::Anywhere)
+            }),
+            "Xeno-canto, iNaturalist \u{b7} By source, then grade"
+        );
         assert_eq!(
             name(&SavedSearch {
                 query: " pipistrelle ".into(),

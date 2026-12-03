@@ -55,6 +55,24 @@ pub(super) const MORE_FAILED: &str = "Couldn't load more: {reason}";
 pub(super) const TRY_AGAIN: &str = "Try again";
 pub(super) const RATE_LABEL: &str = "Sample rate";
 pub(super) const RATE_ANY: &str = "Any";
+/// The Source filter: its label, and its value (and first entry) with every source.
+pub(super) const SOURCE_LABEL: &str = "Source";
+pub(super) const ALL_SOURCES: &str = "All sources";
+
+/// The Source filter's value with some of the sources listed chosen: "2 of 5 sources".
+pub(super) fn sources_chosen(n: usize, of: usize) -> String {
+    format!("{n} of {of} sources")
+}
+
+/// The two quality orders, in the menu of the Quality heading. The first is the
+/// default: one order over every source, from the source's grade and the search
+/// server's own checks of the audio (`best` on the server). The second groups the
+/// recordings by source, each by its own grade (`source_grade`).
+pub(super) const SORT_BEST: &str = "Best quality first";
+pub(super) const SORT_BEST_NOTE: &str = "Grade plus audio checks";
+pub(super) const SORT_SOURCE_GRADE: &str = "By source, then grade";
+/// The Quality heading's tooltip, when it opens that menu.
+pub(super) const QUALITY_SORT_TIP: &str = "Sort: best quality first, or by source and grade";
 /// A sample-rate menu entry: "96 kHz or more".
 pub(super) const RATE_OPTION: &str = "{khz} kHz or more";
 /// Under the recordings heading when the sample-rate filter is on.
@@ -428,6 +446,7 @@ pub(super) fn review_measure(list: AdminList, h: &AdminItem) -> String {
 pub(super) fn sort_name(sort: RecSort) -> &'static str {
     match sort {
         RecSort::Default | RecSort::Best => "Best quality first",
+        RecSort::SourceGrade => SORT_SOURCE_GRADE,
         RecSort::Nearest => "Nearest first",
         RecSort::Newest => "Newest first",
         RecSort::Oldest => "Oldest first",
@@ -591,6 +610,7 @@ pub(super) fn rate_label(min_smp: u32) -> String {
 pub(super) fn sort_tip(sort: RecSort) -> &'static str {
     match sort {
         RecSort::Default | RecSort::Best => "Sort: best quality first",
+        RecSort::SourceGrade => "Sort: by source, then grade",
         RecSort::Nearest => "Sort: nearest first",
         RecSort::Newest => "Sort: newest first",
         RecSort::Oldest => "Sort: oldest first",

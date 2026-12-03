@@ -3,8 +3,9 @@ import { test, expect, Page, Route } from "@playwright/test";
 /**
  * Find recordings dialog against a stubbed `/search/*` server: the Soundscapes and All
  * recordings rows, lists that load their next page as they scroll, sorting by column
- * heading, the sample-rate filter, an older server that takes neither `sort` nor
- * `min_smp`, and a server that cannot be reached.
+ * heading, the two quality orders of the Quality heading, the sample-rate and Source
+ * filters, older servers that take neither `sort` nor `min_smp`, or no `sources`, and a
+ * server that cannot be reached.
  */
 
 type Seen = { species: URL[]; recordings: URL[]; facets: URL[] };
@@ -160,12 +161,13 @@ function serveAudio(route: Route, body: Buffer, contentType = "audio/wav") {
 
 /**
  * Serves species in pages of 100 and recordings in pages of 50 (cursors are offsets).
- * `modern` servers list `rates` in their facets; `failSecondRecordingsPage` fails the
- * first request for the second page of recordings.
+ * `modern` servers list `rates` in their facets; `sources` servers also list `sorts`
+ * with `source_grade`, take the `sources` filter and have three sources;
+ * `failSecondRecordingsPage` fails the first request for the second page of recordings.
  */
 async function stubSearch(
   page: Page,
-  opts: { modern: boolean; failSecondRecordingsPage?: boolean },
+  opts: { modern: boolean; sources?: boolean; failSecondRecordingsPage?: boolean },
 ): Promise<Seen> {
   const seen: Seen = { species: [], recordings: [], facets: [] };
   let failed = false;
@@ -173,6 +175,12 @@ async function stubSearch(
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (!opts.modern && (url.searchParams.has("sort") || url.searchParams.has("min_smp"))) {
+      return json(route, { error: "Unknown parameter" }, 400);
+    }
+    if (
+      !opts.sources &&
+      (url.searchParams.has("sources") || url.searchParams.get("sort") === "source_grade")
+    ) {
       return json(route, { error: "Unknown parameter" }, 400);
     }
     if (path.endsWith("/search/facets")) {
@@ -184,7 +192,28 @@ async function stubSearch(
           { cc: "AU", name: "Australia", n: 41200, species: 90 },
           { cc: "GB", name: "United Kingdom", n: 5000, species: SPECIES_TOTAL },
         ].filter((c) => !url.searchParams.has("near") || c.cc === "GB"),
-        sources: [{ source: "xc", n: 5000 }],
+        sources: opts.sources
+          ? [
+              { source: "inat", n: 1200 },
+              { source: "rbins", n: 40 },
+              { source: "xc", n: 5000 },
+            ]
+          : [{ source: "xc", n: 5000 }],
+        ...(opts.sources
+          ? {
+              sorts: [
+                "best",
+                "source_grade",
+                "nearest",
+                "newest",
+                "oldest",
+                "longest",
+                "shortest",
+                "rate_high",
+                "rate_low",
+              ],
+            }
+          : {}),
         ...(opts.modern
           ? {
               rates: [
@@ -902,6 +931,114 @@ test.describe("Find recordings", () => {
     for (const u of [...seen.species, ...seen.recordings, ...seen.facets]) {
       expect(u.searchParams.has("sort")).toBe(false);
       expect(u.searchParams.has("min_smp")).toBe(false);
+    }
+    await expect(page.locator(".xc-error")).toHaveCount(0);
+  });
+
+  test("the Quality heading offers two quality orders", async ({ page }) => {
+    const seen = await stubSearch(page, { modern: true, sources: true });
+    await openDialog(page);
+    await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    const quality = page.locator(".find-rec-head .find-quality-btn");
+    await expect(quality).toHaveClass(/active/);
+
+    await quality.click();
+    const menu = page.locator(".find-quality-menu");
+    await expect(menu.locator("[role=menuitemradio]")).toHaveText([
+      "Best quality firstGrade plus audio checks",
+      "By source, then grade",
+    ]);
+    await expect(menu.locator("[aria-checked=true]")).toHaveText(/Best quality first/);
+    // The menu is drawn above the dialog: the point at its middle is in the menu.
+    const onTop = await menu.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!hit && el.contains(hit);
+    });
+    expect(onTop).toBe(true);
+    await menu.locator("[role=menuitemradio]", { hasText: "By source, then grade" }).click();
+    await expect(menu).toHaveCount(0);
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sort")).toBe("source_grade");
+    await expect(quality).toHaveClass(/active/);
+    // The Source heading is lit too, so the closed headings show this order.
+    await expect(page.locator(".find-rec-head .find-head-sorted")).toHaveText(/Source/);
+
+    // Another column, then the default order again (sent without `sort`).
+    await page.locator(".find-rec-head .find-sort", { hasText: "Date" }).click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sort")).toBe("newest");
+    await expect(quality).not.toHaveClass(/active/);
+    await expect(page.locator(".find-rec-head .find-head-sorted")).toHaveCount(0);
+    await quality.click();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator(".find-modal")).toBeVisible();
+    await quality.click();
+    await menu.locator("[role=menuitemradio]", { hasText: "Best quality first" }).click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.has("sort")).toBe(false);
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+  });
+
+  test("the Source filter is sent with every request and kept in a saved search", async ({
+    page,
+  }) => {
+    const seen = await stubSearch(page, { modern: true, sources: true });
+    await openDialog(page);
+    await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    const button = page.locator(".find-source-select");
+    await expect(button).toHaveText(/All sources/);
+
+    await button.click();
+    const menu = page.locator(".find-source-menu");
+    await expect(menu.locator(".find-source-opt")).toHaveText([
+      "All sources6,240",
+      "Xeno-canto5,000",
+      "iNaturalist1,200",
+      "RBINS40",
+    ]);
+    await expect(menu.locator("input:checked")).toHaveCount(4);
+    await menu.locator(".find-source-opt", { hasText: "iNaturalist" }).click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
+    await expect.poll(() => seen.species.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
+    await expect.poll(() => seen.facets.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
+    await expect(button).toHaveText(/2 of 3 sources/);
+    await expect(menu.locator("input:checked")).toHaveCount(2);
+    await menu.locator(".find-source-opt", { hasText: "RBINS" }).click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc");
+    await expect(button).toHaveText(/Xeno-canto/);
+    // A press outside closes the list.
+    await page.locator(".find-modal .xc-modal-title").click();
+    await expect(menu).toHaveCount(0);
+
+    // Saved, set back to every source, applied again.
+    await page.locator(".find-save-search").click();
+    const saved = page.locator(".find-saved-row");
+    await expect(saved).toHaveText("Xeno-canto");
+    await button.click();
+    await menu.locator(".find-source-opt", { hasText: "All sources" }).click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.has("sources")).toBe(false);
+    await expect(button).toHaveText(/All sources/);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator(".find-modal")).toBeVisible();
+    await saved.click();
+    await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc");
+    await expect(button).toHaveText(/Xeno-canto/);
+  });
+
+  test("a server without the source-grade order gets no sources", async ({ page }) => {
+    const seen = await stubSearch(page, { modern: true });
+    await openDialog(page);
+    await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    await expect(page.locator(".find-source-select")).toHaveCount(0);
+    await expect(page.locator(".find-quality-btn")).toHaveCount(0);
+    await expect(page.locator(".find-rec-head .find-sort", { hasText: "Quality" })).toHaveClass(
+      /active/,
+    );
+    for (const u of [...seen.species, ...seen.recordings, ...seen.facets]) {
+      expect(u.searchParams.has("sources")).toBe(false);
     }
     await expect(page.locator(".xc-error")).toHaveCount(0);
   });

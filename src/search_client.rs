@@ -59,6 +59,10 @@ pub struct Filter {
     /// to a server whose facets list `rates` (see [`Facets::supports_sorting`]); older
     /// servers reject the parameter.
     pub min_smp: Option<u32>,
+    /// Only these sources (`xc`, `inat`, ...); empty for every source. Sent only to a
+    /// server whose facets list the `source_grade` sort (see
+    /// [`Facets::supports_sources`]); older servers reject the parameter.
+    pub sources: Vec<String>,
 }
 
 impl Filter {
@@ -76,6 +80,9 @@ impl Filter {
         if let Some(r) = self.min_smp {
             push(url, "min_smp", &r.to_string());
         }
+        if !self.sources.is_empty() {
+            push(url, "sources", &self.sources.join(","));
+        }
     }
 }
 
@@ -85,8 +92,12 @@ impl Filter {
 pub enum RecSort {
     #[default]
     Default,
-    /// Quality, then newest (the server's `ord`).
+    /// One order over every source: the source's grade plus the server's measured
+    /// tier, then newest (the server's `ord`).
     Best,
+    /// By source (Xeno-canto first), then the source's own grade, then newest. Only
+    /// servers whose facets list `source_grade` take it.
+    SourceGrade,
     Nearest,
     Newest,
     Oldest,
@@ -103,6 +114,7 @@ impl RecSort {
         match self {
             RecSort::Default => None,
             RecSort::Best => Some("best"),
+            RecSort::SourceGrade => Some("source_grade"),
             RecSort::Nearest => Some("nearest"),
             RecSort::Newest => Some("newest"),
             RecSort::Oldest => Some("oldest"),
@@ -117,6 +129,7 @@ impl RecSort {
     pub fn from_param(p: &str) -> RecSort {
         [
             RecSort::Best,
+            RecSort::SourceGrade,
             RecSort::Nearest,
             RecSort::Newest,
             RecSort::Oldest,
@@ -437,6 +450,10 @@ pub struct Facets {
     /// Absent from servers without the sample-rate filter and sorting.
     #[serde(default)]
     pub rates: Option<Vec<RateCount>>,
+    /// The `sort` values `/search/recordings` takes. Absent from servers before the
+    /// source-grade order and the `sources` filter.
+    #[serde(default)]
+    pub sorts: Option<Vec<String>>,
     #[serde(default)]
     pub status: BTreeMap<String, String>,
 }
@@ -445,6 +462,13 @@ impl Facets {
     /// Whether the server takes `min_smp` and `sort`.
     pub fn supports_sorting(&self) -> bool {
         self.rates.is_some()
+    }
+
+    /// Whether the server takes the `source_grade` sort and the `sources` filter.
+    pub fn supports_sources(&self) -> bool {
+        self.sorts
+            .as_ref()
+            .is_some_and(|s| s.iter().any(|x| x == "source_grade"))
     }
 }
 
@@ -870,8 +894,14 @@ mod tests {
         )
         .unwrap();
         assert!(facets.supports_sorting());
+        assert!(!facets.supports_sources());
         let old: Facets = serde_json::from_str(r#"{"groups":[],"status":{}}"#).unwrap();
         assert!(!old.supports_sorting());
+        let new: Facets = serde_json::from_str(
+            r#"{"groups":[],"rates":[],"sorts":["best","source_grade","newest"],"status":{}}"#,
+        )
+        .unwrap();
+        assert!(new.supports_sources());
 
         let recs: RecordingsPage = serde_json::from_str(
             r#"{"total":1,"total_exact":true,"by_source":{"xc":1},"cursor":null,"truncated":false,"items":[{"id":"xc:928094","source":"xc","gen":"Pipistrellus","sp":"pipistrellus","en":"Common Pipistrelle","cc":"GB","country":"United Kingdom","place":"Kew","lat":51.48,"lon":-0.29,"km":12.3,"smp":384000,"len_s":9.6,"date":"2024-06-01","recordist":"A","licence":"x","attribution":null,"quality":"A","demo":false,"time_expansion":null,"page_url":"p","audio_url":"a","audio_via":"xc"}],"status":{"xc":"ready"}}"#,
@@ -963,6 +993,13 @@ mod tests {
         // A server older than the route.
         assert_eq!(parse_admin_quality(404, "Not Found"), Ok(None));
         assert_eq!(parse_admin_quality(403, ""), Err(AdminError::NotAdmin));
+    }
+
+    #[test]
+    fn source_grade_round_trips() {
+        assert_eq!(RecSort::SourceGrade.param(), Some("source_grade"));
+        assert_eq!(RecSort::from_param("source_grade"), RecSort::SourceGrade);
+        assert_eq!(RecSort::SourceGrade.resolved(true), RecSort::SourceGrade);
     }
 
     #[test]
