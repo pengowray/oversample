@@ -94,7 +94,7 @@ async function loadRow(page: Page, detail: string) {
   await stubSearch(page);
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
   await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
   await expect(page.locator(".find-rec-detail")).toHaveText([
     "Recordist 1 · CC BY-NC",

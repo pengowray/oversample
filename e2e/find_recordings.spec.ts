@@ -277,7 +277,7 @@ function menus(page: Page) {
 async function openDialog(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  const open = page.locator("button.add-files-btn", { hasText: "Find recordings" });
+  const open = page.locator("button.add-files-btn", { hasText: "Recordings library" });
   await expect(open).toBeVisible({ timeout: 15_000 });
   await open.click();
   await expect(page.locator(".find-modal")).toBeVisible();
@@ -589,7 +589,7 @@ test.describe("Find recordings", () => {
       if (reload) await openDialog(page);
       else {
         await page.locator(".find-modal .xc-modal-close").click();
-        await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+        await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
       }
       await expect(species.locator(".find-list-subhead", { hasText: "Favourite species" })).toBeVisible();
       const fav = species

@@ -440,7 +440,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
             // sign-in, so the group sits under Google Drive.
             {move || state.drive.search_admin().get().then(|| view! {
                 <div class="setting-group find-admin-settings">
-                    <div class="setting-group-title">"Find recordings"</div>
+                    <div class="setting-group-title">"Recordings library"</div>
                     <label class="setting-row">
                         <span class="setting-label">"Admin tools"</span>
                         <input

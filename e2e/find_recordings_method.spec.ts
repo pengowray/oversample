@@ -108,7 +108,7 @@ async function setup(page: Page, admin: boolean): Promise<string[]> {
     return json(route, { error: "not stubbed" }, 404);
   });
   await page.goto("/");
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click({ timeout: 30_000 });
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await expect(page.locator(".find-modal")).toBeVisible();
   await page.locator(".find-species-row", { hasText: "Common Pipistrelle" }).click();
   await expect(page.locator(".find-rec-row")).toHaveCount(items.length);

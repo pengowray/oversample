@@ -829,7 +829,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                 <button
                                     class="upload-btn add-files-btn"
                                     on:click=move |_| state.dialogs.find_recordings_open().set(true)
-                                >"Find recordings"</button>
+                                >"Recordings library"</button>
                             </div>
                         </div>
                     }.into_any()

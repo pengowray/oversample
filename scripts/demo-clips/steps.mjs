@@ -78,7 +78,7 @@ export async function hideFiles(d, { quick = false } = {}) {
 export async function openFromSearch(d, rec) {
     const { page } = d;
     await d.caption(TEXT.open);
-    const find = page.getByRole('button', { name: 'Find recordings' });
+    const find = page.getByRole('button', { name: 'Recordings library' });
     // On phones it is in the Files panel, which starts closed.
     if (!(await find.isVisible())) await d.click('.toolbar-sidebar-tab-left', { ms: 700, after: 600 });
     await d.click(find, { ms: 800 });

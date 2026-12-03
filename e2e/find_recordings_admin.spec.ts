@@ -112,7 +112,7 @@ async function setup(page: Page, review: boolean, dismiss = true, quality = true
     return json(route, { error: "not stubbed" }, 404);
   });
   await page.goto("/");
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click({ timeout: 30_000 });
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await expect(page.locator(".find-modal")).toBeVisible();
   return qualityAsked;
 }
@@ -294,7 +294,7 @@ test("no quality request for a signed-out user", async ({ page }) => {
     return json(route, { error: "not stubbed" }, 404);
   });
   await page.goto("/");
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click({ timeout: 30_000 });
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
   await expect(page.locator(".find-rec-row")).toHaveCount(2);
   await page.waitForTimeout(1000);
@@ -313,7 +313,7 @@ test.describe("the Admin tools setting", () => {
 
   async function openFind(page: Page) {
     await page.locator(".sidebar-tabs .sidebar-header-label", { hasText: "Files" }).click();
-    await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+    await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
     await expect(page.locator(".find-modal")).toBeVisible();
   }
 

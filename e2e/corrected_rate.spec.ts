@@ -250,7 +250,7 @@ test.describe("a correction from Find recordings", () => {
     });
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-    await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+    await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
     await page.locator(".find-fixed-row", { hasText: "All recordings" }).click();
     await page.locator(".find-rec-row .find-rec-load").click();
     await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toHaveText("384kHz", {
@@ -272,7 +272,7 @@ test.describe("a correction from Find recordings", () => {
     await expect(row(page, "Sample rate")).toHaveText("38.4 kHz");
     await expect(page.locator(`${TE_NOTE} > div`)).toHaveText([
       "Correction for ×10 time expansion removed. This choice is saved in the recording's .batm file. " +
-        "Time expansion in the Find recordings result: ×10.",
+        "Time expansion in the Recordings library entry: ×10.",
     ]);
     await expect(page.locator(MARK)).toHaveCount(0);
     expect((await snap(page)).duration).toBeCloseTo(1, 9);

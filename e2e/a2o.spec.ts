@@ -304,9 +304,9 @@ test.describe("A2O links", () => {
     test.setTimeout(120_000);
     const clips = await mockA2o(page, false);
     await page.goto("/");
-    await page.getByRole("button", { name: "Find recordings" }).first().click();
+    await page.getByRole("button", { name: "Recordings library" }).first().click();
     await page
-      .getByPlaceholder(/A2O link/)
+      .locator("input.find-search")
       .fill(`${SEARCH}/audio_recordings/download/flac/55743?start_offset=4035&end_offset=4040`);
     await page.getByRole("button", { name: "Load A2O clip" }).click();
     await expect
@@ -315,12 +315,12 @@ test.describe("A2O links", () => {
     expect(clips).toEqual(["4035-4040"]);
 
     // The same link again opens nothing new: the clip is already open.
-    await page.getByRole("button", { name: "Find recordings" }).first().click();
+    await page.getByRole("button", { name: "Recordings library" }).first().click();
     await page
-      .getByPlaceholder(/A2O link/)
+      .locator("input.find-search")
       .fill(`${SEARCH}/audio_recordings/download/flac/55743?start_offset=4035&end_offset=4040`);
     await page.getByRole("button", { name: "Load A2O clip" }).click();
-    await expect(page.getByPlaceholder(/A2O link/)).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.locator("input.find-search")).toHaveCount(0, { timeout: 30_000 });
     expect(clips).toEqual(["4035-4040"]);
     await expect(page.locator(".file-item")).toHaveCount(1);
 

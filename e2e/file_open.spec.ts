@@ -143,7 +143,7 @@ async function stubXc(page: Page) {
 }
 
 async function loadXc(page: Page, id: number, waitName = true) {
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
   await expect(page.locator(".find-modal")).toBeVisible();
   await page.locator(".find-modal input").first().fill(`XC${id}`);
   await page.locator(".find-link-row").click();

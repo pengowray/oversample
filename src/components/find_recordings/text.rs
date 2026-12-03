@@ -8,7 +8,7 @@ use crate::search_client::{
 
 use super::load::{LoadStage, LoadStatus};
 
-pub(super) const TITLE: &str = "Find recordings";
+pub(super) const TITLE: &str = "Recordings library";
 pub(super) const SEARCH_PLACEHOLDER: &str =
     "Species name in any language, or a link to a recording";
 /// The search box's tooltip: the sites whose links it takes.

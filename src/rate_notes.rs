@@ -200,14 +200,14 @@ pub enum StatedIn {
 
 impl StatedIn {
     /// The words after "Time expansion" in the note: "in the file's GUANO
-    /// metadata", "on Wikimedia Commons", "in the Find recordings result".
+    /// metadata", "on Wikimedia Commons", "in the Recordings library entry".
     fn phrase(&self) -> String {
         match self {
             StatedIn::Guano => "in the file's GUANO metadata".to_string(),
             StatedIn::WildlifeAcoustics => "in the file's Wildlife Acoustics metadata".to_string(),
             StatedIn::FileMetadata => "in the file's metadata".to_string(),
             StatedIn::Site(name) => format!("on {name}"),
-            StatedIn::FindRecordings => "in the Find recordings result".to_string(),
+            StatedIn::FindRecordings => "in the Recordings library entry".to_string(),
         }
     }
 }
@@ -1005,7 +1005,7 @@ mod tests {
                 StatedIn::Site("Wikimedia Commons".into()),
                 "on Wikimedia Commons",
             ),
-            (StatedIn::FindRecordings, "in the Find recordings result"),
+            (StatedIn::FindRecordings, "in the Recordings library entry"),
         ] {
             let o = opened(stated_in);
             assert_eq!(

@@ -199,7 +199,7 @@ async function stubXc(page: Page) {
 async function loadFromFind(page: Page, id: number) {
   const files = page.locator(".file-item", { hasText: `XC${id}` });
   const before = await files.count();
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
   await expect(page.locator(".find-modal")).toBeVisible();
   await page.locator(".find-modal input").first().fill(`XC${id}`);
   await page.locator(".find-link-row").click();
@@ -329,7 +329,7 @@ test.describe("Saved annotations on a Xeno-canto recording with its own annotati
       await held;
       return r.fulfill({ status: 200, contentType: "audio/wav", headers: { "access-control-allow-origin": "*" }, body: noiseWav(96_000, 8, 111) });
     });
-    await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+    await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
     await page.locator(".find-modal input").first().fill("XC111");
     await page.locator(".find-link-row").click();
     await page.keyboard.press("Escape");
@@ -349,7 +349,7 @@ test.describe("Saved annotations on a Xeno-canto recording with its own annotati
 
 /** Opens XC`id` from the search results of the Xeno-canto browser. */
 async function loadFromBrowser(page: Page, id: number) {
-  await page.locator("button.add-files-btn", { hasText: "Find recordings" }).click();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
   await expect(page.locator(".find-modal")).toBeVisible();
   await page.locator(".find-modal button", { hasText: "Explore Xeno-canto" }).first().click();
   await expect(page.locator(".xc-modal")).toBeVisible();
