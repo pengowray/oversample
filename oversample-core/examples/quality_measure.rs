@@ -1275,43 +1275,27 @@ mod method {
         if lo > hi {
             return (0, frame_ms);
         }
-        // A full-scale sine's power in its peak bin.
-        let full = (n as f64 / 4.0).powi(2);
-        // Levels in whole dB, offset so that 0 is -200 dB or less.
-        let width = hi - lo + 1;
-        let mut q = vec![0u8; frames * width];
-        let mut hist = vec![[0u32; 256]; width];
-        for f in 0..frames {
-            for i in 0..width {
-                let p = s[f * nb + lo + i] as f64 / full;
-                let d = if p > 0.0 { 10.0 * p.log10() } else { -300.0 };
-                let v = (d.round() + 200.0).clamp(0.0, 255.0) as u8;
-                q[f * width + i] = v;
-                hist[i][v as usize] += 1;
-            }
-        }
-        // Each bin's 25th percentile, to the nearest dB.
-        let rank = frames / 4;
-        let floor: Vec<i32> = hist
-            .iter()
-            .map(|h| {
-                let mut seen = 0usize;
-                for (v, &c) in h.iter().enumerate() {
-                    seen += c as usize;
-                    if seen > rank {
-                        return v as i32;
-                    }
+        // Least power that counts: US_MIN_DB relative to a full-scale sine's
+        // power in its peak bin.
+        let least = ((n as f64 / 4.0).powi(2) * 10f64.powf(US_MIN_DB as f64 / 10.0)) as f32;
+        let rise = 10f32.powf(US_RISE_DB as f32 / 10.0);
+        // Each bin's 25th percentile (the lower rank).
+        let mut col = vec![0f32; frames];
+        let need: Vec<f32> = (lo..=hi)
+            .map(|b| {
+                for (f, c) in col.iter_mut().enumerate() {
+                    *c = s[f * nb + b];
                 }
-                255
+                let (_, q, _) = col.select_nth_unstable_by(frames / 4, |a, b| a.total_cmp(b));
+                (*q * rise).max(least)
             })
             .collect();
-        let min_level = 200 + US_MIN_DB;
         let hits = (0..frames)
             .filter(|&f| {
-                (0..width).any(|i| {
-                    let v = q[f * width + i] as i32;
-                    v >= min_level && v >= floor[i] + US_RISE_DB
-                })
+                s[f * nb + lo..=f * nb + hi]
+                    .iter()
+                    .zip(&need)
+                    .any(|(p, t)| p >= t)
             })
             .count();
         (hits, frame_ms)
