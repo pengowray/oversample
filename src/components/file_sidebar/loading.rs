@@ -454,11 +454,7 @@ pub(crate) async fn load_named_bytes_id(
     };
 
     let total_len = audio.source.total_samples() as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     let placeholder_spec = SpectrogramData {
         columns: Arc::new(Vec::new()),

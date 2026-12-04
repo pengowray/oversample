@@ -1,3 +1,4 @@
+use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples};
 use crate::audio::source::InMemorySource;
 use crate::audio::wav_encoder::try_tauri_save;
@@ -747,7 +748,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
 
     // Initialize waterfall synchronously so the renderer sees it immediately
     // (before any async yield that could allow a spectrogram draw)
-    live_waterfall::create(fft_size, hop_size, sample_rate);
+    live_waterfall::create(fft_size, hop_size, sample_rate, state.is_mobile_platform);
 
     // Pin to the live file's STABLE id, not its current index. Closing another
     // file shifts this file's index, so the loop re-resolves the index each
@@ -785,6 +786,11 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
         // gap (mode toggled off then on) forces a rebuild+warm.
         let mut reso_fast: Option<(ResoKey, StreamingResonators)> = None;
         let mut fast_fed_last = false;
+        // Kept columns still to be computed again after a change of FFT
+        // size (see `live_recompute`).
+        let mut recompute: Option<Recompute> = None;
+        // Time spent on it per tick, at most.
+        const RECOMPUTE_BUDGET_MS: f64 = 12.0;
 
         loop {
             let p = js_sys::Promise::new(&mut |resolve, _| {
@@ -833,20 +839,49 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // `margin_cols(512, hop) - 1` hops older than the newest plain
             // one. Column k is drawn over samples k * hop_size .. (k + 1) *
             // hop_size either way, so a change of FFT Size or view
-            // mid-session neither skips nor repeats a column; the waterfall
-            // clears the columns it holds when their number of rows changes.
+            // mid-session neither skips nor repeats a column. When the number
+            // of rows changes, the waterfall resamples the columns it holds to
+            // the new count, and `recompute` then computes them again at the
+            // new size where the buffer still holds their audio. When the new
+            // view is Resonators, the columns are only resampled.
             //
             // The FFT columns' windows are centred on their columns
-            // (`fft::compute_centred_stft_columns`). The column count is the
-            // same as with windows starting at k * hop_size, so the newest
-            // column's window ends at least half a window less half a hop
-            // before the newest sample, and buffer trims (seconds of audio kept) never
-            // remove samples a new column reads. The Resonators view and its
+            // (`fft::compute_centred_stft_columns`). This loop counts whole
+            // frames (`total_possible_cols` below), not the display count
+            // that reaches the last sample (`fft::display_column_count`), so
+            // the newest column's window ends at least half a window less
+            // half a hop before the newest sample, no column is drawn before
+            // all its samples have arrived, and buffer trims (seconds of
+            // audio kept) never remove samples a new column reads. A stopped
+            // recording is drawn again from its file with the display count,
+            // to its end (`finalize_recording`). The Resonators view and its
             // FFT gates are not changed.
             let dual = state.spect.fft_mode().get_untracked().is_two_size()
                 && state.viewmode.main_view().get_untracked() != MainView::Resonators;
             let dual_short = two_size::short_size_for_hop(hop_size);
-            live_waterfall::set_fft_size(if dual { two_size::LONG } else { fft_size });
+            if let Some(change) =
+                live_waterfall::set_fft_size(if dual { two_size::LONG } else { fft_size })
+            {
+                let resonators = state.viewmode.main_view().get_untracked() == MainView::Resonators;
+                // Waterfall column = buffer column + col_base. If they do not
+                // match, the columns cannot be placed, so keep them resampled.
+                let aligned = change.end == col_base + last_processed_col;
+                if !aligned {
+                    log::warn!(
+                        "Live view: {} columns shown but {} computed; not computing them again",
+                        change.end,
+                        col_base + last_processed_col
+                    );
+                }
+                recompute = (aligned && !resonators).then(|| {
+                    let kind = if dual {
+                        ColumnKind::TwoSize { short: dual_short }
+                    } else {
+                        ColumnKind::Plain { fft_size }
+                    };
+                    Recompute::new(change, kind)
+                });
+            }
 
             // Compute new FFT columns from the live buffer
             let (any_update, peak_normalized) =
@@ -1221,6 +1256,32 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // trim, so this is exact across trims.
             crate::audio::mic_backend::set_live_ring_base(col_base as u64 * hop_size as u64);
 
+            // Compute kept columns again after a change of FFT size, after
+            // the trim so the buffer and `col_base` agree.
+            let mut recomputed = false;
+            if let Some(job) = recompute.as_mut() {
+                let step = with_live_samples(is_tauri, |samples| {
+                    job.step(
+                        samples,
+                        col_base,
+                        sample_rate,
+                        hop_size,
+                        || perf.as_ref().map(|p| p.now()),
+                        RECOMPUTE_BUDGET_MS,
+                    )
+                });
+                recomputed = step.replaced;
+                if !step.pending {
+                    recompute = None;
+                }
+            }
+            if recomputed && !any_update {
+                state
+                    .viewmode
+                    .tile_ready_signal()
+                    .update(|n| *n = n.wrapping_add(1));
+            }
+
             if any_update {
                 state.mic.peak_level().set(peak_normalized);
                 let total_cols = live_waterfall::total_columns();
@@ -1503,11 +1564,7 @@ fn update_or_create_file(
         .fft_mode()
         .get_untracked()
         .fft_for_lod(tile_cache::LOD_BASELINE);
-    let placeholder_total_cols = if audio.samples.len() >= baseline_fft {
-        (audio.samples.len() - baseline_fft) / 512 + 1
-    } else {
-        0
-    };
+    let placeholder_total_cols = crate::dsp::fft::display_column_count(audio.samples.len(), 512);
     let placeholder_spec = SpectrogramData {
         columns: Vec::new().into(),
         total_columns: placeholder_total_cols,
@@ -2272,11 +2329,7 @@ async fn finalize_streaming_tauri_recording(
         .get_untracked()
         .fft_for_lod(tile_cache::LOD_BASELINE);
     let total_len = header.total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     // Rename the live entry to match the on-disk filename, wire up the file
     // handle, and install the full-length (empty) spectrogram metadata so the
@@ -2423,11 +2476,7 @@ pub(crate) fn spawn_spectrogram_computation(
         const HOP_SIZE: usize = 512;
         const CHUNK_COLS: usize = 32;
 
-        let total_cols = if audio.samples.len() >= fft_size {
-            (audio.samples.len() - fft_size) / HOP_SIZE + 1
-        } else {
-            0
-        };
+        let total_cols = crate::dsp::fft::display_column_count(audio.samples.len(), HOP_SIZE);
 
         use crate::canvas::spectral_store;
         use crate::canvas::tile_cache::{self, TILE_COLS};

@@ -65,16 +65,12 @@ pub(super) struct NewStreamingFile {
 /// Mirrors the `HOP_SIZE` used in the per-format setup paths.
 const STREAM_HOP_SIZE: usize = 512;
 
-/// Number of STFT columns for `total_frames` at the given FFT size
-/// (Hann window, hop = [`STREAM_HOP_SIZE`]). Used by the post-decode
-/// reconciliation so its width math matches the setup paths exactly.
-fn streaming_total_cols(total_frames: u64, fft_size: usize) -> usize {
-    let total_len = total_frames as usize;
-    if total_len >= fft_size {
-        (total_len - fft_size) / STREAM_HOP_SIZE + 1
-    } else {
-        0
-    }
+/// Number of display columns for `total_frames` (hop = [`STREAM_HOP_SIZE`],
+/// one column per hop up to the last sample, whatever the FFT size). Used by
+/// the post-decode reconciliation so its width math matches the setup paths
+/// exactly.
+fn streaming_total_cols(total_frames: u64) -> usize {
+    crate::dsp::fft::display_column_count(total_frames as usize, STREAM_HOP_SIZE)
 }
 
 /// After a streaming MP3/OGG background decode finishes, `real_total` is the
@@ -92,12 +88,11 @@ fn reconcile_streaming_length(
     let Some(file_index) = state.file_idx_for_id(expected_id) else {
         return;
     };
-    // FFT size the spectrogram was built with (recover from the store so the
-    // width formula matches the setup path's).
-    let Some(fft_size) = crate::canvas::spectral_store::fft_size(file_index) else {
+    // Only files with a spectral store (set up by the setup paths).
+    if crate::canvas::spectral_store::fft_size(file_index).is_none() {
         return;
-    };
-    let real_cols = streaming_total_cols(real_total, fft_size);
+    }
+    let real_cols = streaming_total_cols(real_total);
     let real_duration = real_total as f64 / sample_rate.max(1) as f64;
 
     let changed = state.library.files().with_untracked(|files| {
@@ -484,11 +479,7 @@ pub(super) async fn try_streaming_wav_handle(
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
     let total_len = total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),
@@ -767,11 +758,7 @@ pub(super) async fn try_streaming_flac_handle(
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
     let total_len = total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),
@@ -1134,11 +1121,7 @@ pub(super) async fn try_streaming_mp3_handle(
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
     let total_len = total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),
@@ -1530,11 +1513,7 @@ pub(super) async fn try_streaming_ogg_handle(
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
     let total_len = total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),
@@ -2231,11 +2210,7 @@ pub(super) async fn try_streaming_m4a_handle(
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
     let total_len = total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),

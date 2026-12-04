@@ -3,6 +3,10 @@
 //! hop and where the click is in the recording. Before the windows were
 //! centred, a click was drawn half a window early.
 //!
+//! There is a column for every hop that holds a sample, `ceil(len / hop)`,
+//! so a click in the last hop of the recording is drawn in the last column,
+//! and a recording shorter than the FFT still has columns.
+//!
 //! The tile tests run the same steps as `schedule_tile_lod` in the app's
 //! `src/canvas/tile_cache.rs` (a `DelayedRead`, display resampling, then the
 //! frame functions), without the async read and the XForm transform.
@@ -10,7 +14,8 @@
 use oversample_core::dsp::column_pool::pool_columns;
 use oversample_core::dsp::fft::{
     centre_lead, centre_lead_resampled, compute_centred_stft_columns, compute_stft_columns,
-    stft_column_count, DelayedRead,
+    display_column_count, display_frames_len, display_frames_len_resampled, stft_column_count,
+    DelayedRead,
 };
 use oversample_core::dsp::filters::{decimate, decimated_rate};
 use oversample_core::dsp::two_size::{
@@ -71,9 +76,10 @@ fn edge_reach(window: usize, hop: usize) -> usize {
 /// Clicks to try for a recording of `len` samples: in column 0 (inside the
 /// first half window where the window is longer than the hop), two in the
 /// middle (the first and last sample a column's window covers best), and two
-/// in the last column. Each is inside its own column's window.
+/// in the last column, where the recording has them. Each is inside its own
+/// column's window.
 fn click_places(len: usize, window: usize, hop: usize) -> Vec<usize> {
-    let total = stft_column_count(len, window, hop);
+    let total = display_column_count(len, hop);
     let half = edge_reach(window, hop);
     let in_col = |c: usize| [c * hop + hop / 2 - half, c * hop + hop / 2 + half - 1];
     let mut out = vec![hop / 2 - half.min(hop / 2).min(window / 4)];
@@ -91,15 +97,15 @@ fn plain_fft_click_is_in_its_own_column() {
             for t in click_places(len, fft, hop) {
                 let x = click(len, t);
                 let cols = compute_centred_stft_columns(&x, SR, fft, hop, 0, usize::MAX);
-                assert_eq!(cols.len(), stft_column_count(len, fft, hop));
+                assert_eq!(cols.len(), display_column_count(len, hop));
                 assert_eq!(
                     brightest(&cols),
                     t / hop,
                     "fft {fft}, hop {hop}, click at {t}"
                 );
-                // As many columns as frames starting at c * hop.
+                // The frame functions keep counting whole frames.
                 let old = compute_stft_columns(&x, SR, fft, hop, 0, usize::MAX);
-                assert_eq!(old.len(), cols.len());
+                assert_eq!(old.len(), stft_column_count(len, fft, hop));
             }
         }
     }
@@ -112,7 +118,7 @@ fn dual_fft_click_is_in_its_own_column() {
         let len = LONG + hop * 300 + 37;
         for t in click_places(len, LONG, hop) {
             let x = click(len, t);
-            let n = total_columns(len, hop);
+            let n = display_column_count(len, hop);
             let cols = compute_centred_two_size_columns(&x, SR, hop, short, 0, n);
             assert_eq!(cols.len(), n);
             // Zoomed in, close neighbours differ by less than the combining
@@ -172,8 +178,10 @@ fn centred_dual_columns_match_one_call_over_the_delayed_recording() {
             .map(|i| ((i * 7919) % 1000) as f32 / 1000.0 - 0.5)
             .collect();
         let lead = centre_lead(LONG, hop);
-        let delayed = oversample_core::dsp::fft::delayed_copy(&x, lead, 0, len);
-        let n = total_columns(len, hop);
+        let end = display_frames_len(len, LONG, hop);
+        let delayed = oversample_core::dsp::fft::delayed_copy(&x, lead, 0, end, end);
+        let n = display_column_count(len, hop);
+        assert_eq!(total_columns(delayed.len(), hop), n);
         let whole = compute_two_size_columns(&delayed, SR, hop, short_size_for_hop(hop), 0, n);
         for (first, count) in [(0, 30), (77, 40), (n - 25, 25)] {
             let part = compute_centred_two_size_columns(
@@ -292,8 +300,9 @@ fn tile_columns(
     let sample_start = col_start * config_hop - pre * step;
     let sample_len = TILE_COLS * config_hop + window * m + (pre + post) * step;
     let lead = centre_lead_resampled(window, h, m);
+    let end = display_frames_len_resampled(total, window, h, m);
     let (pad, align) = if xform_pad { (8192, 256) } else { (0, 1) };
-    let plan = DelayedRead::new(sample_start, sample_len, lead, total, pad, 0, align);
+    let plan = DelayedRead::new(sample_start, sample_len, lead, total, end, pad, 0, align);
     let (first, n) = plan.source_range();
     let read = &x[first as usize..first as usize + n];
     let buf = plan.assemble(read);
@@ -365,7 +374,7 @@ fn tile_path_click_is_in_its_own_column() {
             TileFft::Dual => LONG,
         };
         let len = 2 * TILE_COLS * config_hop + window + 999;
-        let total = stft_column_count(len, window, config_hop);
+        let total = display_column_count(len, config_hop);
         let mid = TILE_COLS + 3;
         let half = edge_reach(window, config_hop);
         let mut places = vec![
@@ -440,7 +449,7 @@ fn tile_path_matches_whole_recording_columns() {
     for (a, b) in whole.iter().zip(&tiles) {
         assert_eq!(a.magnitudes, b.magnitudes);
     }
-    let n = total_columns(len, config_hop);
+    let n = display_column_count(len, config_hop);
     let whole = compute_centred_two_size_columns(&x, SR, config_hop, 512, 0, n);
     let mut tiles = Vec::new();
     for tile in 0..n.div_ceil(TILE_COLS) {
@@ -490,19 +499,26 @@ fn resampled_tile_path_click_is_in_its_own_column() {
 fn delayed_read_counts_and_zeros() {
     // A read that starts before sample 0 and runs past the end.
     let x: Vec<f32> = (1..=100).map(|v| v as f32).collect();
-    let plan = DelayedRead::new(0, 120, 30, x.len(), 0, 0, 1);
+    let plan = DelayedRead::new(0, 120, 30, x.len(), 100, 0, 0, 1);
     assert_eq!(plan.buf_start, -30);
     assert_eq!(plan.source_range(), (0, 90));
     let (first, n) = plan.source_range();
     let buf = plan.assemble(&x[first as usize..first as usize + n]);
     let out = plan.extract(&buf);
-    // The delayed copy keeps the recording's length.
+    // The delayed copy is cut at `end`.
     assert_eq!(out.len(), 100);
     assert!(out[..30].iter().all(|&v| v == 0.0));
     assert_eq!(out[30], 1.0);
     assert_eq!(out[99], 70.0);
+    // Cut later, it holds the end of the recording, then zeros.
+    let plan = DelayedRead::new(0, 140, 30, x.len(), 135, 0, 0, 1);
+    let (first, n) = plan.source_range();
+    let out = plan.extract(&plan.assemble(&x[first as usize..first as usize + n]));
+    assert_eq!(out.len(), 135);
+    assert_eq!(out[129], 100.0);
+    assert!(out[130..].iter().all(|&v| v == 0.0));
     // A negative lead: past the end comes zeros.
-    let plan = DelayedRead::new(50, 100, -20, x.len(), 0, 0, 1);
+    let plan = DelayedRead::new(50, 100, -20, x.len(), x.len(), 0, 0, 1);
     let (first, n) = plan.source_range();
     let out = plan.extract(&plan.assemble(&x[first as usize..first as usize + n]));
     assert_eq!(out.len(), 50);
@@ -510,9 +526,182 @@ fn delayed_read_counts_and_zeros() {
     assert_eq!(out[29], 100.0);
     assert!(out[30..].iter().all(|&v| v == 0.0));
     // Alignment rounds the buffer's start down, counting zeros before 0.
-    let plan = DelayedRead::new(1000, 10, 300, 5000, 100, 0, 256);
+    let plan = DelayedRead::new(1000, 10, 300, 5000, 5000, 100, 0, 256);
     assert_eq!(plan.buf_start, 512);
     assert_eq!(plan.offset, 188);
-    let plan = DelayedRead::new(0, 10, 300, 5000, 100, 0, 256);
+    let plan = DelayedRead::new(0, 10, 300, 5000, 5000, 100, 0, 256);
     assert_eq!(plan.buf_start, -512);
+}
+
+/// Columns `first ..` of a whole recording for `fft`, centred.
+fn centred_columns(x: &[f32], fft: TileFft, hop: usize, first: usize) -> Vec<SpectrogramColumn> {
+    match fft {
+        TileFft::Plain(n) => compute_centred_stft_columns(x, SR, n, hop, first, usize::MAX),
+        TileFft::Dual => {
+            compute_centred_two_size_columns(x, SR, hop, short_size_for_hop(hop), first, usize::MAX)
+        }
+    }
+}
+
+fn window_of(fft: TileFft) -> usize {
+    match fft {
+        TileFft::Plain(n) => n,
+        TileFft::Dual => LONG,
+    }
+}
+
+/// Clicks in the last column of a recording of `len` samples that the
+/// column's window reaches (with a hop longer than the window, the window
+/// covers only the middle of its column). `reach_hop` is the hop the columns
+/// are computed at: coarse levels compute at 512 and pool.
+fn last_column_clicks(len: usize, window: usize, hop: usize, reach_hop: usize) -> Vec<usize> {
+    let s = (display_column_count(len, hop) - 1) * hop;
+    let half = edge_reach(window, reach_hop) as isize;
+    let mut out = vec![
+        s,
+        s + reach_hop / 2,
+        s + hop / 2,
+        s + hop / 2 + reach_hop / 2,
+        len - 1,
+    ];
+    out.sort_unstable();
+    out.dedup();
+    out.retain(|&t| {
+        let mid = ((t / reach_hop) * reach_hop + reach_hop / 2) as isize;
+        let d = t as isize - mid;
+        t < len && d >= -half && d < half.max(1)
+    });
+    out
+}
+
+/// Lengths whose last hop holds 1 sample, just over half a hop, and a whole
+/// hop, after `cols` whole hops.
+fn end_lengths(cols: usize, hop: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = [1, hop / 2 + 1, hop]
+        .iter()
+        .map(|r| cols * hop + r)
+        .collect();
+    v.dedup();
+    v
+}
+
+#[test]
+fn click_in_the_last_hop_is_in_the_last_column() {
+    for fft in [TileFft::Plain(256), TileFft::Plain(2048), TileFft::Dual] {
+        let window = window_of(fft);
+        for hop in [512usize, 128, 8, 2] {
+            // Dual FFT zoomed in: the brightest may be the column before
+            // (see `dual_fft_click_is_in_its_own_column`).
+            let slack = usize::from(matches!(fft, TileFft::Dual) && hop < 128);
+            let mut tried = 0;
+            for len in end_lengths((2 * LONG / hop).max(40) + 3, hop) {
+                let n = display_column_count(len, hop);
+                assert_eq!(n, len.div_ceil(hop));
+                for t in last_column_clicks(len, window, hop, hop) {
+                    tried += 1;
+                    let x = click(len, t);
+                    // Only the last columns: the click is in one of them.
+                    let first = n - 40;
+                    let cols = centred_columns(&x, fft, hop, first);
+                    assert_eq!(first + cols.len(), n, "fft {window}, hop {hop}, len {len}");
+                    let b = first + brightest(&cols);
+                    assert!(
+                        b + slack >= n - 1 && b < n,
+                        "fft {window}, hop {hop}, len {len}, click at {t}: column {b} of {n}"
+                    );
+                    // The same through the tile path.
+                    let col = tile_click_column(&x, fft, hop, 1, t, false);
+                    assert!(
+                        col + slack >= n - 1 && col < n,
+                        "tile path: fft {window}, hop {hop}, len {len}, click at {t}: \
+                         column {col} of {n}"
+                    );
+                }
+            }
+            assert!(tried >= 2, "fft {window}, hop {hop}: {tried} clicks tried");
+        }
+    }
+}
+
+#[test]
+fn click_in_the_last_hop_through_coarse_and_resampled_tiles() {
+    // Coarse levels compute at hop 512 and pool; the pooled last column is
+    // made from the dense columns that exist.
+    for fft in [TileFft::Plain(256), TileFft::Plain(2048), TileFft::Dual] {
+        let window = window_of(fft);
+        let hop = 2048;
+        let mut tried = 0;
+        for len in end_lengths(TILE_COLS + 7, hop) {
+            let n = display_column_count(len, hop);
+            for t in last_column_clicks(len, window, hop, 512) {
+                tried += 1;
+                let x = click(len, t);
+                let tile = (n - 1) / TILE_COLS;
+                let cols = tile_columns(&x, fft, hop, 1, tile, false);
+                assert_eq!(tile * TILE_COLS + cols.len(), n, "fft {window}, len {len}");
+                assert_eq!(
+                    tile * TILE_COLS + brightest(&cols),
+                    n - 1,
+                    "fft {window}, len {len}, click at {t}"
+                );
+            }
+        }
+        assert!(tried >= 2, "fft {window}: {tried} clicks tried");
+    }
+    // Display resampling by 4: a click at the middle of the last column (see
+    // `resampled_tile_path_click_is_in_its_own_column`).
+    let m = 4;
+    for fft in [TileFft::Plain(256), TileFft::Plain(2048), TileFft::Dual] {
+        let window = window_of(fft);
+        for hop in [512usize, 128] {
+            for r in [hop / 2 + 1, hop] {
+                let len = 2 * TILE_COLS * hop + r;
+                let n = display_column_count(len, hop);
+                let t = (n - 1) * hop + hop / 2;
+                let x = click(len, t);
+                let tile = (n - 1) / TILE_COLS;
+                let cols = tile_columns(&x, fft, hop, m, tile, false);
+                assert_eq!(tile * TILE_COLS + cols.len(), n, "fft {window}, hop {hop}");
+                assert_eq!(
+                    tile * TILE_COLS + brightest(&cols),
+                    n - 1,
+                    "fft {window}, hop {hop}, len {len}, click at {t}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn recording_shorter_than_the_fft_has_columns() {
+    let len: usize = 300;
+    for fft in [TileFft::Plain(256), TileFft::Plain(2048), TileFft::Dual] {
+        let window = window_of(fft);
+        for hop in [512usize, 128, 8, 2] {
+            let n = len.div_ceil(hop);
+            let slack = usize::from(matches!(fft, TileFft::Dual) && hop < 128);
+            // The middle of a column the window reaches.
+            let t = (len / 2 / hop) * hop + hop / 2;
+            let t = if t < len { t } else { len - 1 };
+            let x = click(len, t);
+            let cols = centred_columns(&x, fft, hop, 0);
+            assert_eq!(cols.len(), n, "fft {window}, hop {hop}");
+            let b = brightest(&cols);
+            assert!(
+                b.abs_diff(t / hop) <= slack,
+                "fft {window}, hop {hop}, click at {t}: column {b}"
+            );
+            // The tile path gives the same columns.
+            let mut tiles = Vec::new();
+            for tile in 0..n.div_ceil(TILE_COLS) {
+                tiles.extend(tile_columns(&x, fft, hop, 1, tile, false));
+            }
+            assert_eq!(tiles.len(), n, "tile path: fft {window}, hop {hop}");
+            for (a, b) in cols.iter().zip(&tiles) {
+                for (&ma, &mb) in a.magnitudes.iter().zip(&b.magnitudes) {
+                    assert!((ma - mb).abs() <= 1e-4 * ma.abs().max(1e-6));
+                }
+            }
+        }
+    }
 }

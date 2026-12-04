@@ -24,14 +24,20 @@ pub fn harmonic_number(n: usize) -> f32 {
 }
 
 /// Joins each group of `factor` columns into one (see the module docs). A
-/// shorter last group is dropped, as before, so a tile keeps its width.
+/// shorter last group (the end of the recording) is joined too, with the
+/// harmonic number of its own size, so the picture reaches the end.
 pub fn pool_columns(cols: &[SpectrogramColumn], factor: usize) -> Vec<SpectrogramColumn> {
     if factor <= 1 || cols.is_empty() {
         return cols.to_vec();
     }
     let bias = harmonic_number(factor);
-    cols.chunks_exact(factor)
+    cols.chunks(factor)
         .map(|group| {
+            let bias = if group.len() == factor {
+                bias
+            } else {
+                harmonic_number(group.len())
+            };
             let n_bins = group[0].magnitudes.len();
             let mut sum = vec![0.0f32; n_bins];
             let mut max = vec![0.0f32; n_bins];
@@ -171,9 +177,21 @@ mod tests {
     fn factor_one_and_short_groups() {
         let cols = noise_columns(10, 3);
         assert_eq!(pool_columns(&cols, 1).len(), 10);
-        // 10 columns in groups of 4: the last 2 are dropped.
+        // 10 columns in groups of 4: the last 2 make a third column.
         let pooled = pool_columns(&cols, 4);
-        assert_eq!(pooled.len(), 2);
+        assert_eq!(pooled.len(), 3);
         assert_eq!(pooled[1].time_offset, cols[4].time_offset);
+        assert_eq!(pooled[2].time_offset, cols[8].time_offset);
+        // A steady value in a short group keeps its level.
+        let steady = vec![
+            SpectrogramColumn {
+                magnitudes: vec![0.5],
+                time_offset: 0.0,
+            };
+            6
+        ];
+        let pooled = pool_columns(&steady, 4);
+        assert_eq!(pooled.len(), 2);
+        assert!((pooled[1].magnitudes[0] - 0.5).abs() < 1e-6);
     }
 }
