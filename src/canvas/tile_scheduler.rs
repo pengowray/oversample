@@ -9,6 +9,13 @@ use std::sync::Arc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 
+/// `last_tile` cut to the last of `tile_count` tiles, or `None` when no
+/// tile from `first_tile` on exists.
+fn clamp_last_tile(first_tile: usize, last_tile: usize, tile_count: usize) -> Option<usize> {
+    let last = last_tile.min(tile_count.checked_sub(1)?);
+    (last >= first_tile).then_some(last)
+}
+
 fn visible_tile_order(first_tile: usize, last_tile: usize, center_tile: usize) -> Vec<usize> {
     if first_tile > last_tile {
         return Vec::new();
@@ -67,6 +74,16 @@ pub fn schedule_normal_tiles(
     let vis_end_lod = vis_end * ratio;
     let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
     let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
+    // The baseline's last column can reach past the end of the level's last
+    // tile (by up to a baseline hop less the level's hop). A tile past that
+    // is never made, so asking for it would retry every 250 ms.
+    let tile_count = tile_cache::tile_count_for_samples(
+        tile_cache::file_total_samples(&state, file_idx),
+        ideal_lod,
+    );
+    let Some(last_tile) = clamp_last_tile(first_tile, last_tile, tile_count) else {
+        return;
+    };
 
     // Cancel stale in-flight entries far from viewport
     let viewport_center_tile = ((vis_start_lod + vis_end_lod) / 2.0 / TILE_COLS as f64) as usize;
@@ -216,6 +233,14 @@ pub fn schedule_flow_tiles(
     let vis_end_lod = vis_end * ratio;
     let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
     let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
+    // Not past the level's last tile (see `schedule_normal_tiles`).
+    let tile_count = tile_cache::tile_count_for_samples(
+        tile_cache::file_total_samples(&state, file_idx),
+        ideal_lod,
+    );
+    let Some(last_tile) = clamp_last_tile(first_tile, last_tile, tile_count) else {
+        return;
+    };
 
     for t in first_tile..=last_tile {
         // Schedule ideal LOD tile
@@ -265,6 +290,14 @@ pub fn schedule_resonator_tiles(
     let vis_end_lod = vis_end * ratio;
     let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
     let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
+    // Not past the level's last resonator tile (see `schedule_normal_tiles`).
+    let tile_count = tile_cache::resonator_tile_count_for_samples(
+        tile_cache::file_total_samples(&state, file_idx),
+        ideal_lod,
+    );
+    let Some(last_tile) = clamp_last_tile(first_tile, last_tile, tile_count) else {
+        return;
+    };
 
     for t in first_tile..=last_tile {
         if tile_cache::get_resonator_tile(file_idx, ideal_lod, t).is_none() {

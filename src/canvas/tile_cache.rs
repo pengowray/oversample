@@ -268,6 +268,22 @@ pub fn tile_count_for_samples(total_samples: usize, lod: u8) -> usize {
     display_column_count(total_samples, config.hop_size).div_ceil(TILE_COLS)
 }
 
+/// Resonator tile count at a given LOD: resonator columns end at the last
+/// whole hop (a column is the bank's state at the end of its hop).
+pub fn resonator_tile_count_for_samples(total_samples: usize, lod: u8) -> usize {
+    (total_samples / LOD_CONFIGS[lod as usize].hop_size).div_ceil(TILE_COLS)
+}
+
+/// Samples in file `file_idx`'s recording, 0 when there is no such file.
+pub fn file_total_samples(state: &AppState, file_idx: usize) -> usize {
+    state.library.files().with_untracked(|files| {
+        files
+            .get(file_idx)
+            .map(|f| f.audio.source.total_samples() as usize)
+            .unwrap_or(0)
+    })
+}
+
 /// Map a tile index from one LOD to the corresponding tile at a lower (coarser) LOD.
 /// Returns (fallback_tile_idx, sub_col_start, sub_col_end) — the sub-region within
 /// the fallback tile that covers the same time range.
@@ -2766,12 +2782,9 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
             .map(|f| f.audio.source.total_samples() as usize)
             .unwrap_or(0)
     });
-    // Resonator columns end at the last whole hop (a column is the bank's
-    // state at the end of its hop), so the last partial hop has no column
-    // and a tile that would hold only that column stays unscheduled. An
-    // empty tile would ask for a redraw, which schedules it again.
-    let resonator_cols = total_samples / LOD_CONFIGS[lod as usize].hop_size;
-    if tile_idx * TILE_COLS >= resonator_cols {
+    // Resonator columns end at the last whole hop, so a tile that would hold
+    // only the last partial hop's column has none and is not scheduled.
+    if tile_idx >= resonator_tile_count_for_samples(total_samples, lod) {
         return;
     }
 
