@@ -727,6 +727,7 @@ pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -
 /// No tile cache or spectral store is used — the waterfall renders directly.
 pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sample_rate: u32) {
     use crate::canvas::live_waterfall;
+    use crate::dsp::two_size;
 
     let (fft_size, hop_size) = (LIVE_FFT, LIVE_HOP);
     const PROCESS_INTERVAL_MS: i32 = 50;
@@ -822,14 +823,33 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                 break;
             }
 
+            // FFT size "Dual FFT" in any view but Resonators: each column is
+            // made from a 2048 FFT and a 512 one (`two_size`). A column is
+            // added once the later columns that its click rule reads have
+            // arrived (`settled_columns`), so the newest Dual FFT column is
+            // `margin_cols(512, hop) - 1` hops older than the newest plain
+            // one. Column k starts at sample k * hop_size either way, so a
+            // change of FFT Size or view mid-session neither skips nor
+            // repeats a column; the waterfall clears the columns it holds
+            // when their number of rows changes.
+            let dual = state.spect.fft_mode().get_untracked().is_two_size()
+                && state.viewmode.main_view().get_untracked() != MainView::Resonators;
+            let dual_short = two_size::short_size_for_hop(hop_size);
+            live_waterfall::set_fft_size(if dual { two_size::LONG } else { fft_size });
+
             // Compute new FFT columns from the live buffer
             let (any_update, peak_normalized) =
                 with_live_samples(is_tauri, |samples| -> (bool, f32) {
-                    if samples.len() < fft_size {
+                    let frame = if dual { two_size::LONG } else { fft_size };
+                    if samples.len() < frame {
                         return (false, 0.0);
                     }
 
-                    let total_possible_cols = (samples.len() - fft_size) / hop_size + 1;
+                    let total_possible_cols = if dual {
+                        two_size::settled_columns(samples.len(), hop_size, dual_short)
+                    } else {
+                        (samples.len() - fft_size) / hop_size + 1
+                    };
                     if total_possible_cols <= last_processed_col {
                         return (false, 0.0);
                     }
@@ -1033,6 +1053,15 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                             ResonatorHybridMode::Adaptive => fast_fed_last = false,
                         }
                         cols
+                    } else if dual {
+                        two_size::compute_two_size_columns(
+                            samples,
+                            sample_rate,
+                            hop_size,
+                            dual_short,
+                            last_processed_col,
+                            new_col_count,
+                        )
                     } else {
                         compute_stft_columns(
                             samples,

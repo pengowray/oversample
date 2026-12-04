@@ -14,6 +14,15 @@ use web_sys::CanvasRenderingContext2d;
 /// 30k columns ≈ 160s at 48kHz/hop256, or ≈ 20s at 384kHz/hop256.
 /// Memory: 30000 × 513 × 4 bytes ≈ 62 MB (with FFT=1024).
 const DEFAULT_CAPACITY: usize = 30_000;
+/// Values the circular buffer holds: `DEFAULT_CAPACITY` columns of a 1024
+/// FFT. Columns with more rows (Dual FFT's 1025) get fewer columns, so the
+/// buffer stays the same size.
+const BUFFER_VALUES: usize = DEFAULT_CAPACITY * (1024 / 2 + 1);
+
+/// Columns the circular buffer holds for columns of `freq_bins` rows.
+fn capacity_for(freq_bins: usize) -> usize {
+    (BUFFER_VALUES / freq_bins.max(1)).max(1)
+}
 
 pub struct LiveWaterfall {
     /// Flat magnitude buffer: magnitudes[col * freq_bins .. (col+1) * freq_bins]
@@ -118,11 +127,12 @@ fn grey_from_lut(lut: &[u8], mag: f32) -> u8 {
 /// Create a new waterfall for live display.
 pub fn create(fft_size: usize, hop_size: usize, sample_rate: u32) {
     let freq_bins = fft_size / 2 + 1;
+    let capacity = capacity_for(freq_bins);
     WATERFALL.with(|w| {
         *w.borrow_mut() = Some(LiveWaterfall {
-            magnitudes: vec![0.0; freq_bins * DEFAULT_CAPACITY],
+            magnitudes: vec![0.0; freq_bins * capacity],
             freq_bins,
-            capacity: DEFAULT_CAPACITY,
+            capacity,
             write_pos: 0,
             total_written: 0,
             fft_size,
@@ -130,6 +140,32 @@ pub fn create(fft_size: usize, hop_size: usize, sample_rate: u32) {
             sample_rate,
             max_magnitude: 0.0,
         });
+    });
+}
+
+/// Make the waterfall hold columns of `fft_size` (`fft_size / 2 + 1` rows),
+/// when it holds another size. The columns already held have the wrong
+/// number of rows, so they are cleared to silence; the column count, and so
+/// the time axis, carries on. The buffer holds fewer columns of a larger
+/// size (see `capacity_for`).
+pub fn set_fft_size(fft_size: usize) {
+    WATERFALL.with(|w| {
+        let mut wf = w.borrow_mut();
+        let Some(wf) = wf.as_mut() else { return };
+        if wf.fft_size == fft_size {
+            return;
+        }
+        let freq_bins = fft_size / 2 + 1;
+        let capacity = capacity_for(freq_bins);
+        // Free the old buffer before making the new one.
+        wf.magnitudes = Vec::new();
+        wf.magnitudes = vec![0.0; freq_bins * capacity];
+        wf.freq_bins = freq_bins;
+        wf.capacity = capacity;
+        wf.write_pos = wf.total_written % capacity;
+        wf.fft_size = fft_size;
+        // Magnitudes scale with the FFT size.
+        wf.max_magnitude = 0.0;
     });
 }
 
