@@ -376,11 +376,16 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
         let sample_start = (tile_col_start - lead_cols) * config_hop;
         let sample_len = (lead_cols + TILE_COLS + margin - 1) * config_hop + actual_fft;
 
-        let read = streaming_source::read_region_ready(
+        // Delayed as the spectrogram's tiles are, so frame `c` is centred on
+        // column `c` and `time_col` (counted in frames) lands on the
+        // spectrogram's columns. The draw puts column `c` at its middle.
+        let read = crate::canvas::tile_cache::read_delayed(
             audio.source.as_ref(),
             cv,
-            sample_start as u64,
+            0.0,
+            sample_start,
             sample_len,
+            oversample_core::dsp::fft::centre_lead(actual_fft, config_hop),
         )
         .await;
 

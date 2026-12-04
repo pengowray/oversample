@@ -232,14 +232,15 @@ pub fn compute_centred_stft_columns(
 
 /// Compute a spectrogram from audio data using a Short-Time Fourier Transform (STFT).
 ///
-/// Uses a Hann window for spectral leakage reduction.
+/// Uses a Hann window for spectral leakage reduction. Display columns: each
+/// window is centred on its column (see [`compute_centred_stft_columns`]).
 pub fn compute_spectrogram(audio: &AudioData, fft_size: usize, hop_size: usize) -> SpectrogramData {
     // Use the in-memory mono-mixed samples directly — allocating a fresh Vec
     // via read_region would duplicate up to a gigabyte for long audiobooks
     // that already fit in audio.samples (and OOM the WASM heap). For streaming
     // sources audio.samples is the head (~30s), which is all we need anyway.
     let samples: &[f32] = &audio.samples;
-    let columns = compute_stft_columns(
+    let columns = compute_centred_stft_columns(
         samples,
         audio.sample_rate,
         fft_size,
@@ -265,8 +266,9 @@ pub fn compute_spectrogram(audio: &AudioData, fft_size: usize, hop_size: usize) 
 
 /// Compute a partial spectrogram — only columns `col_start .. col_start + col_count`.
 ///
-/// Identical FFT parameters to `compute_spectrogram`.  Used for chunked async
-/// computation so the browser stays responsive between chunks.
+/// Identical FFT parameters to `compute_spectrogram`, so display columns
+/// too.  Used for chunked async computation so the browser stays responsive
+/// between chunks.
 pub fn compute_spectrogram_partial(
     audio: &AudioData,
     fft_size: usize,
@@ -276,7 +278,7 @@ pub fn compute_spectrogram_partial(
 ) -> Vec<SpectrogramColumn> {
     // Use audio.samples directly — same rationale as compute_spectrogram:
     // avoid allocating a duplicate Vec for multi-hour files.
-    compute_stft_columns(
+    compute_centred_stft_columns(
         &audio.samples,
         audio.sample_rate,
         fft_size,
