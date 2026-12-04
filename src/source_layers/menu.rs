@@ -68,6 +68,9 @@ pub fn SourceLayersOption() -> impl IntoView {
                     />
                     "Source layers (beta)"
                 </label>
+                {move || sl.load_error().get().map(|e| view! {
+                    <div class="source-layers-status">{format!("Sorry, {e}")}</div>
+                })}
                 {move || sl.enabled().get().then(|| view! {
                     <div class="source-layers-legend">
                         {Layer::ALL.into_iter().map(|layer| {

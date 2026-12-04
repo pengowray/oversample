@@ -123,6 +123,9 @@ pub struct SourceLayersState {
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
     pub status: Status,
+    /// Why the model could not be loaded, after the switch turned itself
+    /// off for that. Cleared when the switch is turned on again.
+    pub load_error: Option<String>,
     /// Goes up whenever a tile is added to the cache, so the overlay redraws.
     pub tiles_ready: u32,
     /// The time per tile, in ms, of the last batch of tiles that kept every
@@ -139,6 +142,7 @@ impl Default for SourceLayersState {
             enabled: false,
             shown: [true; SOURCE_LAYERS_COUNT],
             status: Status::Idle,
+            load_error: None,
             tiles_ready: 0,
             ms_per_tile: None,
         }
@@ -395,8 +399,10 @@ pub fn install(state: AppState) {
         spawn_local(async move {
             // A page that reloads at the end of a `trunk serve` rebuild can
             // ask before the model file has been copied into place, so a
-            // missing file is looked for again every 5 s for 2 minutes.
-            for attempt in 0..24 {
+            // missing file is looked for again for as long as the page is
+            // open: every 5 s for 2 minutes, then every 30 s (a release
+            // build can take 10 minutes).
+            for attempt in 0u32.. {
                 if model_present().await {
                     let _ = sl.available().try_set(Some(true));
                     if crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false) {
@@ -407,7 +413,7 @@ pub fn install(state: AppState) {
                 if attempt == 0 {
                     let _ = sl.available().try_set(Some(false));
                 }
-                crate::web_util::sleep_ms(5000).await;
+                crate::web_util::sleep_ms(if attempt < 24 { 5000 } else { 30_000 }).await;
             }
         });
     } else {
@@ -422,6 +428,9 @@ pub fn install(state: AppState) {
         // start-up value (off) never overwrites the saved one.
         if was_on.is_some() && was_on != Some(on) {
             crate::settings::set_bool(crate::settings::keys::SOURCE_LAYERS_ON, on);
+        }
+        if on {
+            sl.load_error().set(None);
         }
         if was_on == Some(true) && !on {
             stop();
@@ -751,16 +760,15 @@ async fn runner(state: AppState) {
                 }
             }
             Err(worker::Failure::Load(e)) => {
-                // The feature hides itself: a missing or unreadable model is
-                // not something the user can act on. An export goes on
-                // without the layers.
+                // The switch turns itself off and the menu shows the reason
+                // under it. An export goes on without the layers.
                 web_sys::console::warn_1(&format!("source layers: {e}").into());
                 if let Some(id) = export {
                     fail_export(id, ExportFailure::Load);
                 }
                 stop();
                 let _ = sl.enabled().try_set(false);
-                let _ = sl.available().try_set(Some(false));
+                let _ = sl.load_error().try_set(Some(e));
                 return;
             }
             // The workers were stopped: the overlay was turned off, or an
