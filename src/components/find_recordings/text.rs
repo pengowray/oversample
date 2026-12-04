@@ -316,6 +316,15 @@ pub(super) struct MethodLabel {
     pub tip: String,
 }
 
+/// The row's sample rate: the rate the recording was made at, in whole kHz. When that
+/// rate comes from a guessed time expansion factor, it ends in "?", as the method label
+/// does: Load opens the file at its own rate until the user corrects it.
+pub(super) fn row_rate_text(item: &RecordingItem) -> Option<String> {
+    let khz = (f64::from(item.real_smp()?) / 1000.0).round() as i64;
+    let guess = item.estimated_te().is_some() && item.method_is_guess();
+    Some(format!("{khz} kHz{}", if guess { "?" } else { "" }))
+}
+
 pub(super) fn method_label(item: &RecordingItem) -> Option<MethodLabel> {
     let factor = item
         .te_factor
@@ -1124,6 +1133,9 @@ mod tests {
             serde_json::json!({"method": "time_expansion", "te_factor": 10.0,
             "method_confidence": "low", "smp": 441000, "smp_stored": 44100}),
         );
+        assert_eq!(row_rate_text(&new).as_deref(), Some("384 kHz"));
+        assert_eq!(row_rate_text(&old).as_deref(), Some("384 kHz"));
+        assert_eq!(row_rate_text(&guess).as_deref(), Some("441 kHz?"));
         let label = method_label(&guess).unwrap();
         assert_eq!(label.text, "Time-expanded \u{00D7}10?");
         assert!(label.guess);
@@ -1143,8 +1155,10 @@ mod tests {
         assert_eq!(header.real_smp(), Some(256_000));
         assert_eq!(header.file_smp(), Some(25_600));
         assert_eq!(header.preview_smp(), Some(256_000));
+        assert_eq!(row_rate_text(&header).as_deref(), Some("256 kHz"));
         // A plain row.
         let plain = rec(serde_json::json!({"smp": 384000}));
+        assert_eq!(row_rate_text(&plain).as_deref(), Some("384 kHz"));
         assert_eq!(
             (plain.real_smp(), plain.file_smp()),
             (Some(384_000), Some(384_000))

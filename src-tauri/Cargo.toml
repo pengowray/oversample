@@ -1,6 +1,6 @@
 [package]
 name = "oversample-desktop"
-version = "0.5.424"
+version = "0.5.425"
 edition = "2021"
 license = "GPL-3.0-only"
 

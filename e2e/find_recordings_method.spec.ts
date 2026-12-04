@@ -225,7 +225,7 @@ test("a time-expanded row is listed and shown at its real rate", async ({ page }
   await expect(rate(0)).toHaveText("384 kHz");
   await expect(method(page, 0)).toHaveText("Time-expanded \u00D710");
   await expect(rate(0)).toHaveAttribute("title", /stored at 38\.4\u00A0kHz\. The sample rate shown is the real one/);
-  await expect(rate(1)).toHaveText("441 kHz");
+  await expect(rate(1)).toHaveText("441 kHz?");
   await expect(method(page, 1)).toHaveText("Time-expanded \u00D710?");
   await expect(rate(1)).toHaveAttribute("title", /^This file may be slowed down by a factor of 10 \(time expansion\): it was recorded with a detector that has a time-expansion mode\..*Load opens the file at 44\.1\u00A0kHz/);
 });
