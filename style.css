@@ -6959,7 +6959,8 @@ a.open-link-btn {
     position: relative;
 }
 
-button.toolbar-overflow-btn {
+button.toolbar-overflow-btn,
+button.toolbar-settings-btn {
     width: 28px;
     height: 28px;
     background: #1a1a1a;
@@ -6975,7 +6976,8 @@ button.toolbar-overflow-btn {
     letter-spacing: 2px;
 }
 
-.toolbar-overflow-btn:hover {
+.toolbar-overflow-btn:hover,
+.toolbar-settings-btn:hover {
     color: #bbb;
     background: #252525;
     border-color: #444;
@@ -6986,6 +6988,23 @@ button.toolbar-settings-btn {
     color: #aaa;
     font-size: 15px;
     letter-spacing: 0;
+}
+/* Phones: no gear button, so the file name and its badges keep their width
+   (e2e/badges.spec.ts). Settings is the last item of the "…" menu there,
+   with its name, which a phone has no tooltip to show. */
+.toolbar-overflow-menu .toolbar-overflow-phone-only {
+    display: none;
+}
+@media (max-width: 480px) {
+    button.toolbar-settings-btn {
+        display: none;
+    }
+    button.toolbar-overflow-item.toolbar-overflow-phone-only {
+        display: flex;
+    }
+    div.toolbar-overflow-separator.toolbar-overflow-phone-only {
+        display: block;
+    }
 }
 
 /* Toolbar buttons that open the Files and Info sidebars. Each has its name

@@ -794,13 +794,25 @@ pub fn Toolbar() -> impl IntoView {
                                 <span class="toolbar-overflow-icon"><Icon kind=Icon::ArrowRight /></span>
                                 "Forward"
                             </button>
+                            // Phones only (style.css): the gear button beside
+                            // this menu is hidden there.
+                            <div class="toolbar-overflow-separator toolbar-overflow-phone-only"></div>
+                            <button
+                                class="toolbar-overflow-item toolbar-overflow-phone-only"
+                                on:click=move |_| state.dialogs.settings_open().set(true)
+                            >
+                                <span class="toolbar-overflow-icon"><Icon kind=Icon::Settings /></span>
+                                "Settings"
+                            </button>
                         </div>
                     })}
                 </div>
                 // Opens the Settings window. In the toolbar, not the file
-                // sidebar, so it is there when the sidebar is hidden.
+                // sidebar, so it is there when the sidebar is hidden. On a
+                // phone it is the "Settings" item of the menu above instead
+                // (style.css), which leaves the file name its width.
                 <button
-                    class="toolbar-overflow-btn toolbar-settings-btn"
+                    class="toolbar-settings-btn"
                     on:click=move |ev: web_sys::MouseEvent| {
                         ev.stop_propagation();
                         state.dialogs.settings_open().set(true);

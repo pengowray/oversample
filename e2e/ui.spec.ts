@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { closeSettings, openSettings, settingsGear, settingsWindow } from "./settings";
+import { closeSettings, moreActions, openSettings, settingsGear, settingsWindow } from "./settings";
 
 /**
  * UI behaviour tests. Each test deliberately exercises a single interaction
@@ -324,19 +324,38 @@ test.describe("Settings gear", () => {
     await expect(settingsWindow(page)).toBeVisible();
   });
 
+  test("has the name Settings and sits between More actions and Info", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".toolbar").getByRole("button", { name: "Settings", exact: true })).toHaveCount(1);
+    await expect(settingsGear(page)).toHaveAttribute("title", "Settings");
+    const gear = (await settingsGear(page).boundingBox())!;
+    const more = (await moreActions(page).boundingBox())!;
+    const info = (await page.locator(".toolbar-sidebar-tab-right").boundingBox())!;
+    expect(more.x + more.width).toBeLessThanOrEqual(gear.x);
+    expect(gear.x + gear.width).toBeLessThanOrEqual(info.x);
+    expect(gear.width).toBeGreaterThanOrEqual(24);
+    expect(gear.height).toBeGreaterThanOrEqual(24);
+    // The "…" menu has no Settings item at this width.
+    await moreActions(page).click();
+    await expect(page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Settings" })).toHaveCount(0);
+  });
+
   test.describe("at phone width", () => {
     test.use({ viewport: { width: 375, height: 812 } });
-    test("the toolbar's buttons fit beside each other", async ({ page }) => {
+    test("Settings is in the More actions menu, and there is no gear button", async ({ page }) => {
       await page.goto("/");
       await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-      const gear = (await settingsGear(page).boundingBox())!;
-      const more = (await page.locator(".toolbar-overflow-btn").first().boundingBox())!;
-      const info = (await page.locator(".toolbar-sidebar-tab-right").boundingBox())!;
-      expect(more.x + more.width).toBeLessThanOrEqual(gear.x);
-      expect(gear.x + gear.width).toBeLessThanOrEqual(info.x);
-      expect(info.x + info.width).toBeLessThanOrEqual(375);
-      expect(gear.width).toBeGreaterThanOrEqual(24);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+      await expect(settingsGear(page)).toBeHidden();
+      await moreActions(page).click();
+      const item = page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Settings", exact: true });
+      const box = (await item.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(24);
+      expect(box.x + box.width).toBeLessThanOrEqual(375);
+      await item.click();
+      await expect(settingsWindow(page)).toBeVisible();
+      await expect(page.locator(".toolbar-overflow-menu")).toHaveCount(0);
     });
   });
 });
