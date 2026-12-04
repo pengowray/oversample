@@ -12,6 +12,9 @@
 /// of string literals.
 pub mod keys {
     pub const GPS_ENABLED: &str = "oversample_gps_enabled";
+    /// Privacy zone Wi-Fi names. Keep on this device only: never sync to
+    /// Google Drive, export, or write into recordings. The Play Console
+    /// location declaration promises this.
     pub const HOME_WIFI: &str = "oversample_home_wifi";
     pub const DEVICE_MODEL: &str = "oversample_device_model";
     pub const BG_AUDIO_HINT_DISMISSED: &str = "oversample_bg_audio_hint_dismissed";
