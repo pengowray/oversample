@@ -35,9 +35,67 @@ pub(crate) async fn get_opfs_subdir(name: &str) -> Result<FileSystemDirectoryHan
     Ok(dir)
 }
 
+thread_local! {
+    /// Saved files being read or written in this tab, with the reads and
+    /// writes waiting for each.
+    static FILES_IN_USE: std::cell::RefCell<
+        std::collections::HashMap<String, std::collections::VecDeque<futures_channel::oneshot::Sender<()>>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Held while one read or write of an OPFS file is under way.
+struct FileInUse {
+    path: String,
+}
+
+/// Wait until no other read or write of `dir_name/key` in this tab is under
+/// way. Chrome refuses to read a file while it is being written
+/// (`NotReadableError`), so a file opened twice could otherwise come up
+/// without its saved annotations.
+async fn use_file(dir_name: &str, key: &str) -> FileInUse {
+    let path = format!("{dir_name}/{key}");
+    let wait = FILES_IN_USE.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.get_mut(&path) {
+            Some(queue) => {
+                let (tx, rx) = futures_channel::oneshot::channel();
+                queue.push_back(tx);
+                Some(rx)
+            }
+            None => {
+                m.insert(path.clone(), Default::default());
+                None
+            }
+        }
+    });
+    if let Some(rx) = wait {
+        let _ = rx.await;
+    }
+    FileInUse { path }
+}
+
+impl Drop for FileInUse {
+    fn drop(&mut self) {
+        FILES_IN_USE.with(|m| {
+            let mut m = m.borrow_mut();
+            let Some(queue) = m.get_mut(&self.path) else {
+                return;
+            };
+            // Hand the file to the next waiter that is still waiting.
+            while let Some(tx) = queue.pop_front() {
+                if tx.send(()).is_ok() {
+                    return;
+                }
+            }
+            m.remove(&self.path);
+        });
+    }
+}
+
 /// Delete `key` from the OPFS directory `dir_name` (no error if it is not
 /// there).
 pub(crate) async fn opfs_remove_in(dir_name: &str, key: &str) -> Result<(), String> {
+    let _in_use = use_file(dir_name, key).await;
     let dir = get_opfs_subdir(dir_name).await?;
     if JsFuture::from(dir.get_file_handle(key)).await.is_err() {
         return Ok(());
@@ -172,6 +230,7 @@ pub async fn opfs_save(key: &str, yaml: &str) -> Result<(), String> {
 
 /// Save a text file to the OPFS directory `dir_name`, replacing any old copy.
 pub async fn opfs_save_in(dir_name: &str, key: &str, yaml: &str) -> Result<(), String> {
+    let _in_use = use_file(dir_name, key).await;
     let dir = get_opfs_subdir(dir_name).await?;
 
     let opts = web_sys::FileSystemGetFileOptions::new();
@@ -211,6 +270,7 @@ pub async fn opfs_load(key: &str) -> Result<Option<String>, String> {
 /// Load a text file from the OPFS directory `dir_name`. Returns None if the
 /// file doesn't exist.
 pub async fn opfs_load_in(dir_name: &str, key: &str) -> Result<Option<String>, String> {
+    let _in_use = use_file(dir_name, key).await;
     let dir = get_opfs_subdir(dir_name).await?;
 
     // Try to get file handle without create — returns error if not found
@@ -220,6 +280,23 @@ pub async fn opfs_load_in(dir_name: &str, key: &str) -> Result<Option<String>, S
         Err(_) => return Ok(None), // file doesn't exist
     };
 
+    // Another tab writing the file makes the read fail for a moment.
+    const TRIES: u32 = 5;
+    let mut attempt = 1;
+    loop {
+        match read_file_text(&file_handle).await {
+            Ok(text) => return Ok(text),
+            Err(e) if attempt < TRIES => {
+                log::debug!("OPFS read of {dir_name}/{key} failed, trying again: {e}");
+                crate::web_util::sleep_ms(100 * attempt as i32).await;
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+async fn read_file_text(file_handle: &FileSystemFileHandle) -> Result<Option<String>, String> {
     let file: web_sys::File = JsFuture::from(file_handle.get_file())
         .await
         .map_err(|e| format!("OPFS get file: {e:?}"))?
