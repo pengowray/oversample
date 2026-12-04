@@ -1722,7 +1722,9 @@ pub fn schedule_flow_tile(
     let gen = FLOW_CACHE_GENERATION.with(|g| *g.borrow());
 
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
-    let actual_fft = state.spect.fft_mode().get_untracked().fft_for_lod(lod);
+    let fft_mode = state.spect.fft_mode().get_untracked();
+    let actual_fft = fft_mode.fft_for_lod(lod);
+    let two_size = fft_mode.is_two_size();
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -1810,6 +1812,67 @@ pub fn schedule_flow_tile(
                 } else {
                     harmonics::compute_tile_phase_data(samples, TILE_COLS, actual_fft, config_hop)
                 }
+            }
+            // "Dual FFT" for the algorithms that use magnitudes only. The
+            // column before the tile (for the shift at its first column) and
+            // the tile's own columns come from one `compute_two_size_columns`
+            // call over a slice read with `two_size::read_range`, so they
+            // match the columns of the neighbouring tiles.
+            FlowAlgo::Optical | FlowAlgo::Centroid | FlowAlgo::Gradient if two_size => {
+                use crate::dsp::two_size::{
+                    compute_two_size_columns, read_range, short_size_for_hop,
+                };
+
+                let short = short_size_for_hop(config_hop);
+                let extra_cols = usize::from(tile_idx > 0);
+                let count = TILE_COLS + extra_cols;
+                let (start, len, pre) =
+                    read_range(col_start - extra_cols, count, config_hop, short);
+
+                let read = streaming_source::read_region_ready(
+                    audio.source.as_ref(),
+                    cv,
+                    start as u64,
+                    len,
+                )
+                .await;
+
+                if !flow_request_still_active(&key) {
+                    return;
+                }
+
+                let Some(mut region_samples) = read else {
+                    FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
+                    return;
+                };
+                display_dc::subtract_dc(&mut region_samples, dc);
+
+                yield_to_browser().await;
+
+                if !flow_request_still_active(&key) {
+                    return;
+                }
+
+                let cols = compute_two_size_columns(
+                    &region_samples,
+                    audio.sample_rate,
+                    config_hop,
+                    short,
+                    pre,
+                    count,
+                );
+                let (prev_col, cols) = match cols.split_first() {
+                    Some((first, rest)) if extra_cols > 0 => {
+                        (Some(first.magnitudes.as_slice()), rest)
+                    }
+                    _ => (None, cols.as_slice()),
+                };
+                if cols.is_empty() {
+                    FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
+                    return;
+                }
+
+                spectrogram_renderer::pre_render_flow_columns(cols, prev_col, algo)
             }
             FlowAlgo::Optical | FlowAlgo::Centroid | FlowAlgo::Gradient => {
                 // Read the sample region needed (including one previous column for flow diff)
