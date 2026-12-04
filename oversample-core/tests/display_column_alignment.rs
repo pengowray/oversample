@@ -97,7 +97,7 @@ fn plain_fft_click_is_in_its_own_column() {
                     t / hop,
                     "fft {fft}, hop {hop}, click at {t}"
                 );
-                // The old frames drew it about half a window early.
+                // As many columns as frames starting at c * hop.
                 let old = compute_stft_columns(&x, SR, fft, hop, 0, usize::MAX);
                 assert_eq!(old.len(), cols.len());
             }
@@ -349,8 +349,13 @@ fn tile_path_click_is_in_its_own_column() {
         (TileFft::Plain(256), 8),
         (TileFft::Plain(2048), 8),
         (TileFft::Plain(256), 2),
+        (TileFft::Plain(2048), 2),
+        (TileFft::Plain(1024), 8),
+        (TileFft::Plain(1024), 2),
         (TileFft::Dual, 512),
         (TileFft::Dual, 128),
+        (TileFft::Dual, 8),
+        (TileFft::Dual, 2),
         // Coarse levels compute at hop 512 and pool.
         (TileFft::Plain(1024), 2048),
         (TileFft::Dual, 2048),
@@ -377,10 +382,13 @@ fn tile_path_click_is_in_its_own_column() {
             let x = click(len, t);
             for xform_pad in [false, true] {
                 let col = tile_click_column(&x, fft, config_hop, 1, t, xform_pad);
-                assert_eq!(
-                    col,
-                    t / config_hop,
-                    "fft {window}, hop {config_hop}, click at {t}, XForm padding {xform_pad}"
+                // Dual FFT zoomed in: the brightest may be the next column
+                // (see `dual_fft_click_is_in_its_own_column`).
+                let slack = usize::from(matches!(fft, TileFft::Dual) && config_hop < 128);
+                assert!(
+                    col.abs_diff(t / config_hop) <= slack,
+                    "fft {window}, hop {config_hop}, click at {t}, XForm padding {xform_pad}: \
+                     column {col}"
                 );
             }
         }
