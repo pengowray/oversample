@@ -169,6 +169,90 @@ fn fingerprint_unchanged(file_id: u64, fingerprint: &str) -> bool {
     LAST_SAVED_FINGERPRINT.with(|m| m.borrow().get(&file_id).is_some_and(|f| f == fingerprint))
 }
 
+thread_local! {
+    /// Files whose saved annotations exist but could not be read. Their
+    /// annotations are not saved (to this device or Google Drive) until a
+    /// read succeeds, so a save can't replace the saved file with fewer
+    /// annotations than it holds.
+    static UNREADABLE: leptos::prelude::ArcRwSignal<std::collections::HashSet<u64>> =
+        leptos::prelude::ArcRwSignal::new(std::collections::HashSet::new());
+}
+
+/// Whether file `file_id`'s saved annotations could not be read (tracked:
+/// for the UI).
+pub fn saved_annotations_unreadable(file_id: u64) -> bool {
+    use leptos::prelude::With;
+    UNREADABLE.with(|s| s.with(|set| set.contains(&file_id)))
+}
+
+/// Same as `saved_annotations_unreadable`, without tracking.
+pub fn saved_annotations_unreadable_untracked(file_id: u64) -> bool {
+    use leptos::prelude::WithUntracked;
+    UNREADABLE.with(|s| s.with_untracked(|set| set.contains(&file_id)))
+}
+
+fn set_saved_annotations_unreadable(file_id: u64, unreadable: bool) {
+    use leptos::prelude::Update;
+    if saved_annotations_unreadable_untracked(file_id) == unreadable {
+        return;
+    }
+    UNREADABLE.with(|s| {
+        s.update(|set| {
+            if unreadable {
+                set.insert(file_id);
+            } else {
+                set.remove(&file_id);
+            }
+        })
+    });
+}
+
+/// After reading file `file_id`'s saved annotations: block or unblock its
+/// saves. Called while the read's `SaveHold` is still held, so a save asked
+/// for here runs when the hold is released.
+fn note_read_result(state: crate::state::AppState, file_id: u64, unreadable: bool) {
+    let was = saved_annotations_unreadable_untracked(file_id);
+    set_saved_annotations_unreadable(file_id, unreadable);
+    if unreadable {
+        use leptos::prelude::WithUntracked;
+        let name = state.file_idx_for_id(file_id).and_then(|idx| {
+            state.library.files().with_untracked(|files| {
+                let f = files.get(idx)?;
+                Some(
+                    f.name
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(&f.name)
+                        .to_string(),
+                )
+            })
+        });
+        state.show_error_toast(match name {
+            Some(name) => {
+                format!("Not saving annotations for {name}: couldn't read the saved ones")
+            }
+            None => "Not saving annotations: couldn't read the saved ones".to_string(),
+        });
+    } else if was {
+        // Read at last: save the changes made while saves were blocked.
+        if let Some(idx) = state.file_idx_for_id(file_id) {
+            save_annotations(state, idx);
+        }
+    }
+}
+
+/// Read file `idx`'s saved annotations again, after a failed read.
+pub fn retry_saved_annotations(state: crate::state::AppState, idx: usize) {
+    use leptos::prelude::WithUntracked;
+    let identity = state
+        .library
+        .files()
+        .with_untracked(|files| files.get(idx).and_then(|f| f.identity.clone()));
+    if let Some(identity) = identity {
+        load_annotations(state, idx, identity);
+    }
+}
+
 /// While one of these exists for a file, `save_annotations` does not write
 /// the file's annotations. It writes them when the last one is dropped, if a
 /// save was asked for in the meantime.
@@ -433,6 +517,14 @@ pub fn save_annotations(state: crate::state::AppState, file_idx: usize) {
 
     // The file's saved annotations are still being read: save after that.
     if defer_save_if_held(file_id) {
+        return;
+    }
+
+    // Its saved annotations could not be read: saving would replace them.
+    if saved_annotations_unreadable_untracked(file_id) {
+        log::warn!(
+            "Not saving annotations of file id {file_id}: its saved annotations could not be read"
+        );
         return;
     }
 
@@ -1050,6 +1142,7 @@ fn load_annotations_opfs(
         store::set_home(file_id, home.clone());
         let dir = home.annotations_dir();
 
+        let mut unreadable = false;
         for (i, try_key) in keys_to_try.iter().enumerate() {
             match store::read_result(&dir, try_key).await {
                 Ok(Some(yaml)) => {
@@ -1080,13 +1173,27 @@ fn load_annotations_opfs(
                                 }
                             }
                         }
-                        Err(e) => log::warn!("OPFS deserialize error for {try_key}: {e}"),
+                        Err(e) => {
+                            log::warn!("OPFS deserialize error for {try_key}: {e}");
+                            unreadable = true;
+                        }
                     }
                     break; // Found it, stop trying
                 }
                 Ok(None) => {} // Not found, try next key
-                Err(e) => log::warn!("OPFS load error for {try_key}: {e}"),
+                Err(e) => {
+                    // The file is there but can't be read. Looking on could
+                    // find an older set under a fallback key.
+                    log::warn!("OPFS load error for {try_key}: {e}");
+                    unreadable = true;
+                    break;
+                }
             }
+        }
+        // Before the hold is released, so the save it may start is skipped.
+        note_read_result(state, file_id, unreadable);
+        if unreadable {
+            return;
         }
         // Compare with the Google Drive copy, if signed in (found or not).
         crate::cloud::sync::annotations_loaded(state, file_id);
@@ -1160,6 +1267,7 @@ fn load_annotations_tauri(
         // Best central copy: first hit across the primary then fallback key.
         let mut central: Option<crate::annotations::AnnotationSet> = None;
         let mut central_via_fallback = false;
+        let mut central_unreadable = false;
         for (i, try_key) in keys_to_try.iter().enumerate() {
             match tauri_load_central(try_key).await {
                 Ok(Some(yaml)) => {
@@ -1180,13 +1288,25 @@ fn load_annotations_tauri(
                             central = Some(loaded);
                             central_via_fallback = i > 0;
                         }
-                        Err(e) => log::warn!("Tauri central deserialize error for {try_key}: {e}"),
+                        Err(e) => {
+                            log::warn!("Tauri central deserialize error for {try_key}: {e}");
+                            central_unreadable = true;
+                        }
                     }
                     break;
                 }
                 Ok(None) => {}
-                Err(e) => log::warn!("Tauri central load error for {try_key}: {e}"),
+                Err(e) => {
+                    log::warn!("Tauri central load error for {try_key}: {e}");
+                    central_unreadable = true;
+                    break;
+                }
             }
+        }
+        // Before the hold is released, so the save it may start is skipped.
+        note_read_result(state, file_id, central_unreadable);
+        if central_unreadable {
+            return;
         }
 
         let sidecar = sidecar_yaml.as_ref().and_then(|yaml| {

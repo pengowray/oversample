@@ -12567,10 +12567,14 @@ body.hfr-nudge-on .hfr-switch {
 }
 /* Grey and small like Group and Ungroup below: dismissing is not the
    panel's main action. 24px tall for the click target checks. */
-.merge-notice-dismiss {
+.merge-notice-dismiss,
+.annotation-storage-retry {
     margin-top: 2px;
     min-height: 24px;
     padding: 2px 8px;
+}
+.annotation-storage-retry {
+    align-self: flex-start;
 }
 /* Desktop: "Keep .batm beside recordings in this folder" (the folder's
    .oversample file). A checkbox row in the storage line's grey. */

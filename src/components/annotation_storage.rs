@@ -19,6 +19,9 @@ use leptos::prelude::*;
 const SAVED_IN_BROWSER: &str = "Saved in this browser";
 const SAVED_ON_DEVICE: &str = "Saved on this device";
 const NOT_SAVED_VIEW_ONLY: &str = "Not saved: this file is view-only";
+const NOT_SAVED_UNREADABLE: &str = "Not saved: couldn't read the saved annotations";
+const RETRY_READ_TIP: &str =
+    "Read the saved annotations again. If that works, changes made since are saved.";
 const DRIVE_BUTTON_TIP: &str = "Open the Google Drive settings";
 const NOT_IN_DRIVE: &str = "Not in Google Drive";
 /// Desktop: the per-folder setting (the folder's `.oversample` file).
@@ -78,7 +81,12 @@ fn set_folder_beside(state: AppState, audio_path: String, on: bool) {
             return;
         }
         let dir = folder(&audio_path).to_string();
-        let has_set = |id: u64| state.annotations.store().with_untracked(|s| s.get(id).is_some());
+        let has_set = |id: u64| {
+            state
+                .annotations
+                .store()
+                .with_untracked(|s| s.get(id).is_some())
+        };
         let mut to_save = Vec::new();
         state.library.files().update(|files| {
             for (idx, f) in files.iter_mut().enumerate() {
@@ -116,6 +124,10 @@ struct OpenFile {
     key: Option<String>,
     /// `LoadedFile.id`.
     id: u64,
+    /// Position in the file list.
+    idx: usize,
+    /// Its saved annotations are there but could not be read.
+    unreadable: bool,
 }
 
 #[component]
@@ -128,6 +140,8 @@ pub fn AnnotationStorage() -> impl IntoView {
             let name = f.name.rsplit(['/', '\\']).next().unwrap_or(&f.name);
             Some(OpenFile {
                 id: f.id,
+                idx,
+                unreadable: crate::opfs::saved_annotations_unreadable(f.id),
                 read_only: f.read_only,
                 had_sidecar: f.had_sidecar,
                 beside_only: f.beside_only,
@@ -149,6 +163,24 @@ pub fn AnnotationStorage() -> impl IntoView {
                 view! {
                     <div class="annotation-storage">
                         <div class="annotation-storage-row drive-warning">{NOT_SAVED_VIEW_ONLY}</div>
+                    </div>
+                }
+                .into_any(),
+            );
+        }
+        if file.unreadable {
+            let idx = file.idx;
+            return Some(
+                view! {
+                    <div class="annotation-storage">
+                        <div class="annotation-storage-row drive-warning">{NOT_SAVED_UNREADABLE}</div>
+                        <button
+                            class="sidebar-btn annotation-toolbar-btn annotation-storage-retry"
+                            title=RETRY_READ_TIP
+                            on:click=move |_| crate::opfs::retry_saved_annotations(state, idx)
+                        >
+                            "Try again"
+                        </button>
                     </div>
                 }
                 .into_any(),

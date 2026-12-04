@@ -2111,7 +2111,7 @@ fn open_file_key(state: AppState, file_id: u64) -> Option<String> {
     let idx = state.file_idx_for_id(file_id)?;
     state.library.files().with_untracked(|files| {
         let f = files.get(idx)?;
-        if f.read_only {
+        if f.read_only || crate::opfs::saved_annotations_unreadable_untracked(file_id) {
             return None;
         }
         f.identity.as_ref().map(crate::opfs::opfs_key)
@@ -2197,7 +2197,7 @@ async fn check_annotations(
                 .library
                 .files()
                 .with_untracked(|f| f.get(idx).is_some_and(|f| f.read_only))
-        });
+        }) || crate::opfs::saved_annotations_unreadable_untracked(file_id);
         if read_only {
             mark_checked(&sk);
             return Ok(());

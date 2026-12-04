@@ -224,6 +224,60 @@ async function expectSavedXc111(page: Page, mine: number) {
     .toEqual([[1, 3, mine].sort((a, b) => a - b)]);
 }
 
+test.describe("Saved annotations that can't be read", () => {
+  test("are not overwritten, and Try again reads them and saves the changes made since", async ({ page }) => {
+    const name = "unreadable.wav";
+    const savedStartsOf = async () =>
+      Object.values(await savedFiles(page))
+        .filter((t) => t.includes(name))
+        .map((t) => savedStarts(t).sort((a, b) => a - b));
+    await begin(page);
+    await open(page, name, 8, 777);
+    const first = await annotate(page, 0.2, 0.3);
+    await waitSaved(page, first);
+
+    // From here on, reading a saved annotation file fails until the test
+    // sets __batmReadable (writing still works).
+    await page.addInitScript(() => {
+      const w = window as unknown as { __batmReadable?: boolean };
+      const getFile = FileSystemFileHandle.prototype.getFile;
+      FileSystemFileHandle.prototype.getFile = async function (this: FileSystemFileHandle) {
+        if (this.name.endsWith(".batm") && !w.__batmReadable) throw new DOMException("test", "NotReadableError");
+        return getFile.call(this);
+      };
+    });
+    await page.reload();
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await open(page, name, 8, 777);
+    await expect(page.locator(".status-toast")).toHaveText(
+      `Not saving annotations for ${name}: couldn't read the saved ones`,
+      { timeout: 15_000 },
+    );
+    expect(await starts(page)).toEqual([]);
+
+    // A new annotation is not saved over the saved file.
+    const second = await annotate(page, 0.6, 0.7);
+    await page.waitForTimeout(2000);
+    await page.evaluate(() => ((window as unknown as { __batmReadable?: boolean }).__batmReadable = true));
+    const saved = await savedStartsOf();
+    expect(saved.length).toBeGreaterThan(0);
+    for (const s of saved) expect(s).toEqual([first]);
+
+    const show = page.locator('button[title="Show info panel"]');
+    if (await show.isVisible()) await show.click();
+    await page.locator(".sidebar-tab-dropdown").click();
+    await page.locator(".sidebar-tab-option", { hasText: "Annotations" }).dispatchEvent("mousedown");
+    const line = page.locator(".right-sidebar .annotation-storage");
+    await expect(line.locator(".annotation-storage-row")).toHaveText("Not saved: couldn't read the saved annotations");
+
+    await line.locator("button", { hasText: "Try again" }).click();
+    const both = [first, second].sort((a, b) => a - b);
+    await expect.poll(() => starts(page)).toEqual(both);
+    await expect.poll(async () => (await savedStartsOf()).some((s) => JSON.stringify(s) === JSON.stringify(both))).toBe(true);
+    await expect(line.locator(".annotation-storage-row")).toHaveText("Saved in this browser");
+  });
+});
+
 test.describe("Saved annotations on a Xeno-canto recording with its own annotation set", () => {
   test("are kept when the recording is opened again from Find recordings", async ({ page }) => {
     await begin(page);
