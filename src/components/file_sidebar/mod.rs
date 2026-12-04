@@ -23,7 +23,6 @@ mod voice_panel;
 mod suggestions;
 pub(crate) mod xc_annotation_export;
 
-use crate::components::icons::Icon;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use js_sys;
@@ -161,16 +160,6 @@ pub fn FileSidebar() -> impl IntoView {
                             None
                         }
                     }}
-                </button>
-                // Opens the Settings window. It sits in this row but is not a
-                // tab, so it never takes the tabs' active style.
-                <button
-                    class="sidebar-settings-btn"
-                    on:click=move |_| state.dialogs.settings_open().set(true)
-                    title="Settings"
-                    aria-label="Settings"
-                >
-                    <Icon kind=Icon::Settings />
                 </button>
             </div>
             {move || {

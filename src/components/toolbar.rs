@@ -797,6 +797,17 @@ pub fn Toolbar() -> impl IntoView {
                         </div>
                     })}
                 </div>
+                // Opens the Settings window. In the toolbar, not the file
+                // sidebar, so it is there when the sidebar is hidden.
+                <button
+                    class="toolbar-overflow-btn toolbar-settings-btn"
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        ev.stop_propagation();
+                        state.dialogs.settings_open().set(true);
+                    }
+                    title="Settings"
+                    aria-label="Settings"
+                ><Icon kind=Icon::Settings /></button>
                 <button
                     class=move || if !state.panels.right_collapsed().get() {
                         "toolbar-sidebar-tab toolbar-sidebar-tab-right active"

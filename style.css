@@ -101,29 +101,6 @@ html, body {
     color: #ddd !important;
 }
 
-.sidebar-settings-btn {
-    flex: 0 0 36px;
-    font-size: 16px;
-    padding: 0;
-    color: #777;
-    background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: color 0.15s;
-}
-
-.sidebar-settings-btn:hover {
-    color: #ddd;
-}
-
-.sidebar.collapsed .sidebar-settings-btn {
-    display: none;
-}
-
 .setting-checkbox {
     accent-color: #4a8;
     cursor: pointer;
@@ -6983,6 +6960,13 @@ button.toolbar-overflow-btn {
     color: #bbb;
     background: #252525;
     border-color: #444;
+}
+
+/* The gear that opens Settings, beside the "…" button and the same size. */
+button.toolbar-settings-btn {
+    color: #aaa;
+    font-size: 15px;
+    letter-spacing: 0;
 }
 
 /* Toolbar buttons that open the Files and Info sidebars. Each has its name

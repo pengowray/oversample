@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { closeSettings, openSettings, settingsWindow } from "./settings";
+import { closeSettings, openSettings, settingsGear, settingsWindow } from "./settings";
 
 /**
  * UI behaviour tests. Each test deliberately exercises a single interaction
@@ -206,16 +206,12 @@ test.describe("Settings window", () => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
 
-    const gear = page.getByRole("button", { name: "Settings", exact: true });
-    const files = page.locator(".sidebar-header-label", { hasText: "Files" });
+    const gear = settingsGear(page);
     const win = settingsWindow(page);
-    await expect(files).toHaveClass(/active/);
     await expect(win).toHaveCount(0);
 
-    // The gear is not a tab: Files stays the active tab under the window.
     await gear.click();
     await expect(win.locator(".xc-modal-title")).toHaveText("Settings");
-    await expect(files).toHaveClass(/active/);
     for (const title of ["Playback", "Bats", "Selection", "Display"]) {
       await expect(win.locator(".setting-group-title", { hasText: new RegExp(`^${title}$`) })).toBeVisible();
     }
@@ -258,6 +254,33 @@ test.describe("Settings window", () => {
     await closeSettings(page);
     await openSettings(page);
     await expect(win.locator(".setting-range").first()).toHaveValue("8");
+  });
+});
+
+test.describe("Settings gear", () => {
+  test("is in the toolbar and opens Settings while the file sidebar is hidden", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.getByTitle("Hide sidebar").first().click();
+    await expect(page.locator(".sidebar:not(.right-sidebar):not(.collapsed)")).toHaveCount(0);
+    await settingsGear(page).click();
+    await expect(settingsWindow(page)).toBeVisible();
+  });
+
+  test.describe("at phone width", () => {
+    test.use({ viewport: { width: 375, height: 812 } });
+    test("the toolbar's buttons fit beside each other", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+      const gear = (await settingsGear(page).boundingBox())!;
+      const more = (await page.locator(".toolbar-overflow-btn").first().boundingBox())!;
+      const info = (await page.locator(".toolbar-sidebar-tab-right").boundingBox())!;
+      expect(more.x + more.width).toBeLessThanOrEqual(gear.x);
+      expect(gear.x + gear.width).toBeLessThanOrEqual(info.x);
+      expect(info.x + info.width).toBeLessThanOrEqual(375);
+      expect(gear.width).toBeGreaterThanOrEqual(24);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    });
   });
 });
 

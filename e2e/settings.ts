@@ -7,14 +7,16 @@ import { expect, type Page } from "@playwright/test";
  */
 export const settingsWindow = (page: Page) => page.locator(".settings-modal");
 
-/** Open Settings with the gear button in the file sidebar. Does nothing when Settings is open. */
+/** The gear button in the top toolbar that opens Settings. */
+export const settingsGear = (page: Page) =>
+  page.locator(".toolbar").getByRole("button", { name: "Settings", exact: true });
+
+/** Open Settings with the gear button in the top toolbar. Does nothing when Settings is open. */
 export async function openSettings(page: Page) {
   const win = settingsWindow(page);
   if (await win.isVisible()) return;
   await page.locator(".toolbar").waitFor({ timeout: 30_000 });
-  const show = page.locator('button[title="Show sidebar"]');
-  if (await show.isVisible()) await show.click();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await settingsGear(page).click();
   await expect(win.locator(".setting-group-title").first()).toBeVisible();
 }
 
