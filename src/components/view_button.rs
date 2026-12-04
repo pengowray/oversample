@@ -326,7 +326,9 @@ pub fn MainViewButton() -> impl IntoView {
                 view! {
                     <div class="dsp-custom-section">
                         <div class="dsp-custom-title">{move || {
-                            let bw = state.resonator.bandwidth_hz().get().max(0.001);
+                            let bw = state
+                                .resonator_bandwidth_hz(resonator_quick_sample_rate(state))
+                                .max(0.001);
                             let tau_ms = 1000.0 / (2.0 * std::f32::consts::PI * bw);
                             let bw_str = if bw < 10.0 {
                                 format!("{:.1}", bw)
@@ -344,9 +346,11 @@ pub fn MainViewButton() -> impl IntoView {
                                 max=RESONATOR_BW_SLIDER_MAX.to_string()
                                 step="1"
                                 prop:value=move || {
-                                    resonator_bw_to_slider(state.resonator.bandwidth_hz().get())
-                                        .round()
-                                        .to_string()
+                                    resonator_bw_to_slider(
+                                        state.resonator_bandwidth_hz(resonator_quick_sample_rate(state)),
+                                    )
+                                    .round()
+                                    .to_string()
                                 }
                                 on:input=move |ev: web_sys::Event| {
                                     let target = ev.target().unwrap();
@@ -355,8 +359,32 @@ pub fn MainViewButton() -> impl IntoView {
                                         state.resonator.bandwidth_hz().set(resonator_slider_to_bw(pos));
                                     }
                                 }
-                                on:dblclick=move |_| state.resonator.bandwidth_hz().set(20.0)
+                                prop:disabled=move || state.resonator.bandwidth_auto().get()
+                                on:dblclick=move |_| state.resonator.bandwidth_auto().set(true)
                             />
+                            // The same Auto toggle as Range's. The slider
+                            // shows Auto's value and is disabled while it is
+                            // on.
+                            <button
+                                class=move || opt_toggle_class(state.resonator.bandwidth_auto().get())
+                                aria-pressed=move || state.resonator.bandwidth_auto().get().to_string()
+                                title="Bandwidth = sample rate \u{f7} 2500"
+                                on:click=move |_| {
+                                    let auto = state.resonator.bandwidth_auto();
+                                    if auto.get_untracked() {
+                                        // Keep the bandwidth Auto chose, so
+                                        // turning Auto off doesn't change the
+                                        // picture.
+                                        let bw = state.resonator_bandwidth_hz_untracked(
+                                            resonator_quick_sample_rate(state),
+                                        );
+                                        state.resonator.bandwidth_hz().set(bw);
+                                        auto.set(false);
+                                    } else {
+                                        auto.set(true);
+                                    }
+                                }
+                            >"Auto"</button>
                         </div>
                     </div>
                     <div class="setting-row" style="padding: 4px 8px;">
@@ -551,6 +579,7 @@ pub fn MainViewButton() -> impl IntoView {
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
                             let val = select.value();
                             let mode = match val.as_str() {
+                                "auto" => FftMode::Auto,
                                 "ax" => FftMode::AdaptiveXS,
                                 "as" => FftMode::AdaptiveS,
                                 "am" => FftMode::AdaptiveM,
@@ -568,7 +597,8 @@ pub fn MainViewButton() -> impl IntoView {
                     >
                         {move || {
                             let current = state.spect.fft_mode().get();
-                            let options: [(&str, &str); 13] = [
+                            let options: [(&str, &str); 14] = [
+                                ("auto", "Auto"),
                                 ("ax", "Adaptive XS"),
                                 ("as", "Adaptive S"),
                                 ("am", "Adaptive M"),
@@ -585,6 +615,7 @@ pub fn MainViewButton() -> impl IntoView {
                             ];
                             options.into_iter().map(|(value, label)| {
                                 let is_selected = match (value, current) {
+                                    ("auto", FftMode::Auto) => true,
                                     ("ax", FftMode::AdaptiveXS) => true,
                                     ("as", FftMode::AdaptiveS) => true,
                                     ("am", FftMode::AdaptiveM) => true,

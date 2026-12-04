@@ -122,6 +122,21 @@ const HYBRID_TONAL_K: f32 = 80.0;
 /// lowest log bin's magnitude (no subsonic resonators).
 pub const LOG_MIN_FREQ_HZ: f32 = 20.0;
 
+/// Sample rate divided by this gives the Auto bandwidth.
+pub const AUTO_BANDWIDTH_DIVISOR: f32 = 2500.0;
+/// Lowest Auto bandwidth (Hz).
+pub const AUTO_BANDWIDTH_MIN_HZ: f32 = 5.0;
+/// Highest Auto bandwidth (Hz).
+pub const AUTO_BANDWIDTH_MAX_HZ: f32 = 1000.0;
+
+/// The bandwidth (Hz) the Resonators view uses when its bandwidth is on
+/// Auto: `sample_rate / 2500`, held between 5 and 1000 Hz. Measured as the
+/// useful plain bandwidth: about 154 Hz at 384 kHz, where 20 Hz smeared bat
+/// calls along time, and about 18 Hz at 44.1 kHz.
+pub fn auto_bandwidth_hz(sample_rate: f32) -> f32 {
+    (sample_rate / AUTO_BANDWIDTH_DIVISOR).clamp(AUTO_BANDWIDTH_MIN_HZ, AUTO_BANDWIDTH_MAX_HZ)
+}
+
 /// Recommended warm-up samples for a given bandwidth.
 ///
 /// Returns ≈5τ samples, where τ = 1/(2π·bandwidth) is the EMA time constant.
@@ -755,6 +770,14 @@ pub fn bench_resonator_bank<F: FnMut() -> f64>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_bandwidth_follows_the_sample_rate() {
+        assert!((auto_bandwidth_hz(384_000.0) - 153.6).abs() < 1e-3);
+        assert!((auto_bandwidth_hz(44_100.0) - 17.64).abs() < 1e-3);
+        assert_eq!(auto_bandwidth_hz(8_000.0), 5.0);
+        assert_eq!(auto_bandwidth_hz(5_000_000.0), 1000.0);
+    }
 
     /// A pure tone should produce a peak at the matching bin.
     #[test]

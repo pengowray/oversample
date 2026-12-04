@@ -31,6 +31,7 @@ pub mod stereo_image;
 pub mod spectrum_level;
 pub mod surface_grid;
 pub mod true_peak;
+pub mod two_size;
 pub mod ultrasonic;
 pub mod voice;
 pub mod wsnr;
