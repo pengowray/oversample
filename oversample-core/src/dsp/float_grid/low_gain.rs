@@ -21,9 +21,11 @@
 //!
 //! Gaps are used instead of the values themselves because a gap is small. A
 //! loud sample is up to 2^21 steps from zero, so testing it needs the step to
-//! about 1e-7, and the coarse step from `detect` was 2e-5 out on an X8
-//! recording. The gaps in a loud window are a few hundred steps, so that error
-//! moves them by under a hundredth of a step.
+//! about 1e-7, and the coarse step from `detect` was 2.2e-5 out on an X8
+//! recording (an absolute fit split its 3 stretches into 13). The gaps in a
+//! loud window are hundreds to a few thousand steps. In the tests, a coarse
+//! step 1e-4 out still finds every stretch in loud 48 kHz audio, the hardest
+//! case, and 3e-4 out finds none.
 //!
 //! Some windows can't be tested:
 //! - Quiet: fewer than 64 distinct nonzero values, or values less than 4
@@ -452,6 +454,23 @@ mod tests {
             &find_low_gain(&samples, RATE, FINE * (1.0 + 2e-5), c * (1.0 - 5e-5)),
             &[(1.0, 2.0)],
         );
+    }
+
+    #[test]
+    fn loud_audio_tolerates_a_coarse_step_1e_4_out() {
+        // Loud enough to reach the low-gain word's ceiling now and then, at
+        // 48 kHz: few values per window, so the gaps between them are
+        // thousands of steps, the hardest case for an inexact step. 2.2e-5
+        // is how far out detect's coarse step was on an X8 recording; 3e-4
+        // fails here.
+        let c = coarse(10.0);
+        let samples = recording(3.0, &[(1.0, 2.0)], 1.2, c);
+        for err in [2.2e-5, -2.2e-5, 1e-4, -1e-4] {
+            assert_stretches(
+                &find_low_gain(&samples, RATE, FINE, c * (1.0 + err)),
+                &[(1.0, 2.0)],
+            );
+        }
     }
 
     #[test]

@@ -956,7 +956,16 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
                 }
                 row
             }
-            None if grid.verdict == FloatGridVerdict::OneStep => {
+            // Only when its step is a two-step channel's fine step: a clip
+            // cut from a loud passage can be all on the larger step.
+            None if grid.verdict == FloatGridVerdict::OneStep
+                && grid.fine.is_some_and(|f| {
+                    input.float_grid.iter().any(|g| {
+                        g.verdict == FloatGridVerdict::TwoSteps
+                            && g.fine.is_some_and(|t| (f.step / t.step - 1.0).abs() < 1e-3)
+                    })
+                }) =>
+            {
                 let value = match &partial {
                     Some(p) => format!("Not used in the first {p}"),
                     None => "Not used".to_string(),
@@ -1295,7 +1304,13 @@ mod tests {
             coarse: None,
             ..two.clone()
         };
-        let grid = [two, one];
+        // One step, but the larger one: no row, since it may have been on
+        // the low-gain ADC throughout.
+        let one_coarse = FloatGridResult {
+            fine: two.coarse,
+            ..one.clone()
+        };
+        let grid = [two, one, one_coarse];
         let low_gain = [
             Some(vec![
                 (4.51, 5.86),
@@ -1303,6 +1318,7 @@ mod tests {
                 (11.5, 12.72),
                 (100.0, 101.25),
             ]),
+            None,
             None,
         ];
         let input = ReportInput {
@@ -1314,7 +1330,7 @@ mod tests {
                 analysed_secs: 120.0,
                 total_secs: 120.0,
                 samples: 1,
-                channels: 2,
+                channels: 3,
             },
             claim: None,
             levels: None,
