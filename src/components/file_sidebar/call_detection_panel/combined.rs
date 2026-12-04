@@ -257,6 +257,32 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
         }
     }
 
+    // Stretches on a dual-ADC recorder's low-gain ADC: one row per channel.
+    if let Some(rate) = state.library.files().with(|fs| {
+        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
+    }) {
+        let (channels, stretches) =
+            classifier::noise_scan::low_gain(file, rate).unwrap_or_default();
+        for channel in 0..channels {
+            let of_channel: Vec<_> = stretches.iter().filter(|s| s.channel == channel).collect();
+            let Some(first) = of_channel.first() else {
+                continue;
+            };
+            let n = of_channel.len();
+            out.push(Row {
+                group: Group::Noise,
+                title: "Go to the first stretch".to_string(),
+                name: classifier::noise_scan::low_gain_name(channel, channels),
+                species: false,
+                found: count(n, "stretch", "stretches"),
+                n,
+                best: None,
+                swatch: Swatch::Noise,
+                show: Some(Show::Time(first.start_s, first.end_s)),
+            });
+        }
+    }
+
     // BattyBirdNET's bats, and BirdNET+ V3.0's other animals and sounds
     // (its birds have the boxes, while they apply).
     for method in combined::methods(state, file) {

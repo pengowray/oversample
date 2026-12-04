@@ -1,0 +1,482 @@
+//! Finds where a dual-ADC recording was on its low-gain path: the stretches
+//! whose samples sit on the coarse step that `detect` measured.
+//!
+//! While an input is on the low-gain path, its noise floor is higher, mostly
+//! at high frequencies, so a stretch tells the user where the background
+//! noise rose. The TASCAM Portacapture X8 switches to low gain when the level
+//! reaches -3 dBFS and back only after its envelope falls below -9 dBFS, so
+//! one loud sound gives a stretch of about a second.
+//!
+//! # The rule
+//!
+//! The channel is cut into 10 ms windows. A window's distinct nonzero
+//! magnitudes are sorted, and the gaps between neighbours are tested against
+//! each step. If every sample is a whole number of steps from zero, every gap
+//! is too. The fit is the phase coherence `|mean(exp(2*pi*i * gap / step))|`,
+//! 1 when every gap is a multiple of the step and near 0 when the gaps are
+//! unrelated to it. A window is on the low-gain path when it fits the coarse
+//! step above 0.5 and the fine step below 0.5. When the coarse step is a whole
+//! number of fine steps, every coarse value is also on the fine grid, so only
+//! the coarse fit is used.
+//!
+//! Gaps are used instead of the values themselves because a gap is small. A
+//! loud sample is up to 2^21 steps from zero, so testing it needs the step to
+//! about 1e-7, and the coarse step from `detect` was 2e-5 out on an X8
+//! recording. The gaps in a loud window are a few hundred steps, so that error
+//! moves them by under a hundredth of a step.
+//!
+//! Some windows can't be tested:
+//! - Quiet: fewer than 64 distinct nonzero values, or values less than 4
+//!   coarse steps apart on average. Gaps of one or two steps fit almost any
+//!   step.
+//! - Clipped: as Quiet, but the largest magnitude repeats (a flat top) at half
+//!   full scale or above. Clipping repeats one value, which leaves few
+//!   distinct ones.
+//!
+//! Windows are then joined into stretches:
+//! - Clipped windows next to a low-gain window join its stretch. On a
+//!   dual-ADC recorder only the low-gain word reaches its ceiling.
+//! - Two stretches with at most 2 windows (20 ms) between them, none of them
+//!   on the fine step, become one.
+//! - A stretch takes in up to 2 windows on neither step at each end. These are
+//!   the fade between the paths, when the output still holds part of the
+//!   low-gain word.
+//! - A stretch with fewer than 2 low-gain windows (20 ms) is dropped. Gaps
+//!   unrelated to a step fit it at about 1/sqrt(N), near 0.02 for a 10 ms
+//!   window at 192 kHz, so these are rare, but a real switch lasts far longer.
+
+use std::ops::Range;
+
+/// Length of a window in seconds.
+const WINDOW_SECS: f64 = 0.01;
+/// Shortest window in samples, for low sample rates.
+const MIN_WINDOW: usize = 64;
+/// A window fits a step when its fit is above this.
+const FIT: f64 = 0.5;
+/// Fewest nonzero samples a window needs to be tested.
+const MIN_TEST_SAMPLES: usize = 64;
+/// The values in a window must be this many coarse steps apart on average.
+const MIN_GAP_STEPS: f64 = 4.0;
+/// Samples equal to the window's largest magnitude count as a flat top when
+/// there are at least this many.
+const MIN_FLAT_TOP: usize = 3;
+/// A flat top counts as clipping from this level up, 1.0 = full scale.
+/// A dual-ADC recorder's low-gain word clips above full scale.
+const CLIP_LEVEL: f32 = 0.5;
+/// Longest gap, in windows, that joins two stretches.
+const MAX_GAP: usize = 2;
+/// Windows on neither step taken in at each end of a stretch.
+const FADE_WINDOWS: usize = 2;
+/// Fewest low-gain windows a stretch needs.
+const MIN_LOW_WINDOWS: usize = 2;
+/// A step ratio this close to a whole number counts as whole.
+const WHOLE_RATIO_TOLERANCE: f64 = 0.01;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Window {
+    /// On the coarse step: the low-gain path.
+    Low,
+    /// On the fine step: the high-gain path.
+    High,
+    /// On neither step, as in a fade between the paths.
+    Neither,
+    /// Too few samples or values to test.
+    Quiet,
+    /// Mostly at a flat top.
+    Clipped,
+}
+
+/// Classifies one channel's windows as they arrive, then joins them into
+/// stretches. Use [`find_low_gain`] when the whole channel is in memory.
+pub struct LowGainScanner {
+    fine: f64,
+    coarse: f64,
+    whole_ratio: bool,
+    window: usize,
+    buf: Vec<f32>,
+    windows: Vec<Window>,
+    total: u64,
+}
+
+impl LowGainScanner {
+    /// `fine` and `coarse` are the steps `detect` found for this channel.
+    pub fn new(sample_rate: u32, fine: f64, coarse: f64) -> Self {
+        let ratio = coarse / fine;
+        let window = ((sample_rate as f64 * WINDOW_SECS).round() as usize).max(MIN_WINDOW);
+        LowGainScanner {
+            fine,
+            coarse,
+            whole_ratio: ratio.round() >= 2.0
+                && (ratio - ratio.round()).abs() < WHOLE_RATIO_TOLERANCE,
+            window,
+            buf: Vec::with_capacity(window),
+            windows: Vec::new(),
+            total: 0,
+        }
+    }
+
+    /// The next samples of the channel.
+    pub fn push(&mut self, mut samples: &[f32]) {
+        self.total += samples.len() as u64;
+        while !samples.is_empty() {
+            let take = (self.window - self.buf.len()).min(samples.len());
+            self.buf.extend_from_slice(&samples[..take]);
+            samples = &samples[take..];
+            if self.buf.len() == self.window {
+                let w = self.classify(&self.buf);
+                self.windows.push(w);
+                self.buf.clear();
+            }
+        }
+    }
+
+    /// `n` samples that could not be read. They count as quiet.
+    pub fn gap(&mut self, n: u64) {
+        let mut left = n;
+        while left > 0 {
+            let take = ((self.window - self.buf.len()) as u64).min(left);
+            self.buf.resize(self.buf.len() + take as usize, 0.0);
+            left -= take;
+            self.total += take;
+            if self.buf.len() == self.window {
+                self.windows.push(Window::Quiet);
+                self.buf.clear();
+            }
+        }
+    }
+
+    /// The low-gain stretches as sample ranges, in order.
+    pub fn finish(mut self) -> Vec<Range<u64>> {
+        if !self.buf.is_empty() {
+            let w = self.classify(&self.buf);
+            self.windows.push(w);
+        }
+        let window = self.window as u64;
+        let total = self.total;
+        join(&self.windows)
+            .into_iter()
+            .map(|r| r.start as u64 * window..(r.end as u64 * window).min(total))
+            .collect()
+    }
+
+    fn classify(&self, samples: &[f32]) -> Window {
+        let mut values: Vec<u32> = samples
+            .iter()
+            .filter(|s| **s != 0.0 && s.is_finite())
+            .map(|s| s.abs().to_bits())
+            .collect();
+        values.sort_unstable();
+        let peak = values.last().map_or(0.0, |&b| f32::from_bits(b));
+        let at_peak = values
+            .iter()
+            .rev()
+            .take_while(|&&b| f32::from_bits(b) == peak)
+            .count();
+        values.dedup();
+        let low = values.first().map_or(0.0, |&b| f32::from_bits(b)) as f64;
+        let distinct = values.len();
+        let mean_gap = if distinct > 1 {
+            (peak as f64 - low) / (distinct - 1) as f64
+        } else {
+            0.0
+        };
+        if distinct < MIN_TEST_SAMPLES || mean_gap < MIN_GAP_STEPS * self.coarse {
+            return if at_peak >= MIN_FLAT_TOP && peak >= CLIP_LEVEL {
+                Window::Clipped
+            } else {
+                Window::Quiet
+            };
+        }
+        let gaps = || {
+            values
+                .windows(2)
+                .map(|w| f32::from_bits(w[1]) as f64 - f32::from_bits(w[0]) as f64)
+        };
+        let on_coarse = fit(gaps(), self.coarse) > FIT;
+        let on_fine = fit(gaps(), self.fine) > FIT;
+        match (on_coarse, on_fine) {
+            (true, false) => Window::Low,
+            (true, true) if self.whole_ratio => Window::Low,
+            (_, true) => Window::High,
+            (false, false) => Window::Neither,
+        }
+    }
+}
+
+/// Phase coherence of `values` with `step`. See the module comment.
+fn fit(values: impl Iterator<Item = f64>, step: f64) -> f64 {
+    let (mut re, mut im, mut n) = (0.0f64, 0.0f64, 0usize);
+    for x in values {
+        let phase = std::f64::consts::TAU * (x / step).fract();
+        re += phase.cos();
+        im += phase.sin();
+        n += 1;
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    (re * re + im * im).sqrt() / n as f64
+}
+
+/// Joins classified windows into stretches of window indices.
+fn join(windows: &[Window]) -> Vec<Range<usize>> {
+    // Runs of low-gain windows, with clipped windows next to them.
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    let mut i = 0;
+    while i < windows.len() {
+        if windows[i] != Window::Low {
+            i += 1;
+            continue;
+        }
+        let mut start = i;
+        while start > 0 && windows[start - 1] == Window::Clipped {
+            start -= 1;
+        }
+        let mut end = i + 1;
+        while end < windows.len() && matches!(windows[end], Window::Low | Window::Clipped) {
+            end += 1;
+        }
+        runs.push(start..end);
+        i = end;
+    }
+
+    // Join runs across short gaps with no window on the fine step.
+    let mut joined: Vec<Range<usize>> = Vec::new();
+    for run in runs {
+        if let Some(last) = joined.last_mut() {
+            let gap = &windows[last.end..run.start];
+            if gap.len() <= MAX_GAP && !gap.contains(&Window::High) {
+                last.end = run.end;
+                continue;
+            }
+        }
+        joined.push(run);
+    }
+
+    joined
+        .into_iter()
+        .filter(|r| {
+            windows[r.clone()]
+                .iter()
+                .filter(|w| **w == Window::Low)
+                .count()
+                >= MIN_LOW_WINDOWS
+        })
+        .map(|r| {
+            let mut start = r.start;
+            let floor = r.start.saturating_sub(FADE_WINDOWS);
+            while start > floor && windows[start - 1] == Window::Neither {
+                start -= 1;
+            }
+            let mut end = r.end;
+            let ceiling = (r.end + FADE_WINDOWS).min(windows.len());
+            while end < ceiling && windows[end] == Window::Neither {
+                end += 1;
+            }
+            start..end
+        })
+        .collect()
+}
+
+/// The low-gain stretches of one channel as sample ranges. `fine` and
+/// `coarse` are the steps `detect` found for this channel.
+pub fn find_low_gain(
+    samples: &[f32],
+    sample_rate: u32,
+    fine: f64,
+    coarse: f64,
+) -> Vec<Range<usize>> {
+    let mut scanner = LowGainScanner::new(sample_rate, fine, coarse);
+    scanner.push(samples);
+    scanner
+        .finish()
+        .into_iter()
+        .map(|r| r.start as usize..r.end as usize)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const FINE: f64 = 0.99998 / (1u64 << 21) as f64;
+    /// Largest integer word, as on the X8: 2^21 steps from zero.
+    const WORD_MAX: f64 = (1u64 << 21) as f64;
+
+    fn coarse(db: f64) -> f64 {
+        FINE * 10f64.powf(db / 20.0)
+    }
+
+    /// Deterministic noise in -1 to 1 with a roughly Gaussian shape.
+    fn noise(n: usize, seed: u64) -> Vec<f64> {
+        let mut s = seed | 1;
+        let mut uniform = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        (0..n)
+            .map(|_| (uniform() + uniform() + uniform() + uniform()) * 0.87)
+            .collect()
+    }
+
+    /// A dual-ADC recording of `secs` seconds: quiet noise, loud noise
+    /// between the times in `loud`, and the low-gain word `w` fading in over
+    /// 10 ms at the start of each loud part and out over 10 ms at its end.
+    /// `loud_level` is the loud noise's RMS, 1.0 = full scale; the low-gain
+    /// word clips at 2^21 coarse steps and the high-gain word at 2^21 fine.
+    fn recording(secs: f64, loud: &[(f64, f64)], loud_level: f64, coarse: f64) -> Vec<f32> {
+        let n = (secs * RATE as f64) as usize;
+        let fade = (0.01 * RATE as f64) as usize;
+        let quiet = noise(n, 7);
+        let wild = noise(n, 11);
+        let mut w = vec![0.0f64; n];
+        let mut level = vec![0.002f64; n];
+        for &(t0, t1) in loud {
+            let (a, b) = (
+                (t0 * RATE as f64) as usize,
+                ((t1 * RATE as f64) as usize).min(n),
+            );
+            for i in a..b {
+                level[i] = loud_level;
+                let into = (i - a + 1) as f64 / fade as f64;
+                let left = (b - i) as f64 / fade as f64;
+                // A part that starts at 0 is on the low-gain word from the start.
+                let fade_in = if a == 0 { 1.0 } else { into.min(1.0) };
+                let fade_out = if b == n { 1.0 } else { left.min(1.0) };
+                w[i] = fade_in.min(fade_out);
+            }
+        }
+        (0..n)
+            .map(|i| {
+                let x = if level[i] > 0.01 { wild[i] } else { quiet[i] } * level[i];
+                let a = (x / FINE).round().clamp(-WORD_MAX, WORD_MAX);
+                let b = (x / coarse).round().clamp(-WORD_MAX, WORD_MAX);
+                (a * FINE * (1.0 - w[i]) + b * coarse * w[i]) as f32
+            })
+            .collect()
+    }
+
+    fn secs(r: &Range<usize>) -> (f64, f64) {
+        (r.start as f64 / RATE as f64, r.end as f64 / RATE as f64)
+    }
+
+    fn assert_stretches(found: &[Range<usize>], want: &[(f64, f64)]) {
+        let got: Vec<_> = found.iter().map(secs).collect();
+        assert_eq!(got.len(), want.len(), "got {got:?}, want {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g.0 - w.0).abs() <= 0.02 && (g.1 - w.1).abs() <= 0.02,
+                "got {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_grid_has_no_stretches() {
+        let samples = recording(3.0, &[(1.0, 2.0)], 0.3, FINE);
+        assert!(find_low_gain(&samples, RATE, FINE, coarse(10.0)).is_empty());
+    }
+
+    #[test]
+    fn a_stretch_in_the_middle_includes_its_fades() {
+        let c = coarse(10.0);
+        let samples = recording(4.0, &[(1.0, 2.5)], 0.3, c);
+        assert_stretches(&find_low_gain(&samples, RATE, FINE, c), &[(1.0, 2.5)]);
+    }
+
+    #[test]
+    fn a_file_that_starts_on_the_low_gain_path() {
+        let c = coarse(10.0);
+        let samples = recording(3.0, &[(0.0, 0.8)], 0.3, c);
+        assert_stretches(&find_low_gain(&samples, RATE, FINE, c), &[(0.0, 0.8)]);
+    }
+
+    #[test]
+    fn a_stretch_at_the_very_end() {
+        let c = coarse(10.0);
+        let samples = recording(3.0, &[(0.5, 1.0), (2.2, 3.0)], 0.3, c);
+        let found = find_low_gain(&samples, RATE, FINE, c);
+        assert_stretches(&found, &[(0.5, 1.0), (2.2, 3.0)]);
+        assert_eq!(found[1].end, samples.len());
+    }
+
+    #[test]
+    fn heavy_clipping_stays_in_the_stretch() {
+        // Loud enough that most samples sit at the low-gain word's ceiling,
+        // with whole windows of nothing else.
+        let c = coarse(10.0);
+        let mut samples = recording(4.0, &[(1.0, 3.0)], 20.0, c);
+        let ceiling = (WORD_MAX * c) as f32;
+        for s in &mut samples[(1.5 * RATE as f64) as usize..(2.0 * RATE as f64) as usize] {
+            *s = ceiling;
+        }
+        assert_stretches(&find_low_gain(&samples, RATE, FINE, c), &[(1.0, 3.0)]);
+    }
+
+    #[test]
+    fn a_quiet_flat_top_is_not_clipping() {
+        // A quiet window right after the stretch whose largest value repeats
+        // must not extend the stretch.
+        let c = coarse(10.0);
+        let mut samples = recording(3.0, &[(1.0, 2.0)], 0.3, c);
+        let window = (0.01 * RATE as f64) as usize;
+        let after = 2 * RATE as usize + 3 * window;
+        for s in &mut samples[2 * RATE as usize..after] {
+            *s = 0.0;
+        }
+        for i in (2 * RATE as usize..after).step_by(window) {
+            samples[i] = 0.001;
+            samples[i + 1] = -0.001;
+            samples[i + 2] = 0.001;
+        }
+        assert_stretches(&find_low_gain(&samples, RATE, FINE, c), &[(1.0, 2.0)]);
+    }
+
+    #[test]
+    fn a_whole_number_step_ratio_still_finds_the_stretch() {
+        // 20 dB: the coarse step is exactly 10 fine steps.
+        let c = FINE * 10.0;
+        let samples = recording(3.0, &[(1.0, 2.0)], 0.3, c);
+        assert_stretches(&find_low_gain(&samples, RATE, FINE, c), &[(1.0, 2.0)]);
+    }
+
+    #[test]
+    fn steps_slightly_off_still_find_the_stretch() {
+        // As far out as detect's coarse step was on an X8 recording.
+        let c = coarse(10.0);
+        let samples = recording(3.0, &[(1.0, 2.0)], 0.3, c);
+        assert_stretches(
+            &find_low_gain(&samples, RATE, FINE * (1.0 + 2e-5), c * (1.0 - 5e-5)),
+            &[(1.0, 2.0)],
+        );
+    }
+
+    #[test]
+    fn short_runs_are_dropped_and_short_gaps_joined() {
+        use Window::*;
+        let w = [
+            High, Low, High, High, Low, Low, Neither, Low, Neither, Neither, Neither, High,
+        ];
+        // The single Low is dropped. The next two runs join across one Neither
+        // window, then take in two Neither windows of fade at the end.
+        assert_eq!(join(&w), vec![4..10]);
+    }
+
+    #[test]
+    fn unreadable_samples_end_a_stretch() {
+        let c = coarse(10.0);
+        let samples = recording(2.0, &[(0.0, 2.0)], 0.3, c);
+        let half = samples.len() / 2;
+        let mut scanner = LowGainScanner::new(RATE, FINE, c);
+        scanner.push(&samples[..half]);
+        scanner.gap(RATE as u64);
+        scanner.push(&samples[half..]);
+        let found = scanner.finish();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].end, half as u64);
+        assert_eq!(found[1].start, half as u64 + RATE as u64);
+    }
+}

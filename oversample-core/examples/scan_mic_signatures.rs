@@ -145,6 +145,7 @@ fn main() {
             am: Some(&am),
             nyq: Some(&nyq),
             float_grid: &[],
+            low_gain: &[],
             wsnr: None,
             xc_rating: None,
         });

@@ -12,7 +12,7 @@ use crate::devices::{self, Expect, KnownDevice};
 use crate::dsp::audiomoth::{AudioMothResult, AudioMothVerdict};
 use crate::dsp::bit_analysis::{BitAnalysis, BitCaution};
 use crate::dsp::effective_nyquist::{EffectiveNyquistResult, EffectiveNyquistVerdict};
-use crate::dsp::float_grid::FloatGridResult;
+use crate::dsp::float_grid::{FloatGridResult, FloatGridVerdict};
 use crate::dsp::lsb_autocorr::LsbAutocorrResult;
 use crate::dsp::pipistrelle::{PipistrelleResult, PipistrelleVerdict};
 use crate::dsp::wsnr::WsnrResult;
@@ -247,6 +247,10 @@ pub struct ReportInput<'a> {
     pub am: Option<&'a AudioMothResult>,
     pub nyq: Option<&'a EffectiveNyquistResult>,
     pub float_grid: &'a [FloatGridResult],
+    /// Per channel, in the order of `float_grid`: the stretches on the
+    /// low-gain ADC (`float_grid::find_low_gain`) as start and end in
+    /// seconds, for a channel with two steps. `None` for other channels.
+    pub low_gain: &'a [Option<Vec<(f64, f64)>>],
     pub wsnr: Option<&'a WsnrResult>,
     /// Xeno-canto's A to E quality rating, for Xeno-canto files.
     pub xc_rating: Option<char>,
@@ -851,11 +855,136 @@ fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertai
         });
     }
     rows.push(dc);
+    rows.extend(low_gain_rows(input));
 
     Group {
         key: GroupKey::Level,
         title: "Level",
         rows,
+    }
+}
+
+/// Stretches shown in a row's note; the numbers list more.
+const LOW_GAIN_IN_NOTE: usize = 3;
+const LOW_GAIN_IN_NUMBERS: usize = 20;
+
+const LOW_GAIN_HOW: &str = "Dual-ADC recorders, such as the TASCAM Portacapture X8, record each \
+    input through two analogue-to-digital converters (ADCs) at once: a high-gain ADC for quiet \
+    sound and a low-gain ADC for loud sound. The file has the high-gain ADC's samples until the \
+    sound gets loud, then the low-gain ADC's samples until the sound is quieter again. Sample \
+    values from each ADC are whole multiples of a fixed step, and the low-gain ADC's step is \
+    larger. Each channel is checked in 10 ms pieces. A piece whose values fit the larger step, \
+    and not the smaller one, was recorded through the low-gain ADC. Pieces next to each other \
+    are joined into stretches, with the crossfade at each end included (up to 20 ms). \
+    Stretches shorter than 20 ms are left out. Clipped samples (flat tops) inside a stretch \
+    count as part of it. This works only on 32-bit float files with the recorder's original \
+    values; editing, mixing or filtering a file changes them.";
+
+/// One row per channel when any channel has two steps: when that channel was
+/// on its low-gain ADC. A channel with one step was never on it.
+fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
+    if !input.low_gain.iter().any(Option::is_some) {
+        return Vec::new();
+    }
+    let channels = input.float_grid.len();
+    let partial = (!input.scope.whole_file()).then(|| secs_text(input.scope.analysed_secs));
+    let mut rows = Vec::new();
+    for (i, grid) in input.float_grid.iter().enumerate() {
+        let label = if channels > 1 {
+            format!("Low-gain ADC, channel {}", i + 1)
+        } else {
+            "Low-gain ADC".to_string()
+        };
+        let row = match input.low_gain.get(i).and_then(Option::as_ref) {
+            Some(stretches) if stretches.is_empty() => {
+                let mut value = "No stretches of 20 ms or longer".to_string();
+                if let Some(p) = &partial {
+                    value.push_str(&format!(" in the first {p}"));
+                }
+                Row::new(label, value)
+            }
+            Some(stretches) => {
+                let total: f64 = stretches.iter().map(|(a, b)| b - a).sum();
+                let mut value = format!(
+                    "{}, {} in total",
+                    count_of(stretches.len(), "stretch", "stretches"),
+                    secs_text(total)
+                );
+                if let Some(p) = &partial {
+                    value.push_str(&format!(" (first {p} only)"));
+                }
+                let mut times: Vec<String> = stretches
+                    .iter()
+                    .take(LOW_GAIN_IN_NOTE)
+                    .map(|&(a, b)| span_text(a, b))
+                    .collect();
+                let more = stretches.len().saturating_sub(LOW_GAIN_IN_NOTE);
+                let times = if more > 0 {
+                    let last = times.pop().unwrap_or_default();
+                    format!(
+                        "{}, {last} and {} more {}",
+                        times.join(", "),
+                        count(more as u64),
+                        if more == 1 { "stretch" } else { "stretches" }
+                    )
+                } else {
+                    times.join(", ")
+                };
+                let noise = match grid.step_ratio_db() {
+                    Some(db) => format!(
+                        "Background noise is up to {db:.0} dB higher in these stretches, \
+                         mostly at high frequencies."
+                    ),
+                    None => "Background noise is higher in these stretches, mostly at high \
+                             frequencies."
+                        .to_string(),
+                };
+                let mut row = Row::new(label, value)
+                    .tone(Tone::Warning)
+                    .note(format!("{times}. {noise}"));
+                if let Some(db) = grid.step_ratio_db() {
+                    row = row.number("Gain difference between the ADCs", format!("{db:.1} dB"));
+                }
+                for (n, &(a, b)) in stretches.iter().take(LOW_GAIN_IN_NUMBERS).enumerate() {
+                    row = row.number(format!("Stretch {}", n + 1), span_text(a, b));
+                }
+                if stretches.len() > LOW_GAIN_IN_NUMBERS {
+                    row = row.number(
+                        "Stretches listed",
+                        format!("{LOW_GAIN_IN_NUMBERS} of {}", stretches.len()),
+                    );
+                }
+                row
+            }
+            None if grid.verdict == FloatGridVerdict::OneStep => {
+                let value = match &partial {
+                    Some(p) => format!("Not used in the first {p}"),
+                    None => "Not used".to_string(),
+                };
+                Row::new(label, value).note("All samples are from the high-gain ADC.")
+            }
+            None => continue,
+        };
+        rows.push(row.how(LOW_GAIN_HOW));
+    }
+    rows
+}
+
+/// "1 stretch", "3 stretches".
+fn count_of(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", count(n as u64), if n == 1 { one } else { many })
+}
+
+/// "4.5–5.9 s", or "2:05.3–2:06.1" from 90 s on.
+fn span_text(start: f64, end: f64) -> String {
+    if end < 90.0 {
+        format!("{start:.1}\u{2013}{end:.1}\u{a0}s")
+    } else {
+        let clock = |t: f64| {
+            let tenths = (t * 10.0).round() as u64;
+            format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+        };
+        format!("{}\u{2013}{}", clock(start), clock(end))
     }
 }
 
@@ -1146,6 +1275,75 @@ mod tests {
             part.line(),
             "Analysed: the first 30.0\u{a0}s of 2\u{a0}min 10\u{a0}s (11,520,000 samples), channel 1 of 2"
         );
+    }
+
+    #[test]
+    fn low_gain_rows_name_the_channel_and_the_stretches() {
+        use crate::dsp::float_grid::GridStep;
+        let step = |s: f64| Some(GridStep { step: s, fit: 1.0 });
+        let two = FloatGridResult {
+            verdict: FloatGridVerdict::TwoSteps,
+            fine: step(1e-6),
+            coarse: step(1e-6 * 10f64.powf(0.5)),
+            flat_ceiling: None,
+            path_bits: None,
+            negative_zeros: 0,
+            samples_checked: 0,
+        };
+        let one = FloatGridResult {
+            verdict: FloatGridVerdict::OneStep,
+            coarse: None,
+            ..two.clone()
+        };
+        let grid = [two, one];
+        let low_gain = [
+            Some(vec![
+                (4.51, 5.86),
+                (10.6, 11.03),
+                (11.5, 12.72),
+                (100.0, 101.25),
+            ]),
+            None,
+        ];
+        let input = ReportInput {
+            sample_rate: 192_000,
+            bits_per_sample: 32,
+            is_float: true,
+            format: AudioFormat::Wav,
+            scope: Scope {
+                analysed_secs: 120.0,
+                total_secs: 120.0,
+                samples: 1,
+                channels: 2,
+            },
+            claim: None,
+            levels: None,
+            bit: None,
+            lsb: None,
+            pip: None,
+            am: None,
+            nyq: None,
+            float_grid: &grid,
+            low_gain: &low_gain,
+            wsnr: None,
+            xc_rating: None,
+        };
+        let rows = low_gain_rows(&input);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Low-gain ADC, channel 1");
+        assert_eq!(rows[0].value, "4 stretches, 4.3\u{a0}s in total");
+        assert_eq!(
+            rows[0].note.as_deref(),
+            Some(
+                "4.5\u{2013}5.9\u{a0}s, 10.6\u{2013}11.0\u{a0}s, 11.5\u{2013}12.7\u{a0}s and 1 more stretch. \
+                 Background noise is up to 10 dB higher in these stretches, mostly at high frequencies."
+            )
+        );
+        assert!(rows[0]
+            .numbers
+            .contains(&("Stretch 4".to_string(), "1:40.0\u{2013}1:41.3".to_string())));
+        assert_eq!(rows[1].label, "Low-gain ADC, channel 2");
+        assert_eq!(rows[1].value, "Not used");
     }
 
     #[test]

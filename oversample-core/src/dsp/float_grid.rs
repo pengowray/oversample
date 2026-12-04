@@ -24,6 +24,12 @@
 //!
 //! A plain gain change keeps a grid and moves its step. Mixing several sources
 //! or filtering removes it.
+//!
+//! `detect` says whether a channel has two steps. [`find_low_gain`] then finds
+//! where in time the coarse step was used.
+
+mod low_gain;
+pub use low_gain::{find_low_gain, LowGainScanner};
 
 /// One measured step.
 #[derive(Clone, Copy, Debug, PartialEq)]
