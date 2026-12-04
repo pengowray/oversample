@@ -116,7 +116,7 @@ fn status_text(uploading: bool, waiting: usize) -> String {
 }
 
 #[component]
-pub(super) fn DriveSettings() -> impl IntoView {
+pub(crate) fn DriveSettings() -> impl IntoView {
     let state = expect_context::<AppState>();
 
     // The note says what signing in does, so it comes before the button.

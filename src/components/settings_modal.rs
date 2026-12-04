@@ -25,7 +25,7 @@ const FILE_BAT_TIP: &str = "Sets a lowest bat frequency for this recording only,
 const LOWEST_BAT_TIP: &str = "Lowest frequency to look for bat calls. Default 16 kHz. Call detection, the Loudest-frequency line, ZC playback and HFR all use this value.\nLower it to find free-tailed bats near 11 kHz. Birds, insects and wind noise will also be picked up.";
 
 #[component]
-pub(super) fn ConfigPanel() -> impl IntoView {
+pub(crate) fn ConfigPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
 
     let on_follow_cursor = move |ev: web_sys::Event| {
@@ -433,7 +433,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                 </div>
             </div>
 
-            <super::drive_settings::DriveSettings />
+            <crate::components::drive_settings::DriveSettings />
 
             // Site admins only: off, Find recordings looks as it does for everyone
             // else (for demos and screenshots). Admin status comes from the Google

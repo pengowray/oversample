@@ -1,5 +1,3 @@
-mod config_panel;
-mod drive_settings;
 pub(crate) mod export_section;
 pub(crate) mod file_badges;
 pub(crate) mod file_groups;
@@ -37,7 +35,7 @@ use wasm_bindgen::JsCast;
 use crate::state::LeftSidebarTab;
 pub(crate) use analysis::AnalysisPanel as SidebarAnalysisPanel;
 pub(crate) use call_detection_panel::CallDetectionPanel;
-use config_panel::ConfigPanel;
+use crate::components::settings_modal::ConfigPanel;
 pub(crate) use export_section::ExportPanel;
 use files_panel::FilesPanel;
 pub(crate) use harmonics::HarmonicsPanel;
