@@ -62,7 +62,9 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
         val invoke = pendingPermissionInvoke ?: return
         pendingPermissionInvoke = null
 
-        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        // Precise or approximate: on Android 12+ the user can grant approximate
+        // location only, which denies FINE and grants COARSE.
+        if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
             doGetCurrentLocation(invoke)
         } else {
             val result = JSObject()
@@ -71,9 +73,28 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun hasLocationPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasPreciseLocation(): Boolean = granted(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    // Approximate location is enough to tag a recording; Android then reports
+    // a position accurate to about 3 km, and the accuracy field says so.
+    private fun hasLocationPermission(): Boolean =
+        hasPreciseLocation() || granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    private fun lastKnown(locationManager: LocationManager, provider: String): Location? =
+        try {
+            locationManager.getLastKnownLocation(provider)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException reading last known $provider location", e)
+            null
+        }
+
+    // The GPS provider needs precise location, so it is skipped without it.
+    private fun lastKnownAny(locationManager: LocationManager, precise: Boolean): Location? =
+        (if (precise) lastKnown(locationManager, LocationManager.GPS_PROVIDER) else null)
+            ?: lastKnown(locationManager, LocationManager.NETWORK_PROVIDER)
 
     private fun requestLocationPermission() {
         ActivityCompat.requestPermissions(
@@ -92,10 +113,10 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        // Check if any provider is enabled
-        val hasGps = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        val precise = hasPreciseLocation()
+        val useGps = precise && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
         val hasNetwork = locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-        if (!hasGps && !hasNetwork) {
+        if (!useGps && !hasNetwork) {
             val result = JSObject()
             result.put("error", "location_disabled")
             invoke.resolve(result)
@@ -103,21 +124,18 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         // Try last known location first (fast path)
-        try {
-            val lastGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            val lastNet = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            val best = pickBestLocation(lastGps, lastNet)
-            if (best != null && best.time > System.currentTimeMillis() - 120_000) {
-                // Recent enough (< 2 minutes old)
-                invoke.resolve(locationToJSObject(best))
-                return
-            }
-        } catch (e: SecurityException) {
-            Log.w(TAG, "SecurityException checking last known location", e)
+        val best = pickBestLocation(
+            if (precise) lastKnown(locationManager, LocationManager.GPS_PROVIDER) else null,
+            lastKnown(locationManager, LocationManager.NETWORK_PROVIDER)
+        )
+        if (best != null && best.time > System.currentTimeMillis() - 120_000) {
+            // Recent enough (< 2 minutes old)
+            invoke.resolve(locationToJSObject(best))
+            return
         }
 
         // Request a fresh location fix
-        val provider = if (hasGps) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
+        val provider = if (useGps) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // API 30+: use getCurrentLocation with CancellationSignal
@@ -137,10 +155,7 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
                             invoke.resolve(locationToJSObject(location))
                         } else {
                             // getCurrentLocation returned null — try last known as fallback
-                            val fallback = try {
-                                locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                                    ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                            } catch (e: SecurityException) { null }
+                            val fallback = lastKnownAny(locationManager, precise)
 
                             if (fallback != null) {
                                 invoke.resolve(locationToJSObject(fallback))
@@ -182,10 +197,7 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
                     if (!resolved) {
                         resolved = true
                         locationManager.removeUpdates(listener)
-                        val fallback = try {
-                            locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                                ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                        } catch (e: SecurityException) { null }
+                        val fallback = lastKnownAny(locationManager, precise)
 
                         if (fallback != null) {
                             invoke.resolve(locationToJSObject(fallback))
@@ -217,6 +229,8 @@ class GeolocationPlugin(private val activity: Activity) : Plugin(activity) {
         // False on devices with no WiFi hardware; the app then turns privacy zones off.
         val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
         result.put("supported", supported)
+        // Android hides the network name from apps without precise location.
+        result.put("preciseLocation", hasPreciseLocation())
         if (!supported) {
             result.put("ssid", org.json.JSONObject.NULL)
             invoke.resolve(result)

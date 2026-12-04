@@ -28,6 +28,10 @@ pub struct WifiSsidResult {
     pub ssid: Option<String>,
     #[serde(default = "default_true")]
     pub supported: bool,
+    /// False when the user granted approximate location only. Android then
+    /// never reports the network name, so `ssid` is always null.
+    #[serde(default = "default_true", rename = "preciseLocation")]
+    pub precise_location: bool,
 }
 
 fn default_true() -> bool {

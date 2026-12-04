@@ -18,14 +18,11 @@ use leptos::prelude::*;
 
 // ── GPS location acquisition ────────────────────────────────────────────
 
-/// Query the current WiFi SSID from the native plugin.
-/// Returns None if not connected or unavailable.
-async fn get_wifi_ssid() -> Option<String> {
-    let result: oversample_ipc::plugins::WifiSsidResult =
-        tauri_invoke_typed_no_args("plugin:geolocation|getWifiSsid")
-            .await
-            .ok()?;
-    result.ssid
+/// Query the current WiFi network from the native plugin.
+async fn get_wifi_ssid() -> Option<oversample_ipc::plugins::WifiSsidResult> {
+    tauri_invoke_typed_no_args("plugin:geolocation|getWifiSsid")
+        .await
+        .ok()
 }
 
 /// Fetch the Android device make/model from the native plugin.
@@ -631,24 +628,31 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         && state.is_tauri
         && state.status.is_mobile().get_untracked()
     {
-        let on_home_wifi = if state
+        let wifi = if state
             .recording_meta
             .home_wifi_ssids()
             .with_untracked(|list| !list.is_empty())
         {
-            get_wifi_ssid()
-                .await
-                .map(|ssid| {
-                    state
-                        .recording_meta
-                        .home_wifi_ssids()
-                        .with_untracked(|list| list.contains(&ssid))
-                })
-                .unwrap_or(false)
+            get_wifi_ssid().await
         } else {
-            false
+            None
         };
-        if on_home_wifi {
+        // With approximate location only, the network name can't be read, so
+        // the privacy zones can't be checked: leave the location out.
+        let zones_unchecked = wifi.as_ref().is_some_and(|r| !r.precise_location);
+        let on_home_wifi = wifi.and_then(|r| r.ssid).is_some_and(|ssid| {
+            state
+                .recording_meta
+                .home_wifi_ssids()
+                .with_untracked(|list| list.contains(&ssid))
+        });
+        if zones_unchecked {
+            log::info!(
+                "Precise location is off, so privacy zones can't be checked: not saving location"
+            );
+            state.show_info_toast("Location not saved: privacy zones need precise location");
+            state.recording_meta.location().set(None);
+        } else if on_home_wifi {
             log::info!("On home WiFi — skipping location embedding");
             state.recording_meta.location().set(None);
         } else {

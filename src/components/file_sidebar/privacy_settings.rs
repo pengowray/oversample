@@ -20,6 +20,8 @@ enum ZoneStatus {
     Active,
     NotOnZone,
     NoWifi,
+    /// Approximate location only: Android hides the network name.
+    NoPreciseLocation,
     /// The device has no WiFi hardware.
     Unsupported,
 }
@@ -35,6 +37,10 @@ fn check_zone_status(state: AppState, status: RwSignal<ZoneStatus>) {
         {
             Ok(r) if !r.supported => {
                 status.set(ZoneStatus::Unsupported);
+                return;
+            }
+            Ok(r) if !r.precise_location => {
+                status.set(ZoneStatus::NoPreciseLocation);
                 return;
             }
             Ok(r) => r.ssid,
@@ -86,11 +92,13 @@ pub fn PrivacySettingsModal() -> impl IntoView {
     let on_add_network = move |_: web_sys::MouseEvent| {
         adding.set(true);
         spawn_local(async move {
-            // Request location permission first (needed for WiFi SSID on Android)
-            let perm_ok =
-                crate::tauri_bridge::tauri_invoke_no_args("plugin:geolocation|getCurrentLocation")
-                    .await
-                    .is_ok();
+            // Request location permission first (needed for WiFi SSID on Android).
+            // The plugin reports a refusal in `error`, not as a failed call.
+            let perm_ok = tauri_invoke_typed_no_args::<oversample_ipc::plugins::GeolocationResult>(
+                "plugin:geolocation|getCurrentLocation",
+            )
+            .await
+            .is_ok_and(|r| r.error.as_deref() != Some("permission_denied"));
             if !perm_ok {
                 state.show_info_toast("Location permission is needed to detect Wi-Fi network");
                 adding.set(false);
@@ -104,6 +112,11 @@ pub fn PrivacySettingsModal() -> impl IntoView {
                 .await;
             adding.set(false);
             let ssid = match ssid_result {
+                Ok(r) if !r.precise_location => {
+                    state.show_info_toast("Can\u{2019}t read Wi-Fi name: precise location is off");
+                    check_zone_status(state, zone_status);
+                    return;
+                }
                 Ok(r) => r.ssid,
                 Err(_) => {
                     state.show_info_toast("Could not read Wi-Fi network");
@@ -185,6 +198,9 @@ pub fn PrivacySettingsModal() -> impl IntoView {
                                 }.into_any(),
                                 ZoneStatus::NoWifi => view! {
                                     <span style="color: #888;">"Not connected to Wi-Fi"</span>
+                                }.into_any(),
+                                ZoneStatus::NoPreciseLocation => view! {
+                                    <span style="color: #f88;">"Can\u{2019}t read Wi-Fi name: precise location is off"</span>
                                 }.into_any(),
                                 ZoneStatus::Unsupported => view! {
                                     <span style="color: #888;">"This device has no Wi-Fi. Privacy zones are not available."</span>
