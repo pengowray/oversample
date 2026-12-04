@@ -248,7 +248,9 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
             super::blocked_note(state).map(str::to_string)
         } else {
             match sl.status().get() {
-                super::Status::Idle => None,
+                super::Status::Idle => t.as_ref().and_then(|t| super::partial_view(state, t)).map(|seconds| {
+                    format!("Source layers cover the middle of the view. Zoom in to {}\u{a0}s or less for all of it", super::menu::seconds_down(seconds))
+                }),
                 super::Status::Computing { done, total } => Some(format!(
                     "Source layers: {done} of {total} sections done"
                 )),

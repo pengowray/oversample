@@ -219,6 +219,24 @@ pub fn longest_full_view(rate: f64) -> f64 {
     (MAX_TILES as u64 - 1) as f64 * TILE_SAMPLES as f64 / rate
 }
 
+/// `Some(longest)` when the view on screen is longer than
+/// [`longest_full_view`], so only its middle gets layers. Reads without
+/// tracking.
+pub fn partial_view(state: AppState, t: &Target) -> Option<f64> {
+    let width = state.viewmode.spectrogram_canvas_width().get_untracked();
+    let zoom = state.view.zoom_level().get_untracked();
+    let index = state.library.current_index().get_untracked();
+    let time_res = state.library.files().with_untracked(|files| {
+        index
+            .and_then(|i| files.get(i))
+            .map(|f| f.spectrogram.time_resolution)
+            .unwrap_or(1.0)
+    });
+    let visible = crate::viewport::visible_time(width, zoom, time_res);
+    let longest = longest_full_view(f64::from(t.rate));
+    (visible > longest).then_some(longest)
+}
+
 /// Why nothing is drawn although the switch is on, as a note for the user.
 /// `None` when the layers can be drawn. Reads without tracking.
 pub fn blocked_note(state: AppState) -> Option<&'static str> {
