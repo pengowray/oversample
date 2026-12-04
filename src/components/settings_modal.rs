@@ -110,12 +110,124 @@ pub fn SettingsModal() -> impl IntoView {
             <span class="xc-modal-title">"Settings"</span>
             <button class="xc-modal-close" title="Close" aria-label="Close" on:click=move |_| close()>{"\u{00D7}"}</button>
         </div>
-        // Two columns at desktop width, one below 700px (style.css). Each
-        // group has a fixed column, so a group that grows (Bats when "This
-        // recording only" is ticked, Google Drive after sign-in) never moves
-        // another group to the other column.
+        // One column of groups that scrolls. The window is narrow and sits
+        // at the side of the page (style.css), so the spectrogram stays in
+        // view while a Display setting is changed.
         <div class="settings-modal-body">
-            <div class="settings-column">
+            // Display is first: on a phone the window is the bottom half of
+            // the screen, and these are the settings whose effect shows on
+            // the spectrogram above it.
+            <div class="setting-group">
+                <div class="setting-group-title">"Display"</div>
+                <div class="setting-row">
+                    <span class="setting-label">"Color scheme"</span>
+                    <select
+                        class="setting-select"
+                        on:change=on_colormap_change
+                    >
+                        <option value="viridis" selected=move || state.spect.colormap_preference().get() == Colormap::Viridis>"Viridis"</option>
+                        <option value="inferno" selected=move || state.spect.colormap_preference().get() == Colormap::Inferno>"Inferno"</option>
+                        <option value="magma" selected=move || state.spect.colormap_preference().get() == Colormap::Magma>"Magma"</option>
+                        <option value="plasma" selected=move || state.spect.colormap_preference().get() == Colormap::Plasma>"Plasma"</option>
+                        <option value="cividis" selected=move || state.spect.colormap_preference().get() == Colormap::Cividis>"Cividis"</option>
+                        <option value="turbo" selected=move || state.spect.colormap_preference().get() == Colormap::Turbo>"Turbo"</option>
+                        <option value="greyscale" selected=move || state.spect.colormap_preference().get() == Colormap::Greyscale>"Greyscale"</option>
+                    </select>
+                </div>
+                <div class="setting-row">
+                    <span class="setting-label">"HFR color scheme"</span>
+                    <select
+                        class="setting-select"
+                        on:change=on_hfr_colormap_change
+                    >
+                        <option value="viridis" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Viridis>"Viridis"</option>
+                        <option value="inferno" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Inferno>"Inferno"</option>
+                        <option value="magma" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Magma>"Magma"</option>
+                        <option value="plasma" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Plasma>"Plasma"</option>
+                        <option value="cividis" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Cividis>"Cividis"</option>
+                        <option value="turbo" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Turbo>"Turbo"</option>
+                        <option value="greyscale" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Greyscale>"Greyscale"</option>
+                    </select>
+                </div>
+                <div class="setting-row">
+                    <span class="setting-label">"Chromagram colors"</span>
+                    <select
+                        class="setting-select"
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let select: web_sys::HtmlSelectElement = target.unchecked_into();
+                            let mode = match select.value().as_str() {
+                                "warm" => ChromaColormap::Warm,
+                                "solid" => ChromaColormap::Solid,
+                                "octave" => ChromaColormap::Octave,
+                                "flow" => ChromaColormap::Flow,
+                                _ => ChromaColormap::PitchClass,
+                            };
+                            state.chroma.colormap().set(mode);
+                        }
+                    >
+                        <option value="pitch_class" selected=move || state.chroma.colormap().get() == ChromaColormap::PitchClass>"Pitch Class"</option>
+                        <option value="solid" selected=move || state.chroma.colormap().get() == ChromaColormap::Solid>"Solid"</option>
+                        <option value="warm" selected=move || state.chroma.colormap().get() == ChromaColormap::Warm>"Warm"</option>
+                        <option value="octave" selected=move || state.chroma.colormap().get() == ChromaColormap::Octave>"Octave"</option>
+                        <option value="flow" selected=move || state.chroma.colormap().get() == ChromaColormap::Flow>"Flow"</option>
+                    </select>
+                </div>
+                <label class="setting-row">
+                    <span class="setting-label">"Show clock time"</span>
+                    <input
+                        type="checkbox"
+                        class="setting-checkbox"
+                        prop:checked=move || state.timeline.show_clock_time().get()
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let input: web_sys::HtmlInputElement = target.unchecked_into();
+                            state.timeline.show_clock_time().set(input.checked());
+                        }
+                        prop:disabled=move || {
+                            state.current_file()
+                                .and_then(|f| f.recording_start_epoch_ms())
+                                .is_none()
+                        }
+                    />
+                </label>
+                <div class="setting-row">
+                    <span class="setting-label">"Freq flags"</span>
+                    <select
+                        class="setting-select"
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let select: web_sys::HtmlSelectElement = target.unchecked_into();
+                            let style = ShieldStyle::from_key(&select.value());
+                            state.viewmode.shield_style().set(style);
+                            crate::settings::set_raw(crate::settings::keys::SHIELD_STYLE, style.key());
+                        }
+                    >
+                        {ShieldStyle::ALL.iter().map(|&s| view! {
+                            <option
+                                value=s.key()
+                                selected=move || state.viewmode.shield_style().get() == s
+                            >{s.label()}</option>
+                        }).collect::<Vec<_>>()}
+                    </select>
+                </div>
+                <label class="setting-row">
+                    <span class="setting-label">"Status bar"</span>
+                    <input
+                        type="checkbox"
+                        class="setting-checkbox"
+                        prop:checked=move || state.panels.show_status_bar().get()
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let input: web_sys::HtmlInputElement = target.unchecked_into();
+                            let show = input.checked();
+                            state.panels.show_status_bar().set(show);
+                            crate::settings::set_bool(crate::settings::keys::SHOW_STATUS_BAR, show);
+                        }
+                    />
+                </label>
+            </div>
+
             <div class="setting-group">
                 <div class="setting-group-title">"Playback"</div>
                 <label class="setting-row">
@@ -297,119 +409,6 @@ pub fn SettingsModal() -> impl IntoView {
                     />
                 </label>
             </div>
-            </div>
-
-            <div class="settings-column">
-            <div class="setting-group">
-                <div class="setting-group-title">"Display"</div>
-                <div class="setting-row">
-                    <span class="setting-label">"Color scheme"</span>
-                    <select
-                        class="setting-select"
-                        on:change=on_colormap_change
-                    >
-                        <option value="viridis" selected=move || state.spect.colormap_preference().get() == Colormap::Viridis>"Viridis"</option>
-                        <option value="inferno" selected=move || state.spect.colormap_preference().get() == Colormap::Inferno>"Inferno"</option>
-                        <option value="magma" selected=move || state.spect.colormap_preference().get() == Colormap::Magma>"Magma"</option>
-                        <option value="plasma" selected=move || state.spect.colormap_preference().get() == Colormap::Plasma>"Plasma"</option>
-                        <option value="cividis" selected=move || state.spect.colormap_preference().get() == Colormap::Cividis>"Cividis"</option>
-                        <option value="turbo" selected=move || state.spect.colormap_preference().get() == Colormap::Turbo>"Turbo"</option>
-                        <option value="greyscale" selected=move || state.spect.colormap_preference().get() == Colormap::Greyscale>"Greyscale"</option>
-                    </select>
-                </div>
-                <div class="setting-row">
-                    <span class="setting-label">"HFR color scheme"</span>
-                    <select
-                        class="setting-select"
-                        on:change=on_hfr_colormap_change
-                    >
-                        <option value="viridis" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Viridis>"Viridis"</option>
-                        <option value="inferno" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Inferno>"Inferno"</option>
-                        <option value="magma" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Magma>"Magma"</option>
-                        <option value="plasma" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Plasma>"Plasma"</option>
-                        <option value="cividis" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Cividis>"Cividis"</option>
-                        <option value="turbo" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Turbo>"Turbo"</option>
-                        <option value="greyscale" selected=move || state.spect.hfr_colormap_preference().get() == Colormap::Greyscale>"Greyscale"</option>
-                    </select>
-                </div>
-                <div class="setting-row">
-                    <span class="setting-label">"Chromagram colors"</span>
-                    <select
-                        class="setting-select"
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let select: web_sys::HtmlSelectElement = target.unchecked_into();
-                            let mode = match select.value().as_str() {
-                                "warm" => ChromaColormap::Warm,
-                                "solid" => ChromaColormap::Solid,
-                                "octave" => ChromaColormap::Octave,
-                                "flow" => ChromaColormap::Flow,
-                                _ => ChromaColormap::PitchClass,
-                            };
-                            state.chroma.colormap().set(mode);
-                        }
-                    >
-                        <option value="pitch_class" selected=move || state.chroma.colormap().get() == ChromaColormap::PitchClass>"Pitch Class"</option>
-                        <option value="solid" selected=move || state.chroma.colormap().get() == ChromaColormap::Solid>"Solid"</option>
-                        <option value="warm" selected=move || state.chroma.colormap().get() == ChromaColormap::Warm>"Warm"</option>
-                        <option value="octave" selected=move || state.chroma.colormap().get() == ChromaColormap::Octave>"Octave"</option>
-                        <option value="flow" selected=move || state.chroma.colormap().get() == ChromaColormap::Flow>"Flow"</option>
-                    </select>
-                </div>
-                <label class="setting-row">
-                    <span class="setting-label">"Show clock time"</span>
-                    <input
-                        type="checkbox"
-                        class="setting-checkbox"
-                        prop:checked=move || state.timeline.show_clock_time().get()
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let input: web_sys::HtmlInputElement = target.unchecked_into();
-                            state.timeline.show_clock_time().set(input.checked());
-                        }
-                        prop:disabled=move || {
-                            state.current_file()
-                                .and_then(|f| f.recording_start_epoch_ms())
-                                .is_none()
-                        }
-                    />
-                </label>
-                <div class="setting-row">
-                    <span class="setting-label">"Freq flags"</span>
-                    <select
-                        class="setting-select"
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let select: web_sys::HtmlSelectElement = target.unchecked_into();
-                            let style = ShieldStyle::from_key(&select.value());
-                            state.viewmode.shield_style().set(style);
-                            crate::settings::set_raw(crate::settings::keys::SHIELD_STYLE, style.key());
-                        }
-                    >
-                        {ShieldStyle::ALL.iter().map(|&s| view! {
-                            <option
-                                value=s.key()
-                                selected=move || state.viewmode.shield_style().get() == s
-                            >{s.label()}</option>
-                        }).collect::<Vec<_>>()}
-                    </select>
-                </div>
-                <label class="setting-row">
-                    <span class="setting-label">"Status bar"</span>
-                    <input
-                        type="checkbox"
-                        class="setting-checkbox"
-                        prop:checked=move || state.panels.show_status_bar().get()
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let input: web_sys::HtmlInputElement = target.unchecked_into();
-                            let show = input.checked();
-                            state.panels.show_status_bar().set(show);
-                            crate::settings::set_bool(crate::settings::keys::SHOW_STATUS_BAR, show);
-                        }
-                    />
-                </label>
-            </div>
 
             // Desktop app only: Android saves recordings to shared storage,
             // and the browser keeps them in memory.
@@ -497,7 +496,6 @@ pub fn SettingsModal() -> impl IntoView {
                     </label>
                 </div>
             })}
-            </div>
         </div>
         </div>
         </div>

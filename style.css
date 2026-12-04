@@ -7567,37 +7567,38 @@ button.toolbar-settings-btn {
 
 /* ── Settings window (settings_modal.rs) ────────────────────────── */
 
-/* The window's top edge is at a fixed height instead of the window being
-   centred, so its title and close button stay where they are when a group
-   gets taller (Google Drive after sign-in, Bats when "This recording only"
-   is ticked). */
+/* The window does not dim or cover the page, so the spectrogram, the
+   frequency flags and the status bar can be watched while a Display setting
+   is changed. The overlay is clear and still takes every click outside the
+   window: a click there closes Settings and does not reach the page. */
 .settings-overlay {
+    background: none;
+    /* At the right, under the toolbar: the frequency axis and its flags are
+       at the left of the spectrogram. */
     align-items: flex-start;
-    padding-top: 8vh;
+    justify-content: flex-end;
+    padding: calc(var(--toolbar-h, 44px) + 8px) 8px 8px;
 }
 .settings-modal {
-    /* Wide enough for the longest label ("Suggest HFR when playing or
-       listening 1:1") on one line in a column. */
-    width: min(94vw, 720px);
-    max-height: 84vh;
+    /* Wide enough for "Suggest Gain when playback is very quiet" and its
+       checkbox on one line. */
+    width: 380px;
+    max-width: calc(100vw - 16px);
+    max-height: 100%;
+    /* The page behind is not dimmed, so the edge and shadow are stronger
+       than the other windows'. */
+    border-color: #5a5a6a;
+    box-shadow: 0 8px 40px rgba(0, 0, 0, 0.8);
 }
 /* The window takes the keyboard focus when it opens; it is not a control. */
 .settings-modal:focus {
     outline: none;
 }
-/* Two columns of groups; the groups scroll under the title bar. */
+/* The groups scroll under the title bar. */
 .settings-modal-body {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
     overflow-y: auto;
     min-height: 0;
-    padding: 6px 8px 12px;
-}
-.settings-column {
-    min-width: 0;
-}
-.settings-column + .settings-column {
-    border-left: 1px solid #2a2a3a;
+    padding: 6px 0 12px;
 }
 .settings-modal .setting-group {
     padding: 6px 0 10px;
@@ -7627,25 +7628,25 @@ button.toolbar-settings-btn {
 .settings-modal .privacy-settings-btn {
     margin-left: 4px;
 }
-/* Phone width: one column, nearly the whole screen, and taller rows for
-   fingers. */
+/* Phone width: the window is the bottom 46% of the screen, as wide as the
+   screen, so the overview and the top of the spectrogram stay in view above
+   it. 46% shows the whole Display group (the first one) on an 812px-tall
+   phone without scrolling. Rows are taller for fingers. */
 @media (max-width: 700px) {
-    /* Below the phone's status bar and above its gesture bar, as the
-       toolbar is (safe-area-inset). */
     .settings-overlay {
-        padding-top: calc(8px + env(safe-area-inset-top, 0px));
+        align-items: flex-end;
+        justify-content: center;
+        padding: 0;
     }
     .settings-modal {
-        width: calc(100vw - 16px);
-        max-height: calc(100vh - 16px);
-        max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-    }
-    .settings-modal-body {
-        grid-template-columns: 1fr;
-        padding: 6px 0 12px;
-    }
-    .settings-column + .settings-column {
-        border-left: none;
+        width: 100vw;
+        max-width: 100vw;
+        max-height: 46vh;
+        max-height: 46dvh;
+        border-radius: 10px 10px 0 0;
+        border-width: 1px 0 0;
+        /* Above the phone's gesture bar, as the bottom controls are. */
+        padding-bottom: env(safe-area-inset-bottom, 0px);
     }
     .settings-modal .setting-row {
         padding-top: 8px;

@@ -237,6 +237,59 @@ test.describe("Settings window", () => {
     await expect(win).toHaveCount(0);
   });
 
+  test("leaves the spectrogram in view and undimmed, and a click on the spectrogram only closes it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await openSettings(page);
+    const win = settingsWindow(page);
+
+    // At the right edge, under the toolbar, and not over the main view's left 800px.
+    const box = (await win.boundingBox())!;
+    const toolbar = (await page.locator(".toolbar").boundingBox())!;
+    expect(box.x + box.width).toBeGreaterThan(1440 - 20);
+    expect(box.x).toBeGreaterThan(1000);
+    expect(box.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    expect(box.y + box.height).toBeLessThanOrEqual(900);
+    // Nothing is drawn over the rest of the page.
+    const backdrop = await page.locator(".settings-overlay").evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(backdrop).toBe("rgba(0, 0, 0, 0)");
+
+    // Display is the first group.
+    await expect(win.locator(".setting-group-title").first()).toHaveText("Display");
+
+    // A click on the page closes Settings and does not reach what is under it:
+    // "+ Open files" would open a file chooser.
+    let choosers = 0;
+    page.on("filechooser", () => choosers++);
+    const open = (await page.getByText("+ Open files").boundingBox())!;
+    await page.mouse.click(open.x + open.width / 2, open.y + open.height / 2);
+    await expect(win).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(choosers).toBe(0);
+  });
+
+  test.describe("at phone width", () => {
+    test.use({ viewport: { width: 375, height: 812 } });
+    test("is the bottom half of the screen, with Display first", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+      await openSettings(page);
+      const win = settingsWindow(page);
+      const box = (await win.boundingBox())!;
+      expect(box.x).toBe(0);
+      expect(box.width).toBe(375);
+      expect(box.y).toBeGreaterThanOrEqual(812 * 0.5);
+      expect(Math.round(box.y + box.height)).toBe(812);
+      // Every row of the Display group is in view without scrolling.
+      await expect(win.locator(".setting-group-title").first()).toHaveText("Display");
+      const last = (await win.locator(".setting-row", { hasText: "Status bar" }).boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual(812);
+      await page.mouse.click(180, 150);
+      await expect(win).toHaveCount(0);
+    });
+  });
+
   test("a slider dragged out of the window and released there leaves it open", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });

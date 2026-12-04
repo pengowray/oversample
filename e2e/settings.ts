@@ -2,8 +2,8 @@ import { expect, type Page } from "@playwright/test";
 
 /**
  * The Settings window (src/components/settings_modal.rs), for specs that
- * change or read a setting. The window covers the page, so close it before
- * clicking anything outside it.
+ * change or read a setting. While it is open, a click anywhere outside it
+ * only closes it, so close it before clicking anything else.
  */
 export const settingsWindow = (page: Page) => page.locator(".settings-modal");
 
