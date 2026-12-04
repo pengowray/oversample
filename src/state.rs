@@ -1071,9 +1071,17 @@ pub enum FftMode {
     /// Dual FFT: every column made from a 2048 FFT and a short one (512 at
     /// the default zoom, smaller when zoomed in; see
     /// `oversample_core::dsp::two_size`), so tones, sweeps and clicks are
-    /// all sharp. Only the file tile path makes these columns; every other
-    /// reader of `fft_for_lod` (live view, loading, 3D, overlays, Flow,
-    /// loudest-frequency line) gets a plain 2048 FFT.
+    /// all sharp. These views make Dual FFT columns: the file tiles
+    /// (`schedule_tile_lod`, which the other tile paths hand Dual FFT tiles
+    /// to, so loading, streamed files and MP4 export too), the live view
+    /// while listening or recording (except Resonators), View in 3D, and
+    /// the Flow view's Optical, Centroid and Gradient methods. Other readers
+    /// of `fft_for_lod` get a plain 2048 FFT: Flow's Phase and Phase
+    /// coherence (they need phase), the loudest-frequency line, the
+    /// chromagram, the noise floor for the Auto display range, and the
+    /// tiles shown while a recording kept in memory is finished, until its
+    /// Dual FFT tiles replace them. The overview strip uses its own fixed
+    /// FFT sizes whatever this setting is.
     TwoSize,
 }
 

@@ -5,7 +5,7 @@
 use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::read_region_ready;
 use crate::canvas::spectrogram_renderer::Colormap;
-use crate::dsp::surface_grid::{surface_grid, SurfaceGrid};
+use crate::dsp::surface_grid::{surface_grid, SurfaceFft, SurfaceGrid};
 use crate::format_time::{format_relative_label, format_time_display, offset_axis_ticks};
 use crate::state::store_fields::*;
 use crate::state::{AppState, Selection};
@@ -243,12 +243,13 @@ fn Surface3dBody(region: Selection) -> impl IntoView {
         };
         // The main spectrogram's FFT size at its widest zoom, so the 3D view has
         // the same time and frequency resolution as the 2D view.
-        let fft = state
-            .spect
-            .fft_mode()
-            .get_untracked()
-            .fft_for_lod(0)
-            .max(64);
+        let fft_mode = state.spect.fft_mode().get_untracked();
+        let surface_fft = if fft_mode.is_two_size() {
+            SurfaceFft::Dual
+        } else {
+            SurfaceFft::Plain(fft_mode.fft_for_lod(0).max(64))
+        };
+        let fft = surface_fft.window();
         let sr = source.sample_rate();
         let start = (region.time_start * sr as f64) as u64;
         let len = ((shown_end - region.time_start) * sr as f64) as usize;
@@ -264,7 +265,7 @@ fn Surface3dBody(region: Selection) -> impl IntoView {
             ));
             return;
         };
-        match surface_grid(&samples, sr, fft, (lo, hi), MAX_COLS, MAX_ROWS) {
+        match surface_grid(&samples, sr, surface_fft, (lo, hi), MAX_COLS, MAX_ROWS) {
             Some(g) => {
                 let floor = typical_floor(&g);
                 start_floor.try_set_value(floor);
