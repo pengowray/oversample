@@ -2836,6 +2836,9 @@ pub struct DialogsState {
     pub notif_hidden_notice_dismissed: bool,
     /// The notice that Android's Microphone permission is refused is showing.
     pub mic_access_notice: bool,
+    /// The notice that the last recording was saved without a location
+    /// because privacy zones are set and precise location is off is showing.
+    pub precise_location_notice: bool,
     pub xc_browser_open: bool,
     pub wiki_browser_open: bool,
     /// The "Find recordings" dialog (combined species search).
@@ -3376,6 +3379,7 @@ impl AppState {
                 ),
                 notif_hidden_notice: false,
                 mic_access_notice: false,
+                precise_location_notice: false,
                 notif_hidden_notice_dismissed: crate::settings::get_bool(
                     crate::settings::keys::NOTIF_HIDDEN_NOTICE_DISMISSED,
                     false,

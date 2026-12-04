@@ -640,6 +640,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         // With approximate location only, the network name can't be read, so
         // the privacy zones can't be checked: leave the location out.
         let zones_unchecked = wifi.as_ref().is_some_and(|r| !r.precise_location);
+        state.dialogs.precise_location_notice().set(zones_unchecked);
         let on_home_wifi = wifi.and_then(|r| r.ssid).is_some_and(|ssid| {
             state
                 .recording_meta
@@ -650,7 +651,6 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             log::info!(
                 "Precise location is off, so privacy zones can't be checked: not saving location"
             );
-            state.show_info_toast("Location not saved: privacy zones need precise location");
             state.recording_meta.location().set(None);
         } else if on_home_wifi {
             log::info!("On home WiFi — skipping location embedding");

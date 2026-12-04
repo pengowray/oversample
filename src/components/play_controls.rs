@@ -65,12 +65,7 @@ pub fn ToastDisplay() -> impl IntoView {
             {move || state.dialogs.mic_access_notice().get().then(|| {
                 let on_open = move |_: web_sys::MouseEvent| {
                     state.dialogs.mic_access_notice().set(false);
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let _ = crate::tauri_bridge::tauri_invoke_no_args(
-                            "plugin:audio-service|openAppSettings",
-                        )
-                        .await;
-                    });
+                    crate::tauri_bridge::open_android_app_settings();
                 };
                 let on_close = move |_: web_sys::MouseEvent| {
                     state.dialogs.mic_access_notice().set(false);
@@ -78,6 +73,25 @@ pub fn ToastDisplay() -> impl IntoView {
                 view! {
                     <div class="capture-notice" role="alert">
                         <span class="capture-notice-text">"Microphone not allowed for Oversample"</span>
+                        <button class="capture-notice-btn" on:click=on_open>"Open settings"</button>
+                        <button class="capture-notice-close"
+                            title="Close"
+                            aria-label="Close"
+                            on:click=on_close>"\u{00d7}"</button>
+                    </div>
+                }
+            })}
+            {move || state.dialogs.precise_location_notice().get().then(|| {
+                let on_open = move |_: web_sys::MouseEvent| {
+                    state.dialogs.precise_location_notice().set(false);
+                    crate::tauri_bridge::open_android_app_settings();
+                };
+                let on_close = move |_: web_sys::MouseEvent| {
+                    state.dialogs.precise_location_notice().set(false);
+                };
+                view! {
+                    <div class="capture-notice" role="status">
+                        <span class="capture-notice-text">"Location not saved: privacy zones need precise location"</span>
                         <button class="capture-notice-btn" on:click=on_open>"Open settings"</button>
                         <button class="capture-notice-close"
                             title="Close"

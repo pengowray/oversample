@@ -402,3 +402,11 @@ mod tests {
         );
     }
 }
+
+/// Open Android's "App info" page for Oversample, where the user can change
+/// its permissions (Microphone, Location). Does nothing off Android.
+pub fn open_android_app_settings() {
+    wasm_bindgen_futures::spawn_local(async {
+        let _ = tauri_invoke_no_args("plugin:audio-service|openAppSettings").await;
+    });
+}

@@ -201,6 +201,12 @@ pub fn PrivacySettingsModal() -> impl IntoView {
                                 }.into_any(),
                                 ZoneStatus::NoPreciseLocation => view! {
                                     <span style="color: #f88;">"Can\u{2019}t read Wi-Fi name: precise location is off"</span>
+                                    <button
+                                        class="privacy-refresh-btn"
+                                        on:click=move |_| crate::tauri_bridge::open_android_app_settings()
+                                    >
+                                        "Open settings"
+                                    </button>
                                 }.into_any(),
                                 ZoneStatus::Unsupported => view! {
                                     <span style="color: #888;">"This device has no Wi-Fi. Privacy zones are not available."</span>
