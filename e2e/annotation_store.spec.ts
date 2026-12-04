@@ -250,7 +250,7 @@ test.describe("Saved annotations that can't be read", () => {
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
     await open(page, name, 8, 777);
     await expect(page.locator(".status-toast")).toHaveText(
-      `Not saving annotations for ${name}: couldn't read the saved ones`,
+      `Not saving annotations for ${name}: its saved annotations can't be read`,
       { timeout: 15_000 },
     );
     expect(await starts(page)).toEqual([]);

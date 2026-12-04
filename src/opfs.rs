@@ -229,9 +229,9 @@ fn note_read_result(state: crate::state::AppState, file_id: u64, unreadable: boo
         });
         state.show_error_toast(match name {
             Some(name) => {
-                format!("Not saving annotations for {name}: couldn't read the saved ones")
+                format!("Not saving annotations for {name}: its saved annotations can't be read")
             }
-            None => "Not saving annotations: couldn't read the saved ones".to_string(),
+            None => "Not saving annotations: the saved annotations can't be read".to_string(),
         });
     } else if was {
         // Read at last: save the changes made while saves were blocked.
