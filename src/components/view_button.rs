@@ -579,7 +579,7 @@ pub fn MainViewButton() -> impl IntoView {
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
                             let val = select.value();
                             let mode = match val.as_str() {
-                                "auto" => FftMode::Auto,
+                                "two" => FftMode::TwoSize,
                                 "ax" => FftMode::AdaptiveXS,
                                 "as" => FftMode::AdaptiveS,
                                 "am" => FftMode::AdaptiveM,
@@ -598,7 +598,7 @@ pub fn MainViewButton() -> impl IntoView {
                         {move || {
                             let current = state.spect.fft_mode().get();
                             let options: [(&str, &str); 14] = [
-                                ("auto", "Auto"),
+                                ("two", "Two sizes"),
                                 ("ax", "Adaptive XS"),
                                 ("as", "Adaptive S"),
                                 ("am", "Adaptive M"),
@@ -615,7 +615,7 @@ pub fn MainViewButton() -> impl IntoView {
                             ];
                             options.into_iter().map(|(value, label)| {
                                 let is_selected = match (value, current) {
-                                    ("auto", FftMode::Auto) => true,
+                                    ("two", FftMode::TwoSize) => true,
                                     ("ax", FftMode::AdaptiveXS) => true,
                                     ("as", FftMode::AdaptiveS) => true,
                                     ("am", FftMode::AdaptiveM) => true,
