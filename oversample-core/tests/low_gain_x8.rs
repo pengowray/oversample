@@ -1,7 +1,11 @@
 //! Low-gain stretches in a TASCAM Portacapture X8 test recording (LEVEL 20),
 //! checked against the times found by listening and by a separate script.
+//! The steps are measured as the app does, with `StepSampler` on the channel
+//! read in pieces.
 //!
-//! The recording is not in this repository. The test skips when it is missing:
+//! The recording is not in this repository. The test skips when it is missing.
+//! It knows two files: the 16 s excerpt (the default) and the whole 369 s
+//! recording it was cut from, told apart by length:
 //!
 //! ```text
 //! cargo test -p oversample-core --release --test low_gain_x8 -- --ignored --nocapture
@@ -32,10 +36,26 @@ fn x8_low_gain_stretches() {
     let rate = header.sample_rate;
     let secs = |n: usize| n as f64 / rate as f64;
 
-    let expected: [&[(f64, f64)]; 2] = [&[(4.51, 5.86), (10.60, 11.03), (11.50, 12.72)], &[]];
+    let frames = all.len() / channels;
+    let excerpt: [&[(f64, f64)]; 2] = [&[(4.51, 5.86), (10.60, 11.03), (11.50, 12.72)], &[]];
+    let whole: [&[(f64, f64)]; 2] = [
+        &[
+            (222.51, 223.86),
+            (228.60, 229.03),
+            (229.50, 230.73),
+            (365.39, 366.57),
+            (367.28, 369.19),
+        ],
+        &[],
+    ];
+    let expected = if secs(frames) < 60.0 { excerpt } else { whole };
     for (ch, want) in expected.iter().enumerate() {
         let samples: Vec<f32> = all.iter().skip(ch).step_by(channels).copied().collect();
-        let grid = float_grid::detect(&samples, header.bits_per_sample, header.is_float);
+        let mut sampler = float_grid::StepSampler::new(samples.len() as u64);
+        for piece in samples.chunks(1 << 19) {
+            sampler.push(piece);
+        }
+        let grid = sampler.detect();
         println!(
             "channel {ch}: {:?} fine {:?} coarse {:?}",
             grid.verdict, grid.fine, grid.coarse

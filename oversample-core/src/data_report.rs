@@ -12,7 +12,7 @@ use crate::devices::{self, Expect, KnownDevice};
 use crate::dsp::audiomoth::{AudioMothResult, AudioMothVerdict};
 use crate::dsp::bit_analysis::{BitAnalysis, BitCaution};
 use crate::dsp::effective_nyquist::{EffectiveNyquistResult, EffectiveNyquistVerdict};
-use crate::dsp::float_grid::{FloatGridResult, FloatGridVerdict};
+use crate::dsp::float_grid::{FloatGridResult, FloatGridVerdict, LowGainChannel};
 use crate::dsp::lsb_autocorr::LsbAutocorrResult;
 use crate::dsp::pipistrelle::{PipistrelleResult, PipistrelleVerdict};
 use crate::dsp::wsnr::WsnrResult;
@@ -247,13 +247,25 @@ pub struct ReportInput<'a> {
     pub am: Option<&'a AudioMothResult>,
     pub nyq: Option<&'a EffectiveNyquistResult>,
     pub float_grid: &'a [FloatGridResult],
-    /// Per channel, in the order of `float_grid`: the stretches on the
-    /// low-gain ADC (`float_grid::find_low_gain`) as start and end in
-    /// seconds, for a channel with two steps. `None` for other channels.
-    pub low_gain: &'a [Option<Vec<(f64, f64)>>],
+    /// Where each channel was on a dual-ADC recorder's low-gain ADC, from a
+    /// scan of the whole file (not only the analysed samples).
+    pub low_gain: LowGainInput<'a>,
     pub wsnr: Option<&'a WsnrResult>,
     /// Xeno-canto's A to E quality rating, for Xeno-canto files.
     pub xc_rating: Option<char>,
+}
+
+/// The scan of the whole file for a dual-ADC recorder's low-gain ADC.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LowGainInput<'a> {
+    /// No rows: not a 32-bit float file, or the steps are still being
+    /// measured.
+    None,
+    /// A channel has two steps, and the scan is finding its stretches: the
+    /// percent of the file read.
+    Finding(u32),
+    /// Per channel.
+    Done(&'a [LowGainChannel]),
 }
 
 pub fn build(input: &ReportInput) -> DataReport {
@@ -883,36 +895,50 @@ const LOW_GAIN_HOW: &str = "Dual-ADC recorders, such as the TASCAM Portacapture 
 /// One row per channel when any channel has two steps: when that channel was
 /// on its low-gain ADC. A channel with one step was never on it.
 fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
-    if !input.low_gain.iter().any(Option::is_some) {
+    let channels = match input.low_gain {
+        LowGainInput::None => return Vec::new(),
+        LowGainInput::Finding(percent) => {
+            return vec![Row::new(
+                "Low-gain ADC (whole file)",
+                format!("Analysing: {percent}% done"),
+            )
+            .tone(Tone::Muted)
+            .how(LOW_GAIN_HOW)];
+        }
+        LowGainInput::Done(channels) => channels,
+    };
+    if !channels.iter().any(|c| c.stretches.is_some()) {
         return Vec::new();
     }
-    let channels = input.float_grid.len();
-    let partial = (!input.scope.whole_file()).then(|| secs_text(input.scope.analysed_secs));
     let mut rows = Vec::new();
-    for (i, grid) in input.float_grid.iter().enumerate() {
-        let label = if channels > 1 {
-            format!("Low-gain ADC, channel {}", i + 1)
+    for (i, channel) in channels.iter().enumerate() {
+        let grid = &channel.grid;
+        // Unlike the other rows, this test reads the whole file, so the
+        // label says so whatever the line at the top of the panel says.
+        let label = if channels.len() > 1 {
+            format!("Low-gain ADC, channel {} (whole file)", i + 1)
         } else {
-            "Low-gain ADC".to_string()
+            "Low-gain ADC (whole file)".to_string()
         };
-        let row = match input.low_gain.get(i).and_then(Option::as_ref) {
+        let mut data = format!(
+            "Whole file: {} ({} samples)",
+            secs_text(input.scope.total_secs),
+            count((input.scope.total_secs * input.sample_rate as f64).round() as u64)
+        );
+        if channels.len() > 1 {
+            data.push_str(&format!(", channel {} of {}", i + 1, channels.len()));
+        }
+        let row = match &channel.stretches {
             Some(stretches) if stretches.is_empty() => {
-                let mut value = "No stretches of 20 ms or longer".to_string();
-                if let Some(p) = &partial {
-                    value.push_str(&format!(" in the first {p}"));
-                }
-                Row::new(label, value)
+                Row::new(label, "No stretches of 20 ms or longer")
             }
             Some(stretches) => {
                 let total: f64 = stretches.iter().map(|(a, b)| b - a).sum();
-                let mut value = format!(
+                let value = format!(
                     "{}, {} in total",
                     count_of(stretches.len(), "stretch", "stretches"),
                     secs_text(total)
                 );
-                if let Some(p) = &partial {
-                    value.push_str(&format!(" (first {p} only)"));
-                }
                 let mut times: Vec<String> = stretches
                     .iter()
                     .take(LOW_GAIN_IN_NOTE)
@@ -960,21 +986,20 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
             // cut from a loud passage can be all on the larger step.
             None if grid.verdict == FloatGridVerdict::OneStep
                 && grid.fine.is_some_and(|f| {
-                    input.float_grid.iter().any(|g| {
-                        g.verdict == FloatGridVerdict::TwoSteps
-                            && g.fine.is_some_and(|t| (f.step / t.step - 1.0).abs() < 1e-3)
+                    channels.iter().any(|c| {
+                        c.grid.verdict == FloatGridVerdict::TwoSteps
+                            && c.grid
+                                .fine
+                                .is_some_and(|t| (f.step / t.step - 1.0).abs() < 1e-3)
                     })
                 }) =>
             {
-                let value = match &partial {
-                    Some(p) => format!("Not used in the first {p}"),
-                    None => "Not used".to_string(),
-                };
-                Row::new(label, value).note("All samples are from the high-gain ADC.")
+                Row::new(label, "Not used")
+                    .note("All samples in this channel are from the high-gain ADC.")
             }
             None => continue,
         };
-        rows.push(row.how(LOW_GAIN_HOW));
+        rows.push(row.how(LOW_GAIN_HOW).data(data));
     }
     rows
 }
@@ -1310,18 +1335,27 @@ mod tests {
             fine: two.coarse,
             ..one.clone()
         };
-        let grid = [two, one, one_coarse];
+        let channel = |grid: &FloatGridResult, stretches: Option<Vec<(f64, f64)>>| LowGainChannel {
+            grid: grid.clone(),
+            stretches,
+        };
         let low_gain = [
-            Some(vec![
-                (4.51, 5.86),
-                (10.6, 11.03),
-                (11.5, 12.72),
-                (100.0, 101.25),
-            ]),
-            None,
-            None,
+            channel(
+                &two,
+                Some(vec![
+                    (4.51, 5.86),
+                    (10.6, 11.03),
+                    (11.5, 12.72),
+                    (100.0, 101.25),
+                ]),
+            ),
+            channel(&one, None),
+            channel(&one_coarse, None),
         ];
-        let input = ReportInput {
+        // The analysed first 30 s have one step on every channel: the rows
+        // follow the whole file.
+        let grid = [one.clone(), one.clone(), one_coarse.clone()];
+        let mut input = ReportInput {
             sample_rate: 192_000,
             bits_per_sample: 32,
             is_float: true,
@@ -1340,13 +1374,17 @@ mod tests {
             am: None,
             nyq: None,
             float_grid: &grid,
-            low_gain: &low_gain,
+            low_gain: LowGainInput::Done(&low_gain),
             wsnr: None,
             xc_rating: None,
         };
         let rows = low_gain_rows(&input);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].label, "Low-gain ADC, channel 1");
+        assert_eq!(rows[0].label, "Low-gain ADC, channel 1 (whole file)");
+        assert_eq!(
+            rows[0].data,
+            "Whole file: 2\u{a0}min 0\u{a0}s (23,040,000 samples), channel 1 of 3"
+        );
         assert_eq!(rows[0].value, "4 stretches, 4.3\u{a0}s in total");
         assert_eq!(
             rows[0].note.as_deref(),
@@ -1358,8 +1396,19 @@ mod tests {
         assert!(rows[0]
             .numbers
             .contains(&("Stretch 4".to_string(), "1:40.0\u{2013}1:41.3".to_string())));
-        assert_eq!(rows[1].label, "Low-gain ADC, channel 2");
+        assert_eq!(rows[1].label, "Low-gain ADC, channel 2 (whole file)");
         assert_eq!(rows[1].value, "Not used");
+
+        input.low_gain = LowGainInput::Finding(40);
+        let rows = low_gain_rows(&input);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tone, Tone::Muted);
+        assert_eq!(rows[0].value, "Analysing: 40% done");
+
+        // No channel with two steps: no rows.
+        let plain = [channel(&one, None), channel(&one, None)];
+        input.low_gain = LowGainInput::Done(&plain);
+        assert!(low_gain_rows(&input).is_empty());
     }
 
     #[test]

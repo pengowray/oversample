@@ -5,10 +5,9 @@
 //! Call detection tab shows Birds and bats. Results are kept per file for
 //! this session.
 //!
-//! In a 32-bit float file, the same pass also finds where each channel was
-//! on a dual-ADC recorder's low-gain ADC (`float_grid::LowGainScanner`),
-//! which raises the background noise. That test reads each channel on its
-//! own, since a mix of channels loses the step between sample values.
+//! In a 32-bit float file, the scan in `crate::low_gain_scan` then finds
+//! where each channel was on a dual-ADC recorder's low-gain ADC, which raises
+//! the background noise. Data analysis uses the same scan.
 
 use crate::canvas::overlays::LabelledBox;
 use crate::state::store_fields::*;
@@ -17,18 +16,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::audio::source::ChannelView;
 use oversample_core::dsp::digital_signals::{DigitalEvent, DigitalKind, DigitalScanner};
-use oversample_core::dsp::float_grid::{self, FloatGridVerdict, LowGainScanner};
 use oversample_core::dsp::noise_events::{NoiseEvent, NoiseKind, NoiseScanner};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// Samples read per piece.
 const PIECE: u64 = 1 << 19;
-/// Samples per block read to measure a channel's two steps.
-const STEP_BLOCK: u64 = 1 << 16;
-/// Most blocks read to measure a channel's two steps, spread evenly over the
-/// file: about 4 million samples.
-const MAX_STEP_BLOCKS: u64 = 64;
 
 /// A stretch where one channel was on its low-gain ADC.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,10 +35,6 @@ pub struct LowGainStretch {
 thread_local! {
     /// Per file id: the sample rate the file was scanned at, and the events.
     static FOUND: RefCell<HashMap<u64, (u32, Vec<NoiseEvent>, Vec<DigitalEvent>)>> =
-        RefCell::new(HashMap::new());
-    /// Per file id: the sample rate, the channel count and the stretches on
-    /// the low-gain ADC. Set with `FOUND`.
-    static LOW_GAIN: RefCell<HashMap<u64, (u32, u32, Vec<LowGainStretch>)>> =
         RefCell::new(HashMap::new());
     /// Files being scanned now.
     static SCANNING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
@@ -92,16 +81,26 @@ pub fn digital(file: u64, rate: u32) -> Option<Vec<DigitalEvent>> {
 }
 
 /// The stretches where a channel of file `file` at sample rate `rate` was on
-/// its low-gain ADC, and the file's channel count, once its scan has
-/// finished. Reactive.
+/// its low-gain ADC, and the file's channel count, once this file's scan and
+/// the low-gain scan have both finished. Reactive.
 pub fn low_gain(file: u64, rate: u32) -> Option<(u32, Vec<LowGainStretch>)> {
-    version().track();
-    LOW_GAIN.with(|f| {
-        f.borrow()
-            .get(&file)
-            .filter(|(r, _, _)| *r == rate)
-            .map(|(_, channels, s)| (*channels, s.clone()))
-    })
+    events(file, rate)?;
+    let channels = crate::low_gain_scan::result(file, rate)?;
+    let stretches = channels
+        .iter()
+        .enumerate()
+        .flat_map(|(c, ch)| {
+            ch.stretches
+                .iter()
+                .flatten()
+                .map(move |&(start_s, end_s)| LowGainStretch {
+                    channel: c as u32,
+                    start_s,
+                    end_s,
+                })
+        })
+        .collect();
+    Some((channels.len() as u32, stretches))
 }
 
 /// The name of the low-gain stretches of channel `channel` (from 0), on
@@ -223,8 +222,16 @@ pub fn scan_when_shown(state: AppState) {
         let Some(rate) = file_rate(state, file) else {
             return;
         };
-        if untrack(|| events(file, rate)).is_some() || SCANNING.with(|s| s.borrow().contains(&file))
-        {
+        if SCANNING.with(|s| s.borrow().contains(&file)) {
+            return;
+        }
+        // After this file's scan, so the two do not read the file at once.
+        // Tracked, so a low-gain scan that stopped part-way starts again.
+        if events(file, rate).is_some() {
+            if crate::low_gain_scan::status(file, rate) == crate::low_gain_scan::Status::NotStarted
+            {
+                untrack(|| crate::low_gain_scan::ensure(state, file));
+            }
             return;
         }
         scan(state, file);
@@ -233,17 +240,12 @@ pub fn scan_when_shown(state: AppState) {
 
 fn scan(state: AppState, file: u64) {
     let found = state.library.files().with_untracked(|files| {
-        files.iter().find(|f| f.id == file).map(|f| {
-            let float32 = f.audio.metadata.is_float && f.audio.metadata.bits_per_sample == 32;
-            (
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                f.audio.channels,
-                float32,
-            )
-        })
+        files
+            .iter()
+            .find(|f| f.id == file)
+            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
     });
-    let Some((source, rate, channels, float32)) = found else {
+    let Some((source, rate)) = found else {
         return;
     };
     SCANNING.with(|s| s.borrow_mut().insert(file));
@@ -252,35 +254,17 @@ fn scan(state: AppState, file: u64) {
         let mut scanner = NoiseScanner::new(rate);
         let mut digital = DigitalScanner::new(rate);
         let total = source.total_samples();
-        let channel_view = |c: u32| {
-            if channels == 1 {
-                ChannelView::MonoMix
-            } else {
-                ChannelView::Channel(c)
-            }
-        };
-        // Per channel with two steps: its view and its low-gain scanner.
-        let mut low_gain: Vec<(u32, LowGainScanner)> = Vec::new();
-        if float32 && !source.length_is_estimated() {
-            for c in 0..channels {
-                if let Some((fine, coarse)) = two_steps(&*source, channel_view(c), total).await {
-                    low_gain.push((c, LowGainScanner::new(rate, fine, coarse)));
-                }
-                if state.current_file_id() != Some(file) {
-                    SCANNING.with(|s| s.borrow_mut().remove(&file));
-                    return;
-                }
-            }
-        }
-        let mut views = vec![ChannelView::MonoMix];
-        views.extend(low_gain.iter().map(|(c, _)| channel_view(*c)));
         let mut at = 0u64;
         let mut left = false;
         while at < total {
             let len = PIECE.min(total - at) as usize;
-            let read = crate::audio::streaming_source::read_views_ready(&*source, &views, at, len)
-                .await
-                .views;
+            let read = crate::audio::streaming_source::read_region_ready(
+                &*source,
+                ChannelView::MonoMix,
+                at,
+                len,
+            )
+            .await;
             if state.current_file_id() != Some(file) {
                 left = true;
                 break;
@@ -289,17 +273,10 @@ fn scan(state: AppState, file: u64) {
                 None => {
                     scanner.gap(len as u64);
                     digital.gap(len as u64);
-                    for (_, l) in &mut low_gain {
-                        l.gap(len as u64);
-                    }
                 }
-                Some(mut read) => {
-                    let samples = read.remove(0);
+                Some(samples) => {
                     scanner.push(&samples);
                     digital.push(&samples);
-                    for ((_, l), channel) in low_gain.iter_mut().zip(&read) {
-                        l.push(channel);
-                    }
                     if samples.len() < len {
                         if source.length_is_estimated() {
                             break;
@@ -307,9 +284,6 @@ fn scan(state: AppState, file: u64) {
                         let rest = (len - samples.len()) as u64;
                         scanner.gap(rest);
                         digital.gap(rest);
-                        for (_, l) in &mut low_gain {
-                            l.gap(rest);
-                        }
                     }
                 }
             }
@@ -323,47 +297,7 @@ fn scan(state: AppState, file: u64) {
         }
         let events = scanner.finish();
         let digital = digital.finish();
-        let secs = |n: u64| n as f64 / rate as f64;
-        let low: Vec<LowGainStretch> = low_gain
-            .into_iter()
-            .flat_map(|(channel, l)| {
-                l.finish().into_iter().map(move |r| LowGainStretch {
-                    channel,
-                    start_s: secs(r.start),
-                    end_s: secs(r.end),
-                })
-            })
-            .collect();
-        LOW_GAIN.with(|f| f.borrow_mut().insert(file, (rate, channels, low)));
         FOUND.with(|f| f.borrow_mut().insert(file, (rate, events, digital)));
         version().update(|v| *v = v.wrapping_add(1));
     });
-}
-
-/// The two steps of one channel (`float_grid::detect`), measured on blocks
-/// spread evenly over the file, so that a loud passage late in a long file
-/// is included. `None` unless the channel has two steps.
-async fn two_steps(
-    source: &dyn oversample_core::audio::source::AudioSource,
-    view: ChannelView,
-    total: u64,
-) -> Option<(f64, f64)> {
-    let blocks = total.div_ceil(STEP_BLOCK);
-    let every = blocks.div_ceil(MAX_STEP_BLOCKS).max(1);
-    let mut samples: Vec<f32> = Vec::new();
-    for b in (0..blocks).step_by(every as usize) {
-        let at = b * STEP_BLOCK;
-        let len = STEP_BLOCK.min(total - at) as usize;
-        if let Some(read) =
-            crate::audio::streaming_source::read_region_ready(source, view, at, len).await
-        {
-            samples.extend(read);
-        }
-        crate::web_util::yield_now().await;
-    }
-    let grid = float_grid::detect(&samples, 32, true);
-    match (grid.verdict, grid.fine, grid.coarse) {
-        (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => Some((fine.step, coarse.step)),
-        _ => None,
-    }
 }

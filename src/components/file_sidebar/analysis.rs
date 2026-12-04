@@ -7,12 +7,13 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, RightSidebarTab};
 use leptos::prelude::*;
 use oversample_core::data_report::{
-    self, DataReport, DeviceClaim, Group, GroupKey, LevelStats, ReportInput, Row, Scope, Tone,
+    self, DataReport, DeviceClaim, Group, GroupKey, LevelStats, LowGainInput, ReportInput, Row,
+    Scope, Tone,
 };
 use oversample_core::device_hint::{self, ClaimSource};
 use oversample_core::dsp::audiomoth::{self, AudioMothResult};
 use oversample_core::dsp::effective_nyquist::{self, EffectiveNyquistResult};
-use oversample_core::dsp::float_grid::{self, FloatGridResult, FloatGridVerdict};
+use oversample_core::dsp::float_grid::{self, FloatGridResult};
 use oversample_core::erased_sort::SortErased;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -34,8 +35,6 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     let audiomoth_result: RwSignal<Option<AudioMothResult>> = RwSignal::new(None);
     // One result per channel. Empty until computed, and for files that aren't 32-bit float.
     let float_grid_results: RwSignal<Vec<FloatGridResult>> = RwSignal::new(Vec::new());
-    // Per channel with two steps: its stretches on the low-gain ADC, in seconds.
-    let low_gain_results: RwSignal<Vec<Option<Vec<(f64, f64)>>>> = RwSignal::new(Vec::new());
     let levels: RwSignal<Option<LevelStats>> = RwSignal::new(None);
     // Which samples the results above were computed from.
     let scope: RwSignal<Option<Scope>> = RwSignal::new(None);
@@ -54,7 +53,6 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         nyquist_result.set(None);
         audiomoth_result.set(None);
         float_grid_results.set(Vec::new());
-        low_gain_results.set(Vec::new());
         levels.set(None);
         scope.set(None);
     };
@@ -177,38 +175,17 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             );
 
             let mut grid_results = Vec::with_capacity(float_grid_channels.len());
-            let mut low_gain = Vec::with_capacity(float_grid_channels.len());
             for channel_samples in &float_grid_channels {
                 yield_to_browser().await;
                 if !live() {
                     return;
                 }
-                let grid = float_grid::detect(channel_samples, bits_per_sample, is_float);
-                let stretches = match (grid.verdict, grid.fine, grid.coarse) {
-                    (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => {
-                        yield_to_browser().await;
-                        if !live() {
-                            return;
-                        }
-                        let secs = |n: usize| n as f64 / sample_rate as f64;
-                        Some(
-                            float_grid::find_low_gain(
-                                channel_samples,
-                                sample_rate,
-                                fine.step,
-                                coarse.step,
-                            )
-                            .into_iter()
-                            .map(|r| (secs(r.start), secs(r.end)))
-                            .collect(),
-                        )
-                    }
-                    _ => None,
-                };
-                grid_results.push(grid);
-                low_gain.push(stretches);
+                grid_results.push(float_grid::detect(
+                    channel_samples,
+                    bits_per_sample,
+                    is_float,
+                ));
             }
-            low_gain_results.set(low_gain);
             float_grid_results.set(grid_results);
             is_computing.set(false);
         });
@@ -241,6 +218,20 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         run_analysis(false);
     });
 
+    // The Low-gain ADC rows read the whole file. Start that scan once the
+    // other tests have finished, and again if it stopped part-way.
+    Effect::new(move || {
+        if is_computing.get() || scope.get().is_none() {
+            return;
+        }
+        let Some(key) = last_computed.get() else {
+            return;
+        };
+        if crate::low_gain_scan::status(key.0, key.1) == crate::low_gain_scan::Status::NotStarted {
+            untrack(|| crate::low_gain_scan::ensure(state, key.0));
+        }
+    });
+
     let current_file = move || {
         let idx = state.library.current_index().get();
         state
@@ -259,7 +250,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         let am = audiomoth_result.get();
         let nyq = nyquist_result.get();
         let grid = float_grid_results.get();
-        let low_gain = low_gain_results.get();
+        let low_gain = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
         let wsnr = wsnr_result.get();
         let levels = levels.get();
         Some(data_report::build(&ReportInput {
@@ -276,7 +267,11 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             am: am.as_ref(),
             nyq: nyq.as_ref(),
             float_grid: &grid,
-            low_gain: &low_gain,
+            low_gain: match &low_gain {
+                crate::low_gain_scan::Status::Finding(percent) => LowGainInput::Finding(*percent),
+                crate::low_gain_scan::Status::Done(channels) => LowGainInput::Done(channels),
+                _ => LowGainInput::None,
+            },
             wsnr: wsnr.as_ref(),
             // Other sites' "Quality" (iNaturalist's "Research grade") rates
             // the identification, not the sound, so only Xeno-canto's is used.

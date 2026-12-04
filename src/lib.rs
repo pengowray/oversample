@@ -22,6 +22,7 @@ pub mod guano_write;
 pub mod heard_axis;
 pub mod heterodyne;
 pub mod license;
+pub mod low_gain_scan;
 pub mod live_embedding;
 pub mod live_explorer;
 pub mod markdown;

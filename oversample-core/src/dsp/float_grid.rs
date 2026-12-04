@@ -29,7 +29,7 @@
 //! where in time the coarse step was used.
 
 mod low_gain;
-pub use low_gain::{find_low_gain, LowGainScanner};
+pub use low_gain::{find_low_gain, LowGainChannel, LowGainScanner, StepSampler};
 
 /// One measured step.
 #[derive(Clone, Copy, Debug, PartialEq)]

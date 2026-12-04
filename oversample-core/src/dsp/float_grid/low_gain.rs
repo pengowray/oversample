@@ -280,6 +280,114 @@ fn join(windows: &[Window]) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// One channel's result over the whole file: its steps, and for a channel
+/// with two steps, where it was on the low-gain ADC.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LowGainChannel {
+    /// From [`StepSampler::detect`].
+    pub grid: super::FloatGridResult,
+    /// Start and end in seconds. `None` unless the channel has two steps.
+    pub stretches: Option<Vec<(f64, f64)>>,
+}
+
+/// Samples per block that [`StepSampler`] keeps.
+const SAMPLER_BLOCK: usize = 1 << 14;
+/// Most samples [`StepSampler`] keeps from blocks spread evenly over the
+/// channel.
+const SAMPLER_SPREAD: usize = 2_000_000;
+/// Loudest blocks [`StepSampler`] keeps as well: the low-gain ADC is only
+/// used when the sound is loud, and a short loud passage in a long file can
+/// fall between the spread blocks.
+const SAMPLER_LOUD_BLOCKS: usize = 128;
+
+/// Collects samples from one channel read in pieces, for `detect` to measure
+/// its steps on: blocks spread evenly over the channel, and the loudest
+/// blocks. At most about 4 million samples are kept, whatever the length.
+pub struct StepSampler {
+    keep_every: u64,
+    block: Vec<f32>,
+    block_index: u64,
+    spread: Vec<f32>,
+    /// Peak magnitude and samples of the loudest blocks so far.
+    loud: Vec<(f32, Vec<f32>)>,
+}
+
+impl StepSampler {
+    /// `total` is the channel's length in samples.
+    pub fn new(total: u64) -> Self {
+        let blocks = total.div_ceil(SAMPLER_BLOCK as u64);
+        let can_keep = (SAMPLER_SPREAD / SAMPLER_BLOCK) as u64;
+        StepSampler {
+            keep_every: blocks.div_ceil(can_keep).max(1),
+            block: Vec::with_capacity(SAMPLER_BLOCK),
+            block_index: 0,
+            spread: Vec::new(),
+            loud: Vec::new(),
+        }
+    }
+
+    /// The next samples of the channel.
+    pub fn push(&mut self, mut samples: &[f32]) {
+        while !samples.is_empty() {
+            let take = (SAMPLER_BLOCK - self.block.len()).min(samples.len());
+            self.block.extend_from_slice(&samples[..take]);
+            samples = &samples[take..];
+            if self.block.len() == SAMPLER_BLOCK {
+                self.end_block();
+            }
+        }
+    }
+
+    /// `n` samples that could not be read.
+    pub fn gap(&mut self, n: u64) {
+        let mut left = n;
+        while left > 0 {
+            let take = ((SAMPLER_BLOCK - self.block.len()) as u64).min(left);
+            self.block.resize(self.block.len() + take as usize, 0.0);
+            left -= take;
+            if self.block.len() == SAMPLER_BLOCK {
+                self.end_block();
+            }
+        }
+    }
+
+    fn end_block(&mut self) {
+        let block = std::mem::replace(&mut self.block, Vec::with_capacity(SAMPLER_BLOCK));
+        let index = self.block_index;
+        self.block_index += 1;
+        if index % self.keep_every == 0 {
+            self.spread.extend_from_slice(&block);
+            return;
+        }
+        let peak = block
+            .iter()
+            .filter(|s| s.is_finite())
+            .fold(0f32, |m, s| m.max(s.abs()));
+        if self.loud.len() < SAMPLER_LOUD_BLOCKS {
+            self.loud.push((peak, block));
+        } else if let Some(quietest) = self
+            .loud
+            .iter_mut()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|q| q.0 < peak)
+        {
+            *quietest = (peak, block);
+        }
+    }
+
+    /// `detect` on the kept samples, as 32-bit float.
+    pub fn detect(mut self) -> super::FloatGridResult {
+        if !self.block.is_empty() {
+            let block = std::mem::take(&mut self.block);
+            self.spread.extend_from_slice(&block);
+        }
+        for (_, block) in self.loud {
+            self.spread.extend_from_slice(&block);
+        }
+        super::detect(&self.spread, 32, true)
+    }
+}
+
 /// The low-gain stretches of one channel as sample ranges. `fine` and
 /// `coarse` are the steps `detect` found for this channel.
 pub fn find_low_gain(
@@ -471,6 +579,19 @@ mod tests {
                 &[(1.0, 2.0)],
             );
         }
+    }
+
+    #[test]
+    fn step_sampler_finds_both_steps_in_pieces() {
+        let c = coarse(10.0);
+        let samples = recording(3.0, &[(1.0, 2.0)], 0.3, c);
+        let mut sampler = StepSampler::new(samples.len() as u64);
+        for piece in samples.chunks(10_000) {
+            sampler.push(piece);
+        }
+        let grid = sampler.detect();
+        assert_eq!(grid.verdict, super::super::FloatGridVerdict::TwoSteps);
+        assert!((grid.coarse.unwrap().step / c - 1.0).abs() < 1e-4);
     }
 
     #[test]
