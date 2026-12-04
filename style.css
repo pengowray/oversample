@@ -7646,13 +7646,15 @@ button.toolbar-overflow-btn {
 /* Phone width: one column, nearly the whole screen, and taller rows for
    fingers. */
 @media (max-width: 700px) {
+    /* Below the phone's status bar and above its gesture bar, as the
+       toolbar is (safe-area-inset). */
     .settings-overlay {
-        padding-top: 8px;
+        padding-top: calc(8px + env(safe-area-inset-top, 0px));
     }
     .settings-modal {
         width: calc(100vw - 16px);
         max-height: calc(100vh - 16px);
-        max-height: calc(100dvh - 16px);
+        max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     }
     .settings-modal-body {
         grid-template-columns: 1fr;
