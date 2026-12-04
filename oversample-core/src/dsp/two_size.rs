@@ -170,6 +170,33 @@ pub fn total_columns(len: usize, hop: usize) -> usize {
     }
 }
 
+/// Columns of a recording that is still growing (live input) that more
+/// samples will not change: all whole frames except the last
+/// [`margin_cols`]` - 1`, whose click rule still lacks columns after them.
+/// A caller that computes columns `done .. settled_columns(len, ..)` of the
+/// samples so far, each time more arrive, gets the same columns as one call
+/// over the finished recording. Samples dropped from the start must be a
+/// whole number of hops and leave at least [`margin_cols`] columns before
+/// `done`.
+pub fn settled_columns(len: usize, hop: usize, short: usize) -> usize {
+    total_columns(len, hop).saturating_sub(margin_cols(short, hop) - 1)
+}
+
+/// The samples to read for columns `first .. first + count` at `hop`, so
+/// that [`compute_two_size_columns`] gives the same columns as over the whole
+/// recording: [`margin_cols`] columns before and after, where the recording
+/// has them. Returns the first sample, the number of samples (a read may
+/// stop short at the end of the recording), and the column in that slice
+/// where `first` falls, which is the `col_start` to pass.
+pub fn read_range(first: usize, count: usize, hop: usize, short: usize) -> (usize, usize, usize) {
+    let hop = hop.max(1);
+    let margin = margin_cols(short, hop);
+    let pre = first.min(margin);
+    let start = (first - pre) * hop;
+    let len = (pre + count + margin) * hop + LONG;
+    (start, len, pre)
+}
+
 const FAST_LOG2_C0: f32 = 0.001_334_539_2;
 const FAST_LOG2_C1: f32 = 1.413_485_4;
 const FAST_LOG2_C2: f32 = -0.567_752_15;
@@ -1034,16 +1061,13 @@ mod tests {
     /// before and after, then asks for the middle.
     fn assert_tiles_match_whole(hop: usize, tile: usize) {
         let short = short_size_for_hop(hop);
-        let margin = margin_cols(short, hop);
         let len = LONG + hop * (3 * tile + 20);
         let x = busy_signal(len);
         let whole = two_size(&x, hop, 0, 3 * tile);
         let mut parts = Vec::new();
         for t in 0..3 {
-            let first = t * tile;
-            let pre = first.min(margin);
-            let start = (first - pre) * hop;
-            let stop = ((first + tile + margin) * hop + LONG).min(len);
+            let (start, n, pre) = read_range(t * tile, tile, hop, short);
+            let stop = (start + n).min(len);
             parts.extend(compute_two_size_columns(
                 &x[start..stop],
                 SR,
@@ -1059,6 +1083,77 @@ mod tests {
             for (&ma, &mb) in ca.magnitudes.iter().zip(&cb.magnitudes) {
                 assert!((db(ma, LONG) - db(mb, LONG)).abs() < 1e-3);
             }
+        }
+    }
+
+    /// The live view's way: samples arrive in pieces of uneven length, the
+    /// oldest are dropped a whole number of hops at a time, and after each
+    /// piece the columns that have settled are computed from the samples
+    /// held. Those columns must equal one call over the whole recording.
+    fn assert_streamed_matches_whole(hop: usize) {
+        let short = short_size_for_hop(hop);
+        let margin = margin_cols(short, hop);
+        let len = LONG + hop * 700;
+        let x = busy_signal(len);
+        let whole = two_size(&x, hop, 0, total_columns(len, hop));
+
+        // Held samples are x[dropped..received].
+        let (mut dropped, mut received) = (0usize, 0usize);
+        // Columns computed so far, counted from the start of the recording.
+        let mut done = 0usize;
+        let mut streamed = Vec::new();
+        let mut piece = 1usize;
+        while received < len {
+            // Pieces of 1 to about 9 hops, not whole hops.
+            piece = (piece * 7 + 3) % (9 * hop) + 1;
+            received = (received + piece).min(len);
+            let held = &x[dropped..received];
+            let first = done - dropped / hop;
+            let settled = settled_columns(held.len(), hop, short);
+            if settled > first {
+                streamed.extend(compute_two_size_columns(
+                    held,
+                    SR,
+                    hop,
+                    short,
+                    first,
+                    settled - first,
+                ));
+                done = dropped / hop + settled;
+            }
+            // Keep about 40 columns before the next one to compute, as the
+            // live buffer keeps seconds of audio.
+            let keep_from = done.saturating_sub(margin + 40);
+            if keep_from > dropped / hop {
+                dropped = keep_from * hop;
+            }
+        }
+        // Once the recording ends, its last columns are computed as well.
+        let held = &x[dropped..received];
+        let first = done - dropped / hop;
+        streamed.extend(compute_two_size_columns(
+            held,
+            SR,
+            hop,
+            short,
+            first,
+            total_columns(held.len(), hop) - first,
+        ));
+
+        assert_eq!(whole.len(), streamed.len(), "hop {hop}");
+        for (i, (ca, cb)) in whole.iter().zip(&streamed).enumerate() {
+            for (&ma, &mb) in ca.magnitudes.iter().zip(&cb.magnitudes) {
+                let d = (db(ma, LONG) - db(mb, LONG)).abs();
+                assert!(d < 1e-3, "hop {hop}, column {i}: {ma} vs {mb}");
+            }
+        }
+    }
+
+    #[test]
+    fn columns_computed_as_samples_arrive_match_the_whole() {
+        // 256 is the live view's hop; 128 and 32 check the other rules.
+        for hop in [256, 512, 128, 32] {
+            assert_streamed_matches_whole(hop);
         }
     }
 
@@ -1317,6 +1412,8 @@ mod tests {
         // pooled from 16).
         for (hop, cols) in [
             (512usize, 256usize),
+            // The live view's hop.
+            (256, 256),
             (128, 256),
             (32, 256),
             (8, 256),
