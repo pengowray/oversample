@@ -7,44 +7,61 @@
 use crate::canvas::colors::{db_to_greyscale, magnitude_to_db};
 use crate::canvas::spectrogram_renderer::{ColormapMode, SpectDisplaySettings};
 use crate::types::SpectrogramColumn;
-use std::cell::RefCell;
+use oversample_core::canvas::column_ring::ColumnRing;
+use oversample_core::dsp::spectrum_level::full_scale_db;
+use std::cell::{Cell, RefCell};
 use web_sys::CanvasRenderingContext2d;
 
 /// Maximum columns to keep in the circular buffer.
 /// 30k columns ≈ 160s at 48kHz/hop256, or ≈ 20s at 384kHz/hop256.
-/// Memory: 30000 × 513 × 4 bytes ≈ 62 MB (with FFT=1024).
+/// Memory: 30000 × 513 × 4 bytes ≈ 62 MB with FFT=1024, and about 123 MB
+/// with Dual FFT's 1025 rows.
 const DEFAULT_CAPACITY: usize = 30_000;
-/// Values the circular buffer holds: `DEFAULT_CAPACITY` columns of a 1024
-/// FFT. Columns with more rows (Dual FFT's 1025) get fewer columns, so the
-/// buffer stays the same size.
-const BUFFER_VALUES: usize = DEFAULT_CAPACITY * (1024 / 2 + 1);
+/// On phones and tablets the buffer holds at most this many values:
+/// `DEFAULT_CAPACITY` columns of a 1024 FFT. Columns with more rows (Dual
+/// FFT's 1025) get fewer columns there, so the buffer stays about 62 MB.
+const MOBILE_BUFFER_VALUES: usize = DEFAULT_CAPACITY * (1024 / 2 + 1);
 
 /// Columns the circular buffer holds for columns of `freq_bins` rows.
-fn capacity_for(freq_bins: usize) -> usize {
-    (BUFFER_VALUES / freq_bins.max(1)).max(1)
+fn capacity_for(freq_bins: usize, mobile: bool) -> usize {
+    if mobile {
+        (MOBILE_BUFFER_VALUES / freq_bins.max(1)).clamp(1, DEFAULT_CAPACITY)
+    } else {
+        DEFAULT_CAPACITY
+    }
 }
 
 pub struct LiveWaterfall {
-    /// Flat magnitude buffer: magnitudes[col * freq_bins .. (col+1) * freq_bins]
-    /// Circular: write_pos wraps around.
-    magnitudes: Vec<f32>,
-    /// Number of frequency bins per column (fft_size / 2 + 1).
-    freq_bins: usize,
-    /// Circular buffer capacity in columns.
-    capacity: usize,
-    /// Next write position (0..capacity).
-    write_pos: usize,
-    /// Total columns written (monotonically increasing, used for scroll).
-    total_written: usize,
+    /// The columns kept, by absolute column index (0 = first column of the
+    /// session). Each has `fft_size / 2 + 1` rows.
+    ring: ColumnRing,
+    /// Changes whenever the columns' layout changes (`create`, or a change
+    /// of row count in `set_fft_size`), so columns computed for the old
+    /// layout are not written into the new one (`replace_columns`).
+    layout_gen: u64,
+    /// Running on a phone or tablet: keep the smaller buffer.
+    mobile: bool,
     pub fft_size: usize,
     pub hop_size: usize,
     pub sample_rate: u32,
-    /// Running max magnitude for auto-gain.
-    pub max_magnitude: f32,
+}
+
+/// What `set_fft_size` changed: the new layout, and the columns it held,
+/// now resampled to the new row count.
+#[derive(Clone, Copy, Debug)]
+pub struct RowChange {
+    /// Pass to `replace_columns`.
+    pub layout_gen: u64,
+    /// Oldest column kept.
+    pub oldest: usize,
+    /// One past the newest column kept: the column count at the change.
+    pub end: usize,
 }
 
 thread_local! {
     static WATERFALL: RefCell<Option<LiveWaterfall>> = const { RefCell::new(None) };
+    /// Last `LiveWaterfall::layout_gen` handed out.
+    static LAYOUT_GEN: Cell<u64> = const { Cell::new(0) };
     /// Reusable RGBA pixel buffer for `render_viewport` (avoids a ~1 MB alloc +
     /// full alpha-fill every frame — WASM has no cheap GC for this churn).
     static RENDER_PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -124,49 +141,60 @@ fn grey_from_lut(lut: &[u8], mag: f32) -> u8 {
     }
 }
 
-/// Create a new waterfall for live display.
-pub fn create(fft_size: usize, hop_size: usize, sample_rate: u32) {
+fn next_layout_gen() -> u64 {
+    LAYOUT_GEN.with(|g| {
+        let v = g.get().wrapping_add(1);
+        g.set(v);
+        v
+    })
+}
+
+/// Create a new waterfall for live display. `mobile`: running on a phone or
+/// tablet, where the buffer is kept smaller (see `capacity_for`).
+pub fn create(fft_size: usize, hop_size: usize, sample_rate: u32, mobile: bool) {
     let freq_bins = fft_size / 2 + 1;
-    let capacity = capacity_for(freq_bins);
+    let capacity = capacity_for(freq_bins, mobile);
     WATERFALL.with(|w| {
         *w.borrow_mut() = Some(LiveWaterfall {
-            magnitudes: vec![0.0; freq_bins * capacity],
-            freq_bins,
-            capacity,
-            write_pos: 0,
-            total_written: 0,
+            ring: ColumnRing::new(freq_bins, capacity),
+            layout_gen: next_layout_gen(),
+            mobile,
             fft_size,
             hop_size,
             sample_rate,
-            max_magnitude: 0.0,
         });
     });
 }
 
 /// Make the waterfall hold columns of `fft_size` (`fft_size / 2 + 1` rows),
-/// when it holds another size. The columns already held have the wrong
-/// number of rows, so they are cleared to silence; the column count, and so
-/// the time axis, carries on. The buffer holds fewer columns of a larger
-/// size (see `capacity_for`).
-pub fn set_fft_size(fft_size: usize) {
+/// when it holds another size. The columns already held are resampled to the
+/// new row count, and scaled so a tone keeps its dBFS level; the column
+/// count, and so the time axis, carries on. Returns the columns held, which
+/// the caller can compute again at the new size from the audio it still has
+/// (`replace_columns`), or `None` when nothing changed.
+///
+/// On phones and tablets the buffer holds fewer columns of a larger size
+/// (see `capacity_for`), so the oldest columns are dropped there.
+pub fn set_fft_size(fft_size: usize) -> Option<RowChange> {
     WATERFALL.with(|w| {
         let mut wf = w.borrow_mut();
-        let Some(wf) = wf.as_mut() else { return };
+        let wf = wf.as_mut()?;
         if wf.fft_size == fft_size {
-            return;
+            return None;
         }
         let freq_bins = fft_size / 2 + 1;
-        let capacity = capacity_for(freq_bins);
-        // Free the old buffer before making the new one.
-        wf.magnitudes = Vec::new();
-        wf.magnitudes = vec![0.0; freq_bins * capacity];
-        wf.freq_bins = freq_bins;
-        wf.capacity = capacity;
-        wf.write_pos = wf.total_written % capacity;
+        let capacity = capacity_for(freq_bins, wf.mobile);
+        // Magnitudes scale with the FFT size (see `spectrum_level`).
+        let scale = 10f32.powf((full_scale_db(fft_size) - full_scale_db(wf.fft_size)) / 20.0);
+        wf.ring.set_rows(freq_bins, capacity, scale);
         wf.fft_size = fft_size;
-        // Magnitudes scale with the FFT size.
-        wf.max_magnitude = 0.0;
-    });
+        wf.layout_gen = next_layout_gen();
+        Some(RowChange {
+            layout_gen: wf.layout_gen,
+            oldest: wf.ring.oldest(),
+            end: wf.ring.total(),
+        })
+    })
 }
 
 /// Push new FFT columns into the waterfall.
@@ -175,17 +203,37 @@ pub fn push_columns(columns: &[SpectrogramColumn]) {
         let mut wf = w.borrow_mut();
         let Some(wf) = wf.as_mut() else { return };
         for col in columns {
-            let offset = wf.write_pos * wf.freq_bins;
-            for (i, &mag) in col.magnitudes.iter().take(wf.freq_bins).enumerate() {
-                wf.magnitudes[offset + i] = mag;
-                if mag > wf.max_magnitude {
-                    wf.max_magnitude = mag;
-                }
-            }
-            wf.write_pos = (wf.write_pos + 1) % wf.capacity;
-            wf.total_written += 1;
+            wf.ring.push(&col.magnitudes);
         }
     });
+}
+
+/// Replace columns `first .. first + columns.len()` (absolute indexes) with
+/// columns computed again at the current FFT size. Columns no longer kept
+/// are skipped. Returns false, and writes nothing, when the layout is not
+/// `layout_gen` any more (the FFT size changed again, or a new waterfall
+/// was created).
+pub fn replace_columns(layout_gen: u64, first: usize, columns: &[SpectrogramColumn]) -> bool {
+    WATERFALL.with(|w| {
+        let mut wf = w.borrow_mut();
+        let Some(wf) = wf.as_mut() else { return false };
+        if wf.layout_gen != layout_gen {
+            return false;
+        }
+        for (i, col) in columns.iter().enumerate() {
+            wf.ring.replace(first + i, &col.magnitudes);
+        }
+        true
+    })
+}
+
+/// Oldest column kept and the column count, or `None` when inactive.
+pub fn kept_columns() -> Option<(usize, usize)> {
+    WATERFALL.with(|w| {
+        w.borrow()
+            .as_ref()
+            .map(|wf| (wf.ring.oldest(), wf.ring.total()))
+    })
 }
 
 /// Clear / destroy the waterfall.
@@ -202,7 +250,7 @@ pub fn is_active() -> bool {
 
 /// Total columns written so far (for scroll position calculations).
 pub fn total_columns() -> usize {
-    WATERFALL.with(|w| w.borrow().as_ref().map(|wf| wf.total_written).unwrap_or(0))
+    WATERFALL.with(|w| w.borrow().as_ref().map(|wf| wf.ring.total()).unwrap_or(0))
 }
 
 /// Total elapsed time in seconds (total_columns * time_resolution).
@@ -210,7 +258,7 @@ pub fn total_time() -> f64 {
     WATERFALL.with(|w| {
         w.borrow()
             .as_ref()
-            .map(|wf| wf.total_written as f64 * wf.hop_size as f64 / wf.sample_rate as f64)
+            .map(|wf| wf.ring.total() as f64 * wf.hop_size as f64 / wf.sample_rate as f64)
             .unwrap_or(0.0)
     })
 }
@@ -222,10 +270,7 @@ pub fn oldest_time() -> f64 {
     WATERFALL.with(|w| {
         w.borrow()
             .as_ref()
-            .map(|wf| {
-                let oldest = wf.total_written.saturating_sub(wf.capacity);
-                oldest as f64 * wf.hop_size as f64 / wf.sample_rate as f64
-            })
+            .map(|wf| wf.ring.oldest() as f64 * wf.hop_size as f64 / wf.sample_rate as f64)
             .unwrap_or(0.0)
     })
 }
@@ -249,32 +294,33 @@ pub fn render_overview(
     WATERFALL.with(|w| {
         let wf = w.borrow();
         let wf = wf.as_ref()?;
-        if wf.total_written == 0 || wf.max_magnitude <= 0.0 {
+        let total = wf.ring.total();
+        if total == 0 || wf.ring.max_value() <= 0.0 {
             return None;
         }
-        let oldest_retained = wf.total_written.saturating_sub(wf.capacity);
+        let oldest_retained = wf.ring.oldest();
         // Start at the more recent of (a) the oldest column still buffered and
         // (b) `now - recent_cols`, so we never claim more history than we hold.
         let oldest = match recent_cols {
-            Some(n) => wf.total_written.saturating_sub(n).max(oldest_retained),
+            Some(n) => total.saturating_sub(n).max(oldest_retained),
             None => oldest_retained,
         };
-        let retained = wf.total_written - oldest;
+        let retained = total - oldest;
         if retained == 0 {
             return None;
         }
-        let freq_bins = wf.freq_bins;
-        let full_scale = oversample_core::dsp::spectrum_level::full_scale_db(wf.fft_size);
+        let freq_bins = wf.ring.rows();
+        let full_scale = full_scale_db(wf.fft_size);
         let ow = out_w as usize;
         let oh = out_h as usize;
         let mut pixels = vec![0u8; ow * oh * 4];
         for x in 0..ow {
-            let col = (oldest + (x * retained) / ow).min(wf.total_written - 1);
-            let base = (col % wf.capacity) * freq_bins;
+            let col = (oldest + (x * retained) / ow).min(total - 1);
+            let column = wf.ring.column(col);
             for y in 0..oh {
                 // y=0 = top = high freq; y=h-1 = bottom = low freq.
                 let bin = freq_bins - 1 - ((y * freq_bins) / oh).min(freq_bins - 1);
-                let dbfs = magnitude_to_db(wf.magnitudes[base + bin]) - full_scale;
+                let dbfs = magnitude_to_db(column[bin]) - full_scale;
                 let grey = dbfs_to_greyscale(dbfs, range_db);
                 let idx = (y * ow + x) * 4;
                 pixels[idx] = grey;
@@ -297,7 +343,7 @@ pub fn capacity_time() -> f64 {
     WATERFALL.with(|w| {
         w.borrow()
             .as_ref()
-            .map(|wf| wf.capacity as f64 * wf.hop_size as f64 / wf.sample_rate as f64)
+            .map(|wf| wf.ring.capacity() as f64 * wf.hop_size as f64 / wf.sample_rate as f64)
             .unwrap_or(0.0)
     })
 }
@@ -337,7 +383,7 @@ pub fn get_max_magnitude() -> f32 {
     WATERFALL.with(|w| {
         w.borrow()
             .as_ref()
-            .map(|wf| wf.max_magnitude)
+            .map(|wf| wf.ring.max_value())
             .unwrap_or(0.0)
     })
 }
@@ -359,7 +405,8 @@ pub fn render_viewport(
     WATERFALL.with(|w| {
         let wf = w.borrow();
         let Some(wf) = wf.as_ref() else { return false };
-        if wf.total_written == 0 {
+        let total = wf.ring.total();
+        if total == 0 {
             return false;
         }
 
@@ -369,8 +416,8 @@ pub fn render_viewport(
             return false;
         }
 
-        let total_bins = wf.freq_bins;
-        let oldest_available = wf.total_written.saturating_sub(wf.capacity);
+        let total_bins = wf.ring.rows();
+        let oldest_available = wf.ring.oldest();
         let iw = img_w as usize;
         let ih = img_h as usize;
         let pixel_count = iw * ih;
@@ -409,7 +456,7 @@ pub fn render_viewport(
         });
 
         // Clamp rendering to live_data_cols so we don't draw past actual data.
-        let data_end = live_data_cols.min(wf.total_written);
+        let data_end = live_data_cols.min(total);
         // Columns per pixel — when zoomed out (cols_per_px > 1) we average
         // multiple waterfall columns into each canvas pixel to avoid aliasing
         // shimmer caused by point-sampling with fractional scroll offsets.
@@ -454,15 +501,14 @@ pub fn render_viewport(
                         }
 
                         let n_cols = col_hi - col_lo;
+                        let first_col = wf.ring.column(col_lo);
                         for (py, &bin) in bin_map.iter().enumerate() {
                             let mag = if n_cols == 1 {
-                                let buf_idx = col_lo % wf.capacity;
-                                wf.magnitudes[buf_idx * wf.freq_bins + bin]
+                                first_col[bin]
                             } else {
                                 let mut sum = 0.0f32;
                                 for c in col_lo..col_hi {
-                                    let buf_idx = c % wf.capacity;
-                                    sum += wf.magnitudes[buf_idx * wf.freq_bins + bin];
+                                    sum += wf.ring.column(c)[bin];
                                 }
                                 sum / n_cols as f32
                             };

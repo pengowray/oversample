@@ -5,6 +5,7 @@ pub mod browser_decode;
 pub mod chunk_params;
 pub mod context;
 pub mod export;
+pub mod live_recompute;
 pub mod live_recording;
 pub mod mic_backend;
 pub mod microphone;
