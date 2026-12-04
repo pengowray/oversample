@@ -58,6 +58,84 @@ impl Pool {
     }
 }
 
+/// Where a tile's picture goes on a canvas that shows `min_freq` to
+/// `max_freq` (Hz) over `height` pixels, at `px_per_sec`, for a file at
+/// `rate`. The overlay and the MP4 export both draw through this, so their
+/// pictures line up with the spectrogram the same way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub rate: f64,
+    pub min_freq: f64,
+    pub max_freq: f64,
+    pub height: f64,
+    pub px_per_sec: f64,
+}
+
+impl Placement {
+    /// Hz between rows. Row r is centred on r / 1024 of the Nyquist
+    /// frequency, so the whole picture runs from half a row below 0 Hz to
+    /// half a row below Nyquist.
+    fn row_hz(&self) -> f64 {
+        self.rate / 2.0 / SOURCE_LAYERS_ROWS as f64
+    }
+
+    /// How a tile's cells are pooled into pixels at this size.
+    pub fn pool(&self) -> Pool {
+        let tile_px = TILE_SAMPLES as f64 / self.rate * self.px_per_sec;
+        let rows_per_px = (self.max_freq - self.min_freq) / self.row_hz() / self.height;
+        Pool::for_size(tile_px, rows_per_px)
+    }
+
+    /// The rows that cover `min_freq` to `max_freq`, starting and ending at
+    /// multiples of `pool.rows` so they pool evenly.
+    pub fn rows(&self, pool: Pool) -> std::ops::Range<usize> {
+        let row_hz = self.row_hz();
+        let step = pool.rows.max(1);
+        let lo = ((self.min_freq / row_hz + 0.5).floor().max(0.0) as usize).min(SOURCE_LAYERS_ROWS);
+        let hi = ((self.max_freq / row_hz + 0.5).ceil().max(0.0) as usize).min(SOURCE_LAYERS_ROWS);
+        let lo = lo / step * step;
+        let hi = (hi.div_ceil(step) * step).min(SOURCE_LAYERS_ROWS).max(step);
+        lo.min(hi - step)..hi
+    }
+
+    /// Draws `img`, tile `tile`'s picture of `rows` (from [`blend_rows`]),
+    /// with `scroll` seconds at the left edge.
+    pub fn draw(
+        &self,
+        ctx: &CanvasRenderingContext2d,
+        img: &HtmlCanvasElement,
+        tile: u64,
+        rows: std::ops::Range<usize>,
+        scroll: f64,
+    ) {
+        let row_hz = self.row_hz();
+        let y_of = |f: f64| {
+            crate::canvas::spectrogram_renderer::freq_to_y(
+                f,
+                self.min_freq,
+                self.max_freq,
+                self.height,
+            )
+        };
+        // The top edge of row hi - 1 and the bottom edge of row lo.
+        let y_top = y_of(rows.end as f64 * row_hz - row_hz / 2.0);
+        let y_bottom = y_of(rows.start as f64 * row_hz - row_hz / 2.0);
+        // Column j is centred on sample tile * TILE_SAMPLES + j * HOP and is
+        // HOP samples wide.
+        let start_s = (tile as f64 * TILE_SAMPLES as f64 - HOP as f64 / 2.0) / self.rate;
+        let end_s = start_s + TILE_SAMPLES as f64 / self.rate;
+        let x0 = (start_s - scroll) * self.px_per_sec;
+        let x1 = (end_s - scroll) * self.px_per_sec;
+        let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(
+            img,
+            x0,
+            y_top,
+            x1 - x0,
+            y_bottom - y_top,
+        );
+    }
+}
+
 /// The shown layers blended into RGBA with straight alpha, top row first
 /// (the highest frequency). Each pixel takes the brightest value of each
 /// layer in its `pool` of cells, so a line one row thick does not fade when
@@ -65,12 +143,23 @@ impl Pool {
 /// transients, then lines; each layer's opacity comes from its brightness
 /// and its [`STYLE`].
 pub fn blend(layers: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Pool) -> Vec<u8> {
+    blend_rows(layers, shown, pool, 0..SOURCE_LAYERS_ROWS)
+}
+
+/// [`blend`] for tile rows `rows` only (0 is 0 Hz), which start and end at
+/// multiples of `pool.rows` ([`Placement::rows`]).
+pub fn blend_rows(
+    layers: &[u8],
+    shown: [bool; SOURCE_LAYERS_COUNT],
+    pool: Pool,
+    rows: std::ops::Range<usize>,
+) -> Vec<u8> {
     let plane = SOURCE_LAYERS_ROWS * TILE_COLUMNS;
-    let (w, h) = (TILE_COLUMNS / pool.cols, SOURCE_LAYERS_ROWS / pool.rows);
+    let (w, h) = (TILE_COLUMNS / pool.cols, rows.len() / pool.rows);
     let mut out = vec![0u8; w * h * 4];
     for y in 0..h {
         // Picture row y holds tile rows from the top down.
-        let row0 = SOURCE_LAYERS_ROWS - (y + 1) * pool.rows;
+        let row0 = rows.end - (y + 1) * pool.rows;
         for x in 0..w {
             let col0 = x * pool.cols;
             let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -174,38 +263,21 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
         if max_freq <= min_freq {
             return;
         }
-        let px_per_sec = zoom / time_res;
         let visible = crate::viewport::visible_time(f64::from(w), zoom, time_res);
-        let h = f64::from(h);
-        // Row r is centred on r / 1024 of the Nyquist frequency, so the
-        // picture runs from half a row below 0 Hz to half a row below
-        // Nyquist.
-        let row_hz = nyquist / SOURCE_LAYERS_ROWS as f64;
-        let y_of =
-            |f: f64| crate::canvas::spectrogram_renderer::freq_to_y(f, min_freq, max_freq, h);
-        let y_top = y_of(nyquist - row_hz / 2.0);
-        let y_bottom = y_of(-row_hz / 2.0);
+        let place = Placement {
+            rate,
+            min_freq,
+            max_freq,
+            height: f64::from(h),
+            px_per_sec: zoom / time_res,
+        };
         ctx.set_image_smoothing_enabled(true);
-        let tile_px = TILE_SAMPLES as f64 / rate * px_per_sec;
-        let rows_per_px = (max_freq - min_freq) / row_hz / h;
-        let pool = Pool::for_size(tile_px, rows_per_px);
+        let pool = place.pool();
         for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
             let Some(img) = cache::canvas(&cache::key(&t, tile), shown, pool) else {
                 continue;
             };
-            // Column j is centred on sample tile * TILE_SAMPLES + j * HOP and
-            // is HOP samples wide.
-            let start_s = (tile as f64 * TILE_SAMPLES as f64 - HOP as f64 / 2.0) / rate;
-            let end_s = start_s + TILE_SAMPLES as f64 / rate;
-            let x0 = (start_s - scroll) * px_per_sec;
-            let x1 = (end_s - scroll) * px_per_sec;
-            let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(
-                &img,
-                x0,
-                y_top,
-                x1 - x0,
-                y_bottom - y_top,
-            );
+            place.draw(&ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
         }
     });
 
@@ -215,5 +287,49 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
         <Show when=move || sl.enabled().get() && sl.available().get() == Some(true)>
             <canvas class="source-layers-canvas" node_ref=canvas_ref/>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(min_freq: f64, max_freq: f64) -> Placement {
+        Placement {
+            rate: 192_000.0,
+            min_freq,
+            max_freq,
+            height: 720.0,
+            px_per_sec: 1000.0,
+        }
+    }
+
+    #[test]
+    fn rows_cover_the_frequency_range_in_whole_pools() {
+        let one = Pool { cols: 1, rows: 1 };
+        // 96 kHz over 1024 rows: 93.75 Hz a row.
+        assert_eq!(place(0.0, 96_000.0).rows(one), 0..1024);
+        assert_eq!(place(0.0, 24_000.0).rows(one), 0..257);
+        assert_eq!(place(20_000.0, 60_000.0).rows(one), 213..641);
+        let four = Pool { cols: 1, rows: 4 };
+        assert_eq!(place(20_000.0, 60_000.0).rows(four), 212..644);
+        // Nothing to show still gives one pool of rows inside the picture.
+        assert_eq!(place(96_000.0, 100_000.0).rows(four), 1020..1024);
+    }
+
+    #[test]
+    fn cropped_rows_blend_to_the_same_pixels() {
+        let layers: Vec<u8> = (0..SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * TILE_COLUMNS)
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        let pool = Pool { cols: 2, rows: 4 };
+        let shown = [true, false, true];
+        let full = blend(&layers, shown, pool);
+        let part = blend_rows(&layers, shown, pool, 400..800);
+        let w = TILE_COLUMNS / pool.cols * 4;
+        // Picture rows run from the top: rows 800..1024 come first in full.
+        let skip = (SOURCE_LAYERS_ROWS - 800) / pool.rows;
+        assert_eq!(part.len(), 100 * w);
+        assert_eq!(part[..], full[skip * w..(skip + 100) * w]);
     }
 }

@@ -17,7 +17,7 @@ use crate::audio::export::{
 };
 use crate::audio::webcodecs_bindings as wc;
 use crate::canvas::spectrogram_renderer::{self, ColormapMode, SpectDisplaySettings, TileSource};
-use crate::state::{AppState, AudioCodecOption, VideoCodec, VideoViewMode};
+use crate::state::{AppState, AudioCodecOption, VideoCodec, VideoFreqRange, VideoViewMode};
 use crate::web_util::yield_now;
 
 /// Frames per second for exported video.
@@ -39,7 +39,6 @@ struct RenderParams {
     time_res: f64,
     duration: f64,
     start_time: f64,
-    end_time: f64,
     file_max_freq: f64,
     freq_crop_lo: f64,
     freq_crop_hi: f64,
@@ -52,6 +51,169 @@ struct RenderParams {
     shield_style: crate::state::ShieldStyle,
     /// The annotations to draw, already filtered. `None` draws none.
     annotations: Option<crate::annotations::AnnotationSet>,
+    /// The source layers to draw, computed for the whole video. `None`
+    /// draws none.
+    layers: Option<crate::source_layers::export::ExportLayers>,
+}
+
+/// What an MP4 export covers, chosen the way the export chooses it: the
+/// first selected region annotation, else the selection, else the whole
+/// file. Tracks the signals it reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VideoSource {
+    pub start: f64,
+    pub end: f64,
+    /// The annotation's or selection's low and high frequency, when it has
+    /// both.
+    pub band: Option<(f64, f64)>,
+    /// The range comes from an annotation.
+    pub annotation: bool,
+}
+
+pub fn video_source(state: &AppState) -> Option<VideoSource> {
+    use crate::annotations::AnnotationKind;
+    fn band(lo: Option<f64>, hi: Option<f64>) -> Option<(f64, f64)> {
+        match (lo, hi) {
+            (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
+            _ => None,
+        }
+    }
+    let id = state.current_file_id_tracked()?;
+    let selected = state.annotations.selected_ids().get();
+    if !selected.is_empty() {
+        let region = state.annotations.store().with(|store| {
+            store
+                .get(id)?
+                .annotations
+                .iter()
+                .filter(|a| selected.contains(&a.id))
+                .find_map(|a| match &a.kind {
+                    AnnotationKind::Region(r) => Some(r.clone()),
+                    _ => None,
+                })
+        });
+        if let Some(r) = region {
+            return Some(VideoSource {
+                start: r.time_start,
+                end: r.time_end,
+                band: band(r.freq_low, r.freq_high),
+                annotation: true,
+            });
+        }
+    }
+    if let Some(sel) = state.interaction.selection().get() {
+        return Some(VideoSource {
+            start: sel.time_start,
+            end: sel.time_end,
+            band: band(sel.freq_low, sel.freq_high),
+            annotation: false,
+        });
+    }
+    let index = state.library.current_index().get()?;
+    let duration = state
+        .library
+        .files()
+        .with(|files| files.get(index).map(|f| f.audio.source.duration_secs()))?;
+    Some(VideoSource {
+        start: 0.0,
+        end: duration,
+        band: None,
+        annotation: false,
+    })
+}
+
+/// True when the "Frequency range" select offers `choice`: "Up to 24 kHz"
+/// when a 1:1 video's sound stops below the file's top (`sound_top`, from
+/// [`crop_hz`]), and the two selection choices when the export's range has
+/// both frequencies (`band`).
+pub fn freq_range_offered(
+    choice: VideoFreqRange,
+    sound_top: Option<f64>,
+    band: Option<(f64, f64)>,
+) -> bool {
+    match choice {
+        VideoFreqRange::View => true,
+        VideoFreqRange::Sound => sound_top.is_some(),
+        VideoFreqRange::Selection | VideoFreqRange::SelectionTop => band.is_some(),
+    }
+}
+
+/// The choice an export uses: the saved one when it is offered, else "Same
+/// as the view". The saved choice is kept for later exports.
+pub fn effective_freq_range(
+    saved: VideoFreqRange,
+    sound_top: Option<f64>,
+    band: Option<(f64, f64)>,
+) -> VideoFreqRange {
+    if freq_range_offered(saved, sound_top, band) {
+        saved
+    } else {
+        VideoFreqRange::View
+    }
+}
+
+/// The low and high frequency (Hz) of the video's picture for `choice`.
+/// `view` is what the spectrogram shows now, `nyquist` the file's top.
+pub fn picture_freq_range(
+    choice: VideoFreqRange,
+    view: (f64, f64),
+    nyquist: f64,
+    sound_top: Option<f64>,
+    band: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let view = (view.0.max(0.0), view.1.min(nyquist));
+    match (
+        effective_freq_range(choice, sound_top, band),
+        sound_top,
+        band,
+    ) {
+        // Left as the view when the view starts above the sound.
+        (VideoFreqRange::Sound, Some(top), _) if view.0 < top => (view.0, view.1.min(top)),
+        (VideoFreqRange::Selection, _, Some((lo, hi))) if lo < nyquist => {
+            (lo.max(0.0), hi.min(nyquist))
+        }
+        (VideoFreqRange::SelectionTop, _, Some((_, hi))) => (0.0, hi.min(nyquist)),
+        _ => view,
+    }
+}
+
+/// Where a scrolling video's view starts when its playhead is at
+/// `spect_time`: a quarter of the way in, inside the file.
+fn scroll_at(spect_time: f64, visible: f64, duration: f64) -> f64 {
+    (spect_time - visible * 0.25)
+        .max(0.0)
+        .min((duration - visible).max(0.0))
+}
+
+/// The zoom (pixels per spectrogram column) and the seconds in view of a
+/// scrolling video `vid_w` pixels wide: the app's view, scaled to the
+/// video's width.
+pub fn scrolling_view(app_zoom: f64, app_canvas_w: f64, vid_w: f64, time_res: f64) -> (f64, f64) {
+    let zoom = if app_canvas_w > 0.0 {
+        app_zoom * (vid_w / app_canvas_w)
+    } else {
+        app_zoom
+    };
+    (zoom, (vid_w / zoom) * time_res)
+}
+
+/// The times (s) the video's pictures show: the export's range, or for a
+/// scrolling video, from the first frame's left edge to the last frame's
+/// right edge, `visible` seconds wide.
+pub fn picture_time_range(
+    mode: VideoViewMode,
+    start: f64,
+    end: f64,
+    visible: f64,
+    duration: f64,
+) -> (f64, f64) {
+    match mode {
+        VideoViewMode::StaticPlayhead => (start, end),
+        VideoViewMode::ScrollingView => (
+            scroll_at(start, visible, duration),
+            scroll_at(end, visible, duration) + visible,
+        ),
+    }
 }
 
 /// Check if video export is available in this browser.
@@ -68,13 +230,16 @@ pub fn start_export(state: &AppState) {
         state.export.status().set(Some("Preparing...".to_string()));
 
         match export_video_impl(&state).await {
-            Ok(()) => {
+            Ok(note) => {
                 state.export.progress().set(None);
                 state.export.status().set(None);
                 if state.export.cancel().get_untracked() {
                     log::info!("Video export cancelled");
                 } else {
                     log::info!("Video export complete");
+                    if let Some(note) = note {
+                        show_export_note(&state, note);
+                    }
                 }
             }
             // A cancel while the audio was read.
@@ -90,13 +255,27 @@ pub fn start_export(state: &AppState) {
     });
 }
 
-async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
+/// Shows `text` in the export status line for 10 s, after an export that
+/// was saved.
+fn show_export_note(state: &AppState, text: String) {
+    let state = *state;
+    state.export.status().set(Some(text.clone()));
+    leptos::task::spawn_local(async move {
+        crate::web_util::sleep_ms(10_000).await;
+        if state.export.status().try_get_untracked().flatten().as_ref() == Some(&text) {
+            let _ = state.export.status().try_set(None);
+        }
+    });
+}
+
+/// Makes and saves the video. Gives a note to show once it is saved, when
+/// it was made without something the user asked for.
+async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> {
     log::info!("Video export: starting...");
 
     // Gather file info
-    let file = state
-        .current_file()
-        .ok_or_else(|| JsValue::from_str("No file loaded"))?;
+    let file =
+        untrack(|| state.current_file()).ok_or_else(|| JsValue::from_str("No file loaded"))?;
     let file_idx = state.library.current_index().get_untracked().unwrap();
     let sample_rate = file.audio.sample_rate;
     let source = &file.audio.source;
@@ -105,14 +284,12 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
     let regions = get_selected_regions(state);
     let use_region_focus = state.annotations.export_use_region_focus().get_untracked();
 
-    let (start_time, end_time) = if !regions.is_empty() {
-        let r = &regions[0].1;
-        (r.time_start, r.time_end)
-    } else if let Some(sel) = state.interaction.selection().get_untracked() {
-        (sel.time_start, sel.time_end)
-    } else {
-        (0.0, file.audio.source.duration_secs())
-    };
+    let VideoSource {
+        start: start_time,
+        end: end_time,
+        band,
+        ..
+    } = untrack(|| video_source(state)).ok_or_else(|| JsValue::from_str("No file loaded"))?;
 
     log::info!("Video export: time range {start_time:.2}s - {end_time:.2}s");
 
@@ -161,16 +338,19 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
     let file_max_freq = file.spectrogram.max_freq;
     let max_display_freq = state.view.max_display_freq().get_untracked();
     let min_display_freq = state.view.min_display_freq().get_untracked();
-    let max_freq = max_display_freq.unwrap_or(file_max_freq).min(file_max_freq);
-    let min_freq = min_display_freq.unwrap_or(0.0);
-    // "Crop picture at 24 kHz": leave out what a 1:1 video's sound does not
-    // reach. Ignored when the view starts above that.
-    let max_freq = match crop_hz(state.playback.mode().get_untracked(), sample_rate) {
-        Some(top) if state.export.video_crop_to_sound().get_untracked() && min_freq < top => {
-            max_freq.min(top)
-        }
-        _ => max_freq,
-    };
+    let view_freqs = (
+        min_display_freq.unwrap_or(0.0),
+        max_display_freq.unwrap_or(file_max_freq).min(file_max_freq),
+    );
+    // "Frequency range". The frequency axis, the annotation boxes and the
+    // source layers all take these two numbers, so they stay lined up.
+    let (min_freq, max_freq) = picture_freq_range(
+        state.export.video_freq_range().get_untracked(),
+        view_freqs,
+        file_max_freq,
+        crop_hz(state.playback.mode().get_untracked(), sample_rate),
+        band,
+    );
     let freq_crop_lo = min_freq / file_max_freq;
     let freq_crop_hi = (max_freq / file_max_freq).min(1.0);
 
@@ -221,13 +401,30 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
         gain_db: spect_gain - ref_db + display_boost,
     };
 
-    let render = RenderParams {
+    // The view of each kind of video: its zoom (pixels per spectrogram
+    // column) and the seconds it shows.
+    let view_mode = state.export.video_view_mode().get_untracked();
+    let export_duration = end_time - start_time;
+    let duration = file.audio.source.duration_secs();
+    let (zoom, visible_time) = match view_mode {
+        // The whole export range across the video.
+        VideoViewMode::StaticPlayhead => {
+            (vid_w as f64 / (export_duration / time_res), export_duration)
+        }
+        VideoViewMode::ScrollingView => scrolling_view(
+            state.view.zoom_level().get_untracked(),
+            state.viewmode.spectrogram_canvas_width().get_untracked(),
+            vid_w as f64,
+            time_res,
+        ),
+    };
+
+    let mut render = RenderParams {
         file_idx,
         total_cols,
         time_res,
         duration: file.audio.source.duration_secs(),
         start_time,
-        end_time,
         file_max_freq,
         freq_crop_lo,
         freq_crop_hi,
@@ -239,6 +436,7 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
         canvas_h: vid_h,
         shield_style: state.viewmode.shield_style().get_untracked(),
         annotations: shown_annotations(state),
+        layers: None,
     };
 
     // ── Audio settings ───────────────────────────────────────────────────────
@@ -360,6 +558,36 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
             }
         }
     };
+    // ── Source layers ────────────────────────────────────────────────────────
+    // Computed once the audio codec is known to work and before the encoders
+    // are made, since this can take minutes.
+    let mut note = None;
+    render.layers = match untrack(|| crate::source_layers::export::wanted(*state)) {
+        Some((target, shown)) => {
+            let (from, to) =
+                picture_time_range(view_mode, start_time, end_time, visible_time, duration);
+            let place = crate::source_layers::overlay::Placement {
+                rate: f64::from(target.rate),
+                min_freq,
+                max_freq,
+                height: f64::from(vid_h),
+                px_per_sec: zoom / time_res,
+            };
+            use crate::source_layers::export::Prepared;
+            match crate::source_layers::export::prepare(*state, target, from, to, place, shown)
+                .await
+            {
+                Prepared::Layers(layers) => Some(layers),
+                Prepared::Cancelled => return Ok(None),
+                Prepared::Failed(text) => {
+                    note = Some(text);
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+
     log::info!("Video export: creating muxer target...");
     let target = wc::create_array_buffer_target()?;
     log::info!(
@@ -459,7 +687,7 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
                 peak = piece.iter().flatten().fold(peak, |p, s| p.max(s.abs()));
                 audio_status(measured.progress() / passes);
                 if state.export.cancel().get_untracked() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 yield_now().await;
             }
@@ -504,7 +732,7 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
             if state.export.cancel().get_untracked() {
                 let _ = wc::close_encoder(enc);
                 let _ = wc::close_encoder(&video_encoder);
-                return Ok(());
+                return Ok(None);
             }
             // Let the encoder catch up, so its queue does not grow with the
             // length of the video.
@@ -536,9 +764,6 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
         .status()
         .set(Some("Encoding video...".to_string()));
 
-    let view_mode = state.export.video_view_mode().get_untracked();
-    let export_duration = render.end_time - render.start_time;
-
     // In time expansion mode, the audio is longer than the original time range.
     // Map video (wall-clock) time back to spectrogram (original) time.
     let playback_speed = if audio_duration > 0.0 {
@@ -549,9 +774,6 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
 
     match view_mode {
         VideoViewMode::StaticPlayhead => {
-            // Zoom to fit the entire export range in the viewport
-            let visible_time = export_duration;
-            let zoom = vid_w as f64 / (visible_time / render.time_res);
             let scroll = render.start_time;
             let scroll_col = scroll / render.time_res;
 
@@ -564,6 +786,9 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
                 bg_canvas.get_context("2d")?.unwrap().dyn_into()?;
             ensure_tiles(state, &render, scroll_col, zoom).await;
             render_frame(&bg_ctx, &render, scroll_col, zoom, visible_time, scroll);
+            // Drawn into the background once: free the layers' tiles and
+            // canvases while the frames are encoded.
+            render.layers = None;
 
             log::info!("Video export: static playhead mode, {total_frames} frames");
 
@@ -608,15 +833,6 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
             }
         }
         VideoViewMode::ScrollingView => {
-            // Compute zoom proportional to current app zoom
-            let current_zoom = state.view.zoom_level().get_untracked();
-            let app_canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-            let zoom = if app_canvas_w > 0.0 {
-                current_zoom * (vid_w as f64 / app_canvas_w)
-            } else {
-                current_zoom
-            };
-            let visible_time = (vid_w as f64 / zoom) * render.time_res;
             // More frequent keyframes for scrolling (every pixel changes)
             let scrolling_keyframe_interval = 15u32;
 
@@ -630,9 +846,7 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
 
                 let t = frame_idx as f64 / FPS;
                 let spect_t = t * playback_speed; // position in original timeline
-                let scroll = (render.start_time + spect_t - visible_time * 0.25)
-                    .max(0.0)
-                    .min((render.duration - visible_time).max(0.0));
+                let scroll = scroll_at(render.start_time + spect_t, visible_time, render.duration);
                 let scroll_col = scroll / render.time_res;
 
                 ensure_tiles(state, &render, scroll_col, zoom).await;
@@ -675,7 +889,7 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
         if let Some(ref enc) = audio_encoder {
             let _ = wc::close_encoder(enc);
         }
-        return Ok(());
+        return Ok(None);
     }
 
     // Flush video encoder
@@ -696,7 +910,7 @@ async fn export_video_impl(state: &AppState) -> Result<(), JsValue> {
     let filename = video_file_name(&file, &views, &audio_params);
 
     save_export_bytes(state, mp4_bytes, filename, true);
-    Ok(())
+    Ok(note)
 }
 
 /// The current file's annotations that the "Annotations" export option
@@ -745,6 +959,11 @@ fn render_frame(
         r.duration,
         TileSource::Normal,
     );
+
+    // Over the spectrogram, under the axes and annotations.
+    if let Some(layers) = &r.layers {
+        layers.draw(ctx, scroll_offset, visible_time);
+    }
 
     // Draw time markers
     crate::canvas::time_markers::draw_time_markers(
@@ -1013,6 +1232,55 @@ mod tests {
         assert_eq!(crop_hz(Normal, 48_000), None);
         assert_eq!(crop_hz(Heterodyne, 192_000), None);
         assert_eq!(crop_hz(TimeExpansion, 192_000), None);
+    }
+
+    #[test]
+    fn frequency_range_choices() {
+        use VideoFreqRange::*;
+        let view = (10_000.0, 96_000.0);
+        let band = Some((35_000.0, 60_000.0));
+        let range = |c, top, band| picture_freq_range(c, view, 96_000.0, top, band);
+        assert_eq!(range(View, Some(24_000.0), band), view);
+        assert_eq!(range(Sound, Some(24_000.0), band), (10_000.0, 24_000.0));
+        assert_eq!(range(Selection, None, band), (35_000.0, 60_000.0));
+        assert_eq!(range(SelectionTop, None, band), (0.0, 60_000.0));
+        // A choice not offered for this export gives the view, and is kept.
+        assert_eq!(range(Sound, None, band), view);
+        assert_eq!(range(Selection, None, None), view);
+        assert_eq!(effective_freq_range(Selection, None, None), View);
+        assert!(!freq_range_offered(SelectionTop, Some(24_000.0), None));
+        assert!(freq_range_offered(View, None, None));
+        // The view starts above the sound: nothing to crop.
+        assert_eq!(
+            picture_freq_range(Sound, (30_000.0, 96_000.0), 96_000.0, Some(24_000.0), None),
+            (30_000.0, 96_000.0)
+        );
+        // A band reaching past the file's top stops at the top.
+        assert_eq!(
+            range(Selection, None, Some((40_000.0, 120_000.0))),
+            (40_000.0, 96_000.0)
+        );
+    }
+
+    #[test]
+    fn a_scrolling_video_shows_a_view_width_around_its_range() {
+        use VideoViewMode::*;
+        assert_eq!(
+            picture_time_range(StaticPlayhead, 2.0, 3.0, 1.0, 10.0),
+            (2.0, 3.0)
+        );
+        // The playhead sits a quarter of the way in.
+        assert_eq!(
+            picture_time_range(ScrollingView, 2.0, 3.0, 1.0, 10.0),
+            (1.75, 3.75)
+        );
+        // The view stays inside the file.
+        assert_eq!(
+            picture_time_range(ScrollingView, 0.1, 9.9, 1.0, 10.0),
+            (0.0, 10.0)
+        );
+        let (zoom, visible) = scrolling_view(2.0, 1000.0, 1280.0, 0.001);
+        assert!((zoom - 2.56).abs() < 1e-9 && (visible - 0.5).abs() < 1e-9);
     }
 
     #[test]

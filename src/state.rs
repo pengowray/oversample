@@ -592,6 +592,71 @@ pub enum VideoViewMode {
     ScrollingView,
 }
 
+/// The frequencies an MP4 export's picture shows, the Export panel's
+/// "Frequency range" choice. `video_export::picture_freq_range` gives the
+/// range for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VideoFreqRange {
+    /// What the spectrogram shows now.
+    #[default]
+    View,
+    /// From the view's bottom up to the top of a 1:1 video's sound
+    /// (`video_export::crop_hz`).
+    Sound,
+    /// The selection's or annotation's low to high frequency.
+    Selection,
+    /// 0 Hz to the selection's or annotation's high frequency.
+    SelectionTop,
+}
+
+impl VideoFreqRange {
+    pub const ALL: [VideoFreqRange; 4] = [
+        VideoFreqRange::View,
+        VideoFreqRange::Sound,
+        VideoFreqRange::Selection,
+        VideoFreqRange::SelectionTop,
+    ];
+
+    /// The choice as it is saved in the browser, and the option's value.
+    pub fn key(self) -> &'static str {
+        match self {
+            VideoFreqRange::View => "view",
+            VideoFreqRange::Sound => "sound",
+            VideoFreqRange::Selection => "selection",
+            VideoFreqRange::SelectionTop => "selection-top",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.key() == key)
+            .unwrap_or_default()
+    }
+
+    /// The saved choice: the "Frequency range" setting, or for someone who
+    /// only ever had the older "Crop picture at 24 kHz" checkbox, "Up to
+    /// 24 kHz" when they had stored it as on. That checkbox was on by default
+    /// without storing anything, so an unset value gives the new default.
+    pub fn saved() -> Self {
+        match crate::settings::get_raw(crate::settings::keys::EXPORT_VIDEO_FREQ_RANGE) {
+            Some(key) => Self::from_key(&key),
+            None => Self::migrated(crate::settings::get_raw(
+                crate::settings::keys::EXPORT_VIDEO_CROP,
+            )),
+        }
+    }
+
+    /// The choice for the old checkbox's stored value.
+    fn migrated(old_crop: Option<String>) -> Self {
+        if old_crop.as_deref() == Some("true") {
+            VideoFreqRange::Sound
+        } else {
+            VideoFreqRange::View
+        }
+    }
+}
+
 /// Which of the file's annotations an MP4 export draws.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum VideoAnnotations {
@@ -2359,9 +2424,15 @@ pub struct ExportState {
     pub video_view_mode: VideoViewMode,
     /// Annotations drawn in the video.
     pub video_annotations: VideoAnnotations,
-    /// A 1:1 video shows the spectrogram only up to the top of its sound
-    /// (`video_export::crop_hz`).
-    pub video_crop_to_sound: bool,
+    /// The "Frequency range" choice as saved. An export uses "Same as the
+    /// view" when this one is not offered for it
+    /// (`video_export::effective_freq_range`).
+    pub video_freq_range: VideoFreqRange,
+    /// The user's own tick or untick of "Source layers", and the export it
+    /// was made for. It applies while that export's file, selection,
+    /// selected annotations and the overlay switch stay the same; otherwise
+    /// the default applies (`source_layers::export::checked`).
+    pub video_source_layers: Option<(crate::source_layers::export::TickContext, bool)>,
 }
 
 /// Transform / DSP playback parameters (heterodyne, time-expansion, pitch
@@ -3617,10 +3688,8 @@ impl AppState {
                 video_codec: VideoCodec::default(),
                 video_audio_codec: AudioCodecOption::default(),
                 video_view_mode: VideoViewMode::default(),
-                video_crop_to_sound: crate::settings::get_bool(
-                    crate::settings::keys::EXPORT_VIDEO_CROP,
-                    true,
-                ),
+                video_freq_range: VideoFreqRange::saved(),
+                video_source_layers: None,
                 video_annotations: crate::settings::get_raw(
                     crate::settings::keys::EXPORT_VIDEO_ANNOTATIONS,
                 )
@@ -5031,6 +5100,25 @@ mod usb_channel_setting_tests {
             assert_eq!(VideoAnnotations::from_key(&choice.key()), choice);
         }
         assert_eq!(VideoAnnotations::default(), VideoAnnotations::All);
+    }
+
+    #[test]
+    fn frequency_range_choice_is_saved_and_migrated() {
+        use super::VideoFreqRange;
+        for choice in VideoFreqRange::ALL {
+            assert_eq!(VideoFreqRange::from_key(choice.key()), choice);
+        }
+        assert_eq!(VideoFreqRange::from_key("junk"), VideoFreqRange::View);
+        // The old "Crop picture at 24 kHz" checkbox, stored as on.
+        assert_eq!(
+            VideoFreqRange::migrated(Some("true".into())),
+            VideoFreqRange::Sound
+        );
+        assert_eq!(
+            VideoFreqRange::migrated(Some("false".into())),
+            VideoFreqRange::View
+        );
+        assert_eq!(VideoFreqRange::migrated(None), VideoFreqRange::View);
     }
 
     use super::{channel_pick_for, format_channel_pick, parse_channel_pick, ChannelPick};

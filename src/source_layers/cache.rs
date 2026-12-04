@@ -47,12 +47,24 @@ pub fn clear() {
     CACHE.with(|c| *c.borrow_mut() = Cache::default());
 }
 
-/// Keeps the middle [`TILE_COLUMNS`] columns of the network's output.
-pub fn insert(key: Key, output: Vec<u8>) {
+/// The middle [`TILE_COLUMNS`] columns of the network's output, the part of
+/// it a tile keeps.
+pub fn middle_columns(output: &[u8]) -> Vec<u8> {
     let mut layers = Vec::with_capacity(SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * TILE_COLUMNS);
     for row in output.chunks_exact(SOURCE_LAYERS_COLUMNS) {
         layers.extend_from_slice(&row[CONTEXT_COLUMNS..CONTEXT_COLUMNS + TILE_COLUMNS]);
     }
+    layers
+}
+
+/// Runs `f` on a computed tile's pictures, in the layout [`insert`] keeps.
+pub fn with_layers<R>(key: &Key, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    CACHE.with(|c| c.borrow().tiles.get(key).map(|t| f(&t.layers)))
+}
+
+/// Keeps the middle [`TILE_COLUMNS`] columns of the network's output.
+pub fn insert(key: Key, output: Vec<u8>) {
+    let layers = middle_columns(&output);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.order.retain(|k| *k != key);
@@ -99,10 +111,15 @@ fn make_canvas(
     pool: Pool,
 ) -> Option<HtmlCanvasElement> {
     let rgba = super::overlay::blend(layers, shown, pool);
-    let (w, h) = (
+    rgba_canvas(
+        &rgba,
         (TILE_COLUMNS / pool.cols) as u32,
         (SOURCE_LAYERS_ROWS / pool.rows) as u32,
-    );
+    )
+}
+
+/// A `w` by `h` canvas holding the RGBA pixels `rgba`.
+pub fn rgba_canvas(rgba: &[u8], w: u32, h: u32) -> Option<HtmlCanvasElement> {
     let document = web_sys::window()?.document()?;
     let canvas: HtmlCanvasElement = document.create_element("canvas").ok()?.dyn_into().ok()?;
     canvas.set_width(w);
@@ -112,7 +129,7 @@ fn make_canvas(
         .ok()??
         .dyn_into::<web_sys::CanvasRenderingContext2d>()
         .ok()?;
-    let image = web_sys::ImageData::new_with_u8_clamped_array_and_sh(Clamped(&rgba), w, h).ok()?;
+    let image = web_sys::ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h).ok()?;
     ctx.put_image_data(&image, 0.0, 0.0).ok()?;
     Some(canvas)
 }

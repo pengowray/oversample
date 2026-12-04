@@ -287,24 +287,26 @@ test.describe("export from a long recording", () => {
     expect(frames["none-static"].equals(frames["all-static"])).toBe(false);
     expect(frames["tag-call-static"].equals(frames["all-static"])).toBe(true);
 
-    // A 1:1 video of a 192 kHz file leaves out the picture above its sound,
-    // unless "Crop picture at 24 kHz" is turned off.
-    const crop = page.locator(".export-mp4-options .export-radio", { hasText: "Crop picture at 24" });
-    await expect(crop).toHaveText(/Crop picture at 24\skHz/);
-    await expect(crop.locator("input")).toBeChecked();
-    await crop.locator("input").uncheck();
+    // "Frequency range" starts at "Same as the view". For a 1:1 video of a
+    // 192 kHz file, "Up to 24 kHz" leaves out the picture above its sound.
+    const range = page.locator(".export-freq-range-select");
+    await expect(range).toHaveValue("view");
+    await expect(range.locator('option[value="sound"]')).toHaveText(/Up to 24\skHz/);
+    await range.selectOption("sound");
     await annotations.selectOption("none");
     await page.locator(".export-mp4-options select").first().selectOption("static");
     await page.screenshot({ path: "test-results/export-mp4-crop-option.png" });
     const cropStarted = page.waitForEvent("download", { timeout: 240_000 });
     await exportButton(page).click();
-    const uncropped = path.join(path.dirname(wavPath), "uncropped.mp4");
-    await (await cropStarted).saveAs(uncropped);
-    execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", uncropped, "-frames:v", "1", "test-results/export-mp4-uncropped.png"]);
-    expect(fs.readFileSync("test-results/export-mp4-uncropped.png").equals(frames["none-static"])).toBe(false);
-    // In HET the ultrasound is in the sound, so there is nothing to crop.
+    const cropped = path.join(path.dirname(wavPath), "cropped.mp4");
+    await (await cropStarted).saveAs(cropped);
+    execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", cropped, "-frames:v", "1", "test-results/export-mp4-cropped.png"]);
+    expect(fs.readFileSync("test-results/export-mp4-cropped.png").equals(frames["none-static"])).toBe(false);
+    // In HET the ultrasound is in the sound, so there is nothing to crop: the
+    // choice is not offered, and the export uses the view.
     await page.locator('button[title^="HET"]').first().click();
-    await expect(crop).toHaveCount(0);
+    await expect(range.locator('option[value="sound"]')).toHaveCount(0);
+    await expect(range).toHaveValue("view");
 
   });
 });

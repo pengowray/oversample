@@ -23,8 +23,13 @@
 //! seconds, so tiles are computed only after the view has been still for
 //! [`STILL_MS`], at most [`MAX_TILES`] for one view from the middle of the
 //! view outwards, and kept in [`cache`].
+//!
+//! An MP4 export can draw the layers too ([`export`]): it computes every
+//! tile its frames need, with no limit, through the same workers and ahead of
+//! the view's tiles, and keeps them in a store of its own.
 
 pub mod cache;
+pub mod export;
 pub mod menu;
 pub mod overlay;
 mod worker;
@@ -120,6 +125,11 @@ pub struct SourceLayersState {
     pub status: Status,
     /// Goes up whenever a tile is added to the cache, so the overlay redraws.
     pub tiles_ready: u32,
+    /// The time per tile, in ms, of the last batch of tiles that kept every
+    /// worker busy: the batch's time from its first tile to its last, model
+    /// loading included, over its tiles. `None` until one has run. The MP4
+    /// export's wait estimate uses it.
+    pub ms_per_tile: Option<f64>,
 }
 
 impl Default for SourceLayersState {
@@ -130,6 +140,7 @@ impl Default for SourceLayersState {
             shown: [true; SOURCE_LAYERS_COUNT],
             status: Status::Idle,
             tiles_ready: 0,
+            ms_per_tile: None,
         }
     }
 }
@@ -166,8 +177,16 @@ pub struct Target {
 /// The current file when the overlay can be drawn on it. Tracks the
 /// signals it reads.
 pub fn target(state: AppState) -> Option<Target> {
+    if state.viewmode.main_view().get() != crate::state::MainView::Spectrogram {
+        return None;
+    }
+    file_target(state)
+}
+
+/// [`target`] without the spectrogram view: an MP4 export always draws the
+/// spectrogram, whichever view is on screen. Tracks the signals it reads.
+pub fn file_target(state: AppState) -> Option<Target> {
     if state.timeline.active().with(|t| t.is_some())
-        || state.viewmode.main_view().get() != crate::state::MainView::Spectrogram
         || state.display.transform().get()
         || state.display.xform_enabled().get()
         || state.display.decimate_effective().get() > 0
@@ -227,8 +246,40 @@ struct Queue {
     done: u32,
 }
 
+/// Tiles an MP4 export needs ([`export`]). Runners take these before the
+/// view's tiles, and the view's Effect never replaces them.
+struct ExportJob {
+    id: u32,
+    target: Target,
+    tiles: VecDeque<u64>,
+    /// Tiles computed and not yet collected by the export: the kept columns
+    /// ([`cache::middle_columns`]), or `None` when the audio could not be
+    /// read.
+    results: Vec<(u64, Option<Vec<u8>>)>,
+    failure: Option<ExportFailure>,
+}
+
+/// Why an export's tiles could not all be computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFailure {
+    /// The model could not be loaded.
+    Load,
+    /// A worker stopped or the network failed.
+    Run,
+}
+
+/// One tile for a runner, from the export's job (with its id) or the view's
+/// queue.
+struct Work {
+    target: Target,
+    tile: u64,
+    export: Option<u32>,
+}
+
 thread_local! {
     static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
+    static EXPORT_JOB: RefCell<Option<ExportJob>> = const { RefCell::new(None) };
+    static NEXT_EXPORT_ID: Cell<u32> = const { Cell::new(1) };
     /// Tasks working through the queue ([`runner`]), each with a worker.
     static RUNNERS: Cell<usize> = const { Cell::new(0) };
     /// When the runners started, from none running, and the tiles they have
@@ -393,17 +444,116 @@ fn set_status(state: AppState, status: Status) {
     }
 }
 
+/// Drops the view's waiting tiles and stops the workers, which gives their
+/// memory back. While an export computes tiles the workers are left running,
+/// and [`end_export_job`] stops them.
 fn stop() {
     GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
     set_queue(None);
-    worker::stop();
+    if EXPORT_JOB.with(|j| j.borrow().is_none()) {
+        worker::stop();
+    }
+}
+
+/// Queues an export's tiles ahead of the view's and starts runners for
+/// them. Gives the job's id for [`take_export_results`].
+pub(crate) fn begin_export_job(state: AppState, target: Target, tiles: Vec<u64>) -> u32 {
+    let id = NEXT_EXPORT_ID.with(|n| {
+        let id = n.get();
+        n.set(id.wrapping_add(1));
+        id
+    });
+    EXPORT_JOB.with(|j| {
+        *j.borrow_mut() = Some(ExportJob {
+            id,
+            target,
+            tiles: tiles.into(),
+            results: Vec::new(),
+            failure: None,
+        })
+    });
+    start_runners(state);
+    id
+}
+
+/// The export job's computed tiles since the last call, and its failure.
+/// Also starts runners again if fewer than the pool's size are left with
+/// tiles waiting, so the export never waits on a queue nobody works through.
+pub(crate) fn take_export_results(
+    state: AppState,
+    id: u32,
+) -> (Vec<(u64, Option<Vec<u8>>)>, Option<ExportFailure>) {
+    let taken = EXPORT_JOB.with(|j| {
+        let mut j = j.borrow_mut();
+        match j.as_mut() {
+            Some(job) if job.id == id => (std::mem::take(&mut job.results), job.failure),
+            _ => (Vec::new(), Some(ExportFailure::Run)),
+        }
+    });
+    start_runners(state);
+    taken
+}
+
+/// Forgets the export's job; tiles still in a worker are thrown away when
+/// they finish. Stops the workers when the overlay is off.
+pub(crate) fn end_export_job(state: AppState) {
+    EXPORT_JOB.with(|j| *j.borrow_mut() = None);
+    if state.source_layers.enabled().try_get_untracked() != Some(true) {
+        worker::stop();
+    }
+}
+
+/// Records a computed tile for export job `id`, if it is still running.
+fn export_result(id: u32, tile: u64, layers: Option<Vec<u8>>) {
+    EXPORT_JOB.with(|j| {
+        if let Some(job) = j.borrow_mut().as_mut().filter(|job| job.id == id) {
+            job.results.push((tile, layers));
+        }
+    });
+}
+
+/// Marks export job `id` as failed and drops its waiting tiles.
+fn fail_export(id: u32, failure: ExportFailure) {
+    EXPORT_JOB.with(|j| {
+        if let Some(job) = j.borrow_mut().as_mut().filter(|job| job.id == id) {
+            job.tiles.clear();
+            job.failure.get_or_insert(failure);
+        }
+    });
+}
+
+/// The next tile to compute: the export's first, then the view's.
+fn next_work() -> Option<Work> {
+    let export = EXPORT_JOB.with(|j| {
+        let mut j = j.borrow_mut();
+        let job = j.as_mut()?;
+        let tile = job.tiles.pop_front()?;
+        Some(Work {
+            target: job.target.clone(),
+            tile,
+            export: Some(job.id),
+        })
+    });
+    export.or_else(|| {
+        QUEUE.with(|q| {
+            let mut q = q.borrow_mut();
+            let q = q.as_mut()?;
+            let tile = q.tiles.pop_front()?;
+            Some(Work {
+                target: q.target.clone(),
+                tile,
+                export: None,
+            })
+        })
+    })
 }
 
 /// Starts runners, one for each waiting tile and at most one for each
 /// worker the pool may have ([`worker::pool_size`]). Runners already going
 /// count towards that, and keep going on the new queue.
 fn start_runners(state: AppState) {
-    let waiting = QUEUE.with(|q| q.borrow().as_ref().map_or(0, |q| q.tiles.len()));
+    let waiting = QUEUE.with(|q| q.borrow().as_ref().map_or(0, |q| q.tiles.len()))
+        + EXPORT_JOB.with(|j| j.borrow().as_ref().map_or(0, |j| j.tiles.len()));
     let running = RUNNERS.with(|r| r.get());
     let new = worker::pool_size().saturating_sub(running).min(waiting);
     for _ in 0..new {
@@ -430,6 +580,14 @@ fn finish_batch(state: AppState) {
     let (started, tiles) = BATCH.with(|b| b.get());
     if tiles > 0 {
         let ms = js_sys::Date::now() - started;
+        // A batch smaller than the pool leaves workers idle, so its time per
+        // tile is longer than a long export would see.
+        if tiles as usize >= worker::pool_size() {
+            let _ = state
+                .source_layers
+                .ms_per_tile()
+                .try_set(Some(ms / f64::from(tiles)));
+        }
         web_sys::console::log_1(
             &format!(
                 "source layers: {tiles} tiles in {ms:.0} ms, {:.0} ms per tile ({} workers at most)",
@@ -467,33 +625,39 @@ fn show_progress(state: AppState) {
 async fn runner(state: AppState) {
     let sl = state.source_layers;
     loop {
-        let next = QUEUE.with(|q| {
-            let mut q = q.borrow_mut();
-            let q = q.as_mut()?;
-            let tile = q.tiles.pop_front()?;
-            Some((q.target.clone(), tile))
-        });
-        let Some((t, tile)) = next else {
+        let Some(Work {
+            target: t,
+            tile,
+            export,
+        }) = next_work()
+        else {
             return;
         };
         let key = cache::key(&t, tile);
-        if cache::contains(&key) {
+        if export.is_none() && cache::contains(&key) {
             bump_done();
             continue;
         }
         let Some(samples) = chunk(&t, tile).await else {
-            bump_done();
+            match export {
+                Some(id) => export_result(id, tile, None),
+                None => bump_done(),
+            }
             continue;
         };
-        // Turned off while the samples were read: start no worker, since
-        // nothing would stop it.
-        if sl.enabled().try_get_untracked() != Some(true) {
-            return;
+        // Turned off while the samples were read: start no worker for the
+        // view, since nothing would stop it.
+        if export.is_none() && sl.enabled().try_get_untracked() != Some(true) {
+            continue;
         }
-        show_progress(state);
+        if export.is_none() {
+            show_progress(state);
+        }
         let result = match worker::take().await {
             Ok(id) => {
-                show_progress(state);
+                if export.is_none() {
+                    show_progress(state);
+                }
                 worker::run(id, samples).await
             }
             Err(e) => Err(e),
@@ -503,30 +667,52 @@ async fn runner(state: AppState) {
                 web_sys::console::log_1(
                     &format!("source layers: tile {tile} took {ms:.0} ms").into(),
                 );
-                cache::insert(key, layers);
-                bump_done();
                 BATCH.with(|b| {
                     let (started, n) = b.get();
                     b.set((started, n + 1));
                 });
-                let _ = sl.tiles_ready().try_update(|n| *n = n.wrapping_add(1));
-                show_progress(state);
+                match export {
+                    Some(id) => export_result(id, tile, Some(cache::middle_columns(&layers))),
+                    None => {
+                        cache::insert(key, layers);
+                        bump_done();
+                        let _ = sl.tiles_ready().try_update(|n| *n = n.wrapping_add(1));
+                        show_progress(state);
+                    }
+                }
             }
             Err(worker::Failure::Load(e)) => {
                 // The feature hides itself: a missing or unreadable model is
-                // not something the user can act on.
+                // not something the user can act on. An export goes on
+                // without the layers.
                 web_sys::console::warn_1(&format!("source layers: {e}").into());
+                if let Some(id) = export {
+                    fail_export(id, ExportFailure::Load);
+                }
                 stop();
                 let _ = sl.enabled().try_set(false);
                 let _ = sl.available().try_set(Some(false));
                 return;
             }
-            // The overlay was turned off, which has stopped the others too.
-            Err(worker::Failure::Stopped) => return,
+            // The workers were stopped: the overlay was turned off, or an
+            // export that was using them ended.
+            Err(worker::Failure::Stopped) => {
+                if let Some(id) = export {
+                    fail_export(id, ExportFailure::Run);
+                }
+                return;
+            }
             Err(worker::Failure::Run(e)) => {
                 web_sys::console::warn_1(&format!("source layers: {e}").into());
-                stop();
-                set_status(state, Status::Idle);
+                match export {
+                    // The other runners finish their tiles; the export stops
+                    // waiting for the rest.
+                    Some(id) => fail_export(id, ExportFailure::Run),
+                    None => {
+                        stop();
+                        set_status(state, Status::Idle);
+                    }
+                }
                 return;
             }
         }

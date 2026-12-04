@@ -10425,6 +10425,16 @@ button.find-fav-toggle:hover {
     color: #999;
     min-width: 70px;
 }
+/* "Frequency range" goes above its select: beside it, the select is too
+   narrow in the panel's usual width to show "Same as the view" whole. */
+.export-mp4-options .export-option-stacked {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+}
+.export-mp4-options .export-option-stacked .sidebar-select {
+    flex: none;
+}
 .export-mp4-options .sidebar-select {
     flex: 1;
     min-width: 0;

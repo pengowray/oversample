@@ -10,7 +10,7 @@ use crate::audio::video_export;
 use crate::audio::webcodecs_bindings as wc;
 use crate::state::{
     AppState, AudioCodecOption, ExportFormat, RightSidebarTab, VideoAnnotations, VideoCodec,
-    VideoResolution, VideoViewMode, WavExportDepth,
+    VideoFreqRange, VideoResolution, VideoViewMode, WavExportDepth,
 };
 
 /// Open the info panel on the Export tab.
@@ -334,25 +334,77 @@ pub fn ExportPanel() -> impl IntoView {
                                     })
                                 }}
                                 {move || {
-                                    let rate = state.current_file().map(|f| f.audio.sample_rate)?;
-                                    let top = video_export::crop_hz(state.playback.mode().get(), rate)?;
+                                    use crate::source_layers::export as sl_export;
+                                    let offer = sl_export::offer(state)?;
+                                    let context = offer.context.clone();
+                                    let label = match offer.wait_secs.and_then(sl_export::wait_text) {
+                                        Some(wait) => format!(" Source layers ({wait})"),
+                                        None => " Source layers".to_string(),
+                                    };
                                     Some(view! {
                                         <div class="setting-row">
-                                            <label
-                                                class="export-radio"
-                                                title="A 1:1 video's sound goes up to 24 kHz. This leaves the picture above that out of the video."
-                                            >
+                                            <label class="export-radio export-source-layers">
                                                 <input
                                                     type="checkbox"
-                                                    prop:checked=move || state.export.video_crop_to_sound().get()
+                                                    prop:checked=offer.checked
                                                     on:change=move |ev| {
-                                                        let on = event_target_checked(&ev);
-                                                        state.export.video_crop_to_sound().set(on);
-                                                        crate::settings::set_bool(crate::settings::keys::EXPORT_VIDEO_CROP, on);
+                                                        sl_export::set_checked(state, context.clone(), event_target_checked(&ev));
                                                     }
                                                 />
-                                                {format!(" Crop picture at {}", crate::format_units::khz(top as i64, 0))}
+                                                {label}
                                             </label>
+                                        </div>
+                                    })
+                                }}
+                                {move || {
+                                    let index = state.library.current_index().get()?;
+                                    let rate = state.library.files().with(|files| files.get(index).map(|f| f.audio.sample_rate))?;
+                                    let sound_top = video_export::crop_hz(state.playback.mode().get(), rate);
+                                    let src = video_export::video_source(&state)?;
+                                    let chosen = video_export::effective_freq_range(
+                                        state.export.video_freq_range().get(),
+                                        sound_top,
+                                        src.band,
+                                    );
+                                    let (selection, selection_top) = if src.annotation {
+                                        ("Annotation", "0 to annotation's top")
+                                    } else {
+                                        ("Selection", "0 to selection's top")
+                                    };
+                                    let options = VideoFreqRange::ALL
+                                        .into_iter()
+                                        .filter(|&c| video_export::freq_range_offered(c, sound_top, src.band))
+                                        .map(|c| {
+                                            let label = match c {
+                                                VideoFreqRange::View => "Same as the view".to_string(),
+                                                VideoFreqRange::Sound => format!(
+                                                    "Up to {}",
+                                                    crate::format_units::khz(sound_top.unwrap_or(0.0) as i64, 0)
+                                                ),
+                                                VideoFreqRange::Selection => selection.to_string(),
+                                                VideoFreqRange::SelectionTop => selection_top.to_string(),
+                                            };
+                                            view! {
+                                                <option value=c.key() selected=c == chosen>{label}</option>
+                                            }
+                                        })
+                                        .collect_view();
+                                    Some(view! {
+                                        <div class="setting-row export-option-stacked">
+                                            <span class="export-option-label">"Frequency range:"</span>
+                                            <select
+                                                class="sidebar-select export-freq-range-select"
+                                                on:change=move |ev| {
+                                                    let val = event_target_value(&ev);
+                                                    crate::settings::set_raw(
+                                                        crate::settings::keys::EXPORT_VIDEO_FREQ_RANGE,
+                                                        &val,
+                                                    );
+                                                    state.export.video_freq_range().set(VideoFreqRange::from_key(&val));
+                                                }
+                                            >
+                                                {options}
+                                            </select>
                                         </div>
                                     })
                                 }}
