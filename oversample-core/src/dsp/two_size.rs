@@ -74,7 +74,7 @@ const CLICK_SPAN_ROWS: usize = 31;
 const CLICK_SPAN_WINDOWS: usize = 8;
 /// Fewest and most columns in the click rule's time mean.
 const CLICK_SPAN_MIN: usize = 9;
-const CLICK_SPAN_MAX: usize = 255;
+const CLICK_SPAN_MAX: usize = 1023;
 /// dB above the row's surroundings at which the short size is half shown,
 /// 512 window.
 const CLICK_OVER_DB: f32 = 6.0;
@@ -142,7 +142,7 @@ pub fn short_sub_hop(hop: usize, short: usize) -> usize {
 }
 
 /// Columns in the click rule's time mean: about 8 short windows, odd, from 9
-/// to 255. 31 at hop 128 with a 512 window.
+/// to 1023. 31 at hop 128 with a 512 window.
 pub fn click_span_cols(short: usize, hop: usize) -> usize {
     odd((CLICK_SPAN_WINDOWS * short / hop.max(1)).max(1)).clamp(CLICK_SPAN_MIN, CLICK_SPAN_MAX)
 }
@@ -854,17 +854,17 @@ mod tests {
         assert_eq!(fill_cols(256, 2), 31);
         assert_eq!(fill_cols(256, 1), 63);
         assert_eq!(click_span_cols(256, 8), 255);
-        assert_eq!(click_span_cols(256, 2), 255);
+        assert_eq!(click_span_cols(256, 2), 1023);
         assert_eq!(margin_cols(512, 32), 64);
         assert_eq!(margin_cols(256, 32), 1 + 31 + 1 + 1);
         assert_eq!(margin_cols(256, 8), 1 + 127 + 3 + 1);
-        assert_eq!(margin_cols(256, 2), 1 + 127 + 15 + 1);
+        assert_eq!(margin_cols(256, 2), 1 + 511 + 15 + 1);
         assert_eq!(click_span_cols(512, 128), 31);
         assert_eq!(click_span_cols(512, 512), 9);
         assert_eq!(click_span_cols(256, 32), 63);
         assert_eq!(click_span_cols(128, 8), 127);
         assert_eq!(click_span_cols(64, 2), 255);
-        assert_eq!(click_span_cols(64, 1), 255);
+        assert_eq!(click_span_cols(64, 1), 511);
         assert_eq!(short_sub_hop(512, 512), 128);
         assert_eq!(short_sub_hop(128, 512), 128);
         assert_eq!(short_sub_hop(32, 256), 32);
