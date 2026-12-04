@@ -401,6 +401,7 @@ pub fn setup_cache_clearing_effects(state: AppState) {
     // mode, or layout changes
     Effect::new(move || {
         let _bw = state.resonator.bandwidth_hz().get();
+        let _bw_auto = state.resonator.bandwidth_auto().get();
         let _alpha = state.resonator.alpha_mode().get();
         let _q = state.resonator.q().get();
         let _hybrid = state.resonator.hybrid_mode().get();

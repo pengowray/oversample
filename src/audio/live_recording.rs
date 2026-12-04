@@ -847,7 +847,9 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                     let new_cols = if state.viewmode.main_view().get_untracked()
                         == MainView::Resonators
                     {
-                        let bandwidth_hz = state.resonator.bandwidth_hz().get_untracked().max(1.0);
+                        let bandwidth_hz = state
+                            .resonator_bandwidth_hz_untracked(sample_rate as f64)
+                            .max(1.0);
                         let alpha_mode = state.resonator.alpha_mode().get_untracked();
                         let hybrid_mode = state.resonator.hybrid_mode().get_untracked();
                         // Adaptive defines its own tradeoff via the sharp+fast banks,

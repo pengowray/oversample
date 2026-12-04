@@ -1003,6 +1003,12 @@ pub enum FftMode {
     AdaptiveM,
     /// Adaptive L: [2048, 2048, 2048, 1024, 512, 512, 256, 128]
     AdaptiveL,
+    /// Auto: every column made from a 512 and a 2048 FFT
+    /// (`oversample_core::dsp::two_size`), so tones, sweeps and clicks are
+    /// all sharp. Only the file tile path makes these columns; every other
+    /// reader of `fft_for_lod` (live view, loading, 3D, overlays, Flow,
+    /// loudest-frequency line) gets a plain 2048 FFT.
+    Auto,
 }
 
 impl FftMode {
@@ -1022,7 +1028,13 @@ impl FftMode {
             FftMode::AdaptiveS => Self::ADAPTIVE_S[idx],
             FftMode::AdaptiveM => Self::ADAPTIVE_M[idx],
             FftMode::AdaptiveL => Self::ADAPTIVE_L[idx],
+            FftMode::Auto => oversample_core::dsp::two_size::LONG,
         }
+    }
+
+    /// True for [`FftMode::Auto`], whose file tiles combine two FFT sizes.
+    pub fn is_two_size(&self) -> bool {
+        matches!(self, FftMode::Auto)
     }
 
     /// The maximum FFT size this mode will ever produce (across all LODs).
@@ -1034,6 +1046,7 @@ impl FftMode {
             FftMode::AdaptiveS => 1024,
             FftMode::AdaptiveM => 1024,
             FftMode::AdaptiveL => 2048,
+            FftMode::Auto => oversample_core::dsp::two_size::LONG,
         }
     }
 }
@@ -1805,8 +1818,13 @@ pub struct ChromaState {
 #[derive(Clone, Debug, Store)]
 pub struct ResonatorState {
     /// Per-bin EMA bandwidth in Hz (controls time-frequency tradeoff in the
-    /// `ConstBandwidth` alpha mode; ignored in `ConstQ`).
+    /// `ConstBandwidth` alpha mode; ignored in `ConstQ`). Used only while
+    /// `bandwidth_auto` is off. Read the bandwidth in use with
+    /// [`AppState::resonator_bandwidth_hz`].
     pub bandwidth_hz: f32,
+    /// Bandwidth from the sample rate of the file or live input
+    /// (`resonators::auto_bandwidth_hz`) instead of `bandwidth_hz`.
+    pub bandwidth_auto: bool,
     /// How each bin's bandwidth is chosen: one global bandwidth (`ConstBandwidth`)
     /// or constant Q = f/bw (`ConstQ`, sharp lows + fast highs, suits FM calls).
     pub alpha_mode: ResonatorAlphaMode,
@@ -3340,6 +3358,7 @@ impl AppState {
             }),
             resonator: Store::new(ResonatorState {
                 bandwidth_hz: 20.0,
+                bandwidth_auto: true,
                 alpha_mode: ResonatorAlphaMode::ConstBandwidth,
                 q: 200.0,
                 hybrid_mode: ResonatorHybridMode::Off,
@@ -3676,6 +3695,25 @@ impl AppState {
     pub fn spect_max_range_db(&self) -> f32 {
         let (bits, is_float) = self.current_sample_format().unwrap_or((16, false));
         oversample_core::dsp::depth_range::max_display_range_db(bits, is_float)
+    }
+
+    /// The Resonators view's bandwidth (Hz) for audio at `sample_rate`: from
+    /// the rate while Auto is on, otherwise the slider's value. Reactive.
+    pub fn resonator_bandwidth_hz(&self, sample_rate: f64) -> f32 {
+        if self.resonator.bandwidth_auto().get() {
+            crate::dsp::resonators::auto_bandwidth_hz(sample_rate as f32)
+        } else {
+            self.resonator.bandwidth_hz().get()
+        }
+    }
+
+    /// [`Self::resonator_bandwidth_hz`] without subscribing.
+    pub fn resonator_bandwidth_hz_untracked(&self, sample_rate: f64) -> f32 {
+        if self.resonator.bandwidth_auto().get_untracked() {
+            crate::dsp::resonators::auto_bandwidth_hz(sample_rate as f32)
+        } else {
+            self.resonator.bandwidth_hz().get_untracked()
+        }
     }
 
     /// The noise floor of [`Self::display_file_index`] in dBFS per bin at the

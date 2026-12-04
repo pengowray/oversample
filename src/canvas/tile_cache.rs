@@ -760,12 +760,39 @@ pub fn tiles_ready(file_idx: usize, n_tiles: usize) -> usize {
 
 // ── Generic LOD tile scheduling ──────────────────────────────────────────────
 
+/// Columns an FFT size Auto tile computes on each side of its own, `step`
+/// original samples apart. At least `two_size::MARGIN_COLS`. With pitch-shift
+/// XForm the margin is also a whole number of 256-sample blocks, so the read
+/// still starts on a multiple of 256 and the pitch shifter's grains fall on
+/// the same samples in every tile.
+fn auto_margin_cols(step: usize, align_256: bool) -> usize {
+    use crate::dsp::two_size::MARGIN_COLS;
+    if !align_256 || step == 0 {
+        return MARGIN_COLS;
+    }
+    (MARGIN_COLS..MARGIN_COLS + 256)
+        .find(|n| (n * step) % 256 == 0)
+        .unwrap_or(MARGIN_COLS)
+}
+
+/// FFT size Auto makes its columns only in [`schedule_tile_lod`]. The
+/// baseline paths that copy plain columns from memory or the spectral store
+/// hand their tile to it instead. True when the tile was handed over.
+fn hand_auto_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: usize) -> bool {
+    if !state.spect.fft_mode().get_untracked().is_two_size() {
+        return false;
+    }
+    schedule_tile_lod(state, file_idx, LOD_BASELINE, tile_idx);
+    true
+}
+
 /// Schedule a tile at any LOD level. Computes STFT from audio samples.
 /// Uses the user's chosen FFT mode (from `state.spect.fft_mode()`).
 /// For single-FFT mode, the size is clamped to at least the LOD's hop size.
 /// For multi-resolution mode, each band uses its own FFT size.
 pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
     use crate::dsp::fft::compute_stft_columns;
+    use crate::dsp::two_size::compute_two_size_columns;
 
     let key = TileKey {
         file_idx,
@@ -803,6 +830,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
     let fft_mode = state.spect.fft_mode().get_untracked();
     let actual_fft = fft_mode.fft_for_lod(lod);
+    let two_size = fft_mode.is_two_size();
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -859,11 +887,6 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             1
         };
 
-        // Read only the sample region needed for this tile (the FFT window is
-        // m times longer in original samples when resampling).
-        let sample_start = col_start * config_hop;
-        let sample_len = TILE_COLS * config_hop + actual_fft * decim_m;
-
         // When xform is active with pitch shift, whose output differs at the
         // start of each chunk, read extra pre-padding samples so the
         // transform's onset fade/warmup falls on discarded samples rather than
@@ -871,6 +894,25 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         let xform_on = state.display.transform().get_untracked();
         let xform_mode = state.playback.mode().get_untracked();
         let needs_padding = xform_on && matches!(xform_mode, PlaybackMode::PitchShift);
+
+        // FFT size Auto averages each cell over 31 columns, so it also reads
+        // columns before and after the tile (see `auto_margin_cols`).
+        // `auto_pre_cols` is where the tile's own columns start.
+        let coarse = config_hop > BASELINE_HOP;
+        let compute_hop = if coarse { BASELINE_HOP } else { config_hop };
+        let step = (compute_hop / decim_m).max(1) * decim_m;
+        let (auto_pre_cols, auto_post_cols) = if two_size {
+            let margin = auto_margin_cols(step, needs_padding);
+            (margin.min(col_start * config_hop / step), margin)
+        } else {
+            (0, 0)
+        };
+
+        // Read only the sample region needed for this tile (the FFT window is
+        // m times longer in original samples when resampling).
+        let sample_start = col_start * config_hop - auto_pre_cols * step;
+        let sample_len =
+            TILE_COLS * config_hop + actual_fft * decim_m + (auto_pre_cols + auto_post_cols) * step;
         // Pad by XFORM_TILE_PAD so the shifter has settled before the
         // tile's actual samples begin. A tile starts on a
         // multiple of 256 samples and so does its padding, which puts the
@@ -937,18 +979,30 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         // For coarse LODs (hop > baseline), use quality downscaling: compute
         // the STFT at baseline resolution and join each group of columns so a
         // short call stays visible and the background keeps its level.
-        let cols = if config_hop > BASELINE_HOP {
+        let cols = if coarse {
             let oversample = config_hop / BASELINE_HOP;
-            let compute_fft = fft_mode.fft_for_lod(LOD_BASELINE);
-            let dense_cols = compute_stft_columns(
-                &samples,
-                effective_rate,
-                compute_fft,
-                baseline_hop,
-                0,
-                TILE_COLS * oversample,
-            );
+            let dense_cols = if two_size {
+                compute_two_size_columns(
+                    &samples,
+                    effective_rate,
+                    baseline_hop,
+                    auto_pre_cols,
+                    TILE_COLS * oversample,
+                )
+            } else {
+                let compute_fft = fft_mode.fft_for_lod(LOD_BASELINE);
+                compute_stft_columns(
+                    &samples,
+                    effective_rate,
+                    compute_fft,
+                    baseline_hop,
+                    0,
+                    TILE_COLS * oversample,
+                )
+            };
             oversample_core::dsp::column_pool::pool_columns(&dense_cols, oversample)
+        } else if two_size {
+            compute_two_size_columns(&samples, effective_rate, tile_hop, auto_pre_cols, TILE_COLS)
         } else {
             compute_stft_columns(&samples, effective_rate, actual_fft, tile_hop, 0, TILE_COLS)
         };
@@ -989,6 +1043,9 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
 /// Schedule generation of a baseline-LOD tile from in-memory spectrogram columns.
 /// Used during initial file loading when LoadedFile.spectrogram.columns is available.
 pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_idx: usize) {
+    if hand_auto_tile_to_lod_path(state, file_idx, tile_idx) {
+        return;
+    }
     let expected_fft = active_baseline_fft(state);
     if spectrogram_fft_size(&file.spectrogram) != Some(expected_fft) {
         schedule_tile_on_demand(state, file_idx, tile_idx);
@@ -1097,6 +1154,8 @@ pub fn schedule_all_tiles(state: AppState, file: LoadedFile, file_idx: usize) {
 }
 
 /// Render a baseline-LOD tile synchronously from the spectral column store.
+/// With FFT size Auto these are plain 2048 columns; the one caller (recording
+/// finalize) clears them and schedules the tiles again when it is done.
 pub fn render_tile_from_store_sync(file_idx: usize, tile_idx: usize, expected_fft: usize) -> bool {
     use crate::canvas::spectral_store;
 
@@ -1215,6 +1274,9 @@ pub fn render_live_tile_sync(
 pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usize) {
     use crate::canvas::spectral_store;
 
+    if hand_auto_tile_to_lod_path(state, file_idx, tile_idx) {
+        return;
+    }
     let expected_fft = active_baseline_fft(state);
     if !spectral_store::fft_matches(file_idx, expected_fft) {
         schedule_tile_on_demand(state, file_idx, tile_idx);
@@ -1424,6 +1486,12 @@ pub fn schedule_prefetch_tiles(
 pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize) {
     use crate::canvas::spectral_store;
     use crate::dsp::fft::compute_stft_columns;
+
+    // Auto tiles don't fill the spectral store; it keeps plain columns from
+    // loading for the readers that use it.
+    if hand_auto_tile_to_lod_path(state, file_idx, tile_idx) {
+        return;
+    }
 
     let key = TileKey {
         file_idx,
@@ -2550,7 +2618,6 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
         .get_untracked()
         .fft_for_lod(lod)
         .max(16);
-    let bandwidth_hz = state.resonator.bandwidth_hz().get_untracked().max(1.0);
     let alpha_mode = state.resonator.alpha_mode().get_untracked();
     let q = state.resonator.q().get_untracked();
     let hybrid_mode = state.resonator.hybrid_mode().get_untracked();
@@ -2604,6 +2671,9 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
             return;
         };
 
+        let bandwidth_hz = state
+            .resonator_bandwidth_hz_untracked(audio.sample_rate as f64)
+            .max(1.0);
         // Warmup samples before the tile's first column so the EMA state has
         // converged by the time we emit output.
         let warmup = warmup_samples(audio.sample_rate, bandwidth_hz);
