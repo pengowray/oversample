@@ -120,11 +120,6 @@ html, body {
     color: #ddd;
 }
 
-.sidebar-settings-btn.active {
-    color: #fc8;
-    border-bottom-color: #fc8;
-}
-
 .sidebar.collapsed .sidebar-settings-btn {
     display: none;
 }
@@ -7584,6 +7579,92 @@ button.toolbar-overflow-btn {
 
 .xc-modal-close:hover {
     color: #fff;
+}
+
+/* ── Settings window (settings_modal.rs) ────────────────────────── */
+
+/* The window's top edge is at a fixed height instead of the window being
+   centred, so its title and close button stay where they are when a group
+   gets taller (Google Drive after sign-in, Bats when "This recording only"
+   is ticked). */
+.settings-overlay {
+    align-items: flex-start;
+    padding-top: 8vh;
+}
+.settings-modal {
+    /* Wide enough for the longest label ("Suggest HFR when playing or
+       listening 1:1") on one line in a column. */
+    width: min(94vw, 720px);
+    max-height: 84vh;
+}
+/* The window takes the keyboard focus when it opens; it is not a control. */
+.settings-modal:focus {
+    outline: none;
+}
+/* Two columns of groups; the groups scroll under the title bar. */
+.settings-modal-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    overflow-y: auto;
+    min-height: 0;
+    padding: 6px 8px 12px;
+}
+.settings-column {
+    min-width: 0;
+}
+.settings-column + .settings-column {
+    border-left: 1px solid #2a2a3a;
+}
+.settings-modal .setting-group {
+    padding: 6px 0 10px;
+}
+/* A whole checkbox row is its label, so a press anywhere on it ticks the box. */
+.settings-modal label.setting-row {
+    cursor: pointer;
+}
+/* .setting-hint's own 10px #666 is 3.1:1 on this window; the same size and
+   colour as the Google Drive notes (.drive-note) instead. */
+.settings-modal .setting-hint {
+    font-size: 11px;
+    color: #999;
+    padding: 2px 16px 4px;
+}
+/* 24px is the smallest click target the UI checks allow: the close button
+   (20px in the app's other windows), "HFR tutorial" and the selects. */
+.settings-modal .xc-modal-close {
+    min-width: 28px;
+    min-height: 28px;
+}
+.settings-modal .setting-button,
+.settings-modal .setting-select {
+    min-height: 24px;
+}
+/* In line with the rows' text, 16px from the edge (its wrapper has 12px). */
+.settings-modal .privacy-settings-btn {
+    margin-left: 4px;
+}
+/* Phone width: one column, nearly the whole screen, and taller rows for
+   fingers. */
+@media (max-width: 700px) {
+    .settings-overlay {
+        padding-top: 8px;
+    }
+    .settings-modal {
+        width: calc(100vw - 16px);
+        max-height: calc(100vh - 16px);
+        max-height: calc(100dvh - 16px);
+    }
+    .settings-modal-body {
+        grid-template-columns: 1fr;
+        padding: 6px 0 12px;
+    }
+    .settings-column + .settings-column {
+        border-left: none;
+    }
+    .settings-modal .setting-row {
+        padding-top: 8px;
+        padding-bottom: 8px;
+    }
 }
 
 /* ── Privacy Settings Modal ─────────────────────────────────────── */

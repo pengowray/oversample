@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { openSettings } from "./settings";
 
 /**
  * The "quiet playback" card (src/components/gain_nudge.rs): shows above
@@ -117,7 +118,7 @@ test.describe("Quiet playback card", () => {
     await page.waitForTimeout(4_000);
     await expect(card(page)).toHaveCount(0);
 
-    await page.getByTitle("Settings", { exact: true }).click();
+    await openSettings(page);
     const box = page.locator("#gain-nudge-enabled");
     await expect(box).not.toBeChecked();
     await box.check();

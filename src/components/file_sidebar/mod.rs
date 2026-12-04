@@ -35,7 +35,6 @@ use wasm_bindgen::JsCast;
 use crate::state::LeftSidebarTab;
 pub(crate) use analysis::AnalysisPanel as SidebarAnalysisPanel;
 pub(crate) use call_detection_panel::CallDetectionPanel;
-use crate::components::settings_modal::ConfigPanel;
 pub(crate) use export_section::ExportPanel;
 use files_panel::FilesPanel;
 pub(crate) use harmonics::HarmonicsPanel;
@@ -163,25 +162,13 @@ pub fn FileSidebar() -> impl IntoView {
                         }
                     }}
                 </button>
+                // Opens the Settings window. It sits in this row but is not a
+                // tab, so it never takes the tabs' active style.
                 <button
-                    class=move || if state.panels.left_tab().get() == LeftSidebarTab::Settings {
-                        "sidebar-settings-btn active"
-                    } else {
-                        "sidebar-settings-btn"
-                    }
-                    on:click=move |_| {
-                        let current = state.panels.left_tab().get();
-                        if current == LeftSidebarTab::Settings {
-                            state.panels.left_tab().set(LeftSidebarTab::Files);
-                        } else {
-                            state.panels.left_tab().set(LeftSidebarTab::Settings);
-                        }
-                    }
-                    title=move || if state.panels.left_tab().get() == LeftSidebarTab::Settings {
-                        "Back to files"
-                    } else {
-                        "Settings"
-                    }
+                    class="sidebar-settings-btn"
+                    on:click=move |_| state.dialogs.settings_open().set(true)
+                    title="Settings"
+                    aria-label="Settings"
                 >
                     <Icon kind=Icon::Settings />
                 </button>
@@ -190,7 +177,6 @@ pub fn FileSidebar() -> impl IntoView {
                 match state.panels.left_tab().get() {
                     LeftSidebarTab::Files => view! { <FilesPanel /> }.into_any(),
                     LeftSidebarTab::Project => view! { <ProjectPanel /> }.into_any(),
-                    LeftSidebarTab::Settings => view! { <ConfigPanel /> }.into_any(),
                 }
             }}
             <div

@@ -1,4 +1,4 @@
-//! The "Google Drive" group in the settings panel (`crate::cloud`). Shown
+//! The "Google Drive" group in the Settings window (`crate::cloud`). Shown
 //! only when Google sign-in is offered: on the web when the server has it set
 //! up, on the desktop when the build has a Google client, and on Android when
 //! the phone has Google Play services.
@@ -196,7 +196,7 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                     </div>
                     <div class="setting-row">
                         <span class="setting-label">{RECORDINGS_LABEL}</span>
-                        // One line: the narrow sidebar would break the note into three.
+                        // One line: a narrow column would break the note into three.
                         <span class="drive-status" style="white-space: nowrap; margin-left: auto;">{NOT_YET}</span>
                         <input
                             type="checkbox"
@@ -239,7 +239,7 @@ pub(crate) fn DriveSettings() -> impl IntoView {
     };
 
     // The account gets a line of its own so a full address fits the narrow
-    // sidebar. Under it, one row per kind of file with its state, then Sign out.
+    // column. Under it, one row per kind of file with its state, then Sign out.
     let signed_in = move || {
         view! {
             <div class="setting-row">

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { closeSettings, openSettings } from "./settings";
 
 /**
  * The "Playing 1:1" card and the HFR tutorial (src/components/hfr_tour.rs).
@@ -160,10 +161,11 @@ test.describe("HFR card and tutorial", () => {
     await expect(card).toContainText("Listening 1:1");
     // The tutorial ends on pressing Play, so it is unavailable while listening.
     await expect(card.getByRole("button", { name: "HFR tutorial" })).toHaveCount(0);
-    await page.getByTitle("Settings", { exact: true }).click();
+    await openSettings(page);
     const tutorial = page.locator(".setting-button", { hasText: "HFR tutorial" });
     await expect(tutorial).toBeDisabled();
     await expect(tutorial).toHaveAttribute("title", "Stop listening first");
+    await closeSettings(page);
 
     await card.getByRole("button", { name: "Turn on HFR" }).click();
     await expect(card).toHaveCount(0);
@@ -197,7 +199,7 @@ test.describe("HFR card and tutorial", () => {
     await page.waitForTimeout(500);
     await expect(page.locator(".hfr-nudge")).toHaveCount(0);
 
-    await page.getByTitle("Settings", { exact: true }).click();
+    await openSettings(page);
     const box = page.locator("#hfr-nudge-enabled");
     await expect(box).not.toBeChecked();
     await box.check();

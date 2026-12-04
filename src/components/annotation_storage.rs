@@ -13,7 +13,7 @@
 
 use crate::cloud::sync::{self, FileDriveState};
 use crate::state::store_fields::*;
-use crate::state::{AppState, DriveProblem, LeftSidebarTab};
+use crate::state::{AppState, DriveProblem};
 use leptos::prelude::*;
 
 const SAVED_IN_BROWSER: &str = "Saved in this browser";
@@ -50,14 +50,9 @@ fn drive_text(s: FileDriveState) -> (&'static str, bool) {
     }
 }
 
-/// Show the Google Drive group in Settings (left sidebar).
+/// Open Settings at its Google Drive group.
 fn open_drive_settings(state: AppState) {
-    state.panels.left_tab().set(LeftSidebarTab::Settings);
-    state.panels.left_collapsed().set(false);
-    if state.status.is_mobile().get_untracked() {
-        // On a phone the two sidebars cover each other.
-        state.panels.right_collapsed().set(true);
-    }
+    state.dialogs.settings_open().set(true);
     wasm_bindgen_futures::spawn_local(async {
         crate::web_util::sleep_ms(50).await;
         if let Some(el) = web_sys::window()

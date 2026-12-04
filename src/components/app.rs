@@ -1149,6 +1149,21 @@ pub fn App() -> impl IntoView {
             if crate::page_zoom::handle_key(&ev) {
                 return;
             }
+            // While the Settings window is open, the shortcuts below do
+            // nothing, and Escape closes the window. This check comes before
+            // the one for a focused input, so Escape also works after a
+            // checkbox or select in the window was used. Privacy settings
+            // opens over the Settings window, so Escape closes it first.
+            if state_kb.dialogs.settings_open().get_untracked() {
+                if ev.key() == "Escape" {
+                    if state_kb.dialogs.privacy_settings().get_untracked() {
+                        state_kb.dialogs.privacy_settings().set(false);
+                    } else {
+                        state_kb.dialogs.settings_open().set(false);
+                    }
+                }
+                return;
+            }
             // Ignore if focus is on an input/select/textarea
             if let Some(target) = ev.target() {
                 if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
@@ -2152,6 +2167,12 @@ fn MainArea() -> impl IntoView {
             // Mic chooser modal (position:fixed, shown when show_mic_chooser is true)
             {move || state.mic.show_chooser().get().then(|| view! {
                 <crate::components::file_sidebar::mic_chooser::MicChooserModal />
+            })}
+
+            // Settings window. Before the privacy modal, which opens from it
+            // and has the same z-index: the later element is drawn on top.
+            {move || state.dialogs.settings_open().get().then(|| view! {
+                <crate::components::settings_modal::SettingsModal />
             })}
 
             // Privacy settings modal

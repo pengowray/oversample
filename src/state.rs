@@ -1538,7 +1538,6 @@ pub enum LeftSidebarTab {
     #[default]
     Files,
     Project,
-    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -2750,6 +2749,8 @@ pub struct PanelsState {
 #[derive(Clone, Debug, Store)]
 pub struct DialogsState {
     pub bookmark_popup: bool,
+    /// The Settings window (`components/settings_modal.rs`) is open.
+    pub settings_open: bool,
     pub privacy_settings: bool,
     pub about: bool,
     pub background_audio_hint: bool,
@@ -3291,6 +3292,7 @@ impl AppState {
             }),
             dialogs: Store::new(DialogsState {
                 bookmark_popup: false,
+                settings_open: false,
                 privacy_settings: false,
                 about: false,
                 background_audio_hint: false,
