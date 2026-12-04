@@ -2,21 +2,30 @@
 //!
 //! A 2048-sample window shows flat tones sharply but smears clicks and steep
 //! sweeps along time; a short window does the opposite. The short window is
-//! 512 samples at the default zoom and shrinks as the view zooms in (see
-//! [`short_size_for_hop`]), so steep sweeps stay sharp there too. This module
-//! computes both sizes for every column, centred on the same sample, and
-//! combines them cell by cell:
+//! 512 samples at the default zoom and 256 when the view is zoomed in further
+//! (see [`short_size_for_hop`]), so steep sweeps stay sharp there too. This
+//! module computes both sizes for every column, centred on the same sample,
+//! and combines them cell by cell:
 //!
 //! 1. Each size's black dots are raised: a short cell to half the mean of
-//!    itself and its left and right neighbours in time, a 2048 cell to half
-//!    the mean of itself and the rows above and below. A cell that is already
-//!    brighter is left alone.
+//!    itself and its neighbours in time ([`fill_cols`] columns), a 2048 cell
+//!    to half the mean of itself and the rows above and below. A cell that is
+//!    already brighter is left alone.
 //! 2. The lower of the two raised values is kept, so a tone takes the 2048's
 //!    narrow peak and a click takes the short size's narrow column.
-//! 3. Where the short column is brighter than the same rows over the columns
-//!    around it (about 8 short windows, see [`click_span_cols`]), averaged
-//!    over 31 rows (a click or a steep sweep), the short size is shown as it
-//!    is, blended in by a sigmoid of how much brighter.
+//! 3. The click rule: where the short size is much brighter than the same
+//!    row over the columns around it (about 8 short windows, see
+//!    [`click_span_cols`]), the short size is shown instead, blended in by a
+//!    sigmoid of how much brighter. It has two forms:
+//!    - With the 512 window (columns 128 samples apart or more), the excess
+//!      is averaged over 31 rows and the short size is half shown 6 dB over.
+//!    - With a shorter window (zoomed in), a 31-row mean holds too few
+//!      independent values and fires on noise. Instead the short level `A`
+//!      is the short power averaged over [`fill_cols`] columns, its excess
+//!      over the row's mean is averaged over 3 columns and one bin of the
+//!      short size, and `A` is half shown 14 dB over. Zoomed in, one short
+//!      window spans many columns, so its dips are many columns wide and
+//!      need the wider fill.
 //!
 //! When the hop is more than a quarter of the short window, the short size is
 //! computed several times per column, at a sub-hop of at most a quarter
@@ -31,13 +40,20 @@
 //! show on every tone. Logs and powers of two in the combining step use short
 //! polynomial approximations ([`fast_log2`], [`fast_exp2`]), within 0.005 dB.
 //!
-//! The rules and constants come from the study in
+//! The rules and constants come from the studies in
 //! `batchi-extras/synth-scenes/fft_combine.py` (`sharp_min`, then `clicks2`
-//! with 31 rows and a 6 dB threshold).
+//! with 31 rows and a 6 dB threshold) and, for the zoomed-in rule,
+//! `two_zoom.py` ("256 + 2048, cell rule over 14").
 //!
 //! The output has 1025 rows, scaled like a plain 2048-point FFT column (a sine
 //! of amplitude `a` peaks near `a * 2048 / 4`), so the renderer treats it the
 //! same as `compute_stft_columns(.., 2048, ..)`.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use realfft::num_complex::Complex;
+use realfft::RealToComplex;
 
 use crate::dsp::fft::{hann_window, plan_fft_forward};
 use crate::types::SpectrogramColumn;
@@ -47,15 +63,27 @@ pub const LONG: usize = 2048;
 /// Rows in each output column.
 pub const ROWS: usize = LONG / 2 + 1;
 
-/// Rows in the click rule's frequency mean (centred on the cell).
+/// Short windows below this length use the zoomed-in rules (see the module
+/// notes). The choice follows the short size, not the hop, because callers
+/// that resample the audio pass the short size for the hop before
+/// resampling, and the picture should keep its character.
+const WIDE_SHORT: usize = 512;
+/// Rows in the click rule's frequency mean (centred on the cell), 512 window.
 const CLICK_SPAN_ROWS: usize = 31;
 /// Short windows covered by the click rule's time mean.
 const CLICK_SPAN_WINDOWS: usize = 8;
 /// Fewest and most columns in the click rule's time mean.
 const CLICK_SPAN_MIN: usize = 9;
 const CLICK_SPAN_MAX: usize = 255;
-/// dB above the row's surroundings at which the short size is half shown.
+/// dB above the row's surroundings at which the short size is half shown,
+/// 512 window.
 const CLICK_OVER_DB: f32 = 6.0;
+/// The same for shorter windows, after the 3-column mean of the excess.
+const CELL_OVER_DB: f32 = 14.0;
+/// Columns in the shorter windows' mean of the excess.
+const CELL_COLS: usize = 3;
+/// Fewest columns in the short size's dip filling.
+const FILL_MIN: usize = 3;
 /// Beyond this distance from `CLICK_OVER_DB` the sigmoid is within 1e-3 of 0
 /// or 1 (`ln(999)`), and the blend takes one side as it is. That moves a cell
 /// by at most 0.1 dB where the two sizes are 100 dB apart.
@@ -67,16 +95,41 @@ const EPS: f32 = 1e-9;
 /// The short size's FFT is this many times its window, zero-padded.
 const SHORT_PAD: usize = 2;
 
-/// The short window for an output hop: 512 at hop 128 and above, 256 at hop
-/// 32, 128 at hop 8, 64 at hop 2 and below. Callers that resample the audio
-/// for display pass the level's hop before resampling, so the picture keeps
-/// its character.
+/// The short window for an output hop: 512 at hop 128 and above, 256 below.
+/// Callers that resample the audio for display pass the level's hop before
+/// resampling, so the picture keeps its character.
 pub fn short_size_for_hop(hop: usize) -> usize {
-    match hop {
-        h if h >= 128 => 512,
-        h if h >= 32 => 256,
-        h if h >= 8 => 128,
-        _ => 64,
+    if hop >= 128 {
+        512
+    } else {
+        256
+    }
+}
+
+/// The short window [`compute_two_size_columns`] uses for a requested one: a
+/// power of two from 8 to 1024.
+fn usable_short(short: usize) -> usize {
+    short.clamp(8, LONG / SHORT_PAD).next_power_of_two()
+}
+
+/// `n`, or `n - 1` when `n` is even, and at least 1.
+fn odd(n: usize) -> usize {
+    if n % 2 == 0 {
+        n.saturating_sub(1).max(1)
+    } else {
+        n
+    }
+}
+
+/// Columns in the short size's dip filling: 3 with the 512 window; with a
+/// shorter one, about a quarter of a short window, odd and at least 3 (3 at
+/// hop 32, 7 at hop 8 and 31 at hop 2 with a 256 window).
+pub fn fill_cols(short: usize, hop: usize) -> usize {
+    let short = usable_short(short);
+    if short >= WIDE_SHORT {
+        FILL_MIN
+    } else {
+        odd((short / (4 * hop.max(1))).max(FILL_MIN))
     }
 }
 
@@ -91,16 +144,21 @@ pub fn short_sub_hop(hop: usize, short: usize) -> usize {
 /// Columns in the click rule's time mean: about 8 short windows, odd, from 9
 /// to 255. 31 at hop 128 with a 512 window.
 pub fn click_span_cols(short: usize, hop: usize) -> usize {
-    let n = (CLICK_SPAN_WINDOWS * short / hop.max(1)).max(1);
-    let odd = if n % 2 == 0 { n - 1 } else { n };
-    odd.clamp(CLICK_SPAN_MIN, CLICK_SPAN_MAX)
+    odd((CLICK_SPAN_WINDOWS * short / hop.max(1)).max(1)).clamp(CLICK_SPAN_MIN, CLICK_SPAN_MAX)
 }
 
 /// Columns a caller should compute on each side of the columns it shows, so
-/// the click rule's time mean sees the same neighbours in every tile: half
-/// the span, plus one spare.
+/// the click rule's means see the same neighbours in every tile, plus one
+/// spare. With the 512 window that is half the time span. With a shorter one
+/// the 3-column mean of the excess reaches one column further, and each
+/// short level in the span is itself a mean over [`fill_cols`] columns.
 pub fn margin_cols(short: usize, hop: usize) -> usize {
-    click_span_cols(short, hop) / 2 + 1
+    let half_span = click_span_cols(short, hop) / 2;
+    if usable_short(short) >= WIDE_SHORT {
+        half_span + 1
+    } else {
+        CELL_COLS / 2 + half_span + fill_cols(short, hop) / 2 + 1
+    }
 }
 
 /// Number of whole 2048-sample frames a slice of `len` samples holds at `hop`.
@@ -162,6 +220,130 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + fast_exp2(-x * std::f32::consts::LOG2_E))
 }
 
+/// The two FFTs of one column, with their buffers.
+struct Transforms {
+    fft_long: Arc<dyn RealToComplex<f32>>,
+    win_long: Vec<f32>,
+    in_long: Vec<f32>,
+    spec_long: Vec<Complex<f32>>,
+    scratch_long: Vec<Complex<f32>>,
+    norm_b: f32,
+    short: usize,
+    fft_short: Arc<dyn RealToComplex<f32>>,
+    win_short: Vec<f32>,
+    in_short: Vec<f32>,
+    spec_short: Vec<Complex<f32>>,
+    scratch_short: Vec<Complex<f32>>,
+    norm_a: f32,
+    /// Starts of the short sub-frames within the 2048 frame.
+    sub_starts: Vec<usize>,
+}
+
+impl Transforms {
+    fn new(hop: usize, short: usize) -> Self {
+        let fft_long = plan_fft_forward(LONG);
+        let fft_short = plan_fft_forward(short * SHORT_PAD);
+        let sub = short_sub_hop(hop, short);
+        let n_sub = hop / sub;
+        // Offsets of the sub-frames' starts from the column's start, centred
+        // on the 2048 window's centre and kept inside it.
+        let centre_start = (LONG - short) as isize / 2;
+        let spread = ((n_sub - 1) * sub) as isize;
+        let sub_starts = (0..n_sub)
+            .map(|j| {
+                (centre_start - spread / 2 + (j * sub) as isize).clamp(0, (LONG - short) as isize)
+                    as usize
+            })
+            .collect();
+        Self {
+            win_long: hann_window(LONG),
+            in_long: fft_long.make_input_vec(),
+            spec_long: fft_long.make_output_vec(),
+            scratch_long: fft_long.make_scratch_vec(),
+            norm_b: 1.0 / (LONG as f32 / 4.0).powi(2),
+            fft_long,
+            short,
+            win_short: hann_window(short),
+            in_short: fft_short.make_input_vec(),
+            spec_short: fft_short.make_output_vec(),
+            scratch_short: fft_short.make_scratch_vec(),
+            norm_a: 1.0 / (short as f32 / 4.0).powi(2),
+            fft_short,
+            sub_starts,
+        }
+    }
+
+    /// Bins of the short size's FFT.
+    fn n_bins(&self) -> usize {
+        self.short * SHORT_PAD / 2 + 1
+    }
+
+    /// Output rows per short bin.
+    fn rows_per_bin(&self) -> usize {
+        LONG / (self.short * SHORT_PAD)
+    }
+
+    /// The fractions `j / rows_per_bin` that [`spread_bins`] takes.
+    fn interp(&self) -> Vec<f32> {
+        let per = self.rows_per_bin();
+        (0..per).map(|j| j as f32 / per as f32).collect()
+    }
+
+    /// 2048 power of `frame` (2048 samples) on the 1025 rows,
+    /// amplitude-normalised: `(|X| / (2048/4))^2`.
+    fn long(&mut self, frame: &[f32], pb: &mut [f32]) {
+        // realfft uses the input as scratch, so it is refilled every time.
+        for ((inp, &s), &w) in self.in_long.iter_mut().zip(frame).zip(&self.win_long) {
+            *inp = s * w;
+        }
+        self.fft_long
+            .process_with_scratch(
+                &mut self.in_long,
+                &mut self.spec_long,
+                &mut self.scratch_long,
+            )
+            .expect("FFT failed");
+        for (p, c) in pb.iter_mut().zip(&self.spec_long) {
+            *p = c.norm_sqr() * self.norm_b;
+        }
+    }
+
+    /// Short-size power of `frame` (2048 samples) on the short size's own
+    /// bins, amplitude-normalised: `(|X| / (short/4))^2`, the brightest
+    /// sub-frame kept for each bin.
+    fn short(&mut self, frame: &[f32], bins: &mut [f32]) {
+        let short = self.short;
+        let norm_a = self.norm_a;
+        for (j, &off) in self.sub_starts.iter().enumerate() {
+            for ((inp, &s), &w) in self
+                .in_short
+                .iter_mut()
+                .zip(&frame[off..off + short])
+                .zip(&self.win_short)
+            {
+                *inp = s * w;
+            }
+            self.in_short[short..].fill(0.0);
+            self.fft_short
+                .process_with_scratch(
+                    &mut self.in_short,
+                    &mut self.spec_short,
+                    &mut self.scratch_short,
+                )
+                .expect("FFT failed");
+            if j == 0 {
+                for (p, c) in bins.iter_mut().zip(&self.spec_short) {
+                    *p = c.norm_sqr() * norm_a;
+                }
+            } else {
+                for (p, c) in bins.iter_mut().zip(&self.spec_short) {
+                    *p = p.max(c.norm_sqr() * norm_a);
+                }
+            }
+        }
+    }
+}
+
 struct Frame {
     /// Short-size power on the 1025 rows, amplitude-normalised:
     /// `(|X| / (short/4))^2`.
@@ -186,6 +368,99 @@ fn spread_bins(bins: &[f32], interp: &[f32], rows: &mut [f32]) {
     rows[ROWS - 1] = bins[bins.len() - 1];
 }
 
+/// `DIP_FILL` over the number of rows in each row's 3-row mean (fewer at
+/// the ends), for raising the 2048 size's dots.
+fn long_fill_weights() -> Vec<f32> {
+    (0..ROWS)
+        .map(|r| {
+            let n = 1 + (r > 0) as usize + (r + 1 < ROWS) as usize;
+            DIP_FILL / n as f32
+        })
+        .collect()
+}
+
+/// Steps 1 (for the 2048 size), 2 and 3 for one column, with buffers kept
+/// from column to column.
+struct Combine {
+    bases: Vec<f32>,
+    /// Rows to blend, listed in order; one spare for the unconditional write.
+    band: Vec<u16>,
+}
+
+impl Combine {
+    fn new() -> Self {
+        Self {
+            bases: vec![0.0; ROWS],
+            band: vec![0; ROWS + 1],
+        }
+    }
+
+    /// One output column of magnitudes from the short size's raised power
+    /// `fa`, the 2048 power `pb`, the short level the click rule shows,
+    /// `shown`, and the click rule's excess less its threshold, `xs` (the
+    /// short size is half shown at 0), all on the 1025 rows. `fb_fill` is
+    /// [`long_fill_weights`].
+    fn column(
+        &mut self,
+        fa: &[f32],
+        pb: &[f32],
+        shown: &[f32],
+        xs: &[f32],
+        fb_fill: &[f32],
+    ) -> Vec<f32> {
+        // Power of each output cell, built in `magnitudes` and turned into
+        // magnitudes at the end.
+        let mut magnitudes = vec![0.0f32; ROWS];
+        let mags = &mut magnitudes[..ROWS];
+        let bases = &mut self.bases[..ROWS];
+        let band = &mut self.band[..ROWS + 1];
+        let (fa, pb, shown, xs, fb_fill) = (
+            &fa[..ROWS],
+            &pb[..ROWS],
+            &shown[..ROWS],
+            &xs[..ROWS],
+            &fb_fill[..ROWS],
+        );
+        let mut n_band = 0;
+        for r in 0..ROWS {
+            // Steps 1 and 2: raise the 2048 size's dots, keep the lower.
+            let b = pb[r];
+            let mut sb = b;
+            if r > 0 {
+                sb += pb[r - 1];
+            }
+            if r + 1 < ROWS {
+                sb += pb[r + 1];
+            }
+            let base = fa[r].min(b.max(fb_fill[r] * sb));
+            bases[r] = base;
+            // Far from the threshold (`SIGMOID_CUT`) one side is taken as it is;
+            // where both sides are equal the blend changes nothing. Other
+            // cells are listed and blended in the next loop, so this one has
+            // no branch on them to mispredict.
+            let a = shown[r];
+            let x = xs[r];
+            mags[r] = if x < 0.0 { base } else { a };
+            band[n_band] = r as u16;
+            n_band += (x.abs() <= SIGMOID_CUT && base != a) as usize;
+        }
+        // Blending in dB is a weighted geometric mean of the powers:
+        // B * (A / B)^w.
+        for &r in &band[..n_band] {
+            let r = r as usize;
+            let w = sigmoid(xs[r]);
+            let b = bases[r] + EPS;
+            let ratio = fast_log2((shown[r] + EPS) / b);
+            mags[r] = b * fast_exp2(w * ratio) - EPS;
+        }
+        let out_scale = LONG as f32 / 4.0;
+        for m in magnitudes.iter_mut() {
+            *m = m.max(0.0).sqrt() * out_scale;
+        }
+        magnitudes
+    }
+}
+
 /// Compute two-size columns `[col_start, col_start + col_count)` of `samples`.
 ///
 /// Column `k` uses `samples[k * hop .. k * hop + 2048]` for the 2048 window,
@@ -194,7 +469,8 @@ fn spread_bins(bins: &[f32], interp: &[f32], rows: &mut [f32]) {
 /// [`short_size_for_hop`]) is centred on the same sample; when `hop` is more
 /// than a quarter of `short`, several short frames [`short_sub_hop`] apart and
 /// centred on that sample are taken, all inside the 2048 window, and the
-/// brightest is kept for each row.
+/// brightest is kept for each row. A `short` below 512 uses the zoomed-in
+/// rules (see the module notes).
 ///
 /// Up to [`margin_cols`]` - 1` columns before and after the range are computed
 /// as well, where the slice has them, and dropped. A caller that splits a
@@ -210,11 +486,14 @@ pub fn compute_two_size_columns(
     col_count: usize,
 ) -> Vec<SpectrogramColumn> {
     let hop = hop.max(1);
-    let short = short.clamp(8, LONG / SHORT_PAD).next_power_of_two();
+    let short = usable_short(short);
     let total = total_columns(samples.len(), hop);
     let end = (col_start + col_count).min(total);
     if col_start >= end {
         return vec![];
+    }
+    if short < WIDE_SHORT {
+        return compute_zoomed(samples, sample_rate, hop, short, col_start, end, |_| {});
     }
     let span = click_span_cols(short, hop);
     let half_t = span / 2;
@@ -225,79 +504,18 @@ pub fn compute_two_size_columns(
     let k0 = col_start.saturating_sub(half_t);
     let k1 = (end + half_t).min(total);
 
-    let fft_long = plan_fft_forward(LONG);
-    let win_long = hann_window(LONG);
-    let mut in_long = fft_long.make_input_vec();
-    let mut spec_long = fft_long.make_output_vec();
-    let mut scratch_long = fft_long.make_scratch_vec();
-    let norm_b = 1.0 / (LONG as f32 / 4.0).powi(2);
-
-    let short_fft_len = short * SHORT_PAD;
-    let fft_short = plan_fft_forward(short_fft_len);
-    let win_short = hann_window(short);
-    let mut in_short = fft_short.make_input_vec();
-    let mut spec_short = fft_short.make_output_vec();
-    let mut scratch_short = fft_short.make_scratch_vec();
-    let norm_a = 1.0 / (short as f32 / 4.0).powi(2);
+    let mut tr = Transforms::new(hop, short);
+    let n_bins = tr.n_bins();
     // Power of the short size on its own bins, brightest sub-frame kept.
-    let n_bins = short_fft_len / 2 + 1;
     let mut short_bins = vec![0.0f32; n_bins];
-    // Output rows per short bin.
-    let rows_per_bin = LONG / short_fft_len;
-    let interp: Vec<f32> = (0..rows_per_bin)
-        .map(|j| j as f32 / rows_per_bin as f32)
-        .collect();
-
-    let sub = short_sub_hop(hop, short);
-    let n_sub = hop / sub;
-    // Offsets of the sub-frames' starts from the column's start, centred on
-    // the 2048 window's centre and kept inside it.
-    let centre_start = (LONG - short) as isize / 2;
-    let spread = ((n_sub - 1) * sub) as isize;
-    let sub_starts: Vec<usize> = (0..n_sub)
-        .map(|j| {
-            (centre_start - spread / 2 + (j * sub) as isize).clamp(0, (LONG - short) as isize)
-                as usize
-        })
-        .collect();
+    let rows_per_bin = tr.rows_per_bin();
+    let interp = tr.interp();
 
     let mut compute = |k: usize, f: &mut Frame| {
         let pos = k * hop;
         let frame = &samples[pos..pos + LONG];
-        // realfft uses the input as scratch, so it is refilled every time.
-        for ((inp, &s), &w) in in_long.iter_mut().zip(frame).zip(&win_long) {
-            *inp = s * w;
-        }
-        fft_long
-            .process_with_scratch(&mut in_long, &mut spec_long, &mut scratch_long)
-            .expect("FFT failed");
-        for (p, c) in f.pb.iter_mut().zip(&spec_long) {
-            *p = c.norm_sqr() * norm_b;
-        }
-
-        for (j, &off) in sub_starts.iter().enumerate() {
-            for ((inp, &s), &w) in in_short
-                .iter_mut()
-                .zip(&frame[off..off + short])
-                .zip(&win_short)
-            {
-                *inp = s * w;
-            }
-            in_short[short..].fill(0.0);
-            fft_short
-                .process_with_scratch(&mut in_short, &mut spec_short, &mut scratch_short)
-                .expect("FFT failed");
-            if j == 0 {
-                for (p, c) in short_bins.iter_mut().zip(&spec_short) {
-                    *p = c.norm_sqr() * norm_a;
-                }
-            } else {
-                for (p, c) in short_bins.iter_mut().zip(&spec_short) {
-                    *p = p.max(c.norm_sqr() * norm_a);
-                }
-            }
-        }
-
+        tr.long(frame, &mut f.pb);
+        tr.short(frame, &mut short_bins);
         // Spread the short bins over the 1025 rows, linear in power.
         spread_bins(&short_bins, &interp, &mut f.pa);
         for (a, &p) in f.a_db.iter_mut().zip(&short_bins) {
@@ -319,23 +537,16 @@ pub fn compute_two_size_columns(
     let mut next = k0;
 
     // The 3-row and 31-row means hold fewer rows at the ends.
-    let fb_fill: Vec<f32> = (0..ROWS)
-        .map(|r| {
-            let n = 1 + (r > 0) as usize + (r + 1 < ROWS) as usize;
-            DIP_FILL / n as f32
-        })
-        .collect();
+    let fb_fill = long_fill_weights();
     let ex_scale: Vec<f32> = (0..ROWS)
         .map(|r| 1.0 / ((r + half_f + 1).min(ROWS) - r.saturating_sub(half_f)) as f32)
         .collect();
     let no_column = vec![0.0f32; ROWS];
     let mut d_bins = vec![0.0f32; n_bins];
     let mut d_prefix = vec![0.0f32; ROWS + 1];
-    let mut base_rows = vec![0.0f32; ROWS];
     let mut x_rows = vec![0.0f32; ROWS];
-    // Rows to blend, listed in order; one spare for the unconditional write.
-    let mut band = vec![0u16; ROWS + 1];
-    let out_scale = LONG as f32 / 4.0;
+    let mut fa_rows = vec![0.0f32; ROWS];
+    let mut combine = Combine::new();
 
     let mut out = Vec::with_capacity(end - col_start);
     for c in col_start..end {
@@ -405,51 +616,145 @@ pub fn compute_two_size_columns(
             x_rows[r] = x_edge(r);
         }
 
-        // Power of each output cell, built in `magnitudes` and turned into
-        // magnitudes at the end.
-        let mut magnitudes = vec![0.0f32; ROWS];
-        let mags = &mut magnitudes[..ROWS];
-        let bases = &mut base_rows[..ROWS];
-        let xs = &x_rows[..ROWS];
-        let fb_fill = &fb_fill[..ROWS];
-        let mut n_band = 0;
-        for r in 0..ROWS {
-            // Steps 1 and 2: raise the dots of each size, keep the lower.
+        // Step 1 for the short size: raise its dots.
+        for (r, fa) in fa_rows.iter_mut().enumerate() {
             let a = pa[r];
-            let fa = a.max(side_fill * (prev_pa[r] + a + after_pa[r]));
-            let b = pb[r];
-            let mut sb = b;
-            if r > 0 {
-                sb += pb[r - 1];
-            }
-            if r + 1 < ROWS {
-                sb += pb[r + 1];
-            }
-            let base = fa.min(b.max(fb_fill[r] * sb));
-            bases[r] = base;
-            // Far from the threshold (`SIGMOID_CUT`) one side is taken as it is;
-            // where both sides are equal the blend changes nothing. Other
-            // cells are listed and blended in the next loop, so this one has
-            // no branch on them to mispredict.
-            let x = xs[r];
-            mags[r] = if x < 0.0 { base } else { a };
-            band[n_band] = r as u16;
-            n_band += (x.abs() <= SIGMOID_CUT && base != a) as usize;
+            *fa = a.max(side_fill * (prev_pa[r] + a + after_pa[r]));
         }
-        // Blending in dB is a weighted geometric mean of the powers:
-        // B * (A / B)^w.
-        for &r in &band[..n_band] {
-            let r = r as usize;
-            let w = sigmoid(xs[r]);
-            let b = bases[r] + EPS;
-            let ratio = fast_log2((pa[r] + EPS) / b);
-            mags[r] = b * fast_exp2(w * ratio) - EPS;
-        }
-        for m in magnitudes.iter_mut() {
-            *m = m.max(0.0).sqrt() * out_scale;
-        }
+        let magnitudes = combine.column(&fa_rows, pb, pa, &x_rows, &fb_fill);
         out.push(SpectrogramColumn {
             magnitudes,
+            time_offset: (c * hop) as f64 / sample_rate as f64,
+        });
+    }
+    out
+}
+
+/// For each column `k` in `cols`, the mean of `src` over the columns
+/// `k - half ..= k + half` that lie in `0..total`, written to `out` (`n`
+/// values per column, the first column `cols.start`). `src` holds `n` values
+/// per column from column `src_first` and must cover every column the means
+/// reach. Clipping only at the recording's ends keeps a column's mean the
+/// same in whichever range it is computed.
+fn sliding_means(
+    src: &[f32],
+    src_first: usize,
+    n: usize,
+    cols: Range<usize>,
+    half: usize,
+    total: usize,
+    out: &mut [f32],
+) {
+    let col = |k: usize| &src[(k - src_first) * n..(k - src_first + 1) * n];
+    let mut sum = vec![0.0f64; n];
+    let mut lo = cols.start.saturating_sub(half);
+    let mut hi = lo;
+    for (k, o) in cols.zip(out.chunks_exact_mut(n)) {
+        let want_hi = (k + half + 1).min(total);
+        while hi < want_hi {
+            for (s, &v) in sum.iter_mut().zip(col(hi)) {
+                *s += v as f64;
+            }
+            hi += 1;
+        }
+        let want_lo = k.saturating_sub(half);
+        while lo < want_lo {
+            for (s, &v) in sum.iter_mut().zip(col(lo)) {
+                *s -= v as f64;
+            }
+            lo += 1;
+        }
+        let inv = 1.0 / (hi - lo) as f64;
+        for (o, &s) in o.iter_mut().zip(&sum) {
+            *o = (s * inv) as f32;
+        }
+    }
+}
+
+/// [`compute_two_size_columns`] with a short window below 512, for columns
+/// `[col_start, end)` with `end` at most the slice's column count.
+/// `on_excess` is given each output column's click-rule input on the 1025
+/// rows: the 3-column mean of the excess less [`CELL_OVER_DB`], so the short
+/// level is more than half shown where it is above 0.
+///
+/// The click rule works on the short size's own bins: its 3-column mean
+/// covers 1 bin by 3 columns, about the 3 by 3 cells of the 1025-row study.
+fn compute_zoomed(
+    samples: &[f32],
+    sample_rate: u32,
+    hop: usize,
+    short: usize,
+    col_start: usize,
+    end: usize,
+    mut on_excess: impl FnMut(&[f32]),
+) -> Vec<SpectrogramColumn> {
+    let total = total_columns(samples.len(), hop);
+    let half_span = click_span_cols(short, hop) / 2;
+    let half_fill = fill_cols(short, hop) / 2;
+    let half_cell = CELL_COLS / 2;
+    // Columns whose excess, short level and short power are needed.
+    let e0 = col_start.saturating_sub(half_cell);
+    let e1 = (end + half_cell).min(total);
+    let a0 = e0.saturating_sub(half_span);
+    let a1 = (e1 + half_span).min(total);
+    let s0 = a0.saturating_sub(half_fill);
+    let s1 = (a1 + half_fill).min(total);
+
+    let mut tr = Transforms::new(hop, short);
+    let n = tr.n_bins();
+    let interp = tr.interp();
+
+    // Short power on its own bins, `n` values per column from s0.
+    let mut power = vec![0.0f32; (s1 - s0) * n];
+    for (k, bins) in (s0..s1).zip(power.chunks_exact_mut(n)) {
+        let pos = k * hop;
+        tr.short(&samples[pos..pos + LONG], bins);
+    }
+    // The short level A: power averaged over the fill columns, from a0.
+    let mut level = vec![0.0f32; (a1 - a0) * n];
+    sliding_means(&power, s0, n, a0..a1, half_fill, total, &mut level);
+    let level_db: Vec<f32> = level
+        .iter_mut()
+        .map(|v| {
+            // A running sum can leave a hair below zero.
+            *v = v.max(0.0);
+            fast_db(*v + EPS)
+        })
+        .collect();
+    // The excess: A less its row's mean over the span, from e0.
+    let mut excess = vec![0.0f32; (e1 - e0) * n];
+    sliding_means(&level_db, a0, n, e0..e1, half_span, total, &mut excess);
+    for (x, &a) in excess.iter_mut().zip(&level_db[(e0 - a0) * n..]) {
+        *x = a - *x;
+    }
+    // Its 3-column mean, for the shown columns.
+    let mut cell = vec![0.0f32; (end - col_start) * n];
+    sliding_means(&excess, e0, n, col_start..end, half_cell, total, &mut cell);
+
+    let fb_fill = long_fill_weights();
+    let mut combine = Combine::new();
+    let mut pa = vec![0.0f32; ROWS];
+    let mut pb = vec![0.0f32; ROWS];
+    let mut shown = vec![0.0f32; ROWS];
+    let mut xs = vec![0.0f32; ROWS];
+    let mut out = Vec::with_capacity(end - col_start);
+    for (c, cell) in (col_start..end).zip(cell.chunks_exact_mut(n)) {
+        let pos = c * hop;
+        tr.long(&samples[pos..pos + LONG], &mut pb);
+        let at = |first: usize| (c - first) * n..(c - first + 1) * n;
+        spread_bins(&power[at(s0)], &interp, &mut pa);
+        spread_bins(&level[at(a0)], &interp, &mut shown);
+        for x in cell.iter_mut() {
+            *x -= CELL_OVER_DB;
+        }
+        spread_bins(cell, &interp, &mut xs);
+        on_excess(&xs);
+        // Step 1 for the short size: raise its dots to half the short level.
+        for (p, &a) in pa.iter_mut().zip(&shown) {
+            *p = p.max(DIP_FILL * a);
+        }
+        out.push(SpectrogramColumn {
+            magnitudes: combine.column(&pa, &pb, &shown, &xs, &fb_fill),
             time_offset: (c * hop) as f64 / sample_rate as f64,
         });
     }
@@ -539,9 +844,21 @@ mod tests {
     #[test]
     fn sizes_spans_and_sub_hops() {
         assert_eq!(
-            [8192, 2048, 512, 128, 32, 8, 2, 1].map(short_size_for_hop),
-            [512, 512, 512, 512, 256, 128, 64, 64]
+            [8192, 2048, 512, 128, 127, 32, 8, 2, 1].map(short_size_for_hop),
+            [512, 512, 512, 512, 256, 256, 256, 256, 256]
         );
+        assert_eq!(fill_cols(512, 128), 3);
+        assert_eq!(fill_cols(512, 32), 3);
+        assert_eq!(fill_cols(256, 32), 3);
+        assert_eq!(fill_cols(256, 8), 7);
+        assert_eq!(fill_cols(256, 2), 31);
+        assert_eq!(fill_cols(256, 1), 63);
+        assert_eq!(click_span_cols(256, 8), 255);
+        assert_eq!(click_span_cols(256, 2), 255);
+        assert_eq!(margin_cols(512, 32), 64);
+        assert_eq!(margin_cols(256, 32), 1 + 31 + 1 + 1);
+        assert_eq!(margin_cols(256, 8), 1 + 127 + 3 + 1);
+        assert_eq!(margin_cols(256, 2), 1 + 127 + 15 + 1);
         assert_eq!(click_span_cols(512, 128), 31);
         assert_eq!(click_span_cols(512, 512), 9);
         assert_eq!(click_span_cols(256, 32), 63);
@@ -701,7 +1018,7 @@ mod tests {
 
     #[test]
     fn ranges_computed_apart_join_without_seams() {
-        for hop in [512, 128, 8] {
+        for hop in [512, 128, 32, 8, 2] {
             let len = LONG + hop * 400;
             let x = busy_signal(len);
             for (start, split, end) in [(10, 150, 290), (0, 140, 280), (180, 300, 401)] {
@@ -753,6 +1070,229 @@ mod tests {
     #[test]
     fn tile_slices_with_margins_match_the_whole_at_hop_8() {
         assert_tiles_match_whole(8, 300);
+    }
+
+    #[test]
+    fn tile_slices_with_margins_match_the_whole_zoomed_in() {
+        assert_tiles_match_whole(32, 100);
+        assert_tiles_match_whole(2, 300);
+    }
+
+    /// Columns 30 to 69 of `busy_signal` at hops 512 and 128, from the code
+    /// before the zoomed-in rules were added (v0.5.434): the mean and the
+    /// highest level of every fourth column, and 16 cells, in dB.
+    #[test]
+    fn hops_from_128_keep_their_picture() {
+        type Golden = ([(f64, f32); 10], [(usize, usize, f32); 16]);
+        let golden: [(usize, Golden); 2] = [
+            (
+                512,
+                (
+                    [
+                        (-42.8513, -10.4268),
+                        (-41.1739, -10.5320),
+                        (-43.9778, -10.4368),
+                        (-41.2404, -10.4724),
+                        (-42.2802, -10.4714),
+                        (-41.2312, -10.4721),
+                        (-42.8730, -10.4285),
+                        (-41.2272, -10.4916),
+                        (-44.0459, -10.4337),
+                        (-41.7426, -10.4743),
+                    ],
+                    [
+                        (38, 625, -42.1150),
+                        (28, 813, -46.7376),
+                        (28, 443, -38.2432),
+                        (31, 738, -42.1146),
+                        (39, 325, -46.3190),
+                        (28, 562, -40.2112),
+                        (26, 676, -47.9488),
+                        (25, 261, -40.2695),
+                        (3, 503, -41.2589),
+                        (8, 48, -29.3577),
+                        (12, 640, -41.2124),
+                        (22, 388, -45.3009),
+                        (2, 651, -47.3909),
+                        (30, 311, -39.3951),
+                        (16, 546, -46.5850),
+                        (14, 238, -38.7805),
+                    ],
+                ),
+            ),
+            (
+                128,
+                (
+                    [
+                        (-39.7198, -10.5097),
+                        (-41.1377, -10.4733),
+                        (-44.6203, -10.8546),
+                        (-40.7061, -10.4257),
+                        (-54.9391, -10.5866),
+                        (-53.3665, -10.4767),
+                        (-43.5515, -10.1087),
+                        (-41.8550, -10.4590),
+                        (-39.6476, -10.5097),
+                        (-38.8198, -10.5415),
+                    ],
+                    [
+                        (38, 625, -45.8298),
+                        (28, 813, -42.7221),
+                        (28, 443, -31.7179),
+                        (31, 738, -45.2771),
+                        (39, 325, -40.2627),
+                        (28, 562, -34.4586),
+                        (26, 676, -34.4919),
+                        (25, 261, -35.7529),
+                        (3, 503, -40.8561),
+                        (8, 48, -35.9600),
+                        (12, 640, -36.4476),
+                        (22, 388, -39.5215),
+                        (2, 651, -46.9849),
+                        (30, 311, -39.0592),
+                        (16, 546, -47.5619),
+                        (14, 238, -35.4062),
+                    ],
+                ),
+            ),
+        ];
+        for (hop, (columns, cells)) in golden {
+            let x = busy_signal(LONG + hop * 120);
+            let cols = two_size(&x, hop, 30, 40);
+            for (i, (mean, top)) in (0..40).step_by(4).zip(columns) {
+                let lv: Vec<f32> = cols[i].magnitudes.iter().map(|&m| db(m, LONG)).collect();
+                let m = lv.iter().map(|&v| v as f64).sum::<f64>() / ROWS as f64;
+                let t = lv.iter().cloned().fold(f32::MIN, f32::max);
+                assert!(
+                    (m - mean).abs() < 0.001,
+                    "hop {hop}, column {i}: mean {m}, was {mean}"
+                );
+                assert!(
+                    (t - top).abs() < 0.01,
+                    "hop {hop}, column {i}: top {t}, was {top}"
+                );
+            }
+            for (i, r, v) in cells {
+                let now = db(cols[i].magnitudes[r], LONG);
+                assert!(
+                    (now - v).abs() < 0.01,
+                    "hop {hop}, cell {i}, {r}: {now}, was {v}"
+                );
+            }
+        }
+    }
+
+    /// Fraction of cells of white noise where the click rule shows the short
+    /// size more than half: 40 strips of 32 columns, 16384 samples apart.
+    fn fleck_fraction(hop: usize) -> f64 {
+        let strips = 40;
+        let x = noise(LONG + strips * 16384, 0.1, 11);
+        let (mut fired, mut cells) = (0, 0);
+        for i in 0..strips {
+            let start = (i * 16384 + 4096) / hop;
+            let end = (start + 32).min(total_columns(x.len(), hop));
+            compute_zoomed(&x, SR, hop, 256, start, end, |xs| {
+                fired += xs.iter().filter(|&&v| v > 0.0).count();
+                cells += xs.len();
+            });
+        }
+        fired as f64 / cells as f64
+    }
+
+    /// The click rule must not fire on plain noise, which drew vertical
+    /// flecks all over it when zoomed in.
+    #[test]
+    fn white_noise_has_no_flecks_zoomed_in() {
+        for hop in [32, 8, 2] {
+            let f = fleck_fraction(hop);
+            assert!(f < 0.0005, "hop {hop}: {:.4}% of cells", f * 100.0);
+        }
+    }
+
+    #[test]
+    fn steady_tone_at_hop_8_is_as_narrow_as_plain_2048() {
+        let hop = 8;
+        let len = LONG + hop * 400;
+        let mut x = noise(len, 1e-4, 1);
+        for (i, s) in x.iter_mut().enumerate() {
+            *s += 0.5 * (2.0 * std::f32::consts::PI * 6010.0 * i as f32 / SR as f32).sin();
+        }
+        let both = two_size(&x, hop, 150, 100);
+        let plain = compute_stft_columns(&x, SR, LONG, hop, 150, 100);
+        let row_hz = SR as f32 / LONG as f32;
+        for i in [0, 50, 99] {
+            let wa = peak_width_hz(&both[i], LONG, 3.0) / row_hz;
+            let wl = peak_width_hz(&plain[i], LONG, 3.0) / row_hz;
+            assert!(wa <= wl + 1.0, "two sizes {wa} rows, 2048 {wl} rows");
+            let pa = both[i].magnitudes.iter().cloned().fold(0.0, f32::max);
+            let pl = plain[i].magnitudes.iter().cloned().fold(0.0, f32::max);
+            assert!(
+                (db(pa, LONG) - db(pl, LONG)).abs() < 1.0,
+                "two sizes peak {} dB, 2048 peak {} dB",
+                db(pa, LONG),
+                db(pl, LONG)
+            );
+        }
+    }
+
+    /// A call's steep end sweep, zoomed in, keeps the level and the
+    /// sharpness along time of a plain 256 picture.
+    #[test]
+    fn steep_sweep_at_hop_8_is_as_sharp_as_plain_256() {
+        let sr = 384_000u32;
+        let hop = 8;
+        let len = LONG + hop * 900;
+        let mut x = noise(len, 1e-4, 4);
+        // 100 kHz down to 60 kHz in 2 ms, from sample 2000.
+        let (f0, rate, dur) = (100_000.0f64, 40_000.0 / 0.002, 0.002);
+        let start = 2000;
+        for (i, s) in x.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f64 / sr as f64;
+            if t > dur {
+                break;
+            }
+            let phase = 2.0 * std::f64::consts::PI * (f0 * t - 0.5 * rate * t * t);
+            *s += 0.5 * phase.sin() as f32;
+        }
+        // 81 kHz falls on row 432 of 2048 and bin 54 of 256.
+        let (row_long, row_short) = (432, 54);
+        assert_eq!(row_long * sr as usize / LONG, 81_000);
+        assert_eq!(row_short * sr as usize / 256, 81_000);
+        let first = 100;
+        let count = 600;
+        let both = compute_two_size_columns(&x, sr, hop, 256, first, count);
+        // Plain 256 frames with the same centres start (2048 - 256) / 2
+        // samples later.
+        let plain = compute_stft_columns(&x, sr, 256, hop, first + (LONG - 256) / 2 / hop, count);
+        // Highest level along the row, and the columns within 3 dB of it
+        // around the highest.
+        let ridge = |cols: &[SpectrogramColumn], row: usize, n: usize| {
+            let lv: Vec<f32> = cols.iter().map(|c| db(c.magnitudes[row], n)).collect();
+            let (top_i, &top) = lv
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+                .unwrap();
+            let mut lo = top_i;
+            while lo > 0 && lv[lo - 1] >= top - 3.0 {
+                lo -= 1;
+            }
+            let mut hi = top_i;
+            while hi + 1 < lv.len() && lv[hi + 1] >= top - 3.0 {
+                hi += 1;
+            }
+            (top, hi - lo + 1)
+        };
+        let (level_both, width_both) = ridge(&both, row_long, LONG);
+        let (level_plain, width_plain) = ridge(&plain, row_short, 256);
+        assert!(
+            (level_both - level_plain).abs() <= 3.0,
+            "two sizes {level_both:.1} dB, plain 256 {level_plain:.1} dB"
+        );
+        assert!(
+            width_both as f32 <= 1.5 * width_plain as f32,
+            "two sizes {width_both} columns, plain 256 {width_plain} columns"
+        );
     }
 
     #[test]
