@@ -216,10 +216,11 @@ impl ColumnRing {
         let old_rows = self.rows;
         let mut max_value = 0.0f32;
         if capacity == self.capacity {
-            // Same slots: convert in place, so the old and new buffers are
-            // never held at once. Growing, slot s's new place starts at or
-            // after the old places of slots below s, so slots go from the
-            // last down; shrinking, the other way round.
+            // Same slots: convert in place. Shrinking needs no second
+            // buffer; growing, `resize` may still move the buffer, which
+            // holds the old and new ones for the copy. Growing, slot s's new
+            // place starts at or after the old places of slots below s, so
+            // slots go from the last down; shrinking, the other way round.
             let mut tmp = vec![0.0f32; old_rows];
             let mut convert = |values: &mut Vec<f32>, col: usize| {
                 let slot = col % capacity;
@@ -246,17 +247,39 @@ impl ColumnRing {
                 self.values.shrink_to_fit();
             }
         } else {
-            let mut values = vec![0.0f32; rows * capacity];
-            for c in first..self.total {
+            // Other slots. Copy the kept columns, at the smaller of the two
+            // row counts, to a buffer of just those columns, and free the
+            // old buffer before making the new one, so at most the old
+            // buffer and the copy, or the copy and the new buffer, are held
+            // at once.
+            let small = rows.min(old_rows);
+            let kept = self.total - first;
+            let mut copy = vec![0.0f32; kept * small];
+            for (i, c) in (first..self.total).enumerate() {
                 let from = (c % self.capacity) * old_rows;
+                let src = &self.values[from..from + old_rows];
+                let dst = &mut copy[i * small..(i + 1) * small];
+                if rows < old_rows {
+                    resample_rows(src, dst, scale);
+                } else {
+                    dst.copy_from_slice(src);
+                }
+            }
+            self.values = Vec::new();
+            let mut values = vec![0.0f32; rows * capacity];
+            for (i, c) in (first..self.total).enumerate() {
+                let src = &copy[i * small..(i + 1) * small];
                 let to = (c % capacity) * rows;
                 let dst = &mut values[to..to + rows];
-                resample_rows(&self.values[from..from + old_rows], dst, scale);
+                if rows < old_rows {
+                    dst.copy_from_slice(src);
+                } else {
+                    resample_rows(src, dst, scale);
+                }
                 for &v in dst.iter() {
                     max_value = max_value.max(v);
                 }
             }
-            // Free the old buffer before anything else is allocated.
             self.values = values;
         }
         self.rows = rows;
@@ -366,6 +389,30 @@ mod tests {
                 (down_db - src_db).abs() < 0.01,
                 "{down_db} vs {src_db} dBFS"
             );
+        }
+    }
+
+    /// Row counts other than twice or half: a single peak keeps its value
+    /// and lands within half a row spacing of its frequency.
+    #[test]
+    fn resample_other_row_counts() {
+        for &(from, to) in &[(257, 1025), (1025, 257), (513, 700), (700, 513)] {
+            for &row in &[0, 1, from / 3, from / 2 + 1, from - 2, from - 1] {
+                let mut src = vec![0.01f32; from];
+                src[row] = 1.0;
+                let mut dst = vec![0.0f32; to];
+                resample_rows(&src, &mut dst, 2.0);
+                let got = row_hz(peak_row(&dst), to);
+                let want = row_hz(row, from);
+                let spacing = RATE as f64 / 2.0 / (to - 1) as f64;
+                assert!(
+                    (got - want).abs() <= spacing / 2.0 + 1e-6,
+                    "{from} to {to} rows, row {row}: peak at {got} Hz, was {want} Hz"
+                );
+                if to < from {
+                    assert_eq!(dst[peak_row(&dst)], 2.0, "{from} to {to}, row {row}");
+                }
+            }
         }
     }
 

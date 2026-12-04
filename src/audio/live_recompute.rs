@@ -179,3 +179,114 @@ impl Recompute {
         done(replaced)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oversample_core::canvas::column_ring::resample_rows;
+    use oversample_core::dsp::spectrum_level::full_scale_db;
+
+    const RATE: u32 = 192_000;
+    const HOP: usize = 256;
+
+    /// A sweep with a click, so the Dual FFT click rule matters.
+    fn signal(len: usize) -> Vec<f32> {
+        let mut s: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f64 / RATE as f64;
+                (0.3 * (2.0 * std::f64::consts::PI * (20_000.0 + 150_000.0 * t) * t).sin()) as f32
+            })
+            .collect();
+        for v in &mut s[30_000..30_008] {
+            *v += 0.8;
+        }
+        s
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| (x - y).abs() <= 1e-4 * y.abs().max(1e-2))
+    }
+
+    /// Plain columns pushed live, the buffer trimmed, then FFT Size changed
+    /// to Dual FFT: the recompute waits for the samples the newest Dual FFT
+    /// columns need, then gives every column whose audio is still held the
+    /// same values as Dual FFT over the whole input, and leaves older columns
+    /// resampled. After another change, the old recompute writes nothing.
+    #[test]
+    fn plain_to_dual_recompute_places_columns() {
+        let all = signal(80_000);
+        // Samples received when FFT Size changes.
+        let received = 60_000;
+        let plain = ColumnKind::Plain { fft_size: 1024 };
+        let dual = ColumnKind::TwoSize { short: 512 };
+        let n_plain = plain.settled(received, HOP);
+
+        live_waterfall::create(1024, HOP, RATE, false);
+        let plain_cols =
+            compute_centred_stft_columns(&all[..received], RATE, 1024, HOP, 0, n_plain);
+        live_waterfall::push_columns(&plain_cols);
+
+        // The buffer has lost its first 40 hops.
+        let col_base = 40;
+        let change = live_waterfall::set_fft_size(2048).unwrap();
+        assert_eq!(change.end, n_plain);
+        assert_eq!(change.oldest, 0);
+        let mut job = Recompute::new(change, dual);
+        let mut stale_job = Recompute::new(change, dual);
+        let no_clock = || None;
+
+        // Not enough samples yet for the newest Dual FFT columns.
+        let step = job.step(
+            &all[col_base * HOP..received],
+            col_base,
+            RATE,
+            HOP,
+            no_clock,
+            10.0,
+        );
+        assert!(step.pending && !step.replaced);
+
+        // More samples arrive.
+        let received = received + 20 * HOP;
+        let buffer = &all[col_base * HOP..received];
+        assert!(col_base + dual.settled(buffer.len(), HOP) >= change.end);
+        let mut steps = 0;
+        loop {
+            let step = job.step(buffer, col_base, RATE, HOP, no_clock, 10.0);
+            steps += 1;
+            if !step.pending {
+                break;
+            }
+            assert!(steps < 100);
+        }
+
+        let first_exact = col_base + dual.first_exact(HOP);
+        let whole = two_size::compute_centred_two_size_columns(&all, RATE, HOP, 512, 0, change.end);
+        for c in first_exact..change.end {
+            let got = live_waterfall::column_copy(c).unwrap();
+            assert!(
+                close(&got, &whole[c].magnitudes),
+                "column {c} not recomputed"
+            );
+        }
+        let scale = 10f32.powf((full_scale_db(2048) - full_scale_db(1024)) / 20.0);
+        for c in 0..first_exact {
+            let got = live_waterfall::column_copy(c).unwrap();
+            let mut want = vec![0.0; 1025];
+            resample_rows(&plain_cols[c].magnitudes, &mut want, scale);
+            assert_eq!(got, want, "column {c} should stay resampled");
+        }
+
+        // FFT Size changes back: the first recompute is out of date.
+        let before = live_waterfall::column_copy(change.end - 1).unwrap();
+        live_waterfall::set_fft_size(1024).unwrap();
+        let step = stale_job.step(buffer, col_base, RATE, HOP, no_clock, 10.0);
+        assert!(!step.replaced && !step.pending);
+        let mut want = vec![0.0; 513];
+        resample_rows(&before, &mut want, 1.0 / scale);
+        assert_eq!(live_waterfall::column_copy(change.end - 1).unwrap(), want);
+    }
+}

@@ -227,6 +227,16 @@ pub fn replace_columns(layout_gen: u64, first: usize, columns: &[SpectrogramColu
     })
 }
 
+/// A copy of the column with absolute index `col`, when it is kept.
+#[cfg(test)]
+pub fn column_copy(col: usize) -> Option<Vec<f32>> {
+    WATERFALL.with(|w| {
+        let wf = w.borrow();
+        let wf = wf.as_ref()?;
+        (col >= wf.ring.oldest() && col < wf.ring.total()).then(|| wf.ring.column(col).to_vec())
+    })
+}
+
 /// Oldest column kept and the column count, or `None` when inactive.
 pub fn kept_columns() -> Option<(usize, usize)> {
     WATERFALL.with(|w| {
