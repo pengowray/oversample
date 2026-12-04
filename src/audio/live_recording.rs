@@ -1,7 +1,10 @@
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples};
 use crate::audio::source::InMemorySource;
 use crate::audio::wav_encoder::try_tauri_save;
-use crate::dsp::fft::{compute_preview, compute_spectrogram_partial, compute_stft_columns};
+use crate::dsp::fft::{
+    compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
+    compute_stft_columns,
+};
 use crate::dsp::resonators::{
     adaptive_fast_bw, adaptive_tonal_fft, apply_adaptive_blend, apply_clean_gate, warmup_samples,
     ResonatorAlphaMode, ResonatorHybridMode, StreamingResonators,
@@ -828,10 +831,18 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // added once the later columns that its click rule reads have
             // arrived (`settled_columns`), so the newest Dual FFT column is
             // `margin_cols(512, hop) - 1` hops older than the newest plain
-            // one. Column k starts at sample k * hop_size either way, so a
-            // change of FFT Size or view mid-session neither skips nor
-            // repeats a column; the waterfall clears the columns it holds
-            // when their number of rows changes.
+            // one. Column k is drawn over samples k * hop_size .. (k + 1) *
+            // hop_size either way, so a change of FFT Size or view
+            // mid-session neither skips nor repeats a column; the waterfall
+            // clears the columns it holds when their number of rows changes.
+            //
+            // The FFT columns' windows are centred on their columns
+            // (`fft::compute_centred_stft_columns`). The column count is the
+            // same as with windows starting at k * hop_size, so the newest
+            // column's window ends at least half a window less half a hop
+            // before the newest sample, and buffer trims (seconds of audio kept) never
+            // remove samples a new column reads. The Resonators view and its
+            // FFT gates are not changed.
             let dual = state.spect.fft_mode().get_untracked().is_two_size()
                 && state.viewmode.main_view().get_untracked() != MainView::Resonators;
             let dual_short = two_size::short_size_for_hop(hop_size);
@@ -1054,7 +1065,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                         }
                         cols
                     } else if dual {
-                        two_size::compute_two_size_columns(
+                        two_size::compute_centred_two_size_columns(
                             samples,
                             sample_rate,
                             hop_size,
@@ -1063,7 +1074,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                             new_col_count,
                         )
                     } else {
-                        compute_stft_columns(
+                        compute_centred_stft_columns(
                             samples,
                             sample_rate,
                             fft_size,

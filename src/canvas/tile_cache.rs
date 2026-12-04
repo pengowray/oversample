@@ -36,6 +36,7 @@
 use crate::audio::streaming_source;
 use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::spectrogram_renderer::{self, FlowAlgo, PreRendered};
+use crate::dsp::fft::{centre_lead, centre_lead_resampled, DelayedRead};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, PlaybackMode};
 use crate::viewport;
@@ -724,6 +725,26 @@ fn toast_mp3_seek(state: AppState, mp3_seek: Option<bool>) {
     }
 }
 
+/// Display samples `start .. start + len` for columns whose windows are
+/// centred on them: the recording read `lead` samples earlier (see
+/// `fft::DelayedRead` and `fft::centre_lead`), less its offset `dc`, with
+/// zeros before sample 0 and past the end. Stops at the recording's length.
+pub(crate) async fn read_delayed(
+    source: &dyn crate::audio::source::AudioSource,
+    cv: crate::audio::source::ChannelView,
+    dc: f32,
+    start: usize,
+    len: usize,
+    lead: isize,
+) -> Option<Vec<f32>> {
+    let total = source.total_samples() as usize;
+    let plan = DelayedRead::new(start, len, lead, total, 0, 0, 1);
+    let (first, n) = plan.source_range();
+    let mut read = streaming_source::read_region_ready(source, cv, first, n).await?;
+    display_dc::subtract_dc(&mut read, dc);
+    Some(plan.extract(&plan.assemble(&read)))
+}
+
 fn active_baseline_fft(state: AppState) -> usize {
     state
         .spect
@@ -905,6 +926,10 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         // is counted in.
         let coarse = config_hop > BASELINE_HOP;
         let compute_hop = if coarse { BASELINE_HOP } else { config_hop };
+        // Hops in resampled samples. At the deepest zooms the hop is already
+        // shorter than m samples, so a resampled tile there has fewer columns.
+        let tile_dec_hop = (config_hop / decim_m).max(1);
+        let baseline_dec_hop = (BASELINE_HOP / decim_m).max(1);
         let two_hop = (compute_hop / decim_m).max(1);
         let step = two_hop * decim_m;
         let two_short = short_size_for_hop(compute_hop);
@@ -915,18 +940,33 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             (0, 0)
         };
 
-        // Read only the sample region needed for this tile (the FFT window is
-        // m times longer in original samples when resampling).
+        // The display samples this tile needs (the FFT window is m times
+        // longer in original samples when resampling). They are the
+        // recording delayed by `lead`, so each window is centred on its
+        // column (see `fft::DelayedRead`). The lead follows the window and
+        // hop the columns are computed with: the baseline hop on coarse
+        // levels, whose columns are pooled.
         let sample_start = col_start * config_hop - two_pre_cols * step;
         let sample_len =
             TILE_COLS * config_hop + actual_fft * decim_m + (two_pre_cols + two_post_cols) * step;
+        let window = if two_size {
+            crate::dsp::two_size::LONG
+        } else if coarse {
+            fft_mode.fft_for_lod(LOD_BASELINE)
+        } else {
+            actual_fft
+        };
+        let compute_dec_hop = if coarse {
+            baseline_dec_hop
+        } else {
+            tile_dec_hop
+        };
+        let lead = centre_lead_resampled(window, compute_dec_hop, decim_m);
         // Pad by XFORM_TILE_PAD so the shifter has settled before the
-        // tile's actual samples begin. A tile starts on a
-        // multiple of 256 samples and so does its padding, which puts the
-        // pitch shifter's grains at the same samples in every tile.
+        // tile's actual samples begin. The read starts on a multiple of 256
+        // recording samples (zeros before the recording count), which puts
+        // the pitch shifter's grains at the same samples in every tile.
         let xform_pad = if needs_padding { XFORM_TILE_PAD } else { 0 };
-        let padded_start = sample_start.saturating_sub(xform_pad);
-        let pre_pad_used = sample_start - padded_start;
         // The pitch shifter's last grains are taken from just inside the
         // buffer. Reading two grains past the tile keeps those out of it.
         let post_pad = if xform_on && xform_mode == PlaybackMode::PitchShift {
@@ -934,15 +974,21 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         } else {
             0
         };
-        let padded_len = pre_pad_used + sample_len + post_pad;
+        let align = if needs_padding { 256 } else { 1 };
+        let plan = DelayedRead::new(
+            sample_start,
+            sample_len,
+            lead,
+            total_samples,
+            xform_pad,
+            post_pad,
+            align,
+        );
+        let (read_start, read_len) = plan.source_range();
 
-        let read = streaming_source::read_views_ready(
-            audio.source.as_ref(),
-            &[cv],
-            padded_start as u64,
-            padded_len,
-        )
-        .await;
+        let read =
+            streaming_source::read_views_ready(audio.source.as_ref(), &[cv], read_start, read_len)
+                .await;
         toast_mp3_seek(state, read.mp3_seek);
 
         if !magnitude_request_still_active(&key) {
@@ -953,20 +999,15 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             return;
         };
+        // The offset comes off what was read, before the zeros around it.
         display_dc::subtract_dc(&mut raw_samples, dc);
+        let buffer = plan.assemble(&raw_samples);
 
         // Apply DSP transform (heterodyne, pitch shift, etc.) when display_transform is active
         let samples = if xform_on {
-            let transformed = apply_display_transform(&raw_samples, audio.sample_rate, state);
-            // Trim the padding so only the tile's actual transformed samples remain
-            if (pre_pad_used > 0 || post_pad > 0) && transformed.len() > pre_pad_used {
-                let end = (pre_pad_used + sample_len).min(transformed.len());
-                transformed[pre_pad_used..end].to_vec()
-            } else {
-                transformed
-            }
+            plan.extract(&apply_display_transform(&buffer, audio.sample_rate, state))
         } else {
-            raw_samples
+            plan.extract(&buffer)
         };
 
         // Apply decimation if active; hops shrink by the same factor below.
@@ -978,10 +1019,8 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         } else {
             (samples, audio.sample_rate)
         };
-        // At the deepest zooms the hop is already shorter than m samples, so a
-        // resampled tile there has fewer columns.
-        let tile_hop = (config_hop / decim_m).max(1);
-        let baseline_hop = (BASELINE_HOP / decim_m).max(1);
+        let tile_hop = tile_dec_hop;
+        let baseline_hop = baseline_dec_hop;
 
         // For coarse LODs (hop > baseline), use quality downscaling: compute
         // the STFT at baseline resolution and join each group of columns so a
@@ -1585,31 +1624,39 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
             .get_untracked()
             .fft_for_lod(LOD_BASELINE);
 
-        // Read only the sample region needed for this tile
+        // Read only the sample region needed for this tile, delayed so each
+        // window is centred on its column (see `fft::DelayedRead`).
         let sample_start = col_start * hop_size;
         let sample_len = TILE_COLS * hop_size + fft_size;
-
-        let read = streaming_source::read_views_ready(
-            audio.source.as_ref(),
-            &[cv],
-            sample_start as u64,
+        let plan = DelayedRead::new(
+            sample_start,
             sample_len,
-        )
-        .await;
+            centre_lead(fft_size, hop_size),
+            total_samples,
+            0,
+            0,
+            1,
+        );
+        let (read_start, read_len) = plan.source_range();
+
+        let read =
+            streaming_source::read_views_ready(audio.source.as_ref(), &[cv], read_start, read_len)
+                .await;
         toast_mp3_seek(state, read.mp3_seek);
 
         if !magnitude_request_still_active(&key) {
             return;
         }
 
-        let Some(mut samples) = read.into_first() else {
+        let Some(mut raw) = read.into_first() else {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             return;
         };
         // The spectral store keeps these columns for other display reads
         // (store tiles, Chromagram, the display's loudest point), so they
         // too are without the offset.
-        display_dc::subtract_dc(&mut samples, dc);
+        display_dc::subtract_dc(&mut raw, dc);
+        let samples = plan.extract(&plan.assemble(&raw));
         let cols = compute_stft_columns(
             &samples,
             audio.sample_rate,
@@ -1778,12 +1825,25 @@ pub fn schedule_flow_tile(
                     TILE_COLS
                 };
                 let sample_len = extra * config_hop + actual_fft;
+                // Each window centred on its column. Phase coherence makes
+                // column `c` from frames `c` and `c + 1` of what it is given,
+                // so it is given samples one hop earlier: its column `c` is
+                // then display column `c` and the one before, as in the
+                // other Flow methods.
+                let lead = centre_lead(actual_fft, config_hop)
+                    + if algo == FlowAlgo::PhaseCoherence {
+                        config_hop as isize
+                    } else {
+                        0
+                    };
 
-                let read = streaming_source::read_region_ready(
+                let read = read_delayed(
                     audio.source.as_ref(),
                     cv,
-                    sample_start as u64,
+                    dc,
+                    sample_start,
                     sample_len,
+                    lead,
                 )
                 .await;
 
@@ -1792,11 +1852,10 @@ pub fn schedule_flow_tile(
                 }
 
                 // Reads stop at the end of the file, so a tile starting past it reads empty.
-                let Some(mut ch_samples) = read.filter(|v| !v.is_empty()) else {
+                let Some(ch_samples) = read.filter(|v| !v.is_empty()) else {
                     FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                     return;
                 };
-                display_dc::subtract_dc(&mut ch_samples, dc);
                 let samples = &ch_samples[..];
 
                 yield_to_browser().await;
@@ -1829,11 +1888,14 @@ pub fn schedule_flow_tile(
                 let (start, len, pre) =
                     read_range(col_start - extra_cols, count, config_hop, short);
 
-                let read = streaming_source::read_region_ready(
+                // Delayed so each window is centred on its column.
+                let read = read_delayed(
                     audio.source.as_ref(),
                     cv,
-                    start as u64,
+                    dc,
+                    start,
                     len,
+                    centre_lead(crate::dsp::two_size::LONG, config_hop),
                 )
                 .await;
 
@@ -1841,11 +1903,10 @@ pub fn schedule_flow_tile(
                     return;
                 }
 
-                let Some(mut region_samples) = read else {
+                let Some(region_samples) = read else {
                     FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                     return;
                 };
-                display_dc::subtract_dc(&mut region_samples, dc);
 
                 yield_to_browser().await;
 
@@ -1882,11 +1943,14 @@ pub fn schedule_flow_tile(
                 let region_cols = TILE_COLS + extra_cols;
                 let region_sample_len = region_cols * config_hop + actual_fft;
 
-                let read = streaming_source::read_region_ready(
+                // Delayed so each window is centred on its column.
+                let read = read_delayed(
                     audio.source.as_ref(),
                     cv,
-                    region_sample_start as u64,
+                    dc,
+                    region_sample_start,
                     region_sample_len,
+                    centre_lead(actual_fft, config_hop),
                 )
                 .await;
 
@@ -1894,11 +1958,10 @@ pub fn schedule_flow_tile(
                     return;
                 }
 
-                let Some(mut region_samples) = read else {
+                let Some(region_samples) = read else {
                     FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                     return;
                 };
-                display_dc::subtract_dc(&mut region_samples, dc);
 
                 let prev_col = if extra_cols > 0 {
                     let prev_cols = compute_stft_columns(
@@ -2117,18 +2180,21 @@ fn schedule_chroma_tile_fft(state: AppState, file_idx: usize, tile_idx: usize, k
             let sample_start = col_start * hop_size;
             let sample_len = TILE_COLS * hop_size + fft_size;
 
-            let Some(mut samples) = streaming_source::read_region_ready(
+            // Delayed so each window is centred on its column, as the
+            // spectral store's other columns are.
+            let Some(samples) = read_delayed(
                 audio.source.as_ref(),
                 cv,
-                sample_start as u64,
+                dc,
+                sample_start,
                 sample_len,
+                centre_lead(fft_size, hop_size),
             )
             .await
             else {
                 CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                 return;
             };
-            display_dc::subtract_dc(&mut samples, dc);
             let cols = compute_stft_columns(
                 &samples,
                 audio.sample_rate,

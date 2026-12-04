@@ -45,48 +45,209 @@ pub fn hann_window(size: usize) -> Vec<f32> {
     })
 }
 
+// ── Display columns ─────────────────────────────────────────────────────────
+//
+// A display column `c` is drawn over samples `c * hop .. (c + 1) * hop`. Its
+// window is centred on the middle of that span: it covers samples
+// `c * hop + hop / 2 - window / 2 .. c * hop + hop / 2 + window / 2`, with
+// zeros where that is before sample 0 or past the end of the recording.
+//
+// Put another way, display column `c` is frame `c` (the frame that starts at
+// `c * hop`, as `compute_stft_columns` takes them) of the recording delayed by
+// `centre_lead(window, hop)` samples, the delayed copy keeping the
+// recording's length. So the number of columns is the same as before, and
+// code that works on frames gets display columns when it is given the
+// delayed samples (`DelayedRead`, `delayed_copy`).
+
+/// Samples by which display column `c`'s window starts before `c * hop`:
+/// `window / 2 - hop / 2`. Negative when the hop is longer than the window.
+pub fn centre_lead(window: usize, hop: usize) -> isize {
+    (window / 2) as isize - (hop / 2) as isize
+}
+
+/// [`centre_lead`] in original samples for columns computed after display
+/// resampling keeps every `m`-th sample: `window` and `hop` are in resampled
+/// samples. A multiple of `m`, so the resampled samples stay on the same
+/// original samples.
+pub fn centre_lead_resampled(window: usize, hop: usize, m: usize) -> isize {
+    centre_lead(window, hop) * m.max(1) as isize
+}
+
+/// Columns a recording of `len` samples has at `hop` with a `window`-sample
+/// window: `(len - window) / hop + 1`, or 0 when it is shorter than a window.
+pub fn stft_column_count(len: usize, window: usize, hop: usize) -> usize {
+    if len < window || hop == 0 {
+        0
+    } else {
+        (len - window) / hop + 1
+    }
+}
+
+/// Samples `start .. start + len` of `samples` delayed by `lead`: sample `j`
+/// of the result is `samples[start + j - lead]`, or 0 where that is outside
+/// `samples`. The delayed copy keeps the length of `samples`, so the result
+/// stops at `samples.len() - start`.
+pub fn delayed_copy(samples: &[f32], lead: isize, start: usize, len: usize) -> Vec<f32> {
+    let n = len.min(samples.len().saturating_sub(start));
+    let mut out = vec![0.0f32; n];
+    fill_frame(samples, start as isize - lead, &mut out);
+    out
+}
+
+/// `out[i] = samples[start + i]`, with zeros outside `samples`.
+fn fill_frame(samples: &[f32], start: isize, out: &mut [f32]) {
+    let len = samples.len() as isize;
+    let lo = start.clamp(0, len);
+    let hi = (start + out.len() as isize).clamp(0, len);
+    out.fill(0.0);
+    if hi > lo {
+        let at = (lo - start) as usize;
+        out[at..at + (hi - lo) as usize].copy_from_slice(&samples[lo as usize..hi as usize]);
+    }
+}
+
+/// How to read the recording for display samples `start .. start + len` of
+/// a recording of `total` samples delayed by `lead` (see [`delayed_copy`]),
+/// with `pad_before` and `pad_after` more recording samples around them for a
+/// transform that needs to settle. The read starts on a multiple of `align`
+/// recording samples (counting the zeros before sample 0 as samples), so a
+/// transform that works in blocks (pitch shift) puts them on the same samples
+/// in every tile.
+///
+/// The steps: read [`DelayedRead::source_range`], remove the DC offset from
+/// what was read, [`DelayedRead::assemble`] (zeros before sample 0 and past
+/// the end), transform, then [`DelayedRead::extract`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DelayedRead {
+    /// First recording sample of the assembled buffer. Negative when the
+    /// buffer starts with zeros before the recording.
+    pub buf_start: i64,
+    /// Samples in the assembled buffer.
+    pub buf_len: usize,
+    /// Where display sample `start` is in the assembled buffer.
+    pub offset: usize,
+    /// Display samples [`DelayedRead::extract`] returns: `len`, cut at the
+    /// end of the delayed recording, which keeps the length `total`.
+    pub keep: usize,
+    /// Samples in the recording.
+    pub total: usize,
+}
+
+impl DelayedRead {
+    pub fn new(
+        start: usize,
+        len: usize,
+        lead: isize,
+        total: usize,
+        pad_before: usize,
+        pad_after: usize,
+        align: usize,
+    ) -> Self {
+        let first = start as i64 - lead as i64;
+        let align = align.max(1) as i64;
+        let buf_start = (first - pad_before as i64).div_euclid(align) * align;
+        let offset = (first - buf_start) as usize;
+        let keep = len.min(total.saturating_sub(start));
+        DelayedRead {
+            buf_start,
+            buf_len: offset + len + pad_after,
+            offset,
+            keep,
+            total,
+        }
+    }
+
+    /// The recording samples to read: first sample and count, inside
+    /// `0..total`. The count is 0 when the buffer is all zeros.
+    pub fn source_range(&self) -> (u64, usize) {
+        let lo = self.buf_start.clamp(0, self.total as i64);
+        let hi = (self.buf_start + self.buf_len as i64).clamp(0, self.total as i64);
+        (lo as u64, (hi - lo) as usize)
+    }
+
+    /// The buffer from the samples read at [`DelayedRead::source_range`]:
+    /// zeros before sample 0, then `read`, then zeros up to `buf_len` (past the
+    /// end of the recording, or where a read came back short).
+    pub fn assemble(&self, read: &[f32]) -> Vec<f32> {
+        let mut buf = vec![0.0f32; self.buf_len];
+        let at = (-self.buf_start).max(0) as usize;
+        if at < buf.len() {
+            let n = read.len().min(buf.len() - at);
+            buf[at..at + n].copy_from_slice(&read[..n]);
+        }
+        buf
+    }
+
+    /// The display samples from an assembled (and transformed) buffer,
+    /// [`DelayedRead::keep`] of them, zeros where `buf` is short.
+    pub fn extract(&self, buf: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.keep];
+        let end = (self.offset + self.keep).min(buf.len());
+        if end > self.offset {
+            out[..end - self.offset].copy_from_slice(&buf[self.offset..end]);
+        }
+        out
+    }
+}
+
+/// Display columns `col_start .. col_start + col_count` of `samples` (a
+/// whole recording, sample 0 first), each window centred on the middle of
+/// its column as the notes above say. There are as many columns as
+/// [`compute_stft_columns`] gives, `stft_column_count(samples.len(), ..)`.
+/// `time_offset` is the start of the column, `c * hop / sample_rate`.
+pub fn compute_centred_stft_columns(
+    samples: &[f32],
+    sample_rate: u32,
+    fft_size: usize,
+    hop_size: usize,
+    col_start: usize,
+    col_count: usize,
+) -> Vec<SpectrogramColumn> {
+    let total_cols = stft_column_count(samples.len(), fft_size, hop_size);
+    let col_end = col_start.saturating_add(col_count).min(total_cols);
+    if col_start >= col_end {
+        return vec![];
+    }
+    let fft = plan_fft_forward(fft_size);
+    let window = hann_window(fft_size);
+    let mut input = fft.make_input_vec();
+    let mut spectrum = fft.make_output_vec();
+    let mut frame = vec![0.0f32; fft_size];
+    let lead = centre_lead(fft_size, hop_size);
+
+    let mut columns = Vec::with_capacity(col_end - col_start);
+    for col_i in col_start..col_end {
+        fill_frame(samples, (col_i * hop_size) as isize - lead, &mut frame);
+        for (inp, (&s, &w)) in input.iter_mut().zip(frame.iter().zip(window.iter())) {
+            *inp = s * w;
+        }
+        fft.process(&mut input, &mut spectrum).expect("FFT failed");
+        columns.push(SpectrogramColumn {
+            magnitudes: spectrum.iter().map(|c| c.norm()).collect(),
+            time_offset: (col_i * hop_size) as f64 / sample_rate as f64,
+        });
+    }
+    columns
+}
+
 /// Compute a spectrogram from audio data using a Short-Time Fourier Transform (STFT).
 ///
-/// Uses a Hann window for spectral leakage reduction.
+/// Uses a Hann window for spectral leakage reduction. Display columns: each
+/// window is centred on its column (see [`compute_centred_stft_columns`]).
 pub fn compute_spectrogram(audio: &AudioData, fft_size: usize, hop_size: usize) -> SpectrogramData {
-    let fft = FFT_PLANNER.with(|p| p.borrow_mut().plan_fft_forward(fft_size));
-
     // Use the in-memory mono-mixed samples directly — allocating a fresh Vec
     // via read_region would duplicate up to a gigabyte for long audiobooks
     // that already fit in audio.samples (and OOM the WASM heap). For streaming
     // sources audio.samples is the head (~30s), which is all we need anyway.
     let samples: &[f32] = &audio.samples;
-
-    let mut columns = Vec::new();
-
-    let window = hann_window(fft_size);
-
-    // Pre-allocate FFT buffers once and reuse across frames
-    let mut input = fft.make_input_vec();
-    let mut spectrum = fft.make_output_vec();
-
-    let mut pos = 0;
-    while pos + fft_size <= samples.len() {
-        // Fill input in-place (no allocation per frame)
-        for (inp, (&s, &w)) in input
-            .iter_mut()
-            .zip(samples[pos..pos + fft_size].iter().zip(window.iter()))
-        {
-            *inp = s * w;
-        }
-
-        fft.process(&mut input, &mut spectrum).expect("FFT failed");
-
-        let magnitudes: Vec<f32> = spectrum.iter().map(|c| c.norm()).collect();
-
-        let time_offset = pos as f64 / audio.sample_rate as f64;
-        columns.push(SpectrogramColumn {
-            magnitudes,
-            time_offset,
-        });
-
-        pos += hop_size;
-    }
+    let columns = compute_centred_stft_columns(
+        samples,
+        audio.sample_rate,
+        fft_size,
+        hop_size,
+        0,
+        usize::MAX,
+    );
 
     let freq_resolution = audio.sample_rate as f64 / fft_size as f64;
     let time_resolution = hop_size as f64 / audio.sample_rate as f64;
@@ -105,8 +266,9 @@ pub fn compute_spectrogram(audio: &AudioData, fft_size: usize, hop_size: usize) 
 
 /// Compute a partial spectrogram — only columns `col_start .. col_start + col_count`.
 ///
-/// Identical FFT parameters to `compute_spectrogram`.  Used for chunked async
-/// computation so the browser stays responsive between chunks.
+/// Identical FFT parameters to `compute_spectrogram`, so display columns
+/// too.  Used for chunked async computation so the browser stays responsive
+/// between chunks.
 pub fn compute_spectrogram_partial(
     audio: &AudioData,
     fft_size: usize,
@@ -116,7 +278,7 @@ pub fn compute_spectrogram_partial(
 ) -> Vec<SpectrogramColumn> {
     // Use audio.samples directly — same rationale as compute_spectrogram:
     // avoid allocating a duplicate Vec for multi-hour files.
-    compute_stft_columns(
+    compute_centred_stft_columns(
         &audio.samples,
         audio.sample_rate,
         fft_size,
@@ -130,6 +292,11 @@ pub fn compute_spectrogram_partial(
 ///
 /// Like `compute_spectrogram_partial` but works on a raw `&[f32]` slice instead
 /// of `&AudioData`, avoiding the need to wrap live recording buffers in `Arc<Vec<f32>>`.
+///
+/// Column `c` is the frame that starts at `samples[c * hop_size]`. For a
+/// picture drawn on a time axis, give it delayed samples ([`DelayedRead`],
+/// [`delayed_copy`]) or use [`compute_centred_stft_columns`], so each window is
+/// centred on its column.
 pub fn compute_stft_columns(
     samples: &[f32],
     sample_rate: u32,
@@ -399,7 +566,13 @@ impl PeakStrip {
     /// like the main view at its default settings (dBFS, the Auto range for this
     /// strip's noise floor, at most `max_range_db`). Columns with no frame (a
     /// recording shorter than the strip is wide) repeat the column before.
-    pub fn image(&self, sample_rate: u32, height: u32, lo_hz: f64, max_range_db: f32) -> PreviewImage {
+    pub fn image(
+        &self,
+        sample_rate: u32,
+        height: u32,
+        lo_hz: f64,
+        max_range_db: f32,
+    ) -> PreviewImage {
         let bins = Self::BINS;
         let nyquist = sample_rate as f64 / 2.0;
         let lo_bin = ((lo_hz.max(0.0) / nyquist) * (bins - 1) as f64).floor() as usize;
@@ -412,7 +585,9 @@ impl PeakStrip {
             let mut last = 0;
             (0..out_w)
                 .map(|x| {
-                    let has = self.peaks[x * bins..(x + 1) * bins].iter().any(|m| *m > 0.0);
+                    let has = self.peaks[x * bins..(x + 1) * bins]
+                        .iter()
+                        .any(|m| *m > 0.0);
                     if has {
                         last = x;
                     }
@@ -585,8 +760,14 @@ mod tests {
         let frames = samples.len() / PEAK_STRIP_FFT;
         let col_of = |sample: usize| (sample / PEAK_STRIP_FFT) * width / frames;
         let quiet = column_max(10);
-        assert!(column_max(col_of(click)) > quiet + 50, "click column is bright");
-        assert!(column_max(col_of(call)) > quiet + 50, "call column is bright");
+        assert!(
+            column_max(col_of(click)) > quiet + 50,
+            "click column is bright"
+        );
+        assert!(
+            column_max(col_of(call)) > quiet + 50,
+            "call column is bright"
+        );
         // The call is at 40 kHz: bright in the rows near 40 kHz, not at the top.
         let x = col_of(call);
         let row_of = |hz: f64| {
