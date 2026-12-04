@@ -357,13 +357,14 @@ pub fn MainViewButton() -> impl IntoView {
                                     let input: web_sys::HtmlInputElement = target.unchecked_into();
                                     if let Ok(pos) = input.value().parse::<f32>() {
                                         state.resonator.bandwidth_hz().set(resonator_slider_to_bw(pos));
-                                        state.resonator.bandwidth_auto().set(false);
                                     }
                                 }
+                                prop:disabled=move || state.resonator.bandwidth_auto().get()
                                 on:dblclick=move |_| state.resonator.bandwidth_auto().set(true)
                             />
-                            // Same Auto toggle as Range's: moving the slider
-                            // turns it off.
+                            // The same Auto toggle as Range's. The slider
+                            // shows Auto's value and is disabled while it is
+                            // on.
                             <button
                                 class=move || opt_toggle_class(state.resonator.bandwidth_auto().get())
                                 aria-pressed=move || state.resonator.bandwidth_auto().get().to_string()

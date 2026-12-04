@@ -436,8 +436,9 @@ mod tests {
     #[test]
     #[ignore]
     fn two_size_timing() {
-        for hop in [512usize, 128, 8] {
-            let cols = 256;
+        // 4096 columns at hop 512 is one LOD 0 tile (256 columns, each
+        // pooled from 16).
+        for (hop, cols) in [(512usize, 256usize), (128, 256), (8, 256), (512, 4096)] {
             let len = LONG + hop * (cols + 2 * MARGIN_COLS);
             let x = busy_signal(len);
             let reps = 5;
@@ -452,7 +453,7 @@ mod tests {
             }
             let auto = t0.elapsed().as_secs_f64() * 1000.0 / reps as f64;
             println!(
-                "hop {hop}: plain 2048 {plain:.2} ms, two sizes {auto:.2} ms per 256-column tile ({:.2}x)",
+                "hop {hop}: plain 2048 {plain:.2} ms, two sizes {auto:.2} ms per {cols}-column tile ({:.2}x)",
                 auto / plain
             );
         }
