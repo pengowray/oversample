@@ -667,11 +667,11 @@ pub fn FindRecordings() -> impl IntoView {
     });
 
     view! {
-        <div class="xc-modal-overlay" on:click=move |_| f.close()>
-            <div class="xc-modal find-modal" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
-                <div class="xc-modal-header">
-                    <span class="xc-modal-title">{TITLE}</span>
-                    <button class="xc-modal-close" title="Close" on:click=move |_| f.close()>{"\u{00D7}"}</button>
+        <div class="modal-overlay" on:click=move |_| f.close()>
+            <div class="modal-dialog find-modal" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
+                <div class="modal-header">
+                    <span class="modal-title">{TITLE}</span>
+                    <button class="modal-close" title="Close" on:click=move |_| f.close()>{"\u{00D7}"}</button>
                 </div>
 
                 <div class="find-controls">

@@ -24,6 +24,6 @@ export async function openSettings(page: Page) {
 export async function closeSettings(page: Page) {
   const win = settingsWindow(page);
   if (!(await win.isVisible())) return;
-  await win.locator(".xc-modal-close").click();
+  await win.locator(".modal-close").click();
   await expect(win).toHaveCount(0);
 }

@@ -1,4 +1,5 @@
 use crate::canvas::spectrogram_renderer::Colormap;
+use crate::components::modal::Modal;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ChromaColormap, ShieldStyle};
 use leptos::prelude::*;
@@ -86,38 +87,14 @@ pub fn SettingsModal() -> impl IntoView {
     });
 
     let close = move || state.dialogs.settings_open().set(false);
-    // A click on the backdrop closes the window only when the mouse button
-    // also went down on the backdrop. When a slider is dragged and the button
-    // is let go outside the window, the browser sends a click to the
-    // backdrop, and that click must not close the window.
-    let pressed_backdrop = RwSignal::new(false);
-    let on_backdrop = |ev: &web_sys::MouseEvent| ev.target() == ev.current_target();
-
-    // Keyboard focus moves into the window when it opens, so Tab goes to its
-    // controls first and not to the page under it.
-    let window_ref = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move || {
-        if let Some(el) = window_ref.get() {
-            let _ = el.focus();
-        }
-    });
 
     view! {
-        <div
-            class="xc-modal-overlay settings-overlay"
-            on:mousedown=move |ev: web_sys::MouseEvent| pressed_backdrop.set(on_backdrop(&ev))
-            on:click=move |ev: web_sys::MouseEvent| {
-                if on_backdrop(&ev) && pressed_backdrop.get_untracked() {
-                    close();
-                }
-            }
+        <Modal
+            title="Settings"
+            on_close=Callback::new(move |()| close())
+            class="settings-modal"
+            overlay_class="settings-overlay"
         >
-        <div class="xc-modal settings-modal" role="dialog" aria-modal="true" aria-label="Settings"
-            tabindex="-1" node_ref=window_ref>
-        <div class="xc-modal-header">
-            <span class="xc-modal-title">"Settings"</span>
-            <button class="xc-modal-close" title="Close" aria-label="Close" on:click=move |_| close()>{"\u{00D7}"}</button>
-        </div>
         // One column of groups that scrolls. The window is narrow and sits
         // at the side of the page (style.css), so the spectrogram stays in
         // view while a Display setting is changed.
@@ -508,7 +485,6 @@ pub fn SettingsModal() -> impl IntoView {
                 </div>
             })}
         </div>
-        </div>
-        </div>
+        </Modal>
     }
 }

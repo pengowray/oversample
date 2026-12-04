@@ -256,7 +256,7 @@ test.describe("a correction from Find recordings", () => {
     await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toHaveText("384kHz", {
       timeout: 30_000,
     });
-    const close = page.locator(".find-modal .xc-modal-close, .find-modal button[title='Close']");
+    const close = page.locator(".find-modal .modal-close, .find-modal button[title='Close']");
     if (await page.locator(".find-modal").count()) {
       if (await close.count()) await close.first().click();
       else await page.keyboard.press("Escape");

@@ -20,6 +20,7 @@ use crate::xc_client::{
     self, CountryCount, LocalName, NamedSpecies, NamesLanguage, ServerIndexing, SpeciesSearch,
     TaxonomyProgress, XcError, XcSource,
 };
+use crate::components::modal::Modal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_ipc::xc::{XcGroupTaxonomy, XcRecording, XcSearchResult, XcSpecies};
@@ -765,14 +766,7 @@ pub fn XcBrowser() -> impl IntoView {
         error_msg.try_set(Some((error_text(e, src), error_actions(e, src))));
     };
 
-    let on_close = move |_: web_sys::MouseEvent| {
-        state.dialogs.xc_browser_open().set(false);
-    };
-
-    // Prevent click on modal content from closing it
-    let on_content_click = move |ev: web_sys::MouseEvent| {
-        ev.stop_propagation();
-    };
+    let on_close = Callback::new(move |()| state.dialogs.xc_browser_open().set(false));
 
     let on_save_key = move |_: web_sys::MouseEvent| {
         let key = api_key_input.get_untracked().trim().to_string();
@@ -1313,6 +1307,11 @@ pub fn XcBrowser() -> impl IntoView {
             load_group(false, false);
         }
         "Escape" => {
+            // An open list closes and the dialog stays; with the list
+            // closed, Escape goes on to close the dialog.
+            if country_dropdown_open.get_untracked() {
+                ev.stop_propagation();
+            }
             country_dropdown_open.set(false);
             country_filter_text.set(country_input.get_untracked());
         }
@@ -1438,12 +1437,7 @@ pub fn XcBrowser() -> impl IntoView {
     };
 
     view! {
-        <div class="xc-modal-overlay" on:click=on_close>
-            <div class="xc-modal" on:click=on_content_click>
-                <div class="xc-modal-header">
-                    <span class="xc-modal-title">{TITLE}</span>
-                    <button class="xc-modal-close" on:click=on_close>{"\u{00D7}"}</button>
-                </div>
+        <Modal title=TITLE on_close=on_close>
 
                 // Which source is active, with the controls that change it.
                 {move || {
@@ -2089,8 +2083,7 @@ pub fn XcBrowser() -> impl IntoView {
                         }}
                     })
                 }}
-            </div>
-        </div>
+        </Modal>
     }
 }
 

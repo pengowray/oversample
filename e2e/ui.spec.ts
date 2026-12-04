@@ -211,7 +211,7 @@ test.describe("Settings window", () => {
     await expect(win).toHaveCount(0);
 
     await gear.click();
-    await expect(win.locator(".xc-modal-title")).toHaveText("Settings");
+    await expect(win.locator(".modal-title")).toHaveText("Settings");
     for (const title of ["Display", "Playback", "Bats", "Set HFR band from"]) {
       await expect(win.locator(".setting-group-title", { hasText: new RegExp(`^${title}$`) })).toBeVisible();
     }

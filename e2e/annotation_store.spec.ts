@@ -352,9 +352,9 @@ async function loadFromBrowser(page: Page, id: number) {
   await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
   await expect(page.locator(".find-modal")).toBeVisible();
   await page.locator(".find-modal button", { hasText: "Explore Xeno-canto" }).first().click();
-  await expect(page.locator(".xc-modal")).toBeVisible();
+  await expect(page.locator(".modal-dialog")).toBeVisible();
   const search = page.locator(".xc-search-input");
-  const noKey = page.locator(".xc-modal button", { hasText: "Continue without key" });
+  const noKey = page.locator(".modal-dialog button", { hasText: "Continue without key" });
   await expect(search.or(noKey).first()).toBeVisible();
   if (!(await search.count())) await noKey.first().click();
   await search.fill("Myotis");

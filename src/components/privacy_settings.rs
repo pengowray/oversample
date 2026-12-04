@@ -1,6 +1,7 @@
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::tauri_bridge::tauri_invoke_typed_no_args;
+use crate::components::modal::Modal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::closure::Closure;
@@ -77,13 +78,7 @@ pub fn PrivacySettingsModal() -> impl IntoView {
     // One-time check on modal open
     check_zone_status(state, zone_status);
 
-    let on_close = move |_: web_sys::MouseEvent| {
-        state.dialogs.privacy_settings().set(false);
-    };
-
-    let on_content_click = move |ev: web_sys::MouseEvent| {
-        ev.stop_propagation();
-    };
+    let on_close = Callback::new(move |()| state.dialogs.privacy_settings().set(false));
 
     let on_refresh = move |_: web_sys::MouseEvent| {
         check_zone_status(state, zone_status);
@@ -168,12 +163,7 @@ pub fn PrivacySettingsModal() -> impl IntoView {
     };
 
     view! {
-        <div class="xc-modal-overlay" on:click=on_close>
-            <div class="xc-modal" style="width: min(90vw, 480px);" on:click=on_content_click>
-                <div class="xc-modal-header">
-                    <span class="xc-modal-title">"Privacy Settings"</span>
-                    <button class="xc-modal-close" on:click=on_close>{"\u{00D7}"}</button>
-                </div>
+        <Modal title="Privacy Settings" on_close=on_close class="modal-narrow">
 
                 <div style="overflow-y: auto; max-height: 70vh;">
                     // ── Privacy Zones section ──
@@ -291,7 +281,6 @@ pub fn PrivacySettingsModal() -> impl IntoView {
                         </div>
                     </div>
                 </div>
-            </div>
-        </div>
+        </Modal>
     }
 }

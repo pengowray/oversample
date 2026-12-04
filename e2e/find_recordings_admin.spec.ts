@@ -307,7 +307,7 @@ test.describe("the Admin tools setting", () => {
   const adminTools = (page: Page) => page.getByLabel("Admin tools", { exact: true });
 
   async function openSettings(page: Page) {
-    await page.locator(".xc-modal-close").click();
+    await page.locator(".modal-close").click();
     await expect(page.locator(".find-modal")).toHaveCount(0);
     await openSettingsWindow(page);
   }

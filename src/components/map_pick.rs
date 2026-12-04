@@ -10,7 +10,7 @@
 //!
 //! The dialog is portalled to `<body>`, so clicks on it never reach the
 //! dialog it opens from, and its z-index (`.map-pick-overlay` in style.css)
-//! puts it above `.xc-modal-overlay`. Escape closes only this dialog.
+//! puts it above `.modal-overlay`. Escape closes only this dialog.
 //!
 //! The chosen point is rounded with `search_client::round_point` before it
 //! is shown, drawn or returned, so all of them agree.

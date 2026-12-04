@@ -588,7 +588,7 @@ test.describe("Find recordings", () => {
     for (const reload of [false, true]) {
       if (reload) await openDialog(page);
       else {
-        await page.locator(".find-modal .xc-modal-close").click();
+        await page.locator(".find-modal .modal-close").click();
         await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
       }
       await expect(species.locator(".find-list-subhead", { hasText: "Favourite species" })).toBeVisible();
@@ -1010,7 +1010,7 @@ test.describe("Find recordings", () => {
     await expect(button).toHaveText(/Xeno-canto/);
     await expect(page.locator(".find-detail-head")).toContainText("from Xeno-canto");
     // A press outside closes the list.
-    await page.locator(".find-modal .xc-modal-title").click();
+    await page.locator(".find-modal .modal-title").click();
     await expect(menu).toHaveCount(0);
 
     // Saved, set back to every source, applied again.
@@ -1156,7 +1156,7 @@ test.describe("Find recordings", () => {
     // Closing the dialog removes the player.
     await play.click();
     await expect(play).toHaveClass(/playing/);
-    await page.locator(".find-modal .xc-modal-close").click();
+    await page.locator(".find-modal .modal-close").click();
     await expect(page.locator("audio")).toHaveCount(0);
   });
 

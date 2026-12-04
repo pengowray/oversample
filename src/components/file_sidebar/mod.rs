@@ -12,8 +12,6 @@ pub mod call_detection_panel;
 pub mod harmonics;
 mod loading;
 pub mod metadata_panel;
-pub mod mic_chooser;
-pub mod privacy_settings;
 pub mod psd_panel;
 mod rate_notes_view;
 pub mod settings_panel;

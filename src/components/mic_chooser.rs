@@ -3,6 +3,7 @@ use crate::state::{
     AppState, MicAcquisitionState, MicBackend, MicDeviceInfo, MicPendingAction, MicStrategy,
 };
 use crate::tauri_bridge::tauri_invoke_typed_no_args;
+use crate::components::modal::Modal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::erased_sort::SortErased;
@@ -228,17 +229,13 @@ pub fn MicChooserModal() -> impl IntoView {
         }
     });
 
-    let on_close = move |_: web_sys::MouseEvent| {
+    let on_close = Callback::new(move |()| {
         state.mic.show_chooser().set(false);
         state.mic.pending_action().set(None);
         if state.mic.acquisition_state().get_untracked() == MicAcquisitionState::AwaitingChoice {
             state.mic.acquisition_state().set(MicAcquisitionState::Idle);
         }
-    };
-
-    let on_content_click = move |ev: web_sys::MouseEvent| {
-        ev.stop_propagation();
-    };
+    });
 
     // On ALSA the device list starts with the `default` PCM, which is the same
     // device as the "System default" row, so that row goes first and the PCM is
@@ -274,12 +271,7 @@ pub fn MicChooserModal() -> impl IntoView {
     };
 
     view! {
-        <div class="xc-modal-overlay" on:click=on_close>
-            <div class="xc-modal" style="width: min(90vw, 480px);" on:click=on_content_click>
-                <div class="xc-modal-header">
-                    <span class="xc-modal-title">"Choose Microphone"</span>
-                    <button class="xc-modal-close" on:click=on_close>{"\u{00D7}"}</button>
-                </div>
+        <Modal title="Choose Microphone" on_close=on_close class="modal-narrow">
 
                 <div style="padding: 8px 16px; overflow-y: auto; max-height: 60vh;">
                     {move || loading.get().then(|| view! {
@@ -596,8 +588,7 @@ pub fn MicChooserModal() -> impl IntoView {
                         })
                     }}
                 </div>
-            </div>
-        </div>
+        </Modal>
     }
 }
 

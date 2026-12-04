@@ -106,11 +106,11 @@ pub fn WikiBrowser() -> impl IntoView {
     }
 
     view! {
-        <div class="xc-modal-overlay" on:click=move |_| close()>
-            <div class="xc-modal" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
-                <div class="xc-modal-header">
-                    <span class="xc-modal-title">"Import from Wikipedia"</span>
-                    <button class="xc-modal-close" on:click=move |_| close()>{"\u{00D7}"}</button>
+        <div class="modal-overlay" on:click=move |_| close()>
+            <div class="modal-dialog" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
+                <div class="modal-header">
+                    <span class="modal-title">"Import from Wikipedia"</span>
+                    <button class="modal-close" on:click=move |_| close()>{"\u{00D7}"}</button>
                 </div>
 
                 <div class="xc-section">

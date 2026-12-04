@@ -1344,11 +1344,6 @@ details.da-row > summary:focus-visible {
     padding: 4px 8px;
 }
 
-.species-map-actions .modal-close {
-    min-width: 24px;
-    min-height: 24px;
-}
-
 /* The map takes what the header and notes leave, up to 640 px: on a phone
    the notes wrap to several lines and the dialog is capped at 94vh, so the
    map shrinks rather than pushing the notes off the bottom. */
@@ -4331,8 +4326,11 @@ a.open-link-btn {
     color: #fff;
 }
 
-/* ── Reusable modal ────────────────────────────────────────────────── */
+/* ── Modal (components/modal.rs) ───────────────────────────────────── */
 
+/* One set of classes for every dialog window. The Modal component draws
+   the overlay, window, title row and close button; dialogs that are not on
+   the component yet write the same classes by hand. */
 .modal-overlay {
     position: fixed;
     inset: 0;
@@ -4344,22 +4342,40 @@ a.open-link-btn {
 }
 
 .modal-dialog {
-    background: #1e1e1e;
+    background: #1e1e2e;
     border: 1px solid #444;
     border-radius: 8px;
-    max-width: min(90vw, 420px);
-    width: 100%;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    width: min(90vw, 700px);
+    max-height: 80vh;
     display: flex;
     flex-direction: column;
-    max-height: 80vh;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+/* The component gives the window the keyboard focus when it opens; the
+   window is not a control, so it shows no focus ring. */
+.modal-dialog:focus {
+    outline: none;
+}
+/* Choose Microphone, Privacy Settings. */
+.modal-dialog.modal-narrow {
+    width: min(90vw, 480px);
+}
+/* These three set their size with max-width (the licence dialog here, the
+   other two beside their own rules). */
+.modal-dialog.cc-modal,
+.modal-dialog.species-map-dialog,
+.modal-dialog.surface-3d-dialog {
+    width: 100%;
+}
+.modal-dialog.cc-modal {
+    max-width: min(90vw, 420px);
 }
 
 .modal-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 18px 12px;
+    padding: 12px 16px;
     border-bottom: 1px solid #333;
     flex-shrink: 0;
 }
@@ -4372,6 +4388,7 @@ a.open-link-btn {
     align-items: center;
 }
 
+/* 28px square: 24px is the smallest click target the UI checks allow. */
 .modal-close {
     background: none;
     border: none;
@@ -4380,6 +4397,8 @@ a.open-link-btn {
     cursor: pointer;
     padding: 0 4px;
     line-height: 1;
+    min-width: 28px;
+    min-height: 28px;
 }
 
 .modal-close:hover {
@@ -7514,57 +7533,6 @@ button.toolbar-settings-btn {
     transform: translateX(100%);
 }
 
-/* ── XC Browser Modal ───────────────────────────────────────────── */
-
-.xc-modal-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-}
-
-.xc-modal {
-    background: #1e1e2e;
-    border: 1px solid #444;
-    border-radius: 8px;
-    width: min(90vw, 700px);
-    max-height: 80vh;
-    display: flex;
-    flex-direction: column;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
-}
-
-.xc-modal-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 16px;
-    border-bottom: 1px solid #333;
-}
-
-.xc-modal-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #e0e0e0;
-}
-
-.xc-modal-close {
-    background: none;
-    border: none;
-    color: #888;
-    font-size: 20px;
-    cursor: pointer;
-    padding: 0 4px;
-    line-height: 1;
-}
-
-.xc-modal-close:hover {
-    color: #fff;
-}
-
 /* ── Settings window (settings_modal.rs) ────────────────────────── */
 
 /* The window does not dim or cover the page, so the spectrogram, the
@@ -7590,10 +7558,6 @@ button.toolbar-settings-btn {
     border-color: #5a5a6a;
     box-shadow: 0 8px 40px rgba(0, 0, 0, 0.8);
 }
-/* The window takes the keyboard focus when it opens; it is not a control. */
-.settings-modal:focus {
-    outline: none;
-}
 /* The groups scroll under the title bar. */
 .settings-modal-body {
     overflow-y: auto;
@@ -7614,12 +7578,8 @@ button.toolbar-settings-btn {
     color: #999;
     padding: 2px 16px 4px;
 }
-/* 24px is the smallest click target the UI checks allow: the close button
-   (20px in the app's other windows), "HFR tutorial" and the selects. */
-.settings-modal .xc-modal-close {
-    min-width: 28px;
-    min-height: 28px;
-}
+/* 24px is the smallest click target the UI checks allow: "HFR tutorial" and
+   the selects. */
 .settings-modal .setting-button,
 .settings-modal .setting-select {
     min-height: 24px;
@@ -8924,11 +8884,6 @@ button.find-fav-toggle:hover {
     white-space: nowrap;
     display: inline-block;
     line-height: 24px;
-}
-
-.find-modal .xc-modal-close {
-    min-width: 28px;
-    min-height: 28px;
 }
 
 /* Recordings: one grid row per recording, recordist and licence on a second
@@ -11368,8 +11323,7 @@ button.canvas-overflow-action-btn.disabled {
 
 /* ── 3D spectrogram dialog ("View in 3D" in the selection menu) ───── */
 
-/* Wide and tall: the surface needs room to rotate, and the default
-   .modal-dialog width (420px) is sized for forms. */
+/* Wide and tall: the surface needs room to rotate. */
 .modal-dialog.surface-3d-dialog {
     max-width: min(96vw, 1100px);
     height: min(88vh, 760px);
@@ -13359,7 +13313,7 @@ body.hfr-nudge-on .hfr-switch {
 
 /* ── Map picker (src/components/map_pick.rs, js/map-pick.js) ──────────── */
 
-/* Above .xc-modal-overlay (1000), which the map opens from, and below the
+/* Above .modal-overlay (1000), which the map opens from, and below the
    zoom-out button (10000) and the tour hand (100000). */
 .map-pick-overlay {
     position: fixed;
