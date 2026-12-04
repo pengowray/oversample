@@ -55,7 +55,7 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::RealToComplex;
 
-use crate::dsp::fft::{hann_window, plan_fft_forward};
+use crate::dsp::fft::{centre_lead, delayed_copy, hann_window, plan_fft_forward};
 use crate::types::SpectrogramColumn;
 
 /// Long window length in samples, and the FFT length of the long size.
@@ -195,6 +195,38 @@ pub fn read_range(first: usize, count: usize, hop: usize, short: usize) -> (usiz
     let start = (first - pre) * hop;
     let len = (pre + count + margin) * hop + LONG;
     (start, len, pre)
+}
+
+/// Display columns `col_start .. col_start + col_count` of `samples` (a whole
+/// recording, or a live buffer whose earliest samples are not needed), the
+/// 2048 window centred on the middle of each column and the short windows on
+/// the same sample. These are [`compute_two_size_columns`] of the recording
+/// delayed by `centre_lead(LONG, hop)` samples (see `fft::delayed_copy`), so
+/// there are as many columns, [`total_columns`]`(samples.len(), hop)`.
+/// Only the samples the columns read are copied. `time_offset` is the start
+/// of the column, `c * hop / sample_rate`.
+pub fn compute_centred_two_size_columns(
+    samples: &[f32],
+    sample_rate: u32,
+    hop: usize,
+    short: usize,
+    col_start: usize,
+    col_count: usize,
+) -> Vec<SpectrogramColumn> {
+    let hop = hop.max(1);
+    let end = col_start
+        .saturating_add(col_count)
+        .min(total_columns(samples.len(), hop));
+    if col_start >= end {
+        return vec![];
+    }
+    let (start, len, pre) = read_range(col_start, end - col_start, hop, short);
+    let slice = delayed_copy(samples, centre_lead(LONG, hop), start, len);
+    let mut cols = compute_two_size_columns(&slice, sample_rate, hop, short, pre, end - col_start);
+    for (i, c) in cols.iter_mut().enumerate() {
+        c.time_offset = ((col_start + i) * hop) as f64 / sample_rate as f64;
+    }
+    cols
 }
 
 const FAST_LOG2_C0: f32 = 0.001_334_539_2;
