@@ -21,6 +21,14 @@ fn parse_colormap_pref(s: &str) -> Colormap {
 const FILE_BAT_LABEL: &str = "This recording only";
 const FILE_BAT_TIP: &str = "Sets a lowest bat frequency for this recording only, saved in its .batm file. Untick to use the Lowest bat frequency setting above again.";
 
+/// Tooltips of the three "Set HFR band from" checkboxes.
+const BAND_FROM_SELECTION_TIP: &str =
+    "A selection drawn on the spectrogram sets the HFR band to the selection's frequency range.";
+const BAND_FROM_ANNOTATION_TIP: &str =
+    "While an annotation is selected, the HFR band is the annotation's frequency range.";
+const BAND_FROM_BAT_BOOK_TIP: &str =
+    "While species are selected in the Bat book, the HFR band is their call frequency range.";
+
 /// Tooltip of the "Lowest bat frequency" setting.
 const LOWEST_BAT_TIP: &str = "Lowest frequency to look for bat calls. Default 16 kHz. Call detection, the Loudest-frequency line, ZC playback and HFR all use this value.\nLower it to find free-tailed bats near 11 kHz. Birds, insects and wind noise will also be picked up.";
 
@@ -368,9 +376,12 @@ pub fn SettingsModal() -> impl IntoView {
             </div>
 
             <div class="setting-group">
-                <div class="setting-group-title">"Selection"</div>
-                <label class="setting-row">
-                    <span class="setting-label">"Auto-band: Selection"</span>
+                // The title and each row read as one phrase: "Set HFR band
+                // from" + "Selection". The rows were "Auto-band: Selection"
+                // and so on under a group called "Selection".
+                <div class="setting-group-title">"Set HFR band from"</div>
+                <label class="setting-row" title=BAND_FROM_SELECTION_TIP>
+                    <span class="setting-label">"Selection"</span>
                     <input
                         type="checkbox"
                         class="setting-checkbox"
@@ -382,8 +393,8 @@ pub fn SettingsModal() -> impl IntoView {
                         }
                     />
                 </label>
-                <label class="setting-row">
-                    <span class="setting-label">"Auto-band: Annotation"</span>
+                <label class="setting-row" title=BAND_FROM_ANNOTATION_TIP>
+                    <span class="setting-label">"Annotation"</span>
                     <input
                         type="checkbox"
                         class="setting-checkbox"
@@ -395,8 +406,8 @@ pub fn SettingsModal() -> impl IntoView {
                         }
                     />
                 </label>
-                <label class="setting-row">
-                    <span class="setting-label">"Auto-band: Bat Book"</span>
+                <label class="setting-row" title=BAND_FROM_BAT_BOOK_TIP>
+                    <span class="setting-label">"Bat book"</span>
                     <input
                         type="checkbox"
                         class="setting-checkbox"

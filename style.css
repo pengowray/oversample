@@ -2038,7 +2038,7 @@ details.da-row > summary:focus-visible {
     color: #999;
     padding: 2px 16px 4px;
     line-height: 1.4;
-    /* A folder path in a note (Settings > Recordings) can be one long word. */
+    /* A folder path in a note (Settings > New recordings) can be one long word. */
     overflow-wrap: anywhere;
 }
 .drive-note.setting-error {
@@ -13297,7 +13297,7 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 1.4;
     padding-top: 2px;
 }
-/* Settings > Recordings: the path under its label, then the buttons. */
+/* Settings > New recordings: the path under its label, then the buttons. */
 .folder-path {
     font-size: 12px;
     color: #ccc;

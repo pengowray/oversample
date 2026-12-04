@@ -1,4 +1,4 @@
-//! The "Folder for new recordings" setting (`crate::save_folder`) and opening
+//! The folder for new recordings (`crate::save_folder`; Settings > New recordings) and opening
 //! a file's folder in the system file manager.
 //!
 //! No command takes a folder to save in from the webview: a folder is only

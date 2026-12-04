@@ -212,8 +212,12 @@ test.describe("Settings window", () => {
 
     await gear.click();
     await expect(win.locator(".xc-modal-title")).toHaveText("Settings");
-    for (const title of ["Playback", "Bats", "Selection", "Display"]) {
+    for (const title of ["Display", "Playback", "Bats", "Set HFR band from"]) {
       await expect(win.locator(".setting-group-title", { hasText: new RegExp(`^${title}$`) })).toBeVisible();
+    }
+    // The three rows under "Set HFR band from".
+    for (const row of ["Selection", "Annotation", "Bat book"]) {
+      await expect(win.getByLabel(row, { exact: true })).toBeVisible();
     }
     await win.getByRole("button", { name: "Close" }).click();
     await expect(win).toHaveCount(0);
