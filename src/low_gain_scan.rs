@@ -200,15 +200,35 @@ async fn scan(
         "low-gain scan: steps read in {read_secs:.1} s, longest step measurement {longest_detect:.0} ms"
     );
 
-    // Pass 2: the stretches of the channels with two steps.
+    // Pass 2: the stretches of the channels with two steps, and of the
+    // channels with one step that is a two-step channel's smaller step,
+    // using that channel's steps. Pass 1 kept only part of each channel, so
+    // a channel whose low-gain stretches were too short to show a second
+    // step there is still checked in full.
+    let two_steps = grids
+        .iter()
+        .find_map(|g| match (g.verdict, g.fine, g.coarse) {
+            (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => {
+                Some((fine.step, coarse.step))
+            }
+            _ => None,
+        });
     let mut scanners: Vec<(usize, LowGainScanner)> = grids
         .iter()
         .enumerate()
-        .filter_map(|(c, g)| match (g.verdict, g.fine, g.coarse) {
-            (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => {
-                Some((c, LowGainScanner::new(rate, fine.step, coarse.step)))
-            }
-            _ => None,
+        .filter_map(|(c, g)| {
+            let (fine, coarse) = match (g.verdict, g.fine, g.coarse) {
+                (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => (fine.step, coarse.step),
+                (FloatGridVerdict::OneStep, Some(fine), _) => {
+                    let (f, coarse) = two_steps?;
+                    if (fine.step / f - 1.0).abs() >= 1e-3 {
+                        return None;
+                    }
+                    (fine.step, coarse)
+                }
+                _ => return None,
+            };
+            Some((c, LowGainScanner::new(rate, fine, coarse)))
         })
         .collect();
     let mut stretches: Vec<Option<Vec<(f64, f64)>>> = vec![None; grids.len()];

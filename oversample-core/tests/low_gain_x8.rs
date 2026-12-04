@@ -49,6 +49,9 @@ fn x8_low_gain_stretches() {
         &[],
     ];
     let expected = if secs(frames) < 60.0 { excerpt } else { whole };
+    // As in the app: a channel with one step is checked with channel 1's
+    // two steps.
+    let mut steps: Option<(f64, f64)> = None;
     for (ch, want) in expected.iter().enumerate() {
         let samples: Vec<f32> = all.iter().skip(ch).step_by(channels).copied().collect();
         let mut sampler = float_grid::StepSampler::new(samples.len() as u64);
@@ -63,7 +66,13 @@ fn x8_low_gain_stretches() {
         let found = match (grid.verdict, grid.fine, grid.coarse) {
             (FloatGridVerdict::TwoSteps, Some(f), Some(c)) => {
                 println!("  step ratio {:.3} dB", grid.step_ratio_db().unwrap());
+                steps = Some((f.step, c.step));
                 float_grid::find_low_gain(&samples, rate, f.step, c.step)
+            }
+            (FloatGridVerdict::OneStep, Some(f), _) => {
+                let (tf, tc) = steps.expect("channel 1 has two steps");
+                assert!((f.step / tf - 1.0).abs() < 1e-3);
+                float_grid::find_low_gain(&samples, rate, f.step, tc)
             }
             _ => Vec::new(),
         };

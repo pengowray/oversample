@@ -595,6 +595,30 @@ mod tests {
     }
 
     #[test]
+    fn step_sampler_finds_a_short_stretch_between_the_spread_blocks() {
+        // 60 s keeps every second block in the spread; block 17 (5.80 to
+        // 6.14 s) is not one of them, so only the loudest blocks hold the
+        // stretch. 0.1 s is found; 0.07 s is not (measured: `detect` then
+        // gives one step, on the loudest blocks alone too).
+        let c = coarse(10.0);
+        for len in [0.2, 0.1] {
+            let samples = recording(60.0, &[(5.85, 5.85 + len)], 0.3, c);
+            let mut sampler = StepSampler::new(samples.len() as u64);
+            assert!(sampler.keep_every > 1);
+            for piece in samples.chunks(1 << 19) {
+                sampler.push(piece);
+            }
+            let grid = sampler.detect();
+            assert_eq!(
+                grid.verdict,
+                super::super::FloatGridVerdict::TwoSteps,
+                "{len} s"
+            );
+            assert!((grid.coarse.unwrap().step / c - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn short_runs_are_dropped_and_short_gaps_joined() {
         use Window::*;
         let w = [

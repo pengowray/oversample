@@ -910,6 +910,9 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
     if !channels.iter().any(|c| c.stretches.is_some()) {
         return Vec::new();
     }
+    // From a channel with two steps: a channel with one step can still have
+    // stretches, found with the other channel's steps.
+    let ratio_db = channels.iter().find_map(|c| c.grid.step_ratio_db());
     let mut rows = Vec::new();
     for (i, channel) in channels.iter().enumerate() {
         let grid = &channel.grid;
@@ -929,6 +932,14 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
             data.push_str(&format!(", channel {} of {}", i + 1, channels.len()));
         }
         let row = match &channel.stretches {
+            // A channel with one step whose samples were all checked
+            // against the other channel's two steps.
+            Some(stretches)
+                if stretches.is_empty() && grid.verdict == FloatGridVerdict::OneStep =>
+            {
+                Row::new(label, "Not used")
+                    .note("All samples in this channel are from the high-gain ADC.")
+            }
             Some(stretches) if stretches.is_empty() => {
                 Row::new(label, "No stretches of 20 ms or longer")
             }
@@ -956,7 +967,7 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
                 } else {
                     times.join(", ")
                 };
-                let noise = match grid.step_ratio_db() {
+                let noise = match ratio_db {
                     Some(db) => format!(
                         "Background noise is up to {db:.0} dB higher in these stretches, \
                          mostly at high frequencies."
@@ -968,7 +979,7 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
                 let mut row = Row::new(label, value)
                     .tone(Tone::Warning)
                     .note(format!("{times}. {noise}"));
-                if let Some(db) = grid.step_ratio_db() {
+                if let Some(db) = ratio_db {
                     row = row.number("Gain difference between the ADCs", format!("{db:.1} dB"));
                 }
                 for (n, &(a, b)) in stretches.iter().take(LOW_GAIN_IN_NUMBERS).enumerate() {
@@ -981,21 +992,6 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
                     );
                 }
                 row
-            }
-            // Only when its step is a two-step channel's fine step: a clip
-            // cut from a loud passage can be all on the larger step.
-            None if grid.verdict == FloatGridVerdict::OneStep
-                && grid.fine.is_some_and(|f| {
-                    channels.iter().any(|c| {
-                        c.grid.verdict == FloatGridVerdict::TwoSteps
-                            && c.grid
-                                .fine
-                                .is_some_and(|t| (f.step / t.step - 1.0).abs() < 1e-3)
-                    })
-                }) =>
-            {
-                Row::new(label, "Not used")
-                    .note("All samples in this channel are from the high-gain ADC.")
             }
             None => continue,
         };
@@ -1349,7 +1345,7 @@ mod tests {
                     (100.0, 101.25),
                 ]),
             ),
-            channel(&one, None),
+            channel(&one, Some(Vec::new())),
             channel(&one_coarse, None),
         ];
         // The analysed first 30 s have one step on every channel: the rows
@@ -1404,6 +1400,22 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tone, Tone::Muted);
         assert_eq!(rows[0].value, "Analysing: 40% done");
+
+        // A channel with one step can have stretches found with the other
+        // channel's steps; the dB figure comes from that channel.
+        let found = [
+            channel(&two, Some(Vec::new())),
+            channel(&one, Some(vec![(1.0, 2.0)])),
+        ];
+        input.low_gain = LowGainInput::Done(&found);
+        let rows = low_gain_rows(&input);
+        assert_eq!(rows[0].value, "No stretches of 20 ms or longer");
+        assert_eq!(rows[1].value, "1 stretch, 1.0\u{a0}s in total");
+        assert!(rows[1]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("up to 10 dB higher"));
 
         // No channel with two steps: no rows.
         let plain = [channel(&one, None), channel(&one, None)];
