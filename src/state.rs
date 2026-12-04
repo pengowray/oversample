@@ -1068,12 +1068,13 @@ pub enum FftMode {
     AdaptiveM,
     /// Adaptive L: [2048, 2048, 2048, 1024, 512, 512, 256, 128]
     AdaptiveL,
-    /// Auto: every column made from a 512 and a 2048 FFT
-    /// (`oversample_core::dsp::two_size`), so tones, sweeps and clicks are
+    /// Two sizes: every column made from a 2048 FFT and a short one (512 at
+    /// the default zoom, smaller when zoomed in; see
+    /// `oversample_core::dsp::two_size`), so tones, sweeps and clicks are
     /// all sharp. Only the file tile path makes these columns; every other
     /// reader of `fft_for_lod` (live view, loading, 3D, overlays, Flow,
     /// loudest-frequency line) gets a plain 2048 FFT.
-    Auto,
+    TwoSize,
 }
 
 impl FftMode {
@@ -1093,13 +1094,13 @@ impl FftMode {
             FftMode::AdaptiveS => Self::ADAPTIVE_S[idx],
             FftMode::AdaptiveM => Self::ADAPTIVE_M[idx],
             FftMode::AdaptiveL => Self::ADAPTIVE_L[idx],
-            FftMode::Auto => oversample_core::dsp::two_size::LONG,
+            FftMode::TwoSize => oversample_core::dsp::two_size::LONG,
         }
     }
 
-    /// True for [`FftMode::Auto`], whose file tiles combine two FFT sizes.
+    /// True for [`FftMode::TwoSize`], whose file tiles combine two FFT sizes.
     pub fn is_two_size(&self) -> bool {
-        matches!(self, FftMode::Auto)
+        matches!(self, FftMode::TwoSize)
     }
 
     /// The maximum FFT size this mode will ever produce (across all LODs).
@@ -1111,7 +1112,7 @@ impl FftMode {
             FftMode::AdaptiveS => 1024,
             FftMode::AdaptiveM => 1024,
             FftMode::AdaptiveL => 2048,
-            FftMode::Auto => oversample_core::dsp::two_size::LONG,
+            FftMode::TwoSize => oversample_core::dsp::two_size::LONG,
         }
     }
 }
