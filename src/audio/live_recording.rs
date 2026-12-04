@@ -846,11 +846,15 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // view is Resonators, the columns are only resampled.
             //
             // The FFT columns' windows are centred on their columns
-            // (`fft::compute_centred_stft_columns`). The column count is the
-            // same as with windows starting at k * hop_size, so the newest
-            // column's window ends at least half a window less half a hop
-            // before the newest sample, and buffer trims (seconds of audio kept) never
-            // remove samples a new column reads. The Resonators view and its
+            // (`fft::compute_centred_stft_columns`). This loop counts whole
+            // frames (`total_possible_cols` below), not the display count
+            // that reaches the last sample (`fft::display_column_count`), so
+            // the newest column's window ends at least half a window less
+            // half a hop before the newest sample, no column is drawn before
+            // all its samples have arrived, and buffer trims (seconds of
+            // audio kept) never remove samples a new column reads. A stopped
+            // recording is drawn again from its file with the display count,
+            // to its end (`finalize_recording`). The Resonators view and its
             // FFT gates are not changed.
             let dual = state.spect.fft_mode().get_untracked().is_two_size()
                 && state.viewmode.main_view().get_untracked() != MainView::Resonators;
@@ -1560,11 +1564,7 @@ fn update_or_create_file(
         .fft_mode()
         .get_untracked()
         .fft_for_lod(tile_cache::LOD_BASELINE);
-    let placeholder_total_cols = if audio.samples.len() >= baseline_fft {
-        (audio.samples.len() - baseline_fft) / 512 + 1
-    } else {
-        0
-    };
+    let placeholder_total_cols = crate::dsp::fft::display_column_count(audio.samples.len(), 512);
     let placeholder_spec = SpectrogramData {
         columns: Vec::new().into(),
         total_columns: placeholder_total_cols,
@@ -2329,11 +2329,7 @@ async fn finalize_streaming_tauri_recording(
         .get_untracked()
         .fft_for_lod(tile_cache::LOD_BASELINE);
     let total_len = header.total_frames as usize;
-    let total_cols = if total_len >= fft_size {
-        (total_len - fft_size) / HOP_SIZE + 1
-    } else {
-        0
-    };
+    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     // Rename the live entry to match the on-disk filename, wire up the file
     // handle, and install the full-length (empty) spectrogram metadata so the
@@ -2480,11 +2476,7 @@ pub(crate) fn spawn_spectrogram_computation(
         const HOP_SIZE: usize = 512;
         const CHUNK_COLS: usize = 32;
 
-        let total_cols = if audio.samples.len() >= fft_size {
-            (audio.samples.len() - fft_size) / HOP_SIZE + 1
-        } else {
-            0
-        };
+        let total_cols = crate::dsp::fft::display_column_count(audio.samples.len(), HOP_SIZE);
 
         use crate::canvas::spectral_store;
         use crate::canvas::tile_cache::{self, TILE_COLS};

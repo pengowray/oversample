@@ -52,12 +52,18 @@ pub fn hann_window(size: usize) -> Vec<f32> {
 // `c * hop + hop / 2 - window / 2 .. c * hop + hop / 2 + window / 2`, with
 // zeros where that is before sample 0 or past the end of the recording.
 //
+// Column `c` exists for every `c` with `c * hop` before the end of the
+// recording: `display_column_count(len, hop)`, `ceil(len / hop)` columns, so
+// the picture reaches the last sample. The last columns' windows run past the
+// end and read zeros there.
+//
 // Put another way, display column `c` is frame `c` (the frame that starts at
 // `c * hop`, as `compute_stft_columns` takes them) of the recording delayed by
-// `centre_lead(window, hop)` samples, the delayed copy keeping the
-// recording's length. So the number of columns is the same as before, and
-// code that works on frames gets display columns when it is given the
-// delayed samples (`DelayedRead`, `delayed_copy`).
+// `centre_lead(window, hop)` samples, the delayed copy cut (or padded with
+// zeros) to `display_frames_len(len, window, hop)` samples, whose whole frames
+// are exactly the display columns. So code that works on frames gets display
+// columns when it is given the delayed samples (`DelayedRead`,
+// `delayed_copy`).
 
 /// Samples by which display column `c`'s window starts before `c * hop`:
 /// `window / 2 - hop / 2`. Negative when the hop is longer than the window.
@@ -73,8 +79,10 @@ pub fn centre_lead_resampled(window: usize, hop: usize, m: usize) -> isize {
     centre_lead(window, hop) * m.max(1) as isize
 }
 
-/// Columns a recording of `len` samples has at `hop` with a `window`-sample
-/// window: `(len - window) / hop + 1`, or 0 when it is shorter than a window.
+/// Whole frames a recording of `len` samples holds at `hop` with a
+/// `window`-sample window: `(len - window) / hop + 1`, or 0 when it is
+/// shorter than a window. The count [`compute_stft_columns`] gives. Display
+/// pictures have [`display_column_count`] columns instead.
 pub fn stft_column_count(len: usize, window: usize, hop: usize) -> usize {
     if len < window || hop == 0 {
         0
@@ -83,12 +91,53 @@ pub fn stft_column_count(len: usize, window: usize, hop: usize) -> usize {
     }
 }
 
-/// Samples `start .. start + len` of `samples` delayed by `lead`: sample `j`
-/// of the result is `samples[start + j - lead]`, or 0 where that is outside
-/// `samples`. The delayed copy keeps the length of `samples`, so the result
-/// stops at `samples.len() - start`.
-pub fn delayed_copy(samples: &[f32], lead: isize, start: usize, len: usize) -> Vec<f32> {
-    let n = len.min(samples.len().saturating_sub(start));
+/// Display columns of a recording of `len` samples at `hop`: one for every
+/// `c` with `c * hop < len`, so `ceil(len / hop)`, whatever the window.
+pub fn display_column_count(len: usize, hop: usize) -> usize {
+    if hop == 0 {
+        0
+    } else {
+        len.div_ceil(hop)
+    }
+}
+
+/// Length of the delayed recording (see the notes above) whose whole frames
+/// of `window` samples at `hop` are the [`display_column_count`] display
+/// columns: `(count - 1) * hop + window`, or 0 when there are none. Longer
+/// or shorter than `len` by less than a window.
+pub fn display_frames_len(len: usize, window: usize, hop: usize) -> usize {
+    match display_column_count(len, hop) {
+        0 => 0,
+        n => (n - 1) * hop + window,
+    }
+}
+
+/// [`display_frames_len`] in original samples for frames computed after
+/// display resampling keeps every `m`-th sample: `window` and `hop` are in
+/// resampled samples, and a display column is `hop * m` original samples.
+/// Resampling a delayed recording of this length gives
+/// `display_frames_len(.., window, hop)` resampled samples (the first of each
+/// `m` is kept).
+pub fn display_frames_len_resampled(len: usize, window: usize, hop: usize, m: usize) -> usize {
+    let m = m.max(1);
+    match display_column_count(len, hop * m) {
+        0 => 0,
+        n => ((n - 1) * hop + window - 1) * m + 1,
+    }
+}
+
+/// Samples `start .. start + len` of `samples` delayed by `lead` and cut to
+/// `end` samples: sample `j` of the result is `samples[start + j - lead]`, or
+/// 0 where that is outside `samples`. The result stops at `end - start`.
+/// Pass `display_frames_len(samples.len(), ..)` as `end` for display columns.
+pub fn delayed_copy(
+    samples: &[f32],
+    lead: isize,
+    start: usize,
+    len: usize,
+    end: usize,
+) -> Vec<f32> {
+    let n = len.min(end.saturating_sub(start));
     let mut out = vec![0.0f32; n];
     fill_frame(samples, start as isize - lead, &mut out);
     out
@@ -107,8 +156,9 @@ fn fill_frame(samples: &[f32], start: isize, out: &mut [f32]) {
 }
 
 /// How to read the recording for display samples `start .. start + len` of
-/// a recording of `total` samples delayed by `lead` (see [`delayed_copy`]),
-/// with `pad_before` and `pad_after` more recording samples around them for a
+/// a recording of `total` samples delayed by `lead` and cut to `end` samples
+/// (see [`delayed_copy`]; `end` is normally [`display_frames_len`]), with
+/// `pad_before` and `pad_after` more recording samples around them for a
 /// transform that needs to settle. The read starts on a multiple of `align`
 /// recording samples (counting the zeros before sample 0 as samples), so a
 /// transform that works in blocks (pitch shift) puts them on the same samples
@@ -127,18 +177,20 @@ pub struct DelayedRead {
     /// Where display sample `start` is in the assembled buffer.
     pub offset: usize,
     /// Display samples [`DelayedRead::extract`] returns: `len`, cut at the
-    /// end of the delayed recording, which keeps the length `total`.
+    /// end of the delayed recording, `end`.
     pub keep: usize,
     /// Samples in the recording.
     pub total: usize,
 }
 
 impl DelayedRead {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         start: usize,
         len: usize,
         lead: isize,
         total: usize,
+        end: usize,
         pad_before: usize,
         pad_after: usize,
         align: usize,
@@ -147,7 +199,7 @@ impl DelayedRead {
         let align = align.max(1) as i64;
         let buf_start = (first - pad_before as i64).div_euclid(align) * align;
         let offset = (first - buf_start) as usize;
-        let keep = len.min(total.saturating_sub(start));
+        let keep = len.min(end.saturating_sub(start));
         DelayedRead {
             buf_start,
             buf_len: offset + len + pad_after,
@@ -192,9 +244,10 @@ impl DelayedRead {
 
 /// Display columns `col_start .. col_start + col_count` of `samples` (a
 /// whole recording, sample 0 first), each window centred on the middle of
-/// its column as the notes above say. There are as many columns as
-/// [`compute_stft_columns`] gives, `stft_column_count(samples.len(), ..)`.
-/// `time_offset` is the start of the column, `c * hop / sample_rate`.
+/// its column as the notes above say. There are
+/// [`display_column_count`]`(samples.len(), hop_size)` of them, the last
+/// reaching the end of `samples`. `time_offset` is the start of the column,
+/// `c * hop / sample_rate`.
 pub fn compute_centred_stft_columns(
     samples: &[f32],
     sample_rate: u32,
@@ -203,7 +256,7 @@ pub fn compute_centred_stft_columns(
     col_start: usize,
     col_count: usize,
 ) -> Vec<SpectrogramColumn> {
-    let total_cols = stft_column_count(samples.len(), fft_size, hop_size);
+    let total_cols = display_column_count(samples.len(), hop_size);
     let col_end = col_start.saturating_add(col_count).min(total_cols);
     if col_start >= col_end {
         return vec![];

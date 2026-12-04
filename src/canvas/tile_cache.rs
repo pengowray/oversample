@@ -36,7 +36,10 @@
 use crate::audio::streaming_source;
 use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::spectrogram_renderer::{self, FlowAlgo, PreRendered};
-use crate::dsp::fft::{centre_lead, centre_lead_resampled, DelayedRead};
+use crate::dsp::fft::{
+    centre_lead, centre_lead_resampled, display_column_count, display_frames_len,
+    display_frames_len_resampled, DelayedRead,
+};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, PlaybackMode};
 use crate::viewport;
@@ -257,14 +260,12 @@ pub fn lod_ratio(lod: u8) -> f64 {
     BASELINE_HOP as f64 / LOD_CONFIGS[lod as usize].hop_size as f64
 }
 
-/// Tile count at a given LOD for a file with `total_samples` audio samples.
+/// Tile count at a given LOD for a file with `total_samples` audio samples:
+/// enough for every display column, one per hop up to the last sample
+/// (`fft::display_column_count`), whatever the FFT size.
 pub fn tile_count_for_samples(total_samples: usize, lod: u8) -> usize {
     let config = &LOD_CONFIGS[lod as usize];
-    if total_samples < config.fft_size {
-        return 0;
-    }
-    let total_cols = (total_samples - config.fft_size) / config.hop_size + 1;
-    total_cols.div_ceil(TILE_COLS)
+    display_column_count(total_samples, config.hop_size).div_ceil(TILE_COLS)
 }
 
 /// Map a tile index from one LOD to the corresponding tile at a lower (coarser) LOD.
@@ -728,7 +729,10 @@ fn toast_mp3_seek(state: AppState, mp3_seek: Option<bool>) {
 /// Display samples `start .. start + len` for columns whose windows are
 /// centred on them: the recording read `lead` samples earlier (see
 /// `fft::DelayedRead` and `fft::centre_lead`), less its offset `dc`, with
-/// zeros before sample 0 and past the end. Stops at the recording's length.
+/// zeros before sample 0 and past the end. Stops at `end` samples of the
+/// delayed recording: `fft::display_frames_len(total, window, hop)` gives
+/// frames up to the last display column, the one that holds the recording's
+/// last sample.
 pub(crate) async fn read_delayed(
     source: &dyn crate::audio::source::AudioSource,
     cv: crate::audio::source::ChannelView,
@@ -736,9 +740,10 @@ pub(crate) async fn read_delayed(
     start: usize,
     len: usize,
     lead: isize,
+    end: usize,
 ) -> Option<Vec<f32>> {
     let total = source.total_samples() as usize;
-    let plan = DelayedRead::new(start, len, lead, total, 0, 0, 1);
+    let plan = DelayedRead::new(start, len, lead, total, end, 0, 0, 1);
     let (first, n) = plan.source_range();
     let mut read = streaming_source::read_region_ready(source, cv, first, n).await?;
     display_dc::subtract_dc(&mut read, dc);
@@ -962,6 +967,11 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             tile_dec_hop
         };
         let lead = centre_lead_resampled(window, compute_dec_hop, decim_m);
+        // The delayed recording is cut where its last whole frame is the
+        // last display column, the one that holds the recording's last
+        // sample, so the picture reaches the end. Coarse levels pool a
+        // shorter last group of columns into one too.
+        let end = display_frames_len_resampled(total_samples, window, compute_dec_hop, decim_m);
         // Pad by XFORM_TILE_PAD so the shifter has settled before the
         // tile's actual samples begin. The read starts on a multiple of 256
         // recording samples (zeros before the recording count), which puts
@@ -980,6 +990,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             sample_len,
             lead,
             total_samples,
+            end,
             xform_pad,
             post_pad,
             align,
@@ -1625,7 +1636,8 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
             .fft_for_lod(LOD_BASELINE);
 
         // Read only the sample region needed for this tile, delayed so each
-        // window is centred on its column (see `fft::DelayedRead`).
+        // window is centred on its column (see `fft::DelayedRead`), up to the
+        // last display column.
         let sample_start = col_start * hop_size;
         let sample_len = TILE_COLS * hop_size + fft_size;
         let plan = DelayedRead::new(
@@ -1633,6 +1645,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
             sample_len,
             centre_lead(fft_size, hop_size),
             total_samples,
+            display_frames_len(total_samples, fft_size, hop_size),
             0,
             0,
             1,
@@ -1830,12 +1843,15 @@ pub fn schedule_flow_tile(
                 // so it is given samples one hop earlier: its column `c` is
                 // then display column `c` and the one before, as in the
                 // other Flow methods.
-                let lead = centre_lead(actual_fft, config_hop)
-                    + if algo == FlowAlgo::PhaseCoherence {
-                        config_hop as isize
-                    } else {
-                        0
-                    };
+                let earlier = if algo == FlowAlgo::PhaseCoherence {
+                    config_hop
+                } else {
+                    0
+                };
+                let lead = centre_lead(actual_fft, config_hop) + earlier as isize;
+                // Up to the last display column (one hop more for phase
+                // coherence, which reads one frame past its column).
+                let end = display_frames_len(total_samples, actual_fft, config_hop) + earlier;
 
                 let read = read_delayed(
                     audio.source.as_ref(),
@@ -1844,6 +1860,7 @@ pub fn schedule_flow_tile(
                     sample_start,
                     sample_len,
                     lead,
+                    end,
                 )
                 .await;
 
@@ -1896,6 +1913,7 @@ pub fn schedule_flow_tile(
                     start,
                     len,
                     centre_lead(crate::dsp::two_size::LONG, config_hop),
+                    display_frames_len(total_samples, crate::dsp::two_size::LONG, config_hop),
                 )
                 .await;
 
@@ -1951,6 +1969,7 @@ pub fn schedule_flow_tile(
                     region_sample_start,
                     region_sample_len,
                     centre_lead(actual_fft, config_hop),
+                    display_frames_len(total_samples, actual_fft, config_hop),
                 )
                 .await;
 
@@ -2189,6 +2208,7 @@ fn schedule_chroma_tile_fft(state: AppState, file_idx: usize, tile_idx: usize, k
                 sample_start,
                 sample_len,
                 centre_lead(fft_size, hop_size),
+                display_frames_len(audio.source.total_samples() as usize, fft_size, hop_size),
             )
             .await
             else {
@@ -2746,8 +2766,12 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
             .map(|f| f.audio.source.total_samples() as usize)
             .unwrap_or(0)
     });
-    let max_tiles = tile_count_for_samples(total_samples, lod);
-    if tile_idx >= max_tiles {
+    // Resonator columns end at the last whole hop (a column is the bank's
+    // state at the end of its hop), so the last partial hop has no column
+    // and a tile that would hold only that column stays unscheduled. An
+    // empty tile would ask for a redraw, which schedules it again.
+    let resonator_cols = total_samples / LOD_CONFIGS[lod as usize].hop_size;
+    if tile_idx * TILE_COLS >= resonator_cols {
         return;
     }
 

@@ -386,6 +386,7 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
             sample_start,
             sample_len,
             oversample_core::dsp::fft::centre_lead(actual_fft, config_hop),
+            oversample_core::dsp::fft::display_frames_len(total_samples, actual_fft, config_hop),
         )
         .await;
 
