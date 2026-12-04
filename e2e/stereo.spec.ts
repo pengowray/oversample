@@ -356,7 +356,7 @@ test.describe("recording", () => {
     await record.click();
     // The "Ready to record" dialog appears unless the browser just asked for
     // mic permission.
-    const confirm = page.locator('.xc-modal button:text-is("Record")').first();
+    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     await confirm.click({ timeout: 2_000 }).catch(() => {});
     await page.waitForTimeout(3_000);
     await record.click();

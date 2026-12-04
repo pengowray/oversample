@@ -1,5 +1,5 @@
 //! The folder for new recordings on the desktop (`crate::recording_folder`):
-//! the "Recordings" group in Settings, and its one-line form under "To file"
+//! the "New recordings" group in Settings, and its one-line form under "To file"
 //! in the Record menu.
 
 use crate::recording_folder::{self as rf, RecordingFolder};
@@ -13,7 +13,8 @@ fn unusable_note(chosen: &str) -> String {
 const MUSIC_MISSING_NOTE: &str =
     "Can't save to the Music folder, so new recordings are saved in Oversample's data folder.";
 
-/// Settings > Recordings (desktop only).
+/// Settings > New recordings (desktop only). Not called "Recordings": the
+/// admin group below it in Settings is "Recordings library".
 #[component]
 pub fn RecordingFolderSettings() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -38,9 +39,9 @@ pub fn RecordingFolderSettings() -> impl IntoView {
         .map(|(class, text)| view! { <div class=class>{text}</div> });
         Some(view! {
             <div class="setting-group" data-testid="recording-folder-settings">
-                <div class="setting-group-title">"Recordings"</div>
+                <div class="setting-group-title">"New recordings"</div>
                 <div class="setting-row">
-                    <span class="setting-label">"Folder for new recordings"</span>
+                    <span class="setting-label">"Folder"</span>
                 </div>
                 <div class="folder-path path-text" title=f.path.clone()>{rf::path_view(&f.path)}</div>
                 {note}

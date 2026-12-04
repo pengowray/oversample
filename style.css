@@ -101,29 +101,6 @@ html, body {
     color: #ddd !important;
 }
 
-.sidebar-settings-btn {
-    flex: 0 0 36px;
-    font-size: 16px;
-    padding: 0;
-    color: #777;
-    background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: color 0.15s;
-}
-
-.sidebar-settings-btn:hover {
-    color: #ddd;
-}
-
-.sidebar.collapsed .sidebar-settings-btn {
-    display: none;
-}
-
 .setting-checkbox {
     accent-color: #4a8;
     cursor: pointer;
@@ -1367,11 +1344,6 @@ details.da-row > summary:focus-visible {
     padding: 4px 8px;
 }
 
-.species-map-actions .modal-close {
-    min-width: 24px;
-    min-height: 24px;
-}
-
 /* The map takes what the header and notes leave, up to 640 px: on a phone
    the notes wrap to several lines and the dialog is capped at 94vh, so the
    map shrinks rather than pushing the notes off the bottom. */
@@ -2061,7 +2033,7 @@ details.da-row > summary:focus-visible {
     color: #999;
     padding: 2px 16px 4px;
     line-height: 1.4;
-    /* A folder path in a note (Settings > Recordings) can be one long word. */
+    /* A folder path in a note (Settings > New recordings) can be one long word. */
     overflow-wrap: anywhere;
 }
 .drive-note.setting-error {
@@ -4354,8 +4326,11 @@ a.open-link-btn {
     color: #fff;
 }
 
-/* ── Reusable modal ────────────────────────────────────────────────── */
+/* ── Modal (components/modal.rs) ───────────────────────────────────── */
 
+/* One set of classes for every dialog window. The Modal component draws
+   the overlay, window, title row and close button; dialogs that are not on
+   the component yet write the same classes by hand. */
 .modal-overlay {
     position: fixed;
     inset: 0;
@@ -4367,22 +4342,40 @@ a.open-link-btn {
 }
 
 .modal-dialog {
-    background: #1e1e1e;
+    background: #1e1e2e;
     border: 1px solid #444;
     border-radius: 8px;
-    max-width: min(90vw, 420px);
-    width: 100%;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    width: min(90vw, 700px);
+    max-height: 80vh;
     display: flex;
     flex-direction: column;
-    max-height: 80vh;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+/* The component gives the window the keyboard focus when it opens; the
+   window is not a control, so it shows no focus ring. */
+.modal-dialog:focus {
+    outline: none;
+}
+/* Choose Microphone, Privacy Settings. */
+.modal-dialog.modal-narrow {
+    width: min(90vw, 480px);
+}
+/* These three set their size with max-width (the licence dialog here, the
+   other two beside their own rules). */
+.modal-dialog.cc-modal,
+.modal-dialog.species-map-dialog,
+.modal-dialog.surface-3d-dialog {
+    width: 100%;
+}
+.modal-dialog.cc-modal {
+    max-width: min(90vw, 420px);
 }
 
 .modal-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 18px 12px;
+    padding: 12px 16px;
     border-bottom: 1px solid #333;
     flex-shrink: 0;
 }
@@ -4395,6 +4388,7 @@ a.open-link-btn {
     align-items: center;
 }
 
+/* 28px square: 24px is the smallest click target the UI checks allow. */
 .modal-close {
     background: none;
     border: none;
@@ -4403,6 +4397,8 @@ a.open-link-btn {
     cursor: pointer;
     padding: 0 4px;
     line-height: 1;
+    min-width: 28px;
+    min-height: 28px;
 }
 
 .modal-close:hover {
@@ -6963,7 +6959,8 @@ a.open-link-btn {
     position: relative;
 }
 
-button.toolbar-overflow-btn {
+button.toolbar-overflow-btn,
+button.toolbar-settings-btn {
     width: 28px;
     height: 28px;
     background: #1a1a1a;
@@ -6979,10 +6976,35 @@ button.toolbar-overflow-btn {
     letter-spacing: 2px;
 }
 
-.toolbar-overflow-btn:hover {
+.toolbar-overflow-btn:hover,
+.toolbar-settings-btn:hover {
     color: #bbb;
     background: #252525;
     border-color: #444;
+}
+
+/* The gear that opens Settings, beside the "…" button and the same size. */
+button.toolbar-settings-btn {
+    color: #aaa;
+    font-size: 15px;
+    letter-spacing: 0;
+}
+/* Phones: no gear button, so the file name and its badges keep their width
+   (e2e/badges.spec.ts). Settings is the last item of the "…" menu there,
+   with its name, which a phone has no tooltip to show. */
+.toolbar-overflow-menu .toolbar-overflow-phone-only {
+    display: none;
+}
+@media (max-width: 480px) {
+    button.toolbar-settings-btn {
+        display: none;
+    }
+    button.toolbar-overflow-item.toolbar-overflow-phone-only {
+        display: flex;
+    }
+    div.toolbar-overflow-separator.toolbar-overflow-phone-only {
+        display: block;
+    }
 }
 
 /* Toolbar buttons that open the Files and Info sidebars. Each has its name
@@ -7530,90 +7552,36 @@ button.toolbar-overflow-btn {
     transform: translateX(100%);
 }
 
-/* ── XC Browser Modal ───────────────────────────────────────────── */
-
-.xc-modal-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-}
-
-.xc-modal {
-    background: #1e1e2e;
-    border: 1px solid #444;
-    border-radius: 8px;
-    width: min(90vw, 700px);
-    max-height: 80vh;
-    display: flex;
-    flex-direction: column;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
-}
-
-.xc-modal-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 16px;
-    border-bottom: 1px solid #333;
-}
-
-.xc-modal-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #e0e0e0;
-}
-
-.xc-modal-close {
-    background: none;
-    border: none;
-    color: #888;
-    font-size: 20px;
-    cursor: pointer;
-    padding: 0 4px;
-    line-height: 1;
-}
-
-.xc-modal-close:hover {
-    color: #fff;
-}
-
 /* ── Settings window (settings_modal.rs) ────────────────────────── */
 
-/* The window's top edge is at a fixed height instead of the window being
-   centred, so its title and close button stay where they are when a group
-   gets taller (Google Drive after sign-in, Bats when "This recording only"
-   is ticked). */
+/* The window does not dim or cover the page, so the spectrogram, the
+   frequency flags and the status bar can be watched while a Display setting
+   is changed. The overlay is clear and still takes every click outside the
+   window: a click there closes Settings and does not reach the page. */
 .settings-overlay {
+    background: none;
+    /* At the right, under the toolbar: the frequency axis and its flags are
+       at the left of the spectrogram. */
     align-items: flex-start;
-    padding-top: 8vh;
+    justify-content: flex-end;
+    padding: calc(var(--toolbar-h, 44px) + 8px) 8px 8px;
 }
 .settings-modal {
-    /* Wide enough for the longest label ("Suggest HFR when playing or
-       listening 1:1") on one line in a column. */
-    width: min(94vw, 720px);
-    max-height: 84vh;
+    /* Wide enough for "Suggest Gain when playback is very quiet" and its
+       checkbox on one line. */
+    width: 380px;
+    max-width: calc(100vw - 16px);
+    max-height: 100%;
+    /* The page behind is not dimmed, so the edge and shadow are stronger
+       than the other windows'. */
+    border-color: #5a5a6a;
+    box-shadow: 0 8px 40px rgba(0, 0, 0, 0.8);
 }
-/* The window takes the keyboard focus when it opens; it is not a control. */
-.settings-modal:focus {
-    outline: none;
-}
-/* Two columns of groups; the groups scroll under the title bar. */
+/* The groups scroll under the title bar. */
 .settings-modal-body {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
     overflow-y: auto;
     min-height: 0;
-    padding: 6px 8px 12px;
-}
-.settings-column {
-    min-width: 0;
-}
-.settings-column + .settings-column {
-    border-left: 1px solid #2a2a3a;
+    padding: 6px 0 12px;
 }
 .settings-modal .setting-group {
     padding: 6px 0 10px;
@@ -7629,12 +7597,8 @@ button.toolbar-overflow-btn {
     color: #999;
     padding: 2px 16px 4px;
 }
-/* 24px is the smallest click target the UI checks allow: the close button
-   (20px in the app's other windows), "HFR tutorial" and the selects. */
-.settings-modal .xc-modal-close {
-    min-width: 28px;
-    min-height: 28px;
-}
+/* 24px is the smallest click target the UI checks allow: "HFR tutorial" and
+   the selects. */
 .settings-modal .setting-button,
 .settings-modal .setting-select {
     min-height: 24px;
@@ -7643,25 +7607,25 @@ button.toolbar-overflow-btn {
 .settings-modal .privacy-settings-btn {
     margin-left: 4px;
 }
-/* Phone width: one column, nearly the whole screen, and taller rows for
-   fingers. */
+/* Phone width: the window is the bottom 46% of the screen, as wide as the
+   screen, so the overview and the top of the spectrogram stay in view above
+   it. 46% shows the whole Display group (the first one) on an 812px-tall
+   phone without scrolling. Rows are taller for fingers. */
 @media (max-width: 700px) {
-    /* Below the phone's status bar and above its gesture bar, as the
-       toolbar is (safe-area-inset). */
     .settings-overlay {
-        padding-top: calc(8px + env(safe-area-inset-top, 0px));
+        align-items: flex-end;
+        justify-content: center;
+        padding: 0;
     }
     .settings-modal {
-        width: calc(100vw - 16px);
-        max-height: calc(100vh - 16px);
-        max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-    }
-    .settings-modal-body {
-        grid-template-columns: 1fr;
-        padding: 6px 0 12px;
-    }
-    .settings-column + .settings-column {
-        border-left: none;
+        width: 100vw;
+        max-width: 100vw;
+        max-height: 46vh;
+        max-height: 46dvh;
+        border-radius: 10px 10px 0 0;
+        border-width: 1px 0 0;
+        /* Above the phone's gesture bar, as the bottom controls are. */
+        padding-bottom: env(safe-area-inset-bottom, 0px);
     }
     .settings-modal .setting-row {
         padding-top: 8px;
@@ -8939,11 +8903,6 @@ button.find-fav-toggle:hover {
     white-space: nowrap;
     display: inline-block;
     line-height: 24px;
-}
-
-.find-modal .xc-modal-close {
-    min-width: 28px;
-    min-height: 28px;
 }
 
 /* Recordings: one grid row per recording, recordist and licence on a second
@@ -11383,8 +11342,7 @@ button.canvas-overflow-action-btn.disabled {
 
 /* ── 3D spectrogram dialog ("View in 3D" in the selection menu) ───── */
 
-/* Wide and tall: the surface needs room to rotate, and the default
-   .modal-dialog width (420px) is sized for forms. */
+/* Wide and tall: the surface needs room to rotate. */
 .modal-dialog.surface-3d-dialog {
     max-width: min(96vw, 1100px);
     height: min(88vh, 760px);
@@ -13312,7 +13270,7 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 1.4;
     padding-top: 2px;
 }
-/* Settings > Recordings: the path under its label, then the buttons. */
+/* Settings > New recordings: the path under its label, then the buttons. */
 .folder-path {
     font-size: 12px;
     color: #ccc;
@@ -13374,7 +13332,7 @@ body.hfr-nudge-on .hfr-switch {
 
 /* ── Map picker (src/components/map_pick.rs, js/map-pick.js) ──────────── */
 
-/* Above .xc-modal-overlay (1000), which the map opens from, and below the
+/* Above .modal-overlay (1000), which the map opens from, and below the
    zoom-out button (10000) and the tour hand (100000). */
 .map-pick-overlay {
     position: fixed;

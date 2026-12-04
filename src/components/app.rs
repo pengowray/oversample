@@ -1149,19 +1149,10 @@ pub fn App() -> impl IntoView {
             if crate::page_zoom::handle_key(&ev) {
                 return;
             }
-            // While the Settings window is open, the shortcuts below do
-            // nothing, and Escape closes the window. This check comes before
-            // the one for a focused input, so Escape also works after a
-            // checkbox or select in the window was used. Privacy settings
-            // opens over the Settings window, so Escape closes it first.
-            if state_kb.dialogs.settings_open().get_untracked() {
-                if ev.key() == "Escape" {
-                    if state_kb.dialogs.privacy_settings().get_untracked() {
-                        state_kb.dialogs.privacy_settings().set(false);
-                    } else {
-                        state_kb.dialogs.settings_open().set(false);
-                    }
-                }
+            // While a Modal is open (Settings, Explore Xeno-canto, Choose
+            // Microphone, Privacy Settings) the shortcuts below do nothing.
+            // The Modal closes itself on Escape (components/modal.rs).
+            if crate::components::modal::any_open() {
                 return;
             }
             // Ignore if focus is on an input/select/textarea
@@ -1402,10 +1393,6 @@ pub fn App() -> impl IntoView {
                 }
                 if state_kb.dialogs.find_recordings_open().get_untracked() {
                     state_kb.dialogs.find_recordings_open().set(false);
-                    return;
-                }
-                if state_kb.dialogs.xc_browser_open().get_untracked() {
-                    state_kb.dialogs.xc_browser_open().set(false);
                     return;
                 }
                 if state_kb.dialogs.wiki_browser_open().get_untracked() {
@@ -2166,10 +2153,10 @@ fn MainArea() -> impl IntoView {
 
             // Mic chooser modal (position:fixed, shown when show_mic_chooser is true)
             {move || state.mic.show_chooser().get().then(|| view! {
-                <crate::components::file_sidebar::mic_chooser::MicChooserModal />
+                <crate::components::mic_chooser::MicChooserModal />
             })}
 
-            // Settings window. Before the privacy modal, which opens from it
+            // Settings window. Before Privacy Settings, which opens from it
             // and has the same z-index: the later element is drawn on top.
             {move || state.dialogs.settings_open().get().then(|| view! {
                 <crate::components::settings_modal::SettingsModal />
@@ -2177,7 +2164,7 @@ fn MainArea() -> impl IntoView {
 
             // Privacy settings modal
             {move || state.dialogs.privacy_settings().get().then(|| view! {
-                <crate::components::file_sidebar::privacy_settings::PrivacySettingsModal />
+                <crate::components::privacy_settings::PrivacySettingsModal />
             })}
 
             // "Ready to record" modal
@@ -2192,8 +2179,8 @@ fn MainArea() -> impl IntoView {
                     crate::audio::microphone::cancel_record_start(&state);
                 };
                 view! {
-                    <div class="xc-modal-overlay" on:click=on_cancel>
-                        <div class="xc-modal" style="width: min(90vw, 340px); text-align: center;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                    <div class="modal-overlay" on:click=on_cancel>
+                        <div class="modal-dialog" style="width: min(90vw, 340px); text-align: center;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
                             <div style="padding: 24px 16px 8px;">
                                 <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">"Ready to record"</div>
                                 <div style="font-size: 13px; color: #aaa; margin-bottom: 16px;">
@@ -2222,8 +2209,8 @@ fn MainArea() -> impl IntoView {
                     dismiss_background_hint(&state);
                 };
                 view! {
-                    <div class="xc-modal-overlay" on:click=move |_: web_sys::MouseEvent| dismiss_background_hint(&state)>
-                        <div class="xc-modal" style="width: min(92vw, 380px);" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                    <div class="modal-overlay" on:click=move |_: web_sys::MouseEvent| dismiss_background_hint(&state)>
+                        <div class="modal-dialog" style="width: min(92vw, 380px);" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
                             <div style="padding: 20px 18px 8px;">
                                 <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">"Background audio was interrupted"</div>
                                 <div style="font-size: 13px; color: #bbb; line-height: 1.5;">
@@ -2243,8 +2230,8 @@ fn MainArea() -> impl IntoView {
             // before the OS POST_NOTIFICATIONS prompt so the user understands why).
             {move || state.dialogs.notif_rationale().get().then(|| {
                 view! {
-                    <div class="xc-modal-overlay" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, false)>
-                        <div class="xc-modal" style="width: min(92vw, 380px);" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                    <div class="modal-overlay" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, false)>
+                        <div class="modal-dialog" style="width: min(92vw, 380px);" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
                             <div style="padding: 20px 18px 8px;">
                                 <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">"Allow notifications?"</div>
                                 <div style="font-size: 13px; color: #bbb; line-height: 1.5;">

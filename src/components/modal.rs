@@ -1,26 +1,140 @@
-// Modal CSS class convention (no component — Leptos 0.8 AnyView isn't Clone).
-//
-// Use the about-dialog pattern: conditional `{move || signal.get().then(|| view! { ... })}`.
-//
-// CSS classes for consistent modals:
-//   .modal-overlay   — fixed fullscreen backdrop, click-to-dismiss
-//   .modal-dialog    — centered container with dark bg, rounded corners
-//   .modal-header    — flex row: title + close button
-//   .modal-title     — header text
-//   .modal-close     — × button
-//   .modal-body      — scrollable content area
-//
-// Example:
-//   {move || show.get().then(|| view! {
-//       <div class="modal-overlay" on:click=move |_| show.set(false)>
-//           <div class="modal-dialog" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
-//               <div class="modal-header">
-//                   <span class="modal-title">"Title"</span>
-//                   <button class="modal-close" on:click=move |_| show.set(false)>{"\u{00D7}"}</button>
-//               </div>
-//               <div class="modal-body">
-//                   <p>"Content here"</p>
-//               </div>
-//           </div>
-//       </div>
-//   })}
+//! The app's dialog window: a backdrop, a title row with a close button, and
+//! one set of rules for closing. Settings, Explore Xeno-canto, Choose
+//! Microphone and Privacy Settings use it.
+//!
+//! A `Modal` closes (it calls `on_close`) on:
+//! - its close button;
+//! - Escape, also while one of its inputs has the focus. With two open, only
+//!   the one opened last closes;
+//! - a click on the backdrop. When the mouse button went down inside the
+//!   window (a slider drag, a text selection) and came up over the backdrop,
+//!   the window stays open.
+//!
+//! While a `Modal` is open the app's keyboard shortcuts do nothing
+//! ([`any_open`], checked in `app.rs`).
+//!
+//! CSS (style.css, "Modal"): `.modal-overlay`, `.modal-dialog`,
+//! `.modal-header`, `.modal-title`, `.modal-close`, and `.modal-body` for
+//! padded content that scrolls. Dialogs that do not use this component yet
+//! (Recordings library, Import from Wikipedia, the licence, species map and
+//! 3D dialogs) use the same classes.
+
+use leptos::prelude::*;
+use std::cell::{Cell, RefCell};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+thread_local! {
+    /// The open modals, in the order they opened. The last one is on top.
+    static OPEN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static NEXT_ID: Cell<u32> = const { Cell::new(0) };
+}
+
+/// True while at least one [`Modal`] is open.
+pub fn any_open() -> bool {
+    OPEN.with(|open| !open.borrow().is_empty())
+}
+
+/// A dialog window over the page.
+///
+/// - `title`: text of the title row, and the dialog's accessible name.
+/// - `on_close`: called for the close button, Escape and a backdrop click.
+///   It must hide the modal (unmount this component).
+/// - `class`: extra classes for the window, for its size.
+/// - `overlay_class`: extra classes for the backdrop, for where the window sits.
+#[component]
+pub fn Modal(
+    title: &'static str,
+    #[prop(into)] on_close: Callback<()>,
+    #[prop(optional)] class: &'static str,
+    #[prop(optional)] overlay_class: &'static str,
+    children: Children,
+) -> impl IntoView {
+    let id = NEXT_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1));
+        id
+    });
+    OPEN.with(|open| open.borrow_mut().push(id));
+
+    // Escape. The listener is on the window in the bubble phase, so a control
+    // inside the modal that uses Escape itself (the Xeno-canto search box
+    // clears its text) handles the key first and stops it there, and Escape
+    // works when the focus is outside the modal. Every open modal has this
+    // listener: only the top one acts, and it marks the event handled so the
+    // modal under it stays open.
+    let escape =
+        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+            if ev.key() != "Escape" || ev.default_prevented() {
+                return;
+            }
+            if OPEN.with(|open| open.borrow().last() == Some(&id)) {
+                ev.prevent_default();
+                on_close.run(());
+            }
+        });
+    let escape_fn: js_sys::Function = escape.as_ref().clone().unchecked_into();
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback("keydown", &escape_fn);
+    }
+    let escape = StoredValue::new_local(Some(escape));
+    on_cleanup(move || {
+        OPEN.with(|open| open.borrow_mut().retain(|&other| other != id));
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback("keydown", &escape_fn);
+        }
+        escape.try_update_value(|e| e.take());
+    });
+
+    // A click on the backdrop closes the modal only when the mouse button
+    // also went down on the backdrop. After a slider is dragged and let go
+    // outside the window, the browser sends the click to the backdrop.
+    let pressed_backdrop = StoredValue::new(false);
+    let on_backdrop = |ev: &web_sys::MouseEvent| ev.target() == ev.current_target();
+
+    // Keyboard focus moves into the window when it opens, so Tab goes to its
+    // controls first and not to the page under it. A control inside that
+    // already took the focus keeps it.
+    let window_ref = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move || {
+        let Some(el) = window_ref.get() else { return };
+        let active = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element());
+        if !active.is_some_and(|a| el.contains(Some(&a))) {
+            let _ = el.focus();
+        }
+    });
+
+    view! {
+        <div
+            class=format!("modal-overlay {overlay_class}")
+            on:mousedown=move |ev: web_sys::MouseEvent| pressed_backdrop.set_value(on_backdrop(&ev))
+            on:click=move |ev: web_sys::MouseEvent| {
+                if on_backdrop(&ev) && pressed_backdrop.get_value() {
+                    on_close.run(());
+                }
+            }
+        >
+            <div
+                class=format!("modal-dialog {class}")
+                role="dialog"
+                aria-modal="true"
+                aria-label=title
+                tabindex="-1"
+                node_ref=window_ref
+            >
+                <div class="modal-header">
+                    <span class="modal-title">{title}</span>
+                    <button
+                        class="modal-close"
+                        title="Close"
+                        aria-label="Close"
+                        on:click=move |_| on_close.run(())
+                    >{"\u{00D7}"}</button>
+                </div>
+                {children()}
+            </div>
+        </div>
+    }
+}

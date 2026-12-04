@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { closeSettings, openSettings, settingsWindow } from "./settings";
+import { closeSettings, moreActions, openSettings, settingsGear, settingsWindow } from "./settings";
 
 /**
  * UI behaviour tests. Each test deliberately exercises a single interaction
@@ -206,18 +206,18 @@ test.describe("Settings window", () => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
 
-    const gear = page.getByRole("button", { name: "Settings", exact: true });
-    const files = page.locator(".sidebar-header-label", { hasText: "Files" });
+    const gear = settingsGear(page);
     const win = settingsWindow(page);
-    await expect(files).toHaveClass(/active/);
     await expect(win).toHaveCount(0);
 
-    // The gear is not a tab: Files stays the active tab under the window.
     await gear.click();
-    await expect(win.locator(".xc-modal-title")).toHaveText("Settings");
-    await expect(files).toHaveClass(/active/);
-    for (const title of ["Playback", "Bats", "Selection", "Display"]) {
+    await expect(win.locator(".modal-title")).toHaveText("Settings");
+    for (const title of ["Display", "Playback", "Bats", "Set HFR band from"]) {
       await expect(win.locator(".setting-group-title", { hasText: new RegExp(`^${title}$`) })).toBeVisible();
+    }
+    // The three rows under "Set HFR band from".
+    for (const row of ["Selection", "Annotation", "Bat book"]) {
+      await expect(win.getByLabel(row, { exact: true })).toBeVisible();
     }
     await win.getByRole("button", { name: "Close" }).click();
     await expect(win).toHaveCount(0);
@@ -241,6 +241,59 @@ test.describe("Settings window", () => {
     await expect(win).toHaveCount(0);
   });
 
+  test("leaves the spectrogram in view and undimmed, and a click on the spectrogram only closes it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await openSettings(page);
+    const win = settingsWindow(page);
+
+    // At the right edge, under the toolbar, and not over the main view's left 800px.
+    const box = (await win.boundingBox())!;
+    const toolbar = (await page.locator(".toolbar").boundingBox())!;
+    expect(box.x + box.width).toBeGreaterThan(1440 - 20);
+    expect(box.x).toBeGreaterThan(1000);
+    expect(box.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    expect(box.y + box.height).toBeLessThanOrEqual(900);
+    // Nothing is drawn over the rest of the page.
+    const backdrop = await page.locator(".settings-overlay").evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(backdrop).toBe("rgba(0, 0, 0, 0)");
+
+    // Display is the first group.
+    await expect(win.locator(".setting-group-title").first()).toHaveText("Display");
+
+    // A click on the page closes Settings and does not reach what is under it:
+    // "+ Open files" would open a file chooser.
+    let choosers = 0;
+    page.on("filechooser", () => choosers++);
+    const open = (await page.getByText("+ Open files").boundingBox())!;
+    await page.mouse.click(open.x + open.width / 2, open.y + open.height / 2);
+    await expect(win).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(choosers).toBe(0);
+  });
+
+  test.describe("at phone width", () => {
+    test.use({ viewport: { width: 375, height: 812 } });
+    test("is the bottom half of the screen, with Display first", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+      await openSettings(page);
+      const win = settingsWindow(page);
+      const box = (await win.boundingBox())!;
+      expect(box.x).toBe(0);
+      expect(box.width).toBe(375);
+      expect(box.y).toBeGreaterThanOrEqual(812 * 0.5);
+      expect(Math.round(box.y + box.height)).toBe(812);
+      // Every row of the Display group is in view without scrolling.
+      await expect(win.locator(".setting-group-title").first()).toHaveText("Display");
+      const last = (await win.locator(".setting-row", { hasText: "Status bar" }).boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual(812);
+      await page.mouse.click(180, 150);
+      await expect(win).toHaveCount(0);
+    });
+  });
+
   test("a slider dragged out of the window and released there leaves it open", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
@@ -258,6 +311,52 @@ test.describe("Settings window", () => {
     await closeSettings(page);
     await openSettings(page);
     await expect(win.locator(".setting-range").first()).toHaveValue("8");
+  });
+});
+
+test.describe("Settings gear", () => {
+  test("is in the toolbar and opens Settings while the file sidebar is hidden", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.getByTitle("Hide sidebar").first().click();
+    await expect(page.locator(".sidebar:not(.right-sidebar):not(.collapsed)")).toHaveCount(0);
+    await settingsGear(page).click();
+    await expect(settingsWindow(page)).toBeVisible();
+  });
+
+  test("has the name Settings and sits between More actions and Info", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".toolbar").getByRole("button", { name: "Settings", exact: true })).toHaveCount(1);
+    await expect(settingsGear(page)).toHaveAttribute("title", "Settings");
+    const gear = (await settingsGear(page).boundingBox())!;
+    const more = (await moreActions(page).boundingBox())!;
+    const info = (await page.locator(".toolbar-sidebar-tab-right").boundingBox())!;
+    expect(more.x + more.width).toBeLessThanOrEqual(gear.x);
+    expect(gear.x + gear.width).toBeLessThanOrEqual(info.x);
+    expect(gear.width).toBeGreaterThanOrEqual(24);
+    expect(gear.height).toBeGreaterThanOrEqual(24);
+    // The "…" menu has no Settings item at this width.
+    await moreActions(page).click();
+    await expect(page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Settings" })).toHaveCount(0);
+  });
+
+  test.describe("at phone width", () => {
+    test.use({ viewport: { width: 375, height: 812 } });
+    test("Settings is in the More actions menu, and there is no gear button", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+      await expect(settingsGear(page)).toBeHidden();
+      await moreActions(page).click();
+      const item = page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Settings", exact: true });
+      const box = (await item.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(24);
+      expect(box.x + box.width).toBeLessThanOrEqual(375);
+      await item.click();
+      await expect(settingsWindow(page)).toBeVisible();
+      await expect(page.locator(".toolbar-overflow-menu")).toHaveCount(0);
+    });
   });
 });
 

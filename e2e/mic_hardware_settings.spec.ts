@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 /**
  * What the desktop app shows of a microphone's real hardware settings: the
- * depth line in Choose Microphone (src/components/file_sidebar/mic_chooser.rs)
+ * depth line in Choose Microphone (src/components/mic_chooser.rs)
  * and the rates in the mic menu's Max sample rate list
  * (MaxSampleRateSelect in src/components/bottom_toolbar.rs).
  *
@@ -134,14 +134,14 @@ function row(page: Page, name: string) {
 
 async function openChooser(page: Page) {
   await page.locator(".mic-combo-row button").first().click();
-  await expect(page.locator(".xc-modal-title", { hasText: "Choose Microphone" })).toBeVisible();
+  await expect(page.locator(".modal-title", { hasText: "Choose Microphone" })).toBeVisible();
   await expect(page.getByText("Loading devices")).toHaveCount(0);
 }
 
 async function choose(page: Page, name: string) {
   await openChooser(page);
   await row(page, name).click();
-  await expect(page.locator(".xc-modal-title", { hasText: "Choose Microphone" })).toHaveCount(0);
+  await expect(page.locator(".modal-title", { hasText: "Choose Microphone" })).toHaveCount(0);
 }
 
 function rateSelect(page: Page) {
