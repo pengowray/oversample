@@ -1,5 +1,6 @@
 import { test, expect, Page, Route } from "@playwright/test";
 import { MockDrive, mockServer } from "./drive_mock";
+import { closeSettings, openSettings as openSettingsWindow } from "./settings";
 
 /**
  * Find recordings, signed in as a site admin (the admin routes are stubbed): the
@@ -308,10 +309,11 @@ test.describe("the Admin tools setting", () => {
   async function openSettings(page: Page) {
     await page.locator(".xc-modal-close").click();
     await expect(page.locator(".find-modal")).toHaveCount(0);
-    await page.locator(".sidebar-settings-btn").click();
+    await openSettingsWindow(page);
   }
 
   async function openFind(page: Page) {
+    await closeSettings(page);
     await page.locator(".sidebar-tabs .sidebar-header-label", { hasText: "Files" }).click();
     await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
     await expect(page.locator(".find-modal")).toBeVisible();
@@ -367,7 +369,7 @@ test.describe("the Admin tools setting", () => {
       return json(route, { admin: false });
     });
     await page.goto("/");
-    await page.locator(".sidebar-settings-btn").click({ timeout: 30_000 });
+    await openSettingsWindow(page);
     await expect(page.locator(".drive-account")).toBeVisible();
     await expect.poll(() => asked).toBe(true);
     await page.waitForTimeout(500);

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { openSettings as openSettingsWindow } from "./settings";
 
 /**
  * The folder for new recordings and file paths, in the desktop app
@@ -158,15 +159,15 @@ async function hideSidebar(page: Page) {
 }
 
 async function openSettings(page: Page) {
-  await page.getByTitle("Settings", { exact: true }).click();
+  await openSettingsWindow(page);
   await expect(page.getByTestId("recording-folder-settings")).toBeVisible();
 }
 
-/** No element in `sel` is wider than its sidebar, and the page does not scroll sideways. */
+/** No element in `sel` is wider than its sidebar or the Settings window, and the page does not scroll sideways. */
 async function noOverflow(page: Page, sel: string) {
   const r = await page.evaluate((sel) => {
     const el = document.querySelector(sel) as HTMLElement;
-    const side = el.closest(".right-sidebar, .file-sidebar, .sidebar") as HTMLElement | null;
+    const side = el.closest(".right-sidebar, .file-sidebar, .sidebar, .settings-modal") as HTMLElement | null;
     return {
       el: el.getBoundingClientRect().right,
       side: side ? side.getBoundingClientRect().right : window.innerWidth,
@@ -306,7 +307,7 @@ test.describe("recording folder in the browser build", () => {
   test("shows no folder setting and no Path row", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-    await page.getByTitle("Settings", { exact: true }).click();
+    await openSettingsWindow(page);
     await expect(page.locator(".setting-group-title", { hasText: "Playback" })).toBeVisible();
     await expect(page.getByTestId("recording-folder-settings")).toHaveCount(0);
     await expect(page.getByTestId("info-path-row")).toHaveCount(0);

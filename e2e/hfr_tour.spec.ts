@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { closeSettings, openSettings, settingsWindow } from "./settings";
 
 /**
  * The "Playing 1:1" card and the HFR tutorial (src/components/hfr_tour.rs).
@@ -160,10 +161,11 @@ test.describe("HFR card and tutorial", () => {
     await expect(card).toContainText("Listening 1:1");
     // The tutorial ends on pressing Play, so it is unavailable while listening.
     await expect(card.getByRole("button", { name: "HFR tutorial" })).toHaveCount(0);
-    await page.getByTitle("Settings", { exact: true }).click();
+    await openSettings(page);
     const tutorial = page.locator(".setting-button", { hasText: "HFR tutorial" });
     await expect(tutorial).toBeDisabled();
     await expect(tutorial).toHaveAttribute("title", "Stop listening first");
+    await closeSettings(page);
 
     await card.getByRole("button", { name: "Turn on HFR" }).click();
     await expect(card).toHaveCount(0);
@@ -197,11 +199,19 @@ test.describe("HFR card and tutorial", () => {
     await page.waitForTimeout(500);
     await expect(page.locator(".hfr-nudge")).toHaveCount(0);
 
-    await page.getByTitle("Settings", { exact: true }).click();
+    await openSettings(page);
     const box = page.locator("#hfr-nudge-enabled");
     await expect(box).not.toBeChecked();
     await box.check();
     expect(await page.evaluate(() => localStorage.getItem("oversample_hfr_nudge_enabled"))).toBe("true");
+  });
+
+  test("HFR tutorial in Settings closes the Settings window and starts the tutorial", async ({ page }) => {
+    await openWav(page, 192_000);
+    await openSettings(page);
+    await settingsWindow(page).getByRole("button", { name: "HFR tutorial" }).click();
+    await expect(settingsWindow(page)).toHaveCount(0);
+    await expect(popoverTitle(page)).toHaveText("Turn on HFR", { timeout: 10_000 });
   });
 
   test("tutorial moves on as each step is done", async ({ page }) => {
@@ -249,6 +259,15 @@ test.describe("HFR card on a phone", () => {
     hasTouch: true,
     userAgent:
       "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+  });
+
+  test("HFR tutorial in Settings closes the Settings window and the sidebar, and starts the tutorial", async ({ page }) => {
+    await openWav(page, 192_000);
+    await openSettings(page);
+    await settingsWindow(page).getByRole("button", { name: "HFR tutorial" }).tap();
+    await expect(settingsWindow(page)).toHaveCount(0);
+    await expect(page.locator(".sidebar:not(.right-sidebar):not(.collapsed)")).toHaveCount(0);
+    await expect(popoverTitle(page)).toHaveText("Turn on HFR", { timeout: 10_000 });
   });
 
   test("HFR is on: card closes by itself after a tap on Turn on HFR", async ({ page }) => {

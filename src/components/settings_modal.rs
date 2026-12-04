@@ -25,7 +25,7 @@ const FILE_BAT_TIP: &str = "Sets a lowest bat frequency for this recording only,
 const LOWEST_BAT_TIP: &str = "Lowest frequency to look for bat calls. Default 16 kHz. Call detection, the Loudest-frequency line, ZC playback and HFR all use this value.\nLower it to find free-tailed bats near 11 kHz. Birds, insects and wind noise will also be picked up.";
 
 #[component]
-pub(super) fn ConfigPanel() -> impl IntoView {
+pub fn SettingsModal() -> impl IntoView {
     let state = expect_context::<AppState>();
 
     let on_follow_cursor = move |ev: web_sys::Event| {
@@ -65,9 +65,6 @@ pub(super) fn ConfigPanel() -> impl IntoView {
             .update(|n| *n = n.wrapping_add(1));
     };
 
-    let is_tauri = state.is_tauri;
-    let _ = is_tauri; // used in the view
-
     // The slider shows its value while dragging; the setting (and everything
     // that follows it) changes when it is released.
     let lowest_bat_khz = RwSignal::new(0.0f32);
@@ -80,13 +77,48 @@ pub(super) fn ConfigPanel() -> impl IntoView {
         }
     });
 
-    view! {
-        <div class="sidebar-panel">
-            // Recording settings moved to Record menu in bottom toolbar
+    let close = move || state.dialogs.settings_open().set(false);
+    // A click on the backdrop closes the window only when the mouse button
+    // also went down on the backdrop. When a slider is dragged and the button
+    // is let go outside the window, the browser sends a click to the
+    // backdrop, and that click must not close the window.
+    let pressed_backdrop = RwSignal::new(false);
+    let on_backdrop = |ev: &web_sys::MouseEvent| ev.target() == ev.current_target();
 
+    // Keyboard focus moves into the window when it opens, so Tab goes to its
+    // controls first and not to the page under it.
+    let window_ref = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move || {
+        if let Some(el) = window_ref.get() {
+            let _ = el.focus();
+        }
+    });
+
+    view! {
+        <div
+            class="xc-modal-overlay settings-overlay"
+            on:mousedown=move |ev: web_sys::MouseEvent| pressed_backdrop.set(on_backdrop(&ev))
+            on:click=move |ev: web_sys::MouseEvent| {
+                if on_backdrop(&ev) && pressed_backdrop.get_untracked() {
+                    close();
+                }
+            }
+        >
+        <div class="xc-modal settings-modal" role="dialog" aria-modal="true" aria-label="Settings"
+            tabindex="-1" node_ref=window_ref>
+        <div class="xc-modal-header">
+            <span class="xc-modal-title">"Settings"</span>
+            <button class="xc-modal-close" title="Close" aria-label="Close" on:click=move |_| close()>{"\u{00D7}"}</button>
+        </div>
+        // Two columns at desktop width, one below 700px (style.css). Each
+        // group has a fixed column, so a group that grows (Bats when "This
+        // recording only" is ticked, Google Drive after sign-in) never moves
+        // another group to the other column.
+        <div class="settings-modal-body">
+            <div class="settings-column">
             <div class="setting-group">
                 <div class="setting-group-title">"Playback"</div>
-                <div class="setting-row">
+                <label class="setting-row">
                     <span class="setting-label">"Follow cursor"</span>
                     <input
                         type="checkbox"
@@ -94,7 +126,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                         prop:checked=move || state.view.follow_cursor().get()
                         on:change=on_follow_cursor
                     />
-                </div>
+                </label>
                 <div class="setting-row">
                     <label class="setting-label wraps" for="gain-nudge-enabled">
                         {crate::components::gain_nudge::NUDGE_SETTING}
@@ -116,7 +148,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                 // Keep this one out of Bats, where it sat under "This
                 // recording only" and looked like part of it. The label
                 // wraps (see .setting-label.wraps) so the box can stay at
-                // the right edge in a narrow sidebar.
+                // the right edge in a narrow column.
                 <div class="setting-row">
                     <label class="setting-label wraps" for="hfr-nudge-enabled">
                         {crate::components::hfr_tour::NUDGE_SETTING}
@@ -138,7 +170,11 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                         class="setting-button"
                         disabled=move || !crate::components::hfr_tour::tour_available(state)
                         title=move || crate::components::hfr_tour::tour_unavailable_reason(state).unwrap_or("")
-                        on:click=move |_| crate::components::hfr_tour::start_tour(state)
+                        on:click=move |_| {
+                            // The tutorial points at controls under this window.
+                            close();
+                            crate::components::hfr_tour::start_tour(state);
+                        }
                     >{crate::components::hfr_tour::TOUR_NAME}</button>
                 </div>
             </div>
@@ -220,6 +256,51 @@ pub(super) fn ConfigPanel() -> impl IntoView {
             </div>
 
             <div class="setting-group">
+                <div class="setting-group-title">"Selection"</div>
+                <label class="setting-row">
+                    <span class="setting-label">"Auto-band: Selection"</span>
+                    <input
+                        type="checkbox"
+                        class="setting-checkbox"
+                        prop:checked=move || state.annotations.selection_auto_focus().get()
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let input: web_sys::HtmlInputElement = target.unchecked_into();
+                            state.annotations.selection_auto_focus().set(input.checked());
+                        }
+                    />
+                </label>
+                <label class="setting-row">
+                    <span class="setting-label">"Auto-band: Annotation"</span>
+                    <input
+                        type="checkbox"
+                        class="setting-checkbox"
+                        prop:checked=move || state.annotations.auto_focus().get()
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let input: web_sys::HtmlInputElement = target.unchecked_into();
+                            state.annotations.auto_focus().set(input.checked());
+                        }
+                    />
+                </label>
+                <label class="setting-row">
+                    <span class="setting-label">"Auto-band: Bat Book"</span>
+                    <input
+                        type="checkbox"
+                        class="setting-checkbox"
+                        prop:checked=move || state.bat_book.auto_focus().get()
+                        on:change=move |ev: web_sys::Event| {
+                            let target = ev.target().unwrap();
+                            let input: web_sys::HtmlInputElement = target.unchecked_into();
+                            state.bat_book.auto_focus().set(input.checked());
+                        }
+                    />
+                </label>
+            </div>
+            </div>
+
+            <div class="settings-column">
+            <div class="setting-group">
                 <div class="setting-group-title">"Display"</div>
                 <div class="setting-row">
                     <span class="setting-label">"Color scheme"</span>
@@ -275,7 +356,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                         <option value="flow" selected=move || state.chroma.colormap().get() == ChromaColormap::Flow>"Flow"</option>
                     </select>
                 </div>
-                <div class="setting-row">
+                <label class="setting-row">
                     <span class="setting-label">"Show clock time"</span>
                     <input
                         type="checkbox"
@@ -292,7 +373,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                                 .is_none()
                         }
                     />
-                </div>
+                </label>
                 <div class="setting-row">
                     <span class="setting-label">"Freq flags"</span>
                     <select
@@ -313,7 +394,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                         }).collect::<Vec<_>>()}
                     </select>
                 </div>
-                <div class="setting-row">
+                <label class="setting-row">
                     <span class="setting-label">"Status bar"</span>
                     <input
                         type="checkbox"
@@ -327,7 +408,7 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                             crate::settings::set_bool(crate::settings::keys::SHOW_STATUS_BAR, show);
                         }
                     />
-                </div>
+                </label>
             </div>
 
             // Desktop app only: Android saves recordings to shared storage,
@@ -390,50 +471,8 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                 }
             }}
 
-            <div class="setting-group">
-                <div class="setting-group-title">"Selection"</div>
-                <div class="setting-row">
-                    <span class="setting-label">"Auto-band: Selection"</span>
-                    <input
-                        type="checkbox"
-                        class="setting-checkbox"
-                        prop:checked=move || state.annotations.selection_auto_focus().get()
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let input: web_sys::HtmlInputElement = target.unchecked_into();
-                            state.annotations.selection_auto_focus().set(input.checked());
-                        }
-                    />
-                </div>
-                <div class="setting-row">
-                    <span class="setting-label">"Auto-band: Annotation"</span>
-                    <input
-                        type="checkbox"
-                        class="setting-checkbox"
-                        prop:checked=move || state.annotations.auto_focus().get()
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let input: web_sys::HtmlInputElement = target.unchecked_into();
-                            state.annotations.auto_focus().set(input.checked());
-                        }
-                    />
-                </div>
-                <div class="setting-row">
-                    <span class="setting-label">"Auto-band: Bat Book"</span>
-                    <input
-                        type="checkbox"
-                        class="setting-checkbox"
-                        prop:checked=move || state.bat_book.auto_focus().get()
-                        on:change=move |ev: web_sys::Event| {
-                            let target = ev.target().unwrap();
-                            let input: web_sys::HtmlInputElement = target.unchecked_into();
-                            state.bat_book.auto_focus().set(input.checked());
-                        }
-                    />
-                </div>
-            </div>
 
-            <super::drive_settings::DriveSettings />
+            <crate::components::drive_settings::DriveSettings />
 
             // Site admins only: off, Find recordings looks as it does for everyone
             // else (for demos and screenshots). Admin status comes from the Google
@@ -458,7 +497,9 @@ pub(super) fn ConfigPanel() -> impl IntoView {
                     </label>
                 </div>
             })}
-
+            </div>
+        </div>
+        </div>
         </div>
     }
 }

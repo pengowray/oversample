@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { closeSettings, openSettings, settingsWindow } from "./settings";
 
 /**
  * UI behaviour tests. Each test deliberately exercises a single interaction
@@ -200,27 +201,63 @@ test.describe("selection overflow menu", () => {
   });
 });
 
-test.describe("sidebar tabs", () => {
-  test("Settings tab toggles active class and switches panel", async ({ page }) => {
+test.describe("Settings window", () => {
+  test("the gear opens it, and the close button, Escape and a click outside close it", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
 
-    const settings = page.locator(".sidebar-settings-btn");
+    const gear = page.getByRole("button", { name: "Settings", exact: true });
     const files = page.locator(".sidebar-header-label", { hasText: "Files" });
-
-    // Files starts active.
+    const win = settingsWindow(page);
     await expect(files).toHaveClass(/active/);
-    await expect(settings).not.toHaveClass(/active/);
+    await expect(win).toHaveCount(0);
 
-    // Click Settings → it becomes active, Files loses active.
-    await settings.click();
-    await expect(settings).toHaveClass(/active/);
-    await expect(files).not.toHaveClass(/active/);
-
-    // Click Settings again → goes back to Files (mod.rs:155-161 behaviour).
-    await settings.click();
+    // The gear is not a tab: Files stays the active tab under the window.
+    await gear.click();
+    await expect(win.locator(".xc-modal-title")).toHaveText("Settings");
     await expect(files).toHaveClass(/active/);
-    await expect(settings).not.toHaveClass(/active/);
+    for (const title of ["Playback", "Bats", "Selection", "Display"]) {
+      await expect(win.locator(".setting-group-title", { hasText: new RegExp(`^${title}$`) })).toBeVisible();
+    }
+    await win.getByRole("button", { name: "Close" }).click();
+    await expect(win).toHaveCount(0);
+
+    // Escape closes it, also with the focus on one of its controls.
+    await gear.click();
+    await page.keyboard.press("Escape");
+    await expect(win).toHaveCount(0);
+    await gear.click();
+    const follow = win.getByLabel("Follow cursor");
+    const was = await follow.isChecked();
+    await follow.click();
+    expect(await follow.isChecked()).toBe(!was);
+    await page.keyboard.press("Escape");
+    await expect(win).toHaveCount(0);
+
+    // A click outside closes it.
+    await gear.click();
+    await expect(win).toBeVisible();
+    await page.mouse.click(5, 5);
+    await expect(win).toHaveCount(0);
+  });
+
+  test("a slider dragged out of the window and released there leaves it open", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await openSettings(page);
+    const win = settingsWindow(page);
+    const slider = win.locator(".setting-range").first();
+    const box = (await slider.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(5, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(win).toBeVisible();
+    // The slider went to its lowest value, 8 kHz, and the setting was saved.
+    await expect(slider).toHaveValue("8");
+    await closeSettings(page);
+    await openSettings(page);
+    await expect(win.locator(".setting-range").first()).toHaveValue("8");
   });
 });
 

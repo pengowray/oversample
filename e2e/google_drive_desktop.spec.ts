@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { EMAIL, MockDrive, desktopApp, mockServer, type Stub } from "./drive_mock";
+import { closeSettings, openSettings } from "./settings";
 
 /**
  * Google Drive copies in the desktop app (src/cloud/, provider "Desktop").
@@ -44,15 +45,8 @@ type Snap = { currentFile: string | null; scrollOffset: number; zoom: number; sa
 const snap = (page: Page): Promise<Snap> =>
   page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
 
-async function openSettings(page: Page) {
-  await page.locator(".toolbar").waitFor();
-  const show = page.locator('button[title="Show sidebar"]');
-  if (await show.isVisible()) await show.click();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page.locator(".setting-group-title").first()).toBeVisible();
-}
-
 async function openFileAndAnnotate(page: Page, name: string) {
+  await closeSettings(page);
   await page.locator(".sidebar-header-label", { hasText: "Files" }).click();
   await page
     .locator('input[type="file"][accept*=".wav"]')

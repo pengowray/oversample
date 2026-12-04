@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { ACCOUNT_ID, EMAIL, MockDrive, mockServer } from "./drive_mock";
+import { closeSettings, openSettings } from "./settings";
 
 /**
  * Google Drive copies of annotation files (src/cloud/, the "Google Drive"
@@ -50,6 +51,7 @@ const snap = (page: Page): Promise<Snap> =>
   page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
 
 async function open(page: Page, name: string, wav: Buffer) {
+  await closeSettings(page);
   // The file input is in the Files tab.
   await page.locator(".sidebar-header-label", { hasText: "Files" }).click();
   const files = page.locator(".file-item", { hasText: name });
@@ -63,6 +65,7 @@ async function open(page: Page, name: string, wav: Buffer) {
 }
 
 async function annotate(page: Page, t0: number, t1: number) {
+  await closeSettings(page);
   const before = (await snap(page)).regions.length;
   await page.locator(".tool-combo-btn").click();
   await page.locator(".layer-panel button", { hasText: "Selection" }).click();
@@ -82,11 +85,6 @@ async function annotate(page: Page, t0: number, t1: number) {
   await expect(page.locator(".annotation-inline-label-editor")).toBeVisible();
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await snap(page)).regions.length).toBe(before + 1);
-}
-
-async function openSettings(page: Page) {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page.locator(".setting-group-title").first()).toBeVisible();
 }
 
 /** Every saved annotation file in every store, by path from the storage root. */
@@ -331,6 +329,7 @@ test.describe("Google Drive copies", () => {
     expect((await snap(page)).regions).toHaveLength(1);
 
     // The line now shows the Drive copy.
+    await closeSettings(page);
     const show = page.locator('button[title="Show info panel"]');
     if (await show.isVisible()) await show.click();
     await page.locator(".sidebar-tab-dropdown").click();
@@ -533,6 +532,8 @@ test.describe("Google Drive copies", () => {
     await compareAll(page);
     await expect.poll(() => drive.uploads.length, { timeout: 20_000 }).toBe(2);
     expect(regionsIn(drive.uploads[1].content)).toBe(2);
+    await openSettings(page);
+    await expect(page.locator(".drive-settings")).toBeVisible();
     await expect(page.locator(".drive-settings")).not.toContainText("Can't find the Oversample folder");
   });
 
