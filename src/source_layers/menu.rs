@@ -23,7 +23,7 @@ pub fn status_text(status: Status) -> Option<String> {
             "Computing the view: {done} of {total} sections done"
         )),
         Status::ZoomedOut(seconds) => Some(format!(
-            "Zoom in to {}\u{a0}s or less to compute",
+            "Showing the middle of the view. Zoom in to {}\u{a0}s or less for all of it",
             seconds_down(seconds)
         )),
     }
@@ -31,7 +31,7 @@ pub fn status_text(status: Status) -> Option<String> {
 
 /// Seconds rounded down to two significant figures, so a view of the length
 /// shown is short enough: "1.2", "0.08", "11".
-fn seconds_down(seconds: f64) -> String {
+pub(super) fn seconds_down(seconds: f64) -> String {
     if seconds >= 10.0 {
         format!("{}", seconds.floor())
     } else if seconds >= 1.0 {

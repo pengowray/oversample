@@ -212,6 +212,32 @@ pub fn file_target(state: AppState) -> Option<Target> {
     })
 }
 
+/// The longest view, in seconds, whose tiles are all computed: a view of
+/// `MAX_TILES - 1` tiles' length touches at most `MAX_TILES` tiles, wherever
+/// it starts.
+pub fn longest_full_view(rate: f64) -> f64 {
+    (MAX_TILES as u64 - 1) as f64 * TILE_SAMPLES as f64 / rate
+}
+
+/// Why nothing is drawn although the switch is on, as a note for the user.
+/// `None` when the layers can be drawn. Reads without tracking.
+pub fn blocked_note(state: AppState) -> Option<&'static str> {
+    if state.mic.recording().get_untracked() || state.mic.listening().get_untracked() {
+        Some("Source layers are off while recording or listening")
+    } else if state.timeline.active().with_untracked(|t| t.is_some()) {
+        Some("Source layers are off in a timeline")
+    } else if state.display.transform().get_untracked()
+        || state.display.xform_enabled().get_untracked()
+        || state.display.decimate_effective().get_untracked() > 0
+    {
+        Some("Source layers are off while XForm is on")
+    } else if state.viewmode.main_view().get_untracked() != crate::state::MainView::Spectrogram {
+        Some("Source layers show in the Spec view only")
+    } else {
+        None
+    }
+}
+
 /// The tiles that cover samples `start..end`, from the middle outwards.
 pub fn tiles_for(start: f64, end: f64, total: u64) -> Vec<u64> {
     if total == 0 || end <= 0.0 {
@@ -418,20 +444,26 @@ pub fn install(state: AppState) {
         let visible = crate::viewport::visible_time(width, zoom, time_res);
         let rate = f64::from(t.rate);
         let tiles = tiles_for(scroll * rate, (scroll + visible) * rate, t.total);
-        if tiles.len() > MAX_TILES {
-            // A view of MAX_TILES - 1 tiles' length touches at most
-            // MAX_TILES tiles, wherever it starts.
-            let longest = (MAX_TILES as u64 - 1) as f64 * TILE_SAMPLES as f64 / rate;
-            set_status(state, Status::ZoomedOut(longest));
-            return;
-        }
+        // A longer view gets the tiles round its middle (`tiles_for` lists
+        // them from the middle outwards); the note drawn over the picture
+        // says how far to zoom in for all of it.
+        let mut tiles = tiles;
+        let partial = tiles.len() > MAX_TILES;
+        tiles.truncate(MAX_TILES);
         let missing: VecDeque<u64> = tiles
             .into_iter()
             .filter(|&k| !cache::contains(&cache::key(&t, k)))
             .collect();
         if missing.is_empty() {
             if RUNNERS.with(|r| r.get()) == 0 {
-                set_status(state, Status::Idle);
+                set_status(
+                    state,
+                    if partial {
+                        Status::ZoomedOut(longest_full_view(rate))
+                    } else {
+                        Status::Idle
+                    },
+                );
             }
             return;
         }

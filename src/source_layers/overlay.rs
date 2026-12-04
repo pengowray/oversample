@@ -240,6 +240,33 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
             canvas.set_height(h);
         }
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
+        // What the layers are doing, written over the picture, so it can be
+        // read without opening the View menu.
+        let note = if !on {
+            None
+        } else if t.is_none() {
+            super::blocked_note(state).map(str::to_string)
+        } else {
+            match sl.status().get() {
+                super::Status::Idle => None,
+                super::Status::Computing { done, total } => Some(format!(
+                    "Source layers: {done} of {total} sections done"
+                )),
+                super::Status::ZoomedOut(seconds) => Some(format!(
+                    "Source layers cover the middle of the view. Zoom in to {}\u{a0}s or less for all of it",
+                    super::menu::seconds_down(seconds)
+                )),
+                other => super::menu::status_text(other),
+            }
+        };
+        if let Some(note) = note {
+            ctx.set_font("12px sans-serif");
+            let tw = ctx.measure_text(&note).map(|m| m.width()).unwrap_or(0.0);
+            ctx.set_fill_style_str("rgba(0, 0, 0, 0.6)");
+            ctx.fill_rect(8.0, 8.0, tw + 12.0, 20.0);
+            ctx.set_fill_style_str("#fff");
+            let _ = ctx.fill_text(&note, 14.0, 22.0);
+        }
         let Some(t) = t else {
             return;
         };
