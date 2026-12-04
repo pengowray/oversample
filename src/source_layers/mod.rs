@@ -349,8 +349,22 @@ pub fn install(state: AppState) {
     let sl = state.source_layers;
     if is_local_dev() {
         spawn_local(async move {
-            let present = model_present().await;
-            let _ = sl.available().try_set(Some(present));
+            // A page that reloads at the end of a `trunk serve` rebuild can
+            // ask before the model file has been copied into place, so a
+            // missing file is looked for again every 5 s for 2 minutes.
+            for attempt in 0..24 {
+                if model_present().await {
+                    let _ = sl.available().try_set(Some(true));
+                    if crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false) {
+                        let _ = sl.enabled().try_set(true);
+                    }
+                    return;
+                }
+                if attempt == 0 {
+                    let _ = sl.available().try_set(Some(false));
+                }
+                crate::web_util::sleep_ms(5000).await;
+            }
         });
     } else {
         sl.available().set(Some(false));
@@ -360,6 +374,11 @@ pub fn install(state: AppState) {
     // tiles.
     Effect::new(move |was_on: Option<bool>| {
         let on = sl.enabled().get();
+        // The switch is remembered once the model has been found, so the
+        // start-up value (off) never overwrites the saved one.
+        if was_on.is_some() && was_on != Some(on) {
+            crate::settings::set_bool(crate::settings::keys::SOURCE_LAYERS_ON, on);
+        }
         if was_on == Some(true) && !on {
             stop();
             cache::clear();
