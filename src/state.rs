@@ -1068,7 +1068,7 @@ pub enum FftMode {
     AdaptiveM,
     /// Adaptive L: [2048, 2048, 2048, 1024, 512, 512, 256, 128]
     AdaptiveL,
-    /// Two sizes: every column made from a 2048 FFT and a short one (512 at
+    /// Dual FFT: every column made from a 2048 FFT and a short one (512 at
     /// the default zoom, smaller when zoomed in; see
     /// `oversample_core::dsp::two_size`), so tones, sweeps and clicks are
     /// all sharp. Only the file tile path makes these columns; every other
@@ -1084,6 +1084,8 @@ impl FftMode {
     const ADAPTIVE_S: [usize; 8] = [1024, 1024, 512, 512, 256, 128, 64, 32];
     const ADAPTIVE_M: [usize; 8] = [1024, 1024, 1024, 512, 512, 256, 128, 64];
     const ADAPTIVE_L: [usize; 8] = [2048, 2048, 2048, 1024, 512, 512, 256, 128];
+    /// The fixed sizes in the FFT Size list.
+    pub const SINGLE_SIZES: [usize; 9] = [32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
 
     /// The actual FFT size to use for a given LOD level (0–7).
     pub fn fft_for_lod(&self, lod: u8) -> usize {
@@ -1095,6 +1097,36 @@ impl FftMode {
             FftMode::AdaptiveM => Self::ADAPTIVE_M[idx],
             FftMode::AdaptiveL => Self::ADAPTIVE_L[idx],
             FftMode::TwoSize => oversample_core::dsp::two_size::LONG,
+        }
+    }
+
+    /// The name the mode is saved under (`settings::keys::FFT_MODE`), also
+    /// the value of its option in the FFT Size list.
+    pub fn key(&self) -> String {
+        match self {
+            FftMode::TwoSize => "dual".into(),
+            FftMode::AdaptiveXS => "ax".into(),
+            FftMode::AdaptiveS => "as".into(),
+            FftMode::AdaptiveM => "am".into(),
+            FftMode::AdaptiveL => "al".into(),
+            FftMode::Single(sz) => sz.to_string(),
+        }
+    }
+
+    /// The mode for a saved name or an option value. `None` for a name this
+    /// version does not know, or a size that is not in the FFT Size list.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "dual" => Some(FftMode::TwoSize),
+            "ax" => Some(FftMode::AdaptiveXS),
+            "as" => Some(FftMode::AdaptiveS),
+            "am" => Some(FftMode::AdaptiveM),
+            "al" => Some(FftMode::AdaptiveL),
+            _ => key
+                .parse::<usize>()
+                .ok()
+                .filter(|sz| Self::SINGLE_SIZES.contains(sz))
+                .map(FftMode::Single),
         }
     }
 
@@ -3177,7 +3209,9 @@ impl AppState {
                 gamma: 1.0,
                 gain_db: 0.0,
                 debug_tiles: false,
-                fft_mode: FftMode::AdaptiveM,
+                fft_mode: crate::settings::get_raw(crate::settings::keys::FFT_MODE)
+                    .and_then(|k| FftMode::from_key(&k))
+                    .unwrap_or(FftMode::AdaptiveM),
                 loudest_freq_line: false,
                 colormap_preference: Colormap::Viridis,
                 hfr_colormap_preference: Colormap::Inferno,

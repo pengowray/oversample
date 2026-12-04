@@ -1,4 +1,4 @@
-//! One spectrogram picture made from two FFT sizes (the "Two sizes" FFT size).
+//! One spectrogram picture made from two FFT sizes (the "Dual FFT" FFT size).
 //!
 //! A 2048-sample window shows flat tones sharply but smears clicks and steep
 //! sweeps along time; a short window does the opposite. The short window is

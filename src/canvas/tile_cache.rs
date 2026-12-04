@@ -760,7 +760,7 @@ pub fn tiles_ready(file_idx: usize, n_tiles: usize) -> usize {
 
 // ── Generic LOD tile scheduling ──────────────────────────────────────────────
 
-/// Columns a "Two sizes" tile computes on each side of its own, `step`
+/// Columns a "Dual FFT" tile computes on each side of its own, `step`
 /// original samples apart: at least `two_size::margin_cols(short, hop)` for
 /// the short size and hop the columns are computed with. With pitch-shift
 /// XForm the margin is also a whole number of 256-sample blocks, so the read
@@ -776,7 +776,7 @@ fn two_size_margin_cols(short: usize, hop: usize, step: usize, align_256: bool) 
         .unwrap_or(margin)
 }
 
-/// "Two sizes" makes its columns only in [`schedule_tile_lod`]. The
+/// "Dual FFT" makes its columns only in [`schedule_tile_lod`]. The
 /// baseline paths that copy plain columns from memory or the spectral store
 /// hand their tile to it instead. True when the tile was handed over.
 fn hand_two_size_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: usize) -> bool {
@@ -896,7 +896,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         let xform_mode = state.playback.mode().get_untracked();
         let needs_padding = xform_on && matches!(xform_mode, PlaybackMode::PitchShift);
 
-        // "Two sizes" averages each cell over the columns around it, so it
+        // "Dual FFT" averages each cell over the columns around it, so it
         // also reads columns before and after the tile (see
         // `two_size_margin_cols`). `two_pre_cols` is where the tile's own
         // columns start. The short size follows the level's hop before
@@ -1169,7 +1169,7 @@ pub fn schedule_all_tiles(state: AppState, file: LoadedFile, file_idx: usize) {
 }
 
 /// Render a baseline-LOD tile synchronously from the spectral column store.
-/// With FFT size "Two sizes" these are plain 2048 columns; the one caller (recording
+/// With FFT size "Dual FFT" these are plain 2048 columns; the one caller (recording
 /// finalize) clears them and schedules the tiles again when it is done.
 pub fn render_tile_from_store_sync(file_idx: usize, tile_idx: usize, expected_fft: usize) -> bool {
     use crate::canvas::spectral_store;

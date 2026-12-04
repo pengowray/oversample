@@ -578,27 +578,17 @@ pub fn MainViewButton() -> impl IntoView {
                             let target = ev.target().unwrap();
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
                             let val = select.value();
-                            let mode = match val.as_str() {
-                                "two" => FftMode::TwoSize,
-                                "ax" => FftMode::AdaptiveXS,
-                                "as" => FftMode::AdaptiveS,
-                                "am" => FftMode::AdaptiveM,
-                                "al" => FftMode::AdaptiveL,
-                                _ => {
-                                    if let Ok(v) = val.parse::<usize>() {
-                                        FftMode::Single(v)
-                                    } else {
-                                        return;
-                                    }
-                                }
+                            let Some(mode) = FftMode::from_key(&val) else {
+                                return;
                             };
+                            crate::settings::set_raw(crate::settings::keys::FFT_MODE, &mode.key());
                             state.spect.fft_mode().set(mode);
                         }
                     >
                         {move || {
                             let current = state.spect.fft_mode().get();
                             let options: [(&str, &str); 14] = [
-                                ("two", "Two sizes"),
+                                ("dual", "Dual FFT"),
                                 ("ax", "Adaptive XS"),
                                 ("as", "Adaptive S"),
                                 ("am", "Adaptive M"),
@@ -614,15 +604,7 @@ pub fn MainViewButton() -> impl IntoView {
                                 ("8192", "8192"),
                             ];
                             options.into_iter().map(|(value, label)| {
-                                let is_selected = match (value, current) {
-                                    ("two", FftMode::TwoSize) => true,
-                                    ("ax", FftMode::AdaptiveXS) => true,
-                                    ("as", FftMode::AdaptiveS) => true,
-                                    ("am", FftMode::AdaptiveM) => true,
-                                    ("al", FftMode::AdaptiveL) => true,
-                                    (v, FftMode::Single(sz)) => v.parse::<usize>().ok() == Some(sz),
-                                    _ => false,
-                                };
+                                let is_selected = current.key() == value;
                                 let v = value.to_string();
                                 let l = label.to_string();
                                 view! { <option value={v} selected=move || is_selected>{l}</option> }

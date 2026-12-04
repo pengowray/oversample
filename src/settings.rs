@@ -69,6 +69,8 @@ pub mod keys {
     /// The Export panel's MP4 "Annotations" choice: "none", "all" or
     /// "tag:<tag>".
     pub const EXPORT_VIDEO_ANNOTATIONS: &str = "oversample_export_video_annotations";
+    /// The spectrogram's FFT Size choice (`FftMode::key`).
+    pub const FFT_MODE: &str = "oversample_fft_mode";
     /// The View menu's "Source layers (beta)" switch, "true" or "false".
     pub const SOURCE_LAYERS_ON: &str = "oversample_source_layers_on";
     /// The Noise menu's Denoised copy Strength: "normal" or "heavy".
