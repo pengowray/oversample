@@ -3,8 +3,7 @@ use crate::audio::loader::{
     parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
 };
 use crate::audio::streaming_source::{
-    FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingMp3Source, StreamingOggSource,
-    StreamingWavSource,
+    FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingOggSource, StreamingWavSource,
 };
 use crate::dsp::fft::compute_preview;
 use crate::state::store_fields::*;
@@ -23,11 +22,29 @@ pub(super) enum SilenceCheck {
 /// Decoded size threshold for streaming (512 MB of f32 samples).
 const STREAMING_DECODED_THRESHOLD: u64 = 512 * 1024 * 1024;
 
+thread_local! {
+    /// A lower threshold set by the end-to-end tests, so they can stream a
+    /// file small enough to make in the test.
+    static TEST_THRESHOLD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stream files of at least `bytes` decoded (`None`: the normal 512 MB).
+/// For the end-to-end tests.
+pub(crate) fn set_test_streaming_threshold(bytes: Option<u64>) {
+    TEST_THRESHOLD.with(|t| t.set(bytes));
+}
+
+fn streaming_threshold() -> u64 {
+    TEST_THRESHOLD
+        .with(|t| t.get())
+        .unwrap_or(STREAMING_DECODED_THRESHOLD)
+}
+
 fn should_stream_from_decoded_size(
     decoded_bytes: u64,
     force_streaming: bool,
 ) -> Result<(), String> {
-    if force_streaming || decoded_bytes >= STREAMING_DECODED_THRESHOLD {
+    if force_streaming || decoded_bytes >= streaming_threshold() {
         Ok(())
     } else {
         Err(format!(
@@ -318,7 +335,7 @@ pub(super) async fn try_streaming_wav_handle(
         decoded_bytes as f64 / 1_048_576.0,
     );
 
-    if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
+    if force_streaming && decoded_bytes < streaming_threshold() {
         state.show_info_toast(format!(
             "Streaming file to keep total open files under control ({:.0} MB)",
             file_size as f64 / 1_000_000.0
@@ -584,7 +601,7 @@ pub(super) async fn try_streaming_flac_handle(
         decoded_bytes as f64 / 1_048_576.0,
     );
 
-    if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
+    if force_streaming && decoded_bytes < streaming_threshold() {
         state.show_info_toast(format!(
             "Streaming FLAC to keep total open files under control ({:.0} MB)",
             file_size as f64 / 1_000_000.0
@@ -915,7 +932,7 @@ pub(super) async fn try_streaming_mp3_handle(
         decoded_bytes as f64 / 1_048_576.0,
     );
 
-    if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
+    if force_streaming && decoded_bytes < streaming_threshold() {
         state.show_info_toast(format!(
             "Streaming MP3 to keep total open files under control ({:.0} MB)",
             file_size as f64 / 1_000_000.0
@@ -927,207 +944,88 @@ pub(super) async fn try_streaming_mp3_handle(
         ));
     }
 
-    // Decode first 30s by reading a generous initial chunk.
-    // MP3 at 320 kbps: 30s ≈ 1.2 MB. At lower bitrates even less.
-    // Read 48 MB to be safe for any bitrate.
-    use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
-    let head_target_frames = ((DEFAULT_ANALYSIS_WINDOW_SECS * header.sample_rate as f64) as u64)
-        .min(header.estimated_total_frames);
-    let initial_read_size = (48 * 1024 * 1024u64).min(file_size);
-    let initial_bytes = handle.read_range(0, initial_read_size).await?;
-
-    // Decode head using symphonia
-    use symphonia::core::codecs::audio::AudioDecoderOptions;
-    use symphonia::core::errors::Error as SymphoniaError;
-    use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-
-    let cursor = std::io::Cursor::new(initial_bytes);
-    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
-
-    let mut hint = Hint::new();
-    hint.with_extension("mp3");
-
-    let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|e| format!("MP3 probe error: {e}"))?;
-
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or("No audio track found in MP3")?;
-    let audio_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|cp| cp.audio())
-        .ok_or("MP3 missing audio codec parameters")?;
-
-    let sample_rate = audio_params.sample_rate.ok_or("MP3 missing sample rate")?;
-    let channels = audio_params
-        .channels
-        .as_ref()
-        .ok_or("MP3 missing channel info")?
-        .count();
-    let track_id = track.id;
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
-        .map_err(|e| format!("MP3 decoder error: {e}"))?;
-
-    let mut head_interleaved: Vec<f32> = Vec::new();
-    let mut head_frame_count: u64 = 0;
-    let mut frames_since_yield: u64 = 0;
-    let mut scratch: Vec<f32> = Vec::new();
-
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(_) => break,
-        };
-
-        if packet.track_id != track_id {
-            continue;
-        }
-
-        match decoder.decode(&packet) {
-            Ok(decoded) => {
-                decoded.copy_to_vec_interleaved(&mut scratch);
-                let n_frames = scratch.len() / channels;
-                head_interleaved.extend_from_slice(&scratch);
-                head_frame_count += n_frames as u64;
-                frames_since_yield += n_frames as u64;
-
-                // Yield periodically so the browser stays responsive during head decode
-                if frames_since_yield >= 65_536 {
-                    frames_since_yield = 0;
-                    crate::canvas::tile_cache::yield_to_browser().await;
-                }
-
-                if head_frame_count >= head_target_frames {
-                    break;
-                }
-            }
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(_) => break,
-        }
-    }
-
-    if head_frame_count == 0 {
-        return Err("No MP3 frames decoded".into());
-    }
-
-    // Truncate to exact head target
-    let actual_head_frames = head_frame_count.min(head_target_frames) as usize;
-    head_interleaved.truncate(actual_head_frames * channels);
-
-    let (head_mono, head_raw) = if channels == 1 {
-        (head_interleaved, None)
-    } else {
-        let mono: Vec<f32> = head_interleaved
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect();
-        (mono, Some(head_interleaved))
+    let source = Arc::new(crate::audio::streaming_mp3::open_mp3(&handle, file_size).await?);
+    let data_offset = header.data_offset;
+    let metadata = crate::types::FileMetadata {
+        file_size: file_size as usize,
+        format: crate::types::AudioFormat::Mp3,
+        bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
+        is_float: false,
+        guano: None,
+        data_offset: Some(data_offset),
+        data_size: Some(file_size.saturating_sub(data_offset)),
+        zc_data: None,
+        time_expansion: None,
+        wav: None,
     };
+    let head = source.head_mono();
+    push_chunked_file(state, handle, name, load_id, source, head, metadata).await;
+    Ok(())
+}
 
-    // Estimate byte cursor position after head decode
-    let ratio = head_frame_count as f64 / header.estimated_total_frames.max(1) as f64;
-    let estimated_byte_cursor = ((file_size as f64 * ratio) as u64).min(file_size);
+/// The silent or quiet-file note for a streamed file, and the peak of its
+/// first 30 s in dBFS, from the samples held in memory.
+fn head_silence_check(audio: &AudioData) -> (Option<SilenceCheck>, Option<f64>) {
+    use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
+    let scan = audio.source.read_region(
+        ChannelView::MonoMix,
+        0,
+        audio
+            .source
+            .total_samples()
+            .min((DEFAULT_ANALYSIS_WINDOW_SECS * audio.sample_rate as f64) as u64) as usize,
+    );
+    let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    if peak < 0.002 {
+        (Some(SilenceCheck::Silent), None)
+    } else if peak > 1e-10 {
+        let peak_db = 20.0 * (peak as f64).log10();
+        let auto_db = -3.0 - peak_db;
+        let sc = (auto_db > 30.0).then_some(SilenceCheck::HighGain(auto_db));
+        (sc, Some(peak_db))
+    } else {
+        (None, None)
+    }
+}
 
-    // Create StreamingMp3Source
-    let source = Arc::new(StreamingMp3Source::new(
-        handle.clone(),
-        &header,
-        head_mono.clone(),
-        head_raw,
-        file_size,
-        estimated_byte_cursor,
-        head_frame_count,
-    ));
-
-    let total_frames = header.estimated_total_frames;
-    let duration_secs = total_frames as f64 / sample_rate as f64;
-
-    let samples = Arc::new(head_mono);
-
+/// Add a streamed file whose source decodes any chunk when it is read (MP3,
+/// Ogg, FLAC), select it, and load what the first view shows. There is no
+/// decode in the background: the level pass, tiles, overview and playback
+/// load the chunks they read.
+async fn push_chunked_file(
+    state: AppState,
+    handle: FileHandle,
+    name: &str,
+    load_id: u64,
+    source: Arc<dyn crate::audio::source::AudioSource>,
+    head_mono: Arc<Vec<f32>>,
+    metadata: crate::types::FileMetadata,
+) {
+    let sample_rate = source.sample_rate();
+    let total_frames = source.total_samples();
     let audio = AudioData {
-        samples,
+        samples: head_mono,
         source: source.clone(),
         sample_rate,
-        channels: channels as u32,
-        duration_secs,
-        metadata: crate::types::FileMetadata {
-            file_size: file_size as usize,
-            format: crate::types::AudioFormat::Mp3,
-            bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
-            is_float: false,
-            guano: None,
-            data_offset: Some(header.data_offset),
-            data_size: Some(file_size.saturating_sub(header.data_offset)),
-            zc_data: None,
-            time_expansion: None,
-            wav: None,
-        },
+        channels: source.channel_count(),
+        duration_secs: total_frames as f64 / sample_rate as f64,
+        metadata,
     };
-
-    // Compute preview from head samples
     let display_dc = crate::canvas::display_dc::head_offset(&audio);
     let preview = compute_preview(&audio, 256, 128, display_dc);
+    let (silence_check, cached_peak_db) = head_silence_check(&audio);
 
-    // Check for silence/quiet in head
-    let (silence_check, cached_peak_db) = {
-        use crate::audio::source::ChannelView;
-        let scan = audio.source.read_region(
-            ChannelView::MonoMix,
-            0,
-            audio
-                .source
-                .total_samples()
-                .min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as u64)
-                as usize,
-        );
-        let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        if peak < 0.002 {
-            (Some(SilenceCheck::Silent), None)
-        } else if peak > 1e-10 {
-            let peak_db = 20.0 * (peak as f64).log10();
-            let auto_db = -3.0 - peak_db;
-            let sc = if auto_db > 30.0 {
-                Some(SilenceCheck::HighGain(auto_db))
-            } else {
-                None
-            };
-            (sc, Some(peak_db))
-        } else {
-            (None, None)
-        }
-    };
-
-    // Build placeholder spectrogram metadata
-    const HOP_SIZE: usize = 512;
     let fft_size: usize = state
         .spect
         .fft_mode()
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
-    let total_len = total_frames as usize;
-    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
-
+    let total_cols = streaming_total_cols(total_frames);
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),
         total_columns: total_cols,
         freq_resolution: sample_rate as f64 / fft_size as f64,
-        time_resolution: HOP_SIZE as f64 / sample_rate as f64,
+        time_resolution: STREAM_HOP_SIZE as f64 / sample_rate as f64,
         max_freq: sample_rate as f64 / 2.0,
         sample_rate,
     };
@@ -1141,7 +1039,7 @@ pub(super) async fn try_streaming_mp3_handle(
             preview,
             cached_peak_db,
             wav_markers: Vec::new(),
-            handle: handle.clone(),
+            handle,
             load_id,
             total_cols,
             fft_size,
@@ -1151,98 +1049,8 @@ pub(super) async fn try_streaming_mp3_handle(
     );
 
     let (start_sample, count) = prefetch_window(state, sample_rate, fft_size);
-    source.prefetch_region(start_sample, count).await;
+    crate::audio::streaming_source::prefetch_streaming(source.as_ref(), start_sample, count).await;
     finish_streaming_file(state, file_index, name, total_cols);
-
-    // Background progressive decode of the remaining chunks.
-    wasm_bindgen_futures::spawn_local(background_mp3_decode(
-        state,
-        file_index,
-        name.to_string(),
-        source.clone(),
-    ));
-
-    Ok(())
-}
-
-/// Progressively decode the rest of a streaming MP3 file in the background.
-async fn background_mp3_decode(
-    state: AppState,
-    file_index: usize,
-    expected_name: String,
-    source: Arc<StreamingMp3Source>,
-) {
-    use crate::canvas::tile_cache::{self, TILE_COLS};
-
-    // Pin to the file's stable id; this decode schedules tiles by index, so
-    // re-resolve the index from the id each hop (duplicate names / index shift
-    // would otherwise schedule tiles against the wrong file).
-    let Some(expected_id) = state
-        .library
-        .files()
-        .get_untracked()
-        .get(file_index)
-        .map(|f| f.id)
-    else {
-        return;
-    };
-
-    // Initial delay — let the UI settle
-    sleep_ms(200).await;
-
-    let hop_size = 512usize;
-    let tile_samples = TILE_COLS * hop_size;
-    let mut last_tile_scheduled: Option<usize> = None;
-
-    while !source.is_fully_decoded() {
-        // Re-resolve our index by id (used below for tile scheduling).
-        let Some(file_index) = state.file_idx_for_id(expected_id) else {
-            return;
-        };
-
-        // Defer while playing or loading
-        let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty());
-        if is_busy {
-            sleep_ms(500).await;
-            continue;
-        }
-
-        // Decode one window worth of frames
-        let cursor_before = source.decode_frame_cursor_value();
-        source.prefetch_region(cursor_before, 262_144).await;
-        let cursor_after = source.decode_frame_cursor_value();
-
-        // Schedule tiles left-to-right for newly decoded regions
-        if cursor_after > cursor_before && tile_samples > 0 {
-            let first_tile = cursor_before as usize / tile_samples;
-            let last_tile = cursor_after as usize / tile_samples;
-            let start = last_tile_scheduled.map(|t| t + 1).unwrap_or(first_tile);
-            for t in start..=last_tile {
-                tile_cache::schedule_tile_on_demand(state, file_index, t);
-            }
-            last_tile_scheduled = Some(last_tile);
-            state
-                .viewmode
-                .tile_ready_signal()
-                .update(|n| *n = n.wrapping_add(1));
-        }
-
-        // Yield to browser
-        sleep_ms(20).await;
-    }
-
-    log::info!("Background MP3 decode complete for {}", expected_name);
-
-    // Length was a bitrate estimate until decode reached EOF — reconcile the
-    // cached duration + spectrogram width to the true frame count (lows #8/#12).
-    use crate::audio::source::AudioSource;
-    reconcile_streaming_length(
-        &state,
-        expected_id,
-        source.total_samples(),
-        source.sample_rate(),
-    );
 }
 
 /// Attempt to open a large OGG file using the streaming path.
@@ -1309,7 +1117,7 @@ pub(super) async fn try_streaming_ogg_handle(
         decoded_bytes as f64 / 1_048_576.0,
     );
 
-    if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
+    if force_streaming && decoded_bytes < streaming_threshold() {
         state.show_info_toast(format!(
             "Streaming OGG to keep total open files under control ({:.0} MB)",
             file_size as f64 / 1_000_000.0
@@ -1708,8 +1516,6 @@ pub(crate) async fn build_streaming_overview(
     let mut all_mags: Vec<Vec<f32>> = Vec::with_capacity(n_cols);
     let mut global_max: f32 = 0.0;
 
-    let is_streaming_source = crate::audio::streaming_source::is_streaming(source.as_ref());
-
     let mut col = 0;
     while col < n_cols {
         // Re-resolve our index by id (the file can be closed or shift mid-build).
@@ -1737,18 +1543,16 @@ pub(crate) async fn build_streaming_overview(
                 break;
             }
 
-            // Prefetch for streaming source (WAV, FLAC, or MP3)
-            if is_streaming_source {
-                crate::audio::streaming_source::prefetch_streaming(
-                    source.as_ref(),
-                    sample_start as u64,
-                    read_len,
-                )
-                .await;
-            }
-
-            let mut samples =
-                source.read_region(ChannelView::MonoMix, sample_start as u64, read_len);
+            // Loads the samples first when the file is streamed. A part that
+            // cannot be loaded draws as silence.
+            let mut samples = crate::audio::streaming_source::read_region_ready(
+                source.as_ref(),
+                ChannelView::MonoMix,
+                sample_start as u64,
+                read_len,
+            )
+            .await
+            .unwrap_or_else(|| vec![0.0; read_len]);
             crate::canvas::display_dc::subtract_dc(&mut samples, dc);
             let cols = crate::dsp::fft::compute_stft_columns(
                 &samples,
@@ -1987,7 +1791,7 @@ pub(super) async fn try_streaming_m4a_handle(
         decoded_bytes as f64 / 1_048_576.0,
     );
 
-    if force_streaming && decoded_bytes < STREAMING_DECODED_THRESHOLD {
+    if force_streaming && decoded_bytes < streaming_threshold() {
         state.show_info_toast(format!(
             "Streaming M4A to keep total open files under control ({:.0} MB)",
             file_size as f64 / 1_000_000.0

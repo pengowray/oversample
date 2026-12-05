@@ -270,7 +270,7 @@ impl StreamingOggSource {
                         let chunk_idx = pending_start_frame / CHUNK_FRAMES as u64;
                         self.cache
                             .borrow_mut()
-                            .insert(chunk_idx, CachedChunk { mono, raw });
+                            .insert(chunk_idx, CachedChunk { mono, raw, complete: true });
                         pending_start_frame += CHUNK_FRAMES as u64;
                     }
                 }
@@ -306,9 +306,17 @@ impl StreamingOggSource {
                 (mono, Some(pending_interleaved))
             };
             let chunk_idx = pending_start_frame / CHUNK_FRAMES as u64;
-            self.cache
-                .borrow_mut()
-                .insert(chunk_idx, CachedChunk { mono, raw });
+            // Only the last chunk of the file may be short.
+            let complete =
+                self.reached_eof.get() && pending_start_frame + mono.len() as u64 >= *self.total_frames.borrow();
+            self.cache.borrow_mut().insert(
+                chunk_idx,
+                CachedChunk {
+                    mono,
+                    raw,
+                    complete,
+                },
+            );
         }
 
         if total_new_frames == 0 {

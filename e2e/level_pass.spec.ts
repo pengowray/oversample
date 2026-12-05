@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { annotate, savedFullPeak, setSavedFullPeak } from "./saved_peak";
 
 /**
  * The whole-file levels, measured by reading each file from start to end
@@ -113,65 +114,6 @@ test.afterAll(() => {
 async function open(page: Page, file: string) {
   await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(file);
   await expect.poll(async () => (await snap(page)).currentFile, { timeout: 60_000 }).toBe(path.basename(file));
-}
-
-/** Text of every saved annotation file. */
-const savedTexts = (page: Page): Promise<string[]> =>
-  page.evaluate(async () => {
-    const out: string[] = [];
-    let dir: FileSystemDirectoryHandle;
-    try {
-      dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-annotations");
-    } catch {
-      return out;
-    }
-    const entries = (dir as unknown as { entries: () => AsyncIterable<[string, FileSystemFileHandle]> }).entries();
-    for await (const [, handle] of entries) {
-      try {
-        out.push(await (await handle.getFile()).text());
-      } catch {}
-    }
-    return out;
-  });
-
-/** The whole-file peak in the saved annotation file of `name`, if any. */
-async function savedFullPeak(page: Page, name: string): Promise<number | null> {
-  const text = (await savedTexts(page)).find((t) => t.includes(name));
-  const m = text?.match(/peak_db_full: ([0-9.eE+-]+)/);
-  return m ? Number(m[1]) : null;
-}
-
-/** Replaces the whole-file peak in the saved annotation file of `name`. */
-const setSavedFullPeak = (page: Page, name: string, value: number) =>
-  page.evaluate(
-    async ([name, value]) => {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-annotations");
-      const entries = (dir as unknown as { entries: () => AsyncIterable<[string, FileSystemFileHandle]> }).entries();
-      for await (const [, handle] of entries) {
-        const text = await (await handle.getFile()).text();
-        if (!text.includes(name as string)) continue;
-        const w = await handle.createWritable();
-        await w.write(text.replace(/peak_db_full: [0-9.eE+-]+/, `peak_db_full: ${value}`));
-        await w.close();
-      }
-    },
-    [name, value] as const,
-  );
-
-/** Draws a selection near the start of the view and makes it an annotation. */
-async function annotate(page: Page) {
-  await page.locator(".tool-combo-btn").click();
-  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
-  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.3);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.6, { steps: 5 });
-  await page.mouse.up();
-  await page.locator('.canvas-overflow-btn[title="Selection options"]').click();
-  await page.locator(".canvas-overflow-item", { hasText: "Annotate Region" }).click();
-  await expect(page.locator(".annotation-inline-label-editor")).toBeVisible();
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await snap(page)).regions.length).toBe(1);
 }
 
 test("a streamed file's whole-file peak is its loudest sample", async ({ page }) => {

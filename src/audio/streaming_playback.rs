@@ -1012,6 +1012,70 @@ async fn started_context(
     Some((default_ctx, new_gain))
 }
 
+thread_local! {
+    /// Set by the end-to-end tests: `Some(None)` waits for the next chunk
+    /// made, which is then kept as a [`TestCapture`].
+    static TEST_CAPTURE: RefCell<Option<Option<TestCapture>>> =
+        const { RefCell::new(None) };
+}
+
+/// A chunk playback made, as read from the source before any processing.
+pub(crate) struct TestCapture {
+    /// The first frame it plays.
+    pub pos: usize,
+    pub source_rate: u32,
+    /// Left and right are played: `samples` is the left channel. Otherwise
+    /// it is the channel view chosen for playback.
+    pub stereo: bool,
+    pub samples: Vec<f32>,
+}
+
+/// Keep the next chunk playback makes, for [`take_test_capture`].
+pub(crate) fn arm_test_capture() {
+    TEST_CAPTURE.with(|c| *c.borrow_mut() = Some(None));
+}
+
+/// The chunk kept since [`arm_test_capture`]. `None` until one is made.
+pub(crate) fn take_test_capture() -> Option<TestCapture> {
+    TEST_CAPTURE.with(|c| {
+        let mut c = c.borrow_mut();
+        let got = c.as_mut()?.take()?;
+        *c = None;
+        Some(got)
+    })
+}
+
+/// If a test asked for it, keep the samples this chunk plays, as read from
+/// the source before any processing.
+fn keep_test_capture(
+    raw_views: &[Vec<f32>],
+    pos: usize,
+    read_start: usize,
+    chunk_end: usize,
+    source_rate: u32,
+    stereo: bool,
+) {
+    TEST_CAPTURE.with(|c| {
+        let mut c = c.borrow_mut();
+        let Some(slot @ None) = c.as_mut() else {
+            return;
+        };
+        let Some(first) = raw_views.first() else {
+            return;
+        };
+        let from = pos.saturating_sub(read_start).min(first.len());
+        let to = chunk_end
+            .saturating_sub(read_start)
+            .clamp(from, first.len());
+        *slot = Some(TestCapture {
+            pos,
+            source_rate,
+            stereo,
+            samples: first[from..to].to_vec(),
+        });
+    });
+}
+
 /// Audio for one scheduled chunk.
 enum ChunkAudio {
     Mono(Vec<f32>),
@@ -1078,6 +1142,14 @@ async fn process_one_chunk(
             .map(|&cv| source.read_region(cv, plan.warmup_start as u64, read_len))
             .collect()
     });
+    keep_test_capture(
+        &raw_views,
+        pos,
+        plan.warmup_start,
+        chunk_end,
+        source_rate,
+        stereo_out,
+    );
     let mut raw_views = raw_views.into_iter();
 
     // Read one channel view and run it through filters, DSP, trim and gain.

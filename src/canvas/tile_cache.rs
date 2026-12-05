@@ -733,15 +733,6 @@ fn resonator_request_still_active(key: &TileKey) -> bool {
     resonator_ctx().request_still_active(key)
 }
 
-/// Toast when a streaming MP3 read jumped to an estimated position.
-fn toast_mp3_seek(state: AppState, mp3_seek: Option<bool>) {
-    match mp3_seek {
-        Some(true) => state.show_info_toast("VBR MP3: seek position may be approximate"),
-        Some(false) => state.show_info_toast("Seeking in streaming MP3"),
-        None => {}
-    }
-}
-
 /// Display samples `start .. start + len` for columns whose windows are
 /// centred on them: the recording read `lead` samples earlier (see
 /// `fft::DelayedRead` and `fft::centre_lead`), less its offset `dc`, with
@@ -1033,7 +1024,6 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         let read =
             streaming_source::read_views_ready(audio.source.as_ref(), &[cv], read_start, read_len)
                 .await;
-        toast_mp3_seek(state, read.mp3_seek);
 
         if !magnitude_request_still_active(&key) {
             return;
@@ -1676,7 +1666,6 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
         let read =
             streaming_source::read_views_ready(audio.source.as_ref(), &[cv], read_start, read_len)
                 .await;
-        toast_mp3_seek(state, read.mp3_seek);
 
         if !magnitude_request_still_active(&key) {
             return;

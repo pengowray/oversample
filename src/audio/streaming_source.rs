@@ -48,6 +48,11 @@ pub(crate) struct CachedChunk {
     pub(crate) mono: Vec<f32>,
     /// Interleaved raw samples (if multi-channel). `None` for mono files.
     pub(crate) raw: Option<Vec<f32>>,
+    /// True when the chunk holds every frame of its range: `CHUNK_FRAMES`
+    /// frames, or the rest of the file for the last chunk. A chunk that is
+    /// not complete reads its missing frames as silence and does not count
+    /// as loaded ([`ChunkCache::covers`]).
+    pub(crate) complete: bool,
 }
 
 impl CachedChunk {
@@ -71,15 +76,31 @@ pub(crate) struct ChunkCache {
     lru: VecDeque<u64>,
     /// Current total memory usage in bytes.
     total_bytes: usize,
+    /// Most bytes the cache holds before it evicts.
+    max_bytes: usize,
 }
 
 impl ChunkCache {
     pub(crate) fn new() -> Self {
+        Self::with_budget(CACHE_MAX_BYTES)
+    }
+
+    /// A cache that holds at most `max_bytes`. Tests use a small budget to
+    /// make chunks get evicted.
+    pub(crate) fn with_budget(max_bytes: usize) -> Self {
         Self {
             chunks: HashMap::new(),
             lru: VecDeque::new(),
             total_bytes: 0,
+            max_bytes,
         }
+    }
+
+    /// Drop every chunk.
+    pub(crate) fn clear(&mut self) {
+        self.chunks.clear();
+        self.lru.clear();
+        self.total_bytes = 0;
     }
 
     /// Move `chunk_idx` to the back of the LRU list (most recently used).
@@ -126,7 +147,7 @@ impl ChunkCache {
         }
 
         // Evict until we have room
-        while self.total_bytes + size > CACHE_MAX_BYTES {
+        while self.total_bytes + size > self.max_bytes {
             let Some(oldest) = self.lru.pop_front() else {
                 break;
             };
@@ -152,8 +173,9 @@ impl ChunkCache {
         self.chunks.contains_key(&chunk_idx)
     }
 
-    /// True when every chunk holding frames `[start, end)` is cached. Frames
-    /// before `head_frames` live in the source's head buffer and always count.
+    /// True when every chunk holding frames `[start, end)` is cached and
+    /// complete. Frames before `head_frames` live in the source's head buffer
+    /// and always count.
     pub(crate) fn covers(&self, head_frames: u64, start: u64, end: u64) -> bool {
         let start = start.max(head_frames);
         if end <= start {
@@ -161,7 +183,7 @@ impl ChunkCache {
         }
         let first = start / CHUNK_FRAMES as u64;
         let last = (end - 1) / CHUNK_FRAMES as u64;
-        (first..=last).all(|ci| self.chunks.contains_key(&ci))
+        (first..=last).all(|ci| self.chunks.get(&ci).is_some_and(|c| c.complete))
     }
 }
 
@@ -431,7 +453,22 @@ impl StreamingWavSource {
                 (mono, Some(interleaved))
             };
 
-            let chunk = Rc::new(CachedChunk { mono, raw });
+            // A short read (an error, or a file cut short) leaves the chunk
+            // incomplete: it reads, but does not count as loaded.
+            let complete = mono.len() == frames_in_chunk;
+            if !complete {
+                log::warn!(
+                    "StreamingWavSource: chunk {} read {} of {} frames",
+                    chunk_idx,
+                    mono.len(),
+                    frames_in_chunk
+                );
+            }
+            let chunk = Rc::new(CachedChunk {
+                mono,
+                raw,
+                complete,
+            });
             self.cache.borrow_mut().insert_rc(chunk_idx, chunk.clone());
             held.push((chunk_idx, chunk));
         }
@@ -676,12 +713,13 @@ impl AudioSource for StreamingWavSource {
 
 // ─── PCM decoding ───────────────────────────────────────────────────────────
 
-/// Mix interleaved multi-channel samples to mono.
+/// Mix interleaved multi-channel samples to mono: the mean of each frame,
+/// computed as the in-memory loader computes it, so a streamed file's mono
+/// mix equals the same file's mono mix when it is decoded into memory.
 pub(crate) fn mix_to_mono(samples: &[f32], channels: usize) -> Vec<f32> {
-    let inv = 1.0 / channels as f32;
     samples
         .chunks_exact(channels)
-        .map(|frame| frame.iter().sum::<f32>() * inv)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
         .collect()
 }
 
@@ -908,9 +946,14 @@ impl StreamingFlacSource {
                         };
 
                         let chunk_idx = pending_start_frame / CHUNK_FRAMES as u64;
-                        self.cache
-                            .borrow_mut()
-                            .insert(chunk_idx, CachedChunk { mono, raw });
+                        self.cache.borrow_mut().insert(
+                            chunk_idx,
+                            CachedChunk {
+                                mono,
+                                raw,
+                                complete: true,
+                            },
+                        );
                         pending_start_frame += CHUNK_FRAMES as u64;
                     }
 
@@ -941,9 +984,16 @@ impl StreamingFlacSource {
                 (mono, Some(pending_interleaved))
             };
             let chunk_idx = pending_start_frame / CHUNK_FRAMES as u64;
-            self.cache
-                .borrow_mut()
-                .insert(chunk_idx, CachedChunk { mono, raw });
+            // Only the last chunk of the file may be short.
+            let complete = pending_start_frame + mono.len() as u64 >= self.total_frames;
+            self.cache.borrow_mut().insert(
+                chunk_idx,
+                CachedChunk {
+                    mono,
+                    raw,
+                    complete,
+                },
+            );
         }
 
         if total_new_frames == 0 {
@@ -1165,7 +1215,7 @@ impl AudioSource for StreamingFlacSource {
 // ─── Streaming helpers (format-agnostic) ────────────────────────────────────
 
 /// Load `[start, start + len)` into a streaming source's cache. No-op for
-/// in-memory sources. The MP3 seek flag is left for the caller to take.
+/// in-memory sources.
 async fn load_region(source: &dyn AudioSource, start: u64, len: usize) {
     let any = source.as_any();
     if let Some(s) = any.downcast_ref::<StreamingWavSource>() {
@@ -1181,31 +1231,14 @@ async fn load_region(source: &dyn AudioSource, start: u64, len: usize) {
     }
 }
 
-/// MP3 only: `Some(is_vbr)` when the last load jumped to an estimated byte
-/// position instead of decoding up to it. Clears the flag.
-fn take_mp3_seek(source: &dyn AudioSource) -> Option<bool> {
-    let s = source.as_any().downcast_ref::<StreamingMp3Source>()?;
-    if s.did_seek_skip.get() {
-        s.did_seek_skip.set(false);
-        Some(s.is_vbr.get())
-    } else {
-        None
-    }
-}
-
-/// Prefetch a sample region from a streaming source (WAV, FLAC, MP3, or OGG).
-/// No-op for in-memory sources.
-/// Returns `(did_seek_skip, is_vbr)` for MP3 sources; `(false, false)` otherwise.
+/// Prefetch a sample region from a streaming source. No-op for in-memory
+/// sources.
 ///
 /// This only warms the cache: chunks can be evicted again before a later
 /// `read_region`, which then returns silence for them. To read samples, use
 /// [`read_region_ready`] or [`read_views_ready`] instead.
-pub async fn prefetch_streaming(source: &dyn AudioSource, start: u64, len: usize) -> (bool, bool) {
+pub async fn prefetch_streaming(source: &dyn AudioSource, start: u64, len: usize) {
     load_region(source, start, len).await;
-    match take_mp3_seek(source) {
-        Some(is_vbr) => (true, is_vbr),
-        None => (false, false),
-    }
 }
 
 /// True when a `read_region` of `[start, start + len)` made now returns real
@@ -1235,9 +1268,6 @@ pub struct RegionRead {
     /// frames inside the file could not be loaded. A region running past the
     /// end of the file still reads, with shorter vectors.
     pub views: Option<Vec<Vec<f32>>>,
-    /// MP3 only: `Some(is_vbr)` when the load jumped to an estimated position
-    /// instead of decoding up to it, so the samples may be slightly off in time.
-    pub mp3_seek: Option<bool>,
 }
 
 impl RegionRead {
@@ -1260,14 +1290,13 @@ pub async fn read_views_ready(
     len: usize,
 ) -> RegionRead {
     load_region(source, start, len).await;
-    let mp3_seek = take_mp3_seek(source);
     let views = region_ready(source, start, len).then(|| {
         views
             .iter()
             .map(|&cv| source.read_region(cv, start, len))
             .collect()
     });
-    RegionRead { views, mp3_seek }
+    RegionRead { views }
 }
 
 /// Load and read `[start, start + len)` for one channel view. `None` when
@@ -1281,6 +1310,19 @@ pub async fn read_region_ready(
     read_views_ready(source, &[view], start, len)
         .await
         .into_first()
+}
+
+/// Drop the decoded chunks of a source that decodes its file chunk by chunk,
+/// so the next reads decode them again. False for other sources. For the
+/// end-to-end tests.
+pub fn clear_stream_cache(source: &dyn AudioSource) -> bool {
+    let any = source.as_any();
+    if let Some(s) = any.downcast_ref::<StreamingMp3Source>() {
+        s.clear_cache();
+        true
+    } else {
+        false
+    }
 }
 
 /// Check if a source is a streaming (non-in-memory) source.
@@ -1370,6 +1412,7 @@ mod chunk_cache_tests {
         CachedChunk {
             mono: vec![0.5; CHUNK_FRAMES],
             raw: None,
+            complete: true,
         }
     }
 
@@ -1383,6 +1426,16 @@ mod chunk_cache_tests {
         assert!(!cache.covers(cf, 0, 2 * cf + 1));
         assert!(!cache.covers(0, 0, cf));
         assert!(cache.covers(0, 5, 5));
+        // A chunk that is missing frames does not count.
+        cache.insert(
+            2,
+            CachedChunk {
+                mono: vec![0.5; CHUNK_FRAMES / 2],
+                raw: None,
+                complete: false,
+            },
+        );
+        assert!(!cache.covers(cf, 0, 2 * cf + 1));
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub fn install(state: AppState) {
     install_read_rms(state, &window);
     install_fake_wide_mic(state, &window);
     install_stream_gain(&window);
+    install_streaming_hooks(state, &window);
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
@@ -526,6 +527,13 @@ pub fn install(state: AppState) {
                 _ => JsValue::NULL,
             },
         );
+        // Chunks decoded by streamed MP3, Ogg and FLAC files since the page
+        // loaded.
+        set(
+            &o,
+            "streamChunkDecodes",
+            JsValue::from_f64(crate::audio::streaming_chunks::chunk_decode_count() as f64),
+        );
         // Live capture
         let listening = state.mic.listening().get_untracked();
         let recording = state.mic.recording().get_untracked();
@@ -628,6 +636,139 @@ fn install_stream_gain(window: &web_sys::Window) {
         cb.as_ref().unchecked_ref(),
     );
     cb.forget(); // keep the closure alive for the page lifetime
+}
+
+/// Install the hooks the streamed-file specs use:
+///
+/// - `__oversample_set_stream_threshold(bytes | null)`: stream files of at
+///   least `bytes` once decoded (null: the normal 512 MB), so a spec can
+///   stream a file small enough to make in the test.
+/// - `__oversample_read_samples(start, len, channel?)`: a Promise of the
+///   current file's samples (Float32Array) from frame `start`, loaded as
+///   playback loads them, or null. Channel `channel` (from 0), or the mono
+///   mix when it is left out.
+/// - `__oversample_clear_stream_cache()`: drop the current file's decoded
+///   chunks, so the next reads decode them again. True for a file decoded
+///   chunk by chunk.
+/// - `__oversample_tile_peak_hz(secs)`: the frequency (Hz) of the loudest bin
+///   of the main view's computed spectrogram column at `secs`, or null when
+///   that tile is not computed.
+/// - `__oversample_capture_playback()` then `__oversample_playback_capture()`:
+///   the first chunk playback makes after the call, as
+///   `{ pos, rate, channel, samples }` (`pos` is the first frame it plays;
+///   `channel` is 0 when left and right are played, else null for the view
+///   chosen for playback), or null.
+fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
+    use crate::audio::source::ChannelView;
+    let current_source = move || {
+        state.library.files().with_untracked(|files| {
+            let idx = state.library.current_index().get_untracked()?;
+            files.get(idx).map(|f| f.audio.source.clone())
+        })
+    };
+    let put = |name: &str, f: &JsValue| {
+        let _ = js_sys::Reflect::set(window, &JsValue::from_str(name), f);
+    };
+
+    let cb = Closure::wrap(Box::new(move |bytes: JsValue| {
+        let bytes = bytes.as_f64().map(|b| b.max(0.0) as u64);
+        crate::components::file_sidebar::streaming_load::set_test_streaming_threshold(bytes);
+    }) as Box<dyn Fn(JsValue)>);
+    put("__oversample_set_stream_threshold", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(
+        move |start: f64, len: f64, channel: JsValue| -> js_sys::Promise {
+            let source = current_source();
+            let view = channel
+                .as_f64()
+                .map_or(ChannelView::MonoMix, |c| ChannelView::Channel(c as u32));
+            wasm_bindgen_futures::future_to_promise(async move {
+                let Some(source) = source else {
+                    return Ok(JsValue::NULL);
+                };
+                let samples = crate::audio::streaming_source::read_region_ready(
+                    source.as_ref(),
+                    view,
+                    start.max(0.0) as u64,
+                    len.max(0.0) as usize,
+                )
+                .await;
+                Ok(samples.map_or(JsValue::NULL, |s| {
+                    js_sys::Float32Array::from(s.as_slice()).into()
+                }))
+            })
+        },
+    ) as Box<dyn Fn(f64, f64, JsValue) -> js_sys::Promise>);
+    put("__oversample_read_samples", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move || -> bool {
+        current_source()
+            .is_some_and(|s| crate::audio::streaming_source::clear_stream_cache(s.as_ref()))
+    }) as Box<dyn Fn() -> bool>);
+    put("__oversample_clear_stream_cache", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move |secs: f64| -> JsValue {
+        use crate::canvas::tile_cache::{borrow_tile, BASELINE_HOP, LOD_BASELINE, TILE_COLS};
+        let Some(idx) = state.library.current_index().get_untracked() else {
+            return JsValue::NULL;
+        };
+        let Some(rate) = state
+            .library
+            .files()
+            .with_untracked(|files| files.get(idx).map(|f| f.audio.sample_rate))
+        else {
+            return JsValue::NULL;
+        };
+        let col = (secs * rate as f64 / BASELINE_HOP as f64).round().max(0.0) as usize;
+        borrow_tile(idx, LOD_BASELINE, col / TILE_COLS, |tile| {
+            let r = &tile.rendered;
+            let (w, h) = (r.width as usize, r.height as usize);
+            let c = col % TILE_COLS;
+            if c >= w || h < 2 || r.db_data.len() < w * h {
+                return JsValue::NULL;
+            }
+            let row = (0..h)
+                .max_by(|&a, &b| r.db_data[a * w + c].total_cmp(&r.db_data[b * w + c]))
+                .unwrap_or(0);
+            // Row 0 is the highest frequency, Nyquist.
+            JsValue::from_f64((h - 1 - row) as f64 / (h - 1) as f64 * rate as f64 / 2.0)
+        })
+        .unwrap_or(JsValue::NULL)
+    }) as Box<dyn Fn(f64) -> JsValue>);
+    put("__oversample_tile_peak_hz", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move || {
+        crate::audio::streaming_playback::arm_test_capture();
+    }) as Box<dyn Fn()>);
+    put("__oversample_capture_playback", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move || -> JsValue {
+        let Some(c) = crate::audio::streaming_playback::take_test_capture() else {
+            return JsValue::NULL;
+        };
+        let o = js_sys::Object::new();
+        set(&o, "pos", JsValue::from_f64(c.pos as f64));
+        set(&o, "rate", JsValue::from_f64(f64::from(c.source_rate)));
+        let channel = if c.stereo {
+            JsValue::from_f64(0.0)
+        } else {
+            JsValue::NULL
+        };
+        set(&o, "channel", channel);
+        set(
+            &o,
+            "samples",
+            js_sys::Float32Array::from(c.samples.as_slice()).into(),
+        );
+        o.into()
+    }) as Box<dyn Fn() -> JsValue>);
+    put("__oversample_playback_capture", cb.as_ref());
+    cb.forget();
 }
 
 /// Install `window.__oversample_fake_wide_mic(name, channels, names, report)`:
