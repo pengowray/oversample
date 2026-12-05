@@ -170,6 +170,18 @@ pub fn install(state: AppState) {
             );
             set(&o, "fileMaxFreq", JsValue::from_f64(max_freq));
             set(&o, "overviewReady", JsValue::from_bool(overview_ready));
+            // The current file's saved peaks (mono mix, dBFS): the first 30 s
+            // and the whole file. null until measured.
+            let (peak, full_peak) = state.library.files().with_untracked(|files| {
+                files
+                    .iter()
+                    .find(|f| f.id == id)
+                    .map(|f| (f.cached_peak_db, f.cached_full_peak_db))
+                    .unwrap_or_default()
+            });
+            let db = |v: Option<f64>| v.map(JsValue::from_f64).unwrap_or(JsValue::NULL);
+            set(&o, "peakDb", db(peak));
+            set(&o, "fullPeakDb", db(full_peak));
             let lo = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
             let hi = state
                 .view

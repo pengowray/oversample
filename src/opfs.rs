@@ -489,6 +489,44 @@ pub fn sync_source_from_file(
     );
 }
 
+/// Put the file's whole-file peak in its annotation set's audio details,
+/// once the whole file has been measured ([`crate::level_pass`]). Replaces
+/// a saved value, which versions before 0.5.452 could have measured wrongly
+/// on streamed files.
+pub fn sync_peaks_from_file(
+    state: crate::state::AppState,
+    file_idx: usize,
+    set: &mut crate::annotations::AnnotationSet,
+) {
+    use leptos::prelude::WithUntracked;
+    let full = state
+        .library
+        .files()
+        .with_untracked(|files| files.get(file_idx).and_then(|f| f.cached_full_peak_db));
+    if let (Some(full), Some(meta)) = (full, set.audio_metadata.as_mut()) {
+        meta.peak_db_full = Some(full);
+    }
+}
+
+/// True when the file has an annotation set whose saved whole-file peak is
+/// not `peak_db`.
+pub fn saved_full_peak_differs(
+    state: crate::state::AppState,
+    file_idx: usize,
+    peak_db: Option<f64>,
+) -> bool {
+    use leptos::prelude::WithUntracked;
+    let Some(file_id) = state.file_id_at(file_idx) else {
+        return false;
+    };
+    state.annotations.store().with_untracked(|store| {
+        store
+            .get(file_id)
+            .and_then(|set| set.audio_metadata.as_ref())
+            .is_some_and(|meta| meta.peak_db_full != peak_db)
+    })
+}
+
 /// Save annotations for a specific file index (OPFS on browser, central store on Tauri).
 /// Respects read_only (skips all saves) and had_sidecar (only writes file-adjacent if it existed).
 pub fn save_annotations(state: crate::state::AppState, file_idx: usize) {
@@ -540,6 +578,7 @@ pub fn save_annotations(state: crate::state::AppState, file_idx: usize) {
                 set.file_identity = id;
             }
             sync_source_from_file(state, file_idx, set);
+            sync_peaks_from_file(state, file_idx, set);
             crate::te_correction::sync_saved_from_file(state, file_idx, set);
             // Capture current NR state into the sidecar
             set.noise_profile = sync_noise_profile_from_state(state);
@@ -867,6 +906,7 @@ pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
                 set.file_identity = id;
             }
             sync_source_from_file(state, file_idx, set);
+            sync_peaks_from_file(state, file_idx, set);
             crate::te_correction::sync_saved_from_file(state, file_idx, set);
             set.noise_profile = sync_noise_profile_from_state(state);
             set.touch();

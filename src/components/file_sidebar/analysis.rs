@@ -8,7 +8,7 @@ use crate::state::{AppState, LoadedFile, RightSidebarTab};
 use leptos::prelude::*;
 use oversample_core::data_report::{
     self, DataReport, DeviceClaim, Group, GroupKey, LevelStats, LowGainInput, ReportInput, Row,
-    Scope, Tone,
+    Scope, Tone, WholeLevels,
 };
 use oversample_core::device_hint::{self, ClaimSource};
 use oversample_core::dsp::audiomoth::{self, AudioMothResult};
@@ -216,6 +216,11 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             return;
         }
         run_analysis(false);
+        // Measured from when the file opened; this starts it again if the
+        // sample rate has changed since.
+        if let Some((id, _)) = key {
+            crate::level_pass::ensure(state, id);
+        }
     });
 
     // The Low-gain ADC rows read the whole file. Start that scan once the
@@ -253,6 +258,24 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         let low_gain = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
         let wsnr = wsnr_result.get();
         let levels = levels.get();
+        // The tests use channel 1 (or the mono mix of a mono file); so does
+        // the Level group's whole-file reading. `channels[0]` is that one.
+        let whole = crate::level_pass::levels(file.id, file.audio.sample_rate);
+        let whole_levels = match whole.as_deref() {
+            Some(w) if w.whole_file() => match w.channels.first() {
+                Some(lv) => WholeLevels::Done(lv),
+                None => WholeLevels::None,
+            },
+            Some(w) if !w.done => WholeLevels::Reading {
+                levels: w.channels.first(),
+                secs: w.frames_read as f64 / file.audio.sample_rate as f64,
+            },
+            Some(_) => WholeLevels::None,
+            None => WholeLevels::Reading {
+                levels: None,
+                secs: 0.0,
+            },
+        };
         Some(data_report::build(&ReportInput {
             sample_rate: file.audio.sample_rate,
             bits_per_sample: file.audio.metadata.bits_per_sample,
@@ -273,6 +296,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 crate::low_gain_scan::Status::Done(channels) => LowGainInput::Done(channels),
                 _ => LowGainInput::None,
             },
+            whole_levels,
             wsnr: wsnr.as_ref(),
             // Other sites' "Quality" (iNaturalist's "Research grade") rates
             // the identification, not the sound, so only Xeno-canto's is used.

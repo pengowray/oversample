@@ -17,6 +17,7 @@ pub mod filters;
 pub mod float_grid;
 pub mod harmonics;
 pub mod heterodyne;
+pub mod level_stats;
 pub mod lsb_autocorr;
 pub mod noise_events;
 pub mod notch;

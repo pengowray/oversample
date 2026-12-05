@@ -198,7 +198,7 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
     }
     crate::canvas::display_dc::seed_mono(id, display_dc);
 
-    crate::audio::peak::start_full_peak_scan(state, file_index);
+    crate::level_pass::start(state, file_index);
 
     if let Some(check) = silence_check {
         match check {
