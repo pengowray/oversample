@@ -132,6 +132,11 @@ impl<D: ChunkDecoder> ChunkedSource<D> {
     }
 
     /// Drop every decoded chunk. The next read decodes them again.
+    #[cfg(test)]
+    pub(crate) fn decoder(&self) -> &D {
+        &self.decoder
+    }
+
     pub fn clear_cache(&self) {
         self.cache.borrow_mut().clear();
     }

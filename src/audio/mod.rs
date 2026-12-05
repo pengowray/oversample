@@ -13,6 +13,7 @@ pub mod peak;
 pub mod piece_read;
 pub mod playback;
 pub mod streaming_chunks;
+pub mod streaming_flac;
 pub mod streaming_m4a;
 pub mod streaming_mp3;
 pub mod streaming_ogg;

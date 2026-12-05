@@ -2,9 +2,7 @@ use crate::audio::loader::{
     id3v2_tag_size, is_m4a, is_mp3, is_ogg, parse_flac_header, parse_m4a_chapters,
     parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
 };
-use crate::audio::streaming_source::{
-    FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingWavSource,
-};
+use crate::audio::streaming_source::{FileHandle, StreamingM4aSource, StreamingWavSource};
 use crate::dsp::fft::compute_preview;
 use crate::state::store_fields::*;
 use crate::state::{AppState, FileSettings, LoadedFile};
@@ -560,259 +558,23 @@ pub(super) async fn try_streaming_flac_handle(
         ));
     }
 
-    // Decode first 30s by reading a generous initial chunk.
-    // Estimate: at 1411 kbps (CD quality) FLAC compresses ~50-70%, so 30s ≈ ~3 MB.
-    // At 384 kHz 24-bit stereo, 30s uncompressed ≈ 66 MB, compressed ≈ ~40 MB.
-    // Read 48 MB to be safe for high sample-rate files.
-    use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
-    let head_target_frames = ((DEFAULT_ANALYSIS_WINDOW_SECS * header.sample_rate as f64) as u64)
-        .min(header.total_frames);
-    let initial_read_size = (48 * 1024 * 1024u64).min(file_size);
-    let initial_bytes = handle.read_range(0, initial_read_size).await?;
-
-    // Decode using FlacReader (which parses the STREAMINFO from the beginning)
-    let cursor = std::io::Cursor::new(&initial_bytes[..]);
-    let mut reader =
-        claxon::FlacReader::new(cursor).map_err(|e| format!("FLAC reader error: {}", e))?;
-
-    let channels = header.channels as usize;
-    let max_val = (1u32 << (header.bits_per_sample - 1)) as f32;
-    let mut head_interleaved: Vec<f32> = Vec::new();
-    let mut head_frame_count: u64 = 0;
-    let mut frames_since_yield: u64 = 0;
-
-    {
-        let mut blocks = reader.blocks();
-        let mut block_buf = Vec::new();
-        loop {
-            match blocks.read_next_or_eof(block_buf) {
-                Ok(Some(block)) => {
-                    let n_frames = block.duration() as usize;
-                    for frame_idx in 0..n_frames {
-                        for ch in 0..channels {
-                            let sample = block.sample(ch as u32, frame_idx as u32);
-                            head_interleaved.push(sample as f32 / max_val);
-                        }
-                    }
-                    head_frame_count += n_frames as u64;
-                    frames_since_yield += n_frames as u64;
-                    block_buf = block.into_buffer();
-
-                    if frames_since_yield >= 65_536 {
-                        frames_since_yield = 0;
-                        crate::canvas::tile_cache::yield_to_browser().await;
-                    }
-
-                    if head_frame_count >= head_target_frames {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    if head_frame_count == 0 {
-                        return Err(format!("FLAC decode error: {}", e));
-                    }
-                    // Partial decode — we have some head samples, proceed
-                    break;
-                }
-            }
-        }
-    }
-
-    if head_frame_count == 0 {
-        return Err("No FLAC frames decoded".into());
-    }
-
-    // Truncate to exact head target
-    let actual_head_frames = head_frame_count.min(head_target_frames) as usize;
-    head_interleaved.truncate(actual_head_frames * channels);
-
-    let (head_mono, head_raw) = if channels == 1 {
-        (head_interleaved, None)
-    } else {
-        let mono: Vec<f32> = head_interleaved
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect();
-        (mono, Some(head_interleaved))
+    let (source, info) = crate::audio::streaming_flac::open_flac(&handle, file_size).await?;
+    let source = Arc::new(source);
+    let metadata = crate::types::FileMetadata {
+        file_size: file_size as usize,
+        format: crate::types::AudioFormat::Flac,
+        bits_per_sample: info.bits_per_sample as u16,
+        is_float: false,
+        guano: None,
+        data_offset: Some(info.audio_start),
+        data_size: Some(file_size.saturating_sub(info.audio_start)),
+        zc_data: None,
+        time_expansion: None,
+        wav: None,
     };
-
-    // Estimate byte cursor position after head decode.
-    // We can't get the exact position from claxon, so estimate from compression ratio.
-    // Use the ratio of frames decoded vs total, applied to file size.
-    let ratio = head_frame_count as f64 / header.total_frames.max(1) as f64;
-    let estimated_byte_cursor = ((file_size as f64 * ratio) as u64)
-        .max(header.first_frame_offset)
-        .min(file_size);
-
-    // Create StreamingFlacSource
-    let source = Arc::new(StreamingFlacSource::new(
-        handle.clone(),
-        &header,
-        head_mono.clone(),
-        head_raw,
-        estimated_byte_cursor,
-        head_frame_count,
-    ));
-
-    let sample_rate = header.sample_rate;
-    let total_frames = header.total_frames;
-    let duration_secs = total_frames as f64 / sample_rate as f64;
-
-    let samples = Arc::new(head_mono);
-
-    let audio = AudioData {
-        samples,
-        source: source.clone(),
-        sample_rate,
-        channels: header.channels as u32,
-        duration_secs,
-        metadata: crate::types::FileMetadata {
-            file_size: file_size as usize,
-            format: crate::types::AudioFormat::Flac,
-            bits_per_sample: header.bits_per_sample,
-            is_float: false,
-            guano: None,
-            data_offset: Some(header.first_frame_offset),
-            data_size: Some(file_size.saturating_sub(header.first_frame_offset)),
-            zc_data: None,
-            time_expansion: None,
-            wav: None,
-        },
-    };
-
-    // Compute preview from head samples
-    let display_dc = crate::canvas::display_dc::head_offset(&audio);
-    let preview = compute_preview(&audio, 256, 128, display_dc);
-
-    // Check for silence/quiet in head
-    let (silence_check, cached_peak_db) = {
-        use crate::audio::source::ChannelView;
-        let scan = audio.source.read_region(
-            ChannelView::MonoMix,
-            0,
-            audio
-                .source
-                .total_samples()
-                .min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as u64)
-                as usize,
-        );
-        let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        if peak < 0.002 {
-            (Some(SilenceCheck::Silent), None)
-        } else if peak > 1e-10 {
-            let peak_db = 20.0 * (peak as f64).log10();
-            let auto_db = -3.0 - peak_db;
-            let sc = if auto_db > 30.0 {
-                Some(SilenceCheck::HighGain(auto_db))
-            } else {
-                None
-            };
-            (sc, Some(peak_db))
-        } else {
-            (None, None)
-        }
-    };
-
-    // Build placeholder spectrogram metadata
-    const HOP_SIZE: usize = 512;
-    let fft_size: usize = state
-        .spect
-        .fft_mode()
-        .get_untracked()
-        .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
-    let total_len = total_frames as usize;
-    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
-
-    let spectrogram = SpectrogramData {
-        columns: Arc::new(Vec::new()),
-        total_columns: total_cols,
-        freq_resolution: sample_rate as f64 / fft_size as f64,
-        time_resolution: HOP_SIZE as f64 / sample_rate as f64,
-        max_freq: sample_rate as f64 / 2.0,
-        sample_rate,
-    };
-
-    let file_index = push_streaming_file(
-        state,
-        NewStreamingFile {
-            name: name.to_string(),
-            audio,
-            spectrogram,
-            preview,
-            cached_peak_db,
-            wav_markers: Vec::new(),
-            handle: handle.clone(),
-            load_id,
-            total_cols,
-            fft_size,
-            silence_check,
-            display_dc,
-        },
-    );
-
-    let (start_sample, count) = prefetch_window(state, sample_rate, fft_size);
-    source.prefetch_region(start_sample, count).await;
-    finish_streaming_file(state, file_index, name, total_cols);
-
-    // Background progressive decode of the remaining chunks.
-    wasm_bindgen_futures::spawn_local(background_flac_decode(
-        state,
-        file_index,
-        name.to_string(),
-        source.clone(),
-    ));
-
+    let head = source.head_mono();
+    push_chunked_file(state, handle, name, load_id, source, head, metadata).await;
     Ok(())
-}
-
-/// Progressively decode the rest of a streaming FLAC file in the background.
-async fn background_flac_decode(
-    state: AppState,
-    file_index: usize,
-    expected_name: String,
-    source: Arc<StreamingFlacSource>,
-) {
-    // Pin to the file's stable id: duplicate filenames are common in bat
-    // datasets and the index shifts if another file is closed mid-decode, so a
-    // name/index check could bind to the wrong file. Decoding writes into the
-    // shared `source` Arc, so we only need a liveness check here.
-    let Some(expected_id) = state
-        .library
-        .files()
-        .get_untracked()
-        .get(file_index)
-        .map(|f| f.id)
-    else {
-        return;
-    };
-
-    // Initial delay — let the UI settle
-    sleep_ms(200).await;
-
-    while !source.is_fully_decoded() {
-        // Still loaded?
-        if state.file_idx_for_id(expected_id).is_none() {
-            return;
-        }
-
-        // Defer while playing or loading
-        let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty());
-        if is_busy {
-            sleep_ms(500).await;
-            continue;
-        }
-
-        // Decode one window worth of frames
-        let cursor = source.decode_frame_cursor_value();
-        source.prefetch_region(cursor, 262_144).await;
-
-        // Yield to browser
-        sleep_ms(20).await;
-    }
-
-    log::info!("Background FLAC decode complete for {}", expected_name);
 }
 
 /// Attempt to open a large MP3 file using the streaming path.
