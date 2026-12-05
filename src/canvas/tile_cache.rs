@@ -38,7 +38,7 @@ use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::spectrogram_renderer::{self, FlowAlgo, PreRendered};
 use crate::dsp::fft::{
     centre_lead, centre_lead_resampled, display_column_count, display_frames_len,
-    display_frames_len_resampled, DelayedRead,
+    display_frames_len_resampled, ColumnFrames, DelayedRead,
 };
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, PlaybackMode};
@@ -831,10 +831,10 @@ fn hand_two_size_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: us
 
 /// Schedule a tile at any LOD level. Computes STFT from audio samples.
 /// Uses the user's chosen FFT mode (from `state.spect.fft_mode()`).
-/// For single-FFT mode, the size is clamped to at least the LOD's hop size.
-/// For multi-resolution mode, each band uses its own FFT size.
+/// An FFT no longer than the hop the columns are computed at takes several
+/// windows per column, joined (`fft::ColumnFrames`), so the whole column is
+/// looked at.
 pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
-    use crate::dsp::fft::compute_stft_columns;
     use crate::dsp::two_size::{compute_two_size_columns, short_size_for_hop};
 
     let key = TileKey {
@@ -961,33 +961,50 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             (0, 0)
         };
 
+        // Plain FFT: the frames each column joins. Coarse levels join the
+        // frames of the baseline hop's columns; a window no longer than the hop
+        // the frames are computed for takes several frames per hop of it
+        // (`fft::ColumnFrames`).
+        let frames = if coarse {
+            ColumnFrames::pooled(
+                fft_mode.fft_for_lod(LOD_BASELINE),
+                baseline_dec_hop,
+                config_hop / BASELINE_HOP,
+            )
+        } else {
+            ColumnFrames::new(actual_fft, tile_dec_hop)
+        };
+
         // The display samples this tile needs (the FFT window is m times
         // longer in original samples when resampling). They are the
         // recording delayed by `lead`, so each window is centred on its
-        // column (see `fft::DelayedRead`). The lead follows the window and
-        // hop the columns are computed with: the baseline hop on coarse
-        // levels, whose columns are pooled.
+        // column, or on its step of the column (see `fft::DelayedRead` and
+        // `fft::ColumnFrames`). The lead follows the window and the step the
+        // frames are computed at.
         let sample_start = col_start * config_hop - two_pre_cols * step;
         let sample_len =
             TILE_COLS * config_hop + actual_fft * decim_m + (two_pre_cols + two_post_cols) * step;
-        let window = if two_size {
-            crate::dsp::two_size::LONG
-        } else if coarse {
-            fft_mode.fft_for_lod(LOD_BASELINE)
-        } else {
-            actual_fft
-        };
-        let compute_dec_hop = if coarse {
-            baseline_dec_hop
-        } else {
-            tile_dec_hop
-        };
-        let lead = centre_lead_resampled(window, compute_dec_hop, decim_m);
-        // The delayed recording is cut where its last whole frame is the
+        // The delayed recording is cut where its last whole frame is in the
         // last display column, the one that holds the recording's last
-        // sample, so the picture reaches the end. Coarse levels pool a
-        // shorter last group of columns into one too.
-        let end = display_frames_len_resampled(total_samples, window, compute_dec_hop, decim_m);
+        // sample, so the picture reaches the end. A last column with fewer
+        // frames than the others joins the frames there are.
+        let (lead, end) = if two_size {
+            let window = crate::dsp::two_size::LONG;
+            let compute_dec_hop = if coarse {
+                baseline_dec_hop
+            } else {
+                tile_dec_hop
+            };
+            (
+                centre_lead_resampled(window, compute_dec_hop, decim_m),
+                display_frames_len_resampled(total_samples, window, compute_dec_hop, decim_m),
+            )
+        } else {
+            (
+                frames.lead(decim_m),
+                frames.frames_len(total_samples, decim_m),
+            )
+        };
         // Pad by XFORM_TILE_PAD so the shifter has settled before the
         // tile's actual samples begin. The read starts on a multiple of 256
         // recording samples (zeros before the recording count), which puts
@@ -1046,46 +1063,33 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         } else {
             (samples, audio.sample_rate)
         };
-        let tile_hop = tile_dec_hop;
-        let baseline_hop = baseline_dec_hop;
-
         // For coarse LODs (hop > baseline), use quality downscaling: compute
-        // the STFT at baseline resolution and join each group of columns so a
-        // short call stays visible and the background keeps its level.
-        let cols = if coarse {
+        // at baseline resolution (or finer, for a window no longer than the
+        // baseline hop) and join each group of columns so a short call stays
+        // visible and the background keeps its level. Plain FFT joins all of
+        // a column's frames in one group (`fft::ColumnFrames`).
+        let cols = if !two_size {
+            frames.columns(&samples, effective_rate, 0, TILE_COLS)
+        } else if coarse {
             let oversample = config_hop / BASELINE_HOP;
-            let dense_cols = if two_size {
-                compute_two_size_columns(
-                    &samples,
-                    effective_rate,
-                    baseline_hop,
-                    two_short,
-                    two_pre_cols,
-                    TILE_COLS * oversample,
-                )
-            } else {
-                let compute_fft = fft_mode.fft_for_lod(LOD_BASELINE);
-                compute_stft_columns(
-                    &samples,
-                    effective_rate,
-                    compute_fft,
-                    baseline_hop,
-                    0,
-                    TILE_COLS * oversample,
-                )
-            };
+            let dense_cols = compute_two_size_columns(
+                &samples,
+                effective_rate,
+                baseline_dec_hop,
+                two_short,
+                two_pre_cols,
+                TILE_COLS * oversample,
+            );
             oversample_core::dsp::column_pool::pool_columns(&dense_cols, oversample)
-        } else if two_size {
+        } else {
             compute_two_size_columns(
                 &samples,
                 effective_rate,
-                tile_hop,
+                tile_dec_hop,
                 two_short,
                 two_pre_cols,
                 TILE_COLS,
             )
-        } else {
-            compute_stft_columns(&samples, effective_rate, actual_fft, tile_hop, 0, TILE_COLS)
         };
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
 
@@ -1566,7 +1570,6 @@ pub fn schedule_prefetch_tiles(
 /// Schedule baseline-LOD on-demand tile computation from audio samples.
 pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize) {
     use crate::canvas::spectral_store;
-    use crate::dsp::fft::compute_stft_columns;
 
     // Auto tiles don't fill the spectral store; it keeps plain columns from
     // loading for the readers that use it.
@@ -1652,16 +1655,18 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
             .fft_for_lod(LOD_BASELINE);
 
         // Read only the sample region needed for this tile, delayed so each
-        // window is centred on its column (see `fft::DelayedRead`), up to the
-        // last display column.
+        // window is centred on its column, or its step of the column (see
+        // `fft::DelayedRead` and `fft::ColumnFrames`), up to the last display
+        // column.
+        let frames = ColumnFrames::new(fft_size, hop_size);
         let sample_start = col_start * hop_size;
         let sample_len = TILE_COLS * hop_size + fft_size;
         let plan = DelayedRead::new(
             sample_start,
             sample_len,
-            centre_lead(fft_size, hop_size),
+            frames.lead(1),
             total_samples,
-            display_frames_len(total_samples, fft_size, hop_size),
+            frames.frames_len(total_samples, 1),
             0,
             0,
             1,
@@ -1686,14 +1691,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
         // too are without the offset.
         display_dc::subtract_dc(&mut raw, dc);
         let samples = plan.extract(&plan.assemble(&raw));
-        let cols = compute_stft_columns(
-            &samples,
-            audio.sample_rate,
-            fft_size,
-            hop_size,
-            0,
-            TILE_COLS,
-        );
+        let cols = frames.columns(&samples, audio.sample_rate, 0, TILE_COLS);
         if cols.is_empty() {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             // Bump signal so render effect retries (e.g. after fast scroll clamping)
@@ -1757,7 +1755,11 @@ pub fn clear_flow_file(file_idx: usize) {
 ///
 /// All algorithms (Optical, Centroid, Gradient, PhaseCoherence, Phase) compute
 /// from raw audio using the user's FFT size and the LOD's hop size, so FFT
-/// changes and LOD selection both work correctly.
+/// changes and LOD selection both work correctly. With an FFT no longer than
+/// the hop, Optical, Centroid and Gradient join several windows per column
+/// as the spectrogram does (`fft::ColumnFrames`); Phase and Phase coherence
+/// compare the phase of single frames, so they keep one window per column,
+/// which gives the outer part of the column little or no weight.
 pub fn schedule_flow_tile(
     state: AppState,
     file_idx: usize,
@@ -1765,8 +1767,6 @@ pub fn schedule_flow_tile(
     tile_idx: usize,
     algo: FlowAlgo,
 ) {
-    use crate::dsp::fft::compute_stft_columns;
-
     let key = TileKey {
         file_idx,
         lod,
@@ -1976,16 +1976,20 @@ pub fn schedule_flow_tile(
                 let region_sample_start = region_col_start * config_hop;
                 let region_cols = TILE_COLS + extra_cols;
                 let region_sample_len = region_cols * config_hop + actual_fft;
+                // Several frames per column when the window is no longer than
+                // the hop, as the spectrogram's tiles make them.
+                let frames = ColumnFrames::new(actual_fft, config_hop);
 
-                // Delayed so each window is centred on its column.
+                // Delayed so each window is centred on its column, or its
+                // step of the column.
                 let read = read_delayed(
                     audio.source.as_ref(),
                     cv,
                     dc,
                     region_sample_start,
                     region_sample_len,
-                    centre_lead(actual_fft, config_hop),
-                    display_frames_len(total_samples, actual_fft, config_hop),
+                    frames.lead(1),
+                    frames.frames_len(total_samples, 1),
                 )
                 .await;
 
@@ -1998,40 +2002,27 @@ pub fn schedule_flow_tile(
                     return;
                 };
 
-                let prev_col = if extra_cols > 0 {
-                    let prev_cols = compute_stft_columns(
-                        &region_samples,
-                        audio.sample_rate,
-                        actual_fft,
-                        config_hop,
-                        0,
-                        1,
-                    );
-                    prev_cols.first().map(|c| c.magnitudes.clone())
-                } else {
-                    None
-                };
-
                 yield_to_browser().await;
 
                 if !flow_request_still_active(&key) {
                     return;
                 }
 
-                let cols = compute_stft_columns(
-                    &region_samples,
-                    audio.sample_rate,
-                    actual_fft,
-                    config_hop,
-                    extra_cols,
-                    TILE_COLS,
-                );
+                // The column before the tile (for the shift at its first
+                // column) and the tile's own columns.
+                let cols = frames.columns(&region_samples, audio.sample_rate, 0, region_cols);
+                let (prev_col, cols) = match cols.split_first() {
+                    Some((first, rest)) if extra_cols > 0 => {
+                        (Some(first.magnitudes.as_slice()), rest)
+                    }
+                    _ => (None, cols.as_slice()),
+                };
                 if cols.is_empty() {
                     FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                     return;
                 }
 
-                spectrogram_renderer::pre_render_flow_columns(&cols, prev_col.as_deref(), algo)
+                spectrogram_renderer::pre_render_flow_columns(cols, prev_col, algo)
             }
         };
 
@@ -2129,7 +2120,6 @@ pub fn schedule_chroma_tile(state: AppState, file_idx: usize, tile_idx: usize) {
 fn schedule_chroma_tile_fft(state: AppState, file_idx: usize, tile_idx: usize, key: ChromaKey) {
     use crate::canvas::spectral_store;
     use crate::dsp::chromagram;
-    use crate::dsp::fft::compute_stft_columns;
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -2214,31 +2204,26 @@ fn schedule_chroma_tile_fft(state: AppState, file_idx: usize, tile_idx: usize, k
             let fft_size = active_baseline_fft(state);
             let sample_start = col_start * hop_size;
             let sample_len = TILE_COLS * hop_size + fft_size;
+            let frames = ColumnFrames::new(fft_size, hop_size);
 
-            // Delayed so each window is centred on its column, as the
-            // spectral store's other columns are.
+            // Made as the spectral store's other columns are
+            // (`schedule_tile_on_demand`): delayed so each window is centred
+            // on its column, or its step of the column.
             let Some(samples) = read_delayed(
                 audio.source.as_ref(),
                 cv,
                 dc,
                 sample_start,
                 sample_len,
-                centre_lead(fft_size, hop_size),
-                display_frames_len(audio.source.total_samples() as usize, fft_size, hop_size),
+                frames.lead(1),
+                frames.frames_len(audio.source.total_samples() as usize, 1),
             )
             .await
             else {
                 CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                 return;
             };
-            let cols = compute_stft_columns(
-                &samples,
-                audio.sample_rate,
-                fft_size,
-                hop_size,
-                0,
-                TILE_COLS,
-            );
+            let cols = frames.columns(&samples, audio.sample_rate, 0, TILE_COLS);
             if cols.is_empty() {
                 CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                 return;

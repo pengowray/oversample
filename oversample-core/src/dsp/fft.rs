@@ -64,6 +64,17 @@ pub fn hann_window(size: usize) -> Vec<f32> {
 // are exactly the display columns. So code that works on frames gets display
 // columns when it is given the delayed samples (`DelayedRead`,
 // `delayed_copy`).
+//
+// A window no longer than the hop covers only the middle of its column, or
+// (as long as the hop) reaches its ends with weights near 0, since a Hann
+// window is near 0 at its own ends, so a click in the rest of the column
+// would be drawn dim or not at all. Such a column is made from several
+// windows instead, `column_step` samples apart, each centred on its own part
+// of the column, joined by `column_pool`'s rule (`ColumnFrames`). Those
+// windows are the display columns at the smaller step, so the notes above
+// hold for them with the step in place of the hop: the lead is
+// `centre_lead(window, step)` and the delayed recording is cut to
+// `display_frames_len(len, window, step)`.
 
 /// Samples by which display column `c`'s window starts before `c * hop`:
 /// `window / 2 - hop / 2`. Negative when the hop is longer than the window.
@@ -124,6 +135,181 @@ pub fn display_frames_len_resampled(len: usize, window: usize, hop: usize, m: us
         0 => 0,
         n => ((n - 1) * hop + window - 1) * m + 1,
     }
+}
+
+/// Samples between the windows that make one display column at `hop` with a
+/// `window`-sample window: `hop` when the window is longer than the hop (one
+/// window per column), else at most a quarter of the window and a
+/// whole fraction of `hop` (`two_size::short_sub_hop`, the step "Dual FFT"
+/// takes for its short window, or the largest divisor of `hop` up to a
+/// quarter window where that step does not divide it, as with a resampled
+/// hop such as 170).
+///
+/// A quarter window apart, a click anywhere in the column is within an
+/// eighth of a window of some window's centre, where a Hann window is above
+/// 0.85 (1.4 dB down).
+pub fn column_step(window: usize, hop: usize) -> usize {
+    let hop = hop.max(1);
+    if window > hop {
+        return hop;
+    }
+    let step = super::two_size::short_sub_hop(hop, window);
+    if hop % step == 0 {
+        return step;
+    }
+    let quarter = (window / 4).max(1);
+    (1..=quarter).rev().find(|d| hop % d == 0).unwrap_or(1)
+}
+
+/// How display columns are made from frames: windows of `window` samples,
+/// `step` samples apart, and each group of `hop / step` of them joined into
+/// one column ([`column_pool::PoolAcc`](super::column_pool::PoolAcc), the
+/// rule of `pool_columns`, which keeps a steady tone and noise at their
+/// level). With one window per column the frames are the columns.
+///
+/// The frames are read from the recording delayed by [`ColumnFrames::lead`]
+/// and cut to [`ColumnFrames::frames_len`] (see the notes above), so frame
+/// `k` is the display column `k` at hop `step`, and column `c` joins frames
+/// `c * hop / step ..` of the same delayed recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnFrames {
+    pub window: usize,
+    /// Samples per display column.
+    pub hop: usize,
+    /// Samples between frames: a whole fraction of `hop`.
+    pub step: usize,
+}
+
+impl ColumnFrames {
+    /// Display columns at `hop` (see [`column_step`]).
+    pub fn new(window: usize, hop: usize) -> Self {
+        let hop = hop.max(1);
+        ColumnFrames {
+            window,
+            hop,
+            step: column_step(window, hop),
+        }
+    }
+
+    /// Display columns of `factor` times `base_hop`, made as the zoomed-out
+    /// levels make them: the frames of columns at `base_hop`, all joined in
+    /// one group per column. With a window at least `base_hop` long that is
+    /// one frame per `base_hop`, `factor` frames per column.
+    pub fn pooled(window: usize, base_hop: usize, factor: usize) -> Self {
+        let base_hop = base_hop.max(1);
+        ColumnFrames {
+            window,
+            hop: base_hop * factor.max(1),
+            step: column_step(window, base_hop),
+        }
+    }
+
+    /// Frames joined into each column.
+    pub fn per_column(&self) -> usize {
+        self.hop / self.step
+    }
+
+    /// Samples the delayed recording starts before the recording, in
+    /// original samples when the frames are taken after display resampling
+    /// keeps every `m`-th sample (1 for none; `window`, `hop` and `step` are
+    /// then in resampled samples). See [`centre_lead_resampled`].
+    pub fn lead(&self, m: usize) -> isize {
+        centre_lead_resampled(self.window, self.step, m)
+    }
+
+    /// Length of the delayed recording, in original samples, for a recording
+    /// of `len` samples (see [`display_frames_len_resampled`]). Its frames
+    /// make the [`display_column_count`]`(len, hop * m)` display columns.
+    pub fn frames_len(&self, len: usize, m: usize) -> usize {
+        display_frames_len_resampled(len, self.window, self.step, m)
+    }
+
+    /// Columns `col_start .. col_start + col_count` of `samples` (the
+    /// delayed recording, or a slice of it that starts on a column), as
+    /// many as its whole frames make. A last column with fewer frames than
+    /// the others (the end of the recording) joins the frames there are.
+    /// With one frame per column this is [`compute_stft_columns`].
+    /// `time_offset` is the start of the column in `samples`.
+    pub fn columns(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        col_start: usize,
+        col_count: usize,
+    ) -> Vec<SpectrogramColumn> {
+        let per = self.per_column();
+        if per <= 1 {
+            return compute_stft_columns(
+                samples,
+                sample_rate,
+                self.window,
+                self.hop,
+                col_start,
+                col_count,
+            );
+        }
+        let frames = stft_column_count(samples.len(), self.window, self.step);
+        let cols = col_start..col_start.saturating_add(col_count);
+        let step = self.step;
+        joined_frames(
+            self.window,
+            step,
+            per,
+            cols,
+            frames,
+            sample_rate,
+            |k, frame| frame.copy_from_slice(&samples[k * step..k * step + frame.len()]),
+        )
+    }
+}
+
+/// Columns `cols` made of `per` frames each, frames `0 .. frames` existing:
+/// `fill(k, frame)` puts frame `k`'s samples (`fft_size` of them) in
+/// `frame`. Each column joins the frames of it that exist, and the columns
+/// stop at the last frame. `time_offset` is the column's first frame's
+/// start, `k * step / sample_rate`.
+fn joined_frames(
+    fft_size: usize,
+    step: usize,
+    per: usize,
+    cols: std::ops::Range<usize>,
+    frames: usize,
+    sample_rate: u32,
+    mut fill: impl FnMut(usize, &mut [f32]),
+) -> Vec<SpectrogramColumn> {
+    let end = cols.end.min(frames.div_ceil(per));
+    if cols.start >= end {
+        return vec![];
+    }
+    let fft = plan_fft_forward(fft_size);
+    let window = hann_window(fft_size);
+    let mut input = fft.make_input_vec();
+    let mut spectrum = fft.make_output_vec();
+    let mut scratch = fft.make_scratch_vec();
+    let mut frame = vec![0.0f32; fft_size];
+    let mut mags = vec![0.0f32; spectrum.len()];
+    let mut acc = super::column_pool::PoolAcc::new(spectrum.len());
+    let mut out = Vec::with_capacity(end - cols.start);
+    for c in cols.start..end {
+        let first = c * per;
+        for k in first..(first + per).min(frames) {
+            fill(k, &mut frame);
+            for (inp, (&s, &w)) in input.iter_mut().zip(frame.iter().zip(window.iter())) {
+                *inp = s * w;
+            }
+            fft.process_with_scratch(&mut input, &mut spectrum, &mut scratch)
+                .expect("FFT failed");
+            for (m, s) in mags.iter_mut().zip(&spectrum) {
+                *m = s.norm();
+            }
+            acc.add(&mags);
+        }
+        out.push(SpectrogramColumn {
+            magnitudes: acc.finish(),
+            time_offset: (first * step) as f64 / sample_rate as f64,
+        });
+    }
+    out
 }
 
 /// Samples `start .. start + len` of `samples` delayed by `lead` and cut to
@@ -248,6 +434,13 @@ impl DelayedRead {
 /// [`display_column_count`]`(samples.len(), hop_size)` of them, the last
 /// reaching the end of `samples`. `time_offset` is the start of the column,
 /// `c * hop / sample_rate`.
+///
+/// With an FFT no longer than the hop, each column joins several windows (see
+/// [`ColumnFrames`]); the same columns as [`ColumnFrames::columns`] of the
+/// delayed recording. Those columns read further past their middle than one
+/// window does, so a caller that computes the columns of a buffer that is
+/// still growing (live input) must not count on a column being final once
+/// its one window's samples have arrived.
 pub fn compute_centred_stft_columns(
     samples: &[f32],
     sample_rate: u32,
@@ -256,6 +449,19 @@ pub fn compute_centred_stft_columns(
     col_start: usize,
     col_count: usize,
 ) -> Vec<SpectrogramColumn> {
+    let frames = ColumnFrames::new(fft_size, hop_size);
+    if frames.per_column() > 1 {
+        let (step, lead) = (frames.step, frames.lead(1));
+        return joined_frames(
+            fft_size,
+            step,
+            frames.per_column(),
+            col_start..col_start.saturating_add(col_count),
+            display_column_count(samples.len(), step),
+            sample_rate,
+            |k, frame| fill_frame(samples, (k * step) as isize - lead, frame),
+        );
+    }
     let total_cols = display_column_count(samples.len(), hop_size);
     let col_end = col_start.saturating_add(col_count).min(total_cols);
     if col_start >= col_end {
