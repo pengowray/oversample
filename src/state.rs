@@ -400,6 +400,15 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
+    /// Seconds from the start of the recording that `preview` shows, when
+    /// that is not the whole file: a streamed file's preview is made from
+    /// the part held in memory, its first 30 s or so. `None` for a file
+    /// held in memory.
+    pub fn preview_secs(&self) -> Option<f64> {
+        (!self.audio.source.is_fully_loaded())
+            .then(|| self.audio.samples.len() as f64 / self.audio.sample_rate.max(1) as f64)
+    }
+
     /// The file's full path on this computer, when it has one: a recording
     /// saved by the native app, or a file opened from disk there. `None` in
     /// the browser and for an Android content:// file.

@@ -100,6 +100,7 @@ pub fn install(state: AppState) {
             .get_untracked()
             .and_then(|i| files.get(i));
         set(&o, "currentFile", name_of(current.map(|f| f.id)));
+        set(&o, "currentFileId", opt_f64(current.map(|f| f.id as f64)));
         set(
             &o,
             "gainDb",
@@ -533,6 +534,35 @@ pub fn install(state: AppState) {
             &o,
             "streamChunkDecodes",
             JsValue::from_f64(crate::audio::streaming_chunks::chunk_decode_count() as f64),
+        );
+        // The waveform overview as last drawn: `{ fileId, draws, columns }`,
+        // with the number of times it has been drawn and one `[min, max]`
+        // (without gain) per pixel column, `null` for a column drawn as not
+        // read.
+        set(
+            &o,
+            "overviewWave",
+            match crate::components::overview::drawn_wave() {
+                Some((id, columns, draws)) => {
+                    let wo = js_sys::Object::new();
+                    set(&wo, "fileId", JsValue::from_f64(id as f64));
+                    set(&wo, "draws", JsValue::from_f64(draws as f64));
+                    let arr = js_sys::Array::new();
+                    for col in columns {
+                        arr.push(&match col {
+                            Some((lo, hi)) => js_sys::Array::of2(
+                                &JsValue::from_f64(lo as f64),
+                                &JsValue::from_f64(hi as f64),
+                            )
+                            .into(),
+                            None => JsValue::NULL,
+                        });
+                    }
+                    set(&wo, "columns", arr.into());
+                    wo.into()
+                }
+                None => JsValue::NULL,
+            },
         );
         // Live capture
         let listening = state.mic.listening().get_untracked();

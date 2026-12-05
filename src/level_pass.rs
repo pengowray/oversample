@@ -14,6 +14,10 @@
 //!   the file is playing, a lower gain applies then and a higher one from
 //!   the next play.
 //!
+//! - For a streamed file (one not held in memory) the reading also fills a
+//!   min/max waveform envelope for each view the overview can show
+//!   ([`waves`]); the overview draws it as it fills.
+//!
 //! Replaces a peak scan that used `read_region`, which reads silence for the
 //! chunks of a streamed file that are not loaded, so long streamed files got
 //! the peak of their first 30 s or so.
@@ -24,6 +28,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::audio::source::{AudioSource, ChannelView};
 use oversample_core::dsp::level_stats::{LevelAccumulator, LevelStats};
+use oversample_core::dsp::wave_envelope::{WaveEnvelope, OVERVIEW_BUCKETS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -64,6 +69,46 @@ impl FileLevels {
     }
 }
 
+/// The waveform envelope of a streamed file, for the overview: one per view,
+/// filled from the start of the file as it is read. Frames that could not be
+/// read leave their buckets empty, like frames not read yet.
+#[derive(Clone, Debug)]
+pub struct FileWaves {
+    /// The mono mix (the Stereo and Mono views).
+    pub mono: WaveEnvelope,
+    /// Per channel; empty for a mono file.
+    pub channels: Vec<WaveEnvelope>,
+    /// Left minus right, for files with two or more channels.
+    pub difference: Option<WaveEnvelope>,
+}
+
+impl FileWaves {
+    fn new(total: u64, channels: u32) -> Self {
+        let env = || WaveEnvelope::new(total, OVERVIEW_BUCKETS);
+        FileWaves {
+            mono: env(),
+            channels: if channels > 1 {
+                (0..channels).map(|_| env()).collect()
+            } else {
+                Vec::new()
+            },
+            difference: (channels > 1).then(env),
+        }
+    }
+
+    /// The envelope the overview draws for channel view `view`, as
+    /// `read_region` reads that view. `None` for left minus right of a mono
+    /// file, which is silence.
+    pub fn view(&self, view: ChannelView) -> Option<&WaveEnvelope> {
+        match view {
+            ChannelView::Stereo | ChannelView::MonoMix => Some(&self.mono),
+            ChannelView::Channel(c) if self.channels.is_empty() => (c == 0).then_some(&self.mono),
+            ChannelView::Channel(c) => self.channels.get(c as usize),
+            ChannelView::Difference => self.difference.as_ref(),
+        }
+    }
+}
+
 type Key = (u64, u32);
 
 struct Job {
@@ -82,6 +127,8 @@ struct Job {
     longest_block_ms: f64,
     /// Pieces read while audio was playing.
     pieces_while_playing: u32,
+    /// Filled for streamed files only.
+    waves: Option<FileWaves>,
 }
 
 impl Job {
@@ -120,6 +167,7 @@ impl Job {
 
 thread_local! {
     static RESULTS: RefCell<HashMap<Key, Rc<FileLevels>>> = RefCell::new(HashMap::new());
+    static WAVES: RefCell<HashMap<Key, Rc<FileWaves>>> = RefCell::new(HashMap::new());
     /// Files waiting to be read, or part-read.
     static JOBS: RefCell<Vec<Job>> = const { RefCell::new(Vec::new()) };
     static WORKER: Cell<bool> = const { Cell::new(false) };
@@ -138,6 +186,13 @@ fn bump() {
 pub fn levels(file: u64, rate: u32) -> Option<Rc<FileLevels>> {
     VERSION.with(|v| v.track());
     RESULTS.with(|r| r.borrow().get(&(file, rate)).cloned())
+}
+
+/// The waveform envelopes of streamed file `file` at sample rate `rate`, as
+/// far as it has been read. Updated with [`levels`]. Reactive.
+pub fn waves(file: u64, rate: u32) -> Option<Rc<FileWaves>> {
+    VERSION.with(|v| v.track());
+    WAVES.with(|w| w.borrow().get(&(file, rate)).cloned())
 }
 
 /// Queue the file with id `file` to be read, unless it has been read or is
@@ -175,7 +230,6 @@ pub fn ensure(state: AppState, file: u64) {
     JOBS.with(|j| {
         j.borrow_mut().push(Job {
             key,
-            source,
             channels,
             total,
             at: 0,
@@ -187,6 +241,8 @@ pub fn ensure(state: AppState, file: u64) {
             started: None,
             longest_block_ms: 0.0,
             pieces_while_playing: 0,
+            waves: (!source.is_fully_loaded()).then(|| FileWaves::new(total, channels)),
+            source,
         })
     });
     if !WORKER.with(|w| w.replace(true)) {
@@ -287,6 +343,16 @@ async fn work(state: AppState) {
                         acc.gap((len - samples.len()) as u64);
                     }
                 }
+                if let Some(waves) = job.waves.as_mut() {
+                    waves.mono.push(job.at, mono);
+                    for (env, samples) in waves.channels.iter_mut().zip(channels) {
+                        env.push(job.at, &samples[..samples.len().min(len)]);
+                    }
+                    if let (Some(env), [left, right, ..]) = (waves.difference.as_mut(), channels) {
+                        let n = left.len().min(right.len()).min(len);
+                        env.push_with(job.at, n, |i| left[i] - right[i]);
+                    }
+                }
             }
             None => {
                 job.mono.gap(len as u64);
@@ -314,6 +380,9 @@ async fn work(state: AppState) {
                 finish(state, job.key, &levels);
             }
             RESULTS.with(|r| r.borrow_mut().insert(job.key, Rc::new(levels)));
+            if let Some(waves) = job.waves.as_ref() {
+                WAVES.with(|w| w.borrow_mut().insert(job.key, Rc::new(waves.clone())));
+            }
             bump();
         }
         if !done {

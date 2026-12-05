@@ -105,7 +105,7 @@ function zeroCrossingHz(samples: number[], rate: number): number {
 
 /** Open `file` in `page`, streamed when its decoded size is `threshold`
  * bytes or more (null: the normal threshold). */
-async function openIn(page: Page, file: string, threshold: number | null) {
+export async function openIn(page: Page, file: string, threshold: number | null) {
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.evaluate((t) => (window as unknown as Win).__oversample_set_stream_threshold(t), threshold);
   await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(file);
