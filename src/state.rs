@@ -2582,6 +2582,11 @@ pub struct GainState {
     pub processed_peak_cache: crate::audio::peak::ProcessedPeakCache,
     /// Whether a peak scan is currently in progress (for UI indicator).
     pub peak_scanning: bool,
+    /// The Full-wave Auto gain in dB that the playing stream of file `.0`
+    /// keeps, because the whole-file peak that arrived while it played
+    /// would raise it. Auto gain only comes down during playback; the
+    /// higher gain applies from the next play. `None` once playback ends.
+    pub held_auto_db: Option<(u64, f64)>,
     /// Waveform-view gain (visual only, independent of audio gain).
     pub wave_view_db: f64,
     pub wave_view_auto: bool,
@@ -3283,6 +3288,7 @@ impl AppState {
                 selection_peak_cache: crate::audio::peak::PeakCache::default(),
                 processed_peak_cache: crate::audio::peak::ProcessedPeakCache::default(),
                 peak_scanning: false,
+                held_auto_db: None,
                 wave_view_db: 0.0,
                 wave_view_auto: false,
             }),
@@ -4582,8 +4588,17 @@ impl AppState {
             PeakSource::First30s => file.cached_peak_db,
             // The first-30 s peak until the whole file has been read
             // (`level_pass`). When the whole-file peak arrives while playing,
-            // `level_pass` moves the playing stream's gain to it smoothly.
-            PeakSource::FullWave => file.cached_full_peak_db.or(file.cached_peak_db),
+            // a lower gain is applied to the playing stream smoothly, and a
+            // higher one is held back until the next play
+            // (`playback::whole_file_peak_changed`).
+            PeakSource::FullWave => {
+                if let Some((id, held_db)) = self.gain.held_auto_db().get() {
+                    if id == file.id {
+                        return held_db;
+                    }
+                }
+                file.cached_full_peak_db.or(file.cached_peak_db)
+            }
             PeakSource::Selection => self
                 .lookup_selection_peak(file_index, file)
                 .or(file.cached_peak_db),

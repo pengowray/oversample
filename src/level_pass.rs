@@ -11,7 +11,8 @@
 //! - When the whole file has been read, the mono mix's peak becomes the
 //!   file's `cached_full_peak_db`: the peak that Full-wave auto gain uses and
 //!   that is saved with the file's annotations, GUANO and Annota files. If
-//!   the file is playing, its gain moves to the new peak's gain then.
+//!   the file is playing, a lower gain applies then and a higher one from
+//!   the next play.
 //!
 //! Replaces a peak scan that used `read_region`, which reads silence for the
 //! chunks of a streamed file that are not loaded, so long streamed files got
@@ -357,9 +358,10 @@ fn finish(state: AppState, (id, rate): Key, levels: &FileLevels) {
             f.cached_full_peak_db = peak_db;
         }
     });
-    // Playing with Full-wave Auto gain: the gain moves to the new peak now.
+    // Playing with Full-wave Auto gain: a lower gain applies now, a higher
+    // one from the next play.
     if state.current_file_id() == Some(id) {
-        crate::audio::playback::retarget_auto_gain(&state);
+        crate::audio::playback::whole_file_peak_changed(&state, id);
     }
     if crate::opfs::saved_full_peak_differs(state, idx, peak_db) {
         crate::opfs::save_annotations(state, idx);

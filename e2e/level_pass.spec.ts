@@ -24,6 +24,9 @@ import { annotate, savedFullPeak, setSavedFullPeak } from "./saved_peak";
  *   arrives, without restarting the stream. (Until 0.5.454 a streamed file's
  *   reading waited while it played, and the gain stayed at the first-30 s
  *   peak's until the next play.)
+ * - Auto gain never rises while the file plays. When the whole-file peak is
+ *   lower than a saved one, the playing stream keeps its gain, the Gain
+ *   button keeps showing it, and the higher gain applies from the next play.
  * - The "Sel" peak of a selection in a part of a streamed file that is not
  *   loaded is the peak of its samples. (Until 0.5.454 it read silence there.)
  *
@@ -253,6 +256,79 @@ test("playing during the reading: the whole-file peak arrives and the gain comes
   expect(gains[gains.length - 1]).toBeCloseTo(target, 2);
   const between = gains.filter((g) => g < 0.7 && g > target * 1.05);
   expect(between.length).toBeGreaterThanOrEqual(3);
+});
+
+test("a whole-file peak below the saved one raises the gain only at the next play", async ({ page }) => {
+  test.setTimeout(360_000);
+  const loudDb = 20 * Math.log10(0.8);
+  // Saved by an older version, 3.9 dB above the true peak: Auto gain -5 dB
+  // from it, -1 dB from the true peak.
+  const savedDb = 2.0;
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, longPath);
+  await expect(page.locator(".chart-stage canvas").first()).toBeVisible({ timeout: 30_000 });
+  await annotate(page);
+  await expect
+    .poll(() => savedFullPeak(page, NAME), { timeout: 180_000, intervals: [1000] })
+    .toBeCloseTo(loudDb, 1);
+  await setSavedFullPeak(page, NAME, savedDb);
+  await page.reload();
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, longPath);
+  await expect.poll(async () => (await snap(page)).regions.length, { timeout: 30_000 }).toBe(1);
+  await peakGainFrom(page, "Full");
+  await page.locator(".play-main-btn").click();
+  await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 10_000 }).toBe(true);
+  await expect.poll(async () => (await snap(page)).streamHealth.chunks, { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    const w = window as unknown as { __gains: number[]; __oversample_stream_gain: () => number | null };
+    w.__gains = [];
+    setInterval(() => {
+      const v = w.__oversample_stream_gain();
+      if (v !== null) w.__gains.push(v);
+    }, 4);
+  });
+  const start = await snap(page);
+  // The reading has not finished: the stream starts with the saved peak's gain.
+  expect(start.levelPass?.done ?? false).toBe(false);
+  expect(start.fullPeakDb!).toBeCloseTo(savedDb, 1);
+  expect(start.streamAutoGain!.baseDb).toBeCloseTo(-3 - savedDb, 1);
+  await expect(page.locator(".hearing-bar")).toContainText("Peak -5 dB");
+
+  // The true peak arrives while the file plays.
+  await expect
+    .poll(async () => (await snap(page)).fullPeakDb, { timeout: 180_000, intervals: [250] })
+    .toBeCloseTo(loudDb, 1);
+  await page.waitForTimeout(1000);
+  const end = await snap(page);
+  expect(end.isPlaying).toBe(true);
+  // The same stream, with the gain it started with.
+  expect(end.streamGeneration).toBe(start.streamGeneration);
+  expect(end.streamAutoGain!.baseDb).toBeCloseTo(-3 - savedDb, 1);
+  expect(end.streamAutoGain!.trimDb).toBeCloseTo(0, 2);
+  await expect(page.locator(".hearing-bar")).toContainText("Peak -5 dB");
+  // The gain node never went above 1 once the fade-in reached it. (Readings
+  // can lag, so the fade-in's own rise is left out.)
+  const gains: number[] = await page.evaluate(() => (window as unknown as { __gains: number[] }).__gains);
+  const faded = gains.findIndex((g) => g > 0.999);
+  expect(faded).toBeGreaterThanOrEqual(0);
+  expect(Math.max(...gains.slice(faded))).toBeLessThan(1.001);
+  expect(gains[gains.length - 1]).toBeCloseTo(1, 3);
+
+  // After stopping, the Gain button shows the higher gain, and the next
+  // play uses it.
+  await page.locator(".play-main-btn").click(); // stop
+  await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 10_000 }).toBe(false);
+  await expect(page.locator(".hearing-bar")).toContainText("Peak -1 dB");
+  await page.locator(".play-main-btn").click();
+  await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 10_000 }).toBe(true);
+  await expect.poll(async () => (await snap(page)).streamAutoGain, { timeout: 10_000 }).not.toBeNull();
+  const next = await snap(page);
+  expect(next.streamGeneration).not.toBe(start.streamGeneration);
+  expect(next.streamAutoGain!.baseDb).toBeCloseTo(-3 - loudDb, 1);
+  expect(next.streamAutoGain!.trimDb).toBeCloseTo(0, 2);
+  await expect(page.locator(".hearing-bar")).toContainText("Peak -1 dB");
 });
 
 test("a selection's peak in a part of a streamed file that is not loaded", async ({ page }) => {
