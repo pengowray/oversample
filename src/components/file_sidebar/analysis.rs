@@ -268,6 +268,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             nyq: nyq.as_ref(),
             float_grid: &grid,
             low_gain: match &low_gain {
+                crate::low_gain_scan::Status::Measuring => LowGainInput::Measuring,
                 crate::low_gain_scan::Status::Finding(percent) => LowGainInput::Finding(*percent),
                 crate::low_gain_scan::Status::Done(channels) => LowGainInput::Done(channels),
                 _ => LowGainInput::None,

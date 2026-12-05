@@ -5,7 +5,7 @@
 //! cannot disagree. Wording lives here, not in the panel.
 
 use crate::bit_depth_certainty::{
-    self, BitDepthCertainty, BitDepthKind, CertaintyLevel, AUDIOMOTH_HOW, PIPISTRELLE_HOW,
+    self, BitDepthCertainty, BitDepthKind, CertaintyLevel, FactKind, AUDIOMOTH_HOW, PIPISTRELLE_HOW,
 };
 use crate::device_hint;
 use crate::devices::{self, Expect, KnownDevice};
@@ -255,12 +255,16 @@ pub struct ReportInput<'a> {
     pub xc_rating: Option<char>,
 }
 
-/// The scan of the whole file for a dual-ADC recorder's low-gain ADC.
+/// The scan of a 32-bit float file's whole file: each channel's steps, and
+/// where a dual-ADC recorder used its low-gain ADC. Its steps also replace
+/// the analysed part's in the Bit depth group once it is done, when only
+/// part of the file was analysed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LowGainInput<'a> {
-    /// No rows: not a 32-bit float file, or the steps are still being
-    /// measured.
+    /// Not a 32-bit float file, or the scan has not started.
     None,
+    /// Measuring the steps.
+    Measuring,
     /// A channel has two steps, and the scan is finding its stretches: the
     /// percent of the file read.
     Finding(u32),
@@ -268,11 +272,81 @@ pub enum LowGainInput<'a> {
     Done(&'a [LowGainChannel]),
 }
 
+/// Which samples the float step results in the Bit depth group came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FloatScope {
+    Analysed,
+    /// The analysed part, while the whole file is being scanned.
+    Checking,
+    WholeFile,
+}
+
+/// The float step results the Bit depth group uses, per channel, and which
+/// samples they came from.
+fn float_steps<'b>(
+    input: &'b ReportInput,
+) -> (std::borrow::Cow<'b, [FloatGridResult]>, FloatScope) {
+    use std::borrow::Cow;
+    if input.float_grid.is_empty() || input.scope.whole_file() {
+        return (Cow::Borrowed(input.float_grid), FloatScope::Analysed);
+    }
+    match input.low_gain {
+        LowGainInput::Done(channels) if channels.len() == input.float_grid.len() => (
+            Cow::Owned(channels.iter().map(|c| c.grid.clone()).collect()),
+            FloatScope::WholeFile,
+        ),
+        LowGainInput::Measuring | LowGainInput::Finding(_) => {
+            (Cow::Borrowed(input.float_grid), FloatScope::Checking)
+        }
+        _ => (Cow::Borrowed(input.float_grid), FloatScope::Analysed),
+    }
+}
+
+/// "", ", channels 1 and 2", ", channels 1 to 4".
+fn channels_text(n: usize) -> String {
+    match n {
+        0 | 1 => String::new(),
+        2 => ", channels 1 and 2".to_string(),
+        n => format!(", channels 1 to {n}"),
+    }
+}
+
+/// The "Samples used" line of the float step results.
+fn float_data(input: &ReportInput, grids: &[FloatGridResult], scope: FloatScope) -> String {
+    let n = grids.len();
+    let per = if n > 1 { " per channel" } else { "" };
+    let channels = channels_text(n);
+    let total = secs_text(input.scope.total_secs);
+    match scope {
+        FloatScope::WholeFile => {
+            let samples = (input.scope.total_secs * input.sample_rate as f64).round() as u64;
+            let checked = grids.iter().map(|g| g.samples_checked).max().unwrap_or(0);
+            format!(
+                "Whole file: {total} ({} samples{per}){channels}. Step sizes measured on up to \
+                 {} samples{per}, from blocks spread over the file and the loudest blocks. \
+                 Clipped samples counted on every sample.",
+                count(samples),
+                count(checked as u64),
+            )
+        }
+        _ if input.scope.whole_file() => format!(
+            "Whole file: {total} ({} samples{per}){channels}",
+            count(input.scope.samples as u64)
+        ),
+        _ => format!(
+            "First {} of {total} ({} samples{per}){channels}",
+            secs_text(input.scope.analysed_secs),
+            count(input.scope.samples as u64)
+        ),
+    }
+}
+
 pub fn build(input: &ReportInput) -> DataReport {
     let device = input
         .claim
         .as_ref()
         .and_then(|c| devices::identify(&c.text));
+    let (float_grid, float_scope) = float_steps(input);
     let bdc = match (input.bit, input.lsb) {
         (Some(bit), Some(lsb)) => Some(bit_depth_certainty::compose(
             input.bits_per_sample,
@@ -282,14 +356,21 @@ pub fn build(input: &ReportInput) -> DataReport {
             lsb,
             input.pip,
             input.am,
-            input.float_grid,
+            &float_grid,
         )),
         _ => None,
     };
 
-    let mut groups = vec![recorder_group(input, device, bdc.as_ref())];
+    let mut groups = vec![recorder_group(input, device, bdc.as_ref(), &float_grid)];
     if let (Some(bdc), Some(bit)) = (bdc.as_ref(), input.bit) {
-        groups.push(bits_group(input, device, bdc, bit));
+        groups.push(bits_group(
+            input,
+            device,
+            bdc,
+            bit,
+            &float_grid,
+            float_scope,
+        ));
     }
     if let Some(levels) = input.levels {
         groups.push(level_group(input, levels, bdc.as_ref()));
@@ -329,6 +410,7 @@ fn recorder_group(
     input: &ReportInput,
     device: Option<&'static KnownDevice>,
     bdc: Option<&BitDepthCertainty>,
+    float_grid: &[FloatGridResult],
 ) -> Group {
     let mut rows = Vec::new();
     match &input.claim {
@@ -425,7 +507,7 @@ fn recorder_group(
         }
     }
 
-    if input.float_grid.iter().any(device_hint::has_x8_fine_step) {
+    if float_grid.iter().any(device_hint::has_x8_fine_step) {
         rows.push(
             Row::new(
                 "Step size",
@@ -664,6 +746,8 @@ fn bits_group(
     device: Option<&'static KnownDevice>,
     bdc: &BitDepthCertainty,
     bit: &BitAnalysis,
+    float_grid: &[FloatGridResult],
+    float_scope: FloatScope,
 ) -> Group {
     let mut rows = Vec::new();
     let mut head = Row::new("", bdc.headline.clone());
@@ -674,12 +758,35 @@ fn bits_group(
              statistical test passed its threshold, and \"a hint\" is weak evidence.",
         );
     }
-    if let Some(d) = device {
-        let (tone, note) = compare(d, bdc);
-        if !note.is_empty() {
-            head = head.tone(tone).note(note);
+    // The line at the top of the panel names the analysed part; this says
+    // when the float results cover more.
+    let scope_note = match float_scope {
+        // Which channels were used is in the "Samples used" line and in the
+        // "Showing channel N only" fact, so the note gives only the time.
+        FloatScope::Checking => format!(
+            "First {}. Checking the whole file\u{2026}",
+            secs_text(input.scope.analysed_secs)
+        ),
+        FloatScope::WholeFile => "Whole file".to_string(),
+        FloatScope::Analysed => String::new(),
+    };
+    let device_note = device
+        .map(|d| compare(d, bdc))
+        .filter(|(_, n)| !n.is_empty());
+    head = match (scope_note.is_empty(), device_note) {
+        (true, None) => head,
+        (true, Some((tone, note))) => head.tone(tone).note(note),
+        (false, None) => head.note(scope_note),
+        (false, Some((tone, note))) => {
+            let sep = if scope_note.ends_with('\u{2026}') {
+                " "
+            } else {
+                ". "
+            };
+            head.tone(tone).note(format!("{scope_note}{sep}{note}"))
         }
-    }
+    };
+    let float_data = (!float_grid.is_empty()).then(|| float_data(input, float_grid, float_scope));
     if head.has_detail() && bit.effective_bits_f64 > 0.0 {
         head = head.number(
             "Information per sample, estimated",
@@ -692,10 +799,14 @@ fn bits_group(
     rows.push(head);
 
     for fact in &bdc.facts {
+        let data = match (&float_data, fact.kind) {
+            (Some(d), FactKind::Float) => d.clone(),
+            _ => fact.data.clone(),
+        };
         let mut row = Row::new("", fact.statement.clone())
             .badge(fact.certainty)
             .how(fact.how.clone())
-            .data(fact.data.clone());
+            .data(data);
         row.numbers = fact.numbers.clone();
         rows.push(row);
     }
@@ -896,7 +1007,7 @@ const LOW_GAIN_HOW: &str = "Dual-ADC recorders, such as the TASCAM Portacapture 
 /// on its low-gain ADC. A channel with one step was never on it.
 fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
     let channels = match input.low_gain {
-        LowGainInput::None => return Vec::new(),
+        LowGainInput::None | LowGainInput::Measuring => return Vec::new(),
         LowGainInput::Finding(percent) => {
             return vec![Row::new(
                 "Low-gain ADC (whole file)",
@@ -1005,16 +1116,17 @@ fn count_of(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", count(n as u64), if n == 1 { one } else { many })
 }
 
-/// "4.5–5.9 s", or "2:05.3–2:06.1" from 90 s on.
+/// "4.5–5.9 s", or "2:05.3–2:06.1" from 90 s on. A word joiner after the
+/// dash keeps a line from breaking inside the range.
 fn span_text(start: f64, end: f64) -> String {
     if end < 90.0 {
-        format!("{start:.1}\u{2013}{end:.1}\u{a0}s")
+        format!("{start:.1}\u{2013}\u{2060}{end:.1}\u{a0}s")
     } else {
         let clock = |t: f64| {
             let tenths = (t * 10.0).round() as u64;
             format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
         };
-        format!("{}\u{2013}{}", clock(start), clock(end))
+        format!("{}\u{2013}\u{2060}{}", clock(start), clock(end))
     }
 }
 
@@ -1385,13 +1497,14 @@ mod tests {
         assert_eq!(
             rows[0].note.as_deref(),
             Some(
-                "4.5\u{2013}5.9\u{a0}s, 10.6\u{2013}11.0\u{a0}s, 11.5\u{2013}12.7\u{a0}s and 1 more stretch. \
+                "4.5\u{2013}\u{2060}5.9\u{a0}s, 10.6\u{2013}\u{2060}11.0\u{a0}s, 11.5\u{2013}\u{2060}12.7\u{a0}s and 1 more stretch. \
                  Background noise is up to 10 dB higher in these stretches, mostly at high frequencies."
             )
         );
-        assert!(rows[0]
-            .numbers
-            .contains(&("Stretch 4".to_string(), "1:40.0\u{2013}1:41.3".to_string())));
+        assert!(rows[0].numbers.contains(&(
+            "Stretch 4".to_string(),
+            "1:40.0\u{2013}\u{2060}1:41.3".to_string()
+        )));
         assert_eq!(rows[1].label, "Low-gain ADC, channel 2 (whole file)");
         assert_eq!(rows[1].value, "Not used");
 
@@ -1421,6 +1534,125 @@ mod tests {
         let plain = [channel(&one, None), channel(&one, None)];
         input.low_gain = LowGainInput::Done(&plain);
         assert!(low_gain_rows(&input).is_empty());
+    }
+
+    #[test]
+    fn bit_depth_group_uses_the_whole_file_steps_once_scanned() {
+        use crate::dsp::float_grid::{FlatCeiling, GridStep};
+        use crate::dsp::{bit_analysis, lsb_autocorr};
+        let fine = 0.99998 / (1u64 << 21) as f64;
+        // Noise on the fine step, as in the first 30 s of an X8 file.
+        let mut x = 1u64;
+        let samples: Vec<f32> = (0..200_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ((x % 2001) as f64 - 1000.0) as f32 * fine as f32
+            })
+            .collect();
+        let bit = bit_analysis::analyze_bits(&samples, 32, true, 1.0);
+        let lsb = lsb_autocorr::analyze_lsb_autocorr(&samples, 32, true);
+        let step = |s: f64| Some(GridStep { step: s, fit: 1.0 });
+        let one = FloatGridResult {
+            verdict: FloatGridVerdict::OneStep,
+            fine: step(fine),
+            coarse: None,
+            flat_ceiling: None,
+            path_bits: None,
+            negative_zeros: 0,
+            samples_checked: 200_000,
+        };
+        let two = FloatGridResult {
+            verdict: FloatGridVerdict::TwoSteps,
+            coarse: step(fine * 10f64.powf(0.5)),
+            flat_ceiling: Some(FlatCeiling {
+                value: 1.0,
+                samples: 12,
+            }),
+            samples_checked: 4_000_000,
+            ..one.clone()
+        };
+        let grid = [one.clone(), one.clone()];
+        let whole = [
+            LowGainChannel {
+                grid: two,
+                stretches: Some(vec![(222.5, 223.9)]),
+            },
+            LowGainChannel {
+                grid: one,
+                stretches: Some(Vec::new()),
+            },
+        ];
+        let mut input = ReportInput {
+            sample_rate: 192_000,
+            bits_per_sample: 32,
+            is_float: true,
+            format: AudioFormat::Wav,
+            scope: Scope {
+                analysed_secs: 30.0,
+                total_secs: 369.0,
+                samples: 5_760_000,
+                channels: 2,
+            },
+            claim: None,
+            levels: None,
+            bit: Some(&bit),
+            lsb: Some(&lsb),
+            pip: None,
+            am: None,
+            nyq: None,
+            float_grid: &grid,
+            low_gain: LowGainInput::Measuring,
+            wsnr: None,
+            xc_rating: None,
+        };
+        let bits = |input: &ReportInput| {
+            build(input)
+                .groups
+                .into_iter()
+                .find(|g| g.key == GroupKey::Bits)
+                .unwrap()
+                .rows
+        };
+
+        let rows = bits(&input);
+        assert!(rows[0].value.contains("one fixed step"));
+        assert_eq!(
+            rows[0].note.as_deref(),
+            Some("First 30.0\u{a0}s. Checking the whole file\u{2026}")
+        );
+        let fact = rows
+            .iter()
+            .find(|r| r.value.contains("integer resolution"))
+            .unwrap();
+        assert_eq!(
+            fact.data,
+            "First 30.0\u{a0}s of 6\u{a0}min 9\u{a0}s (5,760,000 samples per channel), \
+             channels 1 and 2"
+        );
+
+        input.low_gain = LowGainInput::Done(&whole);
+        let rows = bits(&input);
+        assert!(rows[0].value.contains("two fixed steps"));
+        assert_eq!(rows[0].note.as_deref(), Some("Whole file"));
+        let clipped = rows
+            .iter()
+            .find(|r| r.value.starts_with("Clipped: 12 samples"))
+            .unwrap();
+        assert!(clipped.data.starts_with(
+            "Whole file: 6\u{a0}min 9\u{a0}s (70,848,000 samples per channel), channels 1 and 2. \
+             Step sizes measured on up to 4,000,000 samples per channel"
+        ));
+        assert!(clipped
+            .data
+            .ends_with("Clipped samples counted on every sample."));
+
+        // A file analysed whole keeps its own results.
+        input.scope.analysed_secs = 369.0;
+        let rows = bits(&input);
+        assert!(rows[0].value.contains("one fixed step"));
+        assert_eq!(rows[0].note, None);
     }
 
     #[test]
