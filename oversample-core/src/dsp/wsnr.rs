@@ -126,15 +126,9 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
         );
     }
 
-    // Step 1: Clipping detection
-    let (is_clipped, clipping_samples, peak_amplitude) = detect_clipping(samples);
-    if is_clipped {
-        warnings.push(format!(
-            "Recording clipped ({} samples at {:.1} dB)",
-            clipping_samples,
-            linear_to_db(peak_amplitude)
-        ));
-    }
+    // Step 1: Clipping detection. `is_clipped` and `clipping_samples` are
+    // shown in the Data analysis Level group, so no warning line repeats them.
+    let (is_clipped, clipping_samples, _peak) = detect_clipping(samples);
 
     // Step 2: Ultrasonic content detection. wSNR weights by human hearing, so
     // a mostly ultrasonic recording (a bat recording) gets no grade.

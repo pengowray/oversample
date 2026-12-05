@@ -12,7 +12,8 @@ import path from "path";
  *   even when that sample is minutes after the start. (Until 0.5.452 the
  *   peak scan read silence for the parts not loaded yet, so these files got
  *   the peak of their first 30 s or so.)
- * - The Data analysis tab's Level group ends on the whole file.
+ * - The Data analysis tab's Level group ends on the whole file, and says so
+ *   once, under its heading.
  * - A short file held in memory gets the same whole-file peak as the peak of
  *   its first 30 s.
  * - A saved whole-file peak (which older versions could have measured wrongly)
@@ -186,10 +187,13 @@ test("Data analysis Level group ends on the whole file", async ({ page }) => {
   await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
 
   const level = page.locator(".setting-group").filter({ has: page.locator(".setting-group-title", { hasText: /^Level$/i }) });
+  // One line under the heading says which part of the file every row covers.
+  const note = level.locator(".da-group-note");
+  await expect(note).toHaveText("Whole file", { timeout: 180_000 });
   const peak = level.locator("details.da-row").first();
-  await expect(peak).toContainText("Whole file", { timeout: 180_000 });
   // 20 log10(0.8) = -1.9 dBFS.
   await expect(peak).toContainText("1.9 dBFS");
+  await expect(peak).not.toHaveClass(/da-warning/);
 });
 
 test("a short file's whole-file peak equals its first-30 s peak", async ({ page }) => {

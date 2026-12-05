@@ -314,9 +314,6 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                     text.push('\n');
                     text.push_str(&data_report::to_text(&r));
                 }
-                if let Some(a) = analysis.get_untracked() {
-                    text.push_str(&cautions_text(&a));
-                }
                 text
             }
         };
@@ -450,12 +447,17 @@ fn group_view(group: &Group, bit: Option<&BitAnalysis>) -> impl IntoView {
         .enumerate()
         .map(|(i, row)| row_view(row, i == 0 && group.key == GroupKey::Bits))
         .collect();
-    let grid = (group.key == GroupKey::Bits)
+    let grid = (group.key == GroupKey::SampleValues)
         .then(|| bit.map(bit_grid_view))
         .flatten();
+    let note = group
+        .note
+        .clone()
+        .map(|n| view! { <div class="da-group-note">{n}</div> });
     view! {
         <div class="setting-group">
             <div class="setting-group-title">{group.title}</div>
+            {note}
             {rows}
             {grid}
         </div>
@@ -614,7 +616,6 @@ fn bit_grid_view(a: &BitAnalysis) -> AnyView {
                 </div>
             </div>
         </details>
-        {caution_rows(a)}
         <div class="da-row">
             <div class="bit-sign-header">"Samples above zero"</div>
             <div class="bit-grid" style=style>{grid(&a.positive_counts, a.positive_total, "above")}</div>
@@ -649,50 +650,6 @@ fn file_text(f: &LoadedFile) -> String {
         }
     }
     text
-}
-
-/// Bits that behave oddly: "Bit 9: only 1 in the first or last second".
-/// The sign bit's own caution is the "Above and below zero" row, so it is
-/// left out here.
-fn caution_lines(a: &BitAnalysis) -> Vec<String> {
-    a.bit_cautions
-        .iter()
-        .enumerate()
-        .filter_map(|(i, cs)| {
-            let names: Vec<&str> = cs
-                .iter()
-                .filter_map(|c| match c {
-                    BitCaution::SignBitSkewed => None,
-                    BitCaution::Always1 => Some("always 1"),
-                    BitCaution::OnlyInFade => Some("only 1 in the first or last second"),
-                    BitCaution::VeryLowUsage => Some("rarely 1"),
-                })
-                .collect();
-            let label = bit_analysis::bit_label(i, a.bits_per_sample, a.is_float);
-            (!names.is_empty()).then(|| format!("Bit {label}: {}", names.join(", ")))
-        })
-        .collect()
-}
-
-/// The odd bits as amber lines above the grid, where their cells are amber too.
-fn caution_rows(a: &BitAnalysis) -> impl IntoView {
-    caution_lines(a)
-        .into_iter()
-        .map(|line| view! { <div class="da-row da-warning"><div class="da-value">{line}</div></div> })
-        .collect_view()
-}
-
-/// The odd bits, one line each, for the copied report.
-fn cautions_text(a: &BitAnalysis) -> String {
-    let lines: Vec<String> = caution_lines(a)
-        .into_iter()
-        .map(|line| format!("  {line}\n"))
-        .collect();
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!("\nBits to look at\n{}", lines.concat())
-    }
 }
 
 /// The copied report for an Anabat zero-crossing file, or `None` for audio.
