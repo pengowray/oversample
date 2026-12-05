@@ -14,6 +14,9 @@
 //! (its median rises by under 2 dB, against 4.2 dB with the maximum), a
 //! call that fills every column keeps its level, and a call in one column out
 //! of `n` dims by 10 log10(H_n) dB: 3.2 dB for 4 columns, 5.3 dB for 16.
+//!
+//! The same rule joins the windows of a display column whose FFT window is
+//! shorter than its hop (`fft::ColumnFrames`), through [`PoolAcc`].
 
 use crate::types::SpectrogramColumn;
 
@@ -23,6 +26,71 @@ pub fn harmonic_number(n: usize) -> f32 {
     (1..=n).map(|k| 1.0 / k as f32).sum()
 }
 
+/// One group of columns being joined by the rule of [`pool_columns`]: add
+/// the group's columns one at a time with [`PoolAcc::add`], then take the
+/// joined column with [`PoolAcc::finish`], which also empties it for the next
+/// group. Lets a caller join columns as it computes them, without keeping
+/// them.
+pub struct PoolAcc {
+    sum: Vec<f32>,
+    max: Vec<f32>,
+    count: usize,
+    /// The harmonic number of `bias_for` columns.
+    bias: f32,
+    bias_for: usize,
+}
+
+impl PoolAcc {
+    /// For columns of `n_bins` magnitudes.
+    pub fn new(n_bins: usize) -> Self {
+        PoolAcc {
+            sum: vec![0.0; n_bins],
+            max: vec![0.0; n_bins],
+            count: 0,
+            bias: 1.0,
+            bias_for: 1,
+        }
+    }
+
+    /// Adds one column's magnitudes to the group.
+    pub fn add(&mut self, magnitudes: &[f32]) {
+        for ((s, m), &mag) in self.sum.iter_mut().zip(&mut self.max).zip(magnitudes) {
+            let p = mag * mag;
+            *s += p;
+            if p > *m {
+                *m = p;
+            }
+        }
+        self.count += 1;
+    }
+
+    /// Columns added since the last [`PoolAcc::finish`].
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The joined magnitudes of the columns added since the last call, and
+    /// an empty group for the next. Empty columns give zeros.
+    pub fn finish(&mut self) -> Vec<f32> {
+        let n = self.count.max(1);
+        if n != self.bias_for {
+            self.bias = harmonic_number(n);
+            self.bias_for = n;
+        }
+        let (nf, bias) = (n as f32, self.bias);
+        let out = self
+            .sum
+            .iter()
+            .zip(&self.max)
+            .map(|(&s, &m)| (s / nf).max(m / bias).sqrt())
+            .collect();
+        self.sum.fill(0.0);
+        self.max.fill(0.0);
+        self.count = 0;
+        out
+    }
+}
+
 /// Joins each group of `factor` columns into one (see the module docs). A
 /// shorter last group (the end of the recording) is joined too, with the
 /// harmonic number of its own size, so the picture reaches the end.
@@ -30,34 +98,14 @@ pub fn pool_columns(cols: &[SpectrogramColumn], factor: usize) -> Vec<Spectrogra
     if factor <= 1 || cols.is_empty() {
         return cols.to_vec();
     }
-    let bias = harmonic_number(factor);
+    let mut acc = PoolAcc::new(cols[0].magnitudes.len());
     cols.chunks(factor)
         .map(|group| {
-            let bias = if group.len() == factor {
-                bias
-            } else {
-                harmonic_number(group.len())
-            };
-            let n_bins = group[0].magnitudes.len();
-            let mut sum = vec![0.0f32; n_bins];
-            let mut max = vec![0.0f32; n_bins];
             for col in group {
-                for (bin, &mag) in col.magnitudes.iter().enumerate().take(n_bins) {
-                    let p = mag * mag;
-                    sum[bin] += p;
-                    if p > max[bin] {
-                        max[bin] = p;
-                    }
-                }
+                acc.add(&col.magnitudes);
             }
-            let n = group.len() as f32;
-            let magnitudes = sum
-                .iter()
-                .zip(&max)
-                .map(|(&s, &m)| (s / n).max(m / bias).sqrt())
-                .collect();
             SpectrogramColumn {
-                magnitudes,
+                magnitudes: acc.finish(),
                 time_offset: group[0].time_offset,
             }
         })
