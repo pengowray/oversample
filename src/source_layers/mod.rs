@@ -536,11 +536,15 @@ fn download_error_detail(e: &crate::classifier::ClassifierError) -> String {
 
 /// Downloads the model after the switch was turned on, with the progress
 /// under the switch. When the download fails the switch turns itself off and
-/// shows why. A download is not stopped by turning the switch off: it
-/// finishes and the model is kept.
+/// shows why. Turning the switch off stops the download
+/// ([`crate::classifier::cancel_download`]), with no error shown.
 async fn download_model(state: AppState) {
     let sl = state.source_layers;
     if let Err(e) = crate::classifier::download_file(state, &MODEL_FILE).await {
+        if crate::classifier::store::is_cancelled(&e) {
+            web_sys::console::log_1(&"source layers: model download cancelled".into());
+            return;
+        }
         web_sys::console::warn_1(&format!("source layers: {e}").into());
         if sl.enabled().try_get_untracked() == Some(true) && !untrack(|| model_ready(state)) {
             let _ = sl.enabled().try_set(false);
@@ -550,6 +554,14 @@ async fn download_model(state: AppState) {
             )));
         }
     }
+}
+
+/// Deletes the stored model from this device. Turns the switch off first,
+/// which stops the workers and frees their copies of the model; the menu
+/// then offers the download again.
+pub fn delete_model(state: AppState) {
+    let _ = state.source_layers.enabled().try_set(false);
+    crate::classifier::delete_files(state, vec![&MODEL_FILE]);
 }
 
 /// Starts the overlay's Effects. Call once at startup.
@@ -585,6 +597,7 @@ pub fn install(state: AppState) {
             }
         }
         if was_on == Some(true) && !on {
+            crate::classifier::cancel_download(state, &MODEL_FILE);
             stop();
             cache::clear();
             sl.status().set(Status::Idle);

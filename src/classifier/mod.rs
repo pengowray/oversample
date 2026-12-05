@@ -197,10 +197,22 @@ pub(crate) async fn download_file(
             set_download(state, file, DownloadStatus::Downloaded);
             Ok(())
         }
+        // [`cancel_download`] has set the status already, and a new download
+        // of the file may have started since.
+        Err(e) if store::is_cancelled(&e) => Err(e),
         Err(e) => {
             set_download(state, file, DownloadStatus::Failed(e.clone()));
             Err(e)
         }
+    }
+}
+
+/// Stops the browser download of `file` in progress, if there is one, and
+/// marks the file not downloaded. Nothing of it is stored. A call of
+/// [`download_file`] waiting for it starts the download again.
+pub(crate) fn cancel_download(state: AppState, file: &'static ModelFile) {
+    if store::cancel_download(file) {
+        set_download(state, file, DownloadStatus::NotDownloaded);
     }
 }
 

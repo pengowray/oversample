@@ -1,7 +1,7 @@
 //! The overlay's switch in the View menu: "Source layers (beta)", and when
 //! it is on, a checkbox for each layer with its colour, and what the overlay
 //! is doing. Under the switch, until the model is on this device: its size,
-//! then the download's progress. Nothing is shown where the switch is not
+//! then the download's progress; once it is stored, a line with Delete. Nothing is shown where the switch is not
 //! offered (see [`super`]).
 
 use super::{overlay, Layer, Status};
@@ -15,6 +15,24 @@ fn checked(ev: &web_sys::Event) -> bool {
     ev.target()
         .map(|t| t.unchecked_into::<web_sys::HtmlInputElement>().checked())
         .unwrap_or(false)
+}
+
+/// The model file's size: "55.4 MB".
+fn model_size() -> String {
+    store_text::size(super::MODEL_FILE.size)
+}
+
+/// The line under the switch while the model is stored, before Delete. The
+/// Call detection panel's wording.
+fn stored_line(size: &str) -> String {
+    format!("Model on this device, {size}. ")
+}
+
+/// What Delete asks first, in the Call detection panel's wording.
+fn delete_question(size: &str) -> String {
+    format!(
+        "Delete the model ({size}) from this device? Source layers can't be shown until it is downloaded again."
+    )
 }
 
 fn percent(fraction: f64) -> u32 {
@@ -89,9 +107,27 @@ pub fn SourceLayersOption() -> impl IntoView {
                             </div>
                         </div>
                     }.into_any()),
-                    None => (!super::model_ready(state)).then(|| view! {
+                    None if !super::model_ready(state) => Some(view! {
                         <div class="source-layers-status">
-                            {store_text::download_line(&store_text::size(super::MODEL_FILE.size))}
+                            {store_text::download_line(&model_size())}
+                        </div>
+                    }.into_any()),
+                    // The stored model, with Delete as in the Call detection
+                    // panel's model line. The localhost file is not offered.
+                    None => (!sl.dev_file().get() && sl.model_stored().get()).then(|| view! {
+                        <div class="source-layers-status">
+                            {stored_line(&model_size())}
+                            <button
+                                class="detection-link-btn"
+                                on:click=move |_| {
+                                    let ok = web_sys::window()
+                                        .and_then(|w| w.confirm_with_message(&delete_question(&model_size())).ok())
+                                        .unwrap_or(false);
+                                    if ok {
+                                        super::delete_model(state);
+                                    }
+                                }
+                            >"Delete"</button>
                         </div>
                     }.into_any()),
                 }}

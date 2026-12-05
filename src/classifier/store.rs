@@ -34,6 +34,11 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// Whether the app-wide [`PROGRESS_EVENT`] listener is registered.
     static PROGRESS_LISTENING: Cell<bool> = const { Cell::new(false) };
+    /// The abort controller of each browser download in progress, by file
+    /// id, with a number that tells one download from a later one.
+    static ABORTS: RefCell<HashMap<&'static str, (u32, web_sys::AbortController)>> =
+        RefCell::new(HashMap::new());
+    static NEXT_ABORT: Cell<u32> = const { Cell::new(1) };
 }
 
 /// Arguments of the `models_*` commands that take one file.
@@ -298,24 +303,103 @@ pub mod text {
     }
 }
 
+/// The message of the `ClassifierError::Download` that a download stopped
+/// by [`cancel_download`] ends with.
+const CANCELLED: &str = "the download was cancelled";
+
+/// True when `e` is the error of a download stopped by [`cancel_download`].
+pub fn is_cancelled(e: &ClassifierError) -> bool {
+    matches!(e, ClassifierError::Download { message, .. } if message == CANCELLED)
+}
+
+/// Stops the browser download of `file` that is in progress, if there is
+/// one; it ends with an error that [`is_cancelled`] recognises, and nothing
+/// is stored. Gives false when there was none to stop (a Tauri download
+/// cannot be stopped).
+pub fn cancel_download(file: &ModelFile) -> bool {
+    match ABORTS.with(|a| a.borrow_mut().remove(file.id)) {
+        Some((_, controller)) => {
+            controller.abort();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Removes a download's entry from [`ABORTS`] when the download ends,
+/// unless a later download of the same file has replaced it.
+struct AbortRoute {
+    id: &'static str,
+    token: u32,
+}
+
+impl Drop for AbortRoute {
+    fn drop(&mut self) {
+        ABORTS.with(|a| {
+            let mut a = a.borrow_mut();
+            if a.get(self.id).is_some_and(|(t, _)| *t == self.token) {
+                a.remove(self.id);
+            }
+        });
+    }
+}
+
 /// Download `file`, check its size and SHA-256, and store it. `on_progress`
-/// gets the fraction downloaded (0 to 1) as chunks arrive.
+/// gets the fraction downloaded (0 to 1) as chunks arrive. In the browser it
+/// can be stopped with [`cancel_download`].
 pub async fn download(
     file: &'static ModelFile,
-    mut on_progress: impl FnMut(f64) + 'static,
+    on_progress: impl FnMut(f64) + 'static,
 ) -> Result<(), ClassifierError> {
     if is_tauri() {
         return download_native(file, on_progress).await;
     }
+    let controller = web_sys::AbortController::new().map_err(|e| ClassifierError::Download {
+        file: file.id.to_string(),
+        message: js_msg(&e),
+    })?;
+    let token = NEXT_ABORT.with(|n| {
+        let t = n.get();
+        n.set(t.wrapping_add(1));
+        t
+    });
+    ABORTS.with(|a| a.borrow_mut().insert(file.id, (token, controller.clone())));
+    let _route = AbortRoute { id: file.id, token };
+    let signal = controller.signal();
+    let result = download_browser(file, on_progress, &signal).await;
+    // Stopped too late to matter (while the checked file was written), the
+    // download counts as done.
+    if result.is_err() && signal.aborted() {
+        return Err(ClassifierError::Download {
+            file: file.id.to_string(),
+            message: CANCELLED.into(),
+        });
+    }
+    result
+}
+
+/// [`download`] in the browser. Every wait ends early when `signal` is
+/// aborted, and the file is stored only when it is complete and checked.
+async fn download_browser(
+    file: &'static ModelFile,
+    mut on_progress: impl FnMut(f64) + 'static,
+    signal: &web_sys::AbortSignal,
+) -> Result<(), ClassifierError> {
     let dl_err = |message: String| ClassifierError::Download {
         file: file.id.to_string(),
         message,
     };
+    let cancelled = || dl_err(CANCELLED.into());
     let window = web_sys::window().ok_or_else(|| dl_err("no window".into()))?;
-    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(file.url))
+    let init = web_sys::RequestInit::new();
+    init.set_signal(Some(signal));
+    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(file.url, &init))
         .await
         .map_err(|e| dl_err(js_msg(&e)))?
         .unchecked_into();
+    if signal.aborted() {
+        return Err(cancelled());
+    }
     if !resp.ok() {
         return Err(dl_err(format!("HTTP {}", resp.status())));
     }
@@ -333,6 +417,11 @@ pub async fn download(
         let chunk = JsFuture::from(reader.read())
             .await
             .map_err(|e| dl_err(js_msg(&e)))?;
+        // Stopped while the chunk arrived: no more progress is reported.
+        if signal.aborted() {
+            let _ = reader.cancel();
+            return Err(cancelled());
+        }
         let done = js_sys::Reflect::get(&chunk, &"done".into())
             .ok()
             .and_then(|d| d.as_bool())
