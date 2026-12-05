@@ -407,6 +407,27 @@ pub(crate) mod test_support {
     }
 
     impl Reference {
+        /// Every channel of a full in-memory decode by the loader, the way a
+        /// file that is not streamed is read.
+        pub fn full_decode(bytes: &[u8]) -> Reference {
+            let audio = crate::audio::loader::load_audio(bytes).expect("full decode");
+            let ch = audio.source.channel_count() as usize;
+            let n = audio.source.total_samples() as usize;
+            let per: Vec<Vec<f32>> = (0..ch as u32)
+                .map(|c| audio.source.read_region(ChannelView::Channel(c), 0, n))
+                .collect();
+            let mut interleaved = Vec::with_capacity(n * ch);
+            for i in 0..n {
+                for p in &per {
+                    interleaved.push(p[i]);
+                }
+            }
+            Reference {
+                interleaved,
+                channels: ch,
+            }
+        }
+
         pub fn frames(&self) -> u64 {
             (self.interleaved.len() / self.channels) as u64
         }

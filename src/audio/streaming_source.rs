@@ -19,10 +19,9 @@ use std::sync::Arc;
 
 use crate::audio::loader::{FlacHeader, WavHeader};
 
-// Re-export MP3, OGG, and M4A sources from their own modules
+// The M4A source is re-exported; streamed MP3 and Ogg files are a PacketSource.
 pub use super::streaming_m4a::StreamingM4aSource;
-pub use super::streaming_mp3::StreamingMp3Source;
-pub use super::streaming_ogg::StreamingOggSource;
+use super::streaming_packets::PacketSource;
 use crate::audio::source::{AudioSource, ChannelView};
 
 /// Number of per-channel frames per cache chunk (~256K frames).
@@ -1222,9 +1221,7 @@ async fn load_region(source: &dyn AudioSource, start: u64, len: usize) {
         s.prefetch_region(start, len).await;
     } else if let Some(s) = any.downcast_ref::<StreamingFlacSource>() {
         s.prefetch_region(start, len).await;
-    } else if let Some(s) = any.downcast_ref::<StreamingMp3Source>() {
-        s.prefetch_region(start, len).await;
-    } else if let Some(s) = any.downcast_ref::<StreamingOggSource>() {
+    } else if let Some(s) = any.downcast_ref::<PacketSource>() {
         s.prefetch_region(start, len).await;
     } else if let Some(s) = any.downcast_ref::<StreamingM4aSource>() {
         s.prefetch_region(start, len).await;
@@ -1251,9 +1248,7 @@ pub fn region_ready(source: &dyn AudioSource, start: u64, len: usize) -> bool {
         s.region_ready(start, len)
     } else if let Some(s) = any.downcast_ref::<StreamingFlacSource>() {
         s.region_ready(start, len)
-    } else if let Some(s) = any.downcast_ref::<StreamingMp3Source>() {
-        s.region_ready(start, len)
-    } else if let Some(s) = any.downcast_ref::<StreamingOggSource>() {
+    } else if let Some(s) = any.downcast_ref::<PacketSource>() {
         s.region_ready(start, len)
     } else if let Some(s) = any.downcast_ref::<StreamingM4aSource>() {
         s.region_ready(start, len)
@@ -1317,7 +1312,7 @@ pub async fn read_region_ready(
 /// end-to-end tests.
 pub fn clear_stream_cache(source: &dyn AudioSource) -> bool {
     let any = source.as_any();
-    if let Some(s) = any.downcast_ref::<StreamingMp3Source>() {
+    if let Some(s) = any.downcast_ref::<PacketSource>() {
         s.clear_cache();
         true
     } else {
@@ -1335,14 +1330,7 @@ pub fn is_streaming(source: &dyn AudioSource) -> bool {
             .as_any()
             .downcast_ref::<StreamingFlacSource>()
             .is_some()
-        || source
-            .as_any()
-            .downcast_ref::<StreamingMp3Source>()
-            .is_some()
-        || source
-            .as_any()
-            .downcast_ref::<StreamingOggSource>()
-            .is_some()
+        || source.as_any().downcast_ref::<PacketSource>().is_some()
         || source
             .as_any()
             .downcast_ref::<StreamingM4aSource>()

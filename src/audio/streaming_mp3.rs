@@ -3,11 +3,13 @@
 //! it is decoded when it is read ([`super::streaming_packets`]).
 
 use super::streaming_chunks::ChunkedSource;
-use super::streaming_packets::{PacketStream, MAX_IN_MEMORY_BYTES, MP3_WARMUP_PACKETS};
+use super::streaming_packets::{
+    PacketSource, PacketStream, MAX_IN_MEMORY_BYTES, MP3_WARMUP_PACKETS,
+};
 use super::streaming_source::FileHandle;
 
 /// A streamed MP3 file.
-pub type StreamingMp3Source = ChunkedSource<PacketStream>;
+pub type StreamingMp3Source = PacketSource;
 
 /// Read the whole MP3 file behind `handle`, list its packets, and decode its
 /// first 30 s. The length is exact from the start.
@@ -38,31 +40,14 @@ pub async fn open_mp3(handle: &FileHandle, file_size: u64) -> Result<StreamingMp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::loader::load_audio;
     use crate::audio::source::{AudioSource, ChannelView};
     use crate::audio::streaming_chunks::block_on;
     use crate::audio::streaming_chunks::test_support::{check_every_order, Reference};
     use crate::audio::streaming_packets::test_files;
     use std::sync::Arc;
 
-    /// Every channel of a full in-memory decode, interleaved.
     fn reference(bytes: &[u8]) -> Reference {
-        let audio = load_audio(bytes).expect("full decode");
-        let ch = audio.source.channel_count() as usize;
-        let n = audio.source.total_samples() as usize;
-        let per: Vec<Vec<f32>> = (0..ch as u32)
-            .map(|c| audio.source.read_region(ChannelView::Channel(c), 0, n))
-            .collect();
-        let mut interleaved = Vec::with_capacity(n * ch);
-        for i in 0..n {
-            for p in &per {
-                interleaved.push(p[i]);
-            }
-        }
-        Reference {
-            interleaved,
-            channels: ch,
-        }
+        Reference::full_decode(bytes)
     }
 
     fn open(bytes: &[u8]) -> StreamingMp3Source {

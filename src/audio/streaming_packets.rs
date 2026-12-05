@@ -26,7 +26,10 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::PacketRef;
 use symphonia::core::units::{Duration, Timestamp};
 
-use super::streaming_chunks::ChunkDecoder;
+use super::streaming_chunks::{ChunkDecoder, ChunkedSource};
+
+/// A streamed MP3 or Ogg file.
+pub type PacketSource = ChunkedSource<PacketStream>;
 
 /// Largest compressed file held in memory to stream (the same limit as M4A).
 /// Opening needs twice this for a moment: the file and the packets.

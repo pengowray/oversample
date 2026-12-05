@@ -3,7 +3,7 @@ use crate::audio::loader::{
     parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
 };
 use crate::audio::streaming_source::{
-    FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingOggSource, StreamingWavSource,
+    FileHandle, StreamingFlacSource, StreamingM4aSource, StreamingWavSource,
 };
 use crate::dsp::fft::compute_preview;
 use crate::state::store_fields::*;
@@ -88,59 +88,6 @@ const STREAM_HOP_SIZE: usize = 512;
 /// exactly.
 fn streaming_total_cols(total_frames: u64) -> usize {
     crate::dsp::fft::display_column_count(total_frames as usize, STREAM_HOP_SIZE)
-}
-
-/// After a streaming MP3/OGG background decode finishes, `real_total` is the
-/// exact decoded per-channel frame count. Until then the file's duration and
-/// spectrogram width were driven by a bitrate *estimate* (see loader.rs), so the
-/// timeline length, scrubbing map, and spectrogram width could be wrong (audit
-/// lows #8/#12). Reconcile the cached values to the truth and repaint. No-op
-/// when the estimate already matched.
-fn reconcile_streaming_length(
-    state: &AppState,
-    expected_id: u64,
-    real_total: u64,
-    sample_rate: u32,
-) {
-    let Some(file_index) = state.file_idx_for_id(expected_id) else {
-        return;
-    };
-    // Only files with a spectral store (set up by the setup paths).
-    if crate::canvas::spectral_store::fft_size(file_index).is_none() {
-        return;
-    }
-    let real_cols = streaming_total_cols(real_total);
-    let real_duration = real_total as f64 / sample_rate.max(1) as f64;
-
-    let changed = state.library.files().with_untracked(|files| {
-        files.get(file_index).is_some_and(|f| {
-            f.spectrogram.total_columns != real_cols
-                || (f.audio.duration_secs - real_duration).abs() > 1e-3
-        })
-    });
-    if !changed {
-        return;
-    }
-
-    // Grow the spectral store if the true length exceeds the estimate (grows
-    // only; an over-estimate just leaves unused trailing column slots).
-    crate::canvas::spectral_store::ensure_capacity(file_index, real_cols);
-    state.library.files().update(|files| {
-        if let Some(f) = files.get_mut(file_index) {
-            f.spectrogram.total_columns = real_cols;
-            f.audio.duration_secs = real_duration;
-        }
-    });
-    state
-        .viewmode
-        .tile_ready_signal()
-        .update(|n| *n = n.wrapping_add(1));
-    log::info!(
-        "Reconciled streaming length (file {}): {} cols, {:.3}s (was bitrate-estimated)",
-        file_index,
-        real_cols,
-        real_duration,
-    );
 }
 
 pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize {
@@ -1129,296 +1076,22 @@ pub(super) async fn try_streaming_ogg_handle(
         ));
     }
 
-    // Decode first 30s by reading a generous initial chunk.
-    // Vorbis at ~192 kbps: 30s ≈ 720 KB. Read 48 MB to be safe.
-    use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
-    let head_target_frames = ((DEFAULT_ANALYSIS_WINDOW_SECS * header.sample_rate as f64) as u64)
-        .min(header.estimated_total_frames);
-    let initial_read_size = (48 * 1024 * 1024u64).min(file_size);
-    let initial_bytes = handle.read_range(0, initial_read_size).await?;
-
-    // Decode head using symphonia
-    use symphonia::core::codecs::audio::AudioDecoderOptions;
-    use symphonia::core::errors::Error as SymphoniaError;
-    use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-
-    let cursor = std::io::Cursor::new(initial_bytes);
-    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
-
-    let mut hint = Hint::new();
-    hint.with_extension("ogg");
-
-    let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|e| format!("OGG probe error: {e}"))?;
-
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or("No audio track found in OGG")?;
-    let audio_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|cp| cp.audio())
-        .ok_or("OGG missing audio codec parameters")?;
-
-    let sample_rate = audio_params.sample_rate.ok_or("OGG missing sample rate")?;
-    let channels = audio_params
-        .channels
-        .as_ref()
-        .ok_or("OGG missing channel info")?
-        .count();
-    let track_id = track.id;
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
-        .map_err(|e| format!("OGG decoder error: {e}"))?;
-
-    let mut head_interleaved: Vec<f32> = Vec::new();
-    let mut head_frame_count: u64 = 0;
-    let mut frames_since_yield: u64 = 0;
-    let mut scratch: Vec<f32> = Vec::new();
-
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(_) => break,
-        };
-
-        if packet.track_id != track_id {
-            continue;
-        }
-
-        match decoder.decode(&packet) {
-            Ok(decoded) => {
-                decoded.copy_to_vec_interleaved(&mut scratch);
-                let n_frames = scratch.len() / channels;
-                head_interleaved.extend_from_slice(&scratch);
-                head_frame_count += n_frames as u64;
-                frames_since_yield += n_frames as u64;
-
-                if frames_since_yield >= 65_536 {
-                    frames_since_yield = 0;
-                    crate::canvas::tile_cache::yield_to_browser().await;
-                }
-
-                if head_frame_count >= head_target_frames {
-                    break;
-                }
-            }
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(_) => break,
-        }
-    }
-
-    if head_frame_count == 0 {
-        return Err("No OGG frames decoded".into());
-    }
-
-    // Truncate to exact head target
-    let actual_head_frames = head_frame_count.min(head_target_frames) as usize;
-    head_interleaved.truncate(actual_head_frames * channels);
-
-    let (head_mono, head_raw) = if channels == 1 {
-        (head_interleaved, None)
-    } else {
-        let mono: Vec<f32> = head_interleaved
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect();
-        (mono, Some(head_interleaved))
+    let source = Arc::new(crate::audio::streaming_ogg::open_ogg(&handle, file_size).await?);
+    let metadata = crate::types::FileMetadata {
+        file_size: file_size as usize,
+        format: crate::types::AudioFormat::Ogg,
+        bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
+        is_float: false,
+        guano: None,
+        data_offset: None,
+        data_size: None,
+        zc_data: None,
+        time_expansion: None,
+        wav: None,
     };
-
-    // Estimate byte cursor position after head decode
-    let ratio = head_frame_count as f64 / header.estimated_total_frames.max(1) as f64;
-    let estimated_byte_cursor = ((file_size as f64 * ratio) as u64).min(file_size);
-
-    // Create StreamingOggSource
-    let source = Arc::new(StreamingOggSource::new(
-        handle.clone(),
-        &header,
-        head_mono.clone(),
-        head_raw,
-        file_size,
-        estimated_byte_cursor,
-        head_frame_count,
-    ));
-
-    let total_frames = header.estimated_total_frames;
-    let duration_secs = total_frames as f64 / sample_rate as f64;
-
-    let samples = Arc::new(head_mono);
-
-    let audio = AudioData {
-        samples,
-        source: source.clone(),
-        sample_rate,
-        channels: channels as u32,
-        duration_secs,
-        metadata: crate::types::FileMetadata {
-            file_size: file_size as usize,
-            format: crate::types::AudioFormat::Ogg,
-            bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
-            is_float: false,
-            guano: None,
-            data_offset: None,
-            data_size: None,
-            zc_data: None,
-            time_expansion: None,
-            wav: None,
-        },
-    };
-
-    // Compute preview from head samples
-    let display_dc = crate::canvas::display_dc::head_offset(&audio);
-    let preview = compute_preview(&audio, 256, 128, display_dc);
-
-    // Check for silence/quiet in head
-    let (silence_check, cached_peak_db) = {
-        use crate::audio::source::ChannelView;
-        let scan = audio.source.read_region(
-            ChannelView::MonoMix,
-            0,
-            audio
-                .source
-                .total_samples()
-                .min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as u64)
-                as usize,
-        );
-        let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        if peak < 0.002 {
-            (Some(SilenceCheck::Silent), None)
-        } else if peak > 1e-10 {
-            let peak_db = 20.0 * (peak as f64).log10();
-            let auto_db = -3.0 - peak_db;
-            let sc = if auto_db > 30.0 {
-                Some(SilenceCheck::HighGain(auto_db))
-            } else {
-                None
-            };
-            (sc, Some(peak_db))
-        } else {
-            (None, None)
-        }
-    };
-
-    // Build placeholder spectrogram metadata
-    const HOP_SIZE: usize = 512;
-    let fft_size: usize = state
-        .spect
-        .fft_mode()
-        .get_untracked()
-        .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
-    let total_len = total_frames as usize;
-    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
-
-    let spectrogram = SpectrogramData {
-        columns: Arc::new(Vec::new()),
-        total_columns: total_cols,
-        freq_resolution: sample_rate as f64 / fft_size as f64,
-        time_resolution: HOP_SIZE as f64 / sample_rate as f64,
-        max_freq: sample_rate as f64 / 2.0,
-        sample_rate,
-    };
-
-    let file_index = push_streaming_file(
-        state,
-        NewStreamingFile {
-            name: name.to_string(),
-            audio,
-            spectrogram,
-            preview,
-            cached_peak_db,
-            wav_markers: Vec::new(),
-            handle: handle.clone(),
-            load_id,
-            total_cols,
-            fft_size,
-            silence_check,
-            display_dc,
-        },
-    );
-
-    let (start_sample, count) = prefetch_window(state, sample_rate, fft_size);
-    source.prefetch_region(start_sample, count).await;
-    finish_streaming_file(state, file_index, name, total_cols);
-
-    // Background progressive decode of the remaining chunks.
-    wasm_bindgen_futures::spawn_local(background_ogg_decode(
-        state,
-        file_index,
-        name.to_string(),
-        source.clone(),
-    ));
-
+    let head = source.head_mono();
+    push_chunked_file(state, handle, name, load_id, source, head, metadata).await;
     Ok(())
-}
-
-async fn background_ogg_decode(
-    state: AppState,
-    file_index: usize,
-    expected_name: String,
-    source: Arc<StreamingOggSource>,
-) {
-    // Pin to the file's stable id (see background_flac_decode); decoding writes
-    // into the shared `source` Arc, so a liveness check is all we need.
-    let Some(expected_id) = state
-        .library
-        .files()
-        .get_untracked()
-        .get(file_index)
-        .map(|f| f.id)
-    else {
-        return;
-    };
-
-    // Initial delay — let the UI settle
-    sleep_ms(200).await;
-
-    while !source.is_fully_decoded() {
-        // Still loaded?
-        if state.file_idx_for_id(expected_id).is_none() {
-            return;
-        }
-
-        // Defer while playing or loading
-        let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty());
-        if is_busy {
-            sleep_ms(500).await;
-            continue;
-        }
-
-        // Decode one window worth of frames
-        let cursor = source.decode_frame_cursor_value();
-        source.prefetch_region(cursor, 262_144).await;
-
-        // Yield to browser
-        sleep_ms(20).await;
-    }
-
-    log::info!("Background OGG decode complete for {}", expected_name);
-
-    // Length was a bitrate estimate until decode reached EOF — reconcile the
-    // cached duration + spectrogram width to the true frame count (lows #8/#12).
-    use crate::audio::source::AudioSource;
-    reconcile_streaming_length(
-        &state,
-        expected_id,
-        source.total_samples(),
-        source.sample_rate(),
-    );
 }
 
 /// Build a high-res overview spectrogram image for a streaming file in the background.
