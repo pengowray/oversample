@@ -320,13 +320,9 @@ fn float_data(input: &ReportInput, grids: &[FloatGridResult], scope: FloatScope)
     match scope {
         FloatScope::WholeFile => {
             let samples = (input.scope.total_secs * input.sample_rate as f64).round() as u64;
-            let checked = grids.iter().map(|g| g.samples_checked).max().unwrap_or(0);
             format!(
-                "Whole file: {total} ({} samples{per}){channels}. Step sizes measured on up to \
-                 {} samples{per}, from blocks spread over the file and the loudest blocks. \
-                 Clipped samples counted on every sample.",
-                count(samples),
-                count(checked as u64),
+                "Whole file: {total} ({} samples{per}){channels}",
+                count(samples)
             )
         }
         _ if input.scope.whole_file() => format!(
@@ -741,6 +737,10 @@ fn compare(d: &KnownDevice, bdc: &BitDepthCertainty) -> (Tone, String) {
     }
 }
 
+const WHOLE_FILE_STEPS_HOW: &str = "For the whole file, the step sizes are measured on \
+    blocks spread over the file and on the loudest blocks. Clipped samples are counted across \
+    the whole file.";
+
 fn bits_group(
     input: &ReportInput,
     device: Option<&'static KnownDevice>,
@@ -798,16 +798,39 @@ fn bits_group(
     }
     rows.push(head);
 
+    // A whole-file scan reads every sample but keeps only some of them for
+    // the step sizes; the How text and the numbers say which.
+    let whole_file_steps = (float_scope == FloatScope::WholeFile).then(|| {
+        let checked = float_grid
+            .iter()
+            .map(|g| g.samples_checked)
+            .max()
+            .unwrap_or(0);
+        let per = if float_grid.len() > 1 {
+            " per channel"
+        } else {
+            ""
+        };
+        format!("up to {}{per}", count(checked as u64))
+    });
     for fact in &bdc.facts {
-        let data = match (&float_data, fact.kind) {
-            (Some(d), FactKind::Float) => d.clone(),
+        let float = fact.kind == FactKind::Float;
+        let data = match (&float_data, float) {
+            (Some(d), true) => d.clone(),
             _ => fact.data.clone(),
+        };
+        let how = match (&whole_file_steps, float) {
+            (Some(_), true) => format!("{} {WHOLE_FILE_STEPS_HOW}", fact.how),
+            _ => fact.how.clone(),
         };
         let mut row = Row::new("", fact.statement.clone())
             .badge(fact.certainty)
-            .how(fact.how.clone())
+            .how(how)
             .data(data);
         row.numbers = fact.numbers.clone();
+        if let (Some(n), true) = (&whole_file_steps, float) {
+            row = row.number("Samples used to measure the steps", n.clone());
+        }
         rows.push(row);
     }
 
@@ -1640,13 +1663,15 @@ mod tests {
             .iter()
             .find(|r| r.value.starts_with("Clipped: 12 samples"))
             .unwrap();
-        assert!(clipped.data.starts_with(
-            "Whole file: 6\u{a0}min 9\u{a0}s (70,848,000 samples per channel), channels 1 and 2. \
-             Step sizes measured on up to 4,000,000 samples per channel"
-        ));
-        assert!(clipped
-            .data
-            .ends_with("Clipped samples counted on every sample."));
+        assert_eq!(
+            clipped.data,
+            "Whole file: 6\u{a0}min 9\u{a0}s (70,848,000 samples per channel), channels 1 and 2"
+        );
+        assert!(clipped.how.ends_with(WHOLE_FILE_STEPS_HOW));
+        assert!(clipped.numbers.contains(&(
+            "Samples used to measure the steps".to_string(),
+            "up to 4,000,000 per channel".to_string()
+        )));
 
         // A file analysed whole keeps its own results.
         input.scope.analysed_secs = 369.0;
