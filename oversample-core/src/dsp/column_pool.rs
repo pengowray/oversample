@@ -16,7 +16,7 @@
 //! of `n` dims by 10 log10(H_n) dB: 3.2 dB for 4 columns, 5.3 dB for 16.
 //!
 //! The same rule joins the windows of a display column whose FFT window is
-//! shorter than its hop (`fft::ColumnFrames`), through [`PoolAcc`].
+//! no longer than its hop (`fft::ColumnFrames`), through [`PoolAcc`].
 
 use crate::types::SpectrogramColumn;
 

@@ -65,8 +65,9 @@ pub fn hann_window(size: usize) -> Vec<f32> {
 // columns when it is given the delayed samples (`DelayedRead`,
 // `delayed_copy`).
 //
-// A window shorter than the hop covers only the middle of its column, and a
-// Hann window is near 0 at its own ends, so a click in the rest of the column
+// A window no longer than the hop covers only the middle of its column, or
+// (as long as the hop) reaches its ends with weights near 0, since a Hann
+// window is near 0 at its own ends, so a click in the rest of the column
 // would be drawn dim or not at all. Such a column is made from several
 // windows instead, `column_step` samples apart, each centred on its own part
 // of the column, joined by `column_pool`'s rule (`ColumnFrames`). Those
@@ -137,8 +138,8 @@ pub fn display_frames_len_resampled(len: usize, window: usize, hop: usize, m: us
 }
 
 /// Samples between the windows that make one display column at `hop` with a
-/// `window`-sample window: `hop` when the window is at least as long as the
-/// hop (one window per column), else at most a quarter of the window and a
+/// `window`-sample window: `hop` when the window is longer than the hop (one
+/// window per column), else at most a quarter of the window and a
 /// whole fraction of `hop` (`two_size::short_sub_hop`, the step "Dual FFT"
 /// takes for its short window, or the largest divisor of `hop` up to a
 /// quarter window where that step does not divide it, as with a resampled
@@ -149,7 +150,7 @@ pub fn display_frames_len_resampled(len: usize, window: usize, hop: usize, m: us
 /// 0.85 (1.4 dB down).
 pub fn column_step(window: usize, hop: usize) -> usize {
     let hop = hop.max(1);
-    if window >= hop {
+    if window > hop {
         return hop;
     }
     let step = super::two_size::short_sub_hop(hop, window);
@@ -434,7 +435,7 @@ impl DelayedRead {
 /// reaching the end of `samples`. `time_offset` is the start of the column,
 /// `c * hop / sample_rate`.
 ///
-/// With an FFT shorter than the hop, each column joins several windows (see
+/// With an FFT no longer than the hop, each column joins several windows (see
 /// [`ColumnFrames`]); the same columns as [`ColumnFrames::columns`] of the
 /// delayed recording. Those columns read further past their middle than one
 /// window does, so a caller that computes the columns of a buffer that is

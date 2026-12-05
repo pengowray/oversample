@@ -831,7 +831,7 @@ fn hand_two_size_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: us
 
 /// Schedule a tile at any LOD level. Computes STFT from audio samples.
 /// Uses the user's chosen FFT mode (from `state.spect.fft_mode()`).
-/// An FFT shorter than the hop the columns are computed at takes several
+/// An FFT no longer than the hop the columns are computed at takes several
 /// windows per column, joined (`fft::ColumnFrames`), so the whole column is
 /// looked at.
 pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
@@ -962,7 +962,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         };
 
         // Plain FFT: the frames each column joins. Coarse levels join the
-        // frames of the baseline hop's columns; a window shorter than the hop
+        // frames of the baseline hop's columns; a window no longer than the hop
         // the frames are computed for takes several frames per hop of it
         // (`fft::ColumnFrames`).
         let frames = if coarse {
@@ -1064,7 +1064,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             (samples, audio.sample_rate)
         };
         // For coarse LODs (hop > baseline), use quality downscaling: compute
-        // at baseline resolution (or finer, for a window shorter than the
+        // at baseline resolution (or finer, for a window no longer than the
         // baseline hop) and join each group of columns so a short call stays
         // visible and the background keeps its level. Plain FFT joins all of
         // a column's frames in one group (`fft::ColumnFrames`).
@@ -1755,11 +1755,11 @@ pub fn clear_flow_file(file_idx: usize) {
 ///
 /// All algorithms (Optical, Centroid, Gradient, PhaseCoherence, Phase) compute
 /// from raw audio using the user's FFT size and the LOD's hop size, so FFT
-/// changes and LOD selection both work correctly. With an FFT shorter than
+/// changes and LOD selection both work correctly. With an FFT no longer than
 /// the hop, Optical, Centroid and Gradient join several windows per column
 /// as the spectrogram does (`fft::ColumnFrames`); Phase and Phase coherence
 /// compare the phase of single frames, so they keep one window per column,
-/// which covers only the middle of it.
+/// which gives the outer part of the column little or no weight.
 pub fn schedule_flow_tile(
     state: AppState,
     file_idx: usize,
@@ -1976,7 +1976,7 @@ pub fn schedule_flow_tile(
                 let region_sample_start = region_col_start * config_hop;
                 let region_cols = TILE_COLS + extra_cols;
                 let region_sample_len = region_cols * config_hop + actual_fft;
-                // Several frames per column when the window is shorter than
+                // Several frames per column when the window is no longer than
                 // the hop, as the spectrogram's tiles make them.
                 let frames = ColumnFrames::new(actual_fft, config_hop);
 

@@ -719,13 +719,31 @@ fn recording_shorter_than_the_fft_has_columns() {
     }
 }
 
-// ── Windows shorter than the hop ────────────────────────────────────────────
+// ── Windows no longer than the hop ──────────────────────────────────────────
 //
-// A column whose window is shorter than its hop joins several windows a
+// A column whose window is no longer than its hop joins several windows a
 // quarter window apart or less (`ColumnFrames`), so a click anywhere in the
 // column is drawn there at about the same level. Before, the one window
 // covered only the middle of its column: with FFT 256 at hop 512 a click in
-// the outer half of a column was not drawn at all.
+// the outer half of a column was not drawn at all, and with FFT 512 at hop
+// 512 a click on a column's first sample was not drawn.
+
+/// Window and hop pairs that join several windows per column: windows
+/// shorter than the hop, and as long as it. Hops over 512 pool hop 512.
+const JOINED_PAIRS: [(usize, usize); 12] = [
+    (32, 512),
+    (64, 512),
+    (128, 512),
+    (256, 512),
+    (32, 2048),
+    (64, 2048),
+    (128, 2048),
+    (256, 2048),
+    (512, 512),
+    (512, 2048),
+    (256, 256),
+    (128, 128),
+];
 
 /// Columns as they were made before: one window per column at `hop`, or at
 /// hops over 512, one window per 512 samples, pooled.
@@ -772,7 +790,9 @@ fn column_step_is_a_whole_fraction_of_the_hop() {
     assert_eq!(column_step(128, 512), 32);
     assert_eq!(column_step(64, 512), 16);
     assert_eq!(column_step(32, 512), 8);
-    for window in [512usize, 1024, 2048] {
+    assert_eq!(column_step(512, 512), 128);
+    assert_eq!(column_step(256, 256), 64);
+    for window in [1024usize, 2048] {
         assert_eq!(column_step(window, 512), 512);
     }
     // Resampled hops that are not powers of two.
@@ -782,7 +802,7 @@ fn column_step_is_a_whole_fraction_of_the_hop() {
         for hop in [512usize, 2048, 170, 682, 73, 102, 85, 9] {
             let step = column_step(window, hop);
             assert_eq!(hop % step, 0, "window {window}, hop {hop}: step {step}");
-            if window < hop {
+            if window <= hop {
                 assert!(step <= (window / 4).max(1), "window {window}, hop {hop}");
             } else {
                 assert_eq!(step, hop);
@@ -793,58 +813,56 @@ fn column_step_is_a_whole_fraction_of_the_hop() {
 
 #[test]
 fn short_window_click_anywhere_in_a_column_is_drawn_there() {
-    for fft in [32usize, 64, 128, 256] {
-        for hop in [512usize, 2048] {
-            // A column at the start of the second tile, so the column before
-            // it is in another tile.
-            let col = TILE_COLS;
-            let len = 2 * TILE_COLS * hop + 999;
-            let s = col * hop;
-            // The first and last sample, a quarter, the middle and three
-            // quarters of the way through. Those are each the first or last
-            // sample of one of the column's windows' steps, the furthest from
-            // any window's centre; `+ step / 2` is at a window's centre.
-            let step = column_step(fft, hop.min(512));
-            let places = [
-                s,
-                s + step / 2,
-                s + hop / 4,
-                s + hop / 2,
-                s + hop / 2 + step / 2,
-                s + 3 * hop / 4,
-                s + hop - 1,
-            ];
-            let mut levels = vec![];
-            for t in places {
-                let x = click(len, t);
-                let whole = joined_columns(&x, fft, hop);
-                assert_eq!(whole.len(), display_column_count(len, hop));
-                assert_eq!(
-                    brightest(&whole),
-                    col,
-                    "fft {fft}, hop {hop}, click at +{}",
-                    t - s
-                );
-                if hop <= 512 {
-                    let centred = compute_centred_stft_columns(&x, SR, fft, hop, 0, usize::MAX);
-                    assert_eq!(brightest(&centred), col, "fft {fft}, hop {hop}");
-                }
-                let tile = tile_columns(&x, TileFft::Plain(fft), hop, 1, col / TILE_COLS, false);
-                assert_eq!(brightest(&tile), 0, "tile path: fft {fft}, hop {hop}");
-                assert_eq!(tile[0].magnitudes, whole[col].magnitudes);
-                // 0 dB is a click at the centre of one window.
-                levels.push(db(peak(&whole[col])));
+    for (fft, hop) in JOINED_PAIRS {
+        // A column at the start of the second tile, so the column before
+        // it is in another tile.
+        let col = TILE_COLS;
+        let len = 2 * TILE_COLS * hop + 999;
+        let s = col * hop;
+        // The first and last sample, a quarter, the middle and three
+        // quarters of the way through. Those are each the first or last
+        // sample of one of the column's windows' steps, the furthest from
+        // any window's centre; `+ step / 2` is at a window's centre.
+        let step = column_step(fft, hop.min(512));
+        let places = [
+            s,
+            s + step / 2,
+            s + hop / 4,
+            s + hop / 2,
+            s + hop / 2 + step / 2,
+            s + 3 * hop / 4,
+            s + hop - 1,
+        ];
+        let mut levels = vec![];
+        for t in places {
+            let x = click(len, t);
+            let whole = joined_columns(&x, fft, hop);
+            assert_eq!(whole.len(), display_column_count(len, hop));
+            assert_eq!(
+                brightest(&whole),
+                col,
+                "fft {fft}, hop {hop}, click at +{}",
+                t - s
+            );
+            if hop <= 512 {
+                let centred = compute_centred_stft_columns(&x, SR, fft, hop, 0, usize::MAX);
+                assert_eq!(brightest(&centred), col, "fft {fft}, hop {hop}");
             }
-            eprintln!(
-                "fft {fft:>3}, hop {hop:>4}: click levels at +{:?} in a column (dB): \
-                 {levels:.2?}",
-                places.map(|t| t - s)
-            );
-            assert!(
-                spread_db(&levels) <= CLICK_SPREAD_DB,
-                "fft {fft}, hop {hop}: levels {levels:?}"
-            );
+            let tile = tile_columns(&x, TileFft::Plain(fft), hop, 1, col / TILE_COLS, false);
+            assert_eq!(brightest(&tile), 0, "tile path: fft {fft}, hop {hop}");
+            assert_eq!(tile[0].magnitudes, whole[col].magnitudes);
+            // 0 dB is a click at the centre of one window.
+            levels.push(db(peak(&whole[col])));
         }
+        eprintln!(
+            "fft {fft:>3}, hop {hop:>4}: click levels at +{:?} in a column (dB): \
+                 {levels:.2?}",
+            places.map(|t| t - s)
+        );
+        assert!(
+            spread_db(&levels) <= CLICK_SPREAD_DB,
+            "fft {fft}, hop {hop}: levels {levels:?}"
+        );
     }
 }
 
@@ -911,7 +929,7 @@ fn short_window_columns_keep_tone_and_noise_levels() {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
     };
-    for hop in [512usize, 2048] {
+    for (fft, hop) in JOINED_PAIRS {
         let n_cols = 400;
         let len = n_cols * hop;
         let noise: Vec<f32> = (0..len).map(|_| 0.1 * uniform()).collect();
@@ -920,47 +938,45 @@ fn short_window_columns_keep_tone_and_noise_levels() {
             .collect();
         // Away from the ends, where the windows read zeros.
         let (from, to) = (4, n_cols - 4);
-        for fft in [32usize, 64, 128, 256] {
-            let (old_mean, old_median) =
-                mean_and_median_db(&single_window_columns(&noise, fft, hop), from, to);
-            let (new_mean, new_median) =
-                mean_and_median_db(&joined_columns(&noise, fft, hop), from, to);
-            let old_tone = tone_db(&single_window_columns(&tone, fft, hop), from, to);
-            let new_tone = tone_db(&joined_columns(&tone, fft, hop), from, to);
-            eprintln!(
-                "fft {fft:>3}, hop {hop:>4}: noise mean power {:+.2} dB, median cell {:+.2} dB; \
+        let (old_mean, old_median) =
+            mean_and_median_db(&single_window_columns(&noise, fft, hop), from, to);
+        let (new_mean, new_median) =
+            mean_and_median_db(&joined_columns(&noise, fft, hop), from, to);
+        let old_tone = tone_db(&single_window_columns(&tone, fft, hop), from, to);
+        let new_tone = tone_db(&joined_columns(&tone, fft, hop), from, to);
+        eprintln!(
+            "fft {fft:>3}, hop {hop:>4}: noise mean power {:+.2} dB, median cell {:+.2} dB; \
                  tone {:+.2} dB",
-                new_mean - old_mean,
-                new_median - old_median,
-                new_tone - old_tone,
-            );
-            assert!(
-                (new_mean - old_mean).abs() <= 0.5,
-                "fft {fft}, hop {hop}: noise {new_mean} dB vs {old_mean} dB"
-            );
-            assert!(
-                (new_tone - old_tone).abs() <= 0.5,
-                "fft {fft}, hop {hop}: tone {new_tone} dB vs {old_tone} dB"
-            );
-        }
+            new_mean - old_mean,
+            new_median - old_median,
+            new_tone - old_tone,
+        );
+        assert!(
+            (new_mean - old_mean).abs() <= 0.5,
+            "fft {fft}, hop {hop}: noise {new_mean} dB vs {old_mean} dB"
+        );
+        assert!(
+            (new_tone - old_tone).abs() <= 0.5,
+            "fft {fft}, hop {hop}: tone {new_tone} dB vs {old_tone} dB"
+        );
     }
 }
 
 #[test]
-fn windows_at_or_above_the_hop_are_unchanged() {
+fn windows_longer_than_the_hop_are_unchanged() {
     let len = 40 * 2048 + 777;
     let x: Vec<f32> = (0..len)
         .map(|i| ((i * 7919) % 1013) as f32 / 1013.0 - 0.5)
         .collect();
     for (fft, hop) in [
-        (512usize, 512usize),
-        (1024, 512),
+        (1024usize, 512usize),
         (2048, 512),
-        (128, 128),
         (256, 128),
-        (32, 32),
-        (512, 2048),
+        (64, 32),
+        (1024, 2048),
         (2048, 8192),
+        // The live view's size and hop.
+        (1024, 256),
     ] {
         let old = single_window_columns(&x, fft, hop);
         let new = joined_columns(&x, fft, hop);
@@ -985,7 +1001,7 @@ fn short_window_tiles_match_the_whole_recording() {
         let x: Vec<f32> = (0..len)
             .map(|i| ((i * 104_729) % 991) as f32 / 991.0 - 0.5)
             .collect();
-        for fft in [32usize, 256] {
+        for fft in [32usize, 256, 512] {
             let whole = joined_columns(&x, fft, hop);
             assert_eq!(whole.len(), display_column_count(len, hop));
             let mut tiles = Vec::new();
@@ -1036,7 +1052,7 @@ fn short_window_timing() {
         let x: Vec<f32> = (0..len)
             .map(|i| ((i * 104_729) % 991) as f32 / 991.0 - 0.5)
             .collect();
-        for fft in [32usize, 64, 128, 256, 2048] {
+        for fft in [32usize, 64, 128, 256, 512, 2048] {
             let frames = if hop > 512 {
                 ColumnFrames::pooled(fft, 512, hop / 512)
             } else {

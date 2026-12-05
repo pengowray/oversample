@@ -379,10 +379,10 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
         // Delayed as the spectrogram's tiles are, so frame `c` is centred on
         // column `c` and `time_col` (counted in frames) lands on the
         // spectrogram's columns. The draw puts column `c` at its middle.
-        // One frame per column: with an FFT shorter than the hop the frame
-        // covers only the middle of its column (the spectrogram joins
-        // several, see `fft::ColumnFrames`), so a call in the rest of the
-        // column gets no point.
+        // One frame per column: with an FFT no longer than the hop the frame
+        // gives the outer part of its column little or no weight (the
+        // spectrogram joins several, see `fft::ColumnFrames`), so a call
+        // there gets no point.
         let read = crate::canvas::tile_cache::read_delayed(
             audio.source.as_ref(),
             cv,
