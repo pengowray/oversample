@@ -211,11 +211,11 @@ pub struct ReportInput<'a> {
 pub enum LowGainInput<'a> {
     /// Not a 32-bit float file, or the scan has not started.
     None,
-    /// Measuring the steps.
+    /// Started, with no progress yet.
     Measuring,
-    /// A channel has two steps, and the scan is finding its stretches: the
-    /// percent of the file read.
-    Finding(u32),
+    /// Running: the percent of the scan done (both of its passes, the
+    /// steps and then the stretches).
+    Checking(u32),
     /// Per channel.
     Done(&'a [LowGainChannel]),
 }
@@ -260,7 +260,7 @@ fn float_steps<'b>(
             Cow::Owned(channels.iter().map(|c| c.grid.clone()).collect()),
             FloatScope::WholeFile,
         ),
-        LowGainInput::Measuring | LowGainInput::Finding(_) => {
+        LowGainInput::Measuring | LowGainInput::Checking(_) => {
             (Cow::Borrowed(input.float_grid), FloatScope::Checking)
         }
         _ => (Cow::Borrowed(input.float_grid), FloatScope::Analysed),
@@ -732,16 +732,17 @@ fn bits_group(
              statistical test passed its threshold, and \"a hint\" is weak evidence.",
         );
     }
-    // The line at the top of the panel names the analysed part; the note
-    // under the heading says when the float results will cover more, in the
-    // Level group's form. The figures stay on the analysed part until the
-    // scan ends, so the note gives that part, not the scan's progress.
-    // Which channels were used is in the "Samples used" line and in the
-    // "Showing channel N only" fact, so the note gives only the time.
+    // The note under the heading says which part of the file the figures
+    // cover. They stay on the analysed part until the scan ends, so the note
+    // does not move; the progress row at the end of the group does, so the
+    // note has no "so far" (beside a moving percent, a fixed "so far" read
+    // as stuck). Which channels were used is in the "Samples used" line and
+    // in the "Showing channel N only" fact, so the note gives only the time.
     let scope_note = match float_scope {
-        FloatScope::Checking => Some(so_far_text(
-            input.scope.analysed_secs,
-            input.scope.total_secs,
+        FloatScope::Checking => Some(format!(
+            "First {} of {}",
+            secs_text(input.scope.analysed_secs),
+            secs_text(input.scope.total_secs)
         )),
         FloatScope::WholeFile => Some("Whole file".to_string()),
         FloatScope::Analysed => None,
@@ -958,17 +959,31 @@ fn level_group(
 ) -> Group {
     let mut rows = Vec::new();
     let (lv, scope_note) = level_figures(input, analysed);
-    // The Clipping row counts the analysed part only.
-    let beyond_analysed = !input.scope.whole_file() && !std::ptr::eq(lv, analysed);
+    // The Clipping row counts the analysed part only. Its note says so
+    // whenever the other rows will cover more (a reading of the whole file
+    // is running or done), not only once they do, so the note is there
+    // from the first render and does not push the rows below down later.
+    let beyond_analysed =
+        !input.scope.whole_file() && !matches!(input.whole_levels, WholeLevels::None);
     let peak_db = db(lv.peak);
     let raw_peak = lv.raw_peak() as f64;
-    let mut peak = Row::new("Peak", dbfs_text(db(raw_peak)));
     // Above full scale (32-bit float files): amber, at the same point where
     // `dbfs_text` starts showing a plus sign, so colour and sign agree. The
-    // note says it in words, since the count of such samples only covers the
-    // analysed part and may not be shown.
-    if db(raw_peak) >= 0.05 {
-        peak = peak.tone(Tone::Warning).note("Above full scale");
+    // words say it too, since the count of such samples only covers the
+    // analysed part and may not be shown. They go on the value line, not in
+    // a note, so the row keeps its height when the whole-file peak arrives
+    // and nothing below it moves.
+    let above = db(raw_peak) >= 0.05;
+    let mut peak = Row::new(
+        "Peak",
+        if above {
+            format!("{}, above full scale", dbfs_text(db(raw_peak)))
+        } else {
+            dbfs_text(db(raw_peak))
+        },
+    );
+    if above {
+        peak = peak.tone(Tone::Warning);
     }
     rows.push(
         peak.how(
@@ -1110,18 +1125,27 @@ const LOW_GAIN_HOW: &str = "Dual-ADC recorders, such as the TASCAM Portacapture 
     count as part of it. This works only on 32-bit float files with the recorder's original \
     values; editing, mixing or filtering a file changes them.";
 
+const CHECKING_HOW: &str = "Reads every sample of the file to measure the step sizes of the \
+    sample values and count clipped samples. If a channel has two step sizes, as on dual-ADC \
+    recorders such as the TASCAM Portacapture X8, a second pass finds the stretches recorded \
+    through the low-gain ADC. When the check ends, the Bit depth results cover the whole file, \
+    and Low-gain ADC rows are added for each channel. The percent counts both passes, so it \
+    goes from 50% to done when there is no second pass.";
+
 /// One row per channel when any channel has two steps: when that channel was
 /// on its low-gain ADC. A channel with one step was never on it.
 fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
     let channels = match input.low_gain {
         LowGainInput::None | LowGainInput::Measuring => return Vec::new(),
-        LowGainInput::Finding(percent) => {
-            return vec![Row::new(
-                "Low-gain ADC",
-                format!("Checking the whole file: {percent}% done"),
-            )
-            .tone(Tone::Muted)
-            .how(LOW_GAIN_HOW)];
+        // No label: on a float file from a recorder with one ADC, the scan
+        // finds one step and adds no Low-gain ADC rows, so the row does not
+        // name them.
+        LowGainInput::Checking(percent) => {
+            return vec![
+                Row::new("", format!("Checking the whole file: {percent}% done"))
+                    .tone(Tone::Muted)
+                    .how(CHECKING_HOW),
+            ];
         }
         LowGainInput::Done(channels) => channels,
     };
@@ -1156,8 +1180,11 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
             Some(stretches)
                 if stretches.is_empty() && grid.verdict == FloatGridVerdict::OneStep =>
             {
-                Row::new(label, "Not used")
-                    .note("All samples in this channel are from the high-gain ADC.")
+                // The value answers the label in the form of the rows with
+                // stretches ("5 stretches, 6.1 s in total"). No note: it
+                // would say the same again. ("Not used" alone read as if
+                // the check had not run.)
+                Row::new(label, "No stretches, high-gain ADC only")
             }
             Some(stretches) if stretches.is_empty() => {
                 Row::new(label, "No stretches of 20 ms or longer")
@@ -1624,12 +1651,14 @@ mod tests {
             "1:40.0\u{2013}\u{2060}1:41.3".to_string()
         )));
         assert_eq!(rows[1].label, "Low-gain ADC, channel 2");
-        assert_eq!(rows[1].value, "Not used");
+        assert_eq!(rows[1].value, "No stretches, high-gain ADC only");
+        assert_eq!(rows[1].note, None);
 
-        input.low_gain = LowGainInput::Finding(40);
+        input.low_gain = LowGainInput::Checking(40);
         let rows = low_gain_rows(&input);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tone, Tone::Muted);
+        assert_eq!(rows[0].label, "");
         assert_eq!(rows[0].value, "Checking the whole file: 40% done");
 
         // A channel with one step can have stretches found with the other
@@ -1652,6 +1681,19 @@ mod tests {
         let plain = [channel(&one, None), channel(&one, None)];
         input.low_gain = LowGainInput::Done(&plain);
         assert!(low_gain_rows(&input).is_empty());
+
+        // One channel: no channel number. A lone channel with one step has
+        // no other channel's steps to be checked with, so the scan leaves
+        // its stretches unset and "high-gain ADC only" never shows.
+        let mono_one = [channel(&one, None)];
+        input.low_gain = LowGainInput::Done(&mono_one);
+        assert!(low_gain_rows(&input).is_empty());
+        let mono_two = [channel(&two, Some(Vec::new()))];
+        input.low_gain = LowGainInput::Done(&mono_two);
+        let rows = low_gain_rows(&input);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Low-gain ADC");
+        assert_eq!(rows[0].value, "No stretches of 20 ms or longer");
     }
 
     #[test]
@@ -1740,7 +1782,7 @@ mod tests {
         // The note under the heading, in the Level group's form.
         assert_eq!(
             group(&input).note.as_deref(),
-            Some("30.0\u{a0}s of 6\u{a0}min 9\u{a0}s so far")
+            Some("First 30.0\u{a0}s of 6\u{a0}min 9\u{a0}s")
         );
         assert_eq!(rows[0].note, None);
         let fact = rows
@@ -1787,7 +1829,7 @@ mod tests {
         input.low_gain = LowGainInput::Measuring;
         let measuring = others(&input);
         assert!(measuring.iter().any(|g| g.key == GroupKey::Level));
-        input.low_gain = LowGainInput::Finding(40);
+        input.low_gain = LowGainInput::Checking(40);
         assert_eq!(others(&input), measuring);
         assert_eq!(
             bits(&input).last().unwrap().value,
@@ -1880,6 +1922,39 @@ mod tests {
             peak(&input),
             (loud_peak.clone(), Some("Whole file".to_string()))
         );
+        // The clipping count covers the analysed part only, and says so from
+        // the start of the reading, so its note never arrives later and
+        // pushes the rows below down.
+        let clipped: Vec<f32> = (0..96_000)
+            .map(|i| ((i as f32 * 0.05).sin() * 2.0).clamp(-1.0, 1.0))
+            .collect();
+        let w = crate::dsp::wsnr::analyze_wsnr(&clipped, 48_000);
+        assert!(w.is_clipped);
+        input.wsnr = Some(&w);
+        let clip_note = |input: &ReportInput| {
+            build(input)
+                .groups
+                .into_iter()
+                .find(|g| g.key == GroupKey::Level)
+                .unwrap()
+                .rows
+                .into_iter()
+                .find(|r| r.label == "Clipping")
+                .unwrap()
+                .note
+        };
+        let counted = Some("Counted in the first 30.0\u{a0}s only".to_string());
+        assert_eq!(clip_note(&input), counted);
+        input.whole_levels = WholeLevels::Reading {
+            levels: None,
+            secs: 0.0,
+        };
+        assert_eq!(clip_note(&input), counted);
+        input.whole_levels = WholeLevels::None;
+        assert_eq!(clip_note(&input), None);
+        input.wsnr = None;
+        input.whole_levels = WholeLevels::Done(&part);
+
         // A reading that missed samples: the analysed part, no note.
         input.whole_levels = WholeLevels::None;
         assert_eq!(peak(&input), (quiet_peak.clone(), None));
@@ -1950,9 +2025,9 @@ mod tests {
         assert!(at("\nSample values\n  Above and below zero: ") < at(&caution));
         assert!(at(&caution) < at("\nLevel\n"));
         let level = &report.groups[2].rows;
-        assert_eq!(level[0].value, "+6.0 dBFS");
+        assert_eq!(level[0].value, "+6.0 dBFS, above full scale");
         assert_eq!(level[0].tone, Tone::Warning);
-        assert_eq!(level[0].note.as_deref(), Some("Above full scale"));
+        assert_eq!(level[0].note, None);
         assert_eq!(level[1].label, "At or above full scale");
         assert!(level[1].value.ends_with(" samples"));
         // The Quality group no longer repeats the count.
