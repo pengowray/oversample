@@ -184,13 +184,8 @@ pub mod text {
             (false, true) => "Adds a copy of the selection and keeps the original.",
         }
     }
-    /// Shown until the model file is on this device.
-    pub fn download_line(size: &str) -> String {
-        format!("Downloads the model first: {size}, once.")
-    }
-    pub fn downloading(percent: u32) -> String {
-        format!("Downloading model: {percent}%")
-    }
+    /// Shared with the source layers overlay.
+    pub use crate::classifier::store::text::{download_line, downloading};
     /// The line under the progress bar. `seconds_left` is an estimate, and
     /// `None` until enough of the recording is done to make one.
     pub fn running(percent: u32, seconds_left: Option<u64>) -> String {
@@ -419,7 +414,7 @@ pub fn check_model_stored(state: AppState) {
 
 /// The model file's size, as the menu shows it: "0.3 MB".
 pub fn model_size_text() -> String {
-    format!("{:.1} MB", model().file.size as f64 / 1e6)
+    store::text::size(model().file.size)
 }
 
 /// True while a recording is being denoised (or its model downloaded).

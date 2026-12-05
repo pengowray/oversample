@@ -107,7 +107,7 @@ const WINDOWS_PER_PIECE: f64 = 2.0;
 /// Pieces sent ahead of the worker.
 const IN_FLIGHT: usize = 2;
 
-fn set_download(state: AppState, file: &ModelFile, status: DownloadStatus) {
+pub(crate) fn set_download(state: AppState, file: &ModelFile, status: DownloadStatus) {
     state.classifier.downloads().update(|m| {
         m.insert(file.id, status);
     });
@@ -150,7 +150,10 @@ pub fn is_ready(state: AppState, choice: ModelChoice) -> bool {
 }
 
 /// Download one file unless it is stored or already downloading.
-async fn download_file(state: AppState, file: &'static ModelFile) -> Result<(), ClassifierError> {
+pub(crate) async fn download_file(
+    state: AppState,
+    file: &'static ModelFile,
+) -> Result<(), ClassifierError> {
     let status = state
         .classifier
         .downloads()

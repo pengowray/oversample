@@ -101,9 +101,9 @@
          builds never copy it. -->
     <link data-trunk rel="copy-dir" href="dev-models"/>
     <!-- The worker that runs the source layers model with onnxruntime-web
-         (src/source_layers/worker.rs). The runtime's own files are in
-         dev-models/ with the model. Only that model uses the worker, so
-         scripts/trunk-release.sh removes this line as well. -->
+         (src/source_layers/worker.rs), in every build. It imports the
+         runtime from jsDelivr and reads the downloaded model from OPFS (or
+         the dev-models/ file on localhost). -->
     <link data-trunk rel="copy-file" href="js/source-layers-worker.js"/>
     <!-- The scripts above have `defer`, so the page does not wait for them
          before it shows the start-up screen. The app's own script comes after

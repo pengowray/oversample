@@ -1,11 +1,14 @@
 //! The source layers workers: `js/source-layers-worker.js`, which runs the
-//! model with onnxruntime-web. Several workers, each with its own copy of the
+//! model with onnxruntime-web. Each worker loads the model itself, from the
+//! localhost file or from the app's store in OPFS, so the page never holds a
+//! copy of it. Several workers, each with its own copy of the
 //! model and one thread, each computing one tile at a time: a tile takes
 //! about 4 s on one thread, and the workers compute different tiles side by
 //! side. A worker is started when a tile needs one and no worker is free, up
 //! to [`pool_size`], and all of them are stopped when the overlay is turned
 //! off.
 
+use super::ModelSource;
 use futures_channel::oneshot;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -185,19 +188,36 @@ fn model_url() -> Result<String, String> {
         .and_then(|w| w.document())
         .and_then(|d| d.base_uri().ok().flatten())
         .ok_or("no page address")?;
-    web_sys::Url::new_with_base(super::MODEL_URL, &base)
+    web_sys::Url::new_with_base(super::DEV_MODEL_URL, &base)
         .map(|u| u.href())
         .map_err(|e| format!("{e:?}"))
 }
 
-/// Starts a worker and loads the model in it. Gives the worker's id; the
-/// worker is left busy.
-async fn start() -> Result<u32, String> {
-    let model = model_url()?;
-    let id = spawn_worker().map_err(|e| format!("the worker could not start: {e}"))?;
+/// The worker's "load" message for the model from `source`.
+fn load_message(source: ModelSource) -> Result<js_sys::Object, String> {
     let msg = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&msg, &"type".into(), &"load".into());
-    let _ = js_sys::Reflect::set(&msg, &"model".into(), &model.into());
+    let set = |key: &str, value: JsValue| {
+        let _ = js_sys::Reflect::set(&msg, &key.into(), &value);
+    };
+    set("type", "load".into());
+    match source {
+        ModelSource::DevFile => set("model", model_url()?.into()),
+        // The worker reads the stored file from OPFS itself.
+        ModelSource::Stored => {
+            let file = &super::MODEL_FILE;
+            set("opfsDir", crate::classifier::store::OPFS_DIR.into());
+            set("file", file.id.into());
+            set("size", (file.size as f64).into());
+        }
+    }
+    Ok(msg)
+}
+
+/// Starts a worker and loads the model from `source` in it. Gives the
+/// worker's id; the worker is left busy.
+async fn start(source: ModelSource) -> Result<u32, String> {
+    let msg = load_message(source)?;
+    let id = spawn_worker().map_err(|e| format!("the worker could not start: {e}"))?;
     with_link(id, |l| l.worker.post_message(&msg));
     let reply = match next(id).await {
         Ok(reply) => reply,
@@ -220,9 +240,9 @@ async fn start() -> Result<u32, String> {
     }
 }
 
-/// A free worker with the model loaded, marked busy; or a new one when none
-/// is free. [`run`] marks it free again.
-pub async fn take() -> Result<u32, Failure> {
+/// A free worker with the model loaded, marked busy; or a new one, loading
+/// the model from `source`, when none is free. [`run`] marks it free again.
+pub async fn take(source: ModelSource) -> Result<u32, Failure> {
     let free = POOL.with(|p| {
         let mut p = p.borrow_mut();
         let link = p.iter_mut().find(|l| l.ready && !l.busy)?;
@@ -231,7 +251,7 @@ pub async fn take() -> Result<u32, Failure> {
     });
     match free {
         Some(id) => Ok(id),
-        None => start().await.map_err(|e| match e.as_str() {
+        None => start(source).await.map_err(|e| match e.as_str() {
             STOPPED => Failure::Stopped,
             _ => Failure::Load(format!("the model could not be loaded: {e}")),
         }),

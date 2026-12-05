@@ -3,21 +3,30 @@
 //! (direct sound), transients (clicks and strikes), and the level of echoes.
 //!
 //! A try-out of the network from `batchi-extras/synth-scenes`
-//! (`app/export.py` there describes its inputs and outputs). The model file
-//! (55 MB) is not part of the repository or of shipped builds. For local
-//! development, put it (or a symlink to it) at
-//! `dev-models/source_layers.onnx`; Trunk copies that folder into the build,
-//! and `scripts/trunk-release.sh` leaves it out of shipped builds. The app
-//! looks for the file only when it is served from localhost over http, and
-//! hides the switch when the file is not there or the worker cannot load it.
+//! (`app/export.py` there describes its inputs and outputs). The switch is
+//! offered in desktop web browsers only: not in the Tauri apps, and not on
+//! phones or tablets.
+//!
+//! The model file (55 MB) is not part of the repository or of any build. It
+//! is a catalog file ([`MODEL_FILE`], `catalog::SOURCE_LAYERS`): the first
+//! time the user turns the switch on, the app downloads it with the
+//! classifier's store (`crate::classifier::store`, kept in OPFS), with the
+//! progress under the switch, and then uses the stored copy. The switch
+//! turns itself on at start only when the model is already stored, so a
+//! download always starts from a click.
+//!
+//! For trying new models: when the page is served from localhost over http
+//! and `dev-models/source_layers.onnx` is there (a copy or a symlink), that
+//! file is used directly and nothing is downloaded. Trunk copies the folder
+//! into the build, and `scripts/trunk-release.sh` leaves it out of shipped
+//! builds.
 //!
 //! The network runs with onnxruntime-web in workers of its own
 //! (`js/source-layers-worker.js`, see [`worker`]), one thread each, several
-//! tiles side by side. The runtime is not in the repository either (its wasm
-//! is 15 MB): put `ort.wasm.bundle.min.mjs` and
-//! `ort-wasm-simd-threaded.wasm` from the `dist` folder of the npm package
-//! `onnxruntime-web` 1.31.1 in `dev-models/onnxruntime-web-1.31.1/`.
-//! `scripts/trunk-release.sh` leaves the worker out of shipped builds too.
+//! tiles side by side. Each worker reads the model itself (from OPFS or the
+//! localhost file), so the page never holds a copy for each worker. The
+//! runtime (its wasm is 15 MB) is not in the repository: the worker imports
+//! version 1.31.1 from jsDelivr. The worker script itself is in every build.
 //! One tile is 256 columns of 128 samples (32,768 samples), computed from
 //! 384 columns with 64 columns of context on each side. A tile takes
 //! seconds, so tiles are computed only after the view has been still for
@@ -35,6 +44,7 @@ pub mod overlay;
 mod worker;
 
 use crate::audio::source::ChannelView;
+use crate::classifier::DownloadStatus;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -53,8 +63,21 @@ pub const SOURCE_LAYERS_ROWS: usize = 1024;
 /// Pictures the network gives: lines, transients, echo.
 pub const SOURCE_LAYERS_COUNT: usize = 3;
 
-/// Where the model file is looked for, relative to the page.
-const MODEL_URL: &str = "dev-models/source_layers.onnx";
+/// Where a model file for local development is looked for, relative to the
+/// page, when the page is served from localhost.
+const DEV_MODEL_URL: &str = "dev-models/source_layers.onnx";
+/// The model everywhere else: downloaded and stored like the classifiers'.
+pub const MODEL_FILE: crate::classifier::catalog::ModelFile =
+    crate::classifier::catalog::SOURCE_LAYERS;
+
+/// Where the workers load the model from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelSource {
+    /// [`DEV_MODEL_URL`], on localhost.
+    DevFile,
+    /// [`MODEL_FILE`] in the store.
+    Stored,
+}
 /// Samples in one network column.
 pub const HOP: u64 = 128;
 /// Columns kept from each network run.
@@ -115,10 +138,20 @@ pub enum Status {
 
 #[derive(Clone, Debug, Store)]
 pub struct SourceLayersState {
-    /// The model file was found. `None` until looked for; the switch is
-    /// shown only when true.
+    /// The switch can be offered here (a desktop web browser). `None` until
+    /// the model's place has been looked up; the switch is shown only when
+    /// true.
     pub available: Option<bool>,
-    /// "Source layers (beta)". Off at every start.
+    /// The workers use the localhost file ([`ModelSource::DevFile`]) rather
+    /// than the stored model.
+    pub dev_file: bool,
+    /// The stored model is on this device: a copy of the classifier's
+    /// download status for [`MODEL_FILE`], which changes with every progress
+    /// update of any model download, so that only a change of this flag
+    /// reruns the tile Effect.
+    pub model_stored: bool,
+    /// "Source layers (beta)". Off at start, then turned on if it was on
+    /// last time and the model is on this device.
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
@@ -139,6 +172,8 @@ impl Default for SourceLayersState {
     fn default() -> Self {
         Self {
             available: None,
+            dev_file: false,
+            model_stored: false,
             enabled: false,
             shown: [true; SOURCE_LAYERS_COUNT],
             status: Status::Idle,
@@ -341,7 +376,7 @@ thread_local! {
 }
 
 /// True when the page is served from this computer over http, the only
-/// place the model file can be (`trunk serve`).
+/// place the development model file can be (`trunk serve`).
 fn is_local_dev() -> bool {
     let Some(loc) = web_sys::window().map(|w| w.location()) else {
         return false;
@@ -353,7 +388,7 @@ fn is_local_dev() -> bool {
 
 /// Looks for the model file. A dev server answers a missing file with the
 /// page itself, so an HTML answer or a small one counts as missing.
-async fn model_present() -> bool {
+async fn dev_model_present(log_missing: bool) -> bool {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let Some(window) = web_sys::window() else {
@@ -361,7 +396,8 @@ async fn model_present() -> bool {
     };
     let init = web_sys::RequestInit::new();
     init.set_method("HEAD");
-    let Ok(resp) = JsFuture::from(window.fetch_with_str_and_init(MODEL_URL, &init)).await else {
+    let Ok(resp) = JsFuture::from(window.fetch_with_str_and_init(DEV_MODEL_URL, &init)).await
+    else {
         return false;
     };
     let Ok(resp) = resp.dyn_into::<web_sys::Response>() else {
@@ -380,10 +416,10 @@ async fn model_present() -> bool {
         .and_then(|l| l.parse().ok())
         .unwrap_or(0);
     let found = resp.ok() && !kind.contains("html") && len > 1_000_000;
-    if !found {
+    if !found && log_missing {
         web_sys::console::log_1(
             &format!(
-                "source layers: no model at {MODEL_URL} (HTTP {}, {kind}, {len} bytes)",
+                "source layers: no model at {DEV_MODEL_URL} (HTTP {}, {kind}, {len} bytes), using the stored model",
                 resp.status()
             )
             .into(),
@@ -392,36 +428,149 @@ async fn model_present() -> bool {
     found
 }
 
+/// The stored model's download status, as the classifier keeps it. Tracks.
+fn download_status(state: AppState) -> Option<DownloadStatus> {
+    state
+        .classifier
+        .downloads()
+        .with(|m| m.get(MODEL_FILE.id).cloned())
+}
+
+/// True when the workers can load the model without a download: the
+/// localhost file is used, or the stored model is on this device. Tracks the
+/// signals it reads.
+pub fn model_ready(state: AppState) -> bool {
+    state.source_layers.dev_file().get() || state.source_layers.model_stored().get()
+}
+
+/// How much of the model has been downloaded (0 to 1), while it downloads.
+/// Tracks.
+pub fn download_fraction(state: AppState) -> Option<f64> {
+    match download_status(state) {
+        Some(DownloadStatus::Downloading { fraction }) => Some(fraction),
+        _ => None,
+    }
+}
+
+/// Where new workers load the model from. Reads without tracking.
+fn model_source(state: AppState) -> ModelSource {
+    if state.source_layers.dev_file().get_untracked() {
+        ModelSource::DevFile
+    } else {
+        ModelSource::Stored
+    }
+}
+
+/// Turns the switch on when it was on last time and the model can be loaded
+/// without a download.
+fn restore_switch(state: AppState) {
+    if untrack(|| model_ready(state))
+        && crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false)
+    {
+        let _ = state.source_layers.enabled().try_set(true);
+    }
+}
+
+/// Uses the localhost model file from now on. Workers that loaded the stored
+/// model, and their tiles, are dropped; the tile Effect starts new ones.
+fn use_dev_file(state: AppState) {
+    let sl = state.source_layers;
+    if sl.enabled().try_get_untracked() == Some(true) {
+        stop();
+        cache::clear();
+    }
+    let _ = sl.dev_file().try_set(true);
+    let _ = sl.available().try_set(Some(true));
+    restore_switch(state);
+}
+
+/// Finds the model and offers the switch: the localhost file when there is
+/// one, else the stored model, which is downloaded when the switch is turned
+/// on.
+async fn find_model(state: AppState) {
+    let local = is_local_dev();
+    if local && dev_model_present(true).await {
+        use_dev_file(state);
+        return;
+    }
+    let stored = crate::classifier::store::is_downloaded(&MODEL_FILE).await;
+    // A status set meanwhile (the classifier panel's check) is left alone.
+    if untrack(|| download_status(state)).is_none() {
+        let status = if stored {
+            DownloadStatus::Downloaded
+        } else {
+            DownloadStatus::NotDownloaded
+        };
+        crate::classifier::set_download(state, &MODEL_FILE, status);
+    }
+    // Set here as well as by the copying Effect, which runs later, so that
+    // `restore_switch` sees it.
+    let downloaded = untrack(|| download_status(state)) == Some(DownloadStatus::Downloaded);
+    let _ = state.source_layers.model_stored().try_set(downloaded);
+    let _ = state.source_layers.available().try_set(Some(true));
+    restore_switch(state);
+    if !local {
+        return;
+    }
+    // A page that reloads at the end of a `trunk serve` rebuild can ask
+    // before the model file has been copied into place, so on localhost a
+    // missing file is looked for again for as long as the page is open:
+    // every 5 s for 2 minutes, then every 30 s (a release build can take 10
+    // minutes).
+    for attempt in 0u32.. {
+        crate::web_util::sleep_ms(if attempt < 24 { 5000 } else { 30_000 }).await;
+        if dev_model_present(false).await {
+            use_dev_file(state);
+            return;
+        }
+    }
+}
+
+/// What went wrong with a download, for the line under the switch.
+fn download_error_detail(e: &crate::classifier::ClassifierError) -> String {
+    match e {
+        crate::classifier::ClassifierError::Download { message, .. } => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Downloads the model after the switch was turned on, with the progress
+/// under the switch. When the download fails the switch turns itself off and
+/// shows why. A download is not stopped by turning the switch off: it
+/// finishes and the model is kept.
+async fn download_model(state: AppState) {
+    let sl = state.source_layers;
+    if let Err(e) = crate::classifier::download_file(state, &MODEL_FILE).await {
+        web_sys::console::warn_1(&format!("source layers: {e}").into());
+        if sl.enabled().try_get_untracked() == Some(true) && !untrack(|| model_ready(state)) {
+            let _ = sl.enabled().try_set(false);
+            let _ = sl.load_error().try_set(Some(format!(
+                "the model could not be downloaded: {}",
+                download_error_detail(&e)
+            )));
+        }
+    }
+}
+
 /// Starts the overlay's Effects. Call once at startup.
 pub fn install(state: AppState) {
     let sl = state.source_layers;
-    if is_local_dev() {
-        spawn_local(async move {
-            // A page that reloads at the end of a `trunk serve` rebuild can
-            // ask before the model file has been copied into place, so a
-            // missing file is looked for again for as long as the page is
-            // open: every 5 s for 2 minutes, then every 30 s (a release
-            // build can take 10 minutes).
-            for attempt in 0u32.. {
-                if model_present().await {
-                    let _ = sl.available().try_set(Some(true));
-                    if crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false) {
-                        let _ = sl.enabled().try_set(true);
-                    }
-                    return;
-                }
-                if attempt == 0 {
-                    let _ = sl.available().try_set(Some(false));
-                }
-                crate::web_util::sleep_ms(if attempt < 24 { 5000 } else { 30_000 }).await;
-            }
-        });
-    } else {
+    if state.is_tauri || state.is_mobile_platform {
         sl.available().set(Some(false));
+    } else {
+        spawn_local(find_model(state));
     }
 
-    // Off: stop the worker, which gives its memory back, and forget the
-    // tiles.
+    // Copies the classifier's download status into `model_stored`.
+    Effect::new(move || {
+        let stored = download_status(state) == Some(DownloadStatus::Downloaded);
+        if sl.model_stored().get_untracked() != stored {
+            sl.model_stored().set(stored);
+        }
+    });
+
+    // On: download the model if it is not on this device. Off: stop the
+    // worker, which gives its memory back, and forget the tiles.
     Effect::new(move |was_on: Option<bool>| {
         let on = sl.enabled().get();
         // The switch is remembered once the model has been found, so the
@@ -431,6 +580,9 @@ pub fn install(state: AppState) {
         }
         if on {
             sl.load_error().set(None);
+            if !untrack(|| model_ready(state)) {
+                spawn_local(download_model(state));
+            }
         }
         if was_on == Some(true) && !on {
             stop();
@@ -441,7 +593,7 @@ pub fn install(state: AppState) {
     });
 
     Effect::new(move || {
-        if !sl.enabled().get() || sl.available().get() != Some(true) {
+        if !sl.enabled().get() || sl.available().get() != Some(true) || !model_ready(state) {
             return;
         }
         let Some(t) = target(state) else {
@@ -731,7 +883,7 @@ async fn runner(state: AppState) {
         if export.is_none() {
             show_progress(state);
         }
-        let result = match worker::take().await {
+        let result = match worker::take(model_source(state)).await {
             Ok(id) => {
                 if export.is_none() {
                     show_progress(state);

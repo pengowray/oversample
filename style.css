@@ -13585,6 +13585,12 @@ body.hfr-nudge-on .hfr-switch {
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
     margin-right: 2px;
 }
+.export-progress.source-layers-download {
+    padding: 2px 8px 4px 22px;
+}
+.source-layers-download .export-progress-text {
+    text-align: left;
+}
 .source-layers-status {
     padding: 2px 8px 4px 22px;
     font-size: 11px;

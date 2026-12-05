@@ -1,8 +1,11 @@
 //! The overlay's switch in the View menu: "Source layers (beta)", and when
 //! it is on, a checkbox for each layer with its colour, and what the overlay
-//! is doing. Nothing is shown when the model file is not available.
+//! is doing. Under the switch, until the model is on this device: its size,
+//! then the download's progress. Nothing is shown where the switch is not
+//! offered (see [`super`]).
 
 use super::{overlay, Layer, Status};
+use crate::classifier::store::text as store_text;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -12,6 +15,10 @@ fn checked(ev: &web_sys::Event) -> bool {
     ev.target()
         .map(|t| t.unchecked_into::<web_sys::HtmlInputElement>().checked())
         .unwrap_or(false)
+}
+
+fn percent(fraction: f64) -> u32 {
+    (fraction * 100.0).round().clamp(0.0, 100.0) as u32
 }
 
 /// The line under the layer checkboxes. `None` when there is nothing to say.
@@ -68,6 +75,26 @@ pub fn SourceLayersOption() -> impl IntoView {
                     />
                     "Source layers (beta)"
                 </label>
+                // The model download: its size until it is on this device,
+                // then the progress while it downloads.
+                {move || match super::download_fraction(state) {
+                    Some(fraction) => Some(view! {
+                        <div class="export-progress source-layers-download">
+                            <div class="export-progress-bar">
+                                <div class="export-progress-fill"
+                                    style:width=format!("{:.1}%", fraction * 100.0)></div>
+                            </div>
+                            <div class="export-progress-text">
+                                {store_text::downloading(percent(fraction))}
+                            </div>
+                        </div>
+                    }.into_any()),
+                    None => (!super::model_ready(state)).then(|| view! {
+                        <div class="source-layers-status">
+                            {store_text::download_line(&store_text::size(super::MODEL_FILE.size))}
+                        </div>
+                    }.into_any()),
+                }}
                 {move || sl.load_error().get().map(|e| view! {
                     <div class="source-layers-status">{format!("Sorry, {e}")}</div>
                 })}

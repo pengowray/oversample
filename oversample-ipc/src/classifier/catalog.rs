@@ -1,6 +1,7 @@
 //! The model files BirdNET, BattyBirdNET, Perch 2.0 and BirdNET+ V3.0 need:
 //! where to download them, their size and SHA-256, and the attribution to show
-//! with results.
+//! with results. Also the files of the denoiser and of the source layers
+//! overlay, which are downloaded and kept the same way.
 //!
 //! The URLs name a fixed Hugging Face revision, or a Zenodo record version
 //! (BirdNET+ V3.0), so a file never changes under the same name. Both send
@@ -50,6 +51,11 @@ pub enum FileKind {
     /// (audio in, boxes out). The worker cuts the network out of it in
     /// memory and makes the image and the boxes itself.
     JustBird,
+    /// The source layers network (the Spectrogram view menu's "Source layers
+    /// (beta)"): audio in, three pictures out. Run with onnxruntime-web in
+    /// workers of its own (`src/source_layers/`), never by tract, so it has
+    /// no [`ModelPart`].
+    SourceLayers,
 }
 
 /// One downloadable file.
@@ -78,6 +84,8 @@ impl ModelFile {
             FileKind::JustBird => Some(ModelPart::JustBird),
             // Run on its own, outside the worker's two slots.
             FileKind::Geomodel => None,
+            // Run by onnxruntime-web, not by the model worker.
+            FileKind::SourceLayers => None,
             FileKind::BirdNetLabels
             | FileKind::BatLabels(_)
             | FileKind::PerchLabels
@@ -126,6 +134,22 @@ pub const DENOISER_V1: ModelFile = ModelFile {
     size: 263_936,
     sha256: "87799f99479976887030e1d962c8a8c40b4e994777c8aee7fdfac2cd9567326d",
     kind: FileKind::Denoiser,
+};
+
+/// Where the source layers model is downloaded from. REVISION is a
+/// placeholder: it is replaced with the Hugging Face commit once the file has
+/// been uploaded. Until then the download fails.
+pub const SOURCE_LAYERS_URL: &str = "https://huggingface.co/pengowray/oversample-source-layers/resolve/REVISION/oversample-source-layers-v1.onnx";
+
+/// The source layers network (v1), from `batchi-extras/synth-scenes`
+/// (`app/export.py` there). Offered in desktop web browsers only, and
+/// downloaded when the user turns "Source layers (beta)" on.
+pub const SOURCE_LAYERS: ModelFile = ModelFile {
+    id: "oversample-source-layers-v1.onnx",
+    url: SOURCE_LAYERS_URL,
+    size: 55_378_485,
+    sha256: "a04d8d9d033f8f89c249cfbb4890a19f25c4edf198584488d426fc79ba5a6d03",
+    kind: FileKind::SourceLayers,
 };
 
 /// Files that earlier versions of the app downloaded and that nothing uses
@@ -378,6 +402,7 @@ pub fn all_files() -> impl Iterator<Item = &'static ModelFile> {
         .chain(std::iter::once(&JUST_BIRD))
         .chain(GEOMODEL_FILES)
         .chain(std::iter::once(&DENOISER))
+        .chain(std::iter::once(&SOURCE_LAYERS))
 }
 
 /// BirdNET V2.4's and BattyBirdNET's files (they share the backbone),
@@ -615,6 +640,17 @@ mod tests {
         assert!(JUST_BIRD.url.contains("/v2.1.0/"));
         assert_eq!(JUST_BIRD.sha256.len(), 64);
         assert!(!ModelChoice::BirdNetV3.files().contains(&&JUST_BIRD));
+    }
+
+    #[test]
+    fn source_layers_is_a_catalog_file_outside_the_worker() {
+        assert_eq!(file_by_id(SOURCE_LAYERS.id), Some(&SOURCE_LAYERS));
+        assert!(retired_file_by_id(SOURCE_LAYERS.id).is_none());
+        assert_eq!(SOURCE_LAYERS.part(), None);
+        assert_eq!(SOURCE_LAYERS.sha256.len(), 64);
+        assert!(SOURCE_LAYERS.url.ends_with(SOURCE_LAYERS.id));
+        assert!(!ModelChoice::BirdNetV3.files().contains(&&SOURCE_LAYERS));
+        assert!(!birdnet_files().any(|f| f.id == SOURCE_LAYERS.id));
     }
 
     #[test]

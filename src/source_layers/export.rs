@@ -1,5 +1,6 @@
 //! Source layers in an MP4 export: the Export panel's "Source layers"
-//! checkbox (whether it shows, its default tick and the wait it would mean)
+//! checkbox (whether it shows, its default tick and the wait it would mean;
+//! it shows only once the model is on this device)
 //! and the export's own copy of every tile its frames draw.
 //!
 //! An export computes all its tiles before it encodes anything, through the
@@ -52,11 +53,12 @@ pub struct Offer {
 }
 
 /// The checkbox for the current export, or `None` when it is not shown: the
-/// model is not available, or the overlay could not be drawn on this file.
-/// Tracks the signals it reads.
+/// switch is not offered here, the model is not on this device (an export
+/// never starts the 55 MB download), or the overlay could not be drawn on
+/// this file. Tracks the signals it reads.
 pub fn offer(state: AppState) -> Option<Offer> {
     let sl = state.source_layers;
-    if sl.available().get() != Some(true) {
+    if sl.available().get() != Some(true) || !super::model_ready(state) {
         return None;
     }
     let t = file_target(state)?;

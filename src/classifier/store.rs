@@ -22,7 +22,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemWritableFileStream};
 
-const OPFS_DIR: &str = "oversample-models";
+/// The OPFS directory files are kept in, under the root. The source layers
+/// workers read their model from it themselves.
+pub const OPFS_DIR: &str = "oversample-models";
 /// The event `models_download` sends `{file, fraction}` with.
 const PROGRESS_EVENT: &str = "models-download-progress";
 
@@ -277,6 +279,22 @@ async fn download_native(
                 }
             }),
         ),
+    }
+}
+
+/// What a menu says about a model that is downloaded on first use. Shared by
+/// the denoiser and the source layers overlay.
+pub mod text {
+    /// A file's size as the menus show it: "0.3 MB", "55.4 MB".
+    pub fn size(bytes: u64) -> String {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    }
+    /// Shown until the model file is on this device.
+    pub fn download_line(size: &str) -> String {
+        format!("Downloads the model first: {size}, once.")
+    }
+    pub fn downloading(percent: u32) -> String {
+        format!("Downloading model: {percent}%")
     }
 }
 
