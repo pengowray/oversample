@@ -15,7 +15,9 @@
 //! playback would. And it installs `window.__oversample_fake_wide_mic`
 //! ([`install_fake_wide_mic`]), which makes the mic menu show its Channels row
 //! as for a USB device with more than 2 channels. That one does change mic
-//! state; nothing in the app calls it.
+//! state; nothing in the app calls it. And it installs
+//! `window.__oversample_stream_gain` ([`install_stream_gain`]), which reads
+//! the playing stream's gain node.
 
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -43,6 +45,7 @@ pub fn install(state: AppState) {
     };
     install_read_rms(state, &window);
     install_fake_wide_mic(state, &window);
+    install_stream_gain(&window);
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
@@ -414,6 +417,115 @@ pub fn install(state: AppState) {
                 .and_then(|r| r.peak_db)
                 .map_or(JsValue::NULL, JsValue::from_f64),
         );
+        // The newest stream: its number, its Auto gain (what its chunks were
+        // made with, the change since, and the master gain node's value now;
+        // null without Peak gain), and how far ahead of the audio clock it
+        // kept (`minLeadSecs` null until a chunk after the first ones).
+        set(
+            &o,
+            "streamGeneration",
+            JsValue::from_f64(f64::from(
+                crate::audio::streaming_playback::stream_generation(),
+            )),
+        );
+        set(
+            &o,
+            "streamAutoGain",
+            match crate::audio::streaming_playback::stream_auto_gain() {
+                Some((base_db, trim_db, value)) => {
+                    let so = js_sys::Object::new();
+                    set(&so, "baseDb", JsValue::from_f64(base_db));
+                    set(&so, "trimDb", JsValue::from_f64(trim_db));
+                    set(&so, "value", JsValue::from_f64(f64::from(value)));
+                    so.into()
+                }
+                None => JsValue::NULL,
+            },
+        );
+        let health = crate::audio::streaming_playback::stream_health();
+        let ho = js_sys::Object::new();
+        set(&ho, "chunks", JsValue::from_f64(f64::from(health.chunks)));
+        set(
+            &ho,
+            "minLeadSecs",
+            if health.min_lead_secs.is_finite() {
+                JsValue::from_f64(health.min_lead_secs)
+            } else {
+                JsValue::NULL
+            },
+        );
+        set(
+            &ho,
+            "lateChunks",
+            JsValue::from_f64(f64::from(health.late_chunks)),
+        );
+        set(&o, "streamHealth", ho.into());
+        set(
+            &o,
+            "isBuffering",
+            JsValue::from_bool(state.playback.is_buffering().get_untracked()),
+        );
+        // The current file's whole-file reading (`level_pass`): null before it
+        // starts.
+        let current_key = state.library.current_index().get_untracked().and_then(|i| {
+            state
+                .library
+                .files()
+                .with_untracked(|files| files.get(i).map(|f| (i, f.id, f.audio.sample_rate)))
+        });
+        set(
+            &o,
+            "levelPass",
+            match current_key.and_then(|(_, id, rate)| crate::level_pass::levels(id, rate)) {
+                Some(l) => {
+                    let lo = js_sys::Object::new();
+                    set(&lo, "framesRead", JsValue::from_f64(l.frames_read as f64));
+                    set(&lo, "total", JsValue::from_f64(l.total as f64));
+                    set(&lo, "done", JsValue::from_bool(l.done));
+                    set(&lo, "wholeFile", JsValue::from_bool(l.whole_file()));
+                    set(&lo, "elapsedMs", JsValue::from_f64(l.elapsed_ms));
+                    let ch = js_sys::Array::new();
+                    for c in &l.channels {
+                        let co = js_sys::Object::new();
+                        set(&co, "peak", JsValue::from_f64(f64::from(c.raw_peak())));
+                        set(&co, "rms", JsValue::from_f64(c.rms));
+                        ch.push(&co);
+                    }
+                    set(&lo, "channels", ch.into());
+                    lo.into()
+                }
+                None => JsValue::NULL,
+            },
+        );
+        // The selection's peak (mono mix, dBFS) as the "Sel" peak source
+        // measured it: null until measured, `{ db: null }` when silent or
+        // not measurable.
+        set(
+            &o,
+            "selectionPeak",
+            match (current_key, state.interaction.selection().get_untracked()) {
+                (Some((idx, _, rate)), Some(sel)) => {
+                    let key = (
+                        idx,
+                        (sel.time_start * rate as f64) as u64,
+                        (sel.time_end * rate as f64) as u64,
+                    );
+                    match state
+                        .gain
+                        .selection_peak_cache()
+                        .with_untracked(|c| c.get(&key).copied())
+                    {
+                        Some(db) => {
+                            let so = js_sys::Object::new();
+                            set(&so, "db", opt_f64(db));
+                            so.into()
+                        }
+                        None => JsValue::NULL,
+                    }
+                }
+                _ => JsValue::NULL,
+            },
+        );
         // Live capture
         let listening = state.mic.listening().get_untracked();
         let recording = state.mic.recording().get_untracked();
@@ -495,6 +607,24 @@ fn install_read_rms(state: AppState, window: &web_sys::Window) {
     let _ = js_sys::Reflect::set(
         window,
         &JsValue::from_str("__oversample_read_rms"),
+        cb.as_ref().unchecked_ref(),
+    );
+    cb.forget(); // keep the closure alive for the page lifetime
+}
+
+/// Install `window.__oversample_stream_gain()`: the playing stream's master
+/// gain node value (linear), or null without a stream that uses Peak gain.
+/// Cheap enough to call every few milliseconds, to follow a gain change.
+fn install_stream_gain(window: &web_sys::Window) {
+    let cb = Closure::wrap(Box::new(move || -> JsValue {
+        crate::audio::streaming_playback::stream_auto_gain()
+            .map_or(JsValue::NULL, |(_, _, value)| {
+                JsValue::from_f64(f64::from(value))
+            })
+    }) as Box<dyn Fn() -> JsValue>);
+    let _ = js_sys::Reflect::set(
+        window,
+        &JsValue::from_str("__oversample_stream_gain"),
         cb.as_ref().unchecked_ref(),
     );
     cb.forget(); // keep the closure alive for the page lifetime

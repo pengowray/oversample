@@ -10,6 +10,7 @@ pub mod live_recording;
 pub mod mic_backend;
 pub mod microphone;
 pub mod peak;
+pub mod piece_read;
 pub mod playback;
 pub mod streaming_m4a;
 pub mod streaming_mp3;

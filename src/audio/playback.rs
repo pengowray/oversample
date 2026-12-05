@@ -477,6 +477,21 @@ pub fn replay_live(state: &AppState) {
     );
 }
 
+/// Brings the gain of the stream that is playing to the Auto (Peak) gain the
+/// app would use now, smoothly, without restarting it. For a peak that
+/// arrives while playing, such as the whole-file peak.
+pub fn retarget_auto_gain(state: &AppState) {
+    if !state.playback.is_playing().get_untracked()
+        || state.gain.mode().get_untracked() != GainMode::AutoPeak
+    {
+        return;
+    }
+    let auto_db = state.compute_auto_gain_untracked();
+    if streaming_playback::retarget_auto_gain(auto_db) {
+        log::info!("Auto gain changed while playing: now {auto_db:+.1} dB");
+    }
+}
+
 /// Debounced version of `replay_live()`. Coalesces rapid signal changes
 /// (e.g., HFR toggle setting multiple signals, or slider dragging) into
 /// a single restart ~80ms after the last change.

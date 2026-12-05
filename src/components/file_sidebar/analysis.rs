@@ -99,36 +99,64 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         } else {
             ChannelView::MonoMix
         };
-        let samples: Arc<Vec<f32>> = Arc::new(file.audio.source.read_region(view, 0, len));
-        let duration_secs = samples.len() as f64 / sample_rate as f64;
-        scope.set(Some(Scope {
-            analysed_secs: duration_secs,
+        let scope_of = move |samples: usize| Scope {
+            analysed_secs: samples as f64 / sample_rate as f64,
             total_secs: total as f64 / sample_rate as f64,
-            samples: samples.len(),
+            samples,
             channels,
-        }));
-        levels.set(LevelStats::measure(&samples));
-
-        // The float step test is run on each channel.
-        let float_grid_channels: Vec<Vec<f32>> = if is_float && bits_per_sample == 32 {
-            (0..channels)
-                .map(|channel| {
-                    let view = if channels == 1 {
-                        ChannelView::MonoMix
-                    } else {
-                        ChannelView::Channel(channel)
-                    };
-                    file.audio.source.read_region(view, 0, samples.len())
-                })
-                .collect()
-        } else {
-            Vec::new()
         };
+        scope.set(Some(scope_of(len)));
+        // The float step test is run on each channel.
+        let float_grid = is_float && bits_per_sample == 32;
+        let views: Vec<ChannelView> = if float_grid && channels > 1 {
+            (0..channels).map(ChannelView::Channel).collect()
+        } else {
+            vec![view]
+        };
+        // The whole-file reading's figures for channel 1, when it has
+        // finished and the whole file is analysed.
+        let whole = (len == total)
+            .then(|| untrack(|| crate::level_pass::levels(file.id, sample_rate)))
+            .flatten()
+            .filter(|l| l.whole_file())
+            .and_then(|l| l.channels.first().cloned());
+        let source = file.audio.source.clone();
 
         spawn_local(async move {
             // Between tests: let the browser draw, and stop if another run
             // has started or the panel is gone.
             let live = move || compute_gen.try_get_untracked() == Some(generation);
+            // A streamed file's samples are loaded a piece at a time. If a
+            // piece can't be loaded, the tests use the part before it.
+            let Some(mut read) = crate::audio::piece_read::read_views_in_pieces(
+                source.as_ref(),
+                &views,
+                0,
+                len,
+                live,
+            )
+            .await
+            else {
+                return;
+            };
+            let other_channels = read.split_off(1);
+            let samples: Arc<Vec<f32>> = Arc::new(read.pop().unwrap_or_default());
+            let duration_secs = samples.len() as f64 / sample_rate as f64;
+            if samples.len() < len {
+                scope.set(Some(scope_of(samples.len())));
+            }
+            levels.set(match whole {
+                Some(whole) if samples.len() == len => Some(whole),
+                _ => LevelStats::measure(&samples),
+            });
+            let float_grid_channels: Vec<&[f32]> = if float_grid {
+                std::iter::once(samples.as_slice())
+                    .chain(other_channels.iter().map(Vec::as_slice))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
             macro_rules! step {
                 ($signal:expr, $value:expr) => {
                     yield_to_browser().await;

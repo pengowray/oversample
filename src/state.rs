@@ -4580,17 +4580,10 @@ impl AppState {
 
         let peak_db = match self.gain.peak_source().get() {
             PeakSource::First30s => file.cached_peak_db,
-            PeakSource::FullWave => {
-                // Fall back to 30s peak while full scan is in progress.
-                // If playing, prefer the 30s peak to avoid mid-play gain jumps
-                // when the full scan completes.
-                if self.playback.is_playing().get_untracked() && file.cached_full_peak_db.is_none()
-                {
-                    file.cached_peak_db
-                } else {
-                    file.cached_full_peak_db.or(file.cached_peak_db)
-                }
-            }
+            // The first-30 s peak until the whole file has been read
+            // (`level_pass`). When the whole-file peak arrives while playing,
+            // `level_pass` moves the playing stream's gain to it smoothly.
+            PeakSource::FullWave => file.cached_full_peak_db.or(file.cached_peak_db),
             PeakSource::Selection => self
                 .lookup_selection_peak(file_index, file)
                 .or(file.cached_peak_db),

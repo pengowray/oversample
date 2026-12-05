@@ -1016,53 +1016,6 @@ fn start_psd_compute(
     };
     using_selection.set(is_sel);
 
-    let mut samples: Vec<f32> = file.audio.source.read_region(
-        ChannelView::MonoMix,
-        start_sample as u64,
-        end_sample.saturating_sub(start_sample),
-    );
-
-    if apply_notch && state.notch.enabled().get_untracked() {
-        let bands = state.notch.bands().get_untracked();
-        if !bands.is_empty() {
-            samples = crate::dsp::notch::apply_notch_filters(&samples, sample_rate, &bands);
-        }
-    }
-
-    if apply_nr && state.noise_reduce.enabled().get_untracked() {
-        if let Some(nf) = state.noise_reduce.floor().get_untracked() {
-            let strength = state.noise_reduce.strength().get_untracked();
-            samples = crate::dsp::spectral_sub::apply_spectral_subtraction(
-                &samples,
-                sample_rate,
-                &nf,
-                strength,
-                0.01,
-            );
-        }
-    }
-
-    if apply_eq && state.filter.enabled().get_untracked() {
-        let freq_low = state.filter.freq_low().get_untracked();
-        let freq_high = state.filter.freq_high().get_untracked();
-        let db_below = state.filter.db_below().get_untracked();
-        let db_selected = state.filter.db_selected().get_untracked();
-        let db_harmonics = state.filter.db_harmonics().get_untracked();
-        let db_above = state.filter.db_above().get_untracked();
-        let band_mode = state.filter.band_mode().get_untracked();
-        samples = crate::dsp::filters::apply_eq_filter(
-            &samples,
-            sample_rate,
-            freq_low,
-            freq_high,
-            db_below,
-            db_selected,
-            db_harmonics,
-            db_above,
-            band_mode,
-        );
-    }
-
     let peak_freq_range = {
         let mode = freq_range_mode.get_untracked();
         match mode {
@@ -1110,9 +1063,31 @@ fn start_psd_compute(
         }
     };
 
-    let samples = Arc::new(samples);
+    let source = file.audio.source.clone();
+    let live = move || compute_gen.try_get_untracked() == Some(generation);
 
     spawn_local(async move {
+        // A streamed file's samples are loaded a piece at a time. If a piece
+        // can't be loaded, the spectrum is of the part before it.
+        let Some(samples) = crate::audio::piece_read::read_views_in_pieces(
+            source.as_ref(),
+            &[ChannelView::MonoMix],
+            start_sample as u64,
+            end_sample.saturating_sub(start_sample),
+            live,
+        )
+        .await
+        .and_then(|views| views.into_iter().next()) else {
+            return;
+        };
+        let samples = Arc::new(apply_psd_filters(
+            state,
+            samples,
+            sample_rate,
+            apply_notch,
+            apply_nr,
+            apply_eq,
+        ));
         let result = psd::compute_psd_async(
             &samples,
             sample_rate,
@@ -1133,6 +1108,58 @@ fn start_psd_compute(
         }
         is_computing.set(false);
     });
+}
+
+/// The PSD's samples after the playback filters it was asked to include.
+fn apply_psd_filters(
+    state: AppState,
+    mut samples: Vec<f32>,
+    sample_rate: u32,
+    apply_notch: bool,
+    apply_nr: bool,
+    apply_eq: bool,
+) -> Vec<f32> {
+    if apply_notch && state.notch.enabled().get_untracked() {
+        let bands = state.notch.bands().get_untracked();
+        if !bands.is_empty() {
+            samples = crate::dsp::notch::apply_notch_filters(&samples, sample_rate, &bands);
+        }
+    }
+
+    if apply_nr && state.noise_reduce.enabled().get_untracked() {
+        if let Some(nf) = state.noise_reduce.floor().get_untracked() {
+            let strength = state.noise_reduce.strength().get_untracked();
+            samples = crate::dsp::spectral_sub::apply_spectral_subtraction(
+                &samples,
+                sample_rate,
+                &nf,
+                strength,
+                0.01,
+            );
+        }
+    }
+
+    if apply_eq && state.filter.enabled().get_untracked() {
+        let freq_low = state.filter.freq_low().get_untracked();
+        let freq_high = state.filter.freq_high().get_untracked();
+        let db_below = state.filter.db_below().get_untracked();
+        let db_selected = state.filter.db_selected().get_untracked();
+        let db_harmonics = state.filter.db_harmonics().get_untracked();
+        let db_above = state.filter.db_above().get_untracked();
+        let band_mode = state.filter.band_mode().get_untracked();
+        samples = crate::dsp::filters::apply_eq_filter(
+            &samples,
+            sample_rate,
+            freq_low,
+            freq_high,
+            db_below,
+            db_selected,
+            db_harmonics,
+            db_above,
+            band_mode,
+        );
+    }
+    samples
 }
 
 async fn yield_to_browser() {

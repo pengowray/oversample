@@ -174,6 +174,88 @@ thread_local! {
     /// The last report, for the test hook.
     static LAST_OUTPUT_LEVEL: std::cell::Cell<Option<OutputLevelReport>> =
         const { std::cell::Cell::new(None) };
+    /// The Auto (Peak) gain in dB that the current stream's chunks are made
+    /// with. `None` when the stream does not use Peak gain, or there is no
+    /// stream.
+    static STREAM_AUTO_DB: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    /// Linear gain the master gain node applies on top of the chunks' own
+    /// gain: 1 until [`retarget_auto_gain`] changes it.
+    static STREAM_TRIM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// How well the current stream keeps ahead of the audio clock.
+    static STREAM_HEALTH: std::cell::Cell<StreamHealth> =
+        const { std::cell::Cell::new(StreamHealth::NEW) };
+}
+
+/// How well the current stream keeps ahead of the audio clock, measured each
+/// time a chunk is scheduled after the first ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StreamHealth {
+    /// Chunks scheduled after the first ones.
+    pub chunks: u32,
+    /// Least audio, in seconds, that was still waiting to play when a chunk
+    /// was scheduled. `f64::INFINITY` until a chunk is scheduled.
+    pub min_lead_secs: f64,
+    /// Chunks scheduled to start before the audio clock had reached them.
+    /// Each one leaves a gap in the sound.
+    pub late_chunks: u32,
+}
+
+impl StreamHealth {
+    const NEW: StreamHealth = StreamHealth {
+        chunks: 0,
+        min_lead_secs: f64::INFINITY,
+        late_chunks: 0,
+    };
+}
+
+/// How the current stream keeps ahead of the audio clock. For the test hook.
+pub(crate) fn stream_health() -> StreamHealth {
+    STREAM_HEALTH.with(|h| h.get())
+}
+
+/// Time constant of a change of the stream's Auto gain, in seconds: the gain
+/// is 95% of the way there after three of these.
+const RETARGET_TIME_CONSTANT: f64 = 0.03;
+
+/// Changes the Auto (Peak) gain of the stream that is playing to `auto_db`,
+/// smoothly, from now on: the master gain node moves to the difference from
+/// the gain the chunks were made with. The chunks already scheduled and those
+/// still to come keep their own gain. Does nothing when the stream does not
+/// use Peak gain. Returns true when the gain changed.
+pub(crate) fn retarget_auto_gain(auto_db: f64) -> bool {
+    let Some(base_db) = STREAM_AUTO_DB.with(|b| b.get()) else {
+        return false;
+    };
+    let trim = 10f64.powf((auto_db - base_db) / 20.0) as f32;
+    if (trim - STREAM_TRIM.with(|t| t.get())).abs() < 1e-4 {
+        return false;
+    }
+    STREAM_TRIM.with(|t| t.set(trim));
+    // Before the first chunk is scheduled, the fade-in ramps to the trim.
+    let first = FIRST_SCHEDULED.with(|f| f.get());
+    if first <= 0.0 {
+        return true;
+    }
+    let gain = STREAM_GAIN.with(|g| g.borrow().clone());
+    let ctx = STREAM_CTX.with(|c| c.borrow().clone());
+    if let (Some(gain), Some(ctx)) = (gain, ctx) {
+        // After the fade-in's last point, so the fade-in is kept.
+        let at = ctx.current_time().max(first + FADE_IN_MS / 1000.0 + 0.001);
+        let param = gain.gain();
+        let _ = param.cancel_scheduled_values(at);
+        let _ = param.set_target_at_time(trim, at, RETARGET_TIME_CONSTANT);
+    }
+    true
+}
+
+/// The current stream's Auto gain: what its chunks were made with and the
+/// change since, in dB, and the master gain node's value now (linear). For
+/// the test hook. `None` when the stream does not use Peak gain.
+pub(crate) fn stream_auto_gain() -> Option<(f64, f64, f32)> {
+    let base_db = STREAM_AUTO_DB.with(|b| b.get())?;
+    let trim = STREAM_TRIM.with(|t| t.get());
+    let value = STREAM_GAIN.with(|g| g.borrow().as_ref().map(|g| g.gain().value()))?;
+    Some((base_db, 20.0 * (trim as f64).log10(), value))
 }
 
 /// Seconds of output measured before the level is reported. A stream that
@@ -464,6 +546,8 @@ pub(crate) fn stop_stream() {
     SCHEDULED_END.with(|s| s.set(0.0));
     SCHEDULER_DONE.with(|d| d.set(false));
     FIRST_SCHEDULED.with(|f| f.set(0.0));
+    STREAM_AUTO_DB.with(|b| b.set(None));
+    STREAM_TRIM.with(|t| t.set(1.0));
 
     // Take the gain node but keep the context alive for reuse.
     let gain = STREAM_GAIN.with(|g| g.borrow_mut().take());
@@ -638,6 +722,10 @@ pub(crate) fn start_stream(
 ) -> Option<u32> {
     stop_stream();
     LAST_OUTPUT_LEVEL.with(|l| l.set(None));
+    STREAM_AUTO_DB.with(|b| {
+        b.set((params.gain_mode == GainMode::AutoPeak).then_some(params.auto_peak_gain_db))
+    });
+    STREAM_HEALTH.with(|h| h.set(StreamHealth::NEW));
 
     let final_rate = match params.mode {
         PlaybackMode::TimeExpansion => te_output_rate(sample_rate, params.te_factor),
@@ -787,11 +875,13 @@ async fn chunk_loop(
     SCHEDULED_END.with(|s| s.set(scheduled_time));
     FIRST_SCHEDULED.with(|f| f.set(scheduled_time));
 
-    // Fade in from silence to avoid click when crossfading with old stream
+    // Fade in from silence to avoid click when crossfading with old stream,
+    // to the Auto gain change made while the first chunks were made, if any.
     {
         let param = gain_node.gain();
+        let trim = STREAM_TRIM.with(|t| t.get());
         let _ = param.set_value_at_time(0.0, scheduled_time);
-        let _ = param.linear_ramp_to_value_at_time(1.0, scheduled_time + FADE_IN_MS / 1000.0);
+        let _ = param.linear_ramp_to_value_at_time(trim, scheduled_time + FADE_IN_MS / 1000.0);
     }
 
     // With crossfaded chunks, stride duration is CHUNK_SAMPLES/rate (the
@@ -853,6 +943,16 @@ async fn chunk_loop(
         pos = new_pos;
 
         if chunk.frames() > 0 {
+            let lead = scheduled_time - ctx.current_time();
+            STREAM_HEALTH.with(|h| {
+                let mut health = h.get();
+                health.chunks += 1;
+                health.min_lead_secs = health.min_lead_secs.min(lead);
+                if lead < 0.0 {
+                    health.late_chunks += 1;
+                }
+                h.set(health);
+            });
             chunk.schedule(&ctx, &gain_node, final_rate, scheduled_time);
             scheduled_time += advance(&chunk);
             SCHEDULED_END.with(|s| s.set(scheduled_time));

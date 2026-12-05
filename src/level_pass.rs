@@ -3,13 +3,15 @@
 //! when it is opened, and keeps the figures for this session.
 //!
 //! - One file is read at a time; the current file goes first.
-//! - Streamed files wait while audio plays, so the reading does not take
-//!   chunks the playback needs.
+//! - The reading goes on while audio plays. A streamed file's reading and its
+//!   playback share the file's chunk cache; playback holds the chunks it is
+//!   reading, so the reading can only make it read a chunk again.
 //! - Figures for the part read so far are published while the reading runs
 //!   ([`levels`]). Only the display uses them.
 //! - When the whole file has been read, the mono mix's peak becomes the
 //!   file's `cached_full_peak_db`: the peak that Full-wave auto gain uses and
-//!   that is saved with the file's annotations, GUANO and Annota files.
+//!   that is saved with the file's annotations, GUANO and Annota files. If
+//!   the file is playing, its gain moves to the new peak's gain then.
 //!
 //! Replaces a peak scan that used `read_region`, which reads silence for the
 //! chunks of a streamed file that are not loaded, so long streamed files got
@@ -50,6 +52,8 @@ pub struct FileLevels {
     /// The file's length was estimated (some compressed files), so "the end"
     /// may not be the end.
     pub length_estimated: bool,
+    /// Milliseconds from the start of the reading to these figures.
+    pub elapsed_ms: f64,
 }
 
 impl FileLevels {
@@ -69,8 +73,14 @@ struct Job {
     at: u64,
     per_channel: Vec<LevelAccumulator>,
     mono: LevelAccumulator,
-    streaming: bool,
     last_publish: f64,
+    /// When the first piece was read (`Date.now()` ms).
+    started: Option<f64>,
+    /// Longest time, in ms, spent measuring one piece after reading it,
+    /// without giving the browser a turn.
+    longest_block_ms: f64,
+    /// Pieces read while audio was playing.
+    pieces_while_playing: u32,
 }
 
 impl Job {
@@ -100,6 +110,9 @@ impl Job {
             missing: self.mono.missing(),
             done,
             length_estimated: self.source.length_is_estimated(),
+            elapsed_ms: self
+                .started
+                .map_or(0.0, |started| js_sys::Date::now() - started),
         }
     }
 }
@@ -158,7 +171,6 @@ pub fn ensure(state: AppState, file: u64) {
     {
         return;
     }
-    let streaming = crate::audio::streaming_source::is_streaming(source.as_ref());
     JOBS.with(|j| {
         j.borrow_mut().push(Job {
             key,
@@ -170,8 +182,10 @@ pub fn ensure(state: AppState, file: u64) {
                 .map(|_| LevelAccumulator::new())
                 .collect(),
             mono: LevelAccumulator::new(),
-            streaming,
             last_publish: 0.0,
+            started: None,
+            longest_block_ms: 0.0,
+            pieces_while_playing: 0,
         })
     });
     if !WORKER.with(|w| w.replace(true)) {
@@ -235,13 +249,11 @@ async fn work(state: AppState) {
         }) else {
             continue;
         };
-        if job.streaming && state.playback.is_playing().get_untracked() {
-            JOBS.with(|j| j.borrow_mut().insert(0, job));
-            crate::web_util::sleep_ms(500).await;
-            continue;
-        }
-
         READING.with(|r| r.set(Some(key)));
+        job.started.get_or_insert_with(js_sys::Date::now);
+        if state.playback.is_playing().get_untracked() {
+            job.pieces_while_playing += 1;
+        }
         // An MP3 or Ogg file's length is an estimate until its end has been
         // decoded, and is corrected then.
         job.total = job.source.total_samples().max(1);
@@ -255,6 +267,7 @@ async fn work(state: AppState) {
         )
         .await
         .views;
+        let block_start = js_sys::Date::now();
         // Decoding the last piece of an MP3 or Ogg file can find its end
         // before the estimated length: the frames after the end do not count
         // as missing.
@@ -282,6 +295,7 @@ async fn work(state: AppState) {
             }
         }
         job.at += len as u64;
+        job.longest_block_ms = job.longest_block_ms.max(js_sys::Date::now() - block_start);
 
         let done = job.at >= job.total;
         let now = js_sys::Date::now();
@@ -289,6 +303,13 @@ async fn work(state: AppState) {
             job.last_publish = now;
             let levels = job.snapshot(done);
             if done {
+                log::info!(
+                    "level pass: file {} read in {:.0} ms, {} of its pieces while playing, longest piece {:.1} ms",
+                    job.key.0,
+                    levels.elapsed_ms,
+                    job.pieces_while_playing,
+                    job.longest_block_ms,
+                );
                 finish(state, job.key, &levels);
             }
             RESULTS.with(|r| r.borrow_mut().insert(job.key, Rc::new(levels)));
@@ -336,6 +357,10 @@ fn finish(state: AppState, (id, rate): Key, levels: &FileLevels) {
             f.cached_full_peak_db = peak_db;
         }
     });
+    // Playing with Full-wave Auto gain: the gain moves to the new peak now.
+    if state.current_file_id() == Some(id) {
+        crate::audio::playback::retarget_auto_gain(&state);
+    }
     if crate::opfs::saved_full_peak_differs(state, idx, peak_db) {
         crate::opfs::save_annotations(state, idx);
     }

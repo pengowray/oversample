@@ -1670,17 +1670,24 @@ fn start_chime_search(
             let mut at = start;
             while at < start + frames {
                 let len = piece.min(start + frames - at) as usize;
-                crate::audio::streaming_source::prefetch_streaming(&*source, at, len).await;
+                let views: Vec<ChannelView> = if channels == 1 {
+                    vec![ChannelView::MonoMix]
+                } else {
+                    (0..channels).map(ChannelView::Channel).collect()
+                };
+                let read =
+                    crate::audio::streaming_source::read_views_ready(&*source, &views, at, len)
+                        .await
+                        .views;
                 if !is_latest() {
                     return;
                 }
-                for channel in 0..channels {
-                    let view = if channels == 1 {
-                        ChannelView::MonoMix
-                    } else {
-                        ChannelView::Channel(channel)
-                    };
-                    scanner.push(channel as usize, &source.read_region(view, at, len));
+                // Audio that can't be loaded ends the search of this part.
+                let Some(read) = read else {
+                    break;
+                };
+                for (channel, samples) in read.iter().enumerate() {
+                    scanner.push(channel, samples);
                 }
                 at += len as u64;
                 crate::web_util::yield_now().await;

@@ -18,14 +18,22 @@ import path from "path";
  *   its first 30 s.
  * - A saved whole-file peak (which older versions could have measured wrongly)
  *   is replaced once the file has been read, and saved again.
+ * - The reading goes on while the file plays. With Full-wave Auto gain, the
+ *   gain of the playing stream comes down smoothly when the whole-file peak
+ *   arrives, without restarting the stream. (Until 0.5.454 a streamed file's
+ *   reading waited while it played, and the gain stayed at the first-30 s
+ *   peak's until the next play.)
+ * - The "Sel" peak of a selection in a part of a streamed file that is not
+ *   loaded is the peak of its samples. (Until 0.5.454 it read silence there.)
  *
  * The long recording is a 1 kHz tone at 0.05 of full scale, 192 kHz, 16-bit
- * mono, 730 s (280 MB), with one second at 0.8 starting at 600 s, written to
- * a temporary folder.
+ * mono, 730 s (280 MB), with one second at 0.4 starting at 300 s and one at
+ * 0.8 starting at 600 s, written to a temporary folder.
  */
 const RATE = 192_000;
 const SECONDS = 730;
 const LOUD_AT = 600;
+const MID_AT = 300;
 const NAME = "level-pass-long.wav";
 
 type Snap = {
@@ -33,7 +41,14 @@ type Snap = {
   peakDb: number | null;
   fullPeakDb: number | null;
   regions: { timeStart: number }[];
-  selection: { timeStart: number } | null;
+  selection: { timeStart: number; timeEnd: number } | null;
+  selectionPeak: { db: number | null } | null;
+  isPlaying: boolean;
+  streamGeneration: number;
+  streamAutoGain: { baseDb: number; trimDb: number; value: number } | null;
+  streamHealth: { chunks: number; minLeadSecs: number | null; lateChunks: number };
+  levelPass: { framesRead: number; total: number; done: boolean } | null;
+  visibleTime: number;
   zoom: number;
   sampleRate: number;
   duration: number;
@@ -76,10 +91,11 @@ test.beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-levels-"));
   longPath = path.join(dir, NAME);
   const quiet = toneSecond(RATE, 0.05);
+  const mid = toneSecond(RATE, 0.4);
   const loud = toneSecond(RATE, 0.8);
   const fd = fs.openSync(longPath, "w");
   fs.writeSync(fd, wavHeader(RATE, RATE * SECONDS));
-  for (let s = 0; s < SECONDS; s++) fs.writeSync(fd, s === LOUD_AT ? loud : quiet);
+  for (let s = 0; s < SECONDS; s++) fs.writeSync(fd, s === LOUD_AT ? loud : s === MID_AT ? mid : quiet);
   fs.closeSync(fd);
 
   shortPath = path.join(dir, "level-pass-short.wav");
@@ -233,4 +249,101 @@ test("a wrong saved whole-file peak is replaced and saved again", async ({ page 
   await expect
     .poll(() => savedFullPeak(page, NAME), { timeout: 30_000, intervals: [500] })
     .toBeCloseTo(loud, 1);
+});
+
+/** Gain on, in Peak mode, with its peak taken from `source` ("Full", "Sel"...). */
+async function peakGainFrom(page: Page, source: string) {
+  await page.getByTitle("Gain settings").click();
+  await page.locator(".layer-panel button", { hasText: "Normalize to peak" }).click();
+  await page.getByTitle("Gain settings").click();
+  await page.locator(".peak-src-btn", { hasText: source }).click();
+  await page.getByTitle("Gain settings").click();
+}
+
+test("playing during the reading: the whole-file peak arrives and the gain comes down", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, longPath);
+  await peakGainFrom(page, "Full");
+  await page.locator(".play-main-btn").click();
+  await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 10_000 }).toBe(true);
+  // Follow the stream's gain node once its fade-in is over.
+  await expect.poll(async () => (await snap(page)).streamHealth.chunks, { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    const w = window as unknown as { __gains: number[]; __oversample_stream_gain: () => number | null };
+    w.__gains = [];
+    setInterval(() => {
+      const v = w.__oversample_stream_gain();
+      if (v !== null) w.__gains.push(v);
+    }, 4);
+  });
+  const start = await snap(page);
+  // The reading has not finished: the stream starts with the first-30 s
+  // peak's gain.
+  expect(start.fullPeakDb).toBeNull();
+  expect(start.levelPass?.done ?? false).toBe(false);
+  const quietDb = 20 * Math.log10(0.05);
+  expect(start.streamAutoGain!.baseDb).toBeCloseTo(-3 - quietDb, 1);
+
+  // It finishes while the file plays.
+  await expect
+    .poll(async () => (await snap(page)).fullPeakDb, { timeout: 180_000, intervals: [250] })
+    .not.toBeNull();
+  const loudDb = 20 * Math.log10(0.8);
+  await page.waitForTimeout(500);
+  const end = await snap(page);
+  expect(end.isPlaying).toBe(true);
+  expect(end.fullPeakDb!).toBeCloseTo(loudDb, 1);
+  // The same stream, with its gain brought down to the whole-file peak's.
+  expect(end.streamGeneration).toBe(start.streamGeneration);
+  expect(end.streamAutoGain!.baseDb + end.streamAutoGain!.trimDb).toBeCloseTo(-3 - loudDb, 1);
+  await expect(page.locator(".hearing-bar")).toContainText("Peak -1 dB");
+  // No chunk was scheduled late (each would leave a gap in the sound).
+  expect(end.streamHealth.lateChunks).toBe(0);
+  expect(end.streamHealth.minLeadSecs!).toBeGreaterThan(0.1);
+  // The gain node went down over several steps, not in one jump. (The node's
+  // value as read here can lag: early readings can still show the end of the
+  // fade-in at the start of the stream, about 0.75.)
+  const gains: number[] = await page.evaluate(() => (window as unknown as { __gains: number[] }).__gains);
+  const target = 10 ** ((quietDb - loudDb) / 20);
+  expect(Math.max(...gains)).toBeGreaterThan(0.7);
+  expect(gains[gains.length - 1]).toBeCloseTo(target, 2);
+  const between = gains.filter((g) => g < 0.7 && g > target * 1.05);
+  expect(between.length).toBeGreaterThanOrEqual(3);
+});
+
+test("a selection's peak in a part of a streamed file that is not loaded", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, longPath);
+  // Once the reading has finished, the chunk cache keeps only the last few
+  // minutes it read, so the second at 300 s is no longer loaded.
+  await expect
+    .poll(async () => (await snap(page)).levelPass?.done, { timeout: 180_000, intervals: [1000] })
+    .toBe(true);
+
+  const strip = (await page.locator(".overview-strip canvas").last().boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * (MID_AT / SECONDS), strip.y + strip.height / 2);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  const view = await snap(page);
+  const canvas = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  const x = (t: number) => canvas.x + ((t - view.scrollOffset) / view.visibleTime) * canvas.width;
+  // Some of the second at 300 s and the quiet tone before it, inside the view.
+  const from = Math.max(view.scrollOffset + 0.05, MID_AT - 0.5);
+  const to = Math.min(view.scrollOffset + view.visibleTime - 0.05, MID_AT + 0.9);
+  expect(from).toBeLessThan(MID_AT);
+  expect(to).toBeGreaterThan(MID_AT + 0.2);
+  await page.mouse.move(x(from), canvas.y + canvas.height * 0.1);
+  await page.mouse.down();
+  await page.mouse.move(x(to), canvas.y + canvas.height * 0.9, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await snap(page)).selection).not.toBeNull();
+
+  await peakGainFrom(page, "Sel");
+  await expect.poll(async () => (await snap(page)).selectionPeak, { timeout: 30_000 }).not.toBeNull();
+  // 20 log10(0.4) = -8.0 dBFS. Reading silence would give null.
+  expect((await snap(page)).selectionPeak!.db).toBeCloseTo(20 * Math.log10(0.4), 1);
 });

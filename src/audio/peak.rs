@@ -47,9 +47,25 @@ impl PeakCache {
     }
 }
 
+thread_local! {
+    /// Selection peaks being measured, so repeated lookups while a scan runs
+    /// don't start more. Not reactive on purpose: lookups happen inside
+    /// reactive reads.
+    static SELECTION_IN_FLIGHT: std::cell::RefCell<std::collections::HashSet<SelectionPeakKey>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn peak_db_of(peak: f32) -> Option<f64> {
+    (peak > 1e-10).then(|| 20.0 * (peak as f64).log10())
+}
+
 /// Start an async selection peak computation. The result is stored in the
 /// selection peak cache signal. If already cached, does nothing.
-/// Returns the cache key so callers can look up the result.
+///
+/// The peak is of the mono mix. A streamed file's samples are loaded before
+/// they are read; if part of the selection can't be loaded, nothing is
+/// stored and Auto gain keeps using the first-30 s peak. A selection of the
+/// whole file takes the whole-file reading's peak once it has finished.
 pub fn start_selection_peak_scan(
     state: AppState,
     file_index: usize,
@@ -58,92 +74,132 @@ pub fn start_selection_peak_scan(
 ) {
     let key: SelectionPeakKey = (file_index, start_sample, end_sample);
 
-    // Already cached?
+    // Already cached, or being measured?
     if state
         .gain
         .selection_peak_cache()
         .with_untracked(|c| c.get(&key).is_some())
+        || SELECTION_IN_FLIGHT.with(|f| f.borrow().contains(&key))
     {
         return;
     }
 
-    let files = state.library.files().get_untracked();
-    let Some(file) = files.get(file_index) else {
+    let Some((id, sr, source)) = state.library.files().with_untracked(|files| {
+        files
+            .get(file_index)
+            .map(|f| (f.id, f.audio.sample_rate, f.audio.source.clone()))
+    }) else {
         return;
     };
-    let sr = file.audio.sample_rate;
-    let source = file.audio.source.clone();
     let total_file_samples = source.total_samples();
-    drop(files);
+
+    // The whole file: the whole-file reading may have the peak already.
+    if start_sample == 0 && end_sample >= total_file_samples {
+        let whole = untrack(|| crate::level_pass::levels(id, sr))
+            .filter(|l| l.whole_file())
+            .and_then(|l| l.mono.as_ref().map(|m| m.raw_peak()));
+        if let Some(peak) = whole {
+            state
+                .gain
+                .selection_peak_cache()
+                .update(|c| c.insert(key, peak_db_of(peak)));
+            return;
+        }
+    }
 
     let len = (end_sample - start_sample) as usize;
+    let streaming = crate::audio::streaming_source::is_streaming(source.as_ref());
 
-    // For small selections (< 2 chunks), compute synchronously — fast enough
-    if len <= CHUNK_SIZE * 2 {
+    // For small selections of a file held in memory (< 2 chunks), compute
+    // synchronously: fast enough.
+    if !streaming && len <= CHUNK_SIZE * 2 {
         let samples = source.read_region(ChannelView::MonoMix, start_sample, len);
         let peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        let peak_db = if peak > 1e-10 {
-            Some(20.0 * (peak as f64).log10())
-        } else {
-            None
-        };
         state
             .gain
             .selection_peak_cache()
-            .update(|c| c.insert(key, peak_db));
+            .update(|c| c.insert(key, peak_db_of(peak)));
         return;
     }
 
-    // Large selection — compute async
+    SELECTION_IN_FLIGHT.with(|f| f.borrow_mut().insert(key));
     leptos::task::spawn_local(async move {
-        let mut peak: f32 = 0.0;
-        let mut offset = start_sample;
+        let peak = selection_peak(state, key, sr, total_file_samples, source).await;
+        SELECTION_IN_FLIGHT.with(|f| f.borrow_mut().remove(&key));
+        if let Some(peak) = peak {
+            state
+                .gain
+                .selection_peak_cache()
+                .update(|c| c.insert(key, peak_db_of(peak)));
+        }
+    });
+}
 
-        while offset < end_sample {
-            let remaining = (end_sample - offset) as usize;
-            let chunk_len = remaining.min(CHUNK_SIZE);
-            let samples = source.read_region(ChannelView::MonoMix, offset, chunk_len);
-            let chunk_peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-            if chunk_peak > peak {
-                peak = chunk_peak;
+/// The mono-mix peak of the selection `key`, read a piece at a time. `None`
+/// when the file was closed or changed, the selection changed, or part of it
+/// could not be loaded.
+async fn selection_peak(
+    state: AppState,
+    key: SelectionPeakKey,
+    sr: u32,
+    total_file_samples: u64,
+    source: std::sync::Arc<dyn crate::audio::source::AudioSource>,
+) -> Option<f32> {
+    let (file_index, start_sample, end_sample) = key;
+    let end_sample = end_sample.min(total_file_samples);
+    let mut peak: f32 = 0.0;
+    let mut offset = start_sample;
+    while offset < end_sample {
+        let chunk_len = ((end_sample - offset) as usize).min(CHUNK_SIZE);
+        let mut samples = None;
+        // One more try after a failed load.
+        for attempt in 0..2 {
+            if attempt > 0 {
+                crate::web_util::sleep_ms(200).await;
             }
-            offset += chunk_len as u64;
-
-            // Yield to keep UI responsive
-            let promise = js_sys::Promise::new(&mut |resolve, _| {
-                web_sys::window()
-                    .unwrap()
-                    .set_timeout_with_callback(&resolve)
-                    .unwrap();
-            });
-            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-
-            // Verify file is still valid
-            let still_valid = state.library.files().with_untracked(|files| {
-                files
-                    .get(file_index)
-                    .map(|f| {
-                        f.audio.sample_rate == sr
-                            && f.audio.source.total_samples() == total_file_samples
-                    })
-                    .unwrap_or(false)
-            });
-            if !still_valid {
-                return;
+            samples = crate::audio::streaming_source::read_region_ready(
+                source.as_ref(),
+                ChannelView::MonoMix,
+                offset,
+                chunk_len,
+            )
+            .await;
+            if samples.is_some() {
+                break;
             }
         }
-
-        let peak_db = if peak > 1e-10 {
-            Some(20.0 * (peak as f64).log10())
-        } else {
-            None
+        let Some(samples) = samples else {
+            log::warn!(
+                "selection peak: samples at {:.1} s could not be loaded; peak not measured",
+                offset as f64 / sr as f64
+            );
+            return None;
         };
+        peak = samples.iter().map(|s| s.abs()).fold(peak, f32::max);
+        offset += chunk_len as u64;
 
-        state
-            .gain
-            .selection_peak_cache()
-            .update(|c| c.insert(key, peak_db));
-    });
+        // Yield to keep UI responsive
+        crate::web_util::yield_now().await;
+
+        // Stop if the file was closed or changed, or another selection was made.
+        let still_valid = state.library.files().with_untracked(|files| {
+            files.get(file_index).is_some_and(|f| {
+                f.audio.sample_rate == sr && f.audio.source.total_samples() == total_file_samples
+            })
+        });
+        let same_selection = state
+            .interaction
+            .selection()
+            .get_untracked()
+            .is_some_and(|sel| {
+                (sel.time_start * sr as f64) as u64 == key.1
+                    && (sel.time_end * sr as f64) as u64 == key.2
+            });
+        if !still_valid || !same_selection {
+            return None;
+        }
+    }
+    Some(peak)
 }
 
 /// Seconds of audio the processed peak covers when nothing is selected, from
@@ -231,20 +287,39 @@ pub(crate) fn start_processed_peak_scan(
         let end = range_secs.1.min(duration);
         let mut peak: f32 = 0.0;
         let mut t = range_secs.0.max(0.0);
+        // Set when part of the range could not be loaded. The peak is then
+        // stored as unknown, so Auto gain uses the raw first-30 s peak.
+        let mut unread = false;
         while t < end {
             let t1 = (t + PROCESSED_SLICE_SECS).min(end);
-            // Audio that can't be loaded is left out of the peak.
-            let bufs = crate::audio::export::process_region_ready(
-                source.as_ref(),
-                &views,
-                sr,
-                t,
-                t1,
-                &params,
-                |_| true,
-            )
-            .await
-            .unwrap_or_default();
+            let mut bufs = None;
+            // One more try after a failed load.
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    crate::web_util::sleep_ms(200).await;
+                }
+                bufs = crate::audio::export::process_region_ready(
+                    source.as_ref(),
+                    &views,
+                    sr,
+                    t,
+                    t1,
+                    &params,
+                    |_| true,
+                )
+                .await
+                .ok();
+                if bufs.is_some() {
+                    break;
+                }
+            }
+            let Some(bufs) = bufs else {
+                log::warn!(
+                    "processed peak: audio at {t:.1} s could not be loaded; peak not measured"
+                );
+                unread = true;
+                break;
+            };
             for buf in bufs {
                 peak = peak.max(crate::dsp::true_peak::true_peak(&buf));
             }
@@ -259,7 +334,7 @@ pub(crate) fn start_processed_peak_scan(
                 return;
             }
         }
-        let peak_db = (peak > 1e-10).then(|| 20.0 * (peak as f64).log10());
+        let peak_db = if unread { None } else { peak_db_of(peak) };
         PROCESSED_IN_FLIGHT.with(|f| f.set(None));
         state
             .gain
