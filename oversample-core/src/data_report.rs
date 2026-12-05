@@ -322,11 +322,10 @@ pub fn build(input: &ReportInput) -> DataReport {
         _ => None,
     };
 
-    // Bit depth is last because its list of facts grows from about 2 to 7
-    // when the whole-file step scan of a 32-bit float file ends, and any
-    // group under it would move down while being read. Sample values (its
-    // tall bit grids) comes before Level, because Level also grows when that
-    // scan ends (the Low-gain ADC rows), and the grids should not move.
+    // Bit depth is last because everything the whole-file step scan of a
+    // 32-bit float file adds is in it: its list of facts grows from about 2
+    // to 7 when the scan ends, and the Low-gain ADC rows are at its end. Any
+    // group under it would move down while being read.
     let mut groups = vec![recorder_group(input, device, bdc.as_ref(), &float_grid)];
     if let Some(group) = input.bit.and_then(|bit| sample_values_group(input, bit)) {
         groups.push(group);
@@ -733,34 +732,26 @@ fn bits_group(
              statistical test passed its threshold, and \"a hint\" is weak evidence.",
         );
     }
-    // The line at the top of the panel names the analysed part; this says
-    // when the float results cover more.
+    // The line at the top of the panel names the analysed part; the note
+    // under the heading says when the float results will cover more, in the
+    // Level group's form. The figures stay on the analysed part until the
+    // scan ends, so the note gives that part, not the scan's progress.
+    // Which channels were used is in the "Samples used" line and in the
+    // "Showing channel N only" fact, so the note gives only the time.
     let scope_note = match float_scope {
-        // Which channels were used is in the "Samples used" line and in the
-        // "Showing channel N only" fact, so the note gives only the time.
-        FloatScope::Checking => format!(
-            "First {}. Checking the whole file\u{2026}",
-            secs_text(input.scope.analysed_secs)
-        ),
-        FloatScope::WholeFile => "Whole file".to_string(),
-        FloatScope::Analysed => String::new(),
+        FloatScope::Checking => Some(so_far_text(
+            input.scope.analysed_secs,
+            input.scope.total_secs,
+        )),
+        FloatScope::WholeFile => Some("Whole file".to_string()),
+        FloatScope::Analysed => None,
     };
-    let device_note = device
+    if let Some((tone, note)) = device
         .map(|d| compare(d, bdc))
-        .filter(|(_, n)| !n.is_empty());
-    head = match (scope_note.is_empty(), device_note) {
-        (true, None) => head,
-        (true, Some((tone, note))) => head.tone(tone).note(note),
-        (false, None) => head.note(scope_note),
-        (false, Some((tone, note))) => {
-            let sep = if scope_note.ends_with('\u{2026}') {
-                " "
-            } else {
-                ". "
-            };
-            head.tone(tone).note(format!("{scope_note}{sep}{note}"))
-        }
-    };
+        .filter(|(_, n)| !n.is_empty())
+    {
+        head = head.tone(tone).note(note);
+    }
     let float_data = (!float_grid.is_empty()).then(|| float_data(input, float_grid, float_scope));
     if head.has_detail() && bit.effective_bits_f64 > 0.0 {
         head = head.number(
@@ -833,11 +824,14 @@ fn bits_group(
             rows.push(Row::new("", warning.clone()).tone(Tone::Warning));
         }
     }
+    // Last, so the rows that arrive when the whole-file scan ends push
+    // nothing down.
+    rows.extend(low_gain_rows(input));
 
     Group {
         key: GroupKey::Bits,
         title: "Bit depth",
-        note: None,
+        note: scope_note,
         rows,
     }
 }
@@ -933,12 +927,7 @@ fn level_figures<'a>(
     input: &ReportInput<'a>,
     analysed: &'a LevelStats,
 ) -> (&'a LevelStats, Option<String>) {
-    let total = secs_text(input.scope.total_secs);
-    // The figures always cover the file from its start. "so far" says the
-    // reading is still going, without a trailing "…" that looks cut off.
-    // The longest real case, "72 min 30 s of 125 min 10 s so far", fits one
-    // line of the 220 px sidebar.
-    let first = |secs: f64| format!("{} of {total} so far", secs_text(secs));
+    let first = |secs: f64| so_far_text(secs, input.scope.total_secs);
     let whole_analysed = input.scope.whole_file();
     match input.whole_levels {
         // Also when the whole file was analysed: the reading is the one
@@ -952,6 +941,14 @@ fn level_figures<'a>(
         WholeLevels::Reading { .. } => (analysed, Some(first(input.scope.analysed_secs))),
         WholeLevels::None => (analysed, None),
     }
+}
+
+/// "1 min 57 s of 6 min 9 s so far": the figures cover the file from its
+/// start to `secs`, and a reading of the whole file is still going. "so far"
+/// says so without a trailing "…" that looks cut off. The longest real case,
+/// "72 min 30 s of 125 min 10 s so far", fits one line of the 220 px sidebar.
+fn so_far_text(secs: f64, total_secs: f64) -> String {
+    format!("{} of {} so far", secs_text(secs), secs_text(total_secs))
 }
 
 fn level_group(
@@ -1001,8 +998,7 @@ fn level_group(
             // there. `analysed` is the same samples wSNR used.
             let mut row = if input.is_float && analysed.raw_peak() > 1.0 {
                 let how = "A 32-bit float file can hold samples above full scale (0 dBFS). \
-                     A 16-bit or 24-bit copy of the file would cut these samples off at full \
-                     scale. The app counts the analysed samples within 0.01 dB of full scale \
+                     The app counts the analysed samples within 0.01 dB of full scale \
                      or above it. Samples cut off at the recorder's own limit, if any, are \
                      counted in the Clipped line under Bit depth.";
                 Row::new(
@@ -1089,7 +1085,6 @@ fn level_group(
         });
     }
     rows.push(dc);
-    rows.extend(low_gain_rows(input));
 
     Group {
         key: GroupKey::Level,
@@ -1122,8 +1117,8 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
         LowGainInput::None | LowGainInput::Measuring => return Vec::new(),
         LowGainInput::Finding(percent) => {
             return vec![Row::new(
-                "Low-gain ADC (whole file)",
-                format!("Analysing: {percent}% done"),
+                "Low-gain ADC",
+                format!("Checking the whole file: {percent}% done"),
             )
             .tone(Tone::Muted)
             .how(LOW_GAIN_HOW)];
@@ -1139,12 +1134,13 @@ fn low_gain_rows(input: &ReportInput) -> Vec<Row> {
     let mut rows = Vec::new();
     for (i, channel) in channels.iter().enumerate() {
         let grid = &channel.grid;
-        // Unlike the other rows, this test reads the whole file, so the
-        // label says so whatever the line at the top of the panel says.
+        // The rows are in the Bit depth group, whose note (or, when the
+        // whole file was analysed, the line at the top of the panel) says
+        // they cover the whole file. Named as in Birds and bats' noise list.
         let label = if channels.len() > 1 {
-            format!("Low-gain ADC, channel {} (whole file)", i + 1)
+            format!("Low-gain ADC, channel {}", i + 1)
         } else {
-            "Low-gain ADC (whole file)".to_string()
+            "Low-gain ADC".to_string()
         };
         let mut data = format!(
             "Whole file: {} ({} samples)",
@@ -1610,7 +1606,7 @@ mod tests {
         };
         let rows = low_gain_rows(&input);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].label, "Low-gain ADC, channel 1 (whole file)");
+        assert_eq!(rows[0].label, "Low-gain ADC, channel 1");
         assert_eq!(
             rows[0].data,
             "Whole file: 2\u{a0}min 0\u{a0}s (23,040,000 samples), channel 1 of 3"
@@ -1627,14 +1623,14 @@ mod tests {
             "Stretch 4".to_string(),
             "1:40.0\u{2013}\u{2060}1:41.3".to_string()
         )));
-        assert_eq!(rows[1].label, "Low-gain ADC, channel 2 (whole file)");
+        assert_eq!(rows[1].label, "Low-gain ADC, channel 2");
         assert_eq!(rows[1].value, "Not used");
 
         input.low_gain = LowGainInput::Finding(40);
         let rows = low_gain_rows(&input);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tone, Tone::Muted);
-        assert_eq!(rows[0].value, "Analysing: 40% done");
+        assert_eq!(rows[0].value, "Checking the whole file: 40% done");
 
         // A channel with one step can have stretches found with the other
         // channel's steps; the dB figure comes from that channel.
@@ -1730,21 +1726,23 @@ mod tests {
             wsnr: None,
             xc_rating: None,
         };
-        let bits = |input: &ReportInput| {
+        let group = |input: &ReportInput| {
             build(input)
                 .groups
                 .into_iter()
                 .find(|g| g.key == GroupKey::Bits)
                 .unwrap()
-                .rows
         };
+        let bits = |input: &ReportInput| group(input).rows;
 
         let rows = bits(&input);
         assert!(rows[0].value.contains("one fixed step"));
+        // The note under the heading, in the Level group's form.
         assert_eq!(
-            rows[0].note.as_deref(),
-            Some("First 30.0\u{a0}s. Checking the whole file\u{2026}")
+            group(&input).note.as_deref(),
+            Some("30.0\u{a0}s of 6\u{a0}min 9\u{a0}s so far")
         );
+        assert_eq!(rows[0].note, None);
         let fact = rows
             .iter()
             .find(|r| r.value.contains("integer resolution"))
@@ -1758,7 +1756,10 @@ mod tests {
         input.low_gain = LowGainInput::Done(&whole);
         let rows = bits(&input);
         assert!(rows[0].value.contains("two fixed steps"));
-        assert_eq!(rows[0].note.as_deref(), Some("Whole file"));
+        assert_eq!(group(&input).note.as_deref(), Some("Whole file"));
+        // The Low-gain ADC rows end the group.
+        assert_eq!(rows[rows.len() - 2].label, "Low-gain ADC, channel 1");
+        assert_eq!(rows[rows.len() - 1].label, "Low-gain ADC, channel 2");
         let clipped = rows
             .iter()
             .find(|r| r.value.starts_with("Clipped: 12 samples"))
@@ -1773,11 +1774,33 @@ mod tests {
             "up to 4,000,000 samples per channel".to_string()
         )));
 
+        // Only the Bit depth group changes while the scan runs and when it
+        // ends, so no other group moves.
+        let levels = LevelStats::measure(&[0.5, -0.25, 0.1, -0.1]).unwrap();
+        input.levels = Some(&levels);
+        let others = |input: &ReportInput| {
+            let mut groups = build(input).groups;
+            assert_eq!(groups.last().unwrap().key, GroupKey::Bits);
+            groups.pop();
+            groups
+        };
+        input.low_gain = LowGainInput::Measuring;
+        let measuring = others(&input);
+        assert!(measuring.iter().any(|g| g.key == GroupKey::Level));
+        input.low_gain = LowGainInput::Finding(40);
+        assert_eq!(others(&input), measuring);
+        assert_eq!(
+            bits(&input).last().unwrap().value,
+            "Checking the whole file: 40% done"
+        );
+        input.low_gain = LowGainInput::Done(&whole);
+        assert_eq!(others(&input), measuring);
+
         // A file analysed whole keeps its own results.
         input.scope.analysed_secs = 369.0;
         let rows = bits(&input);
         assert!(rows[0].value.contains("one fixed step"));
-        assert_eq!(rows[0].note, None);
+        assert_eq!(group(&input).note, None);
     }
 
     #[test]

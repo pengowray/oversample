@@ -322,7 +322,18 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 crate::low_gain_scan::Status::Measuring => LowGainInput::Measuring,
                 crate::low_gain_scan::Status::Finding(percent) => LowGainInput::Finding(*percent),
                 crate::low_gain_scan::Status::Done(channels) => LowGainInput::Done(channels),
-                _ => LowGainInput::None,
+                // The Effect above starts the scan once the tests finish,
+                // and again if it stopped, so the Bit depth note can say
+                // that the whole file will be checked as soon as the float
+                // step results arrive, which changes the group's rows
+                // anyway. Without this, the note would appear later, when
+                // the tests end, and move Bit depth's rows down a line.
+                crate::low_gain_scan::Status::NotStarted
+                    if crate::low_gain_scan::applies(&file) =>
+                {
+                    LowGainInput::Measuring
+                }
+                crate::low_gain_scan::Status::NotStarted => LowGainInput::None,
             },
             whole_levels,
             wsnr: wsnr.as_ref(),
