@@ -25,7 +25,8 @@ use web_sys::CanvasRenderingContext2d;
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
 use crate::canvas::waveform_renderer::{
-    compute_viewport, draw_center_line, draw_not_read, draw_selection, fmt_khz,
+    band_label, compute_viewport, draw_center_line, draw_not_read, draw_selection,
+    draw_triple_dividers, draw_triple_labels, TripleLane, TRIPLE_COLORS,
 };
 use crate::state::AppState;
 use oversample_core::dsp::wave_envelope::OVERVIEW_BUCKETS;
@@ -243,16 +244,16 @@ pub fn draw_wave(
     record(s.file_id, "wave", v, &cols);
 }
 
-/// Band wave with HFR (`triple` false): the whole wave dimmed with the band
-/// `lo..hi` Hz over it. Triple (`triple` true): above, inside and below the
-/// band in three lanes.
+/// Band wave with HFR (`lanes` `None`): the whole wave dimmed with the band
+/// `lo..hi` Hz over it. Triple: the `lanes` from
+/// `waveform_renderer::triple_lanes` for that band, top first.
 pub fn draw_split(
     ctx: &CanvasRenderingContext2d,
     s: &Streamed,
     v: &WaveView,
     cv: ChannelView,
     (lo, hi): (f64, f64),
-    triple: bool,
+    lanes: Option<&[TripleLane]>,
 ) {
     let cols = cells(
         s,
@@ -268,58 +269,26 @@ pub fn draw_split(
     let gain = 10f64.powf(v.gain_db / 20.0);
     let (spans, line) = (&cols.spans, cols.line_mode);
     ctx.set_font("10px sans-serif");
-    if triple {
-        let lane = v.height / 3.0;
-        ctx.set_stroke_style_str("#333");
-        ctx.set_line_width(1.0);
-        for i in 0..3 {
-            let mid = i as f64 * lane + lane / 2.0;
-            ctx.begin_path();
-            ctx.move_to(0.0, mid);
-            ctx.line_to(v.width, mid);
-            ctx.stroke();
-        }
-        ctx.set_stroke_style_str("#222");
-        for i in 1..3 {
-            let y = i as f64 * lane;
-            ctx.begin_path();
-            ctx.move_to(0.0, y);
-            ctx.line_to(v.width, y);
-            ctx.stroke();
-        }
-        // Bands 2, 1, 0 (above, inside, below) from the top, in the colours
-        // of `waveform_renderer::draw_waveform_triple`.
-        let colors = [
-            "rgba(220, 160, 60, 0.8)",
-            "rgba(80, 140, 255, 0.85)",
-            "rgba(100, 200, 100, 0.7)",
-        ];
-        for (row, color) in colors.iter().enumerate() {
-            let band = 2 - row;
+    if let Some(lanes) = lanes {
+        // The lanes and colours of `waveform_renderer::draw_waveform_triple`.
+        let lane = v.height / lanes.len().max(1) as f64;
+        draw_triple_dividers(ctx, lanes.len(), v.width, v.height);
+        for (row, l) in lanes.iter().enumerate() {
             let mid = row as f64 * lane + lane / 2.0;
             paint_layer(
                 ctx,
                 spans,
-                &cols.values[band],
+                &cols.values[l.band],
                 line,
                 mid,
                 lane / 2.0,
                 gain,
-                color,
+                TRIPLE_COLORS[l.band],
             );
         }
-        hatch_columns(ctx, &cols, &[0, 1, 2], v);
-        let nyquist = v.sample_rate as f64 / 2.0;
-        ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
-        ctx.set_font("10px sans-serif");
-        let labels = [
-            format!("{}\u{2013}{} kHz", fmt_khz(hi), fmt_khz(nyquist)),
-            format!("{}\u{2013}{} kHz", fmt_khz(lo), fmt_khz(hi)),
-            format!("0\u{2013}{} kHz", fmt_khz(lo)),
-        ];
-        for (row, label) in labels.iter().enumerate() {
-            let _ = ctx.fill_text(label, 4.0, row as f64 * lane + 12.0);
-        }
+        let bands: Vec<usize> = lanes.iter().map(|l| l.band).collect();
+        hatch_columns(ctx, &cols, &bands, v);
+        draw_triple_labels(ctx, lanes, v.height, v.sample_rate);
     } else {
         let mid = v.height / 2.0;
         draw_center_line(ctx, mid, v.width);
@@ -346,11 +315,7 @@ pub fn draw_split(
         hatch_columns(ctx, &cols, &[1, 3], v);
         ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
         ctx.set_font("10px sans-serif");
-        let _ = ctx.fill_text(
-            &format!("{}\u{2013}{} kHz", fmt_khz(lo), fmt_khz(hi)),
-            4.0,
-            12.0,
-        );
+        let _ = ctx.fill_text(&band_label(lo, hi, v.sample_rate), 4.0, 12.0);
     }
     record(s.file_id, "split", v, &cols);
 }

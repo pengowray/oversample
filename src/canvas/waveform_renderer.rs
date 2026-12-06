@@ -701,13 +701,109 @@ fn draw_waveform_layer_lane(
     }
 }
 
-/// Format a frequency in kHz without trailing zeros (e.g. 20, 22.05, 60).
-pub(crate) fn fmt_khz(hz: f64) -> String {
-    let khz = hz / 1000.0;
-    if (khz - khz.round()).abs() < 0.05 {
-        format!("{:.0}", khz)
-    } else {
-        format!("{:.1}", khz)
+/// The label of a band `lo..hi` Hz in the Wave view of a file of
+/// `sample_rate`: "16–96 kHz", as `format_units::khz_band` writes it (as the
+/// HFR control shows it). The word joiner is left out, as canvas text never
+/// wraps.
+pub fn band_label(lo: f64, hi: f64, sample_rate: u32) -> String {
+    crate::format_units::khz_band(lo, hi, sample_rate as f64 / 2.0).replace('\u{2060}', "")
+}
+
+/// One lane of the Wave view's Triple mode: band `band` of the split (0 below
+/// the HFR band, 1 inside it, 2 above it), covering `lo..hi` Hz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TripleLane {
+    pub band: usize,
+    pub lo: f64,
+    pub hi: f64,
+}
+
+/// Trace colour of each band of Triple: below (green), inside (blue) and
+/// above (orange) the HFR band.
+pub const TRIPLE_COLORS: [&str; 3] = [
+    "rgba(100, 200, 100, 0.7)",
+    "rgba(80, 140, 255, 0.85)",
+    "rgba(220, 160, 60, 0.8)",
+];
+
+/// FFT length of the band splits (`split_three_bands_fft`, `split_bands_fft`).
+const SPLIT_FFT_LEN: f64 = 4096.0;
+
+/// The lanes Triple draws for the band `lo..hi` Hz in a file of
+/// `sample_rate`, top lane first: above the band, the band, below the band.
+/// The band is first limited to 0 to Nyquist. A lane narrower than one FFT
+/// bin of the split (at least 10 Hz, the step of the labels) is left out, as
+/// it would be empty: the band starting at 0 Hz has no lane below it, and the
+/// band reaching Nyquist (as HFR's default band often does) has none above it.
+/// There is always at least one lane while Nyquist is over that width.
+pub fn triple_lanes(lo: f64, hi: f64, sample_rate: u32) -> Vec<TripleLane> {
+    let nyquist = sample_rate as f64 / 2.0;
+    // `f64::clamp` panics on NaN bounds; `max`/`min` pass NaN over.
+    let hi = hi.max(0.0).min(nyquist);
+    let lo = lo.max(0.0).min(hi);
+    let min_width = (sample_rate as f64 / SPLIT_FFT_LEN).max(10.0);
+    [
+        TripleLane {
+            band: 2,
+            lo: hi,
+            hi: nyquist,
+        },
+        TripleLane { band: 1, lo, hi },
+        TripleLane {
+            band: 0,
+            lo: 0.0,
+            hi: lo,
+        },
+    ]
+    .into_iter()
+    .filter(|l| l.hi - l.lo >= min_width)
+    .collect()
+}
+
+/// Triple's lane dividers: a centre line in each of `n` lanes and a border
+/// between lanes.
+pub(crate) fn draw_triple_dividers(
+    ctx: &CanvasRenderingContext2d,
+    n: usize,
+    width: f64,
+    height: f64,
+) {
+    let lane = height / n.max(1) as f64;
+    ctx.set_stroke_style_str("#333");
+    ctx.set_line_width(1.0);
+    for i in 0..n {
+        let mid = i as f64 * lane + lane / 2.0;
+        ctx.begin_path();
+        ctx.move_to(0.0, mid);
+        ctx.line_to(width, mid);
+        ctx.stroke();
+    }
+    ctx.set_stroke_style_str("#222");
+    for i in 1..n {
+        let y = i as f64 * lane;
+        ctx.begin_path();
+        ctx.move_to(0.0, y);
+        ctx.line_to(width, y);
+        ctx.stroke();
+    }
+}
+
+/// Each Triple lane's range, at its top left.
+pub(crate) fn draw_triple_labels(
+    ctx: &CanvasRenderingContext2d,
+    lanes: &[TripleLane],
+    height: f64,
+    sample_rate: u32,
+) {
+    let lane = height / lanes.len().max(1) as f64;
+    ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
+    ctx.set_font("10px sans-serif");
+    for (row, l) in lanes.iter().enumerate() {
+        let _ = ctx.fill_text(
+            &band_label(l.lo, l.hi, sample_rate),
+            4.0,
+            row as f64 * lane + 12.0,
+        );
     }
 }
 
@@ -778,19 +874,15 @@ pub fn draw_waveform_freq(
     // Label with the band's frequency range
     ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
     ctx.set_font("10px sans-serif");
-    let _ = ctx.fill_text(
-        &format!("{}\u{2013}{} kHz", fmt_khz(freq_low), fmt_khz(freq_high)),
-        4.0,
-        12.0,
-    );
+    let _ = ctx.fill_text(&band_label(freq_low, freq_high, sample_rate), 4.0, 12.0);
 }
 
-/// Draw triple-band waveform: three stacked channels for above, selected, and below.
+/// Draw Triple: one lane per entry of `lanes` (from [`triple_lanes`]), top
+/// first, each the band of `bands` (below, inside, above) it names.
 pub fn draw_waveform_triple(
     ctx: &CanvasRenderingContext2d,
-    below_samples: &[f32],
-    selected_samples: &[f32],
-    above_samples: &[f32],
+    bands: [&[f32]; 3],
+    lanes: &[TripleLane],
     sample_rate: u32,
     scroll_offset: f64,
     zoom: f64,
@@ -801,8 +893,6 @@ pub fn draw_waveform_triple(
     gain_db: f64,
     total_duration: f64,
     region_start_sample: usize,
-    freq_low: f64,
-    freq_high: f64,
 ) {
     ctx.set_fill_style_str("#0a0a0a");
     ctx.fill_rect(0.0, 0.0, canvas_width, canvas_height);
@@ -820,84 +910,25 @@ pub fn draw_waveform_triple(
     );
     draw_selection(ctx, selection, &vp, canvas_width, canvas_height);
 
-    let lane_height = canvas_height / 3.0;
-
-    // Draw lane dividers
-    ctx.set_stroke_style_str("#333");
-    ctx.set_line_width(1.0);
-    for i in 0..3 {
-        let mid = i as f64 * lane_height + lane_height / 2.0;
-        ctx.begin_path();
-        ctx.move_to(0.0, mid);
-        ctx.line_to(canvas_width, mid);
-        ctx.stroke();
+    let lane_height = canvas_height / lanes.len().max(1) as f64;
+    draw_triple_dividers(ctx, lanes.len(), canvas_width, canvas_height);
+    for (row, lane) in lanes.iter().enumerate() {
+        let samples = bands[lane.band];
+        if !samples.is_empty() {
+            draw_waveform_layer_lane(
+                ctx,
+                samples,
+                sample_rate,
+                &vp,
+                canvas_width,
+                TRIPLE_COLORS[lane.band],
+                gain_linear,
+                row as f64 * lane_height,
+                lane_height,
+            );
+        }
     }
-    // Draw lane borders
-    ctx.set_stroke_style_str("#222");
-    for i in 1..3 {
-        let y = i as f64 * lane_height;
-        ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(canvas_width, y);
-        ctx.stroke();
-    }
-
-    // Above band (top lane) — orange/amber
-    if !above_samples.is_empty() {
-        draw_waveform_layer_lane(
-            ctx,
-            above_samples,
-            sample_rate,
-            &vp,
-            canvas_width,
-            "rgba(220, 160, 60, 0.8)",
-            gain_linear,
-            0.0,
-            lane_height,
-        );
-    }
-
-    // Selected band (middle lane) — blue
-    if !selected_samples.is_empty() {
-        draw_waveform_layer_lane(
-            ctx,
-            selected_samples,
-            sample_rate,
-            &vp,
-            canvas_width,
-            "rgba(80, 140, 255, 0.85)",
-            gain_linear,
-            lane_height,
-            lane_height,
-        );
-    }
-
-    // Below band (bottom lane) — green
-    if !below_samples.is_empty() {
-        draw_waveform_layer_lane(
-            ctx,
-            below_samples,
-            sample_rate,
-            &vp,
-            canvas_width,
-            "rgba(100, 200, 100, 0.7)",
-            gain_linear,
-            lane_height * 2.0,
-            lane_height,
-        );
-    }
-
-    // Lane labels — actual frequency ranges
-    let nyquist = sample_rate as f64 / 2.0;
-    let above_label = format!("{}\u{2013}{} kHz", fmt_khz(freq_high), fmt_khz(nyquist));
-    let selected_label = format!("{}\u{2013}{} kHz", fmt_khz(freq_low), fmt_khz(freq_high));
-    let below_label = format!("0\u{2013}{} kHz", fmt_khz(freq_low));
-
-    ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
-    ctx.set_font("10px sans-serif");
-    let _ = ctx.fill_text(&above_label, 4.0, 12.0);
-    let _ = ctx.fill_text(&selected_label, 4.0, lane_height + 12.0);
-    let _ = ctx.fill_text(&below_label, 4.0, lane_height * 2.0 + 12.0);
+    draw_triple_labels(ctx, lanes, canvas_height, sample_rate);
 }
 
 /// Draw a zero-crossing rate graph from pre-computed bins.
@@ -1022,7 +1053,88 @@ pub fn draw_zc_rate_from(
 
 #[cfg(test)]
 mod tests {
-    use super::{WaveMip, MIP_D};
+    use super::{band_label, triple_lanes, WaveMip, MIP_D};
+
+    /// Triple's lane labels, top lane first.
+    fn lanes(lo: f64, hi: f64, sample_rate: u32) -> Vec<String> {
+        triple_lanes(lo, hi, sample_rate)
+            .iter()
+            .map(|l| band_label(l.lo, l.hi, sample_rate))
+            .collect()
+    }
+
+    #[test]
+    fn triple_has_three_lanes_for_a_band_inside_the_file() {
+        assert_eq!(
+            lanes(30_000.0, 60_000.0, 192_000),
+            [
+                "60\u{2013}96\u{a0}kHz",
+                "30\u{2013}60\u{a0}kHz",
+                "0\u{2013}30\u{a0}kHz"
+            ]
+        );
+    }
+
+    #[test]
+    fn triple_leaves_out_empty_lanes() {
+        // HFR's default band on a 192 kHz file reaches Nyquist.
+        assert_eq!(
+            lanes(16_000.0, 96_000.0, 192_000),
+            ["16\u{2013}96\u{a0}kHz", "0\u{2013}16\u{a0}kHz"]
+        );
+        // The whole file, HFR's default band at 22.05 kHz.
+        assert_eq!(lanes(0.0, 11_025.0, 22_050), ["0\u{2013}11.025\u{a0}kHz"]);
+        // A band above the file is limited to it.
+        assert_eq!(
+            lanes(35_000.0, 80_000.0, 44_100),
+            ["0\u{2013}22.05\u{a0}kHz"]
+        );
+        // No band at all (as before HFR has one): the whole file in one lane,
+        // never a 0-0 kHz lane.
+        assert_eq!(lanes(0.0, 0.0, 192_000), ["0\u{2013}96\u{a0}kHz"]);
+        // A lane narrower than one FFT bin (47 Hz at 192 kHz) is left out.
+        assert_eq!(
+            lanes(16_000.0, 95_980.0, 192_000),
+            ["16\u{2013}95.98\u{a0}kHz", "0\u{2013}16\u{a0}kHz"]
+        );
+    }
+
+    #[test]
+    fn triple_lanes_are_never_empty_or_above_nyquist() {
+        for sr in [
+            8_000u32, 22_050, 44_100, 48_000, 96_000, 192_000, 384_000, 500_000,
+        ] {
+            let nyquist = sr as f64 / 2.0;
+            for lo in [
+                0.0,
+                100.0,
+                15_000.0,
+                16_000.0,
+                nyquist - 1.0,
+                nyquist,
+                200_000.0,
+            ] {
+                for hi in [
+                    0.0,
+                    50.0,
+                    16_000.0,
+                    nyquist - 20.0,
+                    nyquist,
+                    300_000.0,
+                    f64::NAN,
+                ] {
+                    let ls = triple_lanes(lo, hi, sr);
+                    assert!(!ls.is_empty(), "{sr} {lo} {hi}");
+                    for l in ls {
+                        assert!(
+                            l.hi > l.lo && l.lo >= 0.0 && l.hi <= nyquist,
+                            "{sr} {lo} {hi}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// Deterministic pseudo-signal with sample-to-sample variation.
     fn sample(i: u64) -> f32 {

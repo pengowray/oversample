@@ -29,7 +29,7 @@ const NO_BREAK_SPACE: char = '\u{a0}';
 const WORD_JOINER: char = '\u{2060}';
 
 /// A positive frequency in Hz as a number of kHz with no unit, rounded to at
-/// most `decimals` (1 or 2) decimal places, with no trailing zeros: 21,900 Hz
+/// most `decimals` (1 to 3) decimal places, with no trailing zeros: 21,900 Hz
 /// gives "21.9", 40,000 Hz gives "40" and, with 2 decimals, 31,950 Hz gives
 /// "31.95".
 pub fn khz_value(hz: i64, decimals: u32) -> String {
@@ -63,6 +63,27 @@ pub fn khz_range(lo_hz: i64, hi_hz: i64, decimals: u32) -> String {
         "{}\u{2013}{WORD_JOINER}{}",
         khz_value(lo_hz, decimals),
         khz(hi_hz, decimals)
+    )
+}
+
+/// A band of a file's frequencies, `lo_hz` to `hi_hz`, for a file whose top
+/// frequency (Nyquist) is `top_hz`: [`khz_range`] with 2 decimals, except
+/// that an edge at the top is written exactly, to the hertz, so no label
+/// names a frequency above the file's top. At 22.05 kHz the whole file is
+/// "0–11.025 kHz", not "0–11.03 kHz". The HFR control and the Wave view's
+/// band labels use it.
+pub fn khz_band(lo_hz: f64, hi_hz: f64, top_hz: f64) -> String {
+    let edge = |hz: f64| {
+        if (hz - top_hz).abs() < 0.5 {
+            khz_value(top_hz.floor() as i64, 3)
+        } else {
+            khz_value(hz.round() as i64, 2)
+        }
+    };
+    format!(
+        "{}\u{2013}{WORD_JOINER}{}",
+        edge(lo_hz),
+        with_unit(&edge(hi_hz))
     )
 }
 
@@ -161,6 +182,23 @@ mod tests {
         // The same rates as sample_rate_khz_value's "31.2" and "11.0".
         assert_eq!(khz_value(31_250, 1), "31.3");
         assert_eq!(khz_value(11_025, 1), "11");
+    }
+
+    #[test]
+    fn a_band_never_names_a_frequency_above_the_file() {
+        let band = |lo, hi, top| khz_band(lo, hi, top).replace('\u{2060}', "");
+        assert_eq!(band(16_000.0, 96_000.0, 96_000.0), "16\u{2013}96\u{a0}kHz");
+        assert_eq!(
+            band(16_000.0, 22_050.0, 22_050.0),
+            "16\u{2013}22.05\u{a0}kHz"
+        );
+        assert_eq!(band(0.0, 11_025.0, 11_025.0), "0\u{2013}11.025\u{a0}kHz");
+        assert_eq!(band(0.0, 5_512.5, 5_512.5), "0\u{2013}5.512\u{a0}kHz");
+        // Other edges keep 2 decimals.
+        assert_eq!(
+            band(34_567.4, 60_000.0, 96_000.0),
+            "34.57\u{2013}60\u{a0}kHz"
+        );
     }
 
     #[test]

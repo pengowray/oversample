@@ -59,6 +59,8 @@ struct StreamedMode {
     hfr_on: bool,
     /// The band of Band wave and Triple, in Hz.
     band: (f64, f64),
+    /// Triple's lanes for `band`.
+    lanes: Vec<waveform_renderer::TripleLane>,
     cv: ChannelView,
     /// Stacked bands: the gain over each lane's own scale, and how far the
     /// lanes are scaled each on its own.
@@ -92,8 +94,8 @@ fn draw_streamed(
         WaveformView::Frequency if !m.hfr_on => {
             ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_BLUE)
         }
-        WaveformView::Frequency => ws::draw_split(ctx, s, v, m.cv, m.band, false),
-        WaveformView::Triple => ws::draw_split(ctx, s, v, m.cv, m.band, true),
+        WaveformView::Frequency => ws::draw_split(ctx, s, v, m.cv, m.band, None),
+        WaveformView::Triple => ws::draw_split(ctx, s, v, m.cv, m.band, Some(&m.lanes)),
         WaveformView::Lanes => {
             let edges = crate::dsp::band_lanes::band_lane_edges(s.sample_rate as f64 / 2.0);
             let key = CellKey::new(
@@ -199,6 +201,17 @@ pub fn Waveform() -> impl IntoView {
     // re-ran ~20×/s over identical data (and unbounded for a growing recording).
     let band_split_key: StoredValue<Option<(usize, usize, u64, u64, ChannelView)>> =
         StoredValue::new(None);
+    // The band of Band wave and Triple: the band HFR plays once it is on
+    // (`hfr_band`), which the HFR control shows dimmed while HFR is off. So
+    // Triple splits the wave at the same band with HFR on or off, and turning
+    // HFR on or off leaves it as it is.
+    let split_band = Memo::new(move |_| {
+        let wv = state.viewmode.waveform_view().get();
+        if !matches!(wv, WaveformView::Frequency | WaveformView::Triple) {
+            return None;
+        }
+        crate::components::hfr_switch::hfr_band(state).map(|r| (r.lo, r.hi))
+    });
     let band_split = Memo::new(move |_| {
         let wv = state.viewmode.waveform_view().get();
         if matches!(wv, WaveformView::Simple | WaveformView::Lanes) {
@@ -215,17 +228,7 @@ pub fn Waveform() -> impl IntoView {
         let files = state.library.files().get();
         let idx = state.library.current_index().get();
         let cv = state.viewmode.channel_view().get();
-        // Use the user's Band regardless of HFR state — the band_ff_freq_lo/hi
-        // signals get zeroed when HFR is off, which would make the "above"
-        // lane show the entire signal. effective_range_ignoring_hfr() always
-        // reflects what the drag handles on the spectrogram show.
-        let ff = state
-            .viewmode
-            .focus_stack()
-            .get()
-            .effective_range_ignoring_hfr();
-        let freq_low = ff.lo;
-        let freq_high = ff.hi;
+        let (freq_low, freq_high) = split_band.get().unwrap_or((0.0, 0.0));
 
         // Skip the FFT when nothing that affects it changed (samples buffer
         // identity + length + band range + channel). `samples` is swapped to a
@@ -405,10 +408,8 @@ pub fn Waveform() -> impl IntoView {
         } else {
             None
         };
-        // Band boundaries for lane labels (Band wave + Triple).
-        let ff = focus.effective_range_ignoring_hfr();
-        let band_freq_low = ff.lo;
-        let band_freq_high = ff.hi;
+        // The band of Band wave and Triple.
+        let (band_freq_low, band_freq_high) = split_band.get().unwrap_or((0.0, 0.0));
 
         let Some(canvas_el) = canvas_ref.get() else {
             return;
@@ -416,6 +417,9 @@ pub fn Waveform() -> impl IntoView {
         let canvas: &HtmlCanvasElement = canvas_el.as_ref();
         if waveform_view != WaveformView::Lanes {
             let _ = canvas.remove_attribute("data-lane-db");
+        }
+        if waveform_view != WaveformView::Triple || timeline_on {
+            let _ = canvas.remove_attribute("data-triple-lanes");
         }
 
         let rect = canvas.get_bounding_client_rect();
@@ -695,6 +699,32 @@ pub fn Waveform() -> impl IntoView {
                 streamed_file: Some(file.id),
             };
 
+            // Triple's lanes. A streamed file keeps the band its split was
+            // last drawn for while the band is dragged, as `band_split` does.
+            let band = {
+                let fresh = (band_freq_low, band_freq_high);
+                if !streamed {
+                    fresh
+                } else if state.filter.band_ff_dragging().get() {
+                    streamed_band.get_value().unwrap_or(fresh)
+                } else {
+                    streamed_band.set_value(Some(fresh));
+                    fresh
+                }
+            };
+            let lanes = waveform_renderer::triple_lanes(band.0, band.1, sr);
+            if waveform_view == WaveformView::Triple && mode != PlaybackMode::ZeroCrossing {
+                // The lane labels, top lane first, for tests (the canvas has
+                // no text to query).
+                let labels: Vec<String> = lanes
+                    .iter()
+                    .map(|l| waveform_renderer::band_label(l.lo, l.hi, sr))
+                    .collect();
+                let _ = canvas.set_attribute("data-triple-lanes", &labels.join("|"));
+            } else {
+                let _ = canvas.remove_attribute("data-triple-lanes");
+            }
+
             if let Some(s) = streamed_draw.as_ref() {
                 draw_streamed(
                     &ctx,
@@ -712,16 +742,8 @@ pub fn Waveform() -> impl IntoView {
                         view: waveform_view,
                         overlay_lr: overlay_lr && file.audio.source.channel_count() == 2,
                         hfr_on,
-                        band: {
-                            // Kept while the band is dragged, as band_split is.
-                            let fresh = (band_freq_low, band_freq_high);
-                            if state.filter.band_ff_dragging().get() {
-                                streamed_band.get_value().unwrap_or(fresh)
-                            } else {
-                                streamed_band.set_value(Some(fresh));
-                                fresh
-                            }
-                        },
+                        band,
+                        lanes: lanes.clone(),
                         cv,
                         lane_gain: if wave_auto { 0.0 } else { gain_db },
                         per_lane,
@@ -975,9 +997,8 @@ pub fn Waveform() -> impl IntoView {
                             let above_region = window_band(above);
                             waveform_renderer::draw_waveform_triple(
                                 &ctx,
-                                &below_region,
-                                &selected_region,
-                                &above_region,
+                                [&below_region, &selected_region, &above_region],
+                                &lanes,
                                 sr,
                                 buf_scroll,
                                 zoom,
@@ -988,8 +1009,6 @@ pub fn Waveform() -> impl IntoView {
                                 gain_db,
                                 buf_duration,
                                 region_start,
-                                band_freq_low,
-                                band_freq_high,
                             );
                         } else {
                             draw_full_wave(waveform_renderer::WAVEFORM_GREEN);

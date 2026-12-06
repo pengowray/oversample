@@ -96,6 +96,26 @@ pub fn hfr_default_band(state: AppState) -> Option<FocusRange> {
     FocusRange::hfr_default(species_range, lowest, nyquist)
 }
 
+/// The band HFR plays once it is on: the band set for the file, limited to
+/// the file's frequencies, or [`hfr_default_band`] when no band is set or
+/// none of it is in the file. While HFR is off, the HFR control shows this
+/// band dimmed and the Wave view's Triple mode splits the wave at it, so
+/// turning HFR on changes neither. Tracks the focus stack and the open file.
+pub fn hfr_band(state: AppState) -> Option<FocusRange> {
+    let set = state
+        .viewmode
+        .focus_stack()
+        .with(|s| s.effective_range_ignoring_hfr());
+    let idx = state.library.current_index().get();
+    let nyquist = state.library.files().with(|files| {
+        idx.and_then(|i| files.get(i))
+            .map_or(96_000.0, |f| f.spectrogram.max_freq)
+    });
+    Some(set.clip_to(nyquist))
+        .filter(|r| r.is_active())
+        .or_else(|| hfr_default_band(state))
+}
+
 /// Range of the bat-book species auto-resolved from the file's metadata.
 fn file_species_range(state: AppState) -> Option<(String, f64, f64)> {
     let files = state.library.files().get_untracked();
@@ -255,10 +275,12 @@ pub fn HfrSwitch() -> impl IntoView {
         } else if state.no_recording_open() {
             None
         } else {
-            hfr_default_band(state).map(|r| (r.lo, r.hi))
+            hfr_band(state).map(|r| (r.lo, r.hi))
         };
         match band {
-            Some((lo, hi)) => format!("{}\u{2013}{} kHz", fmt_khz(lo), fmt_khz(hi)),
+            // Written as the Wave view's band labels write it, so the two
+            // read the same ("16–22.05 kHz" at 44.1 kHz).
+            Some((lo, hi)) => crate::format_units::khz_band(lo, hi, nyquist_for_current(state)),
             None => "Band presets".to_string(),
         }
     });

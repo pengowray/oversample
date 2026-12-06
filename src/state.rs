@@ -886,7 +886,9 @@ pub enum WaveformView {
     Simple,
     /// Full waveform behind + selected frequency band in blue overlay.
     Frequency,
-    /// Three stacked channels: above, selected, below frequency bands.
+    /// Stacked lanes above, inside and below the HFR band (the band HFR
+    /// plays once on, also while HFR is off); a lane with no width is left
+    /// out (`waveform_renderer::triple_lanes`).
     Triple,
     /// One equal-height lane per frequency band from 0 Hz to Nyquist, lowest
     /// at the bottom (bands from `dsp::band_lanes::band_lane_edges`). Shown as

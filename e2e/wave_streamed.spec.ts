@@ -170,6 +170,13 @@ test.describe("Wave view of a streamed file", () => {
     expect(loudest(w, [0]), "Band wave").toBeGreaterThan(0.5);
 
     await waveMode(page, "Triple");
+    // HFR is off: the lanes are above and below the band HFR would play
+    // (16 kHz to the top of the file), as for a file held in memory
+    // (wave_triple.spec.ts).
+    await expect(page.locator(".waveform-container canvas[data-triple-lanes]").first()).toHaveAttribute(
+      "data-triple-lanes",
+      "16–48 kHz|0–16 kHz",
+    );
     // The canvas: the band holding the tone is drawn at the loud second, and
     // is taller there than a second before.
     await expect
