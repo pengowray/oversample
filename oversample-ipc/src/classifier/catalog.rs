@@ -136,10 +136,9 @@ pub const DENOISER_V1: ModelFile = ModelFile {
     kind: FileKind::Denoiser,
 };
 
-/// Where the source layers model is downloaded from. REVISION is a
-/// placeholder: it is replaced with the Hugging Face commit once the file has
-/// been uploaded. Until then the download fails.
-pub const SOURCE_LAYERS_URL: &str = "https://huggingface.co/pengowray/oversample-source-layers/resolve/REVISION/oversample-source-layers-v1.onnx";
+/// Where the source layers model is downloaded from, pinned to the Hugging
+/// Face commit that holds the file.
+pub const SOURCE_LAYERS_URL: &str = "https://huggingface.co/pengowray/oversample-source-layers/resolve/4d2b7c323304662fc4aaea0b176d8a0eed085179/oversample-source-layers-v1.onnx";
 
 /// The source layers network (v1), from `batchi-extras/synth-scenes`
 /// (`app/export.py` there). Offered in desktop web browsers only, and
@@ -148,7 +147,7 @@ pub const SOURCE_LAYERS: ModelFile = ModelFile {
     id: "oversample-source-layers-v1.onnx",
     url: SOURCE_LAYERS_URL,
     size: 55_378_485,
-    sha256: "a04d8d9d033f8f89c249cfbb4890a19f25c4edf198584488d426fc79ba5a6d03",
+    sha256: "fe3e23eedabf1d9c50be05cf2d93acd92c30de1348c6c6e6f690117838d2d212",
     kind: FileKind::SourceLayers,
 };
 
