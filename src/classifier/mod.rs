@@ -154,6 +154,7 @@ pub(crate) async fn download_file(
     state: AppState,
     file: &'static ModelFile,
 ) -> Result<(), ClassifierError> {
+    let cancels = store::cancel_count(file);
     let status = state
         .classifier
         .downloads()
@@ -181,6 +182,11 @@ pub(crate) async fn download_file(
     if store::is_downloaded(file).await {
         set_download(state, file, DownloadStatus::Downloaded);
         return Ok(());
+    }
+    // Cancelled while the checks above waited, before there was a download
+    // for [`cancel_download`] to stop.
+    if store::cancel_count(file) != cancels {
+        return Err(store::cancelled_error(file));
     }
     set_download(state, file, DownloadStatus::Downloading { fraction: 0.0 });
     let mut shown = 0.0;

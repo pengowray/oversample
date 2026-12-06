@@ -39,6 +39,8 @@ thread_local! {
     static ABORTS: RefCell<HashMap<&'static str, (u32, web_sys::AbortController)>> =
         RefCell::new(HashMap::new());
     static NEXT_ABORT: Cell<u32> = const { Cell::new(1) };
+    /// Calls of [`cancel_download`] so far, by file id.
+    static CANCELS: RefCell<HashMap<&'static str, u32>> = RefCell::new(HashMap::new());
 }
 
 /// Arguments of the `models_*` commands that take one file.
@@ -316,13 +318,29 @@ pub fn is_cancelled(e: &ClassifierError) -> bool {
 /// one; it ends with an error that [`is_cancelled`] recognises, and nothing
 /// is stored. Gives false when there was none to stop (a Tauri download
 /// cannot be stopped).
-pub fn cancel_download(file: &ModelFile) -> bool {
+pub fn cancel_download(file: &'static ModelFile) -> bool {
+    CANCELS.with(|c| *c.borrow_mut().entry(file.id).or_insert(0) += 1);
     match ABORTS.with(|a| a.borrow_mut().remove(file.id)) {
         Some((_, controller)) => {
             controller.abort();
             true
         }
         None => false,
+    }
+}
+
+/// How many times [`cancel_download`] has been called for `file`. A caller
+/// that waits before it starts [`download`] compares this before and after
+/// the wait: a cancel during the wait finds no download to stop.
+pub fn cancel_count(file: &ModelFile) -> u32 {
+    CANCELS.with(|c| c.borrow().get(file.id).copied().unwrap_or(0))
+}
+
+/// The error a cancelled download of `file` ends with.
+pub fn cancelled_error(file: &ModelFile) -> ClassifierError {
+    ClassifierError::Download {
+        file: file.id.to_string(),
+        message: CANCELLED.into(),
     }
 }
 
