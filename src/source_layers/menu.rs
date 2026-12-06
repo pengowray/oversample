@@ -48,7 +48,7 @@ pub fn status_text(status: Status) -> Option<String> {
             "Computing the view: {done} of {total} sections done"
         )),
         Status::ZoomedOut(seconds) => Some(format!(
-            "Showing the middle of the view. Zoom in to {}\u{a0}s or less for all of it",
+            "Drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.",
             seconds_down(seconds)
         )),
     }

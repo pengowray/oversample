@@ -249,13 +249,13 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
         } else {
             match sl.status().get() {
                 super::Status::Idle => t.as_ref().and_then(|t| super::partial_view(state, t)).map(|seconds| {
-                    format!("Source layers cover the middle of the view. Zoom in to {}\u{a0}s or less for all of it", super::menu::seconds_down(seconds))
+                    format!("Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.", super::menu::seconds_down(seconds))
                 }),
                 super::Status::Computing { done, total } => Some(format!(
                     "Source layers: {done} of {total} sections done"
                 )),
                 super::Status::ZoomedOut(seconds) => Some(format!(
-                    "Source layers cover the middle of the view. Zoom in to {}\u{a0}s or less for all of it",
+                    "Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.",
                     super::menu::seconds_down(seconds)
                 )),
                 other => super::menu::status_text(other),
