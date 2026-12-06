@@ -298,7 +298,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 levels: w.channels.first(),
                 secs: w.frames_read as f64 / file.audio.sample_rate as f64,
             },
-            Some(_) => WholeLevels::None,
+            Some(_) => WholeLevels::Stopped,
             None => WholeLevels::Reading {
                 levels: None,
                 secs: 0.0,
