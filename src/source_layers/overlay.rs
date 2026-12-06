@@ -24,6 +24,13 @@ pub const STYLE: [([u8; 3], f32, f32); SOURCE_LAYERS_COUNT] = [
     ([255, 166, 50], 0.7, 0.6),  // Echo: amber
 ];
 
+/// How long, in ms, one redraw of the overlay may spend making tiles'
+/// pictures before leaving the rest to the next frame. Making one took 0.3
+/// ms (pooled 16 columns to a pixel) to 4 ms (not pooled) in Chrome, so a
+/// view of 150 tiles whose pictures all change at once (a layer turned on or
+/// off) fills in over two or three frames instead of stopping the page.
+const MAKING_MS: f64 = 30.0;
+
 /// CSS colour of a layer, for its swatch.
 pub fn css_color(layer: Layer) -> String {
     let [r, g, b] = STYLE[layer.index()].0;
@@ -156,18 +163,17 @@ pub fn blend_rows(
 ) -> Vec<u8> {
     let plane = SOURCE_LAYERS_ROWS * TILE_COLUMNS;
     let (w, h) = (TILE_COLUMNS / pool.cols, rows.len() / pool.rows);
-    let mut out = vec![0u8; w * h * 4];
-    for y in 0..h {
-        // Picture row y holds tile rows from the top down.
-        let row0 = rows.end - (y + 1) * pool.rows;
-        for x in 0..w {
-            let col0 = x * pool.cols;
-            let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for layer in [Layer::Echo, Layer::Transients, Layer::Lines] {
-                let i = layer.index();
-                if !shown[i] {
-                    continue;
-                }
+    let mut brightest: [Vec<u8>; SOURCE_LAYERS_COUNT] = Default::default();
+    for (i, out) in brightest.iter_mut().enumerate() {
+        if !shown[i] {
+            continue;
+        }
+        *out = vec![0u8; w * h];
+        for y in 0..h {
+            // Picture row y holds tile rows from the top down.
+            let row0 = rows.end - (y + 1) * pool.rows;
+            for x in 0..w {
+                let col0 = x * pool.cols;
                 let mut v = 0u8;
                 for row in row0..row0 + pool.rows {
                     let start = i * plane + row * TILE_COLUMNS + col0;
@@ -175,25 +181,97 @@ pub fn blend_rows(
                         v = v.max(c);
                     }
                 }
-                if v == 0 {
-                    continue;
-                }
-                let (rgb, opacity, power) = STYLE[i];
-                let la = opacity * (f32::from(v) / 255.0).powf(power);
-                // Straight-alpha "over".
-                let na = la + a * (1.0 - la);
-                let keep = a * (1.0 - la);
-                r = (f32::from(rgb[0]) * la + r * keep) / na;
-                g = (f32::from(rgb[1]) * la + g * keep) / na;
-                b = (f32::from(rgb[2]) * la + b * keep) / na;
-                a = na;
+                out[y * w + x] = v;
             }
-            let o = (y * w + x) * 4;
-            out[o] = r as u8;
-            out[o + 1] = g as u8;
-            out[o + 2] = b as u8;
-            out[o + 3] = (a * 255.0 + 0.5) as u8;
         }
+    }
+    compose(&brightest, shown, w * h)
+}
+
+/// [`blend`] of the pictures packed by [`cache::pack_zeros`], without
+/// unpacking them: only the bytes the packing kept are looked at, so a tile
+/// that is mostly zeros blends quickly.
+pub fn blend_packed(packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Pool) -> Vec<u8> {
+    let plane = SOURCE_LAYERS_ROWS * TILE_COLUMNS;
+    let (w, h) = (TILE_COLUMNS / pool.cols, SOURCE_LAYERS_ROWS / pool.rows);
+    let mut brightest: [Vec<u8>; SOURCE_LAYERS_COUNT] = Default::default();
+    for (i, out) in brightest.iter_mut().enumerate() {
+        if shown[i] {
+            *out = vec![0u8; w * h];
+        }
+    }
+    // Pools are powers of 2.
+    let (col_shift, row_shift) = (pool.cols.trailing_zeros(), pool.rows.trailing_zeros());
+    for (start, run) in cache::kept_runs(packed) {
+        // The run, one tile row at a time.
+        let (mut at, mut rest) = (start, run);
+        while !rest.is_empty() {
+            let i = at / plane;
+            if i >= SOURCE_LAYERS_COUNT {
+                break;
+            }
+            let row = at % plane / TILE_COLUMNS;
+            let col0 = at % TILE_COLUMNS;
+            let (part, tail) = rest.split_at((TILE_COLUMNS - col0).min(rest.len()));
+            if shown[i] {
+                // Picture row 0 is the top, the highest tile rows.
+                let y = (SOURCE_LAYERS_ROWS - 1 - row) >> row_shift;
+                let cells = &mut brightest[i][y * w..(y + 1) * w];
+                for (col, &v) in (col0..).zip(part) {
+                    let cell = &mut cells[col >> col_shift];
+                    *cell = (*cell).max(v);
+                }
+            }
+            at += part.len();
+            rest = tail;
+        }
+    }
+    compose(&brightest, shown, w * h)
+}
+
+/// RGBA pixels from each shown layer's brightest value in each of `pixels`
+/// pixels: echo underneath, then transients, then lines, each layer's
+/// opacity from its brightness and its [`STYLE`].
+fn compose(
+    brightest: &[Vec<u8>; SOURCE_LAYERS_COUNT],
+    shown: [bool; SOURCE_LAYERS_COUNT],
+    pixels: usize,
+) -> Vec<u8> {
+    // Each layer's opacity for each brightness.
+    let opacity: [[f32; 256]; SOURCE_LAYERS_COUNT] = std::array::from_fn(|i| {
+        let (_, opacity, power) = STYLE[i];
+        std::array::from_fn(|v| opacity * (v as f32 / 255.0).powf(power))
+    });
+    let mut out = vec![0u8; pixels * 4];
+    for p in 0..pixels {
+        let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for layer in [Layer::Echo, Layer::Transients, Layer::Lines] {
+            let i = layer.index();
+            if !shown[i] {
+                continue;
+            }
+            let v = brightest[i][p];
+            if v == 0 {
+                continue;
+            }
+            let rgb = STYLE[i].0;
+            let la = opacity[i][usize::from(v)];
+            // Straight-alpha "over".
+            let na = la + a * (1.0 - la);
+            let keep = a * (1.0 - la);
+            r = (f32::from(rgb[0]) * la + r * keep) / na;
+            g = (f32::from(rgb[1]) * la + g * keep) / na;
+            b = (f32::from(rgb[2]) * la + b * keep) / na;
+            a = na;
+        }
+        if a == 0.0 {
+            continue;
+        }
+        let o = p * 4;
+        out[o] = r as u8;
+        out[o + 1] = g as u8;
+        out[o + 2] = b as u8;
+        out[o + 3] = (a * 255.0 + 0.5) as u8;
     }
     out
 }
@@ -205,9 +283,12 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let sl = state.source_layers;
+    // Goes up in the frame after a redraw that left pictures to make.
+    let more = RwSignal::new(0u32);
 
     Effect::new(move || {
         let _ = size_tick.get();
+        more.track();
         let _ = sl.tiles_ready().get();
         let shown = sl.shown().get();
         let on = sl.enabled().get() && sl.available().get() == Some(true);
@@ -302,11 +383,31 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
         };
         ctx.set_image_smoothing_enabled(true);
         let pool = place.pool();
+        cache::begin_frame();
+        let t0 = js_sys::Date::now();
+        // Tiles from the middle outwards. Once this redraw has taken
+        // MAKING_MS, pictures that would have to be made wait for the next
+        // frame; meanwhile a tile's picture at its old pooling is drawn.
+        let mut waiting = false;
         for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
-            let Some(img) = cache::canvas(&cache::key(&t, tile), shown, pool) else {
+            let key = cache::key(&t, tile);
+            let make = js_sys::Date::now() - t0 < MAKING_MS;
+            let img = cache::canvas(&key, shown, pool, make).or_else(|| {
+                if make || !cache::contains(&key) {
+                    return None;
+                }
+                waiting = true;
+                cache::canvas_any_pool(&key, shown)
+            });
+            let Some(img) = img else {
                 continue;
             };
             place.draw(&ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
+        }
+        if waiting {
+            request_animation_frame(move || {
+                let _ = more.try_update(|n| *n = n.wrapping_add(1));
+            });
         }
     });
 
@@ -360,5 +461,31 @@ mod tests {
         let skip = (SOURCE_LAYERS_ROWS - 800) / pool.rows;
         assert_eq!(part.len(), 100 * w);
         assert_eq!(part[..], full[skip * w..(skip + 100) * w]);
+    }
+
+    #[test]
+    fn packed_tiles_blend_to_the_same_pixels() {
+        // Mostly zeros, as the network's pictures are.
+        let layers: Vec<u8> = (0..SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * TILE_COLUMNS)
+            .map(|i| if i % 13 < 3 { (i * 7 % 251) as u8 } else { 0 })
+            .collect();
+        let packed = cache::pack_zeros(&layers);
+        for pool in [
+            Pool { cols: 1, rows: 1 },
+            Pool { cols: 2, rows: 4 },
+            Pool { cols: 16, rows: 16 },
+        ] {
+            for shown in [
+                [true, true, true],
+                [false, true, false],
+                [true, false, true],
+            ] {
+                assert_eq!(
+                    blend_packed(&packed, shown, pool),
+                    blend(&layers, shown, pool),
+                    "{pool:?} {shown:?}"
+                );
+            }
+        }
     }
 }
