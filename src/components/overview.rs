@@ -261,6 +261,73 @@ fn draw_not_read(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64)
     ctx.restore();
 }
 
+/// The Spectrogram overview of a streamed file whose whole-file image is not
+/// finished: the image of the part read so far (`partial`, from
+/// `crate::level_pass::spectrogram`), then the preview of the part held in
+/// memory where it reaches further (`head_frac` of the file), then hatching
+/// for the rest. The images go in the rectangle `x, img_y, w, img_h`; the
+/// hatching fills `row_y..row_y + row_h`.
+#[allow(clippy::too_many_arguments)]
+fn draw_streamed_spectrogram(
+    ctx: &CanvasRenderingContext2d,
+    file_id: u64,
+    preview: Option<&PreviewImage>,
+    partial: Option<&(PreviewImage, u32)>,
+    head_frac: f64,
+    x: f64,
+    w: f64,
+    (img_y, img_h): (f64, f64),
+    (row_y, row_h): (f64, f64),
+) {
+    let read_w = partial.map_or(0.0, |(image, read)| {
+        w * f64::from(*read) / f64::from(image.width.max(1))
+    });
+    let head_w = w * head_frac;
+    let clipped = |from: f64, to: f64, image: &PreviewImage, image_w: f64| {
+        if to <= from {
+            return;
+        }
+        ctx.save();
+        ctx.begin_path();
+        ctx.rect(x + from, img_y, to - from, img_h);
+        ctx.clip();
+        blit_preview(
+            ctx,
+            image,
+            0.0,
+            image.height as f64,
+            x,
+            img_y,
+            image_w,
+            img_h,
+        );
+        ctx.restore();
+    };
+    if let Some((image, _)) = partial {
+        clipped(0.0, read_w, image, w);
+    }
+    if let Some(preview) = preview {
+        clipped(read_w, head_w, preview, head_w);
+    }
+    let filled = read_w.max(head_w);
+    draw_not_read(ctx, x + filled, row_y, w - filled, row_h);
+    DRAWN_SPECT_READ.with(|d| d.set(Some((file_id, read_w / w.max(1.0)))));
+}
+
+thread_local! {
+    /// The file and the part of its width (0 to 1) the Spectrogram overview
+    /// last drew from the columns read so far, while a streamed file's
+    /// whole-file image is not finished: for the test hook.
+    static DRAWN_SPECT_READ: std::cell::Cell<Option<(u64, f64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The file whose unfinished Spectrogram overview was drawn last, and the
+/// part of its width drawn from the columns read so far.
+pub(crate) fn drawn_spectrogram_read() -> Option<(u64, f64)> {
+    DRAWN_SPECT_READ.with(|d| d.get())
+}
+
 /// The waveform overview of a streamed file, from the envelopes the level
 /// pass fills as it reads the file (`crate::level_pass::waves`). Columns
 /// whose frames have no samples yet are drawn as not read. `total_frames`
@@ -1172,26 +1239,9 @@ pub fn OverviewPanel() -> impl IntoView {
                 if full_w < 1.0 {
                     continue;
                 }
-                // A streamed file whose whole-file overview is not built yet:
-                // its preview covers only the part in memory.
-                let seg_w = if seg_file.overview_image.is_none()
-                    && !seg_file.audio.source.is_fully_loaded()
-                {
-                    let (row_top, row_h) = crate::timeline::row_rect(seg.row, tl.row_count, ch);
-                    let head_w = full_w * head_fraction(seg_file);
-                    draw_not_read(&ctx, seg_x + head_w, row_top, full_w - head_w, row_h);
-                    head_w
-                } else {
-                    full_w
-                };
 
                 // The row this clip is on: the same rows as the spectrogram.
                 let (row_top, ch) = crate::timeline::row_rect(seg.row, tl.row_count, ch);
-                ctx.save();
-                ctx.begin_path();
-                ctx.rect(seg_x, row_top, seg_w, ch);
-                ctx.clip();
-
                 // A file with a lower sample rate ends below the top of the
                 // strip: its picture takes the lower part of the row, up to
                 // its own top frequency.
@@ -1201,6 +1251,31 @@ pub fn OverviewPanel() -> impl IntoView {
                 } else {
                     1.0
                 };
+
+                // A streamed file whose whole-file overview is not built yet:
+                // the image of the part read so far, and the preview of the
+                // part held in memory.
+                if seg_file.overview_image.is_none() && !seg_file.audio.source.is_fully_loaded() {
+                    let partial =
+                        crate::level_pass::spectrogram(seg_file.id, seg_file.audio.sample_rate);
+                    draw_streamed_spectrogram(
+                        &ctx,
+                        seg_file.id,
+                        seg_file.preview.as_ref(),
+                        partial.as_ref(),
+                        head_fraction(seg_file),
+                        seg_x,
+                        full_w,
+                        (row_top + ch * (1.0 - part), ch * part),
+                        (row_top, ch),
+                    );
+                    continue;
+                }
+
+                ctx.save();
+                ctx.begin_path();
+                ctx.rect(seg_x, row_top, full_w, ch);
+                ctx.clip();
                 blit_preview(
                     &ctx,
                     preview,
@@ -1208,7 +1283,7 @@ pub fn OverviewPanel() -> impl IntoView {
                     preview.height as f64,
                     seg_x,
                     row_top + ch * (1.0 - part),
-                    seg_w,
+                    full_w,
                     ch * part,
                 );
 
@@ -1363,22 +1438,22 @@ pub fn OverviewPanel() -> impl IntoView {
                             && !file.audio.source.is_fully_loaded() =>
                     {
                         // A streamed file's whole-file overview is still being
-                        // built. Its preview covers only the part in memory,
-                        // so it is drawn over that part's time.
-                        let head_w = w as f64 * head_fraction(file);
-                        if let Some(preview) = file.preview.as_ref() {
-                            blit_preview(
-                                &ctx,
-                                preview,
-                                0.0,
-                                preview.height as f64,
-                                0.0,
-                                0.0,
-                                head_w,
-                                h as f64,
-                            );
-                        }
-                        draw_not_read(&ctx, head_w, 0.0, w as f64 - head_w, h as f64);
+                        // built as the file is read. This draw runs again each
+                        // time the reading publishes its figures, at most
+                        // twice a second.
+                        let partial =
+                            crate::level_pass::spectrogram(file.id, file.audio.sample_rate);
+                        draw_streamed_spectrogram(
+                            &ctx,
+                            file.id,
+                            file.preview.as_ref(),
+                            partial.as_ref(),
+                            head_fraction(file),
+                            0.0,
+                            w as f64,
+                            (0.0, h as f64),
+                            (0.0, h as f64),
+                        );
                     }
                     OverviewView::Spectrogram => {
                         let overview_src = file.overview_image.as_ref().or(file.preview.as_ref());

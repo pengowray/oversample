@@ -560,6 +560,9 @@ pub fn set_time_expansion(
     crate::canvas::tile_cache::clear_all_caches();
     crate::canvas::spectral_store::clear_file(idx);
     crate::canvas::spectral_store::init(idx, total_cols, fft_size);
+    // Read the file again at the new rate. For a streamed file this also
+    // builds its Spectrogram overview.
+    crate::level_pass::ensure(state, file_id);
     wasm_bindgen_futures::spawn_local(
         crate::components::file_sidebar::streaming_load::build_streaming_overview(state, idx, name),
     );

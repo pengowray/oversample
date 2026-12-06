@@ -431,6 +431,7 @@ impl StreamingWavSource {
             let byte_len = frames_in_chunk as u64 * self.info.bytes_per_frame as u64;
 
             // Read raw bytes from file via the appropriate backend.
+            crate::audio::streaming_chunks::count_wav_chunk_read();
             let bytes = self.handle.read_range(byte_start, byte_len).await;
             let bytes = match bytes {
                 Ok(b) => b,

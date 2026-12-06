@@ -35,6 +35,7 @@ pub mod true_peak;
 pub mod two_size;
 pub mod ultrasonic;
 pub mod voice;
+pub mod overview_spectrogram;
 pub mod wave_envelope;
 pub mod wsnr;
 pub mod zc_divide;

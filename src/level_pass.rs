@@ -16,18 +16,27 @@
 //!
 //! - For a streamed file (one not held in memory) the reading also fills a
 //!   min/max waveform envelope for each view the overview can show
-//!   ([`waves`]); the overview draws it as it fills.
+//!   ([`waves`]), and computes the Spectrogram overview's columns from the
+//!   mono mix it reads ([`spectrogram`]); the overview draws both as they
+//!   fill. When every column is computed, the image becomes the file's
+//!   `overview_image`. So the file is read once for both overviews and the
+//!   levels.
 //!
 //! Replaces a peak scan that used `read_region`, which reads silence for the
 //! chunks of a streamed file that are not loaded, so long streamed files got
 //! the peak of their first 30 s or so.
 
+use crate::canvas::display_dc::DcTarget;
 use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::types::PreviewImage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::audio::source::{AudioSource, ChannelView};
 use oversample_core::dsp::level_stats::{LevelAccumulator, LevelStats};
+use oversample_core::dsp::overview_spectrogram::{
+    image_columns_done, overview_image, OverviewColumns,
+};
 use oversample_core::dsp::wave_envelope::{WaveEnvelope, OVERVIEW_BUCKETS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -109,6 +118,39 @@ impl FileWaves {
     }
 }
 
+/// The Spectrogram overview of a streamed file, computed from the mono mix
+/// as the reading reads it.
+struct SpectOverview {
+    columns: OverviewColumns,
+    /// The file's bit depth, which sets the image's darkest level.
+    bits_per_sample: u16,
+    is_float: bool,
+    /// The display DC offset has been looked up and given to `columns`.
+    dc_known: bool,
+    /// The image of the columns computed when the figures were last
+    /// published, and how many of its pixel columns show them. `None` while
+    /// those columns are all silent.
+    image: Option<(PreviewImage, u32)>,
+    /// Every column has been computed and the image given to the file.
+    finished: bool,
+}
+
+impl SpectOverview {
+    /// Makes the image of the columns computed so far.
+    fn publish(&mut self) {
+        self.image = overview_image(
+            self.columns.mags(),
+            self.columns.cols(),
+            self.bits_per_sample,
+            self.is_float,
+        )
+        .map(|image| {
+            let read = image_columns_done(image.width, self.columns.cols(), self.columns.done());
+            (image, read)
+        });
+    }
+}
+
 type Key = (u64, u32);
 
 struct Job {
@@ -122,13 +164,18 @@ struct Job {
     last_publish: f64,
     /// When the first piece was read (`Date.now()` ms).
     started: Option<f64>,
-    /// Longest time, in ms, spent measuring one piece after reading it,
-    /// without giving the browser a turn.
+    /// Longest time, in ms, spent measuring one piece after reading it and
+    /// publishing the figures, without giving the browser a turn.
     longest_block_ms: f64,
     /// Pieces read while audio was playing.
     pieces_while_playing: u32,
     /// Filled for streamed files only.
     waves: Option<FileWaves>,
+    /// For streamed files only; shared with [`SPECTS`].
+    spect: Option<Rc<RefCell<SpectOverview>>>,
+    /// The file whose display DC offset is subtracted from the samples of
+    /// its Spectrogram overview.
+    dc_target: DcTarget,
 }
 
 impl Job {
@@ -168,6 +215,11 @@ impl Job {
 thread_local! {
     static RESULTS: RefCell<HashMap<Key, Rc<FileLevels>>> = RefCell::new(HashMap::new());
     static WAVES: RefCell<HashMap<Key, Rc<FileWaves>>> = RefCell::new(HashMap::new());
+    /// Kept after the reading ends, so the finished image can be given to
+    /// the file again ([`takes_overview`]). Dropped when the file closes, or
+    /// when its rate changes before the image is finished.
+    static SPECTS: RefCell<HashMap<Key, Rc<RefCell<SpectOverview>>>> =
+        RefCell::new(HashMap::new());
     /// Files waiting to be read, or part-read.
     static JOBS: RefCell<Vec<Job>> = const { RefCell::new(Vec::new()) };
     static WORKER: Cell<bool> = const { Cell::new(false) };
@@ -195,6 +247,77 @@ pub fn waves(file: u64, rate: u32) -> Option<Rc<FileWaves>> {
     WAVES.with(|w| w.borrow().get(&(file, rate)).cloned())
 }
 
+/// The Spectrogram overview of streamed file `file` at sample rate `rate` as
+/// far as it has been read: the image, and how many of its pixel columns,
+/// from the left, show the part read. The other pixel columns are empty.
+/// `None` before anything above silence has been read. Updated with
+/// [`levels`]. Reactive.
+pub fn spectrogram(file: u64, rate: u32) -> Option<(PreviewImage, u32)> {
+    VERSION.with(|v| v.track());
+    SPECTS.with(|s| s.borrow().get(&(file, rate))?.borrow().image.clone())
+}
+
+/// True when the reading computes the Spectrogram overview of streamed file
+/// `file` at its present sample rate: it is computing it, or has finished it,
+/// in which case the finished image is given to the file again if the file
+/// has none. False when the reading does not cover the file, so the caller
+/// builds the overview itself.
+pub fn takes_overview(state: AppState, file: u64) -> bool {
+    let Some(idx) = state.file_idx_for_id(file) else {
+        return false;
+    };
+    let Some(rate) = state
+        .library
+        .files()
+        .with_untracked(|files| files.get(idx).map(|f| f.audio.sample_rate))
+    else {
+        return false;
+    };
+    let Some(spect) = SPECTS.with(|s| s.borrow().get(&(file, rate)).cloned()) else {
+        return false;
+    };
+    if spect.borrow().finished {
+        give_overview(state, (file, rate), &spect);
+    }
+    true
+}
+
+/// Makes the finished Spectrogram overview, once every column has been
+/// computed, and gives it to the file if it is still open at the same sample
+/// rate.
+fn give_overview(state: AppState, (id, rate): Key, spect: &RefCell<SpectOverview>) {
+    if !spect.borrow().finished {
+        let mut spect = spect.borrow_mut();
+        spect.finished = true;
+        spect.publish();
+    }
+    let Some(idx) = state.file_idx_for_id(id) else {
+        return;
+    };
+    let image = spect.borrow().image.clone();
+    let Some((image, _)) = image else {
+        log::info!("level pass: file {id} is silent, no Spectrogram overview");
+        return;
+    };
+    let cols = spect.borrow().columns.cols();
+    let mut given = false;
+    state.library.files().update(|files| {
+        if let Some(f) = files.get_mut(idx) {
+            if f.audio.sample_rate == rate {
+                f.overview_image = Some(image);
+                given = true;
+            }
+        }
+    });
+    if given {
+        state
+            .viewmode
+            .tile_ready_signal()
+            .update(|n| *n = n.wrapping_add(1));
+        log::info!("level pass: file {id} Spectrogram overview complete ({cols} columns)");
+    }
+}
+
 /// Queue the file with id `file` to be read, unless it has been read or is
 /// waiting at its present sample rate.
 pub fn ensure(state: AppState, file: u64) {
@@ -205,10 +328,12 @@ pub fn ensure(state: AppState, file: u64) {
                 f.audio.sample_rate,
                 f.audio.channels,
                 f.audio.metadata.zc_data.is_some() || f.is_recording || f.is_live_listen,
+                DcTarget::of(f),
+                (f.audio.metadata.bits_per_sample, f.audio.metadata.is_float),
             )
         })
     });
-    let Some((source, rate, channels, skip)) = found else {
+    let Some((source, rate, channels, skip, dc_target, (bits_per_sample, is_float))) = found else {
         return;
     };
     let total = source.total_samples();
@@ -227,6 +352,24 @@ pub fn ensure(state: AppState, file: u64) {
     {
         return;
     }
+    let streamed = !source.is_fully_loaded();
+    // The DC offset is looked up before the first piece is measured.
+    let spect = streamed
+        .then(|| OverviewColumns::new(total, rate, 0.0))
+        .flatten()
+        .map(|columns| {
+            Rc::new(RefCell::new(SpectOverview {
+                columns,
+                bits_per_sample,
+                is_float,
+                dc_known: false,
+                image: None,
+                finished: false,
+            }))
+        });
+    if let Some(spect) = spect.as_ref() {
+        SPECTS.with(|s| s.borrow_mut().insert(key, spect.clone()));
+    }
     JOBS.with(|j| {
         j.borrow_mut().push(Job {
             key,
@@ -241,7 +384,9 @@ pub fn ensure(state: AppState, file: u64) {
             started: None,
             longest_block_ms: 0.0,
             pieces_while_playing: 0,
-            waves: (!source.is_fully_loaded()).then(|| FileWaves::new(total, channels)),
+            waves: streamed.then(|| FileWaves::new(total, channels)),
+            spect,
+            dc_target,
             source,
         })
     });
@@ -280,6 +425,14 @@ fn next_job(state: AppState) -> Option<Key> {
         .files()
         .with_untracked(|files| files.iter().map(|f| (f.id, f.audio.sample_rate)).collect());
     let current = state.current_file_id();
+    // A finished overview at another rate is kept, for when the file's rate
+    // is changed back.
+    SPECTS.with(|s| {
+        s.borrow_mut().retain(|key, spect| {
+            open.get(&key.0)
+                .is_some_and(|rate| *rate == key.1 || spect.borrow().finished)
+        })
+    });
     JOBS.with(|j| {
         let mut jobs = j.borrow_mut();
         jobs.retain(|job| open.get(&job.key.0) == Some(&job.key.1));
@@ -308,6 +461,23 @@ async fn work(state: AppState) {
         };
         READING.with(|r| r.set(Some(key)));
         job.started.get_or_insert_with(js_sys::Date::now);
+        if let Some(spect) = job.spect.clone() {
+            if !spect.borrow().dc_known {
+                // The same offset the main view removes. Loaders record the
+                // mono mix's offset with the file, so this reads nothing for
+                // them.
+                let dc = crate::canvas::display_dc::offset(
+                    job.dc_target,
+                    job.source.as_ref(),
+                    ChannelView::MonoMix,
+                )
+                .await
+                .unwrap_or(0.0);
+                let mut spect = spect.borrow_mut();
+                spect.columns.set_dc(dc);
+                spect.dc_known = true;
+            }
+        }
         if state.playback.is_playing().get_untracked() {
             job.pieces_while_playing += 1;
         }
@@ -353,18 +523,41 @@ async fn work(state: AppState) {
                         env.push_with(job.at, n, |i| left[i] - right[i]);
                     }
                 }
+                if let Some(spect) = job.spect.as_ref() {
+                    let mut spect = spect.borrow_mut();
+                    spect.columns.push(job.at, mono);
+                    spect
+                        .columns
+                        .gap(job.at + mono.len() as u64, (len - mono.len()) as u64);
+                }
             }
             None => {
                 job.mono.gap(len as u64);
                 for acc in &mut job.per_channel {
                     acc.gap(len as u64);
                 }
+                if let Some(spect) = job.spect.as_ref() {
+                    spect.borrow_mut().columns.gap(job.at, len as u64);
+                }
             }
         }
         job.at += len as u64;
-        job.longest_block_ms = job.longest_block_ms.max(js_sys::Date::now() - block_start);
 
         let done = job.at >= job.total;
+        if let Some(spect) = job.spect.as_ref() {
+            if done {
+                // If the file turned out shorter than when its columns were
+                // planned, the columns past its end are drawn as silence.
+                spect.borrow_mut().columns.finish();
+            }
+            let complete = {
+                let s = spect.borrow();
+                s.columns.is_complete() && !s.finished
+            };
+            if complete {
+                give_overview(state, job.key, spect);
+            }
+        }
         let now = js_sys::Date::now();
         if done || now - job.last_publish >= PUBLISH_MS {
             job.last_publish = now;
@@ -383,8 +576,15 @@ async fn work(state: AppState) {
             if let Some(waves) = job.waves.as_ref() {
                 WAVES.with(|w| w.borrow_mut().insert(job.key, Rc::new(waves.clone())));
             }
+            if let Some(spect) = job.spect.as_ref() {
+                let mut spect = spect.borrow_mut();
+                if !spect.finished {
+                    spect.publish();
+                }
+            }
             bump();
         }
+        job.longest_block_ms = job.longest_block_ms.max(js_sys::Date::now() - block_start);
         if !done {
             JOBS.with(|j| j.borrow_mut().insert(0, job));
         }

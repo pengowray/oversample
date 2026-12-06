@@ -857,34 +857,36 @@ pub(super) async fn try_streaming_ogg_handle(
     Ok(())
 }
 
-/// Build a high-res overview spectrogram image for a streaming file in the background.
+/// Build the whole-file Spectrogram overview image of a file in the background.
 ///
-/// Reads samples progressively from the streaming source with a large hop to produce
-/// ~1024 FFT columns. Yields frequently and defers when the system is busy (playing
-/// audio or computing main-view tiles).
+/// For a streamed file the level pass computes it from the pieces it reads
+/// (`crate::level_pass::takes_overview`), so the file is read once. Otherwise,
+/// and for streamed files the pass does not read, this reads one short window
+/// per column, about 1024 of them. It yields often and waits while audio
+/// plays, while files load, or while the file is not the current one.
 pub(crate) async fn build_streaming_overview(
     state: AppState,
     file_index: usize,
     expected_name: String,
 ) {
     use crate::audio::source::ChannelView;
-    use crate::canvas::colors::{dbfs_to_greyscale, magnitude_to_db};
-    use crate::dsp::depth_range::max_display_range_db;
-    use crate::dsp::spectrum_level::{auto_range_db, full_scale_db, noise_floor_dbfs_by};
-    use crate::types::PreviewImage;
+    use crate::dsp::overview_spectrogram::{
+        overview_column, overview_column_count, overview_hop, overview_image, OVERVIEW_FFT,
+    };
 
     // Pin to the file's stable id before any await: the index shifts if another
     // file is closed, and duplicate filenames (common in bat datasets) make a
     // name check ambiguous. Re-resolve the index from the id at each use.
-    let Some(expected_id) = state
-        .library
-        .files()
-        .get_untracked()
-        .get(file_index)
-        .map(|f| f.id)
-    else {
+    let Some((expected_id, streamed)) = state.library.files().with_untracked(|files| {
+        files
+            .get(file_index)
+            .map(|f| (f.id, !f.audio.source.is_fully_loaded()))
+    }) else {
         return;
     };
+    if streamed && crate::level_pass::takes_overview(state, expected_id) {
+        return;
+    }
 
     // Initial delay — let the UI settle after loading
     sleep_ms(500).await;
@@ -910,7 +912,7 @@ pub(crate) async fn build_streaming_overview(
 
     let source = &file.audio.source;
     let sample_rate = file.audio.sample_rate;
-    let total_samples = source.total_samples() as usize;
+    let total_samples = source.total_samples();
 
     // The same offset the main view removes. Loaders record the mono mix's
     // offset with the file, so this reads nothing for them.
@@ -922,17 +924,10 @@ pub(crate) async fn build_streaming_overview(
     .await
     .unwrap_or(0.0);
 
-    const FFT_SIZE: usize = 512;
-    const TARGET_COLS: usize = 1024;
-    const TARGET_HEIGHT: u32 = 256;
     const COLS_PER_BATCH: usize = 8;
 
-    let hop = (total_samples / TARGET_COLS).max(FFT_SIZE);
-    let n_cols = if total_samples >= FFT_SIZE {
-        (total_samples - FFT_SIZE) / hop + 1
-    } else {
-        0
-    };
+    let hop = overview_hop(total_samples);
+    let n_cols = overview_column_count(total_samples);
     if n_cols == 0 {
         state.log_debug(
             "rec",
@@ -944,13 +939,8 @@ pub(crate) async fn build_streaming_overview(
         return;
     }
 
-    let out_w = (n_cols as u32).min(TARGET_COLS as u32);
-    let freq_bins = FFT_SIZE / 2 + 1;
-    let out_h = (freq_bins as u32).min(TARGET_HEIGHT);
-
     // Accumulate magnitudes column by column
     let mut all_mags: Vec<Vec<f32>> = Vec::with_capacity(n_cols);
-    let mut global_max: f32 = 0.0;
 
     let mut col = 0;
     while col < n_cols {
@@ -972,39 +962,17 @@ pub(crate) async fn build_streaming_overview(
         // Process a batch of columns
         let batch_end = (col + COLS_PER_BATCH).min(n_cols);
         for c in col..batch_end {
-            let sample_start = c * hop;
-            let sample_end = (sample_start + FFT_SIZE).min(total_samples);
-            let read_len = sample_end - sample_start;
-            if read_len < FFT_SIZE {
-                break;
-            }
-
             // Loads the samples first when the file is streamed. A part that
             // cannot be loaded draws as silence.
-            let mut samples = crate::audio::streaming_source::read_region_ready(
+            let samples = crate::audio::streaming_source::read_region_ready(
                 source.as_ref(),
                 ChannelView::MonoMix,
-                sample_start as u64,
-                read_len,
+                (c * hop) as u64,
+                OVERVIEW_FFT,
             )
             .await
-            .unwrap_or_else(|| vec![0.0; read_len]);
-            crate::canvas::display_dc::subtract_dc(&mut samples, dc);
-            let cols = crate::dsp::fft::compute_stft_columns(
-                &samples,
-                sample_rate,
-                FFT_SIZE,
-                FFT_SIZE,
-                0,
-                1,
-            );
-            if let Some(column) = cols.into_iter().next() {
-                let col_max = column.magnitudes.iter().copied().fold(0.0f32, f32::max);
-                if col_max > global_max {
-                    global_max = col_max;
-                }
-                all_mags.push(column.magnitudes);
-            }
+            .unwrap_or_else(|| vec![0.0; OVERVIEW_FFT]);
+            all_mags.push(overview_column(&samples, dc, sample_rate));
         }
 
         col = batch_end;
@@ -1013,57 +981,19 @@ pub(crate) async fn build_streaming_overview(
         sleep_ms(20).await;
     }
 
-    if all_mags.is_empty() || global_max <= 0.0 {
+    // Mapped like the other previews and overviews: dBFS, down to the Auto
+    // range for its own noise floor and the file's bit depth.
+    let meta = &file.audio.metadata;
+    let Some(overview) = overview_image(&all_mags, n_cols, meta.bits_per_sample, meta.is_float)
+    else {
         state.log_debug(
             "rec",
             format!(
-                "overview aborted: cols={}, global_max={:.4} (streaming source reads empty?)",
+                "overview aborted: cols={}, all silent (streaming source reads empty?)",
                 all_mags.len(),
-                global_max,
             ),
         );
         return;
-    }
-
-    // Build the overview image, mapped like the other previews and overviews:
-    // dBFS, down to the Auto range for its own noise floor and the file's
-    // bit depth.
-    let src_w = all_mags.len();
-    let src_h = all_mags[0].len();
-    let full_scale = full_scale_db(FFT_SIZE);
-    let noise_floor = noise_floor_dbfs_by(src_w, src_h, |c, b| {
-        all_mags[c].get(b).copied().unwrap_or(0.0)
-    });
-    let meta = &file.audio.metadata;
-    let range = auto_range_db(
-        noise_floor,
-        max_display_range_db(meta.bits_per_sample, meta.is_float),
-    );
-    let mut pixels = vec![0u8; (out_w * out_h * 4) as usize];
-
-    for x in 0..out_w {
-        let src_col = (x as usize * src_w) / out_w as usize;
-        let mags = &all_mags[src_col.min(src_w - 1)];
-        for y in 0..out_h {
-            let src_bin = src_h - 1 - ((y as usize * src_h) / out_h as usize).min(src_h - 1);
-            let mag = if src_bin < mags.len() {
-                mags[src_bin]
-            } else {
-                0.0
-            };
-            let grey = dbfs_to_greyscale(magnitude_to_db(mag) - full_scale, range);
-            let idx = (y * out_w + x) as usize * 4;
-            pixels[idx] = grey;
-            pixels[idx + 1] = grey;
-            pixels[idx + 2] = grey;
-            pixels[idx + 3] = 255;
-        }
-    }
-
-    let overview = PreviewImage {
-        width: out_w,
-        height: out_h,
-        pixels: Arc::new(pixels),
     };
 
     // Update the file's overview image (re-resolve by id).
@@ -1083,12 +1013,12 @@ pub(crate) async fn build_streaming_overview(
         .update(|n| *n = n.wrapping_add(1));
     state.log_debug(
         "rec",
-        format!("overview built: {} cols for {}", src_w, expected_name),
+        format!("overview built: {} cols for {}", n_cols, expected_name),
     );
     log::info!(
         "Background overview complete for {} ({} columns)",
         expected_name,
-        src_w
+        n_cols
     );
 }
 

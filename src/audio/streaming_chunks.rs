@@ -29,15 +29,22 @@ pub trait ChunkDecoder {
 }
 
 thread_local! {
-    /// Chunks decoded by every chunked source since the page loaded. The
-    /// end-to-end tests read it to check that decoding stops once nothing
-    /// reads the file.
+    /// Chunks decoded by every chunked source, and chunks read by streamed
+    /// WAV files, since the page loaded. The end-to-end tests read it to
+    /// check that decoding stops once nothing reads the file, and how often
+    /// each chunk is read.
     static CHUNK_DECODES: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Chunks decoded by every chunked source so far.
+/// Chunks decoded by every chunked source and read by streamed WAV files so
+/// far.
 pub fn chunk_decode_count() -> u64 {
     CHUNK_DECODES.with(|c| c.get())
+}
+
+/// Count one chunk read by a streamed WAV file.
+pub(crate) fn count_wav_chunk_read() {
+    CHUNK_DECODES.with(|c| c.set(c.get() + 1));
 }
 
 /// A streamed file read through a [`ChunkDecoder`].

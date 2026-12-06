@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import fs from "fs";
-import { LOUD_AT, makeMarkedFile, openIn } from "./streamed_util";
+import { LOUD_AT, makeMarkedFile, markerHz, openIn } from "./streamed_util";
 
 /**
  * The Waveform overview of a streamed file (one over 512 MB once decoded;
@@ -10,6 +10,10 @@ import { LOUD_AT, makeMarkedFile, openIn } from "./streamed_util";
  *
  * Until 0.5.461 the overview drew the streamed file's first 30 s stretched
  * across the whole strip, so the loud second was not in it at all.
+ *
+ * The Spectrogram overview of a streamed file is computed from the samples
+ * the whole-file reading reads, so it fills in from the left as the file is
+ * read, and shows each second's tone at that second, up to the end.
  */
 
 type Wave = { fileId: number; draws: number; columns: ([number, number] | null)[] };
@@ -18,6 +22,7 @@ type Win = {
     currentFileId: number | null;
     duration: number;
     fullPeakDb: number | null;
+    overviewReady: boolean;
   };
 };
 
@@ -92,6 +97,51 @@ async function redrawnWhole(page: Page, draws: number): Promise<Wave> {
   return wave!;
 }
 
+/** Checks that the finished Spectrogram overview of the open file, read at
+ * `rate`, shows each second's tone in that second over the last 30 s of the
+ * file as made. `stretch` is the time the app shows per second of the file as
+ * made (0.1 after a ×10 time-expansion correction, which also multiplies the
+ * rate and the tones' frequencies by 10). */
+async function checkSpectrogramTones(page: Page, rate: number, what: string, stretch = 1) {
+  type Image = { width: number; height: number; pixels: Uint8Array };
+  const image = (await page.evaluate(() => {
+    const r = (window as unknown as { __oversample_overview_image: () => Image | null }).__oversample_overview_image();
+    return r && { width: r.width, height: r.height, pixels: Array.from(r.pixels) };
+  })) as { width: number; height: number; pixels: number[] } | null;
+  expect(image, `${what}: overview image`).not.toBeNull();
+  const { width, height, pixels } = image!;
+  const { duration } = await state(page);
+  // Pixel column x shows the spectrum of the 512 frames from column
+  // floor(x * columns / width) times the hop.
+  const total = Math.round(duration * rate);
+  const hop = Math.max(Math.floor(total / 1024), 512);
+  const columns = Math.floor((total - 512) / hop) + 1;
+  const bins = 257;
+  let checked = 0;
+  for (let x = 0; x < width; x++) {
+    // The second of the file as made.
+    const t = (Math.floor((x * columns) / width) * hop + 256) / rate / stretch;
+    // The last 30 s, away from the changes of tone between seconds.
+    if (t < duration / stretch - 30 || t % 1 < 0.1 || t % 1 > 0.9) continue;
+    let best = 0;
+    let bestRow = 0;
+    for (let y = 0; y < height; y++) {
+      const v = pixels[(y * width + x) * 4];
+      if (v > best) {
+        best = v;
+        bestRow = y;
+      }
+    }
+    const bin = bins - 1 - Math.min(Math.floor((bestRow * bins) / height), bins - 1);
+    const hz = ((bin * rate) / 512) * stretch;
+    // Neighbouring seconds' tones are 250 Hz apart; a bin is 187.5 Hz for
+    // the file as made at 96 kHz.
+    expect(Math.abs(hz - markerHz(t)), `${what}: column ${x} at ${t.toFixed(2)} s: ${hz} Hz`).toBeLessThan(125);
+    checked++;
+  }
+  expect(checked, `${what}: columns checked`).toBeGreaterThan(30);
+}
+
 const formats: [string, string, number, string[]][] = [
   ["WAV", "overview.wav", 96_000, ["-c:a", "pcm_s16le"]],
   ["FLAC", "overview.flac", 96_000, ["-c:a", "flac", "-sample_fmt", "s16"]],
@@ -143,6 +193,11 @@ for (const [label, name, rate, codec] of formats) {
         await field.press("Enter");
         await expect.poll(async () => (await state(page)).duration, { timeout: 10_000 }).toBeCloseTo(duration / 10, 1);
         checkLoudSecond(await redrawnWhole(page, draws), duration / 10, `${label} corrected ×10`, 1, 0.1);
+        // The Spectrogram overview is built again at the new rate.
+        await expect
+          .poll(async () => (await state(page)).overviewReady, { timeout: 60_000, intervals: [250] })
+          .toBe(true);
+        await checkSpectrogramTones(page, rate * 10, `${label} corrected ×10`, 0.1);
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -158,6 +213,42 @@ test("the overview of the same file held in memory has the loud second in the sa
     await openIn(page, file, null);
     const { duration } = await state(page);
     checkLoudSecond(await wholeWave(page), duration, "WAV in memory");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Spectrogram overview of a streamed file fills in from the left and shows the tone of each second", async ({ page }) => {
+  test.setTimeout(300_000);
+  const rate = 96_000;
+  const { dir, file } = makeMarkedFile("overview-spect.flac", 600, rate, 2, ["-c:a", "flac", "-sample_fmt", "s16"]);
+  type Read = { fileId: number; read: number } | null;
+  try {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    // The part drawn from the file as read, sampled while the file is read.
+    await page.evaluate(() => {
+      const w = window as unknown as { __reads: number[]; __oversample_test: () => { overviewSpectRead: Read } };
+      w.__reads = [];
+      setInterval(() => {
+        const r = w.__oversample_test().overviewSpectRead;
+        if (r) w.__reads.push(r.read);
+      }, 20);
+    });
+    await page.evaluate(() =>
+      (window as unknown as { __oversample_set_stream_threshold: (b: number) => void }).__oversample_set_stream_threshold(1),
+    );
+    await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(file);
+    // The overview's buttons appear once a file is open.
+    await page.getByTitle("Show spectrogram overview").click({ timeout: 60_000 });
+    await expect
+      .poll(async () => (await state(page)).overviewReady, { timeout: 180_000, intervals: [250] })
+      .toBe(true);
+    const reads: number[] = await page.evaluate(() => (window as unknown as { __reads: number[] }).__reads);
+    expect(reads.some((r) => r > 0 && r < 1), `parts drawn while reading: ${reads.slice(0, 40)}`).toBe(true);
+    for (let i = 1; i < reads.length; i++) expect(reads[i], "the part drawn only grows").toBeGreaterThanOrEqual(reads[i - 1]);
+
+    await checkSpectrogramTones(page, rate, "FLAC streamed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

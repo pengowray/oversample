@@ -528,12 +528,29 @@ pub fn install(state: AppState) {
                 _ => JsValue::NULL,
             },
         );
-        // Chunks decoded by streamed MP3, Ogg and FLAC files since the page
-        // loaded.
+        // Chunks decoded by streamed MP3, Ogg and FLAC files, and chunks
+        // read by streamed WAV files, since the page loaded.
         set(
             &o,
             "streamChunkDecodes",
             JsValue::from_f64(crate::audio::streaming_chunks::chunk_decode_count() as f64),
+        );
+        // The unfinished Spectrogram overview of a streamed file as last
+        // drawn: `{ fileId, read }`, `read` the part of its width (0 to 1)
+        // drawn from the part of the file read so far; null before one is
+        // drawn.
+        set(
+            &o,
+            "overviewSpectRead",
+            match crate::components::overview::drawn_spectrogram_read() {
+                Some((id, read)) => {
+                    let so = js_sys::Object::new();
+                    set(&so, "fileId", JsValue::from_f64(id as f64));
+                    set(&so, "read", JsValue::from_f64(read));
+                    so.into()
+                }
+                None => JsValue::NULL,
+            },
         );
         // The waveform overview as last drawn: `{ fileId, draws, columns }`,
         // with the number of times it has been drawn and one `[min, max]`
@@ -683,6 +700,9 @@ fn install_stream_gain(window: &web_sys::Window) {
 /// - `__oversample_tile_peak_hz(secs)`: the frequency (Hz) of the loudest bin
 ///   of the main view's computed spectrogram column at `secs`, or null when
 ///   that tile is not computed.
+/// - `__oversample_overview_image()`: the current file's whole-file
+///   Spectrogram overview image as `{ width, height, pixels }` (RGBA rows,
+///   top row the highest frequency), or null while it is not built.
 /// - `__oversample_capture_playback()` then `__oversample_playback_capture()`:
 ///   the first chunk playback makes after the call, as
 ///   `{ pos, rate, channel, samples }` (`pos` is the first frame it plays;
@@ -769,6 +789,27 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         .unwrap_or(JsValue::NULL)
     }) as Box<dyn Fn(f64) -> JsValue>);
     put("__oversample_tile_peak_hz", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move || -> JsValue {
+        let image = state.library.files().with_untracked(|files| {
+            let idx = state.library.current_index().get_untracked()?;
+            files.get(idx)?.overview_image.clone()
+        });
+        let Some(image) = image else {
+            return JsValue::NULL;
+        };
+        let o = js_sys::Object::new();
+        set(&o, "width", JsValue::from_f64(f64::from(image.width)));
+        set(&o, "height", JsValue::from_f64(f64::from(image.height)));
+        set(
+            &o,
+            "pixels",
+            js_sys::Uint8Array::from(image.pixels.as_slice()).into(),
+        );
+        o.into()
+    }) as Box<dyn Fn() -> JsValue>);
+    put("__oversample_overview_image", cb.as_ref());
     cb.forget();
 
     let cb = Closure::wrap(Box::new(move || {
