@@ -16,6 +16,10 @@ fn clamp_last_tile(first_tile: usize, last_tile: usize, tile_count: usize) -> Op
     (last >= first_tile).then_some(last)
 }
 
+/// Tiles past the edge of the view that are asked for while it scrolls
+/// toward them (see `schedule_normal_tiles`).
+const SCROLL_LOOKAHEAD_TILES: usize = 2;
+
 fn visible_tile_order(first_tile: usize, last_tile: usize, center_tile: usize) -> Vec<usize> {
     if first_tile > last_tile {
         return Vec::new();
@@ -176,6 +180,37 @@ pub fn schedule_normal_tiles(
                     tile_cache::schedule_tile_on_demand(state, file_idx, t);
                 }
                 any_missing = true;
+            }
+        }
+    }
+
+    // While the view scrolls, the tiles just past the edge it is moving
+    // toward are asked for too, so they are ready when they come into view.
+    // A tile is computed in slices over several frames (`tile_work`), and the
+    // background preload stops when the cache is nearly full. Not at the
+    // levels coarser than the baseline: their tiles are computed from 4 or
+    // 16 baseline tiles' worth of columns, and a tile being computed keeps
+    // the turn until it is done, so the tiles in view would wait for them.
+    let scroll_dir = if ideal_lod >= tile_cache::LOD_BASELINE {
+        crate::canvas::tile_work::scroll_direction()
+    } else {
+        None
+    };
+    if let Some(dir) = scroll_dir {
+        for k in 1..=SCROLL_LOOKAHEAD_TILES {
+            let t = if dir > 0 {
+                last_tile + k
+            } else {
+                match first_tile.checked_sub(k) {
+                    Some(t) => t,
+                    None => break,
+                }
+            };
+            if t >= tile_count {
+                break;
+            }
+            if tile_cache::get_tile(file_idx, ideal_lod, t).is_none() {
+                tile_cache::schedule_tile_lod(state, file_idx, ideal_lod, t);
             }
         }
     }

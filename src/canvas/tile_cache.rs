@@ -36,10 +36,12 @@
 use crate::audio::streaming_source;
 use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::spectrogram_renderer::{self, FlowAlgo, PreRendered};
+use crate::canvas::tile_work;
 use crate::dsp::fft::{
     centre_lead, centre_lead_resampled, display_column_count, display_frames_len,
     display_frames_len_resampled, ColumnFrames, DelayedRead,
 };
+use crate::dsp::two_size::Advance;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, PlaybackMode};
 use crate::viewport;
@@ -91,6 +93,11 @@ fn preload_max_distance(fft_size: usize, view_tiles: f64) -> usize {
     let screens_cap = PRELOAD_SCREENS_MAX_BYTES / tile_bytes / 2;
     by_bytes.max(by_screens.min(screens_cap))
 }
+
+/// Most magnitude tiles in flight at once (tiles in view included) for the
+/// background preload and prefetch to add more. The rest of
+/// [`MAX_CONCURRENT_SPAWNS`] is left for tiles that come into view.
+const PRELOAD_MAX_IN_FLIGHT: usize = 4;
 
 /// Maximum time (ms) a tile can be in-flight before being considered stuck.
 pub(crate) const IN_FLIGHT_TIMEOUT_MS: f64 = 10_000.0;
@@ -401,6 +408,12 @@ pub(crate) fn at_spawn_limit() -> bool {
     let reson = RESONATOR_IN_FLIGHT
         .with(|s| in_flight_active_count(&s.borrow(), now, IN_FLIGHT_TIMEOUT_MS));
     mag + flow + reassign + chroma + reson >= MAX_CONCURRENT_SPAWNS
+}
+
+/// Magnitude tiles in flight (scheduled and not yet done).
+fn magnitude_in_flight() -> usize {
+    IN_FLIGHT
+        .with(|f| in_flight_active_count(&f.borrow(), js_sys::Date::now(), IN_FLIGHT_TIMEOUT_MS))
 }
 
 pub(crate) fn has_active_in_flight<K: Eq + std::hash::Hash>(
@@ -750,6 +763,120 @@ fn magnitude_request_still_active(key: &TileKey) -> bool {
     magnitude_ctx().request_still_active(key)
 }
 
+/// True while magnitude tile `key` is still being asked for.
+pub(crate) fn magnitude_request_active(key: &TileKey) -> bool {
+    magnitude_request_still_active(key)
+}
+
+/// After a pause in a magnitude tile's computation: true while the tile is
+/// still wanted (its request is in flight and no clear has happened since
+/// generation `gen`). Renews the request's start time, so a tile that waits
+/// long for its turn is not taken for stuck and scheduled a second time.
+fn tile_still_wanted(key: &TileKey, gen: u64) -> bool {
+    if CACHE_GENERATION.with(|g| *g.borrow()) != gen {
+        return false;
+    }
+    IN_FLIGHT.with(|s| {
+        let mut s = s.borrow_mut();
+        if has_active_in_flight(&mut s, key) {
+            s.insert(*key, js_sys::Date::now());
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// How long a magnitude tile outside the view waits at most before the
+/// views are told it is ready (ms).
+const OFF_VIEW_NOTIFY_MS: i32 = 250;
+
+thread_local! {
+    /// True while a notice for tiles outside the view is waiting.
+    static OFF_VIEW_NOTIFY_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tells the views that magnitude tile `key` is in the cache. A tile in
+/// view (`tile_work::tile_in_view`) is drawn on the next frame. Tiles
+/// outside it, mostly from the background preload, are announced together
+/// at most every [`OFF_VIEW_NOTIFY_MS`]: each notice redraws the
+/// spectrogram, which takes several ms at large FFT sizes, and the tiles
+/// are now finished one at a time.
+fn notify_tile_ready(state: AppState, key: &TileKey) {
+    let bump = move || {
+        state
+            .viewmode
+            .tile_ready_signal()
+            .update(|n| *n = n.wrapping_add(1));
+    };
+    if tile_work::tile_in_view(key) {
+        bump();
+        return;
+    }
+    if OFF_VIEW_NOTIFY_PENDING.with(|p| p.replace(true)) {
+        return;
+    }
+    let cb = Closure::once(move || {
+        OFF_VIEW_NOTIFY_PENDING.with(|p| p.set(false));
+        bump();
+    });
+    let scheduled = web_sys::window().is_some_and(|w| {
+        w.set_timeout_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(),
+            OFF_VIEW_NOTIFY_MS,
+        )
+        .is_ok()
+    });
+    if scheduled {
+        cb.forget();
+    } else {
+        OFF_VIEW_NOTIFY_PENDING.with(|p| p.set(false));
+        bump();
+    }
+}
+
+/// A magnitude tile's image from `step`, which gives its columns one step
+/// at a time, pausing between steps for the browser (`tile_work`). `width` is
+/// the number of columns `step` gives. Columns are also added to `keep` when
+/// given. `None` when the tile stops being wanted on the way.
+async fn build_tile_sliced(
+    turn: &mut tile_work::Turn,
+    key: &TileKey,
+    gen: u64,
+    width: usize,
+    mut step: impl FnMut() -> Advance,
+    mut keep: Option<&mut Vec<crate::types::SpectrogramColumn>>,
+) -> Option<PreRendered> {
+    let mut tile = spectrogram_renderer::DbTileBuilder::new(width);
+    loop {
+        if !tile_still_wanted(key, gen) {
+            return None;
+        }
+        match step() {
+            Advance::Column(col) => {
+                tile.push(&col);
+                if let Some(k) = keep.as_mut() {
+                    k.push(col);
+                }
+            }
+            Advance::Working => {}
+            Advance::Done => break,
+        }
+        turn.pause().await;
+    }
+    Some(tile.finish())
+}
+
+/// The steps of an iterator of columns, one column per step.
+fn column_steps(
+    mut cols: impl Iterator<Item = crate::types::SpectrogramColumn>,
+) -> impl FnMut() -> Advance {
+    move || match cols.next() {
+        Some(c) => Advance::Column(c),
+        None => Advance::Done,
+    }
+}
+
 fn flow_request_still_active(key: &TileKey) -> bool {
     flow_ctx().request_still_active(key)
 }
@@ -851,7 +978,8 @@ fn hand_two_size_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: us
 /// windows per column, joined (`fft::ColumnFrames`), so the whole column is
 /// looked at.
 pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
-    use crate::dsp::two_size::{compute_two_size_columns, short_size_for_hop};
+    use crate::dsp::two_size::short_size_for_hop;
+    use oversample_core::dsp::column_pool::PoolAcc;
 
     let key = TileKey {
         file_idx,
@@ -1058,6 +1186,11 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             return;
         };
+        // One tile is computed at a time, in slices (`tile_work`).
+        let mut turn = tile_work::take_turn(key).await;
+        if !tile_still_wanted(&key, gen) {
+            return;
+        }
         // The offset comes off what was read, before the zeros around it.
         display_dc::subtract_dc(&mut raw_samples, dc);
         let buffer = plan.assemble(&raw_samples);
@@ -1082,12 +1215,16 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         // at baseline resolution (or finer, for a window no longer than the
         // baseline hop) and join each group of columns so a short call stays
         // visible and the background keeps its level. Plain FFT joins all of
-        // a column's frames in one group (`fft::ColumnFrames`).
-        let cols = if !two_size {
-            frames.columns(&samples, effective_rate, 0, TILE_COLS)
+        // a column's frames in one group (`fft::ColumnFrames`); "Dual FFT"
+        // joins each group of `oversample` columns as they are made, by the
+        // rule of `column_pool::pool_columns`.
+        let rendered = if !two_size {
+            let cols = frames.columns_iter(&samples, effective_rate, 0, TILE_COLS);
+            let width = cols.remaining();
+            build_tile_sliced(&mut turn, &key, gen, width, column_steps(cols), None).await
         } else if coarse {
             let oversample = config_hop / BASELINE_HOP;
-            let dense_cols = compute_two_size_columns(
+            let mut dense = crate::dsp::two_size::TwoSizeColumns::new(
                 &samples,
                 effective_rate,
                 baseline_dec_hop,
@@ -1095,31 +1232,60 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
                 two_pre_cols,
                 TILE_COLS * oversample,
             );
-            oversample_core::dsp::column_pool::pool_columns(&dense_cols, oversample)
+            let width = dense.remaining().div_ceil(oversample);
+            let mut acc = None::<oversample_core::dsp::column_pool::PoolAcc>;
+            let mut group = (0usize, 0.0f64);
+            let step = move || match dense.advance() {
+                Advance::Column(c) => {
+                    let acc = acc.get_or_insert_with(|| PoolAcc::new(c.magnitudes.len()));
+                    if group.0 == 0 {
+                        group.1 = c.time_offset;
+                    }
+                    acc.add(&c.magnitudes);
+                    group.0 += 1;
+                    if group.0 < oversample {
+                        return Advance::Working;
+                    }
+                    group.0 = 0;
+                    Advance::Column(crate::types::SpectrogramColumn {
+                        magnitudes: acc.finish(),
+                        time_offset: group.1,
+                    })
+                }
+                Advance::Working => Advance::Working,
+                Advance::Done => match acc.as_mut() {
+                    // A shorter last group (the end of the recording).
+                    Some(acc) if group.0 > 0 => {
+                        group.0 = 0;
+                        Advance::Column(crate::types::SpectrogramColumn {
+                            magnitudes: acc.finish(),
+                            time_offset: group.1,
+                        })
+                    }
+                    _ => Advance::Done,
+                },
+            };
+            build_tile_sliced(&mut turn, &key, gen, width, step, None).await
         } else {
-            compute_two_size_columns(
+            let mut cols = crate::dsp::two_size::TwoSizeColumns::new(
                 &samples,
                 effective_rate,
                 tile_dec_hop,
                 two_short,
                 two_pre_cols,
                 TILE_COLS,
-            )
+            );
+            let width = cols.remaining();
+            build_tile_sliced(&mut turn, &key, gen, width, move || cols.advance(), None).await
+        };
+        drop(turn);
+        let Some(rendered) = rendered else {
+            // No longer wanted: cancelled, or the cache was cleared.
+            return;
         };
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
 
-        // Discard result if the cache was cleared while we were computing
-        // (e.g. user toggled xform mode — these tiles are stale)
-        let current_gen = CACHE_GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
-            state
-                .viewmode
-                .tile_ready_signal()
-                .update(|n| *n = n.wrapping_add(1));
-            return;
-        }
-
-        if cols.is_empty() {
+        if rendered.width == 0 {
             // Still bump the signal so the render effect re-evaluates
             // (e.g. to schedule tiles at clamped positions after fast scrolling)
             state
@@ -1129,12 +1295,8 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             return;
         }
 
-        let rendered = spectrogram_renderer::pre_render_columns(&cols);
         CACHE.with(|c| c.borrow_mut().insert(file_idx, lod, tile_idx, rendered));
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
+        notify_tile_ready(state, &key);
     });
 }
 
@@ -1202,28 +1364,34 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
             return;
         }
 
-        let rendered =
-            spectrogram_renderer::pre_render_columns(&file.spectrogram.columns[col_start..col_end]);
-
-        let current_gen = CACHE_GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
-            IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
+        // One tile is made at a time, in slices (`tile_work`).
+        let mut turn = tile_work::take_turn(key).await;
+        let columns = file.spectrogram.columns.clone();
+        let rendered = build_tile_sliced(
+            &mut turn,
+            &key,
+            gen,
+            col_end - col_start,
+            column_steps(columns[col_start..col_end].iter().cloned()),
+            None,
+        )
+        .await;
+        drop(turn);
+        let Some(rendered) = rendered else {
+            // No longer wanted: cancelled, or the cache was cleared.
             state
                 .viewmode
                 .tile_ready_signal()
                 .update(|n| *n = n.wrapping_add(1));
             return;
-        }
+        };
 
         CACHE.with(|c| {
             c.borrow_mut()
                 .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
         });
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
+        notify_tile_ready(state, &key);
     });
 }
 
@@ -1437,33 +1605,66 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
         let col_start = tile_idx * TILE_COLS;
         let col_end = col_start + TILE_COLS;
 
-        let rendered =
-            spectral_store::with_columns(file_idx, col_start, col_end, |cols, _max_mag| {
-                spectrogram_renderer::pre_render_columns(cols)
-            });
+        // One tile is made at a time, in slices (`tile_work`). The store
+        // must hold every column of the tile, as it did when this was
+        // scheduled; a column gone on the way leaves the tile unmade.
+        let width =
+            spectral_store::with_columns(file_idx, col_start, col_end, |cols, _| cols.len());
+        let rendered = match width {
+            Some(width) => {
+                let mut turn = tile_work::take_turn(key).await;
+                let mut next = col_start;
+                let mut missing = false;
+                let step = || {
+                    if next >= col_start + width {
+                        return Advance::Done;
+                    }
+                    let col = spectral_store::with_columns(file_idx, next, next + 1, |cols, _| {
+                        cols.first().map(|c| (*c).clone())
+                    })
+                    .flatten();
+                    next += 1;
+                    match col {
+                        Some(c) => Advance::Column(c),
+                        None => {
+                            missing = true;
+                            Advance::Done
+                        }
+                    }
+                };
+                let tile = build_tile_sliced(&mut turn, &key, gen, width, step, None).await;
+                match tile {
+                    Some(_) if missing => None,
+                    Some(t) => Some(t),
+                    None => {
+                        // No longer wanted: cancelled, or the cache was cleared.
+                        state
+                            .viewmode
+                            .tile_ready_signal()
+                            .update(|n| *n = n.wrapping_add(1));
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
 
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-
-        let current_gen = CACHE_GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
-            state
-                .viewmode
-                .tile_ready_signal()
-                .update(|n| *n = n.wrapping_add(1));
-            return;
-        }
 
         if let Some(rendered) = rendered {
             CACHE.with(|c| {
                 c.borrow_mut()
                     .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
             });
+            notify_tile_ready(state, &key);
+        } else {
+            // Bump the signal so the render effect retries when the store
+            // had no data.
+            state
+                .viewmode
+                .tile_ready_signal()
+                .update(|n| *n = n.wrapping_add(1));
         }
-        // Always bump signal so render effect retries even if store had no data
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
     });
 }
 
@@ -1569,8 +1770,11 @@ pub fn schedule_prefetch_tiles(
     }
 
     for t in tiles {
-        // Always schedule magnitude tiles (base layer / fallback)
-        schedule_tile_lod(state, file_idx, lod, t);
+        // Magnitude tiles (base layer / fallback), leaving room in the task
+        // limit for the tiles in view (see `PRELOAD_MAX_IN_FLIGHT`).
+        if magnitude_in_flight() < PRELOAD_MAX_IN_FLIGHT {
+            schedule_tile_lod(state, file_idx, lod, t);
+        }
 
         if let Some(algo) = flow_algo {
             schedule_flow_tile(state, file_idx, lod, t, algo);
@@ -1705,7 +1909,25 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
         // too are without the offset.
         display_dc::subtract_dc(&mut raw, dc);
         let samples = plan.extract(&plan.assemble(&raw));
-        let cols = frames.columns(&samples, audio.sample_rate, 0, TILE_COLS);
+        // One tile is computed at a time, in slices (`tile_work`).
+        let mut turn = tile_work::take_turn(key).await;
+        let it = frames.columns_iter(&samples, audio.sample_rate, 0, TILE_COLS);
+        let width = it.remaining();
+        let mut cols = Vec::with_capacity(width);
+        let rendered = build_tile_sliced(
+            &mut turn,
+            &key,
+            gen,
+            width,
+            column_steps(it),
+            Some(&mut cols),
+        )
+        .await;
+        drop(turn);
+        let Some(rendered) = rendered else {
+            // No longer wanted: cancelled, or the cache was cleared.
+            return;
+        };
         if cols.is_empty() {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             // Bump signal so render effect retries (e.g. after fast scroll clamping)
@@ -1718,27 +1940,12 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
 
         spectral_store::insert_columns(file_idx, col_start, &cols);
 
-        let rendered = spectrogram_renderer::pre_render_columns(&cols);
-
-        let current_gen = CACHE_GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
-            IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            state
-                .viewmode
-                .tile_ready_signal()
-                .update(|n| *n = n.wrapping_add(1));
-            return;
-        }
-
         CACHE.with(|c| {
             c.borrow_mut()
                 .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
         });
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
+        notify_tile_ready(state, &key);
     });
 }
 
@@ -2573,16 +2780,23 @@ fn run_preload_batch(state: AppState, generation: u32) {
             return None;
         }
 
+        // Tiles are computed one at a time (`tile_work`), so a few waiting
+        // are enough, and the rest of the task limit stays free for the
+        // tiles in view.
+        let mut room = PRELOAD_MAX_IN_FLIGHT.saturating_sub(magnitude_in_flight());
         let mut tiles_to_schedule = Vec::new();
-        let batch_size = 4;
 
-        while tiles_to_schedule.len() < batch_size {
+        // `next_distance` moves past a distance only once each of its tiles
+        // is cached, being computed, or scheduled here, so a tile is not
+        // skipped while the task limit is reached.
+        while room > 0 && !at_spawn_limit() {
             if s.next_distance > s.max_tiles.min(s.max_distance) {
-                return None; // all distances covered
+                if tiles_to_schedule.is_empty() {
+                    return None; // all distances covered
+                }
+                break;
             }
-
             let dist = s.next_distance;
-            s.next_distance += 1;
 
             // Expand outward from center
             let candidates = if dist == 0 {
@@ -2600,28 +2814,36 @@ fn run_preload_batch(state: AppState, generation: u32) {
                 v
             };
 
+            let mut done = true;
             for t in candidates {
                 let key = TileKey {
                     file_idx: s.file_idx,
                     lod: s.lod,
                     tile_idx: t,
                 };
-                if CACHE.with(|c| c.borrow().contains_key(&key)) {
-                    continue; // already cached
+                if CACHE.with(|c| c.borrow().contains_key(&key))
+                    || magnitude_request_still_active(&key)
+                    || tiles_to_schedule.contains(&key)
+                {
+                    continue;
+                }
+                if room == 0 {
+                    done = false;
+                    break;
                 }
                 tiles_to_schedule.push(key);
+                room -= 1;
             }
+            if !done {
+                break;
+            }
+            s.next_distance += 1;
         }
 
         Some(tiles_to_schedule)
     });
 
     if let Some(tiles) = batch {
-        if tiles.is_empty() {
-            // All tiles in this batch were already cached; keep going
-            schedule_preload_batch(state, generation);
-            return;
-        }
         for &k in &tiles {
             schedule_tile_lod(state, k.file_idx, k.lod, k.tile_idx);
         }

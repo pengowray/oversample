@@ -237,79 +237,195 @@ impl ColumnFrames {
         col_start: usize,
         col_count: usize,
     ) -> Vec<SpectrogramColumn> {
-        let per = self.per_column();
-        if per <= 1 {
-            return compute_stft_columns(
-                samples,
-                sample_rate,
-                self.window,
-                self.hop,
-                col_start,
-                col_count,
-            );
-        }
-        let frames = stft_column_count(samples.len(), self.window, self.step);
-        let cols = col_start..col_start.saturating_add(col_count);
+        self.columns_iter(samples, sample_rate, col_start, col_count)
+            .collect()
+    }
+
+    /// The columns of [`ColumnFrames::columns`], computed one at a time as
+    /// they are taken, so a caller can stop between columns and go on later.
+    pub fn columns_iter<'a>(
+        &self,
+        samples: &'a [f32],
+        sample_rate: u32,
+        col_start: usize,
+        col_count: usize,
+    ) -> FrameColumns<impl FnMut(usize, &mut [f32]) + 'a> {
         let step = self.step;
-        joined_frames(
+        FrameColumns::new(
             self.window,
             step,
-            per,
-            cols,
-            frames,
+            self.per_column().max(1),
+            col_start..col_start.saturating_add(col_count),
+            stft_column_count(samples.len(), self.window, step),
             sample_rate,
-            |k, frame| frame.copy_from_slice(&samples[k * step..k * step + frame.len()]),
+            move |k, frame: &mut [f32]| {
+                frame.copy_from_slice(&samples[k * step..k * step + frame.len()])
+            },
         )
     }
 }
 
-/// Columns `cols` made of `per` frames each, frames `0 .. frames` existing:
-/// `fill(k, frame)` puts frame `k`'s samples (`fft_size` of them) in
-/// `frame`. Each column joins the frames of it that exist, and the columns
+/// Columns made of `per` frames each, computed one at a time by
+/// [`Iterator::next`]. Frames `0 .. frames` exist: `fill(k, frame)` puts
+/// frame `k`'s samples (`fft_size` of them) in `frame`. Each column joins the
+/// frames of it that exist (one frame is the column itself), and the columns
 /// stop at the last frame. `time_offset` is the column's first frame's
 /// start, `k * step / sample_rate`.
-fn joined_frames(
-    fft_size: usize,
+pub struct FrameColumns<F> {
+    fill: F,
     step: usize,
     per: usize,
-    cols: std::ops::Range<usize>,
     frames: usize,
+    next: usize,
+    end: usize,
     sample_rate: u32,
-    mut fill: impl FnMut(usize, &mut [f32]),
-) -> Vec<SpectrogramColumn> {
-    let end = cols.end.min(frames.div_ceil(per));
-    if cols.start >= end {
-        return vec![];
-    }
-    let fft = plan_fft_forward(fft_size);
-    let window = hann_window(fft_size);
-    let mut input = fft.make_input_vec();
-    let mut spectrum = fft.make_output_vec();
-    let mut scratch = fft.make_scratch_vec();
-    let mut frame = vec![0.0f32; fft_size];
-    let mut mags = vec![0.0f32; spectrum.len()];
-    let mut acc = super::column_pool::PoolAcc::new(spectrum.len());
-    let mut out = Vec::with_capacity(end - cols.start);
-    for c in cols.start..end {
-        let first = c * per;
-        for k in first..(first + per).min(frames) {
-            fill(k, &mut frame);
-            for (inp, (&s, &w)) in input.iter_mut().zip(frame.iter().zip(window.iter())) {
-                *inp = s * w;
-            }
-            fft.process_with_scratch(&mut input, &mut spectrum, &mut scratch)
-                .expect("FFT failed");
-            for (m, s) in mags.iter_mut().zip(&spectrum) {
-                *m = s.norm();
-            }
-            acc.add(&mags);
+    fft: Arc<dyn realfft::RealToComplex<f32>>,
+    window: Vec<f32>,
+    input: Vec<f32>,
+    spectrum: Vec<realfft::num_complex::Complex<f32>>,
+    scratch: Vec<realfft::num_complex::Complex<f32>>,
+    frame: Vec<f32>,
+    mags: Vec<f32>,
+    acc: super::column_pool::PoolAcc,
+}
+
+impl<F: FnMut(usize, &mut [f32])> FrameColumns<F> {
+    fn new(
+        fft_size: usize,
+        step: usize,
+        per: usize,
+        cols: std::ops::Range<usize>,
+        frames: usize,
+        sample_rate: u32,
+        fill: F,
+    ) -> Self {
+        let end = cols.end.min(frames.div_ceil(per.max(1)));
+        let size = fft_size.max(2);
+        let fft = plan_fft_forward(size);
+        let spectrum = fft.make_output_vec();
+        let n_bins = spectrum.len();
+        FrameColumns {
+            fill,
+            step,
+            per: per.max(1),
+            frames,
+            next: cols.start,
+            end,
+            sample_rate,
+            window: hann_window(size),
+            input: fft.make_input_vec(),
+            scratch: fft.make_scratch_vec(),
+            spectrum,
+            fft,
+            frame: vec![0.0f32; size],
+            mags: vec![0.0f32; n_bins],
+            acc: super::column_pool::PoolAcc::new(if per > 1 { n_bins } else { 0 }),
         }
-        out.push(SpectrogramColumn {
-            magnitudes: acc.finish(),
-            time_offset: (first * step) as f64 / sample_rate as f64,
-        });
     }
-    out
+
+    /// Columns still to come.
+    pub fn remaining(&self) -> usize {
+        self.end.saturating_sub(self.next)
+    }
+
+    /// The magnitudes of frame `k` in `self.mags`.
+    fn frame_magnitudes(&mut self, k: usize) {
+        (self.fill)(k, &mut self.frame);
+        for (inp, (&s, &w)) in self
+            .input
+            .iter_mut()
+            .zip(self.frame.iter().zip(self.window.iter()))
+        {
+            *inp = s * w;
+        }
+        self.fft
+            .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
+            .expect("FFT failed");
+        for (m, s) in self.mags.iter_mut().zip(&self.spectrum) {
+            *m = norm(*s);
+        }
+    }
+}
+
+/// `c.norm()`. On wasm32 that calls libm's `hypotf`, which is not inlined
+/// and is 4 to 5 times slower than the arithmetic around it, so this is the
+/// same function written out (libm 0.2, `hypotf`), with the same result.
+/// Other targets call their own `hypotf`, as before.
+#[inline]
+pub fn norm(c: realfft::num_complex::Complex<f32>) -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        hypotf(c.re, c.im)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        c.norm()
+    }
+}
+
+/// libm's `hypotf` (musl's): the sum of squares in f64, rounded to f32,
+/// then a correctly rounded square root, with scaling for very large and
+/// very small values.
+#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn hypotf(x: f32, y: f32) -> f32 {
+    let x1p90 = f32::from_bits(0x6c80_0000);
+    let x1p_90 = f32::from_bits(0x1280_0000);
+    let mut uxi = x.to_bits() & 0x7fff_ffff;
+    let mut uyi = y.to_bits() & 0x7fff_ffff;
+    if uxi < uyi {
+        std::mem::swap(&mut uxi, &mut uyi);
+    }
+    let mut x = f32::from_bits(uxi);
+    let mut y = f32::from_bits(uyi);
+    if uyi == 0xff << 23 {
+        return y;
+    }
+    if uxi >= 0xff << 23 || uyi == 0 || uxi - uyi >= 25 << 23 {
+        return x + y;
+    }
+    let mut z = 1.0f32;
+    if uxi >= (0x7f + 60) << 23 {
+        z = x1p90;
+        x *= x1p_90;
+        y *= x1p_90;
+    } else if uyi < (0x7f - 60) << 23 {
+        z = x1p_90;
+        x *= x1p90;
+        y *= x1p90;
+    }
+    z * ((x as f64 * x as f64 + y as f64 * y as f64) as f32).sqrt()
+}
+
+impl<F: FnMut(usize, &mut [f32])> Iterator for FrameColumns<F> {
+    type Item = SpectrogramColumn;
+
+    fn next(&mut self) -> Option<SpectrogramColumn> {
+        if self.next >= self.end {
+            return None;
+        }
+        let c = self.next;
+        self.next += 1;
+        let first = c * self.per;
+        let magnitudes = if self.per == 1 {
+            self.frame_magnitudes(first);
+            self.mags.clone()
+        } else {
+            for k in first..(first + self.per).min(self.frames) {
+                self.frame_magnitudes(k);
+                self.acc.add(&self.mags);
+            }
+            self.acc.finish()
+        };
+        Some(SpectrogramColumn {
+            magnitudes,
+            time_offset: (first * self.step) as f64 / self.sample_rate as f64,
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining(), Some(self.remaining()))
+    }
 }
 
 /// Samples `start .. start + len` of `samples` delayed by `lead` and cut to
@@ -452,15 +568,16 @@ pub fn compute_centred_stft_columns(
     let frames = ColumnFrames::new(fft_size, hop_size);
     if frames.per_column() > 1 {
         let (step, lead) = (frames.step, frames.lead(1));
-        return joined_frames(
+        return FrameColumns::new(
             fft_size,
             step,
             frames.per_column(),
             col_start..col_start.saturating_add(col_count),
             display_column_count(samples.len(), step),
             sample_rate,
-            |k, frame| fill_frame(samples, (k * step) as isize - lead, frame),
-        );
+            |k, frame: &mut [f32]| fill_frame(samples, (k * step) as isize - lead, frame),
+        )
+        .collect();
     }
     let total_cols = display_column_count(samples.len(), hop_size);
     let col_end = col_start.saturating_add(col_count).min(total_cols);
@@ -893,6 +1010,51 @@ mod tests {
     use super::*;
     use crate::audio::source::InMemorySource;
     use crate::types::{AudioData, AudioFormat, FileMetadata};
+
+    /// The written-out `hypotf` gives libm's result bit for bit, ordinary
+    /// values and the scaled, zero, infinite and NaN cases alike.
+    #[test]
+    fn hypotf_matches_libm() {
+        let mut s: u32 = 12345;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            s
+        };
+        let special = [
+            0.0f32,
+            -0.0,
+            1e-45,
+            1e-30,
+            1e-19,
+            3.0,
+            1e19,
+            1e30,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        let mut check = |x: f32, y: f32| {
+            let (a, b) = (hypotf(x, y), libm::hypotf(x, y));
+            assert!(
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                "{x} {y}: {a} vs {b}"
+            );
+        };
+        for &x in &special {
+            for &y in &special {
+                check(x, y);
+            }
+        }
+        for _ in 0..2_000_000 {
+            // Any bit pattern, and values of similar size.
+            let x = f32::from_bits(next());
+            check(x, f32::from_bits(next()));
+            check(x, x * (next() as f32 / u32::MAX as f32));
+        }
+    }
 
     fn test_audio(samples: Vec<f32>, sample_rate: u32) -> AudioData {
         let samples = Arc::new(samples);

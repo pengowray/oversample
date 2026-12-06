@@ -1006,6 +1006,15 @@ pub fn Spectrogram() -> impl IntoView {
                             display_w as f64,
                         );
                     } else {
+                        // Tile work is sliced more finely while the view
+                        // moves, and the tiles in view are computed first.
+                        crate::canvas::tile_work::note_view(
+                            file_idx_val,
+                            crate::canvas::tile_cache::select_lod(zoom),
+                            scroll_col,
+                            scroll_col + display_w as f64 / zoom.max(1e-9),
+                            is_playing,
+                        );
                         crate::canvas::tile_scheduler::schedule_normal_tiles(
                             state,
                             file_idx_val,

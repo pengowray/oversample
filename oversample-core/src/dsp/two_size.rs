@@ -559,113 +559,277 @@ pub fn compute_two_size_columns(
     col_start: usize,
     col_count: usize,
 ) -> Vec<SpectrogramColumn> {
-    let hop = hop.max(1);
-    let short = usable_short(short);
-    let total = total_columns(samples.len(), hop);
-    let end = (col_start + col_count).min(total);
-    if col_start >= end {
-        return vec![];
-    }
-    if short < WIDE_SHORT {
-        return compute_zoomed(samples, sample_rate, hop, short, col_start, end, |_| {});
-    }
-    let span = click_span_cols(short, hop);
-    let half_t = span / 2;
-    let half_f = CLICK_SPAN_ROWS / 2;
-    // Columns kept in memory at once: the time mean plus one on each side.
-    let ring_len = span + 3;
-    // Columns computed: the requested ones plus the time mean's reach.
-    let k0 = col_start.saturating_sub(half_t);
-    let k1 = (end + half_t).min(total);
+    TwoSizeColumns::new(samples, sample_rate, hop, short, col_start, col_count).collect()
+}
 
-    let mut tr = Transforms::new(hop, short);
-    let n_bins = tr.n_bins();
-    // Power of the short size on its own bins, brightest sub-frame kept.
-    let mut short_bins = vec![0.0f32; n_bins];
-    let rows_per_bin = tr.rows_per_bin();
-    let interp = tr.interp();
+/// The columns of [`compute_two_size_columns`], computed a little at a time
+/// by [`TwoSizeColumns::advance`], so a caller can stop between steps (to let
+/// the browser draw) and go on later. The [`Iterator`] gives the same
+/// columns.
+pub struct TwoSizeColumns<'a> {
+    state: TwoSizeState<'a>,
+}
 
-    let mut compute = |k: usize, f: &mut Frame| {
-        let pos = k * hop;
-        let frame = &samples[pos..pos + LONG];
-        tr.long(frame, &mut f.pb);
-        tr.short(frame, &mut short_bins);
+enum TwoSizeState<'a> {
+    Empty,
+    Wide(Box<Wide<'a>>),
+    Zoomed(Box<Zoomed<'a>>),
+}
+
+/// What one [`TwoSizeColumns::advance`] did.
+pub enum Advance {
+    /// The next column.
+    Column(SpectrogramColumn),
+    /// Work towards the next column, which is not done yet.
+    Working,
+    /// There are no more columns.
+    Done,
+}
+
+impl<'a> TwoSizeColumns<'a> {
+    /// Columns `col_start .. col_start + col_count` of `samples` (see
+    /// [`compute_two_size_columns`]).
+    pub fn new(
+        samples: &'a [f32],
+        sample_rate: u32,
+        hop: usize,
+        short: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> Self {
+        let hop = hop.max(1);
+        let short = usable_short(short);
+        let total = total_columns(samples.len(), hop);
+        let end = col_start.saturating_add(col_count).min(total);
+        let state = if col_start >= end {
+            TwoSizeState::Empty
+        } else if short < WIDE_SHORT {
+            TwoSizeState::Zoomed(Box::new(Zoomed::new(
+                samples,
+                sample_rate,
+                hop,
+                short,
+                col_start,
+                end,
+            )))
+        } else {
+            TwoSizeState::Wide(Box::new(Wide::new(
+                samples,
+                sample_rate,
+                hop,
+                short,
+                col_start,
+                end,
+            )))
+        };
+        TwoSizeColumns { state }
+    }
+
+    /// Columns still to come.
+    pub fn remaining(&self) -> usize {
+        match &self.state {
+            TwoSizeState::Empty => 0,
+            TwoSizeState::Wide(w) => w.end - w.c,
+            TwoSizeState::Zoomed(z) => z.end - z.c,
+        }
+    }
+
+    /// One step of the work, at most about one column's FFTs, except that
+    /// the first column of a range with the 512 window also computes the
+    /// columns its click rule looks ahead to.
+    pub fn advance(&mut self) -> Advance {
+        match &mut self.state {
+            TwoSizeState::Empty => Advance::Done,
+            TwoSizeState::Wide(w) => match w.next_column() {
+                Some(c) => Advance::Column(c),
+                None => Advance::Done,
+            },
+            TwoSizeState::Zoomed(z) => z.advance(&mut |_| {}),
+        }
+    }
+}
+
+impl Iterator for TwoSizeColumns<'_> {
+    type Item = SpectrogramColumn;
+
+    fn next(&mut self) -> Option<SpectrogramColumn> {
+        loop {
+            match self.advance() {
+                Advance::Column(c) => return Some(c),
+                Advance::Working => {}
+                Advance::Done => return None,
+            }
+        }
+    }
+}
+
+/// The columns with the 512 window (see [`compute_two_size_columns`]).
+struct Wide<'a> {
+    samples: &'a [f32],
+    sample_rate: u32,
+    hop: usize,
+    /// The next column to give, and the end of the range.
+    c: usize,
+    end: usize,
+    half_t: usize,
+    k0: usize,
+    k1: usize,
+    ring_len: usize,
+    tr: Transforms,
+    n_bins: usize,
+    /// Power of the short size on its own bins, brightest sub-frame kept.
+    short_bins: Vec<f32>,
+    rows_per_bin: usize,
+    interp: Vec<f32>,
+    ring: Vec<Frame>,
+    /// Running sum of a_db over the columns [lo, next).
+    sum_a: Vec<f64>,
+    lo: usize,
+    next: usize,
+    fb_fill: Vec<f32>,
+    ex_scale: Vec<f32>,
+    no_column: Vec<f32>,
+    d_bins: Vec<f32>,
+    d_prefix: Vec<f32>,
+    x_rows: Vec<f32>,
+    fa_rows: Vec<f32>,
+    combine: Combine,
+}
+
+impl<'a> Wide<'a> {
+    fn new(
+        samples: &'a [f32],
+        sample_rate: u32,
+        hop: usize,
+        short: usize,
+        col_start: usize,
+        end: usize,
+    ) -> Self {
+        let total = total_columns(samples.len(), hop);
+        let span = click_span_cols(short, hop);
+        let half_t = span / 2;
+        let half_f = CLICK_SPAN_ROWS / 2;
+        // Columns kept in memory at once: the time mean plus one on each side.
+        let ring_len = span + 3;
+        // Columns computed: the requested ones plus the time mean's reach.
+        let k0 = col_start.saturating_sub(half_t);
+        let k1 = (end + half_t).min(total);
+
+        let tr = Transforms::new(hop, short);
+        let n_bins = tr.n_bins();
+        let rows_per_bin = tr.rows_per_bin();
+        let interp = tr.interp();
+        let ring = (0..ring_len)
+            .map(|_| Frame {
+                pa: vec![0.0; ROWS],
+                pb: vec![0.0; ROWS],
+                a_db: vec![0.0; n_bins],
+            })
+            .collect();
+        // The 3-row and 31-row means hold fewer rows at the ends.
+        let ex_scale = (0..ROWS)
+            .map(|r| 1.0 / ((r + half_f + 1).min(ROWS) - r.saturating_sub(half_f)) as f32)
+            .collect();
+        Wide {
+            samples,
+            sample_rate,
+            hop,
+            c: col_start,
+            end,
+            half_t,
+            k0,
+            k1,
+            ring_len,
+            tr,
+            n_bins,
+            short_bins: vec![0.0f32; n_bins],
+            rows_per_bin,
+            interp,
+            ring,
+            sum_a: vec![0.0f64; n_bins],
+            lo: k0,
+            next: k0,
+            fb_fill: long_fill_weights(),
+            ex_scale,
+            no_column: vec![0.0f32; ROWS],
+            d_bins: vec![0.0f32; n_bins],
+            d_prefix: vec![0.0f32; ROWS + 1],
+            x_rows: vec![0.0f32; ROWS],
+            fa_rows: vec![0.0f32; ROWS],
+            combine: Combine::new(),
+        }
+    }
+
+    /// Both sizes of column `k` into its ring slot.
+    fn compute(&mut self, k: usize) {
+        let f = &mut self.ring[k % self.ring_len];
+        let pos = k * self.hop;
+        let frame = &self.samples[pos..pos + LONG];
+        self.tr.long(frame, &mut f.pb);
+        self.tr.short(frame, &mut self.short_bins);
         // Spread the short bins over the 1025 rows, linear in power.
-        spread_bins(&short_bins, &interp, &mut f.pa);
-        for (a, &p) in f.a_db.iter_mut().zip(&short_bins) {
+        spread_bins(&self.short_bins, &self.interp, &mut f.pa);
+        for (a, &p) in f.a_db.iter_mut().zip(&self.short_bins) {
             *a = fast_db(p + EPS);
         }
-    };
+    }
 
-    let mut ring: Vec<Frame> = (0..ring_len)
-        .map(|_| Frame {
-            pa: vec![0.0; ROWS],
-            pb: vec![0.0; ROWS],
-            a_db: vec![0.0; n_bins],
-        })
-        .collect();
-
-    // Running sum of a_db over the columns [lo, next).
-    let mut sum_a = vec![0.0f64; n_bins];
-    let mut lo = k0;
-    let mut next = k0;
-
-    // The 3-row and 31-row means hold fewer rows at the ends.
-    let fb_fill = long_fill_weights();
-    let ex_scale: Vec<f32> = (0..ROWS)
-        .map(|r| 1.0 / ((r + half_f + 1).min(ROWS) - r.saturating_sub(half_f)) as f32)
-        .collect();
-    let no_column = vec![0.0f32; ROWS];
-    let mut d_bins = vec![0.0f32; n_bins];
-    let mut d_prefix = vec![0.0f32; ROWS + 1];
-    let mut x_rows = vec![0.0f32; ROWS];
-    let mut fa_rows = vec![0.0f32; ROWS];
-    let mut combine = Combine::new();
-
-    let mut out = Vec::with_capacity(end - col_start);
-    for c in col_start..end {
+    fn next_column(&mut self) -> Option<SpectrogramColumn> {
+        let c = self.c;
+        if c >= self.end {
+            return None;
+        }
+        self.c += 1;
+        let (half_t, k0, k1, ring_len) = (self.half_t, self.k0, self.k1, self.ring_len);
+        let half_f = CLICK_SPAN_ROWS / 2;
         let want_next = (c + half_t + 1).min(k1);
-        while next < want_next {
-            let slot = next % ring_len;
-            compute(next, &mut ring[slot]);
-            for (s, &a) in sum_a.iter_mut().zip(&ring[slot].a_db) {
+        while self.next < want_next {
+            let next = self.next;
+            self.compute(next);
+            for (s, &a) in self.sum_a.iter_mut().zip(&self.ring[next % ring_len].a_db) {
                 *s += a as f64;
             }
-            next += 1;
+            self.next += 1;
         }
         let want_lo = c.saturating_sub(half_t).max(k0);
-        while lo < want_lo {
-            let slot = lo % ring_len;
-            for (s, &a) in sum_a.iter_mut().zip(&ring[slot].a_db) {
+        while self.lo < want_lo {
+            let slot = self.lo % ring_len;
+            for (s, &a) in self.sum_a.iter_mut().zip(&self.ring[slot].a_db) {
                 *s -= a as f64;
             }
-            lo += 1;
+            self.lo += 1;
         }
-        let inv_n_time = 1.0 / (next - lo) as f64;
+        let inv_n_time = 1.0 / (self.next - self.lo) as f64;
 
+        let ring = &self.ring;
         let cur = &ring[c % ring_len];
         let prev = (c > 0).then(|| &ring[(c - 1) % ring_len]);
         let after = (c + 1 < k1).then(|| &ring[(c + 1) % ring_len]);
         let n_side = 1.0 + prev.is_some() as u8 as f32 + after.is_some() as u8 as f32;
         let side_fill = DIP_FILL / n_side;
         // A missing neighbour adds nothing to the sum.
-        let prev_pa = &prev.map_or(&no_column, |p| &p.pa)[..ROWS];
-        let after_pa = &after.map_or(&no_column, |n| &n.pa)[..ROWS];
+        let prev_pa = &prev.map_or(&self.no_column, |p| &p.pa)[..ROWS];
+        let after_pa = &after.map_or(&self.no_column, |n| &n.pa)[..ROWS];
         let pa = &cur.pa[..ROWS];
         let pb = &cur.pb[..ROWS];
+        let n_bins = self.n_bins;
+        let d_bins = &mut self.d_bins;
+        let d_prefix = &mut self.d_prefix;
+        let x_rows = &mut self.x_rows;
+        let ex_scale = &self.ex_scale;
 
         // Step 3, first part: how much brighter the short size is than its
         // row over the time span, on its own bins, then spread over the rows.
-        for ((d, &a), &s) in d_bins.iter_mut().zip(&cur.a_db).zip(&sum_a) {
+        for ((d, &a), &s) in d_bins.iter_mut().zip(&cur.a_db).zip(&self.sum_a) {
             *d = a - (s * inv_n_time) as f32;
         }
         let mut acc = 0.0f32;
         for (pair, out) in d_bins
             .windows(2)
-            .zip(d_prefix[1..].chunks_exact_mut(rows_per_bin))
+            .zip(d_prefix[1..].chunks_exact_mut(self.rows_per_bin))
         {
             let (d0, dd) = (pair[0], pair[1] - pair[0]);
-            for (p, &t) in out.iter_mut().zip(&interp) {
+            for (p, &t) in out.iter_mut().zip(&self.interp) {
                 acc += d0 + dd * t;
                 *p = acc;
             }
@@ -691,17 +855,18 @@ pub fn compute_two_size_columns(
         }
 
         // Step 1 for the short size: raise its dots.
-        for (r, fa) in fa_rows.iter_mut().enumerate() {
+        for (r, fa) in self.fa_rows.iter_mut().enumerate() {
             let a = pa[r];
             *fa = a.max(side_fill * (prev_pa[r] + a + after_pa[r]));
         }
-        let magnitudes = combine.column(&fa_rows, pb, pa, &x_rows, &fb_fill);
-        out.push(SpectrogramColumn {
+        let magnitudes = self
+            .combine
+            .column(&self.fa_rows, pb, pa, x_rows, &self.fb_fill);
+        Some(SpectrogramColumn {
             magnitudes,
-            time_offset: (c * hop) as f64 / sample_rate as f64,
-        });
+            time_offset: (c * self.hop) as f64 / self.sample_rate as f64,
+        })
     }
-    out
 }
 
 /// For each column `k` in `cols`, the mean of `src` over the columns
@@ -753,6 +918,7 @@ fn sliding_means(
 ///
 /// The click rule works on the short size's own bins: its 3-column mean
 /// covers 1 bin by 3 columns, about the 3 by 3 cells of the 1025-row study.
+#[cfg(test)]
 fn compute_zoomed(
     samples: &[f32],
     sample_rate: u32,
@@ -762,77 +928,211 @@ fn compute_zoomed(
     end: usize,
     mut on_excess: impl FnMut(&[f32]),
 ) -> Vec<SpectrogramColumn> {
-    let total = total_columns(samples.len(), hop);
-    let half_span = click_span_cols(short, hop) / 2;
-    let half_fill = fill_cols(short, hop) / 2;
-    let half_cell = CELL_COLS / 2;
-    // Columns whose excess, short level and short power are needed.
-    let e0 = col_start.saturating_sub(half_cell);
-    let e1 = (end + half_cell).min(total);
-    let a0 = e0.saturating_sub(half_span);
-    let a1 = (e1 + half_span).min(total);
-    let s0 = a0.saturating_sub(half_fill);
-    let s1 = (a1 + half_fill).min(total);
-
-    let mut tr = Transforms::new(hop, short);
-    let n = tr.n_bins();
-    let interp = tr.interp();
-
-    // Short power on its own bins, `n` values per column from s0.
-    let mut power = vec![0.0f32; (s1 - s0) * n];
-    for (k, bins) in (s0..s1).zip(power.chunks_exact_mut(n)) {
-        let pos = k * hop;
-        tr.short(&samples[pos..pos + LONG], bins);
-    }
-    // The short level A: power averaged over the fill columns, from a0.
-    let mut level = vec![0.0f32; (a1 - a0) * n];
-    sliding_means(&power, s0, n, a0..a1, half_fill, total, &mut level);
-    let level_db: Vec<f32> = level
-        .iter_mut()
-        .map(|v| {
-            // A running sum can leave a hair below zero.
-            *v = v.max(0.0);
-            fast_db(*v + EPS)
-        })
-        .collect();
-    // The excess: A less its row's mean over the span, from e0.
-    let mut excess = vec![0.0f32; (e1 - e0) * n];
-    sliding_means(&level_db, a0, n, e0..e1, half_span, total, &mut excess);
-    for (x, &a) in excess.iter_mut().zip(&level_db[(e0 - a0) * n..]) {
-        *x = a - *x;
-    }
-    // Its 3-column mean, for the shown columns.
-    let mut cell = vec![0.0f32; (end - col_start) * n];
-    sliding_means(&excess, e0, n, col_start..end, half_cell, total, &mut cell);
-
-    let fb_fill = long_fill_weights();
-    let mut combine = Combine::new();
-    let mut pa = vec![0.0f32; ROWS];
-    let mut pb = vec![0.0f32; ROWS];
-    let mut shown = vec![0.0f32; ROWS];
-    let mut xs = vec![0.0f32; ROWS];
+    let mut z = Zoomed::new(samples, sample_rate, hop, short, col_start, end);
     let mut out = Vec::with_capacity(end - col_start);
-    for (c, cell) in (col_start..end).zip(cell.chunks_exact_mut(n)) {
-        let pos = c * hop;
-        tr.long(&samples[pos..pos + LONG], &mut pb);
+    loop {
+        match z.advance(&mut on_excess) {
+            Advance::Column(c) => out.push(c),
+            Advance::Working => {}
+            Advance::Done => return out,
+        }
+    }
+}
+
+/// The zoomed-in columns of [`compute_zoomed`], a step at a time: first the
+/// short size of every column the means reach, one column per step, then
+/// the means in one step, then one output column per step.
+struct Zoomed<'a> {
+    samples: &'a [f32],
+    sample_rate: u32,
+    hop: usize,
+    total: usize,
+    col_start: usize,
+    end: usize,
+    half_span: usize,
+    half_fill: usize,
+    half_cell: usize,
+    e0: usize,
+    e1: usize,
+    a0: usize,
+    s0: usize,
+    s1: usize,
+    tr: Transforms,
+    n: usize,
+    interp: Vec<f32>,
+    /// Short power on its own bins, `n` values per column from s0.
+    power: Vec<f32>,
+    /// The next column whose short power is computed.
+    next_s: usize,
+    /// The short level and the click rule's input, once the means are made.
+    means: Option<(Vec<f32>, Vec<f32>)>,
+    /// The next output column.
+    c: usize,
+    fb_fill: Vec<f32>,
+    combine: Combine,
+    pa: Vec<f32>,
+    pb: Vec<f32>,
+    shown: Vec<f32>,
+    xs: Vec<f32>,
+}
+
+impl<'a> Zoomed<'a> {
+    fn new(
+        samples: &'a [f32],
+        sample_rate: u32,
+        hop: usize,
+        short: usize,
+        col_start: usize,
+        end: usize,
+    ) -> Self {
+        let total = total_columns(samples.len(), hop);
+        let half_span = click_span_cols(short, hop) / 2;
+        let half_fill = fill_cols(short, hop) / 2;
+        let half_cell = CELL_COLS / 2;
+        // Columns whose excess, short level and short power are needed.
+        let e0 = col_start.saturating_sub(half_cell);
+        let e1 = (end + half_cell).min(total);
+        let a0 = e0.saturating_sub(half_span);
+        let a1 = (e1 + half_span).min(total);
+        let s0 = a0.saturating_sub(half_fill);
+        let s1 = (a1 + half_fill).min(total);
+        let tr = Transforms::new(hop, short);
+        let n = tr.n_bins();
+        let interp = tr.interp();
+        Zoomed {
+            samples,
+            sample_rate,
+            hop,
+            total,
+            col_start,
+            end,
+            half_span,
+            half_fill,
+            half_cell,
+            e0,
+            e1,
+            a0,
+            s0,
+            s1,
+            tr,
+            n,
+            interp,
+            power: vec![0.0f32; (s1 - s0) * n],
+            next_s: s0,
+            means: None,
+            c: col_start,
+            fb_fill: long_fill_weights(),
+            combine: Combine::new(),
+            pa: vec![0.0f32; ROWS],
+            pb: vec![0.0f32; ROWS],
+            shown: vec![0.0f32; ROWS],
+            xs: vec![0.0f32; ROWS],
+        }
+    }
+
+    /// The means of the short power: the short level `A` (power averaged
+    /// over the fill columns, from a0) and the 3-column mean of its excess
+    /// over the row's mean, for the shown columns.
+    fn make_means(&self) -> (Vec<f32>, Vec<f32>) {
+        let (n, total) = (self.n, self.total);
+        let a1 = (self.e1 + self.half_span).min(total);
+        let mut level = vec![0.0f32; (a1 - self.a0) * n];
+        sliding_means(
+            &self.power,
+            self.s0,
+            n,
+            self.a0..a1,
+            self.half_fill,
+            total,
+            &mut level,
+        );
+        let level_db: Vec<f32> = level
+            .iter_mut()
+            .map(|v| {
+                // A running sum can leave a hair below zero.
+                *v = v.max(0.0);
+                fast_db(*v + EPS)
+            })
+            .collect();
+        // The excess: A less its row's mean over the span, from e0.
+        let mut excess = vec![0.0f32; (self.e1 - self.e0) * n];
+        sliding_means(
+            &level_db,
+            self.a0,
+            n,
+            self.e0..self.e1,
+            self.half_span,
+            total,
+            &mut excess,
+        );
+        for (x, &a) in excess.iter_mut().zip(&level_db[(self.e0 - self.a0) * n..]) {
+            *x = a - *x;
+        }
+        // Its 3-column mean, for the shown columns.
+        let mut cell = vec![0.0f32; (self.end - self.col_start) * n];
+        sliding_means(
+            &excess,
+            self.e0,
+            n,
+            self.col_start..self.end,
+            self.half_cell,
+            total,
+            &mut cell,
+        );
+        (level, cell)
+    }
+
+    /// One step. `on_excess` is given each output column's click-rule input
+    /// (see [`compute_zoomed`]).
+    fn advance(&mut self, on_excess: &mut dyn FnMut(&[f32])) -> Advance {
+        let n = self.n;
+        if self.next_s < self.s1 {
+            let k = self.next_s;
+            self.next_s += 1;
+            let pos = k * self.hop;
+            let at = (k - self.s0) * n;
+            self.tr
+                .short(&self.samples[pos..pos + LONG], &mut self.power[at..at + n]);
+            return Advance::Working;
+        }
+        if self.means.is_none() {
+            self.means = Some(self.make_means());
+            return Advance::Working;
+        }
+        let c = self.c;
+        if c >= self.end {
+            return Advance::Done;
+        }
+        self.c += 1;
+        let Some((level, cell)) = self.means.as_mut() else {
+            return Advance::Done;
+        };
+        let pos = c * self.hop;
+        self.tr.long(&self.samples[pos..pos + LONG], &mut self.pb);
         let at = |first: usize| (c - first) * n..(c - first + 1) * n;
-        spread_bins(&power[at(s0)], &interp, &mut pa);
-        spread_bins(&level[at(a0)], &interp, &mut shown);
+        spread_bins(&self.power[at(self.s0)], &self.interp, &mut self.pa);
+        spread_bins(&level[at(self.a0)], &self.interp, &mut self.shown);
+        let cell = &mut cell[at(self.col_start)];
         for x in cell.iter_mut() {
             *x -= CELL_OVER_DB;
         }
-        spread_bins(cell, &interp, &mut xs);
-        on_excess(&xs);
+        spread_bins(cell, &self.interp, &mut self.xs);
+        on_excess(&self.xs);
         // Step 1 for the short size: raise its dots to half the short level.
-        for (p, &a) in pa.iter_mut().zip(&shown) {
+        for (p, &a) in self.pa.iter_mut().zip(&self.shown) {
             *p = p.max(DIP_FILL * a);
         }
-        out.push(SpectrogramColumn {
-            magnitudes: combine.column(&pa, &pb, &shown, &xs, &fb_fill),
-            time_offset: (c * hop) as f64 / sample_rate as f64,
-        });
+        Advance::Column(SpectrogramColumn {
+            magnitudes: self.combine.column(
+                &self.pa,
+                &self.pb,
+                &self.shown,
+                &self.xs,
+                &self.fb_fill,
+            ),
+            time_offset: (c * self.hop) as f64 / self.sample_rate as f64,
+        })
     }
-    out
 }
 
 #[cfg(test)]

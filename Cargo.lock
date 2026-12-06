@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "oversample"
-version = "0.5.474"
+version = "0.5.475"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -3861,6 +3861,7 @@ dependencies = [
  "chime",
  "claxon",
  "lewton",
+ "libm",
  "log",
  "realfft",
  "resonators",
@@ -3872,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "oversample-desktop"
-version = "0.5.474"
+version = "0.5.475"
 dependencies = [
  "base64 0.22.1",
  "blake3",

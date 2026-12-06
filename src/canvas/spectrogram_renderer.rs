@@ -125,6 +125,69 @@ pub fn pre_render_columns<C: std::borrow::Borrow<crate::types::SpectrogramColumn
     }
 }
 
+/// The [`pre_render_columns`] image of a tile, built one column at a time,
+/// so a tile's columns can be computed in slices.
+pub struct DbTileBuilder {
+    width: usize,
+    height: usize,
+    pushed: usize,
+    db_data: Vec<f32>,
+}
+
+impl DbTileBuilder {
+    /// For a tile of `width` columns. The height is the first column's.
+    pub fn new(width: usize) -> Self {
+        DbTileBuilder {
+            width,
+            height: 0,
+            pushed: 0,
+            db_data: Vec::new(),
+        }
+    }
+
+    /// Columns pushed so far.
+    pub fn len(&self) -> usize {
+        self.pushed
+    }
+
+    /// Adds the next column. Columns past `width` are dropped.
+    pub fn push(&mut self, col: &crate::types::SpectrogramColumn) {
+        if self.pushed >= self.width {
+            return;
+        }
+        if self.pushed == 0 {
+            self.height = col.magnitudes.len();
+            self.db_data = vec![f32::NEG_INFINITY; self.width * self.height];
+        }
+        let (w, h, c) = (self.width, self.height, self.pushed);
+        for (bin_idx, &mag) in col.magnitudes.iter().take(h).enumerate() {
+            self.db_data[(h - 1 - bin_idx) * w + c] = magnitude_to_db(mag);
+        }
+        self.pushed += 1;
+    }
+
+    /// The image, as wide as the columns pushed.
+    pub fn finish(self) -> PreRendered {
+        let (w, h, n) = (self.width, self.height, self.pushed);
+        let db_data = if n == w {
+            self.db_data
+        } else {
+            let mut out = Vec::with_capacity(n * h);
+            for row in self.db_data.chunks_exact(w.max(1)).take(h) {
+                out.extend_from_slice(&row[..n]);
+            }
+            out
+        };
+        PreRendered {
+            width: n as u32,
+            height: if n == 0 { 0 } else { h as u32 },
+            pixels: Vec::new(),
+            db_data,
+            flow_shifts: Vec::new(),
+        }
+    }
+}
+
 /// Compute the global max magnitude across a full spectrogram (for tile normalisation).
 pub fn global_max_magnitude(data: &SpectrogramData) -> f32 {
     data.columns
@@ -747,60 +810,56 @@ fn tile_to_rgba(
 ) -> Vec<u8> {
     let db_data = &rendered.db_data;
     let total = db_data.len();
-    let mut rgba = vec![0u8; total * 4];
     let w = rendered.width as usize;
     let row_gain = tile_row_gains(rendered, kind, settings, freq_adjustments);
 
     match render_mode {
-        TileRenderMode::Spectrogram(colormap) => match colormap {
-            ColormapMode::Uniform(cm) => {
-                for (i, &db) in db_data.iter().enumerate() {
-                    let row = if w > 0 { i / w } else { 0 };
-                    let grey = db_to_greyscale(
-                        db,
-                        settings.floor_db,
-                        settings.range_db,
-                        settings.gamma,
-                        row_gain[row],
-                    );
-                    let [r, g, b] = cm.apply(grey);
-                    let pi = i * 4;
-                    rgba[pi] = r;
-                    rgba[pi + 1] = g;
-                    rgba[pi + 2] = b;
-                    rgba[pi + 3] = 255;
+        TileRenderMode::Spectrogram(colormap) => {
+            // Row by row, with each row's gain and the colormap looked up
+            // once, into a buffer that is written once (not zeroed first):
+            // the same values as one call per pixel, in less time.
+            let (cm, focus) = match colormap {
+                ColormapMode::Uniform(cm) => (*cm, None),
+                ColormapMode::HfrFocus {
+                    colormap: cm,
+                    band_ff_lo_frac,
+                    band_ff_hi_frac,
+                } => {
+                    let h = rendered.height as f64;
+                    let focus_top = (h * (1.0 - band_ff_hi_frac)).round() as usize;
+                    let focus_bot = (h * (1.0 - band_ff_lo_frac)).round() as usize;
+                    (*cm, Some(focus_top..focus_bot))
                 }
-            }
-            ColormapMode::HfrFocus {
-                colormap: cm,
-                band_ff_lo_frac,
-                band_ff_hi_frac,
-            } => {
-                let h = rendered.height as f64;
-                let focus_top = (h * (1.0 - band_ff_hi_frac)).round() as usize;
-                let focus_bot = (h * (1.0 - band_ff_lo_frac)).round() as usize;
-                for (i, &db) in db_data.iter().enumerate() {
-                    let row = if w > 0 { i / w } else { 0 };
-                    let grey = db_to_greyscale(
-                        db,
-                        settings.floor_db,
-                        settings.range_db,
-                        settings.gamma,
-                        row_gain[row],
-                    );
-                    let [r, g, b] = if row >= focus_top && row < focus_bot {
-                        cm.apply(grey)
+            };
+            let lut: [[u8; 4]; 256] = std::array::from_fn(|g| {
+                let [r, g, b] = cm.apply(g as u8);
+                [r, g, b, 255]
+            });
+            let grey_lut: [[u8; 4]; 256] =
+                std::array::from_fn(|g| [g as u8, g as u8, g as u8, 255]);
+            let mut rgba = Vec::with_capacity(total * 4);
+            if w > 0 {
+                for (row, dbs) in db_data.chunks(w).enumerate() {
+                    let gain = row_gain[row];
+                    let colours = if focus.as_ref().is_none_or(|f| f.contains(&row)) {
+                        &lut
                     } else {
-                        [grey, grey, grey]
+                        &grey_lut
                     };
-                    let pi = i * 4;
-                    rgba[pi] = r;
-                    rgba[pi + 1] = g;
-                    rgba[pi + 2] = b;
-                    rgba[pi + 3] = 255;
+                    for &db in dbs {
+                        let grey = db_to_greyscale(
+                            db,
+                            settings.floor_db,
+                            settings.range_db,
+                            settings.gamma,
+                            gain,
+                        );
+                        rgba.extend_from_slice(&colours[grey as usize]);
+                    }
                 }
             }
-        },
+            rgba
+        }
         TileRenderMode::Flow {
             intensity_gate,
             flow_gate,
@@ -810,6 +869,7 @@ fn tile_to_rgba(
             algo,
             scheme,
         } => {
+            let mut rgba = vec![0u8; total * 4];
             let flow_shifts = &rendered.flow_shifts;
             for (i, &db) in db_data.iter().enumerate() {
                 let row = if w > 0 { i / w } else { 0 };
@@ -853,10 +913,9 @@ fn tile_to_rgba(
                 rgba[pi + 2] = b;
                 rgba[pi + 3] = 255;
             }
+            rgba
         }
     }
-
-    rgba
 }
 
 /// Composite spectrogram or flow tiles from the tile cache onto the canvas.
