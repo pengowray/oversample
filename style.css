@@ -360,7 +360,8 @@ body.sidebar-resizing {
 
 .analysis-stat-label {
     font-size: 9px;
-    color: #777;
+    /* #888: 4.9:1 on the tile's #1a1a1a (#777 was 3.89:1). */
+    color: #888;
     margin-top: 1px;
 }
 
@@ -409,15 +410,26 @@ body.sidebar-resizing {
    something to look at, grey italic where there is no result. Each tone
    also has a mark or wording, so it never depends on colour alone. */
 .da-scope {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 8px;
     padding: 8px 12px 2px;
 }
 .da-scope-text {
-    flex: 1 1 140px;
     font-size: 10px;
+    color: #999;
+}
+/* The buttons are on their own line in every state (Analyse whole file is
+   disabled while tests run, not added when they end, and is last, so
+   removing it once the whole file is analysed moves nothing), so the report
+   under them never moves. */
+.da-scope-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin-top: 6px;
+}
+/* "Running the tests…", under the last group while the first tests run. */
+.da-status {
+    padding: 3px 12px;
+    font-size: 11px;
     color: #999;
 }
 .da-row {
@@ -478,6 +490,16 @@ body.sidebar-resizing {
 .da-muted .da-value {
     color: #999;
     font-style: italic;
+}
+/* A result from the first 30 s that can change when the whole-file check
+   ends (the Bit depth verdict of a long 32-bit float file). The grey of
+   .da-note (6.7:1 on the sidebar's #111, 5.3:1 on a hovered row); colour
+   only: the verdict is 600 weight and wraps to more lines at 600 than at
+   400 (measured at 219 and 279 px panel widths), so a change of weight would
+   move the rows under it when the check ends. Italic is taken by "Not run".
+   An amber result keeps its colour. */
+.da-provisional:not(.da-warning) .da-value {
+    color: #999;
 }
 details.da-row > summary {
     list-style: none;
@@ -581,6 +603,8 @@ details.da-row > summary:focus-visible {
 }
 
 .analysis-full-btn {
+    display: inline-grid;
+    font-family: inherit;
     font-size: 10px;
     color: #8cf;
     background: none;
@@ -589,9 +613,23 @@ details.da-row > summary:focus-visible {
     padding: 1px 8px;
     cursor: pointer;
 }
-.analysis-full-btn:hover {
+/* "Analyse whole file" and "Analysing…" in one cell: the button keeps the
+   longer label's width, so Copy report beside it does not move. */
+.analysis-full-btn .da-btn-label {
+    grid-area: 1 / 1;
+}
+.analysis-full-btn .da-btn-label-off {
+    visibility: hidden;
+}
+.analysis-full-btn:hover:not(:disabled) {
     background: #223;
     border-color: #668;
+}
+/* As .noise-btn:disabled. */
+.analysis-full-btn:disabled {
+    color: #666;
+    border-color: #333;
+    cursor: default;
 }
 
 .privacy-settings-btn {
@@ -2196,10 +2234,12 @@ details.da-row > summary:focus-visible {
 }
 
 .copy-report-btn {
+    font-family: inherit;
     font-size: 10px;
     padding: 2px 8px;
     background: #2a2a2a;
-    color: #888;
+    /* #999: 5.0:1 on #2a2a2a (#888 was 4.05:1). */
+    color: #999;
     border: 1px solid #444;
     border-radius: 3px;
     cursor: pointer;

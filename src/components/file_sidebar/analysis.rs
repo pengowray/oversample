@@ -39,6 +39,8 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     // Which samples the results above were computed from.
     let scope: RwSignal<Option<Scope>> = RwSignal::new(None);
     let is_computing = RwSignal::new(false);
+    // The run that is going is "Analyse whole file".
+    let full_running = RwSignal::new(false);
     // The file (by id) and the sample rate the results are for. The rate
     // changes when the user corrects the file's time expansion, and results
     // such as wSNR depend on it.
@@ -66,7 +68,12 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             return;
         };
 
-        clear_results();
+        // A new file or rate: the old results are not for it. "Analyse
+        // whole file" keeps the first 30 s results on screen until the whole
+        // file's replace them, so the report does not empty and fill again.
+        if !full_file {
+            clear_results();
+        }
         last_computed.set(Some((file.id, file.audio.sample_rate)));
         compute_gen.update(|g| *g += 1);
         let generation = compute_gen.get_untracked();
@@ -77,18 +84,15 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         let total = file.audio.source.total_samples() as usize;
         // ZC files have no continuous waveform (the audio placeholder is
         // silent), so no test applies. The view shows ZC statistics instead.
-        if total == 0 || file.audio.metadata.zc_data.is_some() {
+        let Some(first_part) = planned_scope(&file) else {
             is_computing.set(false);
+            full_running.set(false);
             return;
-        }
-        is_computing.set(true);
-
-        let max_samples = (DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as usize;
-        let len = if full_file {
-            total
-        } else {
-            total.min(max_samples)
         };
+        is_computing.set(true);
+        full_running.set(full_file);
+
+        let len = if full_file { total } else { first_part.samples };
 
         // Channel 1 on its own, not a mix. Averaging two channels makes
         // sample values that neither channel holds, which changes every
@@ -105,7 +109,9 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             samples,
             channels,
         };
-        scope.set(Some(scope_of(len)));
+        if !full_file {
+            scope.set(Some(first_part));
+        }
         // The float step test is run on each channel.
         let float_grid = is_float && bits_per_sample == 32;
         let views: Vec<ChannelView> = if float_grid && channels > 1 {
@@ -142,13 +148,11 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             let other_channels = read.split_off(1);
             let samples: Arc<Vec<f32>> = Arc::new(read.pop().unwrap_or_default());
             let duration_secs = samples.len() as f64 / sample_rate as f64;
-            if samples.len() < len {
-                scope.set(Some(scope_of(samples.len())));
-            }
-            levels.set(match whole {
+            let analysed = scope_of(samples.len());
+            let level_stats = match whole {
                 Some(whole) if samples.len() == len => Some(whole),
                 _ => LevelStats::measure(&samples),
-            });
+            };
             let float_grid_channels: Vec<&[f32]> = if float_grid {
                 std::iter::once(samples.as_slice())
                     .chain(other_channels.iter().map(Vec::as_slice))
@@ -157,8 +161,10 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 Vec::new()
             };
 
+            // Each test, after letting the browser draw. Stops if another
+            // run has started or the panel is gone.
             macro_rules! step {
-                ($signal:expr, $value:expr) => {
+                ($value:expr) => {{
                     yield_to_browser().await;
                     if !live() {
                         return;
@@ -167,55 +173,66 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                     if !live() {
                         return;
                     }
-                    $signal.set(Some(value));
-                };
+                    value
+                }};
             }
-            step!(
-                analysis,
-                bit_analysis::analyze_bits(&samples, bits_per_sample, is_float, duration_secs)
-            );
-            step!(wsnr_result, wsnr::analyze_wsnr(&samples, sample_rate));
-            step!(
-                lsb_result,
-                lsb_autocorr::analyze_lsb_autocorr(&samples, bits_per_sample, is_float)
-            );
-            step!(
-                pipistrelle_result,
-                pipistrelle::detect(&samples, sample_rate, bits_per_sample, is_float)
-            );
-            step!(
-                nyquist_result,
-                effective_nyquist::detect(&samples, sample_rate, bits_per_sample, is_float)
-            );
-            let lsb_is_zero_padded = matches!(
-                lsb_result.get_untracked().as_ref().map(|l| &l.verdict),
-                Some(LsbVerdict::ZeroPaddedNBit { .. }),
-            );
-            step!(
-                audiomoth_result,
-                audiomoth::detect(
-                    &samples,
-                    sample_rate,
-                    bits_per_sample,
-                    is_float,
-                    lsb_is_zero_padded,
-                )
-            );
-
+            let bit = step!(bit_analysis::analyze_bits(
+                &samples,
+                bits_per_sample,
+                is_float,
+                duration_secs
+            ));
+            let wsnr = step!(wsnr::analyze_wsnr(&samples, sample_rate));
+            let lsb = step!(lsb_autocorr::analyze_lsb_autocorr(
+                &samples,
+                bits_per_sample,
+                is_float
+            ));
+            let pip = step!(pipistrelle::detect(
+                &samples,
+                sample_rate,
+                bits_per_sample,
+                is_float
+            ));
+            let nyq = step!(effective_nyquist::detect(
+                &samples,
+                sample_rate,
+                bits_per_sample,
+                is_float
+            ));
+            let lsb_is_zero_padded = matches!(lsb.verdict, LsbVerdict::ZeroPaddedNBit { .. });
+            let am = step!(audiomoth::detect(
+                &samples,
+                sample_rate,
+                bits_per_sample,
+                is_float,
+                lsb_is_zero_padded,
+            ));
             let mut grid_results = Vec::with_capacity(float_grid_channels.len());
             for channel_samples in &float_grid_channels {
-                yield_to_browser().await;
-                if !live() {
-                    return;
-                }
-                grid_results.push(float_grid::detect(
+                grid_results.push(step!(float_grid::detect(
                     channel_samples,
                     bits_per_sample,
                     is_float,
-                ));
+                )));
             }
+
+            // Every result at once, so each group appears once, in its
+            // place. The Recorder group at the top uses every test, and
+            // other groups appear between groups already shown when their
+            // test ends, so results shown as each test ended moved the
+            // groups under them several times in the first seconds.
+            scope.set(Some(analysed));
+            levels.set(level_stats);
+            analysis.set(Some(bit));
+            wsnr_result.set(Some(wsnr));
+            lsb_result.set(Some(lsb));
+            pipistrelle_result.set(Some(pip));
+            nyquist_result.set(Some(nyq));
+            audiomoth_result.set(Some(am));
             float_grid_results.set(grid_results);
             is_computing.set(false);
+            full_running.set(false);
         });
     };
 
@@ -241,6 +258,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             clear_results();
             last_computed.set(None);
             is_computing.set(false);
+            full_running.set(false);
             return;
         }
         run_analysis(false);
@@ -375,14 +393,39 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                         {render_zc_file_info(&f)}
                     }.into_any();
                 }
-                let scope_now = scope.get();
+                // The line and the buttons under it keep their size in
+                // every state, so nothing under them moves: the line is the
+                // part the results shown are from (or will be, before the
+                // first results), and "Running the tests…" is under the
+                // report, where the results appear.
+                let first_part = planned_scope(&f);
+                let scope_text = scope.get().or(first_part).map(|s| s.line()).unwrap_or_default();
+                let whole_analysed = scope.get().is_some_and(|s| s.whole_file());
                 let computing = is_computing.get();
-                let partial = scope_now.is_some_and(|s| !s.whole_file());
-                let scope_text = match (scope_now, computing) {
-                    (Some(s), true) => format!("{}. Running the tests\u{2026}", s.line()),
-                    (Some(s), false) => s.line(),
-                    (None, _) => String::new(),
-                };
+                // Shown while only part of a longer file is analysed, after
+                // Copy report so that removing it once the whole file is
+                // analysed moves nothing. Disabled while tests run rather
+                // than added when they end, so nothing under it moves.
+                let full_btn = first_part
+                    .filter(|s| !s.whole_file() && !whole_analysed)
+                    .map(|_| {
+                        let running_full = full_running.get();
+                        // Both labels fill the same cell, so the button is
+                        // as wide as the longer one whichever is shown.
+                        let (idle, busy) = if running_full {
+                            ("da-btn-label da-btn-label-off", "da-btn-label")
+                        } else {
+                            ("da-btn-label", "da-btn-label da-btn-label-off")
+                        };
+                        view! {
+                            <button class="analysis-full-btn" on:click=move |_| run_analysis(true)
+                                disabled=computing
+                                title=computing.then_some("Running the tests\u{2026}")>
+                                <span class=idle>"Analyse whole file"</span>
+                                <span class=busy>"Analysing\u{2026}"</span>
+                            </button>
+                        }
+                    });
                 let sum = FileSummary::of(&f);
                 let structure_notes: Vec<_> = f.audio.metadata.wav.as_ref()
                     .map(|w| w.notes.iter().map(super::metadata_panel::wav_note_view).collect())
@@ -395,13 +438,8 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 });
                 view! {
                     <div class="da-scope">
-                        <span class="da-scope-text">{scope_text}</span>
-                        {(partial && !computing).then(|| view! {
-                            <button class="analysis-full-btn" on:click=move |_| run_analysis(true)>
-                                "Analyse whole file"
-                            </button>
-                        })}
-                        {copy}
+                        <div class="da-scope-text">{scope_text}</div>
+                        <div class="da-scope-buttons">{copy}{full_btn}</div>
                     </div>
                     <div class="setting-group">
                         <div class="setting-group-title">"File"</div>
@@ -421,8 +459,31 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 let bit = analysis.get();
                 r.groups.iter().map(|g| group_view(g, bit.as_ref())).collect_view().into_any()
             }}
+            // Under the last group, where the results will appear. The
+            // "Analyse whole file" button says when that run is going.
+            {move || (is_computing.get() && !full_running.get()).then(|| view! {
+                <div class="da-status">"Running the tests\u{2026}"</div>
+            })}
         </div>
     }
+}
+
+/// The part of the file the tests read at first: the first 30 s, or the
+/// whole file when it is shorter. `None` for a file with no samples to test
+/// (an empty file, or a zero-crossing file).
+fn planned_scope(file: &LoadedFile) -> Option<Scope> {
+    let total = file.audio.source.total_samples() as usize;
+    if total == 0 || file.audio.metadata.zc_data.is_some() {
+        return None;
+    }
+    let sample_rate = file.audio.sample_rate as f64;
+    let samples = total.min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate) as usize);
+    Some(Scope {
+        analysed_secs: samples as f64 / sample_rate,
+        total_secs: total as f64 / sample_rate,
+        samples,
+        channels: file.audio.channels,
+    })
 }
 
 fn stat_tile(value: String, label: &'static str) -> impl IntoView {
@@ -512,7 +573,15 @@ fn row_view(row: &Row, headline: bool) -> AnyView {
         Tone::Warning => " da-warning",
         Tone::Muted => " da-muted",
     };
-    let class = format!("da-row{tone}{}", if headline { " da-headline" } else { "" });
+    let class = format!(
+        "da-row{tone}{}{}",
+        if headline { " da-headline" } else { "" },
+        if row.provisional {
+            " da-provisional"
+        } else {
+            ""
+        }
+    );
     let label =
         (!row.label.is_empty()).then(|| view! { <div class="da-label">{row.label.clone()}</div> });
     let badge = row

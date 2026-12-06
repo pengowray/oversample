@@ -4,6 +4,7 @@
 //! The panel and "Copy report" both render this one structure, so they
 //! cannot disagree. Wording lives here, not in the panel.
 
+use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
 use crate::bit_depth_certainty::{
     self, BitDepthCertainty, BitDepthKind, CertaintyLevel, FactKind, AUDIOMOTH_HOW, PIPISTRELLE_HOW,
 };
@@ -49,6 +50,10 @@ pub struct Row {
     pub numbers: Vec<(String, String)>,
     /// A link to a source: label and address.
     pub link: Option<(String, String)>,
+    /// The result is from part of the file and can change when a check of
+    /// the whole file that is still running ends. The panel shows it in a
+    /// lighter style until then.
+    pub provisional: bool,
 }
 
 impl Row {
@@ -63,6 +68,7 @@ impl Row {
             data: String::new(),
             numbers: Vec::new(),
             link: None,
+            provisional: false,
         }
     }
     fn tone(mut self, tone: Tone) -> Self {
@@ -142,6 +148,13 @@ pub struct Scope {
 impl Scope {
     pub fn whole_file(&self) -> bool {
         self.analysed_secs >= self.total_secs - 1e-6
+    }
+
+    /// The whole file was analysed with "Analyse whole file": it is longer
+    /// than the part the tests read at first. The group notes that said
+    /// "Whole file" before still say it, so the rows under them stay put.
+    pub fn whole_on_request(&self) -> bool {
+        self.whole_file() && self.total_secs > DEFAULT_ANALYSIS_WINDOW_SECS + 1e-6
     }
 
     pub fn line(&self) -> String {
@@ -773,9 +786,25 @@ fn bits_group(
             Some(checking_note(input.scope.analysed_secs, percent))
         }
         FloatScope::WholeFile => Some("Whole file".to_string()),
+        // A long float file's note said "Whole file" or "Checking the rest"
+        // before "Analyse whole file".
+        FloatScope::Analysed
+            if input.scope.whole_on_request() && input.low_gain != LowGainInput::None =>
+        {
+            Some("Whole file".to_string())
+        }
         FloatScope::Analysed => None,
     };
     head = head.how(how);
+    // The verdict and the float step results can change when the whole-file
+    // check ends. Set from the check itself rather than from `float_scope`,
+    // which is `Analysed` until the float step results arrive.
+    let provisional = !input.scope.whole_file()
+        && matches!(
+            input.low_gain,
+            LowGainInput::Measuring | LowGainInput::Checking(_)
+        );
+    head.provisional = provisional;
     if let Some((tone, note)) = device
         .map(|d| compare(d, bdc))
         .filter(|(_, n)| !n.is_empty())
@@ -824,6 +853,7 @@ fn bits_group(
             .how(how)
             .data(data);
         row.numbers = fact.numbers.clone();
+        row.provisional = provisional && float;
         if let (Some(n), true) = (&whole_file_steps, float) {
             row = row.number("Step sizes measured on", n.clone());
         }
@@ -963,8 +993,17 @@ fn level_figures<'a>(
     match input.whole_levels {
         // Also when the whole file was analysed: the reading is the one
         // that reads every part of a streamed file.
-        WholeLevels::Done(whole) => (whole, (!whole_analysed).then(|| "Whole file".to_string())),
-        _ if whole_analysed => (analysed, None),
+        WholeLevels::Done(whole) => (
+            whole,
+            (!whole_analysed || input.scope.whole_on_request()).then(|| "Whole file".to_string()),
+        ),
+        _ if whole_analysed => (
+            analysed,
+            input
+                .scope
+                .whole_on_request()
+                .then(|| "Whole file".to_string()),
+        ),
         WholeLevels::Reading {
             levels: Some(part),
             secs,
@@ -1871,10 +1910,27 @@ mod tests {
             "First 30.0\u{a0}s of 6\u{a0}min 9\u{a0}s (5,760,000 samples per channel), \
              channels 1 and 2"
         );
+        // While the check runs, the verdict and the float step results are
+        // shown in a lighter style, because they can change.
+        assert!(rows[0].provisional);
+        assert!(fact.provisional);
+        input.low_gain = LowGainInput::Checking(40);
+        assert!(bits(&input)
+            .iter()
+            .filter(|r| r.value.contains("integer resolution") || r.label.is_empty())
+            .take(2)
+            .all(|r| r.provisional));
+        // Before the float step results arrive the verdict is already
+        // lighter, so it does not go from full strength to lighter and back.
+        let no_grid: [FloatGridResult; 0] = [];
+        input.float_grid = &no_grid;
+        assert!(bits(&input)[0].provisional);
+        input.float_grid = &grid;
 
         input.low_gain = LowGainInput::Done(&whole);
         let rows = bits(&input);
         assert!(rows[0].value.contains("two fixed steps"));
+        assert!(rows.iter().all(|r| !r.provisional));
         assert_eq!(group(&input).note.as_deref(), Some("Whole file"));
         // The Low-gain ADC rows end the group.
         assert_eq!(rows[rows.len() - 2].label, "Low-gain ADC, channel 1");
@@ -1922,8 +1978,11 @@ mod tests {
         input.scope.analysed_secs = 369.0;
         let rows = bits(&input);
         assert!(rows[0].value.contains("one fixed step"));
-        assert_eq!(group(&input).note, None);
+        // Analysed whole with "Analyse whole file": the note it had before.
+        assert_eq!(group(&input).note.as_deref(), Some("Whole file"));
         input.low_gain = LowGainInput::Checking(40);
+        // Its results are from every sample, so they are never lighter.
+        assert!(bits(&input).iter().all(|r| !r.provisional));
         assert_eq!(
             bits(&input).last().unwrap().value,
             "Checking the whole file: 40% done"
@@ -2119,14 +2178,32 @@ mod tests {
         // A reading that missed samples: the analysed part, no note.
         input.whole_levels = WholeLevels::None;
         assert_eq!(peak(&input), (quiet_peak.clone(), None));
-        // A file analysed whole: the reading's figures when it is done,
-        // with no note, since the line at the top says "the whole file".
+        // A long file analysed whole with "Analyse whole file": the
+        // reading's figures when it is done, and the analysed part's before.
+        // The note still says "Whole file", as it did before the press, so
+        // the rows under it do not move up.
         input.scope.analysed_secs = 369.0;
+        let whole = Some("Whole file".to_string());
         input.whole_levels = WholeLevels::Done(&part);
-        assert_eq!(peak(&input), (loud_peak, None));
+        assert_eq!(peak(&input), (loud_peak.clone(), whole.clone()));
         input.whole_levels = WholeLevels::Reading {
             levels: Some(&part),
             secs: 130.0,
+        };
+        assert_eq!(peak(&input), (quiet_peak.clone(), whole));
+        // A file no longer than the first part has no note: the line at the
+        // top says "the whole file".
+        input.scope = Scope {
+            analysed_secs: 20.0,
+            total_secs: 20.0,
+            samples: 3_840_000,
+            channels: 1,
+        };
+        input.whole_levels = WholeLevels::Done(&part);
+        assert_eq!(peak(&input).1, None);
+        input.whole_levels = WholeLevels::Reading {
+            levels: Some(&part),
+            secs: 10.0,
         };
         assert_eq!(peak(&input), (quiet_peak, None));
     }
