@@ -8,7 +8,7 @@ use crate::state::{AppState, LoadedFile, RightSidebarTab};
 use leptos::prelude::*;
 use oversample_core::data_report::{
     self, DataReport, DeviceClaim, Group, GroupKey, LevelStats, LowGainInput, ReportInput, Row,
-    Scope, Tone,
+    Scope, Tone, WholeLevels,
 };
 use oversample_core::device_hint::{self, ClaimSource};
 use oversample_core::dsp::audiomoth::{self, AudioMothResult};
@@ -99,36 +99,64 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         } else {
             ChannelView::MonoMix
         };
-        let samples: Arc<Vec<f32>> = Arc::new(file.audio.source.read_region(view, 0, len));
-        let duration_secs = samples.len() as f64 / sample_rate as f64;
-        scope.set(Some(Scope {
-            analysed_secs: duration_secs,
+        let scope_of = move |samples: usize| Scope {
+            analysed_secs: samples as f64 / sample_rate as f64,
             total_secs: total as f64 / sample_rate as f64,
-            samples: samples.len(),
+            samples,
             channels,
-        }));
-        levels.set(LevelStats::measure(&samples));
-
-        // The float step test is run on each channel.
-        let float_grid_channels: Vec<Vec<f32>> = if is_float && bits_per_sample == 32 {
-            (0..channels)
-                .map(|channel| {
-                    let view = if channels == 1 {
-                        ChannelView::MonoMix
-                    } else {
-                        ChannelView::Channel(channel)
-                    };
-                    file.audio.source.read_region(view, 0, samples.len())
-                })
-                .collect()
-        } else {
-            Vec::new()
         };
+        scope.set(Some(scope_of(len)));
+        // The float step test is run on each channel.
+        let float_grid = is_float && bits_per_sample == 32;
+        let views: Vec<ChannelView> = if float_grid && channels > 1 {
+            (0..channels).map(ChannelView::Channel).collect()
+        } else {
+            vec![view]
+        };
+        // The whole-file reading's figures for channel 1, when it has
+        // finished and the whole file is analysed.
+        let whole = (len == total)
+            .then(|| untrack(|| crate::level_pass::levels(file.id, sample_rate)))
+            .flatten()
+            .filter(|l| l.whole_file())
+            .and_then(|l| l.channels.first().cloned());
+        let source = file.audio.source.clone();
 
         spawn_local(async move {
             // Between tests: let the browser draw, and stop if another run
             // has started or the panel is gone.
             let live = move || compute_gen.try_get_untracked() == Some(generation);
+            // A streamed file's samples are loaded a piece at a time. If a
+            // piece can't be loaded, the tests use the part before it.
+            let Some(mut read) = crate::audio::piece_read::read_views_in_pieces(
+                source.as_ref(),
+                &views,
+                0,
+                len,
+                live,
+            )
+            .await
+            else {
+                return;
+            };
+            let other_channels = read.split_off(1);
+            let samples: Arc<Vec<f32>> = Arc::new(read.pop().unwrap_or_default());
+            let duration_secs = samples.len() as f64 / sample_rate as f64;
+            if samples.len() < len {
+                scope.set(Some(scope_of(samples.len())));
+            }
+            levels.set(match whole {
+                Some(whole) if samples.len() == len => Some(whole),
+                _ => LevelStats::measure(&samples),
+            });
+            let float_grid_channels: Vec<&[f32]> = if float_grid {
+                std::iter::once(samples.as_slice())
+                    .chain(other_channels.iter().map(Vec::as_slice))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
             macro_rules! step {
                 ($signal:expr, $value:expr) => {
                     yield_to_browser().await;
@@ -216,6 +244,11 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             return;
         }
         run_analysis(false);
+        // Measured from when the file opened; this starts it again if the
+        // sample rate has changed since.
+        if let Some((id, _)) = key {
+            crate::level_pass::ensure(state, id);
+        }
     });
 
     // The Low-gain ADC rows read the whole file. Start that scan once the
@@ -253,6 +286,24 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         let low_gain = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
         let wsnr = wsnr_result.get();
         let levels = levels.get();
+        // The tests use channel 1 (or the mono mix of a mono file); so does
+        // the Level group's whole-file reading. `channels[0]` is that one.
+        let whole = crate::level_pass::levels(file.id, file.audio.sample_rate);
+        let whole_levels = match whole.as_deref() {
+            Some(w) if w.whole_file() => match w.channels.first() {
+                Some(lv) => WholeLevels::Done(lv),
+                None => WholeLevels::None,
+            },
+            Some(w) if !w.done => WholeLevels::Reading {
+                levels: w.channels.first(),
+                secs: w.frames_read as f64 / file.audio.sample_rate as f64,
+            },
+            Some(_) => WholeLevels::None,
+            None => WholeLevels::Reading {
+                levels: None,
+                secs: 0.0,
+            },
+        };
         Some(data_report::build(&ReportInput {
             sample_rate: file.audio.sample_rate,
             bits_per_sample: file.audio.metadata.bits_per_sample,
@@ -268,10 +319,23 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             nyq: nyq.as_ref(),
             float_grid: &grid,
             low_gain: match &low_gain {
-                crate::low_gain_scan::Status::Finding(percent) => LowGainInput::Finding(*percent),
+                crate::low_gain_scan::Status::Measuring => LowGainInput::Measuring,
+                crate::low_gain_scan::Status::Checking(percent) => LowGainInput::Checking(*percent),
                 crate::low_gain_scan::Status::Done(channels) => LowGainInput::Done(channels),
-                _ => LowGainInput::None,
+                // The Effect above starts the scan once the tests finish,
+                // and again if it stopped, so the Bit depth note can say
+                // that the whole file will be checked as soon as the float
+                // step results arrive, which changes the group's rows
+                // anyway. Without this, the note would appear later, when
+                // the tests end, and move Bit depth's rows down a line.
+                crate::low_gain_scan::Status::NotStarted
+                    if crate::low_gain_scan::applies(&file) =>
+                {
+                    LowGainInput::Measuring
+                }
+                crate::low_gain_scan::Status::NotStarted => LowGainInput::None,
             },
+            whole_levels,
             wsnr: wsnr.as_ref(),
             // Other sites' "Quality" (iNaturalist's "Research grade") rates
             // the identification, not the sound, so only Xeno-canto's is used.
@@ -288,9 +352,6 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 if let Some(r) = report.get_untracked() {
                     text.push('\n');
                     text.push_str(&data_report::to_text(&r));
-                }
-                if let Some(a) = analysis.get_untracked() {
-                    text.push_str(&cautions_text(&a));
                 }
                 text
             }
@@ -425,12 +486,17 @@ fn group_view(group: &Group, bit: Option<&BitAnalysis>) -> impl IntoView {
         .enumerate()
         .map(|(i, row)| row_view(row, i == 0 && group.key == GroupKey::Bits))
         .collect();
-    let grid = (group.key == GroupKey::Bits)
+    let grid = (group.key == GroupKey::SampleValues)
         .then(|| bit.map(bit_grid_view))
         .flatten();
+    let note = group
+        .note
+        .clone()
+        .map(|n| view! { <div class="da-group-note">{n}</div> });
     view! {
         <div class="setting-group">
             <div class="setting-group-title">{group.title}</div>
+            {note}
             {rows}
             {grid}
         </div>
@@ -589,7 +655,6 @@ fn bit_grid_view(a: &BitAnalysis) -> AnyView {
                 </div>
             </div>
         </details>
-        {caution_rows(a)}
         <div class="da-row">
             <div class="bit-sign-header">"Samples above zero"</div>
             <div class="bit-grid" style=style>{grid(&a.positive_counts, a.positive_total, "above")}</div>
@@ -624,50 +689,6 @@ fn file_text(f: &LoadedFile) -> String {
         }
     }
     text
-}
-
-/// Bits that behave oddly: "Bit 9: only 1 in the first or last second".
-/// The sign bit's own caution is the "Above and below zero" row, so it is
-/// left out here.
-fn caution_lines(a: &BitAnalysis) -> Vec<String> {
-    a.bit_cautions
-        .iter()
-        .enumerate()
-        .filter_map(|(i, cs)| {
-            let names: Vec<&str> = cs
-                .iter()
-                .filter_map(|c| match c {
-                    BitCaution::SignBitSkewed => None,
-                    BitCaution::Always1 => Some("always 1"),
-                    BitCaution::OnlyInFade => Some("only 1 in the first or last second"),
-                    BitCaution::VeryLowUsage => Some("rarely 1"),
-                })
-                .collect();
-            let label = bit_analysis::bit_label(i, a.bits_per_sample, a.is_float);
-            (!names.is_empty()).then(|| format!("Bit {label}: {}", names.join(", ")))
-        })
-        .collect()
-}
-
-/// The odd bits as amber lines above the grid, where their cells are amber too.
-fn caution_rows(a: &BitAnalysis) -> impl IntoView {
-    caution_lines(a)
-        .into_iter()
-        .map(|line| view! { <div class="da-row da-warning"><div class="da-value">{line}</div></div> })
-        .collect_view()
-}
-
-/// The odd bits, one line each, for the copied report.
-fn cautions_text(a: &BitAnalysis) -> String {
-    let lines: Vec<String> = caution_lines(a)
-        .into_iter()
-        .map(|line| format!("  {line}\n"))
-        .collect();
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!("\nBits to look at\n{}", lines.concat())
-    }
 }
 
 /// The copied report for an Anabat zero-crossing file, or `None` for audio.

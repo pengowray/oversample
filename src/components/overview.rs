@@ -125,39 +125,7 @@ fn draw_overview_spectrogram(
     let src_y = full_h * (1.0 - ofc);
     let src_h = full_h * ofc;
 
-    // Blit via temporary canvas, caching the preview to avoid re-creating
-    // ImageData on every scroll-triggered redraw.
-    if let Some((tmp, tc)) = get_overview_tmp_canvas(preview.width, preview.height) {
-        let preview_id = std::sync::Arc::as_ptr(&preview.pixels) as usize;
-        let needs_render = OVERVIEW_CACHED_PREVIEW.with(|cell| {
-            let cached = *cell.borrow();
-            if cached != (preview_id, preview.width, preview.height) {
-                *cell.borrow_mut() = (preview_id, preview.width, preview.height);
-                true
-            } else {
-                false
-            }
-        });
-        if needs_render {
-            let clamped = Clamped(&preview.pixels[..]);
-            if let Ok(img) =
-                ImageData::new_with_u8_clamped_array_and_sh(clamped, preview.width, preview.height)
-            {
-                let _ = tc.put_image_data(&img, 0.0, 0.0);
-            }
-        }
-        let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-            &tmp,
-            0.0,
-            src_y,
-            preview.width as f64,
-            src_h,
-            0.0,
-            0.0,
-            cw,
-            ch,
-        );
-    }
+    blit_preview(ctx, preview, src_y, src_h, 0.0, 0.0, cw, ch);
 
     // Convert to px/sec using the true audio duration (not preview columns × FFT hop)
     if total_duration <= 0.0 {
@@ -210,6 +178,162 @@ fn draw_overview_spectrogram(
             }
         }
     }
+}
+
+/// Draw rows `src_y..src_y + src_h` of `preview` into the rectangle at
+/// `(dx, dy)`, `dw` by `dh` pixels. The preview is kept in a temporary
+/// canvas, so a redraw of the same preview does not create its ImageData
+/// again. The temporary canvas can be larger than the preview, so only the
+/// preview's part of it is drawn.
+#[allow(clippy::too_many_arguments)]
+fn blit_preview(
+    ctx: &CanvasRenderingContext2d,
+    preview: &PreviewImage,
+    src_y: f64,
+    src_h: f64,
+    dx: f64,
+    dy: f64,
+    dw: f64,
+    dh: f64,
+) {
+    let Some((tmp, tc)) = get_overview_tmp_canvas(preview.width, preview.height) else {
+        return;
+    };
+    let preview_id = std::sync::Arc::as_ptr(&preview.pixels) as usize;
+    let needs_render = OVERVIEW_CACHED_PREVIEW.with(|cell| {
+        let cached = *cell.borrow();
+        if cached != (preview_id, preview.width, preview.height) {
+            *cell.borrow_mut() = (preview_id, preview.width, preview.height);
+            true
+        } else {
+            false
+        }
+    });
+    if needs_render {
+        let clamped = Clamped(&preview.pixels[..]);
+        if let Ok(img) =
+            ImageData::new_with_u8_clamped_array_and_sh(clamped, preview.width, preview.height)
+        {
+            let _ = tc.put_image_data(&img, 0.0, 0.0);
+        }
+    }
+    let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+        &tmp,
+        0.0,
+        src_y,
+        preview.width as f64,
+        src_h,
+        dx,
+        dy,
+        dw,
+        dh,
+    );
+}
+
+/// Background of a stretch of a streamed file the overview has no samples
+/// for yet (or could not read): grey diagonal hatching with no centre line,
+/// so it cannot be taken for silence, which is a flat centre line. Neutral
+/// grey keeps it apart from the green view box and the blue-grey gaps
+/// between timeline clips.
+fn draw_not_read(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    const SPACING: f64 = 6.0;
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.set_fill_style_str("#151515");
+    ctx.fill_rect(x, y, w, h);
+    ctx.set_stroke_style_str("#2c2c2c");
+    ctx.set_line_width(1.0);
+    ctx.begin_path();
+    // Lines at 45 degrees, placed from the canvas origin so neighbouring
+    // stretches line up.
+    let mut k = ((x - h) / SPACING).floor() * SPACING;
+    while k <= x + w {
+        ctx.move_to(k, y + h);
+        ctx.line_to(k + h, y);
+        k += SPACING;
+    }
+    ctx.stroke();
+    ctx.restore();
+}
+
+/// The waveform overview of a streamed file, from the envelopes the level
+/// pass fills as it reads the file (`crate::level_pass::waves`). Columns
+/// whose frames have no samples yet are drawn as not read. `total_frames`
+/// is the length the time axis shows. Gain is applied here; the envelopes
+/// hold the samples as read.
+#[allow(clippy::too_many_arguments)]
+fn draw_streamed_overview_waveform(
+    ctx: &CanvasRenderingContext2d,
+    w: u32,
+    h: u32,
+    file_id: u64,
+    waves: Option<&crate::level_pass::FileWaves>,
+    view: crate::audio::source::ChannelView,
+    total_frames: u64,
+    gain_db: f64,
+) {
+    let (cw, ch) = (w as f64, h as f64);
+    let mid_y = draw_live_wave_chrome(ctx, cw, ch);
+    let columns: Vec<Option<(f32, f32)>> = match waves {
+        // Left minus right of a mono file is silence.
+        Some(waves) => match waves.view(view) {
+            Some(env) => env.columns(total_frames, w as usize),
+            None => vec![Some((0.0, 0.0)); w as usize],
+        },
+        None => vec![None; w as usize],
+    };
+    let scale = mid_y * 0.9;
+    let g = 10.0f64.powf(gain_db / 20.0);
+    ctx.set_stroke_style_str("#4a4");
+    ctx.set_line_width(1.0);
+    ctx.begin_path();
+    for (x, col) in columns.iter().enumerate() {
+        if let Some((lo, hi)) = *col {
+            ctx.move_to(x as f64, mid_y - hi as f64 * g * scale);
+            ctx.line_to(x as f64, mid_y - lo as f64 * g * scale);
+        }
+    }
+    ctx.stroke();
+    let mut x = 0;
+    while x < columns.len() {
+        if columns[x].is_some() {
+            x += 1;
+            continue;
+        }
+        let start = x;
+        while x < columns.len() && columns[x].is_none() {
+            x += 1;
+        }
+        draw_not_read(ctx, start as f64, 0.0, (x - start) as f64, ch);
+    }
+    record_drawn(file_id, columns);
+}
+
+thread_local! {
+    /// The waveform overview's last drawn columns, as `(min, max)` without
+    /// gain, `None` where not read: for the test hook.
+    static DRAWN_WAVE: RefCell<Option<(u64, Vec<Option<(f32, f32)>>)>> =
+        const { RefCell::new(None) };
+    /// Times the waveform overview was drawn from its samples or envelope.
+    static WAVE_DRAWS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn record_drawn(file_id: u64, columns: Vec<Option<(f32, f32)>>) {
+    DRAWN_WAVE.with(|d| *d.borrow_mut() = Some((file_id, columns)));
+    WAVE_DRAWS.with(|n| n.set(n.get().wrapping_add(1)));
+}
+
+/// The waveform overview's last drawn columns: the file's id and, per pixel
+/// column, `(min, max)` without gain, `None` where the file was not read.
+/// Also the number of times it has been drawn.
+pub(crate) fn drawn_wave() -> Option<(u64, Vec<Option<(f32, f32)>>, u32)> {
+    let draws = WAVE_DRAWS.with(|n| n.get());
+    DRAWN_WAVE.with(|d| d.borrow().clone().map(|(id, cols)| (id, cols, draws)))
 }
 
 /// Compute a min/max envelope from samples: one (min, max) pair per pixel column.
@@ -440,6 +564,7 @@ fn draw_live_waveform_cached(
 fn draw_overview_waveform(
     ctx: &CanvasRenderingContext2d,
     canvas: &HtmlCanvasElement,
+    file_id: u64,
     samples: &[f32],
     sample_rate: u32,
     time_resolution: f64,
@@ -500,6 +625,11 @@ fn draw_overview_waveform(
                 }
             }
             let env = compute_envelope(samples, cw, gain_linear);
+            let g = gain_linear as f32;
+            record_drawn(
+                file_id,
+                env.chunks(2).map(|p| Some((p[0] / g, p[1] / g))).collect(),
+            );
             *slot = Some(WaveformEnvelope {
                 data: env.clone(),
                 key: envelope_key,
@@ -909,6 +1039,16 @@ fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::Ove
     }
 }
 
+/// The share of the file's length that its `preview` shows, 0 to 1: the
+/// part of a streamed file held in memory (its first 30 s or so), or 1.
+fn head_fraction(file: &crate::state::LoadedFile) -> f64 {
+    match file.preview_secs() {
+        Some(secs) if file.audio.duration_secs > 0.0 => (secs / file.audio.duration_secs).min(1.0),
+        Some(_) => 0.0,
+        None => 1.0,
+    }
+}
+
 // ── Helpers for sizing a canvas to its CSS pixel dimensions ──────────────────
 
 /// Resize a canvas element's bitmap to match its CSS layout size.
@@ -1028,10 +1168,22 @@ pub fn OverviewPanel() -> impl IntoView {
                 };
 
                 let seg_x = seg.timeline_offset_secs * px_per_sec;
-                let seg_w = seg.duration_secs * px_per_sec;
-                if seg_w < 1.0 {
+                let full_w = seg.duration_secs * px_per_sec;
+                if full_w < 1.0 {
                     continue;
                 }
+                // A streamed file whose whole-file overview is not built yet:
+                // its preview covers only the part in memory.
+                let seg_w = if seg_file.overview_image.is_none()
+                    && !seg_file.audio.source.is_fully_loaded()
+                {
+                    let (row_top, row_h) = crate::timeline::row_rect(seg.row, tl.row_count, ch);
+                    let head_w = full_w * head_fraction(seg_file);
+                    draw_not_read(&ctx, seg_x + head_w, row_top, full_w - head_w, row_h);
+                    head_w
+                } else {
+                    full_w
+                };
 
                 // The row this clip is on: the same rows as the spectrogram.
                 let (row_top, ch) = crate::timeline::row_rect(seg.row, tl.row_count, ch);
@@ -1040,32 +1192,25 @@ pub fn OverviewPanel() -> impl IntoView {
                 ctx.rect(seg_x, row_top, seg_w, ch);
                 ctx.clip();
 
-                if let Some((tmp, tc)) = get_overview_tmp_canvas(preview.width, preview.height) {
-                    let clamped = wasm_bindgen::Clamped(preview.pixels.as_slice());
-                    if let Ok(img) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-                        clamped,
-                        preview.width,
-                        preview.height,
-                    ) {
-                        let _ = tc.put_image_data(&img, 0.0, 0.0);
-                        // A file with a lower sample rate ends below the
-                        // top of the strip: its picture takes the lower
-                        // part of the row, up to its own top frequency.
-                        let seg_freq = seg_file.spectrogram.max_freq;
-                        let part = if top_freq > 0.0 && seg_freq > 0.0 {
-                            (seg_freq / top_freq).min(1.0)
-                        } else {
-                            1.0
-                        };
-                        let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(
-                            &tmp,
-                            seg_x,
-                            row_top + ch * (1.0 - part),
-                            seg_w,
-                            ch * part,
-                        );
-                    }
-                }
+                // A file with a lower sample rate ends below the top of the
+                // strip: its picture takes the lower part of the row, up to
+                // its own top frequency.
+                let seg_freq = seg_file.spectrogram.max_freq;
+                let part = if top_freq > 0.0 && seg_freq > 0.0 {
+                    (seg_freq / top_freq).min(1.0)
+                } else {
+                    1.0
+                };
+                blit_preview(
+                    &ctx,
+                    preview,
+                    0.0,
+                    preview.height as f64,
+                    seg_x,
+                    row_top + ch * (1.0 - part),
+                    seg_w,
+                    ch * part,
+                );
 
                 ctx.restore();
             }
@@ -1140,6 +1285,10 @@ pub fn OverviewPanel() -> impl IntoView {
                                         clamped, img.width, img.height,
                                     ) {
                                         let _ = tc.put_image_data(&image, 0.0, 0.0);
+                                        // The temporary canvas no longer holds
+                                        // the preview `blit_preview` drew last.
+                                        OVERVIEW_CACHED_PREVIEW
+                                            .with(|cell| *cell.borrow_mut() = (0, 0, 0));
                                         let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
                                             &tmp,
                                             0.0, 0.0, img.width as f64, img.height as f64,
@@ -1209,6 +1358,28 @@ pub fn OverviewPanel() -> impl IntoView {
                 }
             } else {
                 match overview_view {
+                    OverviewView::Spectrogram
+                        if file.overview_image.is_none()
+                            && !file.audio.source.is_fully_loaded() =>
+                    {
+                        // A streamed file's whole-file overview is still being
+                        // built. Its preview covers only the part in memory,
+                        // so it is drawn over that part's time.
+                        let head_w = w as f64 * head_fraction(file);
+                        if let Some(preview) = file.preview.as_ref() {
+                            blit_preview(
+                                &ctx,
+                                preview,
+                                0.0,
+                                preview.height as f64,
+                                0.0,
+                                0.0,
+                                head_w,
+                                h as f64,
+                            );
+                        }
+                        draw_not_read(&ctx, head_w, 0.0, w as f64 - head_w, h as f64);
+                    }
                     OverviewView::Spectrogram => {
                         let overview_src = file.overview_image.as_ref().or(file.preview.as_ref());
                         if let Some(preview) = overview_src {
@@ -1243,6 +1414,7 @@ pub fn OverviewPanel() -> impl IntoView {
                             draw_overview_waveform(
                                 &ctx,
                                 canvas,
+                                file.id,
                                 &file.audio.samples,
                                 file.audio.sample_rate,
                                 file.spectrogram.time_resolution,
@@ -1297,6 +1469,30 @@ pub fn OverviewPanel() -> impl IntoView {
                         // preview, not loading) — leave the strip blank rather than
                         // showing a misleading "Loading…".
                     }
+                    OverviewView::Waveform if !file.audio.source.is_fully_loaded() => {
+                        // A streamed file holds only its first 30 s or so in
+                        // `audio.samples`; its envelope comes from the level
+                        // pass, which reads the whole file. Tracks the pass's
+                        // updates, at most twice a second.
+                        let waves = crate::level_pass::waves(file.id, file.audio.sample_rate);
+                        if waves.is_none() {
+                            // Not read at this sample rate yet, as after a
+                            // time-expansion correction: queue the reading.
+                            crate::level_pass::ensure(state, file.id);
+                        }
+                        let total = (file.audio.duration_secs * file.audio.sample_rate as f64)
+                            .round() as u64;
+                        draw_streamed_overview_waveform(
+                            &ctx,
+                            w,
+                            h,
+                            file.id,
+                            waves.as_deref(),
+                            cv,
+                            total,
+                            gain_db,
+                        );
+                    }
                     OverviewView::Waveform => {
                         let ov_buf;
                         // Cap non-MonoMix reads to file.audio.samples.len() so
@@ -1320,6 +1516,7 @@ pub fn OverviewPanel() -> impl IntoView {
                         draw_overview_waveform(
                             &ctx,
                             canvas,
+                            file.id,
                             ov_samples,
                             file.audio.sample_rate,
                             file.spectrogram.time_resolution,

@@ -335,7 +335,14 @@ impl StreamingM4aSource {
                         let ci = pending_start_frame / CHUNK_FRAMES as u64;
                         self.cache
                             .borrow_mut()
-                            .insert(ci, CachedChunk { mono, raw });
+                            .insert(
+                                ci,
+                                CachedChunk {
+                                    mono,
+                                    raw,
+                                    complete: true,
+                                },
+                            );
                         pending_start_frame += CHUNK_FRAMES as u64;
                         if pending_start_frame > self.decode_frame_cursor.get() {
                             self.decode_frame_cursor.set(pending_start_frame);
@@ -375,9 +382,15 @@ impl StreamingM4aSource {
             };
             let mono_len = mono.len() as u64;
             let ci = pending_start_frame / CHUNK_FRAMES as u64;
-            self.cache
-                .borrow_mut()
-                .insert(ci, CachedChunk { mono, raw });
+            // The last chunk of the file, shorter than the others.
+            self.cache.borrow_mut().insert(
+                ci,
+                CachedChunk {
+                    mono,
+                    raw,
+                    complete: true,
+                },
+            );
             let end_frame = pending_start_frame + mono_len;
             if end_frame > self.decode_frame_cursor.get() {
                 self.decode_frame_cursor.set(end_frame);

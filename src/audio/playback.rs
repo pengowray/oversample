@@ -388,6 +388,7 @@ pub fn is_selection_in_viewport(state: &AppState, sel: &Selection) -> bool {
 
 pub fn stop(state: &AppState) {
     let was_playing = state.playback.is_playing().get_untracked();
+    release_held_auto_gain(state);
     cancel_replay_timer();
     cancel_playhead();
     streaming_playback::stop_stream();
@@ -435,6 +436,7 @@ pub fn replay_live(state: &AppState) {
     let end_sample = ((sel_end * sr as f64) as usize).min(total);
 
     if end_sample <= start_sample {
+        release_held_auto_gain(state);
         state.playback.is_playing().set(false);
         return;
     }
@@ -464,6 +466,7 @@ pub fn replay_live(state: &AppState) {
         params,
         play_to_eof,
     ) else {
+        release_held_auto_gain(state);
         state.playback.is_playing().set(false);
         return;
     };
@@ -475,6 +478,50 @@ pub fn replay_live(state: &AppState) {
         playback_speed,
         play_to_eof,
     );
+}
+
+/// For a whole-file peak of file `file` that arrives while it plays with
+/// Auto (Peak) gain. Gain only comes down during playback: a lower gain is
+/// applied to the playing stream smoothly, without restarting it. A higher
+/// gain is held back (`gain.held_auto_db`) so the stream keeps the gain it
+/// has, and the gain shown stays the gain heard; the next play uses the
+/// higher gain.
+pub fn whole_file_peak_changed(state: &AppState, file: u64) {
+    if !state.playback.is_playing().get_untracked()
+        || state.gain.mode().get_untracked() != GainMode::AutoPeak
+    {
+        return;
+    }
+    // What the stream applies now: its chunks' gain and the change since.
+    let Some((base_db, trim_db, _)) = streaming_playback::stream_auto_gain() else {
+        return;
+    };
+    let playing_db = base_db + trim_db;
+    // The gain the new peak gives, without an earlier hold.
+    if state
+        .gain
+        .held_auto_db()
+        .get_untracked()
+        .is_some_and(|(id, _)| id == file)
+    {
+        state.gain.held_auto_db().set(None);
+    }
+    let auto_db = state.compute_auto_gain_untracked();
+    if auto_db > playing_db + 0.01 {
+        state.gain.held_auto_db().set(Some((file, playing_db)));
+        log::info!(
+            "Auto gain kept at {playing_db:+.1} dB while playing; {auto_db:+.1} dB from the next play"
+        );
+    } else if streaming_playback::retarget_auto_gain(auto_db) {
+        log::info!("Auto gain lowered while playing: now {auto_db:+.1} dB");
+    }
+}
+
+/// Playback has ended: Auto gain held back while playing applies from now.
+fn release_held_auto_gain(state: &AppState) {
+    if state.gain.held_auto_db().get_untracked().is_some() {
+        state.gain.held_auto_db().set(None);
+    }
 }
 
 /// Debounced version of `replay_live()`. Coalesces rapid signal changes
@@ -986,6 +1033,7 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, p
                     .scroll_offset()
                     .set(state.view.pre_play_scroll().get_untracked());
             }
+            release_held_auto_gain(&state);
             state.playback.is_playing().set(false);
             // Show bookmark popup briefly if any bookmarks were made during playback
             if !state.viewmode.bookmarks().get_untracked().is_empty() {

@@ -303,6 +303,8 @@ const SAMPLER_LOUD_BLOCKS: usize = 128;
 /// Collects samples from one channel read in pieces, for `detect` to measure
 /// its steps on: blocks spread evenly over the channel, and the loudest
 /// blocks. At most about 4 million samples are kept, whatever the length.
+/// The flat ceiling (clipped samples) and the count of -0.0 samples are
+/// measured on every sample pushed, not only the kept ones.
 pub struct StepSampler {
     keep_every: u64,
     block: Vec<f32>,
@@ -310,6 +312,14 @@ pub struct StepSampler {
     spread: Vec<f32>,
     /// Peak magnitude and samples of the loudest blocks so far.
     loud: Vec<(f32, Vec<f32>)>,
+    /// Largest magnitude so far.
+    peak: f32,
+    /// Magnitudes within `CEILING_TOLERANCE` of `peak`, as f32 bits, and how
+    /// many samples had each. When the peak rises, values below the new
+    /// floor are dropped; every value at or above it is still here, since it
+    /// was above the old floor too.
+    near_peak: std::collections::BTreeMap<u32, usize>,
+    negative_zeros: usize,
 }
 
 impl StepSampler {
@@ -323,11 +333,40 @@ impl StepSampler {
             block_index: 0,
             spread: Vec::new(),
             loud: Vec::new(),
+            peak: 0.0,
+            near_peak: std::collections::BTreeMap::new(),
+            negative_zeros: 0,
+        }
+    }
+
+    fn count_ceiling(&mut self, samples: &[f32]) {
+        for &s in samples {
+            if s == 0.0 {
+                if s.is_sign_negative() {
+                    self.negative_zeros += 1;
+                }
+                continue;
+            }
+            if !s.is_finite() {
+                continue;
+            }
+            let m = s.abs();
+            if m > self.peak {
+                self.peak = m;
+                // Twice the tolerance, so rounding to f32 drops nothing that
+                // `detect` below counts.
+                let floor = (m as f64 * (1.0 - 2.0 * super::CEILING_TOLERANCE)) as f32;
+                self.near_peak = self.near_peak.split_off(&floor.to_bits());
+            }
+            if m as f64 >= self.peak as f64 * (1.0 - 2.0 * super::CEILING_TOLERANCE) {
+                *self.near_peak.entry(m.to_bits()).or_insert(0) += 1;
+            }
         }
     }
 
     /// The next samples of the channel.
     pub fn push(&mut self, mut samples: &[f32]) {
+        self.count_ceiling(samples);
         while !samples.is_empty() {
             let take = (SAMPLER_BLOCK - self.block.len()).min(samples.len());
             self.block.extend_from_slice(&samples[..take]);
@@ -381,10 +420,33 @@ impl StepSampler {
             let block = std::mem::take(&mut self.block);
             self.spread.extend_from_slice(&block);
         }
-        for (_, block) in self.loud {
+        for (_, block) in std::mem::take(&mut self.loud) {
             self.spread.extend_from_slice(&block);
         }
-        super::detect(&self.spread, 32, true)
+        let mut grid = super::detect(&self.spread, 32, true);
+        if matches!(
+            grid.verdict,
+            super::FloatGridVerdict::TooFewSamples | super::FloatGridVerdict::NotApplicable
+        ) {
+            return grid;
+        }
+        // From every sample, in place of the kept samples' figures.
+        let floor = self.peak as f64 * (1.0 - super::CEILING_TOLERANCE);
+        let count: usize = self
+            .near_peak
+            .iter()
+            .filter(|&(&bits, _)| f32::from_bits(bits) as f64 >= floor)
+            .map(|(_, n)| n)
+            .sum();
+        grid.flat_ceiling = (count >= super::MIN_CEILING_SAMPLES).then_some(super::FlatCeiling {
+            value: self.peak as f64,
+            samples: count,
+        });
+        grid.path_bits = grid
+            .flat_ceiling
+            .and_then(|c| super::path_bits_from_ceiling(c.value, grid.coarse.or(grid.fine)?.step));
+        grid.negative_zeros = self.negative_zeros;
+        grid
     }
 }
 
@@ -616,6 +678,29 @@ mod tests {
             );
             assert!((grid.coarse.unwrap().step / c - 1.0).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn step_sampler_counts_clipping_on_every_sample() {
+        // 60 s keeps every second block. Clip 40 samples a block apart, so
+        // about half fall in blocks that are not kept.
+        let c = coarse(10.0);
+        let mut samples = recording(60.0, &[(1.0, 2.0)], 0.3, c);
+        let top = (WORD_MAX * c) as f32;
+        for k in 0..40 {
+            samples[(3 * RATE as usize) + k * SAMPLER_BLOCK] = top;
+        }
+        samples[100] = -0.0;
+        let mut sampler = StepSampler::new(samples.len() as u64);
+        for piece in samples.chunks(1 << 19) {
+            sampler.push(piece);
+        }
+        let grid = sampler.detect();
+        let every = super::super::detect(&samples, 32, true);
+        assert_eq!(grid.flat_ceiling, every.flat_ceiling);
+        assert!(grid.flat_ceiling.unwrap().samples >= 40);
+        assert_eq!(grid.path_bits, every.path_bits);
+        assert_eq!(grid.negative_zeros, every.negative_zeros);
     }
 
     #[test]

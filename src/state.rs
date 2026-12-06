@@ -400,6 +400,15 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
+    /// Seconds from the start of the recording that `preview` shows, when
+    /// that is not the whole file: a streamed file's preview is made from
+    /// the part held in memory, its first 30 s or so. `None` for a file
+    /// held in memory.
+    pub fn preview_secs(&self) -> Option<f64> {
+        (!self.audio.source.is_fully_loaded())
+            .then(|| self.audio.samples.len() as f64 / self.audio.sample_rate.max(1) as f64)
+    }
+
     /// The file's full path on this computer, when it has one: a recording
     /// saved by the native app, or a file opened from disk there. `None` in
     /// the browser and for an Android content:// file.
@@ -2582,6 +2591,11 @@ pub struct GainState {
     pub processed_peak_cache: crate::audio::peak::ProcessedPeakCache,
     /// Whether a peak scan is currently in progress (for UI indicator).
     pub peak_scanning: bool,
+    /// The Full-wave Auto gain in dB that the playing stream of file `.0`
+    /// keeps, because the whole-file peak that arrived while it played
+    /// would raise it. Auto gain only comes down during playback; the
+    /// higher gain applies from the next play. `None` once playback ends.
+    pub held_auto_db: Option<(u64, f64)>,
     /// Waveform-view gain (visual only, independent of audio gain).
     pub wave_view_db: f64,
     pub wave_view_auto: bool,
@@ -3283,6 +3297,7 @@ impl AppState {
                 selection_peak_cache: crate::audio::peak::PeakCache::default(),
                 processed_peak_cache: crate::audio::peak::ProcessedPeakCache::default(),
                 peak_scanning: false,
+                held_auto_db: None,
                 wave_view_db: 0.0,
                 wave_view_auto: false,
             }),
@@ -4580,16 +4595,18 @@ impl AppState {
 
         let peak_db = match self.gain.peak_source().get() {
             PeakSource::First30s => file.cached_peak_db,
+            // The first-30 s peak until the whole file has been read
+            // (`level_pass`). When the whole-file peak arrives while playing,
+            // a lower gain is applied to the playing stream smoothly, and a
+            // higher one is held back until the next play
+            // (`playback::whole_file_peak_changed`).
             PeakSource::FullWave => {
-                // Fall back to 30s peak while full scan is in progress.
-                // If playing, prefer the 30s peak to avoid mid-play gain jumps
-                // when the full scan completes.
-                if self.playback.is_playing().get_untracked() && file.cached_full_peak_db.is_none()
-                {
-                    file.cached_peak_db
-                } else {
-                    file.cached_full_peak_db.or(file.cached_peak_db)
+                if let Some((id, held_db)) = self.gain.held_auto_db().get() {
+                    if id == file.id {
+                        return held_db;
+                    }
                 }
+                file.cached_full_peak_db.or(file.cached_peak_db)
             }
             PeakSource::Selection => self
                 .lookup_selection_peak(file_index, file)

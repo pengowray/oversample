@@ -425,6 +425,18 @@ body.sidebar-resizing {
     font-size: 11px;
     color: #bbb;
 }
+/* Which part of the file a group's figures cover ("2 min 10 s of 6 min 9 s
+   so far", "Whole file"), under the heading because it applies to every row.
+   In the grey of .da-note; tabular figures so the line does not shift as it
+   counts up twice a second. Wraps only if the sidebar is narrowed below its
+   220 px default. */
+.da-group-note {
+    padding: 0 16px 2px;
+    margin-top: -2px;
+    font-size: 10px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
 .da-label {
     font-size: 10px;
     color: #888;

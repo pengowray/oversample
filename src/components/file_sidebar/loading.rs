@@ -577,8 +577,8 @@ pub(crate) async fn load_named_bytes_id(
         None,
     );
 
-    // Schedule async full-file peak scan (for files > 30s)
-    crate::audio::peak::start_full_peak_scan(state, file_index);
+    // Measure the whole file's levels, including its whole-file peak.
+    crate::level_pass::start(state, file_index);
 
     // Notify user about silent/quiet files
     if let Some(check) = silence_check {

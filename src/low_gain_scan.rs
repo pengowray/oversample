@@ -34,11 +34,12 @@ const PROGRESS_STEP: u32 = 5;
 pub enum Status {
     /// Not started, or stopped part-way.
     NotStarted,
-    /// Measuring the steps (pass 1).
+    /// Started, with no progress yet.
     Measuring,
-    /// A channel has two steps, and the stretches are being found (pass 2):
-    /// the percent done.
-    Finding(u32),
+    /// Running: the percent of the whole scan done. Pass 1 (every
+    /// channel's steps) is the first half and pass 2 (the stretches) the
+    /// second, so a file with no pass 2 goes from 50% to done.
+    Checking(u32),
     /// Per channel.
     Done(Rc<Vec<LowGainChannel>>),
 }
@@ -50,7 +51,7 @@ thread_local! {
     static RUNNING: RefCell<HashSet<Key>> = RefCell::new(HashSet::new());
     /// Bumped when a scan starts, finishes or stops.
     static VERSION: ArcRwSignal<u32> = ArcRwSignal::new(0);
-    /// The file, rate and percent of the scan in pass 2.
+    /// The file, rate and percent of the scan done.
     static PROGRESS: ArcRwSignal<Option<(Key, u32)>> = ArcRwSignal::new(None);
 }
 
@@ -76,7 +77,7 @@ pub fn result(file: u64, rate: u32) -> Option<Rc<Vec<LowGainChannel>>> {
 }
 
 /// How far the scan of file `file` at sample rate `rate` has got. Reactive,
-/// and follows the progress of pass 2.
+/// and follows the progress of both passes.
 pub fn status(file: u64, rate: u32) -> Status {
     if let Some(done) = result(file, rate) {
         return Status::Done(done);
@@ -86,7 +87,7 @@ pub fn status(file: u64, rate: u32) -> Status {
         return Status::NotStarted;
     }
     match PROGRESS.with(|p| p.get()) {
-        Some((k, percent)) if k == key => Status::Finding(percent),
+        Some((k, percent)) if k == key => Status::Checking(percent),
         _ => Status::Measuring,
     }
 }
@@ -168,6 +169,21 @@ async fn scan(
         }
     };
 
+    // Progress for the Data analysis tab, so its Bit depth group shows
+    // that the whole file is being read from the start of pass 1, while
+    // its figures still cover the analysed part.
+    let key = (file, rate);
+    let set_percent = |percent: u32| {
+        let percent = percent / PROGRESS_STEP * PROGRESS_STEP;
+        PROGRESS.with(|p| {
+            if p.get_untracked() != Some((key, percent)) {
+                p.set(Some((key, percent)));
+            }
+        })
+    };
+    let half_done = |at: u64| (at as f64 / total.max(1) as f64 * 50.0) as u32;
+    set_percent(0);
+
     let started = js_sys::Date::now();
     // Pass 1: every channel's steps.
     let mut samplers: Vec<StepSampler> = (0..channels).map(|_| StepSampler::new(total)).collect();
@@ -181,6 +197,7 @@ async fn scan(
             sampler.push(samples);
             sampler.gap(*gap);
         }
+        set_percent(half_done(read.at));
     }
     // One channel at a time, so only one copy of the kept samples is made.
     let read_secs = (js_sys::Date::now() - started) / 1000.0;
@@ -233,15 +250,7 @@ async fn scan(
         .collect();
     let mut stretches: Vec<Option<Vec<(f64, f64)>>> = vec![None; grids.len()];
     if !scanners.is_empty() {
-        let key = (file, rate);
-        let set_percent = |percent: u32| {
-            PROGRESS.with(|p| {
-                if p.get_untracked() != Some((key, percent)) {
-                    p.set(Some((key, percent)));
-                }
-            })
-        };
-        set_percent(0);
+        set_percent(50);
         let views: Vec<ChannelView> = scanners.iter().map(|(c, _)| view(*c as u32)).collect();
         let mut read = Reader::new(source, total);
         while let Some(piece) = read.next(&views).await {
@@ -252,8 +261,7 @@ async fn scan(
                 scanner.push(samples);
                 scanner.gap(*gap);
             }
-            let percent = (read.at as f64 / total as f64 * 100.0) as u32;
-            set_percent(percent / PROGRESS_STEP * PROGRESS_STEP);
+            set_percent(50 + half_done(read.at));
         }
         let secs = |n: u64| n as f64 / rate as f64;
         for (c, scanner) in scanners {

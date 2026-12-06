@@ -732,6 +732,9 @@ pub fn Spectrogram() -> impl IntoView {
                 idx
             };
             let file = effective_idx.and_then(|i| files.get(i));
+            // The time the preview covers, for drawing it where tiles are
+            // missing. A streamed file's preview is only its first 30 s or so.
+            let preview_duration = file.and_then(|f| f.preview_secs()).unwrap_or(duration);
             let total_cols = file
                 .map(|f| {
                     let tc = f.spectrogram.total_columns;
@@ -895,7 +898,7 @@ pub fn Spectrogram() -> impl IntoView {
                         file.and_then(|f| f.preview.as_ref()),
                         scroll,
                         visible_time,
-                        duration,
+                        preview_duration,
                         spectrogram_renderer::TileSource::Flow,
                     );
 
@@ -952,7 +955,7 @@ pub fn Spectrogram() -> impl IntoView {
                         preview_ref,
                         scroll,
                         visible_time,
-                        duration,
+                        preview_duration,
                         tile_source,
                     );
 
@@ -1045,7 +1048,7 @@ pub fn Spectrogram() -> impl IntoView {
                         display_h as f64,
                         scroll,
                         visible_time,
-                        duration,
+                        preview_duration,
                         freq_crop_lo,
                         freq_crop_hi,
                         colormap,

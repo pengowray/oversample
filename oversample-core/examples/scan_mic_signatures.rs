@@ -146,6 +146,7 @@ fn main() {
             nyq: Some(&nyq),
             float_grid: &[],
             low_gain: oversample_core::data_report::LowGainInput::None,
+            whole_levels: oversample_core::data_report::WholeLevels::None,
             wsnr: None,
             xc_rating: None,
         });

@@ -253,7 +253,8 @@ fn draw_clips(
             preview_ref,
             file_scroll,
             seg_visible_time,
-            seg.duration_secs,
+            // A streamed file's preview covers only its first 30 s or so.
+            seg_file.preview_secs().unwrap_or(seg.duration_secs),
             tile_source,
         );
 

@@ -825,6 +825,25 @@ fn load_ogg_multiplexed(bytes: &[u8]) -> Result<AudioData, String> {
     })
 }
 
+/// The source symphonia reads a whole file from.
+///
+/// An MP3 file is given as a stream that cannot seek. Given a seekable source,
+/// symphonia 0.6 estimates the length of an MP3 that has no Xing or VBRI
+/// header from its first frame's bit rate, and drops every sample after that
+/// estimate: a variable-bit-rate file loses its end (a 70 s test file read
+/// as 52 s). Without seeking it reads every frame. The MP3 reader does not
+/// need to seek to decode the file from the start.
+pub fn symphonia_media_source(
+    bytes: Vec<u8>,
+    is_mp3: bool,
+) -> Box<dyn symphonia::core::io::MediaSource> {
+    if is_mp3 {
+        Box::new(symphonia::core::io::ReadOnlySource::new(Cursor::new(bytes)))
+    } else {
+        Box::new(Cursor::new(bytes))
+    }
+}
+
 /// Decode every packet of a file's default audio track with symphonia.
 /// Returns the interleaved samples, the channel count and the sample rate.
 /// `label` names the format in error messages ("MP3", "OGG").
@@ -835,8 +854,8 @@ fn symphonia_decode_all(bytes: &[u8], label: &str) -> Result<(Vec<f32>, u32, u32
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
 
-    let cursor = Cursor::new(bytes.to_vec());
-    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
+    let source = symphonia_media_source(bytes.to_vec(), label == "MP3");
+    let mss = MediaSourceStream::new(source, Default::default());
 
     let hint = Hint::new();
     let mut format = symphonia::default::get_probe()
