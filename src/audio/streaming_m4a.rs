@@ -87,7 +87,7 @@ impl StreamingM4aSource {
         channels: u32,
         total_frames: u64,
         file_size: u64,
-        head_mono: Vec<f32>,
+        head_mono: Arc<Vec<f32>>,
         head_raw: Option<Vec<f32>>,
         initial_next_frame: u64,
     ) -> Self {
@@ -98,7 +98,7 @@ impl StreamingM4aSource {
             channels,
             file_size,
             total_frames,
-            head_mono: Arc::new(head_mono),
+            head_mono,
             head_raw: head_raw.map(Arc::new),
             head_frames,
             cache: RefCell::new(ChunkCache::new()),
