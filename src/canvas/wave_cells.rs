@@ -22,6 +22,11 @@
 //!   ([`band_peak_frames`]), and a cell holds ± that level. Filtering every
 //!   sample of a long view would take seconds, and at that zoom each pixel
 //!   spans several frames anyway.
+//!
+//! For a streamed file (`crate::canvas::wave_streamed`) the cells also hold
+//! the plain wave, the band split of Band wave and Triple, and the
+//! zero-crossing rate, so those are read and worked out for the part in
+//! view instead of from the file's first 30 s.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -32,12 +37,21 @@ use web_sys::CanvasRenderingContext2d;
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::canvas::waveform_renderer::{compute_viewport, draw_center_line, draw_selection};
 use crate::dsp::band_lanes::{band_peak_frames, peak_frame_len};
-use crate::dsp::filters::split_bands_fft;
+use crate::dsp::filters::{split_bands_fft, split_three_bands_fft};
 
 /// Most samples in view for exact band filtering. At 384 kHz this is 2.6 s.
 const EXACT_MAX_VISIBLE: u64 = 1_000_000;
 /// Most samples for exact band filtering, view and margins together.
 const EXACT_MAX_RANGE: u64 = 2_000_000;
+/// The same for the three-band split, which costs about a third as much:
+/// 21 s in view at 192 kHz.
+const SPLIT_EXACT_MAX_VISIBLE: u64 = 4_000_000;
+const SPLIT_EXACT_MAX_RANGE: u64 = 8_000_000;
+/// Zero-crossing bins, in seconds.
+pub const ZC_BIN_SECS: f64 = 0.001;
+/// Samples read before and after a slice of zero-crossing bins, so the
+/// band-pass, the level envelope and the crossing detector have settled.
+const ZC_PAD: u64 = 8192;
 /// Samples per exact-filter slice: about 8 ms natively for 10 bands, so a
 /// few tens of ms in WASM.
 const EXACT_SLICE: u64 = 65_536;
@@ -69,6 +83,32 @@ pub enum CellKind {
     Lanes { edges: Vec<f64>, view: ChannelView },
     /// Channel 0 (left) and channel 1 (right).
     LeftRight,
+    /// One channel view's samples: a streamed file's plain wave.
+    Wave { view: ChannelView },
+    /// Below, inside and above the band `lo..hi` Hz, then the unfiltered
+    /// wave: a streamed file's Band wave with HFR, and Triple.
+    Split { lo: f64, hi: f64, view: ChannelView },
+    /// Zero-crossing rate in bins of `bin` samples (see [`zc_bin_samples`]):
+    /// a streamed file's ZC chart. One cell per bin, holding
+    /// `(rate in Hz, 1.0 when armed else 0.0)` instead of a min and max.
+    Zc {
+        view: ChannelView,
+        filter: crate::components::zc_chart::ZcFilter,
+        lowest_bat_hz: f32,
+        bin: u64,
+    },
+}
+
+/// Samples per zero-crossing bin, as `zc_rate_per_bin` counts them.
+pub fn zc_bin_samples(sample_rate: u32) -> u64 {
+    ((sample_rate as f64 * ZC_BIN_SECS) as u64).max(1)
+}
+
+/// Band edges of a [`CellKind::Split`]: 0, `lo`, `hi`, Nyquist.
+fn split_edges(lo: f64, hi: f64, sample_rate: u32) -> Vec<f64> {
+    let nyquist = sample_rate as f64 / 2.0;
+    let hi = hi.clamp(0.0, nyquist);
+    vec![0.0, lo.clamp(0.0, hi), hi, nyquist]
 }
 
 /// Which file and display the cells belong to.
@@ -99,6 +139,8 @@ enum Method {
     Exact,
     /// ± band level from `band_peak_frames` with this frame length.
     Peaks { frame: usize },
+    /// Zero-crossing rate per bin.
+    Zc,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,18 +157,30 @@ struct Plan {
     focus: u64,
 }
 
+/// Most samples in view, and in view and margins together, for exact band
+/// filtering of `kind`.
+fn exact_limits(kind: &CellKind) -> (u64, u64) {
+    match kind {
+        CellKind::Split { .. } => (SPLIT_EXACT_MAX_VISIBLE, SPLIT_EXACT_MAX_RANGE),
+        _ => (EXACT_MAX_VISIBLE, EXACT_MAX_RANGE),
+    }
+}
+
 fn method_for(key: &CellKey, vis_len: u64) -> Method {
-    match &key.kind {
-        CellKind::LeftRight => Method::MinMax,
-        CellKind::Lanes { edges, .. } => {
-            if vis_len <= EXACT_MAX_VISIBLE {
-                Method::Exact
-            } else {
-                Method::Peaks {
-                    frame: peak_frame_len(key.sample_rate, edges),
-                }
+    let banded = |edges: &[f64]| {
+        if vis_len <= exact_limits(&key.kind).0 {
+            Method::Exact
+        } else {
+            Method::Peaks {
+                frame: peak_frame_len(key.sample_rate, edges),
             }
         }
+    };
+    match &key.kind {
+        CellKind::LeftRight | CellKind::Wave { .. } => Method::MinMax,
+        CellKind::Lanes { edges, .. } => banded(edges),
+        CellKind::Split { lo, hi, .. } => banded(&split_edges(*lo, *hi, key.sample_rate)),
+        CellKind::Zc { .. } => Method::Zc,
     }
 }
 
@@ -139,7 +193,10 @@ fn make_plan(key: &CellKey, vis_start: u64, vis_end: u64, spp: f64) -> Plan {
     // already computed (and the one after starts, as the view is near the
     // range's edge).
     let margin = match method {
-        Method::Exact => vis_len.min(EXACT_MAX_RANGE.saturating_sub(vis_len) / 2),
+        Method::Exact => {
+            let range = exact_limits(&key.kind).1;
+            vis_len.min(range.saturating_sub(vis_len) / 2)
+        }
         Method::Peaks { frame } => {
             // Every cell must hold at least one frame centre.
             let hop = (frame as u64 / 2).max(1);
@@ -147,6 +204,13 @@ fn make_plan(key: &CellKey, vis_start: u64, vis_end: u64, spp: f64) -> Plan {
             vis_len / 2
         }
         Method::MinMax => vis_len,
+        Method::Zc => {
+            // One cell per bin, so the bins line up with the file's.
+            if let CellKind::Zc { bin, .. } = key.kind {
+                cell = bin;
+            }
+            vis_len / 2
+        }
     };
     let start = vis_start.saturating_sub(margin) / cell * cell;
     let end = (vis_end + margin).min(key.total).max(start);
@@ -187,6 +251,8 @@ impl CellSet {
         let n_bands = match &plan.key.kind {
             CellKind::Lanes { edges, .. } => edges.len().saturating_sub(1).max(1),
             CellKind::LeftRight => 2,
+            CellKind::Wave { .. } | CellKind::Zc { .. } => 1,
+            CellKind::Split { .. } => 4,
         };
         let n_cells = (plan.end - plan.start).div_ceil(plan.cell) as usize;
         let slice = slice_len(&plan);
@@ -273,11 +339,20 @@ impl CellSet {
                 }
             }
             Method::Exact => {
-                let CellKind::Lanes { edges, .. } = &plan.key.kind else {
-                    return;
-                };
                 let buf = padded(&data[0], read, plan.key.total);
-                let split = split_bands_fft(&buf, plan.key.sample_rate, &edges[1..edges.len() - 1]);
+                let sr = plan.key.sample_rate;
+                let split = match &plan.key.kind {
+                    CellKind::Lanes { edges, .. } => {
+                        split_bands_fft(&buf, sr, &edges[1..edges.len() - 1])
+                    }
+                    CellKind::Split { lo, hi, .. } => {
+                        let edges = split_edges(*lo, *hi, sr);
+                        let (below, inside, above) =
+                            split_three_bands_fft(&buf, sr, edges[1], edges[2]);
+                        vec![below, inside, above, buf.clone()]
+                    }
+                    _ => return,
+                };
                 let off = (s as i64 - read.read_start) as usize;
                 for (b, (band, out)) in self.bands.iter_mut().zip(&split).enumerate() {
                     for i in 0..(e - s) as usize {
@@ -287,11 +362,13 @@ impl CellSet {
                 }
             }
             Method::Peaks { frame } => {
-                let CellKind::Lanes { edges, .. } = &plan.key.kind else {
-                    return;
+                let edges = match &plan.key.kind {
+                    CellKind::Lanes { edges, .. } => edges.clone(),
+                    CellKind::Split { lo, hi, .. } => split_edges(*lo, *hi, plan.key.sample_rate),
+                    _ => return,
                 };
                 let buf = padded(&data[0], read, plan.key.total);
-                let frames = band_peak_frames(&buf, plan.key.sample_rate, edges, frame);
+                let frames = band_peak_frames(&buf, plan.key.sample_rate, &edges, frame);
                 let hop = (frame / 2) as u64;
                 for (b, (band, levels)) in self.bands.iter_mut().zip(&frames).enumerate() {
                     for (k, &level) in levels.iter().enumerate() {
@@ -302,9 +379,60 @@ impl CellSet {
                         fold_in(b, band, centre, -level, level);
                     }
                 }
+                // The split's fourth band is the unfiltered wave.
+                if let (CellKind::Split { .. }, Some(full)) =
+                    (&plan.key.kind, self.bands.get_mut(3))
+                {
+                    let off = (s as i64 - read.read_start) as usize;
+                    for i in 0..(e - s) as usize {
+                        let v = buf[off + i];
+                        fold_in(3, full, s + i as u64, v, v);
+                    }
+                }
+            }
+            Method::Zc => {
+                let CellKind::Zc {
+                    filter,
+                    lowest_bat_hz,
+                    bin,
+                    ..
+                } = &plan.key.kind
+                else {
+                    return;
+                };
+                let buf = padded(&data[0], read, plan.key.total);
+                let bins = crate::components::zc_chart::compute_bins(
+                    &buf,
+                    plan.key.sample_rate,
+                    filter,
+                    *lowest_bat_hz,
+                );
+                // The read starts on a bin edge, so its bin j is the file's
+                // bin `read_start / bin + j`.
+                let band = &mut self.bands[0];
+                for (j, &(hz, armed)) in bins.iter().enumerate() {
+                    let at = read.read_start + (j as u64 * bin) as i64;
+                    if at < s as i64 {
+                        continue;
+                    }
+                    if at >= e as i64 {
+                        break;
+                    }
+                    band[cell_of(at as u64)] = (hz as f32, if armed { 1.0 } else { 0.0 });
+                }
             }
         }
         self.peak = peak;
+    }
+
+    /// Zero-crossing bin `(rate, armed)` starting at sample `at`, if filled.
+    fn zc_bin(&self, at: u64) -> Option<(f64, bool)> {
+        let p = &self.plan;
+        if at < p.start || at >= p.end {
+            return None;
+        }
+        let (hz, armed) = *self.bands[0].get(((at - p.start) / p.cell) as usize)?;
+        hz.is_finite().then_some((hz as f64, armed > 0.5))
     }
 
     /// Min and max of `band` over samples `[a0, a1)`.
@@ -341,7 +469,7 @@ fn slice_len(plan: &Plan) -> u64 {
     let base = match plan.method {
         Method::Exact => EXACT_SLICE,
         Method::Peaks { .. } => PEAKS_SLICE,
-        Method::MinMax => MINMAX_SLICE,
+        Method::MinMax | Method::Zc => MINMAX_SLICE,
     };
     base.div_ceil(plan.cell).max(1) * plan.cell
 }
@@ -360,8 +488,15 @@ fn slice_read(plan: &Plan, s: u64) -> SliceRead {
     let e = (s + slice_len(plan)).min(plan.end);
     let (pad, views) = match (&plan.key.kind, plan.method) {
         (CellKind::LeftRight, _) => (0, vec![ChannelView::Channel(0), ChannelView::Channel(1)]),
-        (CellKind::Lanes { view, .. }, Method::Peaks { frame }) => (frame as u64 / 2, vec![*view]),
-        (CellKind::Lanes { view, .. }, _) => (FILTER_PAD, vec![*view]),
+        (CellKind::Wave { view }, _) => (0, vec![*view]),
+        // A whole number of bins, so the read starts on a bin edge.
+        (CellKind::Zc { view, bin, .. }, _) => (ZC_PAD.div_ceil(*bin) * bin, vec![*view]),
+        (CellKind::Lanes { view, .. } | CellKind::Split { view, .. }, Method::Peaks { frame }) => {
+            (frame as u64 / 2, vec![*view])
+        }
+        (CellKind::Lanes { view, .. } | CellKind::Split { view, .. }, _) => {
+            (FILTER_PAD, vec![*view])
+        }
     };
     SliceRead {
         slice_start: s,
@@ -451,7 +586,7 @@ pub fn request(
     let sync_max = match set.plan.method {
         Method::Exact => SYNC_MAX_EXACT,
         Method::MinMax => SYNC_MAX_MINMAX,
-        Method::Peaks { .. } => 0,
+        Method::Peaks { .. } | Method::Zc => 0,
     };
     if range_len <= sync_max
         && crate::audio::streaming_source::region_ready(
@@ -568,6 +703,79 @@ fn px_value(sets: &[&CellSet], band: usize, a0: u64, a1: u64) -> Option<(f32, f3
     partial
 }
 
+/// Per pixel of the view, the min and max of each band or channel.
+pub struct Columns {
+    /// Each pixel's x and the samples `[a0, a1)` under it.
+    pub spans: Vec<(f64, u64, u64)>,
+    /// Zoomed in to single samples, so a band is drawn as a line.
+    pub line_mode: bool,
+    /// `[band][pixel]`, `None` where no cells are filled.
+    pub values: Vec<Vec<Option<(f32, f32)>>>,
+}
+
+/// The first `bands` bands or channels of `key`'s cells per pixel of `v`.
+pub fn columns(key: &CellKey, v: &WaveView, bands: usize) -> Columns {
+    let (spans, spp) = pixel_spans(v);
+    with_sets(key, |sets| {
+        let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
+        let values = (0..bands)
+            .map(|b| {
+                spans
+                    .iter()
+                    .map(|&(_, a0, a1)| px_value(sets, b, a0, a1))
+                    .collect()
+            })
+            .collect();
+        Columns {
+            spans,
+            line_mode,
+            values,
+        }
+    })
+}
+
+/// Zero-crossing bins `first..last` of `key` (a [`CellKind::Zc`]): `(rate,
+/// armed)`, or `None` for a bin not worked out yet.
+pub fn zc_bins(key: &CellKey, first: usize, last: usize) -> Vec<Option<(f64, bool)>> {
+    let CellKind::Zc { bin, .. } = key.kind else {
+        return vec![None; last.saturating_sub(first)];
+    };
+    with_sets(key, |sets| {
+        (first..last)
+            .map(|b| sets.iter().find_map(|s| s.zc_bin(b as u64 * bin)))
+            .collect()
+    })
+}
+
+/// Hatch the pixels with no value as not read, and keep what was drawn for
+/// the test hook, when `v` is a streamed file's.
+fn mark_streamed(
+    ctx: &CanvasRenderingContext2d,
+    v: &WaveView,
+    sets: &[&CellSet],
+    spans: &[(f64, u64, u64)],
+    bands: usize,
+    mode: &'static str,
+) {
+    let Some(file_id) = v.streamed_file else {
+        return;
+    };
+    let cols = Columns {
+        spans: spans.to_vec(),
+        line_mode: false,
+        values: (0..bands)
+            .map(|b| {
+                spans
+                    .iter()
+                    .map(|&(_, a0, a1)| px_value(sets, b, a0, a1))
+                    .collect()
+            })
+            .collect(),
+    };
+    crate::canvas::wave_streamed::hatch_columns(ctx, &cols, &[0], v);
+    crate::canvas::wave_streamed::record(file_id, mode, v, &cols);
+}
+
 /// Share of the visible samples the newest set has not filled yet, as a
 /// whole percentage done, or `None` when nothing is pending for this view.
 fn pending_percent(sets: &[&CellSet]) -> Option<u32> {
@@ -577,6 +785,7 @@ fn pending_percent(sets: &[&CellSet]) -> Option<u32> {
 }
 
 /// What one draw needs to know about the view.
+#[derive(Clone)]
 pub struct WaveView {
     pub sample_rate: u32,
     pub scroll: f64,
@@ -587,10 +796,14 @@ pub struct WaveView {
     pub selection: Option<(f64, f64)>,
     pub gain_db: f64,
     pub total_duration: f64,
+    /// The file's id when it is streamed: pixels whose samples have not been
+    /// read are then drawn as not read.
+    pub streamed_file: Option<u64>,
 }
 
-/// Visible pixels and the sample range `[a0, a1)` under each.
-fn pixel_spans(v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
+/// Visible pixels and the sample range `[a0, a1)` under each, and the
+/// samples per pixel.
+pub fn pixel_spans(v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
     let vp = compute_viewport(
         v.total_duration,
         v.sample_rate,
@@ -864,6 +1077,7 @@ pub fn draw_lanes(
                 1.0,
             );
         }
+        mark_streamed(ctx, v, sets, &spans, n, "lanes");
         // Labels: every lane when there is room, else every 2nd or 3rd
         // lane counting from the bottom, so labels never overlap.
         let every = (15.0 / lane_h).ceil().max(1.0) as usize;
@@ -942,6 +1156,7 @@ pub fn draw_left_right(ctx: &CanvasRenderingContext2d, key: &CellKey, v: &WaveVi
             trace(ctx, sets, 0, &spans, false, mid, mid, scale, LEFT_FILL, 1.0);
             outline(ctx, sets, 1, &spans, mid, scale, RIGHT_LINE);
         }
+        mark_streamed(ctx, v, sets, &spans, 2, "left-right");
         if let Some(pct) = pending_percent(sets) {
             if spans
                 .iter()
@@ -1107,6 +1322,119 @@ mod tests {
                 assert!(level < 0.01, "band {band}: {level}");
             }
         }
+    }
+
+    #[test]
+    fn streamed_kinds_suit_their_own_views() {
+        for sr in [44_100u32, 96_000, 192_000, 384_000] {
+            let total = sr as u64 * 600;
+            for kind in [
+                CellKind::Wave {
+                    view: ChannelView::MonoMix,
+                },
+                CellKind::Split {
+                    lo: 20_000.0,
+                    hi: 40_000.0,
+                    view: ChannelView::MonoMix,
+                },
+                CellKind::Zc {
+                    view: ChannelView::MonoMix,
+                    filter: crate::components::zc_chart::ZcFilter::off(),
+                    lowest_bat_hz: 16_000.0,
+                    bin: zc_bin_samples(sr),
+                },
+            ] {
+                let k = key(kind, total, sr);
+                for width in [320.0f64, 1440.0, 3840.0] {
+                    for vis_len in [500u64, 50_000, 3_000_000, 5_000_000, 100_000_000] {
+                        let (vs, ve) = (sr as u64 * 30, sr as u64 * 30 + vis_len);
+                        let spp = vis_len as f64 / width;
+                        let plan = make_plan(&k, vs, ve, spp);
+                        let set = CellSet::new(plan.clone());
+                        assert!(
+                            set.suits(&plan, vs, ve, spp),
+                            "{sr} Hz, {width} px, {vis_len}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn split_cells_hold_three_bands_and_the_whole_wave() {
+        let sr = 192_000u32;
+        let n = 6_000_000usize;
+        let x: Vec<f32> = (0..n)
+            .map(|i| (0.5 * (std::f64::consts::TAU * 30_000.0 * i as f64 / sr as f64).sin()) as f32)
+            .collect();
+        let k = key(
+            CellKind::Split {
+                lo: 20_000.0,
+                hi: 40_000.0,
+                view: ChannelView::MonoMix,
+            },
+            n as u64,
+            sr,
+        );
+        // Exact while the view is short, band levels when it is long.
+        for (vis, method_exact) in [(250_000u64, true), (5_000_000, false)] {
+            let plan = make_plan(&k, 50_000, 50_000 + vis, vis as f64 / 1200.0);
+            assert_eq!(plan.method == Method::Exact, method_exact);
+            let set = fill_all(plan, &[x.clone()]);
+            for band in 0..4 {
+                let Fold::Full((lo, hi)) = set.fold(band, 100_000, 200_000) else {
+                    panic!("band {band} not full");
+                };
+                let level = hi.max(-lo);
+                if band == 1 || band == 3 {
+                    assert!((level - 0.5).abs() < 0.05, "band {band}: {level}");
+                } else {
+                    assert!(level < 0.02, "band {band}: {level}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zc_cells_match_the_whole_file_bins() {
+        let sr = 96_000u32;
+        let n = 900_000usize;
+        // A tone that changes every 0.1 s, quiet now and then.
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                let step = (t * 10.0).floor();
+                let hz = 20_000.0 + 1_000.0 * (step % 7.0);
+                let amp = if step as u64 % 5 == 4 { 0.0 } else { 0.3 };
+                (amp * (std::f64::consts::TAU * hz * t).sin()) as f32
+            })
+            .collect();
+        let filter = crate::components::zc_chart::ZcFilter::off();
+        let whole = crate::components::zc_chart::compute_bins(&x, sr, &filter, 16_000.0);
+        let bin = zc_bin_samples(sr);
+        let k = key(
+            CellKind::Zc {
+                view: ChannelView::MonoMix,
+                filter,
+                lowest_bat_hz: 16_000.0,
+                bin,
+            },
+            n as u64,
+            sr,
+        );
+        let plan = make_plan(&k, 300_000, 600_000, 300.0);
+        assert_eq!(plan.cell, bin);
+        let set = fill_all(plan, &[x]);
+        let (mut same, mut count) = (0, 0);
+        for b in (300_000 / bin as usize)..(600_000 / bin as usize) {
+            let got = set.zc_bin(b as u64 * bin).expect("bin filled");
+            count += 1;
+            if (got.0 - whole[b].0).abs() < 1.0 && got.1 == whole[b].1 {
+                same += 1;
+            }
+        }
+        assert!(same * 100 >= count * 99, "{same} of {count} bins match");
     }
 
     #[test]

@@ -1,4 +1,3 @@
-use oversample_core::erased_sort::SortErased;
 use crate::canvas::spectrogram_renderer::{self, FreqMarkerState, FreqShiftMode};
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
@@ -11,6 +10,7 @@ use crate::state::{AppState, CanvasTool, FilterQuality, SpectrogramHandle};
 use crate::viewport;
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
+use oversample_core::erased_sort::SortErased;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -73,7 +73,7 @@ fn grid_interval_khz(range_khz: f64) -> f64 {
 
 /// The EQ settings the bins depend on.
 #[derive(Clone, Debug, PartialEq)]
-struct ZcFilter {
+pub struct ZcFilter {
     enabled: bool,
     freq_low: f64,
     freq_high: f64,
@@ -131,7 +131,48 @@ fn bins_to_draw(key: &BinsKey) -> Option<Bins> {
     })
 }
 
-fn compute_bins(samples: &[f32], sr: u32, f: &ZcFilter, lowest_bat_hz: f32) -> Vec<(f64, bool)> {
+impl ZcFilter {
+    /// The present EQ settings. Reactive.
+    pub(crate) fn current(state: &AppState) -> Self {
+        ZcFilter {
+            enabled: state.filter.enabled().get(),
+            freq_low: state.filter.freq_low().get(),
+            freq_high: state.filter.freq_high().get(),
+            db_below: state.filter.db_below().get(),
+            db_selected: state.filter.db_selected().get(),
+            db_harmonics: state.filter.db_harmonics().get(),
+            db_above: state.filter.db_above().get(),
+            band_mode: state.filter.band_mode().get(),
+            quality: state.filter.quality().get(),
+        }
+    }
+
+    /// The EQ off, for tests.
+    #[cfg(test)]
+    pub(crate) fn off() -> Self {
+        ZcFilter {
+            enabled: false,
+            freq_low: 0.0,
+            freq_high: 0.0,
+            db_below: 0.0,
+            db_selected: 0.0,
+            db_harmonics: 0.0,
+            db_above: 0.0,
+            band_mode: BandMode::ThreeBand,
+            quality: FilterQuality::default(),
+        }
+    }
+}
+
+/// Zero-crossing rate per bin of `samples`, as the Dots view and the Wave
+/// view's ZC chart show it: through the EQ when it is on, else through the
+/// bat band-pass.
+pub(crate) fn compute_bins(
+    samples: &[f32],
+    sr: u32,
+    f: &ZcFilter,
+    lowest_bat_hz: f32,
+) -> Vec<(f64, bool)> {
     if f.enabled {
         let filtered = match f.quality {
             FilterQuality::Fast => apply_eq_filter_fast(
@@ -195,8 +236,15 @@ fn request_bins(state: AppState, jobs: Vec<BinsJob>) {
                     })
                     .map(|f| f.audio.samples.clone())
             });
-            let Some(Some(samples)) = samples else { continue };
-            let bins = compute_bins(&samples, job.key.sample_rate, &job.filter, job.lowest_bat_hz);
+            let Some(Some(samples)) = samples else {
+                continue;
+            };
+            let bins = compute_bins(
+                &samples,
+                job.key.sample_rate,
+                &job.filter,
+                job.lowest_bat_hz,
+            );
             BINS_CACHE.with(|c| {
                 let mut c = c.borrow_mut();
                 // One entry per file: its bins for older settings, or for an
@@ -375,7 +423,12 @@ fn dot_runs(
 /// What the line in the middle of the chart says for the view
 /// `view_start`..`view_end`, or `None` for no line: dots are in view, or
 /// the chart does not know yet.
-fn empty_line(runs: &DotRuns, view_start: f64, view_end: f64, freq: (f64, f64)) -> Option<EmptyLine> {
+fn empty_line(
+    runs: &DotRuns,
+    view_start: f64,
+    view_end: f64,
+    freq: (f64, f64),
+) -> Option<EmptyLine> {
     // The first group that does not end before the view.
     let idx = runs.runs.partition_point(|r| r.1 < view_start);
     if let Some(r) = runs.runs.get(idx) {
@@ -451,7 +504,11 @@ pub fn ZcDotChart() -> impl IntoView {
             // to a sensible default so the viewport math doesn't divide by zero.
             let time_res = |f: &crate::state::LoadedFile| {
                 let tr = f.spectrogram.time_resolution;
-                if tr > 0.0 { tr } else { 1e-4 }
+                if tr > 0.0 {
+                    tr
+                } else {
+                    1e-4
+                }
             };
             if let Some(tl) = tl.as_ref() {
                 let primary = tl.primary_segment().and_then(|s| files.get(s.file_index))?;
@@ -459,7 +516,9 @@ pub fn ZcDotChart() -> impl IntoView {
                     clips: tl
                         .segments
                         .iter()
-                        .filter_map(|s| clip(s.file_index, s.timeline_offset_secs, s.duration_secs, s.row))
+                        .filter_map(|s| {
+                            clip(s.file_index, s.timeline_offset_secs, s.duration_secs, s.row)
+                        })
                         .collect(),
                     row_count: tl.row_count.max(1),
                     time_res: time_res(primary),
@@ -482,17 +541,7 @@ pub fn ZcDotChart() -> impl IntoView {
         })
     });
 
-    let filter = Memo::new(move |_| ZcFilter {
-        enabled: state.filter.enabled().get(),
-        freq_low: state.filter.freq_low().get(),
-        freq_high: state.filter.freq_high().get(),
-        db_below: state.filter.db_below().get(),
-        db_selected: state.filter.db_selected().get(),
-        db_harmonics: state.filter.db_harmonics().get(),
-        db_above: state.filter.db_above().get(),
-        band_mode: state.filter.band_mode().get(),
-        quality: state.filter.quality().get(),
-    });
+    let filter = Memo::new(move |_| ZcFilter::current(&state));
 
     // Ask for the bins of every clip that does not have them: the clips in
     // view first, then the rest in time order, so the chart can say where
@@ -508,9 +557,11 @@ pub fn ZcDotChart() -> impl IntoView {
             |c: &DotsClip| c.offset < scroll + visible_time && c.offset + c.duration > scroll;
         let mut order: Vec<&DotsClip> = layout.clips.iter().filter(|c| !c.is_zc).collect();
         order.sort_erased_by(|a, b| {
-            in_view(b)
-                .cmp(&in_view(a))
-                .then(a.offset.partial_cmp(&b.offset).unwrap_or(std::cmp::Ordering::Equal))
+            in_view(b).cmp(&in_view(a)).then(
+                a.offset
+                    .partial_cmp(&b.offset)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
         });
         let jobs: Vec<BinsJob> = order
             .into_iter()
@@ -537,9 +588,12 @@ pub fn ZcDotChart() -> impl IntoView {
             state.view.max_display_freq().get(),
             layout.file_max_freq,
         );
-        Some(state.library.files().with_untracked(|files| {
-            dot_runs(&layout, &filter, files, min_freq, max_freq)
-        }))
+        Some(
+            state
+                .library
+                .files()
+                .with_untracked(|files| dot_runs(&layout, &filter, files, min_freq, max_freq)),
+        )
     });
 
     let empty = Memo::new(move |_| {
@@ -560,24 +614,33 @@ pub fn ZcDotChart() -> impl IntoView {
             state.view.max_display_freq().get(),
             layout.file_max_freq,
         );
-        empty_line(&runs, scroll, scroll + visible_time, freq).map(|line| (line, layout.is_timeline))
+        empty_line(&runs, scroll, scroll + visible_time, freq)
+            .map(|line| (line, layout.is_timeline))
     });
 
     // Scroll so the dots at `t` are in view, just after the "play here"
     // mark (which would cover them if they were on it), with the zoom kept.
     let go_to = move |t: f64| {
-        let Some(layout) = layout.get_untracked() else { return };
+        let Some(layout) = layout.get_untracked() else {
+            return;
+        };
         let cw = state.viewmode.spectrogram_canvas_width().get_untracked();
         let zoom = state.view.zoom_level().get_untracked();
         let visible_time = viewport::visible_time(cw, zoom, layout.time_res);
         let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
         state.suspend_follow();
-        state.view.scroll_offset().set(viewport::clamp_scroll_for_mode(
-            viewport::scroll_for_play_from_here(t - visible_time * GO_TO_LEAD_FRACTION, visible_time),
-            layout.duration,
-            visible_time,
-            from_here_mode,
-        ));
+        state
+            .view
+            .scroll_offset()
+            .set(viewport::clamp_scroll_for_mode(
+                viewport::scroll_for_play_from_here(
+                    t - visible_time * GO_TO_LEAD_FRACTION,
+                    visible_time,
+                ),
+                layout.duration,
+                visible_time,
+                from_here_mode,
+            ));
     };
 
     // BandFF handle hit-test (BandFF-only, no HET)
@@ -630,7 +693,8 @@ pub fn ZcDotChart() -> impl IntoView {
         if candidates.is_empty() {
             return None;
         }
-        candidates.sort_erased_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        candidates
+            .sort_erased_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         Some(candidates[0].0)
     };
 
@@ -740,7 +804,12 @@ pub fn ZcDotChart() -> impl IntoView {
                 continue;
             };
             let top = if clip.max_freq < max_freq {
-                spectrogram_renderer::freq_to_y(clip.max_freq.max(min_freq), min_freq, max_freq, r.row_h)
+                spectrogram_renderer::freq_to_y(
+                    clip.max_freq.max(min_freq),
+                    min_freq,
+                    max_freq,
+                    r.row_h,
+                )
             } else {
                 0.0
             };
@@ -750,7 +819,8 @@ pub fn ZcDotChart() -> impl IntoView {
             ctx.set_line_width(1.0);
             let mut freq_khz = first_grid;
             while freq_khz < max_freq_khz {
-                let y = spectrogram_renderer::freq_to_y(freq_khz * 1000.0, min_freq, max_freq, r.row_h);
+                let y =
+                    spectrogram_renderer::freq_to_y(freq_khz * 1000.0, min_freq, max_freq, r.row_h);
                 if y >= top {
                     ctx.begin_path();
                     ctx.move_to(r.left, r.row_top + y);
@@ -1050,9 +1120,7 @@ pub fn ZcDotChart() -> impl IntoView {
 
     // Helper: get display freq range from canvas + state (untracked)
     let get_freq_range = move || -> (f64, f64) {
-        let file_max = layout
-            .get_untracked()
-            .map_or(96_000.0, |l| l.file_max_freq);
+        let file_max = layout.get_untracked().map_or(96_000.0, |l| l.file_max_freq);
         dots_freq_range(
             state.view.min_display_freq().get_untracked(),
             state.view.max_display_freq().get_untracked(),
@@ -1522,13 +1590,22 @@ mod tests {
         let r = runs(&[(2.3, 2.5), (4.0, 4.1)], None, false);
         assert_eq!(
             empty_line(&r, 0.0, 1.5, FREQ),
-            Some(EmptyLine::Later { first: true, at: 2.3 })
+            Some(EmptyLine::Later {
+                first: true,
+                at: 2.3
+            })
         );
         assert_eq!(
             empty_line(&r, 2.6, 3.5, FREQ),
-            Some(EmptyLine::Later { first: false, at: 4.0 })
+            Some(EmptyLine::Later {
+                first: false,
+                at: 4.0
+            })
         );
-        assert_eq!(empty_line(&r, 5.0, 6.0, FREQ), Some(EmptyLine::Earlier { at: 4.0 }));
+        assert_eq!(
+            empty_line(&r, 5.0, 6.0, FREQ),
+            Some(EmptyLine::Earlier { at: 4.0 })
+        );
     }
 
     #[test]
@@ -1540,7 +1617,10 @@ mod tests {
         let r = runs(&[(0.8, 0.9)], Some(1.0), false);
         assert_eq!(
             empty_line(&r, 0.0, 0.5, FREQ),
-            Some(EmptyLine::Later { first: true, at: 0.8 })
+            Some(EmptyLine::Later {
+                first: true,
+                at: 0.8
+            })
         );
         // The view runs into the unknown part.
         assert_eq!(empty_line(&r, 0.95, 1.5, FREQ), None);
@@ -1548,10 +1628,16 @@ mod tests {
 
     #[test]
     fn no_dots_or_dots_outside_the_range() {
-        assert_eq!(empty_line(&runs(&[], None, false), 0.0, 1.0, FREQ), Some(EmptyLine::NoDots));
+        assert_eq!(
+            empty_line(&runs(&[], None, false), 0.0, 1.0, FREQ),
+            Some(EmptyLine::NoDots)
+        );
         assert_eq!(
             empty_line(&runs(&[], None, true), 0.0, 1.0, (30_000.0, 60_000.0)),
-            Some(EmptyLine::OutsideRange { lo: 30_000.0, hi: 60_000.0 })
+            Some(EmptyLine::OutsideRange {
+                lo: 30_000.0,
+                hi: 60_000.0
+            })
         );
     }
 }

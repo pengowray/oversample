@@ -1,4 +1,5 @@
 use crate::audio::source::ChannelView;
+use crate::audio::streaming_source::is_streaming;
 use crate::canvas::waveform_renderer;
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
@@ -11,7 +12,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-const ZC_BIN_DURATION: f64 = 0.001; // 1ms bins
+const ZC_BIN_DURATION: f64 = crate::canvas::wave_cells::ZC_BIN_SECS;
 
 /// Length of the Stacked bands animation between per-lane and shared scale,
 /// in ms: long enough to follow a lane changing size, short enough that the
@@ -47,6 +48,70 @@ async fn next_animation_frame() {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
+/// What the Wave view shows of a streamed file.
+struct StreamedMode {
+    /// ZC playback: the zero-crossing chart, with the EQ, the lowest bat
+    /// frequency and the top of the chart in kHz.
+    zc: Option<(crate::components::zc_chart::ZcFilter, f32, f64)>,
+    view: WaveformView,
+    /// Left and right overlaid (Simple mode, two channels).
+    overlay_lr: bool,
+    hfr_on: bool,
+    /// The band of Band wave and Triple, in Hz.
+    band: (f64, f64),
+    cv: ChannelView,
+    /// Stacked bands: the gain over each lane's own scale, and how far the
+    /// lanes are scaled each on its own.
+    lane_gain: f64,
+    per_lane: f64,
+}
+
+/// Draw the Wave view of a streamed file from what has been read of it.
+fn draw_streamed(
+    ctx: &CanvasRenderingContext2d,
+    canvas: &HtmlCanvasElement,
+    s: &crate::canvas::wave_streamed::Streamed,
+    v: &crate::canvas::wave_cells::WaveView,
+    m: StreamedMode,
+) {
+    use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
+    use crate::canvas::wave_streamed as ws;
+    if let Some((filter, lowest_bat_hz, max_freq_khz)) = m.zc {
+        ws::draw_zc(ctx, s, v, m.cv, filter, lowest_bat_hz, max_freq_khz);
+        return;
+    }
+    match m.view {
+        WaveformView::Simple if m.overlay_lr => {
+            let key = CellKey::new(s.source, s.sample_rate, CellKind::LeftRight);
+            wave_cells::request(s.source, &key, s.vis.0, s.vis.1, s.spp, s.tick);
+            if !wave_cells::draw_left_right(ctx, &key, v) {
+                ws::draw_nothing_read(ctx, s, v, "left-right");
+            }
+        }
+        WaveformView::Simple => ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_GREEN),
+        WaveformView::Frequency if !m.hfr_on => {
+            ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_BLUE)
+        }
+        WaveformView::Frequency => ws::draw_split(ctx, s, v, m.cv, m.band, false),
+        WaveformView::Triple => ws::draw_split(ctx, s, v, m.cv, m.band, true),
+        WaveformView::Lanes => {
+            let edges = crate::dsp::band_lanes::band_lane_edges(s.sample_rate as f64 / 2.0);
+            let key = CellKey::new(
+                s.source,
+                s.sample_rate,
+                CellKind::Lanes { edges, view: m.cv },
+            );
+            wave_cells::request(s.source, &key, s.vis.0, s.vis.1, s.spp, s.tick);
+            let lane_view = WaveView {
+                gain_db: m.lane_gain,
+                ..v.clone()
+            };
+            let boosts = wave_cells::draw_lanes(ctx, &key, &lane_view, m.per_lane);
+            let _ = canvas.set_attribute("data-lane-db", &boosts.join(","));
+        }
+    }
+}
+
 #[component]
 pub fn Waveform() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -73,11 +138,13 @@ pub fn Waveform() -> impl IntoView {
         let band_mode = state.filter.band_mode().get();
         let quality = state.filter.quality().get();
 
-        idx.and_then(|i| files.get(i).cloned()).map(|file| {
+        // A streamed file's bins are worked out for the part in view
+        // (canvas::wave_streamed), not here.
+        let file = idx
+            .and_then(|i| files.get(i).cloned())
+            .filter(|f| !is_streaming(f.audio.source.as_ref()));
+        file.map(|file| {
             let sr = file.audio.sample_rate;
-            // For streaming sources, file.audio.samples is only the head (~30s);
-            // match that length for non-MonoMix reads instead of pulling the
-            // whole file (which would OOM on multi-hour m4b/m4a files).
             let read_len = file.audio.samples.len();
             let ch_samples = match cv {
                 ChannelView::MonoMix => std::borrow::Cow::Borrowed(file.audio.samples.as_slice()),
@@ -178,10 +245,13 @@ pub fn Waveform() -> impl IntoView {
             }
         }
 
-        let result = idx.and_then(|i| files.get(i).cloned()).map(|file| {
+        // A streamed file's split is worked out for the part in view
+        // (canvas::wave_streamed), not here.
+        let file = idx
+            .and_then(|i| files.get(i).cloned())
+            .filter(|f| !is_streaming(f.audio.source.as_ref()));
+        let result = file.map(|file| {
             let sr = file.audio.sample_rate;
-            // See zc_bins memo above — cap the read to the in-memory head
-            // length so streaming sources don't try to allocate gigabytes.
             let read_len = file.audio.samples.len();
             let ch_samples = match cv {
                 // Stereo (default) + MonoMix both resolve to the mono buffer.
@@ -204,6 +274,12 @@ pub fn Waveform() -> impl IntoView {
     // Bumped by the Stacked bands / left-right cell tasks after each finished
     // slice, so the Effect below redraws as results come in.
     let cells_tick = RwSignal::new(0u32);
+    // The band a streamed file's split was last drawn for: kept while the
+    // band is dragged, as `band_split` keeps its split.
+    let streamed_band: StoredValue<Option<(f64, f64)>> = StoredValue::new(None);
+    // The timeline clip region last asked to load, so a clip of a streamed
+    // file that is not loaded asks once, not on every draw.
+    let clip_load: StoredValue<Option<(usize, u64, usize)>> = StoredValue::new(None);
 
     // How Stacked bands scales its lanes: 1.0 each lane on its own, 0.0 one
     // shared scale. Moves between the two over LANE_ANIM_MS when the setting
@@ -262,18 +338,28 @@ pub fn Waveform() -> impl IntoView {
         // re-subscribing (avoids redundant signal subscription in compute_auto_gain).
         state.library.files().track();
         let files = state.library.files().get_untracked();
-        let _timeline_trigger = state.timeline.active().get(); // trigger redraw on timeline change
+        let timeline_on = state.timeline.active().with(|t| t.is_some()); // trigger redraw on timeline change
         let idx = state.library.current_index().get();
         let mode = state.playback.mode().get();
         let waveform_view = state.viewmode.waveform_view().get();
         let overlay_lr = state.viewmode.wave_overlay_lr().get();
-        // Stacked bands and the left/right overlay draw from cells filled by a
-        // task (canvas::wave_cells); redraw when it reports progress.
-        if waveform_view == WaveformView::Lanes
+        // A streamed file (not held in memory) draws from what has been read
+        // of it (canvas::wave_streamed); a live recording never is one.
+        let streamed = !timeline_on
+            && idx.and_then(|i| files.get(i)).is_some_and(|f| {
+                is_streaming(f.audio.source.as_ref()) && !(f.is_live_listen || f.is_recording)
+            });
+        // Stacked bands, the left/right overlay and a streamed file draw from
+        // cells filled by a task (canvas::wave_cells); redraw when it reports
+        // progress. A timeline clip of a streamed file being loaded bumps it
+        // too.
+        let uses_cells = waveform_view == WaveformView::Lanes
             || (waveform_view == WaveformView::Simple && overlay_lr)
-        {
+            || streamed;
+        if uses_cells || timeline_on {
             cells_tick.track();
-        } else {
+        }
+        if !uses_cells {
             crate::canvas::wave_cells::clear();
         }
         // Read only in Stacked bands, so the scale animation redraws nothing
@@ -314,7 +400,11 @@ pub fn Waveform() -> impl IntoView {
         // hfr), which then subscribes to band_split, so reactivity is preserved.
         let needs_band = matches!(waveform_view, WaveformView::Triple)
             || (waveform_view == WaveformView::Frequency && hfr_on);
-        let band_data = if needs_band { band_split.get() } else { None };
+        let band_data = if needs_band && !streamed {
+            band_split.get()
+        } else {
+            None
+        };
         // Band boundaries for lane labels (Band wave + Triple).
         let ff = focus.effective_range_ignoring_hfr();
         let band_freq_low = ff.lo;
@@ -418,6 +508,50 @@ pub fn Waveform() -> impl IntoView {
                     ((vis_start_time * sr as f64) as usize).saturating_sub(margin_samples);
                 let region_end = ((vis_end_time * sr as f64) as usize) + margin_samples;
                 let region_len = region_end.saturating_sub(region_start);
+                // A clip of a streamed file whose samples here are not loaded:
+                // a plain read would give silence. Draw it as not read and
+                // ask for the samples; `cells_tick` redraws when they are in.
+                let source = &seg_file.audio.source;
+                let len_in_file =
+                    region_len.min((source.total_samples() as usize).saturating_sub(region_start));
+                if is_streaming(source.as_ref())
+                    && !crate::audio::streaming_source::region_ready(
+                        source.as_ref(),
+                        region_start as u64,
+                        len_in_file,
+                    )
+                {
+                    let (row_top, row_h) = crate::timeline::row_rect(seg.row, tl.row_count, wave_h);
+                    waveform_renderer::draw_not_read(
+                        &ctx,
+                        clip_left,
+                        row_top,
+                        clip_right - clip_left,
+                        row_h,
+                    );
+                    let want = (
+                        std::sync::Arc::as_ptr(source) as *const u8 as usize,
+                        region_start as u64,
+                        len_in_file,
+                    );
+                    // A longer region would not stay in the file's chunk
+                    // cache (128 MB), so it is only asked for when closer in.
+                    const CLIP_LOAD_MAX: usize = 1 << 23;
+                    if len_in_file <= CLIP_LOAD_MAX && clip_load.get_value() != Some(want) {
+                        clip_load.set_value(Some(want));
+                        let source = source.clone();
+                        leptos::task::spawn_local(async move {
+                            crate::audio::streaming_source::prefetch_streaming(
+                                source.as_ref(),
+                                want.1,
+                                want.2,
+                            )
+                            .await;
+                            cells_tick.try_update(|n| *n = n.wrapping_add(1));
+                        });
+                    }
+                    continue;
+                }
                 // Borrow the visible window zero-copy for Stereo/MonoMix (mirrors the
                 // single-file path) instead of read_region's per-frame Vec alloc.
                 let waveform_buf: std::borrow::Cow<[f32]> =
@@ -508,6 +642,8 @@ pub fn Waveform() -> impl IntoView {
             let _rt0 = _rp.as_ref().map(|p| p.now());
             let waveform_buf: std::borrow::Cow<[f32]> =
                 match (cv, file.audio.source.as_contiguous()) {
+                    // Read in slices by canvas::wave_streamed instead.
+                    _ if streamed => std::borrow::Cow::Borrowed(&[]),
                     (ChannelView::MonoMix | ChannelView::Stereo, Some(all)) => {
                         let end = (region_start + region_len).min(all.len());
                         std::borrow::Cow::Borrowed(if region_start < end {
@@ -526,7 +662,72 @@ pub fn Waveform() -> impl IntoView {
                 waveform_renderer::wf_diag_record_read(p.now() - t0);
             }
 
-            if mode == PlaybackMode::ZeroCrossing {
+            use crate::canvas::wave_streamed;
+            let streamed_draw = streamed.then(|| {
+                let spp = if display_w > 0 {
+                    visible_time * sr as f64 / display_w as f64
+                } else {
+                    0.0
+                };
+                wave_streamed::Streamed {
+                    state,
+                    source: &file.audio.source,
+                    file_id: file.id,
+                    sample_rate: sr,
+                    vis: (
+                        (vis_start_time * sr as f64) as u64,
+                        (vis_end_time * sr as f64).ceil() as u64,
+                    ),
+                    spp,
+                    tick: cells_tick,
+                }
+            });
+            let streamed_view = |gain_db: f64| crate::canvas::wave_cells::WaveView {
+                sample_rate: sr,
+                scroll: buf_scroll,
+                zoom,
+                time_resolution: file.spectrogram.time_resolution,
+                width: display_w as f64,
+                height: wave_h,
+                selection: sel_time,
+                gain_db,
+                total_duration: buf_duration,
+                streamed_file: Some(file.id),
+            };
+
+            if let Some(s) = streamed_draw.as_ref() {
+                draw_streamed(
+                    &ctx,
+                    &canvas,
+                    s,
+                    &streamed_view(gain_db),
+                    StreamedMode {
+                        zc: (mode == PlaybackMode::ZeroCrossing).then(|| {
+                            (
+                                crate::components::zc_chart::ZcFilter::current(&state),
+                                state.lowest_bat_hz(),
+                                max_freq_khz,
+                            )
+                        }),
+                        view: waveform_view,
+                        overlay_lr: overlay_lr && file.audio.source.channel_count() == 2,
+                        hfr_on,
+                        band: {
+                            // Kept while the band is dragged, as band_split is.
+                            let fresh = (band_freq_low, band_freq_high);
+                            if state.filter.band_ff_dragging().get() {
+                                streamed_band.get_value().unwrap_or(fresh)
+                            } else {
+                                streamed_band.set_value(Some(fresh));
+                                fresh
+                            }
+                        },
+                        cv,
+                        lane_gain: if wave_auto { 0.0 } else { gain_db },
+                        per_lane,
+                    },
+                );
+            } else if mode == PlaybackMode::ZeroCrossing {
                 if let Some(bins) = zc_bins.get().as_ref() {
                     waveform_renderer::draw_zc_rate(
                         &ctx,
@@ -687,6 +888,7 @@ pub fn Waveform() -> impl IntoView {
                     selection: sel_time,
                     gain_db,
                     total_duration: buf_duration,
+                    streamed_file: None,
                 };
                 let is_stereo = file.audio.source.channel_count() == 2;
                 match waveform_view {

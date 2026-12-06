@@ -581,6 +581,44 @@ pub fn install(state: AppState) {
                 None => JsValue::NULL,
             },
         );
+        // The Wave view of a streamed file as last drawn: `{ fileId, mode,
+        // draws, firstTime, secsPerPx, bands }`. `mode` is "wave", "split"
+        // (below, inside, above the band, then the whole wave), "lanes",
+        // "left-right" or "zc"; `bands` holds per band one `[min, max]`
+        // (without gain; for "zc" the rate in Hz twice) per pixel column
+        // from `firstTime` s, `secsPerPx` apart, `null` where not read.
+        set(
+            &o,
+            "waveView",
+            crate::canvas::wave_streamed::with_drawn(|drawn, draws| match drawn {
+                Some(d) => {
+                    let wo = js_sys::Object::new();
+                    set(&wo, "fileId", JsValue::from_f64(d.file_id as f64));
+                    set(&wo, "mode", JsValue::from_str(d.mode));
+                    set(&wo, "draws", JsValue::from_f64(draws as f64));
+                    set(&wo, "firstTime", JsValue::from_f64(d.first_time));
+                    set(&wo, "secsPerPx", JsValue::from_f64(d.secs_per_px));
+                    let bands = js_sys::Array::new();
+                    for band in &d.bands {
+                        let arr = js_sys::Array::new();
+                        for col in band {
+                            arr.push(&match col {
+                                Some((lo, hi)) => js_sys::Array::of2(
+                                    &JsValue::from_f64(*lo as f64),
+                                    &JsValue::from_f64(*hi as f64),
+                                )
+                                .into(),
+                                None => JsValue::NULL,
+                            });
+                        }
+                        bands.push(&arr);
+                    }
+                    set(&wo, "bands", bands.into());
+                    wo.into()
+                }
+                None => JsValue::NULL,
+            }),
+        );
         // Live capture
         let listening = state.mic.listening().get_untracked();
         let recording = state.mic.recording().get_untracked();
@@ -708,6 +746,8 @@ fn install_stream_gain(window: &web_sys::Window) {
 ///   `{ pos, rate, channel, samples }` (`pos` is the first frame it plays;
 ///   `channel` is 0 when left and right are played, else null for the view
 ///   chosen for playback), or null.
+/// - `__oversample_take_wf_diag()`: the Wave view's draw counters since the
+///   last call (`effectRuns`, `effectMs`, `readMs`, ...), then resets them.
 fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
     use crate::audio::source::ChannelView;
     let current_source = move || {
@@ -758,6 +798,26 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
             .is_some_and(|s| crate::audio::streaming_source::clear_stream_cache(s.as_ref()))
     }) as Box<dyn Fn() -> bool>);
     put("__oversample_clear_stream_cache", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move || -> JsValue {
+        let (draws, draw_ms, read_ms, effect_ms, effect_runs, mip_calls, _, spp) =
+            crate::canvas::waveform_renderer::take_wf_diag();
+        let o = js_sys::Object::new();
+        for (k, v) in [
+            ("draws", draws as f64),
+            ("drawMs", draw_ms),
+            ("readMs", read_ms),
+            ("effectMs", effect_ms),
+            ("effectRuns", effect_runs as f64),
+            ("mipCalls", mip_calls as f64),
+            ("spp", spp),
+        ] {
+            let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), &JsValue::from_f64(v));
+        }
+        o.into()
+    }) as Box<dyn Fn() -> JsValue>);
+    put("__oversample_take_wf_diag", cb.as_ref());
     cb.forget();
 
     let cb = Closure::wrap(Box::new(move |secs: f64| -> JsValue {
@@ -857,7 +917,10 @@ fn install_fake_wide_mic(state: AppState, window: &web_sys::Window) {
                 .and_then(|bytes: Vec<u8>| {
                     oversample_core::audio::x8_report::parse_x8_report(&bytes).ok()
                 });
-            state.mic.backend().set(Some(crate::state::MicBackend::RawUsb));
+            state
+                .mic
+                .backend()
+                .set(Some(crate::state::MicBackend::RawUsb));
             state.mic.device_name().set(Some(name));
             state.mic.usb_device_channels().set(channels);
             state.mic.usb_channel_names().set(names);

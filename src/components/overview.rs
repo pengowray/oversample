@@ -1,3 +1,4 @@
+use crate::canvas::waveform_renderer::draw_not_read;
 use crate::components::icons::Icon;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OverviewView};
@@ -228,37 +229,6 @@ fn blit_preview(
         dw,
         dh,
     );
-}
-
-/// Background of a stretch of a streamed file the overview has no samples
-/// for yet (or could not read): grey diagonal hatching with no centre line,
-/// so it cannot be taken for silence, which is a flat centre line. Neutral
-/// grey keeps it apart from the green view box and the blue-grey gaps
-/// between timeline clips.
-fn draw_not_read(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64) {
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    const SPACING: f64 = 6.0;
-    ctx.save();
-    ctx.begin_path();
-    ctx.rect(x, y, w, h);
-    ctx.clip();
-    ctx.set_fill_style_str("#151515");
-    ctx.fill_rect(x, y, w, h);
-    ctx.set_stroke_style_str("#2c2c2c");
-    ctx.set_line_width(1.0);
-    ctx.begin_path();
-    // Lines at 45 degrees, placed from the canvas origin so neighbouring
-    // stretches line up.
-    let mut k = ((x - h) / SPACING).floor() * SPACING;
-    while k <= x + w {
-        ctx.move_to(k, y + h);
-        ctx.line_to(k + h, y);
-        k += SPACING;
-    }
-    ctx.stroke();
-    ctx.restore();
 }
 
 /// The Spectrogram overview of a streamed file whose whole-file image is not

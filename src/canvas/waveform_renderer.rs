@@ -168,6 +168,37 @@ pub(crate) fn draw_center_line(ctx: &CanvasRenderingContext2d, mid_y: f64, canva
     ctx.stroke();
 }
 
+/// Background of a stretch of a streamed file that has not been read yet
+/// (or could not be read): grey diagonal hatching with no centre line, so it
+/// cannot be taken for silence, which is a flat centre line. Neutral grey
+/// keeps it apart from the green view box and the blue-grey gaps between
+/// timeline clips. Used by the overview and the Wave view.
+pub(crate) fn draw_not_read(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    const SPACING: f64 = 6.0;
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.set_fill_style_str("#151515");
+    ctx.fill_rect(x, y, w, h);
+    ctx.set_stroke_style_str("#2c2c2c");
+    ctx.set_line_width(1.0);
+    ctx.begin_path();
+    // Lines at 45 degrees, placed from the canvas origin so neighbouring
+    // stretches line up.
+    let mut k = ((x - h) / SPACING).floor() * SPACING;
+    while k <= x + w {
+        ctx.move_to(k, y + h);
+        ctx.line_to(k + h, y);
+        k += SPACING;
+    }
+    ctx.stroke();
+    ctx.restore();
+}
+
 /// Default green used for the Simple waveform view.
 pub const WAVEFORM_GREEN: &str = "#6a6";
 /// Blue that matches the Frequency view's selected-band overlay, used as
@@ -671,7 +702,7 @@ fn draw_waveform_layer_lane(
 }
 
 /// Format a frequency in kHz without trailing zeros (e.g. 20, 22.05, 60).
-fn fmt_khz(hz: f64) -> String {
+pub(crate) fn fmt_khz(hz: f64) -> String {
     let khz = hz / 1000.0;
     if (khz - khz.round()).abs() < 0.05 {
         format!("{:.0}", khz)
@@ -871,9 +902,43 @@ pub fn draw_waveform_triple(
 
 /// Draw a zero-crossing rate graph from pre-computed bins.
 /// `bins` is a slice of (rate_hz, is_armed) with fixed `bin_duration` spacing.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_zc_rate(
     ctx: &CanvasRenderingContext2d,
     bins: &[(f64, bool)],
+    bin_duration: f64,
+    total_duration: f64,
+    scroll_offset: f64,
+    zoom: f64,
+    time_resolution: f64,
+    canvas_width: f64,
+    canvas_height: f64,
+    selection: Option<(f64, f64)>,
+    max_freq_khz: f64,
+) {
+    draw_zc_rate_from(
+        ctx,
+        bins,
+        0,
+        bin_duration,
+        total_duration,
+        scroll_offset,
+        zoom,
+        time_resolution,
+        canvas_width,
+        canvas_height,
+        selection,
+        max_freq_khz,
+    );
+}
+
+/// [`draw_zc_rate`] for bins that start at bin `first_index` of the file:
+/// `bins[k]` is bin `first_index + k`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_zc_rate_from(
+    ctx: &CanvasRenderingContext2d,
+    bins: &[(f64, bool)],
+    first_index: usize,
     bin_duration: f64,
     total_duration: f64,
     scroll_offset: f64,
@@ -931,9 +996,10 @@ pub fn draw_zc_rate(
 
     // Only iterate visible bins
     let first_bin = ((start_time / bin_duration) as usize).saturating_sub(1);
-    let last_bin = ((end_time / bin_duration) as usize + 2).min(bins.len());
+    let last_bin = ((end_time / bin_duration) as usize + 2).min(first_index + bins.len());
 
-    for (bin_idx, &(rate_hz, armed)) in bins.iter().enumerate().take(last_bin).skip(first_bin) {
+    for bin_idx in first_bin.max(first_index)..last_bin {
+        let (rate_hz, armed) = bins[bin_idx - first_index];
         if rate_hz <= 0.0 {
             continue;
         }

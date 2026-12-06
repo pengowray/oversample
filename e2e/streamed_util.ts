@@ -10,28 +10,31 @@ import { annotate, annotationCount, savedFullPeak, setSavedFullPeak } from "./sa
  * is read) instead of held in memory.
  *
  * The test file is made with ffmpeg: a tone whose frequency names its second,
- * 1000 + 250 × (second mod 40) Hz, at 0.3 of full scale, louder (0.75) for
- * the second starting at `LOUD_AT`. In a stereo file the right channel is
+ * base + 250 × (second mod 40) Hz (base 1000 Hz unless given), at 0.3 of
+ * full scale, louder (0.75) for the second starting at `LOUD_AT`. In a stereo file the right channel is
  * half the left. The same file is opened twice, in two pages: once held in
  * memory (decoded in full, the reference) and once streamed, with the
  * streaming threshold lowered through a test hook.
  */
 export const LOUD_AT = 150;
 
-/** Frequency (Hz) of the tone in second `t` of a test file. */
-export const markerHz = (t: number) => 1000 + 250 * (Math.floor(t) % 40);
+/** Frequency (Hz) of the tone in second `t` of a test file made with base
+ * frequency `base`. */
+export const markerHz = (t: number, base = 1000) => base + 250 * (Math.floor(t) % 40);
 
-/** Make a test file of `secs` seconds with ffmpeg, encoded with `codec`. */
+/** Make a test file of `secs` seconds with ffmpeg, encoded with `codec`,
+ * with markers from `base` Hz. */
 export function makeMarkedFile(
   name: string,
   secs: number,
   rate: number,
   channels: 1 | 2,
   codec: string[],
+  base = 1000,
 ): { dir: string; file: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-streamed-"));
   const file = path.join(dir, name);
-  const left = `0.3*sin(2*PI*(1000+250*mod(floor(t)\\,40))*t)*(1+1.5*eq(floor(t)\\,${LOUD_AT}))`;
+  const left = `0.3*sin(2*PI*(${base}+250*mod(floor(t)\\,40))*t)*(1+1.5*eq(floor(t)\\,${LOUD_AT}))`;
   const expr = channels === 2 ? `${left}|0.5*${left}` : left;
   execFileSync("ffmpeg", [
     "-y",
