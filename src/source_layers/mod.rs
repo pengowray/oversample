@@ -30,8 +30,9 @@
 //! One tile is 256 columns of 128 samples (32,768 samples), computed from
 //! 384 columns with 64 columns of context on each side. A tile takes
 //! seconds, so tiles are computed only after the view has been still for
-//! [`STILL_MS`], at most [`MAX_TILES`] for one view from the middle of the
-//! view outwards, and kept in [`cache`].
+//! [`STILL_MS`], from the middle of the view outwards, and kept in [`cache`]
+//! while the user pans and zooms. A view of more than [`VIEW_TILE_LIMIT`]
+//! tiles gets only the middle ones, with a note to zoom in.
 //!
 //! An MP4 export can draw the layers too ([`export`]): it computes every
 //! tile its frames need, with no limit, through the same workers and ahead of
@@ -88,9 +89,13 @@ pub const CONTEXT_COLUMNS: usize = 64;
 pub const TILE_SAMPLES: u64 = TILE_COLUMNS as u64 * HOP;
 /// How long the view must stay still before tiles are computed.
 const STILL_MS: i32 = 1000;
-/// Most tiles computed for one view. A tile takes several seconds, so a
-/// view further out than this is left until the user zooms in.
-pub const MAX_TILES: usize = 16;
+/// Most tiles computed for one view: its middle ones, with a note to zoom in
+/// for the rest. Their packed pictures fit the cache's budget even if none
+/// of them packed smaller (256 tiles of 0.8 MB are 200 MB of 256 MB), so a
+/// view's first tiles are never dropped to make room for its last. 256
+/// tiles are 22 s of a 384 kHz recording and take 6 to 8 minutes with 4
+/// workers.
+pub const VIEW_TILE_LIMIT: usize = 256;
 /// The network reads absolute levels. Its training scenes, and the
 /// pictures made outside the app (`examples10.py`), have the loudest stretch
 /// at an RMS of about 1. So every tile of a file gets the same gain: the one
@@ -131,8 +136,8 @@ pub enum Status {
     LoadingModel,
     /// Computing `done` of `total` tiles for the view.
     Computing { done: u32, total: u32 },
-    /// The view holds more than [`MAX_TILES`] tiles. The longest view, in
-    /// seconds, that is always computed.
+    /// The view holds more than [`VIEW_TILE_LIMIT`] tiles. The longest view,
+    /// in seconds, that is always computed.
     ZoomedOut(f64),
 }
 
@@ -252,16 +257,23 @@ pub fn file_target(state: AppState) -> Option<Target> {
 }
 
 /// The longest view, in seconds, whose tiles are all computed: a view of
-/// `MAX_TILES - 1` tiles' length touches at most `MAX_TILES` tiles, wherever
-/// it starts.
+/// `VIEW_TILE_LIMIT - 1` tiles' length touches at most `VIEW_TILE_LIMIT`
+/// tiles, wherever it starts.
 pub fn longest_full_view(rate: f64) -> f64 {
-    (MAX_TILES as u64 - 1) as f64 * TILE_SAMPLES as f64 / rate
+    (VIEW_TILE_LIMIT as u64 - 1) as f64 * TILE_SAMPLES as f64 / rate
 }
 
-/// `Some(longest)` when the view on screen is longer than
-/// [`longest_full_view`], so only its middle gets layers. Reads without
-/// tracking.
+/// `Some(longest)` when the view on screen holds more than
+/// [`VIEW_TILE_LIMIT`] tiles, so only its middle gets layers, with
+/// [`longest_full_view`]. Reads without tracking.
 pub fn partial_view(state: AppState, t: &Target) -> Option<f64> {
+    (view_tiles(state, t).len() > VIEW_TILE_LIMIT).then(|| longest_full_view(f64::from(t.rate)))
+}
+
+/// The tiles of the view on screen, from the middle outwards. Reads without
+/// tracking.
+fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
+    let scroll = state.view.scroll_offset().get_untracked();
     let width = state.viewmode.spectrogram_canvas_width().get_untracked();
     let zoom = state.view.zoom_level().get_untracked();
     let index = state.library.current_index().get_untracked();
@@ -272,8 +284,8 @@ pub fn partial_view(state: AppState, t: &Target) -> Option<f64> {
             .unwrap_or(1.0)
     });
     let visible = crate::viewport::visible_time(width, zoom, time_res);
-    let longest = longest_full_view(f64::from(t.rate));
-    (visible > longest).then_some(longest)
+    let rate = f64::from(t.rate);
+    tiles_for(scroll * rate, (scroll + visible) * rate, t.total)
 }
 
 /// Why nothing is drawn although the switch is on, as a note for the user.
@@ -623,25 +635,16 @@ pub fn install(state: AppState) {
         if state.playback.is_playing().get() {
             return;
         }
-        let scroll = state.view.scroll_offset().get();
-        let zoom = state.view.zoom_level().get();
-        let width = state.viewmode.spectrogram_canvas_width().get();
-        let index = state.library.current_index().get_untracked();
-        let time_res = state.library.files().with_untracked(|files| {
-            index
-                .and_then(|i| files.get(i))
-                .map(|f| f.spectrogram.time_resolution)
-                .unwrap_or(1.0)
-        });
-        let visible = crate::viewport::visible_time(width, zoom, time_res);
+        state.view.scroll_offset().track();
+        state.view.zoom_level().track();
+        state.viewmode.spectrogram_canvas_width().track();
         let rate = f64::from(t.rate);
-        let tiles = tiles_for(scroll * rate, (scroll + visible) * rate, t.total);
-        // A longer view gets the tiles round its middle (`tiles_for` lists
-        // them from the middle outwards); the note drawn over the picture
-        // says how far to zoom in for all of it.
-        let mut tiles = tiles;
-        let partial = tiles.len() > MAX_TILES;
-        tiles.truncate(MAX_TILES);
+        let mut tiles = view_tiles(state, &t);
+        // A view of more than the limit gets the tiles round its middle
+        // (`view_tiles` lists them from the middle outwards); the note drawn
+        // over the picture says how far to zoom in for all of it.
+        let partial = tiles.len() > VIEW_TILE_LIMIT;
+        tiles.truncate(VIEW_TILE_LIMIT);
         let missing: VecDeque<u64> = tiles
             .into_iter()
             .filter(|&k| !cache::contains(&cache::key(&t, k)))
@@ -836,6 +839,15 @@ fn finish_batch(state: AppState) {
                 "source layers: {tiles} tiles in {ms:.0} ms, {:.0} ms per tile ({} workers at most)",
                 ms / f64::from(tiles),
                 worker::pool_size()
+            )
+            .into(),
+        );
+        let (kept, packed, canvases) = cache::sizes();
+        web_sys::console::log_1(
+            &format!(
+                "source layers: {kept} tiles kept, {:.1} MB packed, {:.1} MB of canvases",
+                packed as f64 / 1e6,
+                canvases as f64 / 1e6
             )
             .into(),
         );

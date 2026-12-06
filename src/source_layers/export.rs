@@ -5,9 +5,9 @@
 //!
 //! An export computes all its tiles before it encodes anything, through the
 //! overlay's workers ([`super::begin_export_job`]), ahead of the view's
-//! tiles. It keeps them in a store of its own, not in the view's cache of 64
-//! tiles, since a long video needs far more: each tile is blended once at
-//! the video's size and cropped to its frequency range, and kept with its
+//! tiles. It keeps them in a store of its own, not in the view's cache,
+//! which drops the least recently used tiles to stay within its budget. Each
+//! tile is blended once at the video's size and cropped to its frequency range, and kept with its
 //! runs of transparent pixels packed ([`pack`]). A frame turns the tiles it
 //! draws back into canvases, keeping the last [`DRAWN_CANVASES`]. The store
 //! is freed with the export.
@@ -15,7 +15,7 @@
 use super::overlay::{blend_rows, Placement, Pool};
 use super::{
     begin_export_job, cache, end_export_job, file_target, take_export_results, tiles_for, worker,
-    ExportFailure, Target, MAX_TILES, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
+    ExportFailure, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
 };
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -28,6 +28,11 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// The time per tile assumed before one has been measured on this computer
 /// ([`super::SourceLayersState::ms_per_tile`]).
 const DEFAULT_MS_PER_TILE: f64 = 1500.0;
+
+/// Most tiles an export can need and still have its "Source layers"
+/// checkbox ticked at first, when the overlay is on. A longer export waits
+/// longer for its tiles, so the user ticks the checkbox for it.
+const MOST_TILES_TICKED: usize = 16;
 
 /// A wait shorter than this, in seconds, is not shown beside the checkbox.
 const SHORTEST_WAIT_SHOWN: f64 = 5.0;
@@ -71,10 +76,10 @@ pub fn offer(state: AppState) -> Option<Offer> {
         end: src.end,
         overlay_on,
     };
-    // Ticked when the overlay is on and the export is no longer than the
-    // view is allowed to compute.
-    let default =
-        overlay_on && tiles_for(src.start * rate, src.end * rate, t.total).len() <= MAX_TILES;
+    // Ticked when the overlay is on and the export is short enough that its
+    // tiles are not a long wait.
+    let default = overlay_on
+        && tiles_for(src.start * rate, src.end * rate, t.total).len() <= MOST_TILES_TICKED;
     let checked = state
         .export
         .video_source_layers()
@@ -253,10 +258,18 @@ pub async fn prepare(
         drawn: RefCell::default(),
     };
     let mut missing = Vec::new();
-    for tile in tiles_for(from * rate, to * rate, t.total) {
+    for (n, tile) in tiles_for(from * rate, to * rate, t.total)
+        .into_iter()
+        .enumerate()
+    {
         let key = cache::key(&t, tile);
         if cache::with_layers(&key, |l| layers.add(tile, l, shown)).is_none() {
             missing.push(tile);
+        }
+        // The cache can hold hundreds of this export's tiles: let the page
+        // draw between them.
+        if n % 16 == 15 {
+            crate::web_util::yield_now().await;
         }
     }
     // In time order, so the first frames' tiles come first.
