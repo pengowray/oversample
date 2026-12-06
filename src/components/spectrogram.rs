@@ -1899,6 +1899,8 @@ pub fn Spectrogram() -> impl IntoView {
         let _zoom = state.view.zoom_level().get();
         let _loading = state.library.loading().get();
         let _fft = state.spect.fft_mode().get();
+        // The preload's reach depends on the view's width in tiles.
+        let _width = state.viewmode.spectrogram_canvas_width().get();
 
         use crate::canvas::tile_cache;
 
@@ -1948,6 +1950,11 @@ pub fn Spectrogram() -> impl IntoView {
         let ratio = tile_cache::lod_ratio(lod);
         let center_col = (center_time / time_res) as f64 * ratio;
         let center_tile = (center_col / tile_cache::TILE_COLS as f64) as usize;
+        let view_tiles = if zoom > 0.0 {
+            canvas_w / zoom * ratio / tile_cache::TILE_COLS as f64
+        } else {
+            0.0
+        };
 
         // Bump generation to cancel any stale preload
         state
@@ -1962,6 +1969,7 @@ pub fn Spectrogram() -> impl IntoView {
             lod,
             center_tile,
             max_tiles,
+            view_tiles,
             generation,
         );
     });

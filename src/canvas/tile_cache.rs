@@ -73,12 +73,23 @@ const RESONATOR_MAX_BYTES: usize = 256 * 1024 * 1024;
 /// grown, is never returned. Tiles the view asks for can still fill the
 /// cache to `MAGNITUDE_MAX_BYTES`.
 const PRELOAD_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Screens past each edge of the view that the preload always makes, so
+/// that scrolling a screen or two shows finished tiles even when
+/// [`PRELOAD_MAX_BYTES`] holds fewer (large FFT sizes, wide windows).
+const PRELOAD_MIN_SCREENS: f64 = 2.0;
+/// The most bytes of tiles the preload makes for [`PRELOAD_MIN_SCREENS`].
+const PRELOAD_SCREENS_MAX_BYTES: usize = 192 * 1024 * 1024;
 
 /// How many tiles on each side of the view the preload makes, so that its
-/// tiles take about [`PRELOAD_MAX_BYTES`] at FFT size `fft_size`.
-fn preload_max_distance(fft_size: usize) -> usize {
-    let tile_bytes = TILE_COLS * (fft_size / 2 + 1) * std::mem::size_of::<f32>();
-    (PRELOAD_MAX_BYTES / tile_bytes.max(1) / 2).max(1)
+/// tiles take about [`PRELOAD_MAX_BYTES`] at FFT size `fft_size`, or reach
+/// [`PRELOAD_MIN_SCREENS`] past the view when that is more. `view_tiles` is
+/// the width of the view in tiles.
+fn preload_max_distance(fft_size: usize, view_tiles: f64) -> usize {
+    let tile_bytes = (TILE_COLS * (fft_size / 2 + 1) * std::mem::size_of::<f32>()).max(1);
+    let by_bytes = (PRELOAD_MAX_BYTES / tile_bytes / 2).max(1);
+    let by_screens = (view_tiles * (0.5 + PRELOAD_MIN_SCREENS)).ceil() as usize;
+    let screens_cap = PRELOAD_SCREENS_MAX_BYTES / tile_bytes / 2;
+    by_bytes.max(by_screens.min(screens_cap))
 }
 
 /// Maximum time (ms) a tile can be in-flight before being considered stuck.
@@ -2476,10 +2487,11 @@ pub fn start_background_preload(
     lod: u8,
     center_tile: usize,
     max_tiles: usize,
+    view_tiles: f64,
     generation: u32,
 ) {
     let fft_size = state.spect.fft_mode().get_untracked().fft_for_lod(lod);
-    let max_distance = preload_max_distance(fft_size);
+    let max_distance = preload_max_distance(fft_size, view_tiles);
     // Cancel any existing preload
     BG_PRELOAD.with(|bg| {
         let mut bg = bg.borrow_mut();
