@@ -3402,6 +3402,12 @@ a.open-link-btn {
     pointer-events: none;
 }
 
+/* While the layers are shown, the spectrogram under them is grey and dimmed,
+   so the only colours in the picture are the layers' own. */
+.chart-stage:has(> canvas.source-layers-canvas) > canvas:not(.source-layers-canvas) {
+    filter: grayscale(1) brightness(0.55);
+}
+
 /* Spectrogram + chromagram take three parts of the main flex. */
 .spectrogram-container {
     flex: 3;
