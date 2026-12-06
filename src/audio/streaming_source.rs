@@ -366,12 +366,13 @@ impl StreamingWavSource {
     ///
     /// - `handle`: file handle (browser File or native path)
     /// - `header`: parsed WAV header with format info and data offset
-    /// - `head_mono`: mono-mixed samples for the first ~30s
+    /// - `head_mono`: mono-mixed samples for the first ~30s, shared with the
+    ///   file's `AudioData::samples`
     /// - `head_raw`: raw interleaved samples for the first ~30s (None for mono)
     pub fn new(
         handle: FileHandle,
         header: &WavHeader,
-        head_mono: Vec<f32>,
+        head_mono: Arc<Vec<f32>>,
         head_raw: Option<Vec<f32>>,
     ) -> Self {
         let head_frames = head_mono.len();
@@ -385,7 +386,7 @@ impl StreamingWavSource {
                 bytes_per_frame: header.block_align as u32,
             },
             total_frames: header.total_frames,
-            head_mono: Arc::new(head_mono),
+            head_mono,
             head_raw: head_raw.map(Arc::new),
             head_frames,
             cache: RefCell::new(ChunkCache::new()),

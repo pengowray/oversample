@@ -365,7 +365,8 @@ pub(super) async fn try_streaming_wav_handle(
         }
     });
 
-    // Create StreamingWavSource
+    // Create StreamingWavSource. The file's `audio.samples` shares its head.
+    let head_mono = Arc::new(head_mono);
     let source = Arc::new(StreamingWavSource::new(
         handle.clone(),
         &header,
@@ -378,7 +379,7 @@ pub(super) async fn try_streaming_wav_handle(
     let duration_secs = total_frames as f64 / sample_rate as f64;
 
     // For backward compat: audio.samples = head_mono
-    let samples = Arc::new(head_mono);
+    let samples = head_mono;
 
     let audio = AudioData {
         samples,
@@ -1370,6 +1371,7 @@ pub(super) async fn try_streaming_m4a_handle(
     // Parse Nero chapters from the compressed bytes.
     let wav_markers = parse_m4a_chapters(&all_bytes, sample_rate);
 
+    let head_mono = Arc::new(head_mono);
     let source = Arc::new(StreamingM4aSource::new(
         handle.clone(),
         format,
@@ -1385,7 +1387,7 @@ pub(super) async fn try_streaming_m4a_handle(
     ));
 
     let duration_secs = total_frames as f64 / sample_rate as f64;
-    let samples = Arc::new(head_mono);
+    let samples = head_mono;
 
     let audio = AudioData {
         samples,

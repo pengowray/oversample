@@ -2267,6 +2267,7 @@ async fn finalize_streaming_tauri_recording(
         }
     }
 
+    let head_mono = Arc::new(head_mono);
     let source = Arc::new(StreamingWavSource::new(
         handle.clone(),
         &header,
@@ -2275,7 +2276,7 @@ async fn finalize_streaming_tauri_recording(
     ));
 
     let duration_secs = header.total_frames as f64 / header.sample_rate as f64;
-    let samples_arc = Arc::new(head_mono);
+    let samples_arc = head_mono;
     let audio = AudioData {
         samples: samples_arc,
         source,

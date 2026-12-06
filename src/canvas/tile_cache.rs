@@ -66,6 +66,20 @@ const CHROMA_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Resonator cache budget. Resonator tiles have the same layout as magnitude
 /// tiles (dB per pixel) so this sizing mirrors the magnitude cache.
 const RESONATOR_MAX_BYTES: usize = 256 * 1024 * 1024;
+/// About the most bytes of magnitude tiles the background preload makes: it
+/// makes tiles on each side of the view, out to as many as this holds.
+/// Without a limit it made tiles for the whole file until the cache was 90%
+/// full (460 MB) whenever a file was long enough, and WASM memory, once
+/// grown, is never returned. Tiles the view asks for can still fill the
+/// cache to `MAGNITUDE_MAX_BYTES`.
+const PRELOAD_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// How many tiles on each side of the view the preload makes, so that its
+/// tiles take about [`PRELOAD_MAX_BYTES`] at FFT size `fft_size`.
+fn preload_max_distance(fft_size: usize) -> usize {
+    let tile_bytes = TILE_COLS * (fft_size / 2 + 1) * std::mem::size_of::<f32>();
+    (PRELOAD_MAX_BYTES / tile_bytes.max(1) / 2).max(1)
+}
 
 /// Maximum time (ms) a tile can be in-flight before being considered stuck.
 pub(crate) const IN_FLIGHT_TIMEOUT_MS: f64 = 10_000.0;
@@ -2440,6 +2454,8 @@ struct BgPreloadState {
     lod: u8,
     center_tile: usize,
     max_tiles: usize,
+    /// Farthest tile from `center_tile` to make.
+    max_distance: usize,
     next_distance: usize,
     generation: u32,
     batch_timer: Option<i32>,
@@ -2451,7 +2467,8 @@ thread_local! {
 
 /// Start (or restart) background preloading of tiles at the given LOD,
 /// expanding outward from `center_tile`. Tiles are scheduled in small batches
-/// with 50ms delays to avoid blocking the UI. Stops at 90% cache capacity.
+/// with 50ms delays to avoid blocking the UI. Stops after the tiles that
+/// [`PRELOAD_MAX_BYTES`] allows, or at 90% cache capacity.
 /// The `generation` counter is checked each step to cancel stale jobs.
 pub fn start_background_preload(
     state: AppState,
@@ -2461,6 +2478,8 @@ pub fn start_background_preload(
     max_tiles: usize,
     generation: u32,
 ) {
+    let fft_size = state.spect.fft_mode().get_untracked().fft_for_lod(lod);
+    let max_distance = preload_max_distance(fft_size);
     // Cancel any existing preload
     BG_PRELOAD.with(|bg| {
         let mut bg = bg.borrow_mut();
@@ -2474,6 +2493,7 @@ pub fn start_background_preload(
             lod,
             center_tile,
             max_tiles,
+            max_distance,
             next_distance: 0,
             generation,
             batch_timer: None,
@@ -2545,7 +2565,7 @@ fn run_preload_batch(state: AppState, generation: u32) {
         let batch_size = 4;
 
         while tiles_to_schedule.len() < batch_size {
-            if s.next_distance > s.max_tiles {
+            if s.next_distance > s.max_tiles.min(s.max_distance) {
                 return None; // all distances covered
             }
 
