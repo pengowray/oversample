@@ -610,8 +610,10 @@ pub fn install(state: AppState) {
         }
         if was_on == Some(true) && !on {
             crate::classifier::cancel_download(state, &MODEL_FILE);
+            // The computed tiles are kept, so switching back on draws them
+            // at once. The cache drops the least recently used ones when it
+            // is full, and all of them when the model changes.
             stop();
-            cache::clear();
             sl.status().set(Status::Idle);
         }
         on

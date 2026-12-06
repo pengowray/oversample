@@ -29,11 +29,6 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// ([`super::SourceLayersState::ms_per_tile`]).
 const DEFAULT_MS_PER_TILE: f64 = 1500.0;
 
-/// Most tiles an export can need and still have its "Source layers"
-/// checkbox ticked at first, when the overlay is on. A longer export waits
-/// longer for its tiles, so the user ticks the checkbox for it.
-const MOST_TILES_TICKED: usize = 16;
-
 /// A wait shorter than this, in seconds, is not shown beside the checkbox.
 const SHORTEST_WAIT_SHOWN: f64 = 5.0;
 
@@ -76,16 +71,14 @@ pub fn offer(state: AppState) -> Option<Offer> {
         end: src.end,
         overlay_on,
     };
-    // Ticked when the overlay is on and the export is short enough that its
-    // tiles are not a long wait.
-    let default = overlay_on
-        && tiles_for(src.start * rate, src.end * rate, t.total).len() <= MOST_TILES_TICKED;
+    // Not ticked until the user ticks it: the video shows the plain
+    // spectrogram unless they ask for the layers.
     let checked = state
         .export
         .video_source_layers()
         .with(|choice| match choice {
             Some((c, on)) if *c == context => *on,
-            _ => default,
+            _ => false,
         });
 
     // The wait covers every tile the video's frames draw, which for a

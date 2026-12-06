@@ -939,6 +939,14 @@ fn render_frame(
     ctx.set_fill_style_str("#000");
     ctx.fill_rect(0.0, 0.0, r.canvas_w as f64, r.canvas_h as f64);
 
+    // Under the source layers the spectrogram is grey and dimmed, as on
+    // screen (`.source-layers-canvas` in style.css), so the only colours in
+    // the picture are the layers' own.
+    let grey = r.layers.is_some();
+    if grey {
+        ctx.set_filter("grayscale(1) brightness(0.55)");
+    }
+
     // Blit spectrogram tiles
     spectrogram_renderer::blit_tiles_viewport(
         ctx,
@@ -959,6 +967,9 @@ fn render_frame(
         r.duration,
         TileSource::Normal,
     );
+    if grey {
+        ctx.set_filter("none");
+    }
 
     // Over the spectrogram, under the axes and annotations.
     if let Some(layers) = &r.layers {
