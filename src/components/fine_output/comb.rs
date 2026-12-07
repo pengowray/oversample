@@ -208,7 +208,7 @@ pub(super) fn CombDiagram() -> impl IntoView {
         let lo = bands.edges_hz().next()?.0;
         let hi = bands.edges_hz().last()?.1;
         let nyq = nyquist.get();
-        Some([(y_of(lo, nyq) - 10.0, "left"), (y_of(hi, nyq) + 15.0, "right")].map(|(y, side)| {
+        Some([(y_of(lo, nyq) - 10.0, "heard left"), (y_of(hi, nyq) + 15.0, "heard right")].map(|(y, side)| {
             view! { <text class="fine-out-side" x=IN_X + IN_W + 4.0 y=y>{side}</text> }
         }))
     };
@@ -253,7 +253,7 @@ pub(super) fn CombDiagram() -> impl IntoView {
                     >{move || freq_label(heard.get().0)}</text>
                     <text class="fine-out-shift" x=OUT_X + OUT_W + 30.0
                         y=move || (heard_y().0 + heard_y().1) / 2.0 + 4.0
-                    >{move || after_text(after.get())}</text>
+                    >{move || after_text("after", after.get())}</text>
                 </svg>
             </div>
             {footer_row(heard)}

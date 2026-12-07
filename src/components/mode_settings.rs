@@ -251,7 +251,7 @@ fn CarrierRows() -> impl IntoView {
             on:mouseleave=move |_| light(None)
         >
             <KhzRow id="het-cutoff" label="Range" sign="\u{00B1}"
-                title="How far above and below a carrier frequencies are heard. You can also drag the edges of the range at the right edge of the spectrogram."
+                title="Frequencies up to this far above or below a carrier are heard. You can also drag the edges of the range at the right edge of the spectrogram."
                 range=LP_CUTOFF_RANGE_HZ
                 step=100.0
                 value=Signal::derive(move || t.het_cutoff().get())
@@ -268,7 +268,7 @@ fn CarrierRows() -> impl IntoView {
         </div>
         <Show when=move || several.get()>
             <KhzRow id="het-spacing" label="Spacing"
-                title="The distance between one carrier and the next. Double-click the slider for twice the range."
+                title="The distance between one carrier and the next. Double-click the slider to set it to twice the Range value."
                 range=(5_000.0, 100_000.0)
                 step=1_000.0
                 value=Signal::derive(move || t.het_comb_spacing().get())
@@ -524,14 +524,24 @@ fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64
     ))
 }
 
-/// "40–60 kHz is heard at 4–6 kHz, 10× slower", and a warning when part of it
-/// is too high to hear. The diagram of "Fine output adjustment"
+/// "40–60 kHz is heard at 4–6 kHz, 10× slower", or for HET's comb "Each 8 kHz
+/// band is heard at 1.5–9.5 kHz", and a warning when part of it is too high to
+/// hear. The diagram of "Fine output adjustment"
 /// shows the same, so it is hidden while that is open. With the pointer over
 /// it the heard range is marked on the spectrogram.
 #[component]
 fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
     let state = expect_context::<AppState>();
     let ranges = Memo::new(move |_| heard_ranges(state, mode));
+    // The width of the comb's bands when all of them are heard at the same
+    // frequencies.
+    let each_band = Memo::new(move |_| {
+        (mode == PlaybackMode::Heterodyne)
+            .then(|| ssb_bands(state))
+            .flatten()
+            .filter(|bands| bands.count() > 1 && bands.tuning().step_hz <= 0.0)
+            .map(|bands| bands.tuning().width_hz)
+    });
     // Live audio is never slowed down.
     let slower = Memo::new(move |_| {
         (!state.mic.listening().get())
@@ -552,7 +562,10 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
                 on:mouseenter=move |_| highlight.set(Some(heard))
                 on:mouseleave=move |_| highlight.set(None)
             >
-                {range_text(recording)}{if too_high { " plays at " } else { " is heard at " }}
+                {match each_band.get() {
+                    Some(hz) => format!("Each {} band", crate::format_units::khz(hz.round() as i64, 1)),
+                    None => range_text(recording),
+                }}{if too_high { " plays at " } else { " is heard at " }}
                 <span class="freq-summary-output">{range_text(heard)}</span>
                 {slower.get().map(|text| format!(", {text}"))}
                 {too_high.then(|| view! {

@@ -239,7 +239,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
         let rule = rule.get();
         std::iter::once(scale_text(rule.scale))
             .chain(offset_text(rule.offset_hz))
-            .chain(after_text(after.get()))
+            .chain(after_text("then", after.get()))
             .collect::<Vec<_>>()
     });
 

@@ -11219,7 +11219,13 @@ button.canvas-overflow-action-btn.disabled {
 .fine-out-svg text.fine-out-side { fill: #ddd; }
 .fine-out-svg text.fine-out-warning { font-size: 9px; fill: #ffcc66; }
 .fine-out-inaudible { fill: rgba(255, 200, 0, 0.10); }
-.fine-out-svg text.fine-out-in { fill: #e8b458; }
+.fine-out-svg text.fine-out-in {
+    fill: #e8b458;
+    /* A carrier's line goes through its number. */
+    paint-order: stroke;
+    stroke: #111;
+    stroke-width: 3px;
+}
 .fine-out-svg text.fine-out-value { font-size: 11px; font-weight: 600; fill: #8fc; }
 /* 13px: at 11px the division sign reads as a plus. */
 .fine-out-svg text.fine-out-factor { font-size: 13px; font-weight: 600; fill: #8fc; }

@@ -205,9 +205,9 @@ pub(super) fn scale_text(scale: f64) -> String {
 }
 
 /// "then ÷2": what the pitch shift and time expansion added to the mode do
-/// to its output. None when they change nothing.
-pub(super) fn after_text(scale: f64) -> Option<String> {
-    ((scale - 1.0).abs() > 1e-9).then(|| format!("then {}", scale_text(scale)))
+/// to its output, with `word` before it. None when they change nothing.
+pub(super) fn after_text(word: &str, scale: f64) -> Option<String> {
+    ((scale - 1.0).abs() > 1e-9).then(|| format!("{word} {}", scale_text(scale)))
 }
 
 /// Hz of the heard axis at a clientY, for a diagram whose wrapper is `el`.
@@ -333,8 +333,8 @@ mod tests {
 
     #[test]
     fn what_is_added_to_the_mode_is_named_when_it_changes_something() {
-        assert_eq!(after_text(1.0), None);
-        assert_eq!(after_text(0.5).unwrap(), "then \u{00f7}2");
-        assert_eq!(after_text(2.0).unwrap(), "then \u{00d7}2");
+        assert_eq!(after_text("then", 1.0), None);
+        assert_eq!(after_text("then", 0.5).unwrap(), "then \u{00f7}2");
+        assert_eq!(after_text("then", 2.0).unwrap(), "then \u{00d7}2");
     }
 }

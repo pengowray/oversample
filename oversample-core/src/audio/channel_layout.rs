@@ -228,7 +228,8 @@ impl ChannelLayout {
                 "Surround left and right".to_string()
             }
             Some((_, _, name)) => name.to_string(),
-            None => format!("{} and {}", self.names(a)?.0, self.names(b)?.0),
+            // Two speakers that are not a left and a right.
+            None => format!("L: {}, R: {}", self.names(a)?.0, self.names(b)?.0),
         })
     }
 }
@@ -693,7 +694,7 @@ mod tests {
             [
                 "Stereo mix",
                 "Front left and right",
-                "Centre and LFE (bass)",
+                "L: Centre, R: LFE (bass)",
                 "Surround left and right"
             ]
         );

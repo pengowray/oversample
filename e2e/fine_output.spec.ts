@@ -181,7 +181,7 @@ test("HET: a pitch shift halves what is heard and leaves the range", async ({ pa
   await expect(rule(page)).toHaveText([""]);
   await page.locator("#after-pitch").fill("2");
   await page.locator("#after-pitch").press("Enter");
-  await expect(rule(page)).toHaveText(["then ÷2"]);
+  await expect(rule(page)).toHaveText(["after ÷2"]);
   await expect(heard).toHaveText(/^7\.5\skHz$/);
   await expect(cutoff).toHaveValue("15");
   await page.screenshot({ path: testInfo.outputPath("het-ps.png") });

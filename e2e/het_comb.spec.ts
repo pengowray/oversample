@@ -170,7 +170,7 @@ test("By pitch plays each band higher than the one below it, lowered to fit", as
 test("the popup says when bands are too high to hear, and which side they are on", async ({ page }) => {
   await openTone(page, 61_000);
   const summary = page.locator(".freq-summary");
-  await expect(summary).toHaveText(/^16\.5–\u2060?96\skHz is heard at 1\.5–\u2060?9\.5\skHz$/);
+  await expect(summary).toHaveText(/^Each 8\skHz band is heard at 1\.5–\u2060?9\.5\skHz$/);
   // A wider band, dragged in the diagram, leaves the pitch shift on Auto.
   const head = page.locator(".fine-out-head");
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
@@ -186,7 +186,7 @@ test("the popup says when bands are too high to hear, and which side they are on
   await expect(page.locator(".fine-out-inaudible")).toHaveCount(1);
   await expect(page.locator(".fine-out-side")).toHaveCount(0);
   await page.getByRole("button", { name: "Low left, high right" }).click();
-  await expect(page.locator(".fine-out-side")).toHaveText(["left", "right"]);
+  await expect(page.locator(".fine-out-side")).toHaveText(["heard left", "heard right"]);
   await head.click();
   await expect(summary).toContainText(/Above 20\skHz is too high to hear\./);
 });

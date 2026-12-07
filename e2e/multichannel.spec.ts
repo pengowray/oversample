@@ -160,7 +160,7 @@ async function open(page: Page, file: string, threshold: number | null = null) {
  * left and right, and the loudest channel shown. */
 const CHOICES = [
   ["Front left and right", "L, R", "FL / FR", "FL"],
-  ["Centre and LFE (bass)", "C, LFE", "C / LFE", "LFE"],
+  ["L: Centre, R: LFE (bass)", "C, LFE", "C / LFE", "LFE"],
   ["Surround left and right", "SL, SR", "SL / SR", "SL"],
   ["Mono mix", "Mono", "FL FR C LFE SL SR / FL FR C LFE SL SR", "LFE"],
   ["Surround right", "SR", "SR / SR", "SR"],
@@ -279,8 +279,8 @@ test("the Stereo image tab plots the chosen channels", async ({ page }) => {
   const panel = page.locator(".right-sidebar");
   await expect(page.locator(".stereo-image-canvas")).toBeVisible();
   await expect(panel.getByText("Stereo mix", { exact: true })).toBeVisible();
-  await choose(page, "Centre and LFE (bass)");
-  await expect(panel.getByText("Centre and LFE (bass)", { exact: true })).toBeVisible();
+  await choose(page, "L: Centre, R: LFE (bass)");
+  await expect(panel.getByText("L: Centre, R: LFE (bass)", { exact: true })).toBeVisible();
   await choose(page, "Centre");
   await expect(panel.locator(".sidebar-panel-empty")).toHaveText(
     "A mono option is chosen in the Ch menu. To plot left and right, choose one of its stereo options.",
@@ -294,7 +294,7 @@ test("the menu of a 5.1 file", async ({ page }) => {
   await expect(menu(page).getByRole("option")).toHaveText([
     "Stereo mix",
     "Front left and right",
-    "Centre and LFE (bass)",
+    "L: Centre, R: LFE (bass)",
     "Surround left and right",
     "Mono mix",
     "Front left",
@@ -363,7 +363,7 @@ test("a WAV export has the chosen channels and names them", async ({ page }) => 
   await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).first().click();
   for (const [name, file, channels, sound] of [
     ["Stereo mix", "six_export_stereo-mix.wav", 2, "FL C SL / FR C SR"],
-    ["Centre and LFE (bass)", "six_export_ch3-4.wav", 2, "C / LFE"],
+    ["L: Centre, R: LFE (bass)", "six_export_ch3-4.wav", 2, "C / LFE"],
     ["Centre", "six_export_ch3.wav", 1, "C"],
   ] as const) {
     await choose(page, name);
