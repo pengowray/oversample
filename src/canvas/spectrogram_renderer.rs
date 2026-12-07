@@ -522,6 +522,8 @@ pub fn blit_preview_as_background(
 // ── Tile-based rendering ─────────────────────────────────────────────────────
 
 use crate::canvas::tile_cache::{self, TileKey, TILE_COLS};
+use oversample_core::canvas::row_average::{average_rows, rows_to_average};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -802,17 +804,24 @@ fn tile_row_gains(
 
 /// Convert tile dB data (and optional flow shifts) to RGBA pixels.
 /// Dispatches on `TileRenderMode` to apply either colormap or flow-specific coloring.
+/// With `average` above 1, each row of a spectrogram is the mean of that many
+/// rows (`row_average`).
 fn tile_to_rgba(
     rendered: &PreRendered,
     kind: TileKind,
     settings: &SpectDisplaySettings,
     render_mode: &TileRenderMode,
     freq_adjustments: Option<&[f32]>,
+    average: usize,
 ) -> Vec<u8> {
-    let db_data = &rendered.db_data;
+    let mut db_data = Cow::Borrowed(&rendered.db_data[..]);
     let total = db_data.len();
     let w = rendered.width as usize;
-    let row_gain = tile_row_gains(rendered, kind, settings, freq_adjustments);
+    let mut row_gain = tile_row_gains(rendered, kind, settings, freq_adjustments);
+    if average > 1 && matches!(render_mode, TileRenderMode::Spectrogram(_)) {
+        db_data = Cow::Owned(average_rows(&db_data, w, &row_gain, average));
+        row_gain.fill(0.0);
+    }
 
     match render_mode {
         TileRenderMode::Spectrogram(colormap) => {
@@ -1073,6 +1082,8 @@ pub fn blit_tiles_viewport(
             return;
         };
 
+        let average = rows_to_average(coords.src_h / coords.dst_h);
+        let fingerprint = fingerprint ^ (average as u64).wrapping_mul(0x9e3779b97f4a7c15);
         let cache_key = TileKey {
             file_idx: tile.file_idx,
             lod: tile_lod,
@@ -1093,6 +1104,7 @@ pub fn blit_tiles_viewport(
                     display_settings,
                     &render_mode,
                     freq_adjustments,
+                    average,
                 )
             } else {
                 let mut px = tile.rendered.pixels.clone();
