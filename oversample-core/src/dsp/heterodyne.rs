@@ -408,7 +408,8 @@ impl SsbComb {
 
     /// Change the bands or the sample rate between two pieces of live audio.
     /// Does nothing when they are the same. New bands keep the filter's
-    /// memory, so the change doesn't click.
+    /// memory, so the output has no step. The carriers' phases do change, so a
+    /// steady note can be up to 4 dB louder for a moment.
     pub fn retune(&mut self, sample_rate: u32, bands: SsbBands) {
         if self.sample_rate != sample_rate {
             *self = Self::new(sample_rate, bands, 0);
@@ -912,11 +913,19 @@ mod tests {
         comb.process(&x[..half], &mut y[..half]);
         comb.retune(sr, narrow);
         comb.process(&x[half..], &mut y[half..]);
-        // The 5.5 kHz note goes on, no louder than before at the change.
-        assert!(peak_db(&y[half..]) < -5.0);
+        // At the change the 5.5 kHz note is at most 4 dB louder, and has no
+        // step: it never changes twice as fast as a steady note does.
+        assert!(peak_db(&y[half..]) < -2.0);
+        let steepest = y[half - 200..half + 2_000]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs() as f64)
+            .fold(0.0, f64::max);
+        let steady = 0.5 * std::f64::consts::TAU * 5_500.0 / sr as f64;
+        assert!(steepest < 2.0 * steady, "{steepest} against {steady}");
         assert!((peak_db(&y[x.len() - 5_000..]) + 6.0).abs() < 0.2);
         // Another sample rate starts again.
-        comb.retune(96_000, narrow);
+        let low = SsbBands::covering(40_000.0, 48_000.0, 96_000).unwrap();
+        comb.retune(96_000, low);
         let x = tone(44_500.0, 96_000, 9_600);
         let mut y = vec![0.0; x.len()];
         comb.process(&x, &mut y);
