@@ -3,8 +3,9 @@
 //! spectrogram, the overlay, the overview marks and Sound groups fill in
 //! wherever the file has been played, without Analyse.
 //!
-//! Which readings. The live view reads the current file's own samples (mono
-//! mix at the file's sample rate, as Analyse reads them) for the window that
+//! Which readings. The live view reads the current file's own samples (the
+//! mono mix, or the chosen channels of a file with more than 2, at the file's
+//! sample rate, as Analyse reads them) for the window that
 //! ends at the playhead, which is in file seconds in every playback mode.
 //! Time expansion, pitch shift, heterodyne, filters and the other playback
 //! settings change what is heard, never the samples read, so every playback
@@ -26,7 +27,8 @@
 //! [`FLUSH_MS`], and at once when playback stops, the file changes or the live
 //! view restarts ([`flush`]). [`stored`] looks at the waiting readings too.
 
-use super::{catalog, ClassifierRun, Method, Score, TOP_K};
+use super::{catalog, ClassifierRun, Method, RunKey, Score, TOP_K};
+use crate::channel_choice::MeasuredChannels;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -49,12 +51,11 @@ pub const FLUSH_MS: f64 = 500.0;
 /// left out then shows as 0.00.
 pub const REUSE_TAIL_MAX: f32 = 0.005;
 
-type Key = (u64, Method);
-
 /// A reading on its way into a file's results.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
-    pub file_id: u64,
+    /// The file, and the channels read of it.
+    pub channels: MeasuredChannels,
     pub method: Method,
     /// The file's sample rate when its audio was read.
     pub source_rate: u32,
@@ -111,18 +112,16 @@ pub fn fill_scores(top: &[Score], classes: usize) -> Option<Vec<f32>> {
     Some(scores)
 }
 
-/// A reading of `file_id`'s window starting at `start_s` (within
-/// `SAME_WINDOW_S`) for `method`, already kept: its top classes and its
-/// embedding. From the waiting readings or the results; only a whole
+/// A reading of the window starting at `start_s` (within `SAME_WINDOW_S`) of
+/// the file, channels and method in `key`, already kept: its top classes and
+/// its embedding. From the waiting readings or the results; only a whole
 /// window, from a run of the file at `source_rate`.
 pub fn stored(
     state: AppState,
-    file_id: u64,
-    method: Method,
+    key: RunKey,
     source_rate: u32,
     start_s: f64,
 ) -> Option<(Vec<Score>, Vec<f32>)> {
-    let key = (file_id, method);
     WAITING.with(|w| {
         state.classifier.results().with_untracked(|results| {
             state.classifier.embeddings().with_untracked(|embeddings| {
@@ -144,10 +143,10 @@ pub fn find(
     waiting: &[Reading],
     run: Option<&ClassifierRun>,
     embeddings: Option<&[f32]>,
-    (key, source_rate, start_s): (Key, u32, f64),
+    (key, source_rate, start_s): (RunKey, u32, f64),
 ) -> Option<(Vec<Score>, Vec<f32>)> {
     let same = |r: &Reading| {
-        (r.file_id, r.method) == key
+        (r.channels, r.method) == key
             && r.source_rate == source_rate
             && (r.start_s - start_s).abs() < super::types::SAME_WINDOW_S
     };
@@ -227,18 +226,18 @@ fn new_run(r: &Reading) -> Option<ClassifierRun> {
 }
 
 /// Put `readings` into `results` and `embeddings`, each marked as the live
-/// view's, starting a run with `new_run` for a file and method with none.
+/// view's, starting a run with `new_run` for a key with none.
 /// A reading is left out when its run is of the file at another sample rate
 /// or already has a window with its start. Returns true when any went in.
 pub fn merge(
-    results: &mut HashMap<Key, ClassifierRun>,
-    embeddings: &mut HashMap<Key, Vec<f32>>,
+    results: &mut HashMap<RunKey, ClassifierRun>,
+    embeddings: &mut HashMap<RunKey, Vec<f32>>,
     readings: Vec<Reading>,
     mut new_run: impl FnMut(&Reading) -> Option<ClassifierRun>,
 ) -> bool {
     let mut changed = false;
     for r in readings {
-        let key = (r.file_id, r.method);
+        let key = (r.channels, r.method);
         if !results.contains_key(&key) {
             let Some(run) = new_run(&r) else { continue };
             results.insert(key, run);
@@ -369,7 +368,7 @@ mod tests {
 
     fn reading(file_id: u64, start_s: f64, class: u16) -> Reading {
         Reading {
-            file_id,
+            channels: MeasuredChannels::mono(file_id),
             method: Method::BirdNet,
             source_rate: 44_100,
             start_s,
@@ -391,7 +390,8 @@ mod tests {
             .map(|k| reading(7, 20.0 + k as f64 * 0.25, 1))
             .collect();
         assert!(merge(&mut results, &mut embeddings, readings, run_for));
-        let run = &results[&(7, Method::BirdNet)];
+        let key = (MeasuredChannels::mono(7), Method::BirdNet);
+        let run = &results[&key];
         assert!(!run.whole_file && !run.complete);
         assert_eq!(run.step_secs, run.window_secs);
         assert_eq!(run.spacing_secs, run.window_secs);
@@ -405,7 +405,7 @@ mod tests {
         assert!((cells_secs(c.iter()) - 4.75).abs() < 1e-9);
         assert!(run.overlapping());
         assert_eq!(
-            embeddings[&(7, Method::BirdNet)].len(),
+            embeddings[&key].len(),
             8 * Method::BirdNet.embedding_len()
         );
     }
@@ -436,7 +436,7 @@ mod tests {
         bats.method = Method::Bats;
         assert!(!merge(&mut results, &mut embeddings, vec![bats], |_| None));
         assert_eq!(results.len(), 1);
-        let run = &results[&(1, Method::BirdNet)];
+        let run = &results[&(MeasuredChannels::mono(1), Method::BirdNet)];
         assert_eq!(run.windows.len(), 1);
         assert_eq!(run.windows[0].top[0].class, 0);
     }
@@ -444,7 +444,7 @@ mod tests {
     /// Which stored reading the live view shows instead of running the model.
     #[test]
     fn stored_readings_are_found_waiting_or_in_the_results() {
-        let key = (1, Method::BirdNet);
+        let key = (MeasuredChannels::mono(1), Method::BirdNet);
         let mut results = HashMap::new();
         let mut embeddings = HashMap::new();
         merge(
@@ -481,8 +481,46 @@ mod tests {
         assert_eq!(look(6.0, 441_000), None);
         assert_eq!(look(2.5, 441_000), None);
         // Another file.
-        let other = find(&waiting, None, None, ((2, Method::BirdNet), 44_100, 2.5));
-        assert_eq!(other, None);
+        let other = (MeasuredChannels::mono(2), Method::BirdNet);
+        assert_eq!(find(&waiting, None, None, (other, 44_100, 2.5)), None);
+    }
+
+    /// Readings of two channels of a file go into two runs, and a window read
+    /// from one channel is not given for the other.
+    #[test]
+    fn readings_of_other_channels_are_kept_apart() {
+        use oversample_core::audio::source::ChannelView;
+        let of = |c: u32, start_s: f64, class: u16| Reading {
+            channels: MeasuredChannels {
+                file: 1,
+                view: ChannelView::Channel(c),
+            },
+            ..reading(1, start_s, class)
+        };
+        let key = |c: u32| (of(c, 0.0, 0).channels, Method::BirdNet);
+        let mut results = HashMap::new();
+        let mut embeddings = HashMap::new();
+        let readings = vec![of(4, 3.0, 7), of(5, 3.0, 8), of(5, 6.0, 9)];
+        assert!(merge(&mut results, &mut embeddings, readings, run_for));
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[&key(4)].windows.len(), 1);
+        assert_eq!(results[&key(5)].windows.len(), 2);
+        let waiting = vec![of(4, 9.0, 3)];
+        let look = |c: u32, start: f64| {
+            find(
+                &waiting,
+                results.get(&key(c)),
+                embeddings.get(&key(c)).map(Vec::as_slice),
+                (key(c), 44_100, start),
+            )
+            .map(|(top, e)| (top[0].class, e[0]))
+        };
+        assert_eq!(look(4, 3.0), Some((7, 7.0)));
+        assert_eq!(look(5, 3.0), Some((8, 8.0)));
+        assert_eq!(look(4, 6.0), None);
+        // Waiting to go into the results.
+        assert_eq!(look(4, 9.0), Some((3, 3.0)));
+        assert_eq!(look(5, 9.0), None);
     }
 
     /// Analyse keeps the live view's readings, with their embeddings, and
@@ -492,7 +530,7 @@ mod tests {
     fn analyse_keeps_the_readings_made_while_playing() {
         let mut results = HashMap::new();
         let mut embeddings = HashMap::new();
-        let key = (1, Method::BirdNet);
+        let key = (MeasuredChannels::mono(1), Method::BirdNet);
         merge(
             &mut results,
             &mut embeddings,

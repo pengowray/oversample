@@ -7,6 +7,10 @@
 //! made once when a file is opened is made again here for another choice: the
 //! preview, the whole-file overview and the noise floor of the Auto range.
 //!
+//! Results measured from a file's audio (detected calls, the classifiers'
+//! windows, noise) are kept under the channels they were read from
+//! ([`MeasuredChannels`], [`measured`]).
+//!
 //! For files with 1 or 2 channels only [`set`] is used.
 
 use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
@@ -18,10 +22,33 @@ use leptos::task::spawn_local;
 use oversample_core::dsp::overview_spectrogram::{
     overview_column, overview_column_count, overview_hop, overview_image_or_black, OVERVIEW_FFT,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+/// A file and the channels of it that call detection and the classifiers
+/// read (`AudioSource::measured_view`): what their results are kept under.
+/// For a file with 1 or 2 channels the view is always the mono mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MeasuredChannels {
+    pub file: u64,
+    pub view: ChannelView,
+}
+
+impl MeasuredChannels {
+    /// The mono mix of file `file`.
+    pub fn mono(file: u64) -> Self {
+        MeasuredChannels {
+            file,
+            view: ChannelView::MonoMix,
+        }
+    }
+}
+
 thread_local! {
+    /// The [`MeasuredChannels`] now of each file with more than 2 channels. Set
+    /// by [`install`]. A choice that changes no such file's channels does
+    /// not notify what reads it.
+    static MEASURED: Cell<Option<Memo<Vec<MeasuredChannels>>>> = const { Cell::new(None) };
     /// The view each file's pictures show, with the sample rate they were
     /// made at, by file id. File ids are never reused.
     static SHOWN: RefCell<HashMap<u64, (u32, ChannelView)>> = RefCell::new(HashMap::new());
@@ -29,6 +56,47 @@ thread_local! {
     /// and view. `None` when it is silent.
     static FIRST_PEAKS: RefCell<HashMap<(u64, u32, ChannelView), Option<f64>>> =
         RefCell::new(HashMap::new());
+}
+
+/// The [`MeasuredChannels`] of the files with more than 2 channels when the
+/// app's choice is `view`.
+fn measured_now(files: &[LoadedFile], view: ChannelView) -> Vec<MeasuredChannels> {
+    files
+        .iter()
+        .filter(|f| f.audio.source.channel_count() > 2)
+        .map(|f| MeasuredChannels {
+            file: f.id,
+            view: f.audio.source.measured_view(view),
+        })
+        .collect()
+}
+
+/// The channels of file `file` that call detection and the classifiers read
+/// with the present choice. Reactive. Do not call it inside an update of
+/// `library`.
+pub fn measured(state: AppState, file: u64) -> MeasuredChannels {
+    let find = |all: &Vec<MeasuredChannels>| all.iter().find(|c| c.file == file).copied();
+    let found = match MEASURED.get() {
+        Some(m) => m.with(find),
+        // Before `install`.
+        None => {
+            let view = state.viewmode.channel_view().get();
+            find(&state.library.files().with(|f| measured_now(f, view)))
+        }
+    };
+    found.unwrap_or(MeasuredChannels::mono(file))
+}
+
+/// [`measured`] without tracking.
+pub fn measured_untracked(state: AppState, file: u64) -> MeasuredChannels {
+    untrack(|| measured(state, file))
+}
+
+/// True while `channels` is what is read of the current file. A scan of
+/// `channels` goes on only while this is true.
+pub fn is_current(state: AppState, channels: MeasuredChannels) -> bool {
+    state.current_file_id() == Some(channels.file)
+        && measured_untracked(state, channels.file) == channels
 }
 
 /// Choose `view` for a file with more than 2 channels. While audio plays,
@@ -53,6 +121,8 @@ pub fn set(state: AppState, view: ChannelView) {
     let before = state.viewmode.channel_view().get_untracked();
     state.viewmode.channel_view().set(view);
     crate::canvas::tile_cache::clear_all_caches();
+    // Files whose call detection and classifiers now read other channels.
+    let mut other_channels = Vec::new();
     // Tiles are also made from the columns kept for each file.
     state.library.files().with_untracked(|files| {
         for (index, file) in files.iter().enumerate() {
@@ -60,8 +130,12 @@ pub fn set(state: AppState, view: ChannelView) {
             if source.shown_view(before) != source.shown_view(view) {
                 crate::canvas::spectral_store::forget_columns(index);
             }
+            if source.measured_view(before) != source.measured_view(view) {
+                other_channels.push(file.id);
+            }
         }
     });
+    crate::classifier::channels_changed(state, &other_channels);
     redraw(state);
 }
 
@@ -72,9 +146,14 @@ fn redraw(state: AppState) {
         .update(|n| *n = n.wrapping_add(1));
 }
 
-/// Starts the Effect that keeps the pictures of files with more than 2
-/// channels in step with the choice. Call once at startup.
+/// Makes the Memo that [`measured`] reads, and starts the Effect that keeps
+/// the pictures of files with more than 2 channels in step with the choice.
+/// Call once at startup.
 pub fn install(state: AppState) {
+    MEASURED.set(Some(Memo::new(move |_| {
+        let view = state.viewmode.channel_view().get();
+        state.library.files().with(|f| measured_now(f, view))
+    })));
     Effect::new(move || {
         let view = state.viewmode.channel_view().get();
         let files: Vec<(u64, u32, ChannelView)> = state.library.files().with(|files| {

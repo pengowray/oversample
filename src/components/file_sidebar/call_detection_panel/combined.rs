@@ -13,6 +13,7 @@ use super::parts::{busy_row, in_force_line, section_head, settings_button};
 use super::{count, event_target_checked, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
+use crate::channel_choice::MeasuredChannels;
 use crate::classifier::{
     self, boxes, combined, summary, DownloadStatus, Method, MethodFacts, RunStatus,
 };
@@ -81,7 +82,8 @@ struct Row {
     title: String,
 }
 
-/// The rows for file `file`, from every model's results. Reactive.
+/// The rows for the channels now chosen of file `file`, from every model's
+/// results. Reactive.
 fn rows(state: AppState, file: u64) -> Vec<Row> {
     let mut out = Vec::new();
     // V3.0's birds are listed by their boxes once boxes were looked for;
@@ -137,11 +139,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     out.extend(birds);
 
     // The call detector: bat calls, and noise by kind (only from 96 kHz).
-    let scanned = state
-        .call_detection
-        .scanned()
-        .with(|s| s.as_ref().map(|(id, _)| *id));
-    if scanned == Some(file) && combined::detector_runs(state, file) {
+    if state.detected_on() == Some(file) && combined::detector_runs(state, file) {
         let digital = combined::calls_in_modulated(state, file);
         state.call_detection.detected().with(|calls| {
             let mut kinds: Vec<(CallKind, usize, f64, f64)> = Vec::new();
@@ -200,11 +198,12 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
         });
     }
 
+    let read = crate::channel_choice::measured(state, file);
     // Wind and handling noise.
     if let Some(rate) = state.library.files().with(|fs| {
         fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
     }) {
-        let events = classifier::noise_scan::events(file, rate).unwrap_or_default();
+        let events = classifier::noise_scan::events(read, rate).unwrap_or_default();
         for kind in [NoiseKind::Wind, NoiseKind::Handling] {
             let of_kind: Vec<_> = events.iter().filter(|e| e.kind == kind).collect();
             let Some(first) = of_kind.first() else {
@@ -236,7 +235,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     if let Some(rate) = state.library.files().with(|fs| {
         fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
     }) {
-        let events = classifier::noise_scan::digital(file, rate).unwrap_or_default();
+        let events = classifier::noise_scan::digital(read, rate).unwrap_or_default();
         for kind in [DigitalKind::SquareWave, DigitalKind::Modulated] {
             let of_kind: Vec<_> = events.iter().filter(|e| e.kind == kind).collect();
             let Some(first) = of_kind.first() else {
@@ -262,7 +261,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
         fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
     }) {
         let (channels, stretches) =
-            classifier::noise_scan::low_gain(file, rate).unwrap_or_default();
+            classifier::noise_scan::low_gain(read, rate).unwrap_or_default();
         for channel in 0..channels {
             let of_channel: Vec<_> = stretches.iter().filter(|s| s.channel == channel).collect();
             let Some(first) = of_channel.first() else {
@@ -288,11 +287,12 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     for method in combined::methods(state, file) {
         let min = classifier::min_confidence(state, method);
         state.classifier.results().with(|m| {
-            let Some(run) = m.get(&(file, method)) else {
+            let key = (read, method);
+            let Some(run) = m.get(&key) else {
                 return;
             };
             let s = summary::summarise(run, min);
-            let order = classifier::kept_order::colour_order(file, method, run, min);
+            let order = classifier::kept_order::colour_order(key, run, min);
             let is_bird = boxes::bird_test(&run.labels);
             let by = method.info().name;
             let window = summary::step_text(run.window_secs);
@@ -354,17 +354,18 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
 }
 
 thread_local! {
-    /// The files (and sample rates) Just-Bird has started on by itself this
-    /// session: a run the user stopped, or that failed, is not started again.
-    static BOXES_ON_OPEN: std::cell::RefCell<std::collections::HashSet<(u64, u32)>> =
+    /// The files and channels (and sample rates) Just-Bird has started on by
+    /// itself this session: a run the user stopped, or that failed, is not
+    /// started again.
+    static BOXES_ON_OPEN: std::cell::RefCell<std::collections::HashSet<(MeasuredChannels, u32)>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 /// While the tab is open, find the current file's bird boxes with Just-Bird
-/// alone (`classifier::find_boxes`), once per file and sample rate: when its
-/// model is on this device, bird boxes apply to the file, the file is at most
-/// [`AUTO_ANALYSE_MAX_SECS`] long, it has no boxes yet and nothing else is
-/// running. Nothing is downloaded, and no other model runs.
+/// alone (`classifier::find_boxes`), once per file, channels read and sample
+/// rate: when its model is on this device, bird boxes apply to the file, the
+/// file is at most [`AUTO_ANALYSE_MAX_SECS`] long, it has no boxes yet and
+/// nothing else is running. Nothing is downloaded, and no other model runs.
 fn boxes_when_open(state: AppState) {
     use crate::state::RightSidebarTab;
     Effect::new(move |_| {
@@ -392,7 +393,8 @@ fn boxes_when_open(state: AppState) {
         {
             return;
         }
-        if !BOXES_ON_OPEN.with(|b| b.borrow_mut().insert((file, rate))) {
+        let channels = crate::channel_choice::measured(state, file);
+        if !BOXES_ON_OPEN.with(|b| b.borrow_mut().insert((channels, rate))) {
             return;
         }
         classifier::find_boxes(state, file);
@@ -570,7 +572,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             return;
         };
         let have = state.classifier.results().with(|m| {
-            m.get(&(file, Method::Bats))
+            m.get(&classifier::run_key(state, file, Method::Bats))
                 .filter(|r| !r.windows.is_empty())
                 .and_then(|r| r.region)
         });
@@ -725,10 +727,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         let named = boxes::scored_for(state, file);
         // Not while Just-Bird runs (Stop is shown in place of Analyse), and
         // not once Analyse was pressed, even if it stopped or failed.
-        let asked = state
-            .call_detection
-            .combined_asked()
-            .with(|a| a.contains(&file));
+        let asked = combined::asked(state, file);
         if busy() || asked || analysed.get() || named || !boxes::found_for(state, file) {
             return None;
         }

@@ -55,7 +55,7 @@ pub(super) fn step_row(method: Method, pick: RwSignal<summary::StepPick>) -> Opt
 fn unlikely_species_count(state: AppState, file: u64, method: Method) -> usize {
     let min = classifier::min_confidence(state, method);
     state.classifier.results().with(|m| {
-        m.get(&(file, method)).map_or(0, |run| {
+        m.get(&classifier::run_key(state, file, method)).map_or(0, |run| {
             summary::summarise(run, min)
                 .species
                 .iter()

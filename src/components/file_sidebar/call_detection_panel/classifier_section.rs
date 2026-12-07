@@ -32,6 +32,7 @@ use super::parts::{busy_row, in_force_line, settings_button, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
 use super::{count, event_target_checked, event_target_value};
+use crate::channel_choice::measured_untracked;
 use crate::classifier::summary;
 use crate::classifier::{
     self, catalog, location, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice,
@@ -109,15 +110,16 @@ pub(super) struct RunInfo {
 pub(super) const AUTO_ANALYSE_MAX_SECS: f64 = 600.0;
 
 thread_local! {
-    /// The files and methods Analyse has started on by itself this session:
-    /// a run the user stopped, or that failed, is not started again.
-    static AUTO_ANALYSED: std::cell::RefCell<std::collections::HashSet<(u64, Method)>> =
+    /// The files, channels and methods Analyse has started on by itself this
+    /// session: a run the user stopped, or that failed, is not started again.
+    static AUTO_ANALYSED: std::cell::RefCell<std::collections::HashSet<classifier::RunKey>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 /// Download what `choice` still needs (a region's classifier is about 0.1 MB,
 /// all 11 are 1.1 MB),
-/// then analyse the current file with `step_secs` between window starts.
+/// then analyse the current file with `step_secs` between window starts. If
+/// other channels are chosen during the download, nothing is analysed.
 fn analyse(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
     state.call_detection.selected_window().set(None);
     state.call_detection.picked_box().set(None);
@@ -128,12 +130,17 @@ fn analyse(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
         return;
     }
     let method = choice.method();
+    let channels = measured_untracked(state, file_id);
     state
         .classifier
         .run()
         .set(RunStatus::LoadingModel { file_id, method });
     spawn_local(async move {
-        match classifier::ensure_files(state, files).await {
+        let downloaded = classifier::ensure_files(state, files).await;
+        if measured_untracked(state, file_id) != channels {
+            return;
+        }
+        match downloaded {
             Ok(()) => classifier::run(state, file_id, choice, step_secs),
             Err(error) => state.classifier.run().set(RunStatus::Failed {
                 file_id,
@@ -247,11 +254,11 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             .downloads()
             .with(|m| combined_status(m, &files))
     });
-    // This file's results for this method.
+    // This file's results for this method, from the channels now chosen.
     let results_info = Memo::new(move |_| {
-        let file = current_file.get()?;
+        let key = classifier::run_key(state, current_file.get()?, method);
         state.classifier.results().with(|m| {
-            m.get(&(file, method)).map(|r| RunInfo {
+            m.get(&key).map(|r| RunInfo {
                 windows: r.windows.len(),
                 analysed: r.analysed_windows(),
                 end_to_end: r.end_to_end_windows(),
@@ -272,12 +279,12 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     let step_pick = RwSignal::new(crate::settings::get_classifier_step());
     let min_conf = move || classifier::min_confidence(state, method);
     let summary = Memo::new(move |_| {
-        let file = current_file.get()?;
+        let key = classifier::run_key(state, current_file.get()?, method);
         let min = min_conf();
         state
             .classifier
             .results()
-            .with(|m| m.get(&(file, method)).map(|r| summary::summarise(r, min)))
+            .with(|m| m.get(&key).map(|r| summary::summarise(r, min)))
     });
     let run_status = move || state.classifier.run().get();
     let busy_here = move || {
@@ -321,10 +328,11 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         });
     }
 
-    // Analyse runs by itself, once for each file and method, when the model
-    // is on this device and the file has no Analyse yet: results then cover
-    // the whole recording without Play being pressed. Long recordings are
-    // left to the button, since the run takes a while and can heat a phone.
+    // Analyse runs by itself, once for each file, channels read and method,
+    // when the model is on this device and they have no Analyse yet: results
+    // then cover the whole recording without Play being pressed. Long
+    // recordings are left to the button, since the run takes a while and can
+    // heat a phone.
     Effect::new(move |_| {
         let Some(file) = current_file.get() else {
             return;
@@ -341,7 +349,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             return;
         }
         let choice = choice();
-        if !AUTO_ANALYSED.with(|a| a.borrow_mut().insert((file, method))) {
+        let key = classifier::run_key(state, file, method);
+        if !AUTO_ANALYSED.with(|a| a.borrow_mut().insert(key)) {
             return;
         }
         let step = step_pick.get_untracked().secs(method);
@@ -701,7 +710,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let min = min_conf();
         let m = merge.get();
         state.classifier.results().with(|r| {
-            r.get(&(file_id, method))
+            r.get(&classifier::run_key(state, file_id, method))
                 .map(|run| {
                     (
                         summary::spans(run, min, m).len(),

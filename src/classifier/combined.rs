@@ -23,9 +23,10 @@
 //! stage, and the status never says Done between stages.
 
 use super::{
-    bat_pick, cancel, ensure_files, finds_boxes_for, is_latest, next_generation, run_task,
+    bat_pick, cancel, ensure_files, finds_boxes_for, is_latest, next_generation, run_key, run_task,
     BirdBoxes, ClassifierError, Method, ModelChoice, ModelFile, RunStatus,
 };
+use crate::channel_choice::{measured, measured_untracked};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -104,9 +105,9 @@ pub fn methods(state: AppState, file_id: u64) -> Vec<Method> {
         .collect()
 }
 
-/// True when every method of the combined scan has results for file
-/// `file_id` from an Analyse, and the bird boxes have been looked for where
-/// they apply. Reactive.
+/// True when every method of the combined scan has results for the channels
+/// now chosen of file `file_id` from an Analyse, and the bird boxes have been
+/// looked for where they apply. Reactive.
 pub fn analysed(state: AppState, file_id: u64) -> bool {
     let stages = stages(state, file_id);
     if stages
@@ -117,28 +118,37 @@ pub fn analysed(state: AppState, file_id: u64) -> bool {
     }
     state.classifier.results().with(|m| {
         stages.iter().all(|s| {
-            m.get(&(file_id, s.choice.method()))
+            m.get(&run_key(state, file_id, s.choice.method()))
                 .is_some_and(|r| r.analysed_windows() > 0)
         })
     })
 }
 
 /// True when the call detector and the noise scan should run on this file
-/// under Birds and bats: Analyse was pressed for it this session, or it has
-/// the models' results already. Opening the tab starts nothing.
+/// under Birds and bats: Analyse was pressed for the channels now chosen of
+/// it this session, or they have the models' results already. Opening the
+/// tab starts nothing.
 pub fn wanted(state: AppState, file_id: u64) -> bool {
+    asked(state, file_id) || analysed(state, file_id)
+}
+
+/// True when Analyse was pressed this session for the channels now chosen of
+/// file `file_id`. Reactive.
+pub fn asked(state: AppState, file_id: u64) -> bool {
+    let channels = measured(state, file_id);
     state
         .call_detection
         .combined_asked()
-        .with(|asked| asked.contains(&file_id))
-        || analysed(state, file_id)
+        .with(|asked| asked.contains(&channels))
 }
 
 /// Run the combined scan on file `file_id` (the current file): download what
-/// is missing, then each stage in turn. Cancels any other run.
+/// is missing, then each stage in turn. Every stage reads the channels chosen
+/// now. Cancels any other run.
 pub fn run(state: AppState, file_id: u64) {
+    let channels = measured_untracked(state, file_id);
     state.call_detection.combined_asked().update(|asked| {
-        asked.insert(file_id);
+        asked.insert(channels);
     });
     cancel(state);
     let generation = next_generation(state);
@@ -182,8 +192,8 @@ pub fn run(state: AppState, file_id: u64) {
             // bird boxes by itself, and BattyBirdNET has no step.
             let step = method.window_secs();
             // Boxes Just-Bird found on its own are named, not found again.
-            let boxes = BirdBoxes::for_file(state, file_id, stage.boxes);
-            let res = run_task(state, generation, file_id, stage.choice, step, boxes).await;
+            let boxes = BirdBoxes::for_channels(state, channels, stage.boxes);
+            let res = run_task(state, generation, channels, stage.choice, step, boxes).await;
             if !is_latest(state, generation) {
                 return;
             }
@@ -226,24 +236,23 @@ pub fn busy(state: AppState, file_id: u64) -> bool {
 /// a modulated carrier (see [`calls_in_modulated`]).
 pub const IN_MODULATED: &str = "Bat calls in modulated signals";
 
-/// For each of the call detector's detections on file `file`, true when it
-/// is a bat call (single or not) whose peak frequency is inside a modulated
-/// carrier's band
-/// (`noise_scan::modulated_bands`) while that carrier is on: electronic
-/// noise, not a bat. Empty when the detector's results are for another
-/// file, or the detector does not run on it ([`detector_runs`]). Reactive.
+/// For each of the call detector's detections on file `file`, true when it is
+/// a bat call (single or not) whose peak frequency is inside a modulated
+/// carrier's band (`noise_scan::modulated_bands`) while that carrier is on:
+/// electronic noise, not a bat. Empty when the detector's results are for
+/// another file or other channels, or the detector does not run on it
+/// ([`detector_runs`]). Reactive.
 pub fn calls_in_modulated(state: AppState, file: u64) -> Vec<bool> {
-    let scanned = state
-        .call_detection
-        .scanned()
-        .with(|s| s.as_ref().map(|(id, _)| *id));
-    if scanned != Some(file) || !detector_runs(state, file) {
+    if state.detected_on() != Some(file) || !detector_runs(state, file) {
         return Vec::new();
     }
     let rate = state.library.files().with(|fs| {
         fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
     });
-    let bands = rate.map_or_else(Vec::new, |r| super::noise_scan::modulated_bands(file, r));
+    let channels = measured(state, file);
+    let bands = rate.map_or_else(Vec::new, |r| {
+        super::noise_scan::modulated_bands(channels, r)
+    });
     state.call_detection.detected().with(|calls| {
         calls
             .iter()
@@ -345,15 +354,11 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
             class: BoxClass::Animal,
         });
     }
-    let scanned = state
-        .call_detection
-        .scanned()
-        .with(|s| s.as_ref().map(|(id, _)| *id));
-    if scanned == Some(file) && detector_runs(state, file) {
+    if state.detected_on() == Some(file) && detector_runs(state, file) {
         // BattyBirdNET's species stretches, to name the trains.
         let min = super::min_confidence(state, Method::Bats);
         let named: Vec<(f64, f64, String, Option<String>)> = state.classifier.results().with(|m| {
-            m.get(&(file, Method::Bats))
+            m.get(&run_key(state, file, Method::Bats))
                 .map(|run| {
                     super::summary::spans(run, min, true)
                         .iter()

@@ -232,8 +232,9 @@ pub(super) fn LiveView(
         let order = state.classifier.results().with(|m| {
             current_file
                 .get()
-                .and_then(|f| m.get(&(f, method)).map(|r| (f, r)))
-                .map(|(f, r)| crate::classifier::kept_order::colour_order(f, method, r, min))
+                .map(|f| crate::classifier::run_key(state, f, method))
+                .and_then(|key| m.get(&key).map(|r| (key, r)))
+                .map(|(key, r)| crate::classifier::kept_order::colour_order(key, r, min))
                 .unwrap_or_default()
         });
         let below = r.top.first().is_some_and(|c| c.score < min);

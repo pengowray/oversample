@@ -6,14 +6,13 @@
 //! register a waiter; dropping the waiters (a new run, a cancel, a worker crash)
 //! wakes every waiting task with an error, so nothing hangs.
 
-use super::ClassifierError;
+use super::{ClassifierError, RunKey};
 use crate::state::{AppState, ClassifierStateStoreFields};
 use futures_channel::oneshot;
 use leptos::prelude::*;
 use oversample_ipc::classifier::boxes::RawBox;
 use oversample_ipc::classifier::{
-    attach, BatHeadPart, FromWorker, Method, ModelFamily, ModelSlot, Score, ToWorker,
-    WindowFilter,
+    attach, BatHeadPart, FromWorker, ModelFamily, ModelSlot, Score, ToWorker, WindowFilter,
 };
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -62,7 +61,7 @@ type Pending = (f64, f64, Vec<Score>);
 /// Where the windows of the run in progress go.
 struct Active {
     run: u32,
-    key: (u64, Method),
+    key: RunKey,
     windows: Vec<Pending>,
     /// The pending windows' embeddings, back to back.
     embeddings: Vec<f32>,
@@ -233,7 +232,7 @@ impl Client {
 }
 
 struct Flush {
-    key: (u64, Method),
+    key: RunKey,
     windows: Vec<Pending>,
     embeddings: Vec<f32>,
     boxes: Vec<RawBox>,
@@ -573,10 +572,10 @@ pub enum BoxPass {
 /// Start run `run`, or one pass of it: the windows at `offsets` in each
 /// window length (`ToWorker::Start`), only those `filter` keeps when there
 /// is one. Windows go to the results under `key`; with `boxes`, bird boxes
-/// go to the file's `BoxRun`.
+/// go to the `BoxRun` of its file and channels.
 pub fn start(
     run: u32,
-    key: (u64, Method),
+    key: RunKey,
     source_rate: u32,
     offsets: Vec<u32>,
     filter: Option<WindowFilter>,

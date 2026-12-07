@@ -2137,17 +2137,22 @@ pub enum DenoiseStatus {
 pub struct CallDetectionState {
     /// Detector settings, kept while the tab is closed.
     pub params: crate::dsp::call_detect::CallScanParams,
-    /// The file and settings `detected` came from. Train settings are left at
+    /// The file, the channels read of it and the settings `detected` came
+    /// from: see [`AppState::detected_on`]. Train settings are left at
     /// their defaults here: changing them regroups without a new search.
-    pub scanned: Option<(u64, crate::dsp::call_detect::CallScanParams)>,
+    pub scanned: Option<(
+        crate::channel_choice::MeasuredChannels,
+        crate::dsp::call_detect::CallScanParams,
+    )>,
     /// The band searched, or `None` when the file's sample rate was too low.
     pub band_hz: Option<(f32, f32)>,
     /// Where a lossy file's sound stops (its encoder's cutoff), in Hz, when
     /// the last search found one. The search stopped there.
     pub content_top_hz: Option<f32>,
-    /// Files Analyse was pressed for under Birds and bats this session. The
-    /// call detector and the noise scan run on these only.
-    pub combined_asked: std::collections::BTreeSet<u64>,
+    /// Files, with the channels read of them, Analyse was pressed for under
+    /// Birds and bats this session. The call detector and the noise scan run
+    /// on these only.
+    pub combined_asked: std::collections::HashSet<crate::channel_choice::MeasuredChannels>,
     /// Detections in time order, with their kinds.
     pub detected: Vec<crate::dsp::call_detect::DetectedCall>,
     /// Bat calls grouped into trains; indices point into `detected`.
@@ -2162,8 +2167,12 @@ pub struct CallDetectionState {
     /// Index into `detected` of the row under the pointer in the Call
     /// detection tab's list: its box is outlined on the spectrogram.
     pub hovered_index: Option<usize>,
-    /// The file and settings being searched now, if a search is running.
-    pub scanning: Option<(u64, crate::dsp::call_detect::CallScanParams)>,
+    /// The file, channels and settings being searched now, if a search is
+    /// running.
+    pub scanning: Option<(
+        crate::channel_choice::MeasuredChannels,
+        crate::dsp::call_detect::CallScanParams,
+    )>,
     /// Bumped by each new search; a running search stops when it changes.
     pub scan_generation: u32,
     /// Share of the file searched so far, 0 to 1, while `scanning`.
@@ -2270,14 +2279,13 @@ pub struct ClassifierState {
     pub downloads: std::collections::HashMap<&'static str, crate::classifier::DownloadStatus>,
     /// What the classifier is doing.
     pub run: crate::classifier::RunStatus,
-    /// Results per (file id, method). Read with `.with(..)`: runs are large.
-    pub results: std::collections::HashMap<
-        (u64, crate::classifier::Method),
-        crate::classifier::ClassifierRun,
-    >,
-    /// Embeddings per (file id, method): `EMBEDDING_LEN` floats per window, in
-    /// window order.
-    pub embeddings: std::collections::HashMap<(u64, crate::classifier::Method), Vec<f32>>,
+    /// Results per file, channels read and method
+    /// (`crate::classifier::run_key`). Read with `.with(..)`: runs are large.
+    pub results:
+        std::collections::HashMap<crate::classifier::RunKey, crate::classifier::ClassifierRun>,
+    /// Embeddings per file, channels read and method: `EMBEDDING_LEN` floats
+    /// per window, in window order.
+    pub embeddings: std::collections::HashMap<crate::classifier::RunKey, Vec<f32>>,
     /// The location list per file id: the place and week from its metadata and
     /// the Geomodel's score per species there (`None` while being worked out).
     pub occurrence: std::collections::HashMap<u64, crate::classifier::Occurrence>,
@@ -2287,18 +2295,21 @@ pub struct ClassifierState {
     pub device_position: Option<(f32, f32)>,
     /// Bumped by each run, rescore and cancel; older tasks stop when it changes.
     pub generation: u32,
-    /// Bird boxes per file id (`crate::classifier::boxes`), from the last
-    /// BirdNET+ V3.0 Analyse that found them.
-    pub boxes: std::collections::HashMap<u64, crate::classifier::boxes::BoxRun>,
+    /// Bird boxes per file and channels read (`crate::classifier::boxes`),
+    /// from the last BirdNET+ V3.0 Analyse that found them.
+    pub boxes: std::collections::HashMap<
+        crate::channel_choice::MeasuredChannels,
+        crate::classifier::boxes::BoxRun,
+    >,
     /// While a combined scan runs (`crate::classifier::combined`): its file,
     /// and which of its models is running, counted from 0, of how many.
     pub combined_stage: Option<(u64, usize, usize)>,
     /// What the live view is doing, for its status line.
     pub live: crate::live_embedding::LiveStatus,
-    /// The file and method whose results the live view is adding readings to
-    /// while the file plays (`crate::classifier::played`); `None` once
-    /// playback stops.
-    pub live_filling: Option<(u64, crate::classifier::Method)>,
+    /// The file, channels and method whose results the live view is adding
+    /// readings to while the file plays (`crate::classifier::played`); `None`
+    /// once playback stops.
+    pub live_filling: Option<crate::classifier::RunKey>,
 }
 
 /// Power-spectral-density panel settings.
@@ -4425,6 +4436,16 @@ impl AppState {
     pub fn current_file_id(&self) -> Option<u64> {
         let idx = self.library.current_index().get_untracked()?;
         self.file_id_at(idx)
+    }
+
+    /// The file the call detector's results are of, when they were read from
+    /// the channels now chosen of it. Reactive.
+    pub fn detected_on(&self) -> Option<u64> {
+        let channels = self
+            .call_detection
+            .scanned()
+            .with(|s| s.as_ref().map(|(channels, _)| *channels))?;
+        (crate::channel_choice::measured(*self, channels.file) == channels).then_some(channels.file)
     }
 
     /// True when "Boxes on the spectrogram" is on for the method picked in

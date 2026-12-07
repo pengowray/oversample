@@ -24,6 +24,7 @@
 //! window read starts on that module's grid, so it ends up to
 //! `played::GRID_S` before the playhead.
 
+use crate::channel_choice::{measured_untracked, MeasuredChannels};
 use crate::classifier::{
     self, catalog, location, ClassifierError, Method, MethodFacts, Score, SpeciesLabel,
 };
@@ -36,7 +37,6 @@ use classifier::species_map::{MapSpec, BIRDNET_MAP, BIRDNET_V3_MAP, PERCH_MAP};
 use futures_channel::oneshot;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::ChannelView;
 use oversample_ipc::classifier::{
     attach, live_cut, FromWorker, LiveCut, ToWorker, EMBEDDING_LEN, PERCH_EMBEDDING_LEN,
     V3_EMBEDDING_LEN,
@@ -448,15 +448,17 @@ thread_local! {
     /// The file window the request in flight reads, with the request's
     /// number, when it is a window of a file.
     static REQ_WINDOW: Cell<Option<(u32, FileWindow)>> = const { Cell::new(None) };
-    /// The file window last read or shown while a file plays (the file's id
-    /// and the start in ms), so the same window is not shown twice running.
-    static LAST_WINDOW: Cell<Option<(u64, i64)>> = const { Cell::new(None) };
+    /// The file window last read or shown while a file plays (the file, its
+    /// channels and the start in ms), so the same window is not shown twice
+    /// running.
+    static LAST_WINDOW: Cell<Option<(MeasuredChannels, i64)>> = const { Cell::new(None) };
 }
 
 /// A window of a file that a reading is of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FileWindow {
-    file_id: u64,
+    /// The file, and the channels read of it.
+    channels: MeasuredChannels,
     method: Method,
     /// The file's sample rate when the audio was read.
     source_rate: u32,
@@ -468,9 +470,9 @@ struct FileWindow {
 }
 
 impl FileWindow {
-    fn new(file_id: u64, method: Method, source_rate: u32, cut: &LiveCut) -> Self {
+    fn new(channels: MeasuredChannels, method: Method, source_rate: u32, cut: &LiveCut) -> Self {
         FileWindow {
-            file_id,
+            channels,
             method,
             source_rate,
             start_s: cut.start_s,
@@ -479,8 +481,8 @@ impl FileWindow {
         }
     }
 
-    fn id(&self) -> (u64, i64) {
-        (self.file_id, (self.start_s * 1000.0).round() as i64)
+    fn id(&self) -> (MeasuredChannels, i64) {
+        (self.channels, (self.start_s * 1000.0).round() as i64)
     }
 }
 
@@ -493,9 +495,9 @@ type PausedView = Option<Option<PreviewKey>>;
 /// Wait before a paused reading that did not arrive is asked for again.
 const PREVIEW_RETRY_MS: f64 = 10_000.0;
 
-/// Which audio a paused reading is of: the file's id, and the start and end
-/// of the window in ms.
-type PreviewKey = (u64, i64, i64);
+/// Which audio a paused reading is of: the file and the channels read of it,
+/// and the start and end of the window in ms.
+type PreviewKey = (MeasuredChannels, i64, i64);
 
 /// A reading of the 3 s that Play would start with (see [`preview_window`]).
 struct Preview {
@@ -1133,9 +1135,9 @@ async fn current_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
         return None;
     }
     let idx = state.library.current_index().get_untracked()?;
-    let (source, rate) = state.library.files().with_untracked(|f| {
+    let (file_id, source, rate) = state.library.files().with_untracked(|f| {
         f.get(idx)
-            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
+            .map(|f| (f.id, f.audio.source.clone(), f.audio.sample_rate))
     })?;
     if rate == 0 {
         return None;
@@ -1149,7 +1151,7 @@ async fn current_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
     }
     let s = crate::audio::streaming_source::read_region_ready(
         &*source,
-        ChannelView::MonoMix,
+        measured_untracked(state, file_id).view,
         start,
         len,
     )
@@ -1210,7 +1212,8 @@ async fn next_reading(state: AppState) -> Option<Next> {
     let Some(cut) = cut else {
         return plain(current_audio(state).await);
     };
-    let window = FileWindow::new(file_id, model.method, rate, &cut);
+    let channels = measured_untracked(state, file_id);
+    let window = FileWindow::new(channels, model.method, rate, &cut);
     if LAST_WINDOW.with(|w| w.get()) == Some(window.id()) {
         return Some(Next::Same);
     }
@@ -1219,7 +1222,7 @@ async fn next_reading(state: AppState) -> Option<Next> {
     }
     let samples = crate::audio::streaming_source::read_region_ready(
         &*source,
-        ChannelView::MonoMix,
+        channels.view,
         cut.from,
         cut.len as usize,
     )
@@ -1246,8 +1249,7 @@ fn stored_payload(state: AppState, window: &FileWindow, full: bool) -> Option<Ve
     let classes = LABELS.with(|l| l.borrow().as_ref().map(|l| l.len()))?;
     let (top, embedding) = classifier::played::stored(
         state,
-        window.file_id,
-        window.method,
+        (window.channels, window.method),
         window.source_rate,
         window.start_s,
     )?;
@@ -1274,7 +1276,7 @@ fn keep(state: AppState, window: FileWindow, top: Vec<Score>, embedding: &[f32])
     classifier::played::keep(
         state,
         classifier::played::Reading {
-            file_id: window.file_id,
+            channels: window.channels,
             method: window.method,
             source_rate: window.source_rate,
             start_s: window.start_s,
@@ -1284,7 +1286,7 @@ fn keep(state: AppState, window: FileWindow, top: Vec<Score>, embedding: &[f32])
         },
         now_ms(),
     );
-    let key = Some((window.file_id, window.method));
+    let key = Some((window.channels, window.method));
     if state.playback.is_playing().get_untracked()
         && state.classifier.live_filling().get_untracked() != key
     {
@@ -1334,10 +1336,11 @@ fn preview_key(state: AppState) -> Option<PreviewKey> {
         .library
         .files()
         .with_untracked(|f| f.get(idx).map(|f| (f.id, f.audio.duration_secs)))?;
+    let channels = measured_untracked(state, id);
     let ms = |s: f64| (s * 1000.0).round() as i64;
     let key_from = |start: f64| {
         let (from, to) = preview_window(start, duration, active().window_s);
-        (to > from).then(|| (id, ms(from), ms(to)))
+        (to > from).then(|| (channels, ms(from), ms(to)))
     };
     let play = key_from(start);
     let picked_start = state.call_detection.selected_window().get_untracked();
@@ -1421,7 +1424,7 @@ async fn preview_tick(state: AppState, gen: u32, now: f64) {
     };
     let Some((source, rate)) = state.library.files().with_untracked(|f| {
         f.get(idx)
-            .filter(|f| f.id == key.0)
+            .filter(|f| f.id == key.0.file)
             .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
     }) else {
         return;
@@ -1458,7 +1461,7 @@ async fn preview_tick(state: AppState, gen: u32, now: f64) {
     // Not decoded yet (a long file still streaming in): tried again next tick.
     let Some(samples) = crate::audio::streaming_source::read_region_ready(
         &*source,
-        ChannelView::MonoMix,
+        key.0.view,
         start,
         len as usize,
     )
@@ -1804,28 +1807,28 @@ pub fn top_classes(scores: &[f32], n: usize) -> Vec<(usize, f32)> {
 
 thread_local! {
     /// [`stored_pc_hist`]'s last answer, with what it was made from: the
-    /// file, the method and how many windows and embedding values there
+    /// run's key and how many windows and embedding values there
     /// were. Percentiles for every window of a long file are too much work
     /// to repeat several times a second while it plays.
     #[allow(clippy::type_complexity)]
-    static PC_HIST_CACHE: RefCell<Option<((u64, Method, usize, usize), Rc<Vec<Vec<f32>>>)>> =
+    static PC_HIST_CACHE: RefCell<Option<((classifier::RunKey, usize, usize), Rc<Vec<Vec<f32>>>)>> =
         const { RefCell::new(None) };
 }
 
-/// Every kept window of `file`, as its start in seconds and then its
+/// Every kept window of the run `run_key`, as its start in seconds and then its
 /// percentile on each component: `[12.0, p1, p2, ...]`, in time order. Empty
-/// without components, or before the file has results.
-fn stored_pc_hist(state: AppState, file: u64, method: Method) -> Rc<Vec<Vec<f32>>> {
+/// without components, or before there are results.
+fn stored_pc_hist(state: AppState, run_key: classifier::RunKey) -> Rc<Vec<Vec<f32>>> {
     let Some(pcs) = PCS.with(|p| p.borrow().clone()) else {
         return Rc::new(Vec::new());
     };
     state.classifier.results().with_untracked(|m| {
-        let Some(run) = m.get(&(file, method)) else {
+        let Some(run) = m.get(&run_key) else {
             return Rc::new(Vec::new());
         };
         state.classifier.embeddings().with_untracked(|e| {
-            let e = e.get(&(file, method)).map_or(&[][..], |v| &v[..]);
-            let key = (file, method, run.windows.len(), e.len());
+            let e = e.get(&run_key).map_or(&[][..], |v| &v[..]);
+            let key = (run_key, run.windows.len(), e.len());
             if let Some(rows) = PC_HIST_CACHE.with(|c| {
                 c.borrow()
                     .as_ref()
@@ -1838,7 +1841,7 @@ fn stored_pc_hist(state: AppState, file: u64, method: Method) -> Rc<Vec<Vec<f32>
                 .windows
                 .iter()
                 .filter_map(|w| {
-                    let emb = classifier::types::embedding(e, method, w.slot as usize)?;
+                    let emb = classifier::types::embedding(e, run_key.1, w.slot as usize)?;
                     let mut row = vec![round3(w.start_s as f32)];
                     row.extend(pcs.percentiles(emb).into_iter().map(round3));
                     Some(row)
@@ -2020,23 +2023,26 @@ fn draw_view(state: AppState, view: PausedView) {
             None if !pending && state.playback.is_playing().get_untracked() => {
                 state.current_file_id().map(|id| {
                     let t = state.playback.playhead_time().get_untracked();
-                    (id, (t - model.window_s).max(0.0))
+                    (
+                        measured_untracked(state, id),
+                        (t - model.window_s).max(0.0),
+                    )
                 })
             }
             None => None,
         };
-        let file_len = file_at.and_then(|(file, _)| {
+        let file_len = file_at.and_then(|(channels, _)| {
             state.library.files().with_untracked(|f| {
                 f.iter()
-                    .find(|f| f.id == file)
+                    .find(|f| f.id == channels.file)
                     .map(|f| f.audio.duration_secs)
             })
         });
         // The graphs' time range and the place shown on it, in the rows'
         // seconds: the recording and a time in it, or the history and now.
         let (pc_hist, pc_span, pc_at) = match (file_at, file_len) {
-            (Some((file, at)), Some(len)) if len > 0.0 => (
-                stored_pc_hist(state, file, model.method),
+            (Some((channels, at)), Some(len)) if len > 0.0 => (
+                stored_pc_hist(state, (channels, model.method)),
                 (0.0, len),
                 at,
             ),

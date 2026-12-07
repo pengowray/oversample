@@ -104,6 +104,16 @@ impl RunStatus {
             _ => None,
         }
     }
+
+    /// The file the status is about.
+    pub fn file(&self) -> Option<u64> {
+        match self {
+            RunStatus::FindingBoxesFailed { file_id, .. }
+            | RunStatus::Done { file_id, .. }
+            | RunStatus::Failed { file_id, .. } => Some(*file_id),
+            _ => self.busy_file(),
+        }
+    }
 }
 
 /// One line of a label file: "Pipistrellus pipistrellus_Common pipistrelle".
