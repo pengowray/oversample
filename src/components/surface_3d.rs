@@ -1,4 +1,4 @@
-//! "View in 3D": a selection's spectrogram drawn as a surface whose height is
+//! "Open in 3D window": a selection's spectrogram drawn as a surface whose height is
 //! the level in dB, rotated by dragging. Drawn by Plotly (js/surface-3d.js),
 //! which is loaded the first time the dialog opens.
 

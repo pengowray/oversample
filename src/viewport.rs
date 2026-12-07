@@ -4,17 +4,11 @@
 pub const PLAYHEAD_LEFT_FRACTION: f64 = 0.10;
 pub const PLAYHEAD_CENTRE_FRACTION: f64 = 0.50;
 pub const PLAYHEAD_RIGHT_FRACTION: f64 = 0.90;
-pub const FOLLOW_CURSOR_FRACTION: f64 = 0.20;
-pub const FOLLOW_CURSOR_EDGE_FRACTION: f64 = 0.80;
 
 /// Maximum zoom level (pixels per baseline column).
 /// At zoom=512 the waveform shows ~1 pixel per sample; 2000 gives headroom.
 pub const MAX_ZOOM: f64 = 2000.0;
 pub const MIN_ZOOM: f64 = 0.02;
-
-/// When the visible window is shorter than this (seconds), follow the cursor
-/// every frame instead of waiting for the 80% edge trigger.
-pub const FOLLOW_EXACT_THRESHOLD_SECS: f64 = 0.5;
 
 pub fn visible_time(canvas_width: f64, zoom: f64, time_resolution: f64) -> f64 {
     if canvas_width <= 0.0 || zoom <= 0.0 || time_resolution <= 0.0 {
@@ -79,38 +73,19 @@ pub fn clamp_scroll_for_mode(
     scroll_offset.clamp(min_scroll, max_scroll)
 }
 
-/// How the view follows the playhead while audio plays.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Follow {
-    /// The picture stands still until the playhead nears the right edge, then
-    /// jumps on by most of a screen. Zoomed in so far that this would happen
-    /// several times a second, the picture scrolls all the time instead.
-    Page,
-    /// The playhead stays this far across the view and the picture scrolls
-    /// under it. Before it gets there (at the start of a recording) the
-    /// picture stands still and the playhead moves.
-    Pinned(f64),
-}
-
 /// The scroll position that follows the playhead, before clamping, or `None`
-/// while the picture should stand still.
+/// while the picture should stand still. The playhead stays `fraction` of the
+/// way across the view and the picture scrolls under it. Before it gets there
+/// (at the start of a recording) the picture stands still and the playhead
+/// moves.
 pub fn follow_scroll(
-    follow: Follow,
+    fraction: f64,
     playhead: f64,
     scroll_offset: f64,
     visible_time: f64,
 ) -> Option<f64> {
     let rel = playhead - scroll_offset;
-    let (moves, fraction) = match follow {
-        Follow::Page => (
-            visible_time < FOLLOW_EXACT_THRESHOLD_SECS
-                || rel > visible_time * FOLLOW_CURSOR_EDGE_FRACTION
-                || rel < 0.0,
-            FOLLOW_CURSOR_FRACTION,
-        ),
-        Follow::Pinned(fraction) => (rel < 0.0 || rel > visible_time * fraction, fraction),
-    };
-    moves.then(|| playhead - visible_time * fraction)
+    (rel < 0.0 || rel > visible_time * fraction).then(|| playhead - visible_time * fraction)
 }
 
 pub fn data_window(scroll_offset: f64, visible_time: f64, duration: f64) -> Option<(f64, f64)> {
@@ -182,20 +157,10 @@ mod tests {
     }
 
     #[test]
-    fn pinned_playhead_moves_to_its_place_and_then_the_picture_scrolls() {
-        let pin = Follow::Pinned(0.5);
-        assert_eq!(follow_scroll(pin, 0.4, 0.0, 2.0), None);
-        assert_eq!(follow_scroll(pin, 1.5, 0.0, 2.0), Some(0.5));
+    fn playhead_moves_to_its_place_and_then_the_picture_scrolls() {
+        assert_eq!(follow_scroll(0.5, 0.4, 0.0, 2.0), None);
+        assert_eq!(follow_scroll(0.5, 1.5, 0.0, 2.0), Some(0.5));
         // The playhead is left of the view.
-        assert_eq!(follow_scroll(pin, 3.0, 5.0, 2.0), Some(2.0));
-    }
-
-    #[test]
-    fn page_waits_for_the_right_edge() {
-        assert_eq!(follow_scroll(Follow::Page, 1.5, 0.0, 2.0), None);
-        let jumped = follow_scroll(Follow::Page, 1.7, 0.0, 2.0).unwrap();
-        assert!((jumped - 1.3).abs() < 1e-9);
-        // Zoomed in: every frame.
-        assert!(follow_scroll(Follow::Page, 0.1, 0.0, 0.4).is_some());
+        assert_eq!(follow_scroll(0.5, 3.0, 5.0, 2.0), Some(2.0));
     }
 }

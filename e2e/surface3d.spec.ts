@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
 /**
- * "View in 3D" from the selection menu: the dialog opens, Plotly draws the
+ * "Open in 3D window" from the selection menu: the dialog opens, Plotly draws the
  * surface, and dragging on it rotates the camera. Headless Chromium has no GPU,
  * so WebGL runs on SwiftShader.
  */
@@ -56,7 +56,7 @@ async function openSurface(page: Page) {
   await page.mouse.up();
 
   await page.locator(".canvas-overflow-btn").click();
-  await page.locator(".canvas-overflow-item", { hasText: "View in 3D" }).click();
+  await page.locator(".canvas-overflow-item", { hasText: "Open in 3D window" }).click();
   await expect(page.locator(".surface-3d-dialog")).toBeVisible();
   // Plotly adds its own SVG layers once the surface is drawn.
   await expect(page.locator(".surface-3d-plot .main-svg").first()).toBeAttached({
@@ -65,7 +65,7 @@ async function openSurface(page: Page) {
   await expect(page.locator(".surface-3d-status")).toHaveCount(0);
 }
 
-test("View in 3D draws the selection; dragging rotates it and pinching zooms", async ({ page }, testInfo) => {
+test("Open in 3D window draws the selection; dragging rotates it and pinching zooms", async ({ page }, testInfo) => {
   // SwiftShader renders slowly: opening plus the redraws below take about a minute.
   test.setTimeout(150_000);
   await openSurface(page);

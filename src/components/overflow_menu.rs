@@ -697,7 +697,7 @@ fn SelectionOverflowMenu() -> impl IntoView {
                                                     }
                                                 }
                                             >
-                                                "View in 3D"
+                                                "Open in 3D window"
                                             </button>
                                         }.into_any()
                                     } else {
@@ -1102,7 +1102,7 @@ fn AnnotationOverflowMenu() -> impl IntoView {
                                                         open_surface_3d(state, sel, get_freq_bounds(&state));
                                                     }
                                                 >
-                                                    "View in 3D"
+                                                    "Open in 3D window"
                                                 </button>
                                             })}
                                             <div class="canvas-overflow-separator"></div>

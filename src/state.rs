@@ -876,7 +876,7 @@ impl PlayStartMode {
 
 /// How far across the main view the playhead belongs: where the "play here"
 /// mark is while stopped, and where the playhead stays while the view follows
-/// it (see [`AppState::follow_untracked`]).
+/// it (see [`crate::viewport::follow_scroll`]).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum PlayheadPosition {
     #[default]
@@ -1134,7 +1134,7 @@ pub enum FftMode {
     /// all sharp. These views make Dual FFT columns: the file tiles
     /// (`schedule_tile_lod`, which the other tile paths hand Dual FFT tiles
     /// to, so loading, streamed files and MP4 export too), the live view
-    /// while listening or recording (except Resonators), View in 3D, and
+    /// while listening or recording (except Resonators), Open in 3D window, and
     /// the Flow view's Optical, Centroid and Gradient methods. Other readers
     /// of `fft_for_lod` get a plain 2048 FFT: Flow's Phase and Phase
     /// coherence (they need phase), the loudest-frequency line, the
@@ -3346,17 +3346,6 @@ impl AppState {
             return 0.0;
         }
         crate::viewport::play_from_here_time(scroll, visible_time, position.fraction())
-    }
-
-    /// How the view follows the playhead now. The 3D spectrogram always
-    /// scrolls: a jump by most of a screen is hard to follow there.
-    pub fn follow_untracked(&self) -> crate::viewport::Follow {
-        let position = self.view.playhead_position().get_untracked();
-        if position == PlayheadPosition::Left && !untrack(|| crate::view_3d::shown(*self)) {
-            crate::viewport::Follow::Page
-        } else {
-            crate::viewport::Follow::Pinned(position.fraction())
-        }
     }
 
     /// Seconds per column and length of what the main view shows: the open

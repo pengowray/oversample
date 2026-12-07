@@ -2090,7 +2090,7 @@ pub fn Spectrogram() -> impl IntoView {
                 if state.interaction.axis_drag_start_freq().get().is_some() {
                     return format!("cursor: cell; touch-action: {ta};");
                 }
-                if state.interaction.spec_drag_handle().get().is_some() {
+                if state.interaction.spec_drag_handle().get().is_some() || ix.tilt_drag.get().is_some() {
                     return format!("cursor: ns-resize; touch-action: {ta};");
                 }
                 if let Some(handle) = state.interaction.spec_hover_handle().get() {

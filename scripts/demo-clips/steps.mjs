@@ -266,7 +266,7 @@ export async function batBook(d) {
     await d.click(other, { ms: 800, after: 2200 });
 }
 
-/** Selection round a few calls, then "..." > View in 3D, then drag to turn it. */
+/** Selection round a few calls, then "..." > Open in 3D window, then drag to turn it. */
 export async function view3d(d, rec) {
     const { page } = d;
     await d.caption(TEXT.view3d);
@@ -277,7 +277,7 @@ export async function view3d(d, rec) {
     const t1 = v.scrollOffset + v.visibleTime * 0.32;
     await d.drag(await d.at(t0, 95), await d.at(t1, 15), { ms: 1000, after: 500 });
     await d.click('.canvas-overflow-btn', { ms: 600, after: 500 });
-    await d.click(page.locator('.canvas-overflow-item', { hasText: 'View in 3D' }), { ms: 500, after: 300 });
+    await d.click(page.locator('.canvas-overflow-item', { hasText: 'Open in 3D window' }), { ms: 500, after: 300 });
     // Software WebGL in headless Chromium takes a while to draw the surface.
     d.cut();
     await page.locator('.surface-3d-plot .main-svg').first().waitFor({ state: 'attached', timeout: 120000 });

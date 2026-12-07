@@ -141,6 +141,43 @@ test("a selection dragged in 3D has the times under the pointer", async ({ page 
   expect(errors).toEqual([]);
 });
 
+test("Shift+drag tilts the 3D picture and leaves the scroll and selection alone", async ({ page }) => {
+  const errors = await open(page, longWav());
+  await switch3d(page).click();
+  await expect(surface(page)).toBeVisible();
+  const value = page.locator(".view-3d-switch .switch-btn-value");
+  await expect(value).toContainText("Tilt 45°");
+  const box = (await surface(page).boundingBox())!;
+  const drag = async (dy: number) => {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + dy, { steps: 5 });
+    await page.mouse.up();
+  };
+  const scroll = () =>
+    page.evaluate(
+      () => (window as unknown as { __oversample_test: () => { scrollOffset: number } }).__oversample_test().scrollOffset,
+    );
+  const before = await scroll();
+
+  await page.keyboard.down("Shift");
+  await drag(40);
+  await expect(value).toContainText("Tilt 55°");
+  await drag(-400);
+  await expect(value).toContainText("Tilt 20°");
+  // The same with the Selection tool: nothing is selected.
+  await page.keyboard.up("Shift");
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  await page.keyboard.down("Shift");
+  await drag(80);
+  await page.keyboard.up("Shift");
+  await expect(value).toContainText("Tilt 40°");
+  await expect(page.locator('.canvas-overflow-btn[title="Selection options"]')).toHaveCount(0);
+  expect(await scroll()).toBe(before);
+  expect(errors).toEqual([]);
+});
+
 test("without WebGL the view stays flat and says why", async ({ page }) => {
   await page.addInitScript(() => {
     const get = HTMLCanvasElement.prototype.getContext;
@@ -169,7 +206,7 @@ async function playheadFraction(page: Page) {
   });
 }
 
-for (const [name, fraction] of [["Centre", 0.5], ["Right", 0.9]] as const) {
+for (const [name, fraction] of [["Left", 0.1], ["Centre", 0.5], ["Right", 0.9]] as const) {
   test(`playhead position ${name}: the spectrogram scrolls under the playhead`, async ({ page }) => {
     await open(page, longWav());
     await page.locator('button[title="Play start position"]').click();

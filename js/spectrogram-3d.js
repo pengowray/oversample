@@ -9,7 +9,7 @@
 // (live recording, resonators, timelines) scrolls in 3D at the same cost,
 // plus the two texture uploads.
 //
-// Plotly draws the "View in 3D" dialog (surface-3d.js), but it rebuilds its
+// Plotly draws the "Open in 3D window" dialog (surface-3d.js), but it rebuilds its
 // whole surface for each change, which is too slow for scrolling playback.
 (function () {
     // Positions are in CSS px on the flat picture: x from the left, and up

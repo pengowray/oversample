@@ -74,9 +74,12 @@ pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canva
         return;
     }
 
-    if let Some(target) =
-        viewport::follow_scroll(state.follow_untracked(), playhead, scroll, visible_time)
-    {
+    let fraction = state
+        .view
+        .playhead_position()
+        .get_untracked()
+        .fraction();
+    if let Some(target) = viewport::follow_scroll(fraction, playhead, scroll, visible_time) {
         state
             .view
             .scroll_offset()
@@ -134,6 +137,8 @@ pub struct SpectInteraction {
     pub pending_strip_window: RwSignal<Option<f64>>,
     /// Pointer is over a window's label on the strip: shows a pointer cursor
     pub strip_hover: RwSignal<bool>,
+    /// Shift+drag in 3D: (client y, tilt) where it started
+    pub tilt_drag: RwSignal<Option<(f64, f64)>>,
 }
 
 impl Default for SpectInteraction {
@@ -160,6 +165,7 @@ impl SpectInteraction {
             pending_selection_hit: RwSignal::new(false),
             pending_strip_window: RwSignal::new(None),
             strip_hover: RwSignal::new(false),
+            tilt_drag: RwSignal::new(None),
         }
     }
 }
@@ -517,6 +523,7 @@ pub fn on_pointerdown(
     }
 
     state.interaction.pointer_is_down().set(true);
+    ix.tilt_drag.set(None);
 
     // Check for annotation resize handle drag first (selected annotations take
     // priority over BandFF/HET handles when they overlap). Skipped when annotations are hidden.
@@ -726,6 +733,21 @@ pub fn on_pointerdown(
         state.interaction.active_focus().set(None);
     }
 
+    // Shift+drag tilts the 3D picture, with either tool.
+    if ev.shift_key() && untrack(|| crate::view_3d::shown(state)) {
+        ix.tilt_drag.set(Some((
+            ev.client_y() as f64,
+            state.spect.tilt_3d().get_untracked(),
+        )));
+        ix.hand_drag_start.set((
+            ev.client_x() as f64,
+            state.view.scroll_offset().get_untracked(),
+        ));
+        state.interaction.is_dragging().set(true);
+        capture_pointer(&ev);
+        return;
+    }
+
     match state.interaction.canvas_tool().get_untracked() {
         CanvasTool::Hand => {
             state.interaction.is_dragging().set(true);
@@ -760,6 +782,10 @@ pub fn on_pointermove(
     canvas_ref: &NodeRef<leptos::html::Canvas>,
     state: AppState,
 ) {
+    if let Some((start_y, start_tilt)) = ix.tilt_drag.get_untracked() {
+        crate::view_3d::drag_tilt(state, start_tilt, ev.client_y() as f64 - start_y);
+        return;
+    }
     if let Some((px_x, px_y, t, f)) = pointer_to_xtf(
         ev.client_x() as f64,
         ev.client_y() as f64,
@@ -940,6 +966,21 @@ pub fn on_pointerup(
     state.interaction.pointer_is_down().set(false);
     if !state.interaction.is_dragging().get_untracked() {
         return;
+    }
+
+    if let Some((start_y, _)) = ix.tilt_drag.get_untracked() {
+        ix.tilt_drag.set(None);
+        let moved = (ev.client_y() as f64 - start_y).abs() >= 3.0;
+        crate::view_3d::save_tilt(state);
+        // Shift+click without moving is a click of the Hand tool, below.
+        if moved || state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
+            state.interaction.is_dragging().set(false);
+            ix.pending_annotation_hit.set(None);
+            ix.pending_band_ff_hit.set(false);
+            ix.pending_selection_hit.set(false);
+            ix.pending_strip_window.set(None);
+            return;
+        }
     }
 
     // End HET/BandFF handle drag

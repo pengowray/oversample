@@ -4,7 +4,7 @@
 //! The surface only leans back; it doesn't turn. So a frequency is at the same
 //! height right across the picture, and the front edge is as wide as the flat
 //! picture. The frequency strip on the left and the time axis below stay
-//! correct, with the strip's frequencies moved by [`Floor`]. ("View in 3D" in
+//! correct, with the strip's frequencies moved by [`Floor`]. ("Open in 3D window" in
 //! a selection's menu opens a 3D picture that can be turned.)
 //!
 //! `js/spectrogram-3d.js` draws the surface with WebGL. The spectrogram's
@@ -425,6 +425,25 @@ pub fn flat_position(
             (fx, fy.clamp(0.0, height))
         }
     })
+}
+
+/// Degrees of tilt for each px of a Shift+drag.
+const TILT_DEG_PER_PX: f64 = 0.25;
+
+/// Tilts the picture for a drag of `dy` px (down is more) that started at
+/// `start_tilt`.
+pub fn drag_tilt(state: AppState, start_tilt: f64, dy: f64) {
+    let tilt = (start_tilt + dy * TILT_DEG_PER_PX)
+        .round()
+        .clamp(MIN_TILT_DEG, MAX_TILT_DEG);
+    if state.spect.tilt_3d().get_untracked() != tilt {
+        state.spect.tilt_3d().set(tilt);
+    }
+}
+
+pub fn save_tilt(state: AppState) {
+    let tilt = state.spect.tilt_3d().get_untracked();
+    crate::settings::set_raw(crate::settings::keys::TILT_3D, &tilt.to_string());
 }
 
 /// A strip beside the picture's floor: its heights match the picture's

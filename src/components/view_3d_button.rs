@@ -57,7 +57,7 @@ pub fn View3dButton() -> impl IntoView {
     let toggle_menu = Callback::new(move |()| toggle_panel(&state, LayerPanel::View3d));
     let set_tilt = Callback::new(move |v: f64| {
         state.spect.tilt_3d().set(v);
-        settings::set_raw(keys::TILT_3D, &v.to_string());
+        view_3d::save_tilt(state);
     });
     let set_height = Callback::new(move |v: f64| {
         state.spect.height_3d().set(v);
@@ -76,7 +76,7 @@ pub fn View3dButton() -> impl IntoView {
             disabled=disabled
             width="72px"
             switch_title=Signal::derive(move || if view_3d::available(state) {
-                "3D spectrogram: louder sounds are higher"
+                "3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it."
             } else if view_3d::view_has_3d(state) {
                 "3D isn't available while recordings are shown one above the other"
             } else {

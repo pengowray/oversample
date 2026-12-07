@@ -1,4 +1,4 @@
-// 3D spectrogram surface ("View in 3D" in the selection menu).
+// 3D spectrogram surface ("Open in 3D window" in the selection menu).
 //
 // Plotly's gl3d bundle is 1.7 MB, so it is loaded on first use rather than at
 // startup. It is vendored (js/plotly-gl3d-*.min.js, copied into dist by Trunk)
