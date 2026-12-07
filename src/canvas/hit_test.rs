@@ -1,6 +1,8 @@
 use oversample_core::erased_sort::SortErased;
 use crate::annotations::{AnnotationId, AnnotationKind, AnnotationSet};
+use crate::canvas::overlays::{comb_band_px, comb_label_min_px, COMB_MIN_BAND_PX};
 use crate::canvas::spectrogram_renderer;
+use crate::dsp::heterodyne::CombBands;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, ResizeHandlePosition, SpectrogramHandle};
 use leptos::prelude::*;
@@ -8,14 +10,59 @@ use leptos::prelude::*;
 /// Half-width of the BandFF handle interaction zone (pixels from center).
 pub const FF_HANDLE_HALF_WIDTH: f64 = 50.0;
 
+/// Width of the strip at the right edge of the spectrogram where HET's lines
+/// can always be dragged. It is as wide as their labels.
+pub const HET_HANDLE_STRIP_PX: f64 = 90.0;
+
+/// The comb's handle within `threshold` pixels of `mouse_y`, and its distance.
+fn hit_test_comb(
+    bands: CombBands,
+    mouse_y: f64,
+    (min_freq, max_freq): (f64, f64),
+    canvas_height: f64,
+    threshold: f64,
+) -> Option<(SpectrogramHandle, f64)> {
+    let band_px = comb_band_px(bands, min_freq, max_freq, canvas_height);
+    if band_px < COMB_MIN_BAND_PX {
+        return None;
+    }
+    let width = bands.tuning().width_hz;
+    let (lowest_hz, _) = bands.edges_hz().next()?;
+    let edges = (0..=bands.count()).map(|index| {
+        let handle = match index {
+            0 => SpectrogramHandle::HetCombMove { above_edge_hz: 0.0 },
+            index => SpectrogramHandle::HetCombEdge { lowest_hz, index },
+        };
+        (handle, lowest_hz + index as f64 * width)
+    });
+    let middle = SpectrogramHandle::HetCombMove {
+        above_edge_hz: width / 2.0,
+    };
+    let middles = (0..bands.count())
+        .filter(|_| band_px >= comb_label_min_px())
+        .map(|i| (middle, lowest_hz + (i as f64 + 0.5) * width));
+    edges
+        .chain(middles)
+        .filter(|(_, hz)| (min_freq..=max_freq).contains(hz))
+        .map(|(handle, hz)| {
+            let y = spectrogram_renderer::freq_to_y(hz, min_freq, max_freq, canvas_height);
+            (handle, (mouse_y - y).abs())
+        })
+        .filter(|(_, d)| *d <= threshold)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// Hit-test all spectrogram overlay handles (BandFF + HET).
 /// Returns the closest handle within `threshold` pixels of mouse_y, or None.
-/// HET handles take priority over BandFF when they overlap and HET is manual.
+/// HET handles take priority over BandFF when they overlap. They can be
+/// dragged in the strip at the right edge ([`HET_HANDLE_STRIP_PX`]), and the
+/// carrier and cutoff anywhere while they are set by hand.
 /// BandFF hover is full-width; drag zone is checked separately via `is_in_band_ff_drag_zone`.
 /// BandFF handles are only hittable when `band_ff_focused` is true (BandFF has active focus).
 pub fn hit_test_spec_handles(
     state: &AppState,
-    mouse_y: f64,
+    (mouse_x, mouse_y): (f64, f64),
+    canvas_width: f64,
     min_freq: f64,
     max_freq: f64,
     canvas_height: f64,
@@ -62,15 +109,28 @@ pub fn hit_test_spec_handles(
         }
     }
 
-    // HET handles (only when in HET mode and parameter is manual). The comb
-    // has none.
-    if state.playback.mode().get_untracked() == PlaybackMode::Heterodyne
-        && untrack(|| crate::components::mode_button::ssb_bands(*state)).is_none()
-    {
+    // HET handles. The XForm picture is of the sound heard, so HET's lines
+    // are not drawn on it.
+    let in_strip = canvas_width - mouse_x <= HET_HANDLE_STRIP_PX;
+    let het = state.playback.mode().get_untracked() == PlaybackMode::Heterodyne
+        && !state.display.transform().get_untracked()
+        && !state.display.xform_enabled().get_untracked();
+    let comb = untrack(|| crate::components::mode_button::ssb_bands(*state));
+    if let Some(bands) = comb.filter(|_| het) {
+        if in_strip {
+            candidates.extend(hit_test_comb(
+                bands,
+                mouse_y,
+                (min_freq, max_freq),
+                canvas_height,
+                threshold,
+            ));
+        }
+    } else if het {
         let het_freq = state.transform.het_frequency().get_untracked();
         let het_cutoff = state.transform.het_cutoff().get_untracked();
 
-        if !state.transform.het_freq_auto().get_untracked() {
+        if in_strip || !state.transform.het_freq_auto().get_untracked() {
             let y_center =
                 spectrogram_renderer::freq_to_y(het_freq, min_freq, max_freq, canvas_height);
             let d = (mouse_y - y_center).abs();
@@ -78,7 +138,7 @@ pub fn hit_test_spec_handles(
                 candidates.push((SpectrogramHandle::HetCenter, d));
             }
         }
-        if !state.transform.het_cutoff_auto().get_untracked() {
+        if in_strip || !state.transform.het_cutoff_auto().get_untracked() {
             let y_upper = spectrogram_renderer::freq_to_y(
                 (het_freq + het_cutoff).min(max_freq),
                 min_freq,
@@ -111,19 +171,7 @@ pub fn hit_test_spec_handles(
         a.1.partial_cmp(&b.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| {
-                let a_het = matches!(
-                    a.0,
-                    SpectrogramHandle::HetCenter
-                        | SpectrogramHandle::HetBandUpper
-                        | SpectrogramHandle::HetBandLower
-                );
-                let b_het = matches!(
-                    b.0,
-                    SpectrogramHandle::HetCenter
-                        | SpectrogramHandle::HetBandUpper
-                        | SpectrogramHandle::HetBandLower
-                );
-                b_het.cmp(&a_het) // HET first
+                a.0.is_band_ff().cmp(&b.0.is_band_ff()) // HET first
             })
     });
 

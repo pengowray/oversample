@@ -1,3 +1,4 @@
+use crate::after_mode::AfterMode;
 use crate::annotations::{AnnotationKind, PlaySetting};
 use crate::audio::source::{AudioSource, TimelineAudioSource, TimelineClip};
 use crate::audio::streaming_playback::{self, PlaybackParams};
@@ -32,7 +33,12 @@ pub struct StreamInfo {
     pub mode: PlaybackMode,
     pub het_freq: f64,
     pub te_factor: f64,
+    /// The time expansion applied: TE's own, or the one added to the mode.
+    pub time_factor: f64,
     pub ps_factor: f64,
+    /// The pitch shift applied: PS's own, or the one added to the mode.
+    pub pitch: f64,
+    pub ps_offset_hz: f64,
     pub zc_factor: f64,
     /// The band a selection's frequency range limits playback to, when it does.
     pub band: Option<(f64, f64)>,
@@ -57,7 +63,10 @@ fn note_stream_info(params: &PlaybackParams, sample_rate: u32, start: usize, end
             mode: params.mode,
             het_freq: params.het_freq,
             te_factor: params.te_factor,
+            time_factor: params.time_factor(),
             ps_factor: params.ps_factor.signed(),
+            pitch: params.pitch().signed(),
+            ps_offset_hz: params.ps_offset_hz,
             zc_factor: params.zc_factor,
             band,
         })
@@ -760,15 +769,10 @@ fn start_range(
     true
 }
 
-/// How fast the playhead moves: slower in TE, at the speed playback really
-/// runs at, which the output rate limits.
+/// How fast the playhead moves: slower with time expansion, at the speed
+/// playback really runs at, which the output rate limits.
 fn playback_speed(params: &PlaybackParams, sample_rate: u32) -> f64 {
-    match params.mode {
-        PlaybackMode::TimeExpansion => {
-            streaming_playback::te_playback_speed(sample_rate, params.te_factor)
-        }
-        _ => 1.0,
-    }
+    streaming_playback::te_playback_speed(sample_rate, params.time_factor())
 }
 
 /// Returns (start_sample, end_sample) for the current selection or full file.
@@ -851,6 +855,19 @@ fn snapshot_dsp_params_with(
     let mut te_factor = t.te_factor().get_untracked();
     let mut ps_factor = t.ps_factor().get_untracked();
     let mut zc_factor = t.zc_factor().get_untracked();
+    // A play setting is the whole of what is applied, so nothing is added.
+    let (after, ps_offset_hz) = if setting.and_then(PlaySetting::mode).is_some() {
+        (AfterMode::NONE, 0.0)
+    } else {
+        (
+            t.after().get_untracked().of(mode),
+            streaming_playback::effective_ps_offset(
+                t.ps_offset_hz().get_untracked(),
+                state.filter.band_ff_freq_lo().get_untracked(),
+                ps_factor,
+            ),
+        )
+    };
     // The selection's band, which tunes HET to its centre.
     let mut band = (
         selection.and_then(|s| s.freq_low).unwrap_or(0.0),
@@ -881,23 +898,12 @@ fn snapshot_dsp_params_with(
         het_comb_count,
         het_comb_spacing: t.het_comb_spacing().get_untracked(),
         ssb_comb_band,
-        het_ps_factor: t.het_ps_factor().get_untracked(),
+        het_comb: t.het_comb().get_untracked(),
         te_factor,
         ps_factor,
-        ps_shift_hz: {
-            // Clamp stored shift to the post-divide low edge so the
-            // heterodyne stage never folds output below zero. The user's
-            // stored value stays unchanged; we just bound what the DSP
-            // actually uses.
-            let stored = t.ps_shift_hz().get_untracked();
-            let band_lo = state.filter.band_ff_freq_lo().get_untracked();
-            let f = match mode {
-                PlaybackMode::PitchShift => ps_factor.signed(),
-                _ => 1.0,
-            };
-            crate::components::fine_output::effective_ps_shift(stored, band_lo, f)
-        },
+        ps_offset_hz,
         zc_factor,
+        after,
         zc_lowest_bat_hz: state.lowest_bat_hz_untracked(),
         zc_reference: state.zc_reference_untracked(),
         gain_db: 0.0,

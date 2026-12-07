@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 pub struct PitchFactor(f64);
 
 impl PitchFactor {
+    /// No change.
+    pub const NONE: Self = Self(1.0);
+
     /// Wrap a raw sign-encoded factor (the historical convention).
     pub fn from_signed(value: f64) -> Self {
         Self(value)
@@ -40,6 +43,14 @@ impl PitchFactor {
     /// True when `|value| <= 1`, i.e. the shift is a no-op.
     pub fn is_bypass(self) -> bool {
         self.0.abs() <= 1.0
+    }
+    /// What a frequency is multiplied by: 0.1 for [`Self::down`] by 10.
+    pub fn scale(self) -> f64 {
+        if self.is_up() {
+            self.magnitude()
+        } else {
+            1.0 / self.magnitude()
+        }
     }
     /// True when the factor shifts frequencies UP (negative sign).
     pub fn is_up(self) -> bool {

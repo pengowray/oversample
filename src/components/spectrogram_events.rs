@@ -318,6 +318,21 @@ pub fn apply_handle_drag(
             let new_cutoff = (het_freq - freq_at_pointer).clamp(1000.0, 30000.0);
             state.transform.het_cutoff().set(new_cutoff);
         }
+        SpectrogramHandle::HetCombEdge { lowest_hz, index } => {
+            let width = (freq_at_pointer - lowest_hz) / index.max(1) as f64;
+            let width = (width / 100.0).round() * 100.0;
+            state
+                .transform
+                .het_comb()
+                .update(|tuning| *tuning = tuning.with_width(width, lowest_hz));
+        }
+        SpectrogramHandle::HetCombMove { above_edge_hz } => {
+            let edge = ((freq_at_pointer - above_edge_hz) / 100.0).round() * 100.0;
+            state
+                .transform
+                .het_comb()
+                .update(|tuning| *tuning = tuning.with_edge(edge));
+        }
     }
 }
 
@@ -577,13 +592,7 @@ pub fn on_pointerdown(
     // Check for spec handle drag (BandFF or HET — takes priority over axis/tool drags)
     // BandFF handles only start drag when clicking within the center handle zone.
     if let Some(handle) = state.interaction.spec_hover_handle().get_untracked() {
-        let is_ff = matches!(
-            handle,
-            SpectrogramHandle::BandFfUpper
-                | SpectrogramHandle::BandFfLower
-                | SpectrogramHandle::BandFfMiddle
-        );
-        let allow_drag = if is_ff {
+        let allow_drag = if handle.is_band_ff() {
             if let Some((px_x, _, _, _)) = pointer_to_xtf(
                 ev.client_x() as f64,
                 ev.client_y() as f64,
@@ -600,7 +609,7 @@ pub fn on_pointerdown(
                 false
             }
         } else {
-            true // HET handles drag from anywhere
+            true // HET handles are only hit where they can be dragged
         };
         if allow_drag {
             state.interaction.spec_drag_handle().set(Some(handle));
@@ -877,7 +886,8 @@ pub fn on_pointermove(
                             == Some(ActiveFocus::FrequencyFocus);
                         let handle = hit_test_spec_handles(
                             &state,
-                            px_y,
+                            (px_x, px_y),
+                            cw,
                             min_freq_val,
                             max_freq_val,
                             ch,
@@ -1505,7 +1515,8 @@ pub fn on_touchstart(
                 == Some(ActiveFocus::FrequencyFocus);
             let handle = hit_test_spec_handles(
                 &state,
-                px_y,
+                (px_x, px_y),
+                cw,
                 min_freq_val,
                 max_freq_val,
                 ch,
@@ -1513,13 +1524,7 @@ pub fn on_touchstart(
                 band_ff_focused, // wider touch target
             );
             if let Some(handle) = handle {
-                let is_ff = matches!(
-                    handle,
-                    SpectrogramHandle::BandFfUpper
-                        | SpectrogramHandle::BandFfLower
-                        | SpectrogramHandle::BandFfMiddle
-                );
-                if !is_ff || is_in_band_ff_drag_zone(px_x, cw) {
+                if !handle.is_band_ff() || is_in_band_ff_drag_zone(px_x, cw) {
                     state.interaction.spec_drag_handle().set(Some(handle));
                     state.interaction.is_dragging().set(true);
                     ev.prevent_default();

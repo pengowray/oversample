@@ -6960,13 +6960,38 @@ a.open-link-btn {
 .het-text-row {
     cursor: pointer;
 }
-.het-text-row:hover .het-value {
-    color: #0cf;
+
+/* "kHz" after a typed field (khz_row.rs). */
+.layer-panel-slider-row .khz-row-unit {
+    min-width: 0;
+    flex-shrink: 0;
 }
-.het-value {
+
+/* The settings popup of the HET, TE, PS and ZC buttons (mode_settings.rs). One
+   width, so that nothing moves when rows come and go. It fits the diagram of
+   "Fine output adjustment". */
+.mode-settings {
+    width: min(344px, calc(100vw - 32px));
+}
+.mode-settings .layer-panel-slider-row label {
+    flex: 0 0 84px; /* "Separate bands" */
+}
+.mode-settings .layer-panel-slider-row input[type="range"] {
+    width: 0;
+}
+
+/* The pitch shift and time expansion that can be added to a mode
+   (mode_settings.rs). */
+.after-mode {
+    margin-top: 4px;
+    border-top: 1px solid #2a2a2a;
+    padding-top: 4px;
+}
+.after-mode .no-effect { opacity: 0.5; }
+.after-mode-note {
+    padding: 0 8px 4px 10px;
     font-size: 11px;
     color: #aaa;
-    font-variant-numeric: tabular-nums;
 }
 
 /* Per-parameter auto toggle */
@@ -7056,6 +7081,11 @@ a.open-link-btn {
     flex: 1;
     gap: 4px;
 }
+.het-separate {
+    display: flex;
+    flex: 1;
+    gap: 4px;
+}
 .het-carriers .factor-preset {
     min-width: 14px; /* 24px with the padding */
 }
@@ -7067,15 +7097,12 @@ a.open-link-btn {
 /* Frequency summary (Input/Output display) */
 .freq-summary {
     padding: 2px 10px 4px;
-    font-size: 10px;
-    color: #888;
+    font-size: 11px;
+    color: #aaa;
     line-height: 1.4;
 }
 .freq-summary-output {
-    cursor: default;
-}
-.freq-summary-output:hover {
-    color: #6cf;
+    color: #8fc; /* heard values, as in "Fine output adjustment" */
 }
 
 /* Layer panel container: wraps button + panel for positioning */
@@ -11049,7 +11076,7 @@ button.canvas-overflow-action-btn.disabled {
     margin: 2px 0;
 }
 
-/* ── "Fine output adjustment" (fine_output.rs) ─────────────────────────
+/* ── "Fine output adjustment" (components/fine_output) ─────────────────────────
    A section of the HET, TE, PS and ZC settings panels. The diagram's left
    column is the recording and its right column is what is heard.
    Colours: the recording's band is the amber of the HFR band's text, heard
@@ -11097,7 +11124,6 @@ button.canvas-overflow-action-btn.disabled {
     color: #aaa;
 }
 .fine-out-gap { flex: 1; }
-.fine-out-dim { color: #808080; }
 .fine-out-seg {
     display: inline-flex;
     flex-shrink: 0;
@@ -11132,7 +11158,6 @@ button.canvas-overflow-action-btn.disabled {
     width: 86px;
     min-height: 24px;
 }
-.fine-out-num { width: 48px; min-width: 48px; }
 /* "Play test tones" and "Reset" under the diagram: grey boxes, as buttons
    are elsewhere in the panels. */
 .fine-out-btn {
@@ -11154,9 +11179,6 @@ button.canvas-overflow-action-btn.disabled {
 /* A disabled button still shows its tooltip, which says why. */
 .fine-out-btn:disabled { opacity: 0.4; cursor: default; }
 .fine-out-btn:disabled:hover { color: #ccc; background: rgba(255, 255, 255, 0.08); }
-.fine-out-range { flex: 1; min-width: 80px; }
-/* Fixed width: the text changes between "Off" and "÷2.5" as the slider moves. */
-.fine-out-post { width: 30px; text-align: right; color: #8fc; font-variant-numeric: tabular-nums; }
 .fine-out-diagram { padding: 2px 0; }
 .fine-out-svg {
     display: block;
@@ -11194,6 +11216,7 @@ button.canvas-overflow-action-btn.disabled {
 .fine-out-handle:hover .fine-out-knob { fill: #fff; }
 .fine-out-carriers { fill: transparent; cursor: ns-resize; touch-action: none; }
 .fine-out-carriers.locked { cursor: default; }
+.fine-out-comb-step { stroke-width: 1.5; pointer-events: none; }
 
 /* ── Wikimedia Commons import ───────────────────────────────────────── */
 
@@ -13268,6 +13291,9 @@ body.hfr-nudge-on .hfr-switch {
     .layer-panel-slider-row label {
         font-size: 13px;
         min-width: 70px;
+    }
+    .mode-settings .layer-panel-slider-row label {
+        flex-basis: 100px;
     }
     .layer-panel-slider-row span {
         font-size: 13px;

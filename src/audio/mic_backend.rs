@@ -7,7 +7,8 @@
 
 use super::webusb_mic;
 use crate::audio::playback::{apply_gain, snapshot_params};
-use crate::audio::streaming_playback::{apply_filters, LiveHet, PlaybackParams};
+use crate::audio::streaming_playback::{apply_filters, live_mover, LiveHet, PlaybackParams};
+use crate::dsp::band_shift::{BandMoves, LiveBandMover};
 use crate::dsp::pitch_shift::pitch_shift_realtime;
 use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::store_fields::*;
@@ -422,6 +423,8 @@ impl ListenDspState {
 struct LiveChannelDsp {
     het: LiveHet,
     listen: ListenDspState,
+    /// Raises or lowers the PS output. None while the offset is 0.
+    offset: Option<LiveBandMover>,
 }
 
 impl LiveChannelDsp {
@@ -429,16 +432,18 @@ impl LiveChannelDsp {
         Self {
             het: LiveHet::new(),
             listen: ListenDspState::new(),
+            offset: None,
         }
     }
 
     fn reset(&mut self) {
         self.het.reset();
         self.listen.clear();
+        self.offset = None;
     }
 }
 
-/// Left and right DSP state. Mono input uses only the first entry.
+/// Left and right DSP state. Mono output uses only the first entry.
 type LiveDsp = [LiveChannelDsp; 2];
 
 fn new_live_dsp() -> LiveDsp {
@@ -489,8 +494,8 @@ fn apply_live_filter(
 }
 
 /// Pitch shift one chunk of live audio by `factor`, continuing from the
-/// chunks before it (kept in `dsp_state`). Used by PS, and by HET when "Then
-/// pitch shift" is set.
+/// chunks before it (kept in `dsp_state`). Used by PS, and by the other modes
+/// when a pitch shift is added to them.
 fn listen_pitch_shift(
     dsp_state: &mut ListenDspState,
     new_samples: &[f32],
@@ -533,77 +538,81 @@ fn listen_pitch_shift(
     result
 }
 
-/// Apply the live DSP pipeline: bandpass/EQ filter → playback-mode transform.
+/// One buffer of one input channel through the filters and the playback mode,
+/// for one output channel, or for left and right (`sides` 1 or 2).
 ///
-/// Reads everything from the unified HFR signals via `params`. `mute_output`
-/// short-circuits to silence (used for "Mic warm-up / Ready" state). Modes
-/// that don't apply to live audio (TimeExpansion) fall through to passthrough.
-fn process_live_audio(
+/// Reads everything from the unified HFR signals via `params`. Live audio
+/// can't be slowed down, so a time expansion is left out (the UI shows a toast
+/// when TE is selected during live listening).
+fn process_live_mode(
     input: &[f32],
     sample_rate: u32,
     channel_dsp: &mut LiveChannelDsp,
     params: &PlaybackParams,
-    mute_output: bool,
-) -> Vec<f32> {
-    let LiveChannelDsp {
-        het: rt_het,
-        listen: dsp_state,
-    } = channel_dsp;
-    if mute_output {
-        dsp_state.clear();
-        return vec![0.0f32; input.len()];
-    }
-
-    let filtered = apply_live_filter(input, sample_rate, params, dsp_state);
-
-    let mut result = match params.mode {
+    sides: usize,
+) -> Vec<Vec<f32>> {
+    let filtered = apply_live_filter(input, sample_rate, params, &mut channel_dsp.listen);
+    match params.mode {
         PlaybackMode::Heterodyne => {
-            let out = rt_het.process(&filtered, sample_rate, params);
-            // "Then pitch shift": the HET output divided again, as file
-            // playback does (`het_post_pitch_shift`).
-            if params.het_ps_factor.is_finite() && params.het_ps_factor > 1.0 {
-                let factor = crate::dsp::pitch_shift::PitchFactor::down(params.het_ps_factor);
-                listen_pitch_shift(dsp_state, &out, factor)
-            } else {
-                dsp_state.context.clear();
-                dsp_state.prev_tail.clear();
-                out
-            }
+            channel_dsp
+                .het
+                .process(&filtered, sample_rate, params, sides)
         }
-        PlaybackMode::PitchShift => listen_pitch_shift(dsp_state, &filtered, params.ps_factor),
         PlaybackMode::ZeroCrossing => {
-            dsp_state.context.clear();
-            dsp_state.prev_tail.clear();
+            let dsp_state = &mut channel_dsp.listen;
             let input_peak = input.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             dsp_state.zc_peak = dsp_state.zc_peak.max(input_peak);
-            zc_divide_with_level(
+            let out = zc_divide_with_level(
                 &filtered,
                 sample_rate,
                 params.zc_factor as u32,
                 params.filter_enabled,
                 params.zc_lowest_bat_hz,
                 ClickLevel::playback(dsp_state.zc_peak),
-            )
+            );
+            vec![out; sides]
         }
-        // Normal and TimeExpansion both pass through. TE is unimplementable
-        // for live audio (it relies on the AudioContext sample rate change,
-        // which would buffer indefinitely). The UI shows a toast when TE is
-        // selected during live listening.
-        PlaybackMode::Normal | PlaybackMode::TimeExpansion => {
-            dsp_state.context.clear();
-            dsp_state.prev_tail.clear();
-            filtered
+        PlaybackMode::Normal | PlaybackMode::TimeExpansion | PlaybackMode::PitchShift => {
+            vec![filtered; sides]
         }
-    };
+    }
+}
 
+/// The rest of the live pipeline for one output channel: the pitch shift, the
+/// PS offset and the gain.
+fn finish_live_output(
+    mut out: Vec<f32>,
+    sample_rate: u32,
+    channel_dsp: &mut LiveChannelDsp,
+    params: &PlaybackParams,
+) -> Vec<f32> {
+    let pitch = params.pitch();
+    let listen = &mut channel_dsp.listen;
+    if pitch.is_bypass() {
+        listen.context.clear();
+        listen.prev_tail.clear();
+    } else {
+        out = listen_pitch_shift(listen, &out, pitch);
+    }
+    let offset = params.offset_hz();
+    if offset == 0.0 {
+        channel_dsp.offset = None;
+    } else {
+        out = live_mover(&mut channel_dsp.offset, sample_rate, 1)
+            .process(&out, &BandMoves::whole(offset, sample_rate))
+            .remove(0);
+    }
     // Live monitoring gain — separate from playback gain so the user can
     // tune live volume independently. AGC/AutoPeak don't apply here (no
     // file to scan, and a live AGC pass would be a future feature).
-    apply_gain(&mut result, params.live_gain_db);
-    result
+    apply_gain(&mut out, params.live_gain_db);
+    out
 }
 
 /// Run each input channel through the live DSP using that channel's own state.
+/// One input gives left and right when the mode makes them
+/// ([`PlaybackParams::makes_stereo`]), and two inputs are then mixed first.
+/// `mute_output` gives silence (the "Mic warm-up / Ready" state).
 fn process_live_channels(
     inputs: &[&[f32]],
     sample_rate: u32,
@@ -611,12 +620,30 @@ fn process_live_channels(
     params: &PlaybackParams,
     mute_output: bool,
 ) -> Vec<Vec<f32>> {
-    inputs
-        .iter()
+    if mute_output {
+        dsp.iter_mut().for_each(LiveChannelDsp::reset);
+        return inputs.iter().map(|input| vec![0.0; input.len()]).collect();
+    }
+    let outputs = if params.makes_stereo(sample_rate) {
+        match *inputs {
+            [left, right, ..] => {
+                let mono = mix_stereo(left, right);
+                process_live_mode(&mono, sample_rate, &mut dsp[0], params, 2)
+            }
+            [input] => process_live_mode(input, sample_rate, &mut dsp[0], params, 2),
+            [] => Vec::new(),
+        }
+    } else {
+        inputs
+            .iter()
+            .zip(dsp.iter_mut())
+            .flat_map(|(input, d)| process_live_mode(input, sample_rate, d, params, 1))
+            .collect()
+    };
+    outputs
+        .into_iter()
         .zip(dsp.iter_mut())
-        .map(|(input, channel_dsp)| {
-            process_live_audio(input, sample_rate, channel_dsp, params, mute_output)
-        })
+        .map(|(out, d)| finish_live_output(out, sample_rate, d, params))
         .collect()
 }
 
@@ -1607,7 +1634,9 @@ async fn open_web(state: &AppState) -> bool {
         state.status.message().set(Some(MIC_IS_MONO_MESSAGE.into()));
     }
     let processor_channels: u32 = if stereo { 2 } else { 1 };
-    let processor = match ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, processor_channels, processor_channels) {
+    // Always two outputs: HET can play one microphone channel as left and
+    // right.
+    let processor = match ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, processor_channels, 2) {
         Ok(p) => p,
         Err(e) => {
             log::error!("Failed to create ScriptProcessorNode: {:?}", e);
@@ -1659,12 +1688,15 @@ async fn open_web(state: &AppState) -> bool {
                 let out_channels = WEB_LIVE_DSP.with(|d| {
                     process_live_channels(&inputs, sr, &mut d.borrow_mut(), &params, mute)
                 });
-                for (ch, samples) in out_channels.iter().enumerate() {
-                    let _ = output_buffer.copy_to_channel(samples, ch as i32);
+                // One output channel is played on both sides.
+                for ch in 0..2 {
+                    if let Some(samples) = out_channels.get(ch).or(out_channels.first()) {
+                        let _ = output_buffer.copy_to_channel(samples, ch as i32);
+                    }
                 }
             } else {
                 let zeros = vec![0.0f32; inputs[0].len()];
-                for ch in 0..processor_channels as i32 {
+                for ch in 0..2 {
                     let _ = output_buffer.copy_to_channel(&zeros, ch);
                 }
             }
@@ -2508,49 +2540,20 @@ async fn close_usb(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::filters::BandMode;
     use crate::dsp::pitch_shift::PitchFactor;
-    use crate::state::{FilterQuality, GainMode};
+    use crate::state::GainMode;
 
     const SAMPLE_RATE: u32 = 192_000;
     const CHUNK: usize = 4096;
 
     fn params(mode: PlaybackMode) -> PlaybackParams {
         PlaybackParams {
-            mode,
             het_freq: 40_000.0,
             het_cutoff: 15_000.0,
-            het_comb_count: 1,
-            het_comb_spacing: 0.0,
-            ssb_comb_band: None,
-            het_ps_factor: 1.0,
-            te_factor: 10.0,
-            ps_factor: PitchFactor::down(10.0),
-            ps_shift_hz: 0.0,
             zc_factor: 8.0,
             zc_lowest_bat_hz: crate::dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ,
-            zc_reference: 0.0,
-            gain_db: 0.0,
             gain_mode: GainMode::Off,
-            auto_peak_gain_db: 0.0,
-            live_gain_db: 0.0,
-            filter_enabled: false,
-            filter_freq_low: 0.0,
-            filter_freq_high: 96_000.0,
-            filter_db_below: 0.0,
-            filter_db_selected: 0.0,
-            filter_db_harmonics: 0.0,
-            filter_db_above: 0.0,
-            filter_band_mode: BandMode::default(),
-            filter_quality: FilterQuality::Fast,
-            sel_freq_low: 0.0,
-            sel_freq_high: 0.0,
-            has_selection: false,
-            notch_enabled: false,
-            notch_bands: Vec::new(),
-            noise_reduce_enabled: false,
-            noise_reduce_strength: 0.0,
-            noise_reduce_floor: None,
+            ..PlaybackParams::preview(mode, 10.0, PitchFactor::down(10.0), None, 0.0)
         }
     }
 
@@ -2576,34 +2579,82 @@ mod tests {
             .collect()
     }
 
-    /// Live HET at 40 kHz turns a 48 kHz tone into 8 kHz; "Then pitch shift"
-    /// at 2 brings it to 4 kHz.
+    /// The frequency of each output after a 48 kHz tone has been heard live
+    /// for a while, and its level (RMS).
+    fn heard_live(params: &PlaybackParams, freq: f64) -> Vec<(f64, f64)> {
+        let mut dsp = new_live_dsp();
+        let mut outs: Vec<Vec<f32>> = Vec::new();
+        for c in 0..12 {
+            let input = tone(freq, c * CHUNK, CHUNK);
+            let got = process_live_channels(&[&input], SAMPLE_RATE, &mut dsp, params, false);
+            outs.resize(got.len(), Vec::new());
+            for (out, got) in outs.iter_mut().zip(got) {
+                assert_eq!(got.len(), CHUNK);
+                out.extend(got);
+            }
+        }
+        outs.iter()
+            .map(|out| {
+                let rest = &out[CHUNK * 4..];
+                let crossings = rest
+                    .windows(2)
+                    .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                    .count();
+                let power: f64 = rest.iter().map(|v| (*v as f64).powi(2)).sum();
+                (
+                    crossings as f64 / 2.0 * SAMPLE_RATE as f64 / rest.len() as f64,
+                    (power / rest.len() as f64).sqrt(),
+                )
+            })
+            .collect()
+    }
+
+    /// Live HET at 40 kHz turns a 48 kHz tone into 8 kHz, and a pitch shift of
+    /// 2 brings it to 4 kHz.
     #[test]
     fn live_het_output_can_be_pitch_shifted() {
-        let heard_hz = |post: f64| {
+        for (factor, heard) in [(1.0, 8_000.0), (2.0, 4_000.0)] {
             let params = PlaybackParams {
-                het_ps_factor: post,
+                after: crate::after_mode::AfterMode {
+                    pitch: PitchFactor::from_signed(factor),
+                    te: 1.0,
+                },
                 ..params(PlaybackMode::Heterodyne)
             };
-            let mut dsp = new_live_dsp();
-            let mut out = Vec::new();
-            for c in 0..12 {
-                let input = tone(48_000.0, c * CHUNK, CHUNK);
-                let inputs: [&[f32]; 1] = [&input];
-                out.extend(
-                    process_live_channels(&inputs, SAMPLE_RATE, &mut dsp, &params, false).remove(0),
-                );
-            }
-            // Frequency from the zero crossings, after the first chunks.
-            let rest = &out[CHUNK * 4..];
-            let crossings = rest
-                .windows(2)
-                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
-                .count();
-            crossings as f64 / 2.0 / (rest.len() as f64 / SAMPLE_RATE as f64)
+            let out = heard_live(&params, 48_000.0);
+            assert_eq!(out.len(), 1);
+            assert!((out[0].0 - heard).abs() < 300.0, "{factor}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn the_ps_offset_raises_or_lowers_live_audio() {
+        for (offset, heard) in [(2_000.0, 6_800.0), (-2_000.0, 2_800.0)] {
+            let params = PlaybackParams {
+                ps_offset_hz: offset,
+                ..params(PlaybackMode::PitchShift)
+            };
+            let out = heard_live(&params, 48_000.0);
+            assert!((out[0].0 - heard).abs() < 200.0, "{offset}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_mono_mic_gives_left_and_right_with_the_comb_spread() {
+        let params = PlaybackParams {
+            ssb_comb_band: Some((16_000.0, 96_000.0)),
+            het_comb: crate::dsp::heterodyne::CombTuning {
+                left_to_right: true,
+                ..Default::default()
+            },
+            ..params(PlaybackMode::Heterodyne)
         };
-        assert!((heard_hz(1.0) - 8_000.0).abs() < 200.0, "{}", heard_hz(1.0));
-        assert!((heard_hz(2.0) - 4_000.0).abs() < 300.0, "{}", heard_hz(2.0));
+        // In the lowest band and in the highest.
+        let low = heard_live(&params, 20_500.0);
+        let high = heard_live(&params, 92_500.0);
+        assert_eq!((low.len(), high.len()), (2, 2));
+        assert!(low[0].1 > 100.0 * low[1].1, "{low:?}");
+        assert!(high[1].1 > 100.0 * high[0].1, "{high:?}");
     }
 
     /// Runs two different tones through left and right. Each channel must come out

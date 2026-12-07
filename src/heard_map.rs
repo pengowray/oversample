@@ -1,0 +1,117 @@
+//! Where a frequency of the recording is heard in TE, PS and ZC, which move
+//! every frequency by the same rule. HET's bands each have a rule of their
+//! own (`dsp::heterodyne`).
+
+use crate::after_mode::AfterMode;
+use crate::audio::streaming_playback::{effective_ps_offset, te_applied_factor, te_speed_ratio};
+use crate::state::store_fields::*;
+use crate::state::{AppState, PlaybackMode};
+use leptos::prelude::*;
+
+/// heard = recording × `scale` + `offset_hz`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeardMap {
+    pub scale: f64,
+    pub offset_hz: f64,
+}
+
+impl HeardMap {
+    pub(crate) fn heard(self, hz: f64) -> f64 {
+        (hz * self.scale + self.offset_hz).max(0.0)
+    }
+
+    /// True when every frequency is heard where it is in the recording.
+    pub(crate) fn is_none(self) -> bool {
+        self.scale == 1.0 && self.offset_hz == 0.0
+    }
+
+    /// The same with every heard frequency multiplied by `scale` at the end.
+    pub(crate) fn then(self, scale: f64) -> Self {
+        Self {
+            scale: self.scale * scale,
+            offset_hz: self.offset_hz * scale,
+        }
+    }
+}
+
+/// Heard frequency / recording frequency of a time expansion by `te`, for a
+/// file at `sample_rate` when one is open.
+fn te_scale(te: f64, sample_rate: Option<u32>) -> f64 {
+    te_speed_ratio(sample_rate.map_or(te, |rate| te_applied_factor(rate, te)))
+}
+
+/// What the pitch shift and time expansion added to a mode multiply every
+/// frequency by.
+fn after_scale(after: AfterMode, sample_rate: Option<u32>) -> f64 {
+    after.pitch.scale() * te_scale(after.te, sample_rate)
+}
+
+/// The open file's sample rate. Tracks the files.
+fn sample_rate(state: AppState) -> Option<u32> {
+    let idx = state.library.current_index().get()?;
+    state
+        .library
+        .files()
+        .with(|files| files.get(idx).map(|f| f.audio.sample_rate))
+}
+
+/// What every frequency `mode` plays is multiplied by at the end: the pitch
+/// shift and time expansion added to it. Tracks the settings.
+pub(crate) fn scale_after(state: AppState, mode: PlaybackMode) -> f64 {
+    after_scale(state.transform.after().get().of(mode), sample_rate(state))
+}
+
+/// The rule of `mode` by itself, from its own settings. Tracks them.
+pub(crate) fn mode_map(state: AppState, mode: PlaybackMode) -> HeardMap {
+    let plain = |scale| HeardMap {
+        scale,
+        offset_hz: 0.0,
+    };
+    match mode {
+        PlaybackMode::TimeExpansion => {
+            plain(te_scale(state.transform.te_factor().get(), sample_rate(state)))
+        }
+        PlaybackMode::ZeroCrossing => plain(1.0 / state.transform.zc_factor().get().max(1.0)),
+        PlaybackMode::PitchShift => {
+            let factor = state.transform.ps_factor().get();
+            HeardMap {
+                scale: factor.scale(),
+                offset_hz: effective_ps_offset(
+                    state.transform.ps_offset_hz().get(),
+                    state.filter.band_ff_freq_lo().get(),
+                    factor,
+                ),
+            }
+        }
+        PlaybackMode::Normal | PlaybackMode::Heterodyne => plain(1.0),
+    }
+}
+
+/// Where `mode` is heard, with the pitch shift and time expansion added to
+/// it. Tracks the settings.
+pub(crate) fn heard_map(state: AppState, mode: PlaybackMode) -> HeardMap {
+    mode_map(state, mode).then(scale_after(state, mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::pitch_shift::PitchFactor;
+
+    #[test]
+    fn what_is_added_to_a_mode_scales_its_offset_too() {
+        // PS divides by 10 and adds 1 kHz, then everything is halved.
+        let ps = HeardMap {
+            scale: 0.1,
+            offset_hz: 1_000.0,
+        };
+        assert_eq!(ps.heard(50_000.0), 6_000.0);
+        assert_eq!(ps.then(0.5).heard(50_000.0), 3_000.0);
+        let after = AfterMode {
+            pitch: PitchFactor::down(2.0),
+            te: 4.0,
+        };
+        assert!((after_scale(after, Some(384_000)) - 0.125).abs() < 1e-9);
+        assert_eq!(after_scale(AfterMode::NONE, Some(384_000)), 1.0);
+    }
+}

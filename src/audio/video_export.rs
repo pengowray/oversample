@@ -11,7 +11,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::audio::export::{
-    build_export_params, export_channel_views, export_output_rate, get_selected_regions,
+    build_export_params, export_output_rate, get_selected_regions,
     not_loaded_text, save_export_bytes, show_export_failed, video_file_name, RegionError,
     RegionProcessor,
 };
@@ -446,9 +446,11 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         None
     };
     let audio_params = build_export_params(state, region, use_region_focus, sample_rate);
-    let views = export_channel_views(
+    let views = crate::audio::streaming_playback::output_views(
         source.as_ref(),
         state.viewmode.channel_view().get_untracked(),
+        sample_rate,
+        &audio_params,
     );
     // The audio is processed a piece at a time once the encoders are set up
     // (see "Encode audio"), so a long video's audio is never held whole.

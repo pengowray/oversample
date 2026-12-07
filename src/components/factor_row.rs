@@ -1,6 +1,7 @@
 //! A row with a slider and a typed field for a time expansion or pitch shift
 //! factor (see `crate::factor` for how factors are stored and shown).
 
+use crate::components::typed_number::TypedNumber;
 use crate::factor;
 use leptos::prelude::*;
 
@@ -61,14 +62,10 @@ where
             set(*stop);
         }
     };
-    let on_type = move |ev: web_sys::Event| {
-        if let Some(stored) = factor::parse(&event_target_value(&ev)) {
+    let on_type = move |text: &str| {
+        if let Some(stored) = factor::parse(text) {
             set(te_factor_in_range(stored));
         }
-        // `prop:value` does not update when the factor stays the same, so
-        // text that was limited or not understood would stay on screen.
-        event_target::<web_sys::HtmlInputElement>(&ev)
-            .set_value(&factor::text(value.get_untracked()));
     };
     view! {
         <div class="layer-panel-slider-row">
@@ -80,15 +77,7 @@ where
                 prop:value=move || nearest_stop(stops, value.get()).to_string()
                 on:input=on_slide
             />
-            <input type="text" id=id class="factor-input"
-                title=title
-                inputmode="decimal"
-                prop:value=move || factor::text(value.get())
-                on:change=on_type
-                on:focus=move |ev: web_sys::FocusEvent| {
-                    event_target::<web_sys::HtmlInputElement>(&ev).select();
-                }
-            />
+            <TypedNumber id=id title=title text=Signal::derive(move || factor::text(value.get())) set=on_type />
             {children.map(|c| c())}
         </div>
     }

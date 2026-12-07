@@ -1,4 +1,5 @@
 pub mod a2o;
+pub mod after_mode;
 pub mod annota;
 pub mod annotations;
 pub mod audio;
@@ -21,6 +22,7 @@ pub mod format_time;
 pub mod format_units;
 pub mod guano_write;
 pub mod heard_axis;
+pub mod heard_map;
 pub mod heterodyne;
 pub mod license;
 pub mod level_pass;

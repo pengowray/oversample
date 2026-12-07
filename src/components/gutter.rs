@@ -180,7 +180,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
             whole_hi,
         };
         let heard_picture = crate::heard_axis::heard_axis(&state)
-            .is_some_and(|h| h.picture == crate::heard_axis::Picture::Heard);
+            .is_some_and(|h| h.picture == crate::heard_axis::Picture::Shifted);
         if !follow_view || heard_picture || whole_hi <= 0.0 {
             return whole;
         }

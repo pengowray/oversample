@@ -1,11 +1,13 @@
 import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
+import { heard, heardChannels, openSettings, openTone, toneWav, typeInto } from "./tone";
 
 /**
- * The HET comb: carriers every 8 kHz, each with only the calls 1.5 to 9.5 kHz
- * above it, so every call in the HFR band is heard at 1.5 to 9.5 kHz. Auto
- * uses it when the HFR band is wider than 30 kHz. The older comb (2 to 5
- * carriers, hearing both sides of each) is still there.
+ * The HET comb: the HFR band is split into bands, 8 kHz wide unless the user
+ * changes it, and every band is heard at 1.5 to 9.5 kHz. The bands can be
+ * separated from left to right and by pitch. Auto uses the comb when the HFR
+ * band is wider than 30 kHz. The older comb (2 to 5 carriers, hearing both
+ * sides of each) is still there.
  */
 
 test.use({
@@ -13,87 +15,10 @@ test.use({
   launchOptions: { args: ["--autoplay-policy=no-user-gesture-required"] },
 });
 
-const RATE = 192_000;
-
-/** Mono 16-bit WAV of one tone, 2 s, so playback has several chunks. */
-function toneWav(hz: number): Buffer {
-  const n = RATE * 2;
-  const b = Buffer.alloc(44 + n * 2);
-  b.write("RIFF", 0);
-  b.writeUInt32LE(36 + n * 2, 4);
-  b.write("WAVEfmt ", 8);
-  b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(1, 20);
-  b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(RATE, 24);
-  b.writeUInt32LE(RATE * 2, 28);
-  b.writeUInt16LE(2, 32);
-  b.writeUInt16LE(16, 34);
-  b.write("data", 36);
-  b.writeUInt32LE(n * 2, 40);
-  for (let i = 0; i < n; i++) {
-    b.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / RATE) * 8000), 44 + i * 2);
-  }
-  return b;
-}
-
-/** Keeps the samples of every buffer the app plays, as [rate, samples]. */
-function installAudioTap() {
-  const played: [number, number[]][] = [];
-  (window as any).__played = played;
-  const start = AudioBufferSourceNode.prototype.start;
-  AudioBufferSourceNode.prototype.start = function (...args: any[]) {
-    if (this.buffer) played.push([this.buffer.sampleRate, [...this.buffer.getChannelData(0)]]);
-    return start.apply(this, args as any);
-  };
-}
-
-async function openTone(page: Page, hz: number) {
-  await page.addInitScript(installAudioTap);
-  await page.goto("/");
-  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator('input[type="file"]').first().setInputFiles({
-    name: "tone.wav",
-    mimeType: "audio/wav",
-    buffer: toneWav(hz),
-  });
-  await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
-  // The first click selects HET and turns HFR on, the second opens its panel.
-  const het = page.locator(".mode-radio-btn", { hasText: "HET" }).first();
-  await het.click();
-  await het.click();
-  await expect(page.locator(".het-carriers")).toBeVisible();
-}
-
 const carriers = (page: Page, name: string) =>
   page.locator(".het-carriers").getByRole("button", { name, exact: true });
 const row = (page: Page, label: string) =>
   page.locator(".layer-panel .layer-panel-slider-row").filter({ hasText: label });
-
-/**
- * Plays and returns the pitch and peak level of the second buffer played,
- * without its mean: a constant offset (0 Hz) is not heard.
- */
-async function heard(page: Page): Promise<{ hz: number; peak: number }> {
-  await page.evaluate(() => ((window as any).__played.length = 0));
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Space");
-  await page.waitForFunction(() => (window as any).__played.length >= 2);
-  const result = await page.evaluate(() => {
-    const [rate, raw] = (window as any).__played[1] as [number, number[]];
-    const mean = raw.reduce((a, b) => a + b, 0) / raw.length;
-    const x = raw.map((v) => v - mean);
-    let peak = 0;
-    let crossings = 0;
-    for (let i = 1; i < x.length; i++) {
-      peak = Math.max(peak, Math.abs(x[i]));
-      if (x[i - 1] < 0 !== x[i] < 0) crossings++;
-    }
-    return { hz: (crossings / 2) * (rate / x.length), peak };
-  });
-  await page.keyboard.press("Space");
-  return result;
-}
 
 test("Auto uses the comb for a wide band, without the settings it ignores", async ({ page }) => {
   await openTone(page, 61_000);
@@ -135,32 +60,143 @@ test("a call at a carrier of the old comb is heard at 6 kHz, where 3 carriers ar
   expect(old.peak).toBeLessThan(comb.peak / 100);
 });
 
-test("Fine output adjustment shows the comb's range and has no carrier or snap", async ({
+const tuning = (page: Page) =>
+  page.evaluate(() => {
+    const s = (window as any).__oversample_test();
+    return { width: s.combWidth, edge: s.combEdge, heardLo: s.combHeardLo, step: s.combStep };
+  });
+const NORMAL = { width: 8_000, edge: 500, heardLo: 1_500, step: 0 };
+
+test("Fine output adjustment shows the comb's range, and its handles change the comb", async ({
   page,
 }) => {
   await openTone(page, 61_000);
   const head = page.locator(".fine-out-head");
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
-  await expect(page.locator(".fine-out-value")).toHaveText([/^9\.5\skHz$/, /^1\.5\skHz$/]);
+  const range = page.locator(".fine-out-value");
+  await expect(range).toHaveText([/^9\.5\skHz$/, /^1\.5\skHz$/]);
   // 16.5 to 96.5 kHz in steps of 8 kHz.
   await expect(page.locator(".fine-out-comb-band")).toHaveCount(10);
-  await expect(page.locator(".fine-out-row", { hasText: "Carriers" })).toHaveText(
-    /^Carriers15–87\skHz, 8\skHz apart$/,
-  );
-  await expect(page.locator(".fine-out-num")).toHaveCount(0);
   await expect(page.locator(".fine-out-snap")).toHaveCount(0);
 
   const reset = page.getByRole("button", { name: "Reset", exact: true });
   await expect(reset).toBeDisabled();
-  await page.locator("#fine-out-het-ps").fill("2");
-  await expect(page.locator(".fine-out-value")).toHaveText([/^4\.8\skHz$/, /^750\sHz$/]);
+  await typeInto(page, "#after-pitch", "2");
+  await expect(range).toHaveText([/^4\.8\skHz$/, /^750\sHz$/]);
   await reset.click();
-  await expect(page.locator(".fine-out-value")).toHaveText([/^9\.5\skHz$/, /^1\.5\skHz$/]);
+  await expect(range).toHaveText([/^9\.5\skHz$/, /^1\.5\skHz$/]);
+
+  const drag = async (selector: string, dy: number) => {
+    const box = (await page.locator(selector).first().boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x, at.y + dy, { steps: 5 });
+    await page.mouse.up();
+  };
+  // The middle of the heard range: every band is heard higher.
+  await drag(".fine-out-band", -20);
+  let now = await tuning(page);
+  expect(now).toEqual({ ...NORMAL, heardLo: expect.any(Number) });
+  expect(now.heardLo).toBeGreaterThan(2_000);
+  // Its top: wider bands, so fewer of them.
+  await drag(".fine-out-knob", -20);
+  now = await tuning(page);
+  expect(now.width).toBeGreaterThan(8_500);
+  expect(await page.locator(".fine-out-comb-band").count()).toBeLessThan(10);
+  // The recording: the bands begin elsewhere and are as wide as before.
+  await drag(".fine-out-carriers", -5);
+  expect((await tuning(page)).width).toBe(now.width);
+  expect((await tuning(page)).edge).not.toBe(now.edge);
+  await reset.click();
+  expect(await tuning(page)).toEqual(NORMAL);
 
   // Picking carriers brings their settings back.
   await carriers(page, "3").click();
-  await expect(page.locator(".fine-out-num")).toBeVisible();
+  await expect(page.locator("#het-carrier")).toBeVisible();
   await expect(page.locator(".fine-out-snap")).toBeVisible();
+});
+
+test("the band width can be dragged, and changes the pitch heard", async ({ page }) => {
+  await openTone(page, 61_000);
+  const slider = row(page, "Band width").locator('input[type="range"]');
+  const box = (await slider.boundingBox())!;
+  const at = async (share: number) => page.mouse.move(box.x + box.width * share, box.y + box.height / 2);
+  await at(0.34);
+  await page.mouse.down();
+  for (let s = 0.34; s <= 0.7; s += 0.06) await at(s);
+  const dragged = (await tuning(page)).width;
+  await at(0.9);
+  expect((await tuning(page)).width).toBeGreaterThan(dragged);
+  await page.mouse.up();
+
+  // The lowest band begins at 16.5 kHz as before: 16.5, 26.5, 36.5, 46.5,
+  // 56.5. The tone is 4.5 kHz into the last, so it is heard at 6 kHz.
+  await typeInto(page, "#het-band-width", "10");
+  await expect.poll(() => tuning(page)).toEqual({ ...NORMAL, width: 10_000, edge: 6_500 });
+  expect(Math.abs((await heard(page)).hz - 6_000)).toBeLessThan(100);
+});
+
+test("Left to right plays low bands on the left and high bands on the right", async ({ page }) => {
+  await openTone(page, 20_500);
+  expect(await heardChannels(page)).toHaveLength(1);
+  await openSettings(page, "HET");
+  await page.getByRole("button", { name: "Left to right" }).click();
+  const [left, right] = await heardChannels(page);
+  expect(Math.abs(left.hz - 5_500)).toBeLessThan(100);
+  expect(left.peak).toBeGreaterThan(0.1);
+  expect(right.peak).toBeLessThan(left.peak / 50);
+});
+
+test("By pitch plays each band higher than the one below it, lowered to fit", async ({ page }) => {
+  await openTone(page, 61_000);
+  await expect(page.locator("#het-band-step")).toHaveCount(0);
+  await page.getByRole("button", { name: "By pitch" }).click();
+  await expect(page.locator("#het-band-step")).toHaveValue("2");
+  // 10 bands: up to 1.5 + 9 × 2 + 8 = 27.5 kHz, so Auto divides by 3.
+  await expect(page.locator("#after-pitch")).toHaveValue("3");
+  // The tone is 4.5 kHz into the sixth band: 1.5 + 5 × 2 + 4.5 = 16 kHz.
+  expect(Math.abs((await heard(page)).hz - 16_000 / 3)).toBeLessThan(100);
+
+  await openSettings(page, "HET");
+  await page.getByRole("button", { name: "By pitch" }).click();
+  await expect(page.locator("#after-pitch")).toHaveValue("1");
+  // A pitch shift set by hand stays.
+  await typeInto(page, "#after-pitch", "1.5");
+  await page.getByRole("button", { name: "By pitch" }).click();
+  await expect(page.locator("#after-pitch")).toHaveValue("1.5");
+});
+
+test("the comb's lines can be dragged at the right edge of the spectrogram", async ({ page }) => {
+  await openTone(page, 61_000);
+  await page.keyboard.press("Escape");
+  const canvas = (await page.locator(".spectrogram-container .chart-stage canvas").first().boundingBox())!;
+  const top = await page.evaluate(() => (window as any).__oversample_test().fileMaxFreq);
+  const y = (hz: number) => canvas.y + canvas.height * (1 - hz / top);
+  const x = canvas.x + canvas.width - 30;
+  const drag = async (from: number, to: number, atX = x) => {
+    await page.mouse.move(atX, y(from) + 3);
+    await page.mouse.move(atX, y(from));
+    await page.mouse.down();
+    await page.mouse.move(atX, y((from + to) / 2));
+    await page.mouse.move(atX, y(to));
+    await page.mouse.up();
+  };
+  // The edge 5 bands above the lowest, up 10 kHz: each band is 2 kHz wider,
+  // and the lowest still begins at 16.5 kHz.
+  await drag(56_500, 66_500);
+  let now = await tuning(page);
+  expect(Math.abs(now.width - 10_000)).toBeLessThanOrEqual(200);
+  const lowest = now.edge + now.width * Math.round((16_500 - now.edge) / now.width);
+  expect(Math.abs(lowest - 16_500)).toBeLessThan(1);
+  // The lowest edge moves all of them.
+  await drag(16_500, 19_500);
+  expect((await tuning(page)).width).toBe(now.width);
+  const moved = await tuning(page);
+  expect(Math.abs((((19_500 - moved.edge) % now.width) + now.width) % now.width)).toBeLessThan(400);
+  // Elsewhere a drag moves the recording, as it does without the comb.
+  await drag(16_500 + 2 * now.width, 60_000, canvas.x + canvas.width / 3);
+  expect(await tuning(page)).toEqual(moved);
 });
 
 /** Zero crossings per second of `x`, halved: the pitch of one tone. */
@@ -207,7 +243,7 @@ test("a selection's frequency range sets the bands, in its sound and in the diag
   await page.evaluate(() => ((window as any).__played.length = 0));
   await page.locator(".canvas-item-play").click();
   await page.waitForFunction(() => (window as any).__played.length >= 1);
-  const [rate, x] = await page.evaluate(() => (window as any).__played[0] as [number, number[]]);
+  const [rate, [x]] = await page.evaluate(() => (window as any).__played[0] as [number, number[][]]);
   expect(Math.abs(pitch(x, rate) - 6_000)).toBeLessThan(150);
 
   await page.locator(".mode-radio-btn", { hasText: "HET" }).first().click();
@@ -215,9 +251,6 @@ test("a selection's frequency range sets the bands, in its sound and in the diag
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
   // 32.5 to 72.5 kHz in steps of 8 kHz.
   await expect(page.locator(".fine-out-comb-band")).toHaveCount(5);
-  await expect(page.locator(".fine-out-row", { hasText: "Carriers" })).toHaveText(
-    /^Carriers31–63\skHz, 8\skHz apart$/,
-  );
   await page.screenshot({ path: testInfo.outputPath("selection.png") });
 });
 

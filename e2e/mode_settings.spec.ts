@@ -1,0 +1,156 @@
+import { test, expect, type Page } from "@playwright/test";
+import { heard, openSettings, openTone, typeInto } from "./tone";
+
+/**
+ * The settings of the HFR modes, in the sound they give: a pitch shift and a
+ * time expansion added to a mode, PS with an offset, and the HET carrier.
+ * HET's comb is in het_comb.spec.ts, the diagram in fine_output.spec.ts.
+ */
+
+test.use({
+  viewport: { width: 1440, height: 900 },
+  launchOptions: { args: ["--autoplay-policy=no-user-gesture-required"] },
+});
+
+const state = (page: Page) => page.evaluate(() => (window as any).__oversample_test());
+const near = async (page: Page, hz: number) => {
+  const got = await heard(page);
+  expect(got.peak).toBeGreaterThan(0.02);
+  expect(Math.abs(got.hz - hz), `heard at ${got.hz} Hz, not ${hz} Hz`).toBeLessThan(hz * 0.03);
+};
+const row = (page: Page, label: string) =>
+  page.locator(".mode-settings .layer-panel-slider-row").filter({ hasText: label });
+
+test("PS: an offset moves what is heard up and down", async ({ page }) => {
+  await openTone(page, 40_000, "PS");
+  await typeInto(page, "#ps-factor", "10");
+  await near(page, 4_000);
+  await openSettings(page, "PS");
+  await typeInto(page, "#ps-offset", "2");
+  await near(page, 6_000);
+  await openSettings(page, "PS");
+  await typeInto(page, "#ps-offset", "-1.5");
+  await near(page, 2_500);
+});
+
+test("the offset's slider can be dragged up and down, and a double-click sets it to 0", async ({ page }) => {
+  await openTone(page, 40_000, "PS");
+  const slider = row(page, "Offset").locator('input[type="range"]');
+  const box = (await slider.boundingBox())!;
+  const at = (share: number) => page.mouse.move(box.x + box.width * share, box.y + box.height / 2);
+  const offsets: number[] = [];
+  await at(0.5);
+  await page.mouse.down();
+  for (const share of [0.6, 0.75, 0.9, 0.5, 0.02]) {
+    await at(share);
+    offsets.push((await state(page)).psOffset);
+  }
+  await page.mouse.up();
+  expect(offsets[1]).toBeGreaterThan(offsets[0]);
+  expect(offsets[2]).toBeGreaterThan(offsets[1]);
+  expect(offsets[3]).toBeLessThan(offsets[2]);
+  expect(offsets[4]).toBeLessThan(0);
+  await slider.dblclick();
+  expect((await state(page)).psOffset).toBe(0);
+});
+
+test("HET: a pitch shift and a time expansion each lower what is heard", async ({ page }) => {
+  await openTone(page, 45_000, "HET");
+  await page.locator(".het-carriers").getByRole("button", { name: "1", exact: true }).click();
+  await typeInto(page, "#het-carrier", "41");
+  await near(page, 4_000);
+  await openSettings(page, "HET");
+  await typeInto(page, "#after-pitch", "2");
+  await near(page, 2_000);
+  await openSettings(page, "HET");
+  await typeInto(page, "#after-te", "2");
+  await near(page, 1_000);
+  await openSettings(page, "HET");
+  // Below 1: faster and higher.
+  await typeInto(page, "#after-pitch", "1");
+  await typeInto(page, "#after-te", "0.5");
+  await near(page, 8_000);
+});
+
+test("TE, PS and ZC take the settings they do not have themselves", async ({ page }) => {
+  await openTone(page, 40_000, "TE");
+  await expect(page.locator("#after-te")).toHaveCount(0);
+  await typeInto(page, "#te-factor", "10");
+  await near(page, 4_000);
+  await openSettings(page, "TE");
+  await typeInto(page, "#after-pitch", "2");
+  await near(page, 2_000);
+
+  await openSettings(page, "PS");
+  await expect(page.locator("#after-pitch")).toHaveCount(0);
+  // Each mode has its own.
+  await expect(page.locator("#after-te")).toHaveValue("1");
+  await typeInto(page, "#ps-factor", "10");
+  await typeInto(page, "#after-te", "2");
+  await near(page, 2_000);
+
+  await openSettings(page, "ZC");
+  await expect(page.locator("#after-pitch")).toHaveValue("1");
+  await expect(page.locator("#after-te")).toHaveValue("1");
+});
+
+test("dragging a factor's slider does not end at the first step", async ({ page }) => {
+  await openTone(page, 40_000, "HET");
+  for (const [label, key] of [["Pitch shift", "afterPitch"], ["Time expansion", "afterTe"]]) {
+    const slider = row(page, label).locator('input[type="range"]');
+    const box = (await slider.boundingBox())!;
+    const at = (share: number) => page.mouse.move(box.x + box.width * share, box.y + box.height / 2);
+    const values: number[] = [];
+    await at(0.35);
+    await page.mouse.down();
+    for (const share of [0.5, 0.7, 0.9]) {
+      await at(share);
+      values.push((await state(page))[key]);
+    }
+    await page.mouse.up();
+    expect(values[1]).toBeGreaterThan(values[0]);
+    expect(values[2]).toBeGreaterThan(values[1]);
+  }
+});
+
+test("a HET carrier can be dragged on the spectrogram while Auto is on", async ({ page }) => {
+  await openTone(page, 45_000, "HET");
+  await page.locator(".het-carriers").getByRole("button", { name: "1", exact: true }).click();
+  const auto = row(page, "Carrier").filter({ has: page.locator("#het-carrier") }).getByRole("button", { name: "Auto" });
+  await expect(auto).toHaveClass(/on/);
+  const from = Number(await page.locator("#het-carrier").inputValue()) * 1000;
+  await page.keyboard.press("Escape");
+
+  const canvas = (await page.locator(".spectrogram-container .chart-stage canvas").first().boundingBox())!;
+  const top = (await state(page)).fileMaxFreq;
+  const y = (hz: number) => canvas.y + canvas.height * (1 - hz / top);
+  const x = canvas.x + canvas.width - 30;
+  await page.mouse.move(x, y(from) + 2);
+  await page.mouse.move(x, y(from));
+  await page.mouse.down();
+  await page.mouse.move(x, y(from + 5_000));
+  await page.mouse.move(x, y(from + 10_000));
+  await page.mouse.up();
+
+  await openSettings(page, "HET");
+  const to = Number(await page.locator("#het-carrier").inputValue()) * 1000;
+  expect(Math.abs(to - from - 10_000)).toBeLessThan(600);
+  await expect(auto).not.toHaveClass(/on/);
+});
+
+test("Enter in a typed field sets it, and Escape leaves it as it was", async ({ page }) => {
+  await openTone(page, 40_000, "PS");
+  const field = page.locator("#ps-factor");
+  await field.fill("7");
+  await field.press("Enter");
+  await expect(field).not.toBeFocused();
+  await expect(field).toHaveValue("7");
+  await field.fill("20");
+  await field.press("Escape");
+  await expect(field).not.toBeFocused();
+  await expect(field).toHaveValue("7");
+  // The popup closes on the next Escape.
+  await expect(page.locator(".mode-settings")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".mode-settings")).toHaveCount(0);
+});

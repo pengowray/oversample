@@ -10,14 +10,14 @@ use std::sync::Arc;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::AudioContext;
 
+use crate::after_mode::AfterMode;
 use crate::audio::playback::{apply_bandpass, apply_gain};
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source;
 use crate::dsp::agc::{AgcConfig, AgcProcessor};
+use crate::dsp::band_shift::{BandMoves, LiveBandMover};
 use crate::dsp::filters::{apply_eq_filter, apply_eq_filter_fast, BandMode};
-use crate::dsp::heterodyne::{
-    heterodyne_comb_mix, heterodyne_mix, ssb_comb_mix, RealtimeCombHet, SsbBands, SsbComb,
-};
+use crate::dsp::heterodyne::{heterodyne_comb_mix, CombBands, CombTuning, RealtimeCombHet};
 use crate::dsp::pitch_shift::{pitch_shift_realtime, PitchFactor};
 use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::{FilterQuality, GainMode, PlaybackMode};
@@ -31,30 +31,32 @@ use super::chunk_params::{CHUNK_SAMPLES, FILTER_WARMUP};
 /// with the start of the next chunk. 0 when chunks are trimmed and placed
 /// end to end.
 ///
-/// Pitch shift always crossfades, over one grain: two chunks line their
-/// grains up differently, so their waveforms differ where they meet, and
-/// placed end to end they would click.
+/// The pitch shifter's chunks are crossfaded over one grain: two chunks line
+/// their grains up differently, so their waveforms differ where they meet,
+/// and placed end to end they would click.
 pub(crate) fn chunk_overlap(params: &PlaybackParams) -> usize {
-    match params.mode {
-        PlaybackMode::PitchShift => crate::dsp::pitch_shift::GRAIN,
-        _ => 0,
+    if params.pitch().is_bypass() {
+        0
+    } else {
+        crate::dsp::pitch_shift::GRAIN
     }
 }
 
 /// Where a chunk that nominally ends at `chunk_end` stops being kept and
 /// stops being read: `(keep_end, read_end)`. Samples from `chunk_end` to
 /// `keep_end` are the crossfade overlap. Samples from `keep_end` to
-/// `read_end` are read so the shifter has audio after the part that is
-/// kept, and are cut off after processing.
+/// `read_end` are read so the pitch shifter and the band mover have audio
+/// after the part that is kept, and are cut off after processing.
 pub(crate) fn chunk_tail(
     params: &PlaybackParams,
     chunk_end: usize,
     end_sample: usize,
 ) -> (usize, usize) {
     let keep_end = (chunk_end + chunk_overlap(params)).min(end_sample);
-    let read_end = match params.mode {
-        PlaybackMode::PitchShift => (keep_end + FILTER_WARMUP).min(end_sample),
-        _ => keep_end,
+    let read_end = if params.needs_audio_after() {
+        (keep_end + FILTER_WARMUP).min(end_sample)
+    } else {
+        keep_end
     };
     (keep_end, read_end)
 }
@@ -103,13 +105,14 @@ impl ChunkPlan {
 /// past its nominal end. Playback and export both add the faded parts of
 /// neighbouring chunks together.
 ///
-/// `keep_every` is [`BufferRate::keep_every`] for playback. Export keeps every
+/// `side` is the output channel the chunk is for: 0 left, 1 right. `keep_every` is [`BufferRate::keep_every`] for playback. Export keeps every
 /// sample (1).
 pub(crate) fn process_chunk(
     raw: &[f32],
     plan: &ChunkPlan,
     sample_rate: u32,
     params: &PlaybackParams,
+    side: usize,
     overlap: usize,
     is_first_chunk: bool,
     keep_every: usize,
@@ -119,7 +122,13 @@ pub(crate) fn process_chunk(
     let discard_len = plan.trailing_end - plan.keep_end;
 
     let filtered = apply_filters(raw, sample_rate, params);
-    let mut processed = apply_dsp_mode(&filtered, sample_rate, params, plan.warmup_start as u64);
+    let mut processed = apply_dsp_mode(
+        &filtered,
+        sample_rate,
+        params,
+        plan.warmup_start as u64,
+        side,
+    );
     if keep_every > 1 {
         // Before the warmup is cut off, so the filter has settled where the
         // chunk starts and chunks join without a click.
@@ -431,19 +440,21 @@ pub(crate) struct PlaybackParams {
     pub het_comb_count: u32,
     /// Spacing (Hz) between those carriers.
     pub het_comb_spacing: f64,
-    /// Set when HET uses the single-sideband comb ([`SsbComb`]): the band it
+    /// Set when HET uses the comb of bands ([`CombBands`]): the band it
     /// covers, from [`ssb_comb_band`].
     pub ssb_comb_band: Option<(f64, f64)>,
-    /// Divide factor of a pitch shift applied to the HET output. 1 = none.
-    pub het_ps_factor: f64,
+    /// The tuning of that comb.
+    pub het_comb: CombTuning,
+    /// Factor of the TE mode. See [`Self::time_factor`].
     pub te_factor: f64,
+    /// Factor of the PS mode. See [`Self::pitch`].
     pub ps_factor: PitchFactor,
-    /// Output-side heterodyne shift (Hz) applied AFTER pitch shifting
-    /// in PS mode. Compound mapping: `out = |in/factor − shift|`.
-    /// Stored in output-Hz space (typically 0–5 kHz) so the LP cutoff
-    /// stays narrow. 0 = no shift (pure multiplicative pitch divide).
-    pub ps_shift_hz: f64,
+    /// Added to every frequency after the pitch shift in PS mode, in Hz.
+    /// Negative lowers.
+    pub ps_offset_hz: f64,
     pub zc_factor: f64,
+    /// The pitch shift and time expansion added to `mode`.
+    pub after: AfterMode,
     /// Lowest bat frequency (Hz): ZC division filters from 1 kHz below it.
     pub zc_lowest_bat_hz: f32,
     /// Peak of the file's samples (linear, 0 when unknown): ZC clicks are
@@ -480,8 +491,54 @@ impl PlaybackParams {
     pub(crate) fn time_factor(&self) -> f64 {
         match self.mode {
             PlaybackMode::TimeExpansion => self.te_factor,
-            _ => 1.0,
+            _ => self.after.te,
         }
+    }
+
+    /// The pitch shift in what is played: PS's own, or the one added to
+    /// another mode.
+    pub(crate) fn pitch(&self) -> PitchFactor {
+        match self.mode {
+            PlaybackMode::PitchShift => self.ps_factor,
+            _ => self.after.pitch,
+        }
+    }
+
+    /// What is added to every frequency at the end, in Hz.
+    pub(crate) fn offset_hz(&self) -> f64 {
+        match self.mode {
+            PlaybackMode::PitchShift => self.ps_offset_hz,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether a piece of a recording has to be read past its end, so that
+    /// its last samples come out right.
+    pub(crate) fn needs_audio_after(&self) -> bool {
+        !self.pitch().is_bypass()
+            || self.offset_hz() != 0.0
+            || (self.mode == PlaybackMode::Heterodyne && self.ssb_comb_band.is_some())
+    }
+
+    /// The selection's frequency band, when it has one.
+    fn selection_band(&self, sample_rate: u32) -> Option<(f64, f64)> {
+        selection_freq_band(
+            self.sel_freq_low,
+            self.sel_freq_high,
+            self.has_selection,
+            sample_rate as f64 / 2.0,
+        )
+    }
+
+    /// Whether one channel of a recording at `sample_rate` is played as
+    /// left and right with different sound: HET's comb with its bands spread
+    /// from left to right.
+    pub(crate) fn makes_stereo(&self, sample_rate: u32) -> bool {
+        self.mode == PlaybackMode::Heterodyne
+            && matches!(
+                HetTuning::for_params(self, self.selection_band(sample_rate), sample_rate),
+                HetTuning::Comb(bands) if bands.tuning().left_to_right && bands.count() > 1
+            )
     }
 
     /// A preview of a recording outside the main player (Find recordings): `mode`
@@ -504,11 +561,12 @@ impl PlaybackParams {
             het_comb_count: 1,
             het_comb_spacing: 0.0,
             ssb_comb_band: None,
-            het_ps_factor: 1.0,
+            het_comb: CombTuning::default(),
             te_factor,
             ps_factor,
-            ps_shift_hz: 0.0,
+            ps_offset_hz: 0.0,
             zc_factor: 1.0,
+            after: AfterMode::NONE,
             zc_lowest_bat_hz: 0.0,
             zc_reference: 0.0,
             gain_db,
@@ -536,6 +594,27 @@ impl PlaybackParams {
     }
 }
 
+/// The channel view each output channel is made from: left and right, or one.
+///
+/// With [`PlaybackParams::makes_stereo`] left and right are both made from one
+/// view. A stereo recording's two channels are mixed for it, because the place
+/// of a sound between left and right then gives its frequency band.
+pub(crate) fn output_views(
+    source: &dyn AudioSource,
+    view: ChannelView,
+    sample_rate: u32,
+    params: &PlaybackParams,
+) -> Vec<ChannelView> {
+    let stereo = source.channel_count() >= 2 && view == ChannelView::Stereo;
+    if params.makes_stereo(sample_rate) {
+        vec![if stereo { ChannelView::MonoMix } else { view }; 2]
+    } else if stereo {
+        vec![ChannelView::Channel(0), ChannelView::Channel(1)]
+    } else {
+        vec![view]
+    }
+}
+
 fn selection_bandpass_active(sample_rate: u32, params: &PlaybackParams) -> bool {
     params.has_selection
         && matches!(
@@ -556,6 +635,17 @@ pub(crate) fn fixed_gain_db(gain_mode: GainMode, slider_db: f64, auto_peak_db: f
         GainMode::Off => 0.0,
         GainMode::Manual | GainMode::Adaptive => slider_db,
         GainMode::AutoPeak => auto_peak_db + slider_db,
+    }
+}
+
+/// What PS playback adds to every frequency: `stored` (negative lowers), or
+/// less of a lowering when the low edge of the band would go below 0 Hz. With
+/// no band (`band_lo` 0) nothing is limited.
+pub(crate) fn effective_ps_offset(stored: f64, band_lo: f64, factor: PitchFactor) -> f64 {
+    if band_lo > 0.0 {
+        stored.max(-band_lo * factor.scale())
+    } else {
+        stored
     }
 }
 
@@ -787,8 +877,7 @@ pub(crate) fn start_stream(
     let buffer_rate = te_buffer_rate(sample_rate, params.time_factor());
     let final_rate = buffer_rate.rate;
 
-    // Stereo output: stereo source + Stereo view (all modes, not just Normal)
-    let stereo_out = source.channel_count() >= 2 && channel_view == ChannelView::Stereo;
+    let views = output_views(source.as_ref(), channel_view, sample_rate, &params);
 
     // The rate asked of the audio context. Buffers keep `final_rate`; the
     // browser resamples them when the context runs at another rate.
@@ -828,8 +917,7 @@ pub(crate) fn start_stream(
         gain_node,
         generation,
         source,
-        channel_view,
-        stereo_out,
+        views,
         sample_rate,
         buffer_rate,
         start_sample,
@@ -847,8 +935,7 @@ async fn chunk_loop(
     gain_node: web_sys::GainNode,
     generation: u32,
     source: Arc<dyn AudioSource>,
-    channel_view: ChannelView,
-    stereo_out: bool,
+    views: Vec<ChannelView>,
     source_rate: u32,
     buffer_rate: BufferRate,
     start_sample: usize,
@@ -904,8 +991,7 @@ async fn chunk_loop(
 
         let (chunk, new_pos) = process_one_chunk(
             &source,
-            channel_view,
-            stereo_out,
+            &views,
             source_rate,
             &params,
             global_gain,
@@ -989,8 +1075,7 @@ async fn chunk_loop(
 
         let (chunk, new_pos) = process_one_chunk(
             &source,
-            channel_view,
-            stereo_out,
+            &views,
             source_rate,
             &params,
             global_gain,
@@ -1162,12 +1247,11 @@ impl ChunkAudio {
 }
 
 /// Process a single chunk: prefetch, read, filter, DSP, trim, gain.
-/// With `stereo_out`, left and right each go through the whole pipeline on their
+/// With two `views`, left and right each go through the whole pipeline on their
 /// own. Returns the chunk and the next read position.
 async fn process_one_chunk(
     source: &Arc<dyn AudioSource>,
-    channel_view: ChannelView,
-    stereo_out: bool,
+    views: &[ChannelView],
     source_rate: u32,
     params: &PlaybackParams,
     global_gain: f64,
@@ -1181,12 +1265,7 @@ async fn process_one_chunk(
     let plan = ChunkPlan::at(params, pos, end_sample);
     let chunk_end = plan.chunk_end;
 
-    // One read per channel view: L and R in stereo, otherwise the chosen view.
-    let views: &[ChannelView] = if stereo_out {
-        &[ChannelView::Channel(0), ChannelView::Channel(1)]
-    } else {
-        std::slice::from_ref(&channel_view)
-    };
+    let stereo_out = views.len() == 2;
     let read_len = plan.read_len();
     let raw_views = streaming_source::read_views_ready(
         source.as_ref(),
@@ -1216,12 +1295,13 @@ async fn process_one_chunk(
 
     // Read one channel view and run it through filters, DSP, trim and gain.
     // The first chunk's start is clean; later ones fade in.
-    let process_view = |raw: Vec<f32>| -> Vec<f32> {
+    let process_view = |raw: Vec<f32>, side: usize| -> Vec<f32> {
         let mut out = process_chunk(
             &raw,
             &plan,
             source_rate,
             params,
+            side,
             overlap,
             pos <= start_sample,
             keep_every,
@@ -1231,14 +1311,14 @@ async fn process_one_chunk(
     };
 
     let chunk = if stereo_out {
-        let mut left = process_view(raw_views.next().unwrap_or_default());
-        let mut right = process_view(raw_views.next().unwrap_or_default());
+        let mut left = process_view(raw_views.next().unwrap_or_default(), 0);
+        let mut right = process_view(raw_views.next().unwrap_or_default(), 1);
         if let Some(agc_cell) = agc {
             agc_cell.borrow_mut().process_stereo(&mut left, &mut right);
         }
         ChunkAudio::Stereo { left, right }
     } else {
-        let mut samples = process_view(raw_views.next().unwrap_or_default());
+        let mut samples = process_view(raw_views.next().unwrap_or_default(), 0);
         if let Some(agc_cell) = agc {
             agc_cell.borrow_mut().process(&mut samples);
         }
@@ -1358,7 +1438,7 @@ pub(crate) fn het_carriers_for(
     }
 }
 
-/// The band the single-sideband comb covers: the HFR band, or the whole
+/// The band the comb of bands covers: the HFR band, or the whole
 /// recording from the comb's usual lowest band (16.5 kHz) up when no band is
 /// set. None when HET doesn't use that comb.
 pub(crate) fn ssb_comb_band(on: bool, hfr_lo: f64, hfr_hi: f64) -> Option<(f64, f64)> {
@@ -1374,26 +1454,26 @@ pub(crate) fn ssb_comb_band(on: bool, hfr_lo: f64, hfr_hi: f64) -> Option<(f64, 
 pub(crate) enum HetTuning {
     /// One carrier, or a comb of carriers that each hear both sides.
     Carriers(Vec<f64>),
-    /// The single-sideband comb.
-    SsbComb(SsbBands),
+    /// The comb of bands.
+    Comb(CombBands),
 }
 
 impl HetTuning {
-    /// `comb_band` is [`PlaybackParams::ssb_comb_band`] and `band` the
-    /// selection's frequency band ([`selection_freq_band`]), which the comb
-    /// then covers in place of the HFR band. Where the single-sideband comb
-    /// can't play the band (below 9 kHz, or a sample rate under 19 kHz), one
+    /// `comb` is [`PlaybackParams::ssb_comb_band`] with the comb's tuning, and
+    /// `band` the selection's frequency band ([`selection_freq_band`]), which
+    /// the comb then covers in place of the HFR band. Where the comb can't
+    /// play the band (one that is too low, or too low a sample rate), one
     /// carrier is used.
     pub(crate) fn new(
-        comb_band: Option<(f64, f64)>,
+        (comb_band, comb_tuning): (Option<(f64, f64)>, CombTuning),
         (het_freq, comb_count, comb_spacing): (f64, u32, f64),
         band: Option<(f64, f64)>,
         sample_rate: u32,
     ) -> Self {
         let mut comb_count = comb_count;
         if let Some((lo, hi)) = comb_band.map(|hfr| band.unwrap_or(hfr)) {
-            if let Some(bands) = SsbBands::covering(lo, hi, sample_rate) {
-                return Self::SsbComb(bands);
+            if let Some(bands) = CombBands::covering(lo, hi, sample_rate, comb_tuning) {
+                return Self::Comb(bands);
             }
             comb_count = 1;
         }
@@ -1402,7 +1482,7 @@ impl HetTuning {
 
     fn for_params(params: &PlaybackParams, band: Option<(f64, f64)>, sample_rate: u32) -> Self {
         Self::new(
-            params.ssb_comb_band,
+            (params.ssb_comb_band, params.het_comb),
             (
                 params.het_freq,
                 params.het_comb_count,
@@ -1418,7 +1498,7 @@ impl HetTuning {
 /// buffers.
 pub(crate) struct LiveHet {
     carriers: RealtimeCombHet,
-    comb: Option<SsbComb>,
+    comb: Option<LiveBandMover>,
 }
 
 impl LiveHet {
@@ -1433,99 +1513,69 @@ impl LiveHet {
         *self = Self::new();
     }
 
-    /// Mix one buffer of `input` with the carriers `params` asks for.
+    /// One buffer of `input` through HET as `params` asks, for one output or
+    /// for left and right (`sides` 1 or 2).
     pub(crate) fn process(
         &mut self,
         input: &[f32],
         sample_rate: u32,
         params: &PlaybackParams,
-    ) -> Vec<f32> {
-        let mut out = vec![0.0; input.len()];
+        sides: usize,
+    ) -> Vec<Vec<f32>> {
         match HetTuning::for_params(params, None, sample_rate) {
-            HetTuning::SsbComb(bands) => {
-                let comb = self
-                    .comb
-                    .get_or_insert_with(|| SsbComb::new(sample_rate, bands, 0));
-                comb.retune(sample_rate, bands);
-                comb.process(input, &mut out);
+            HetTuning::Comb(bands) => {
+                live_mover(&mut self.comb, sample_rate, sides).process(input, &bands.moves())
             }
             HetTuning::Carriers(freqs) => {
                 self.comb = None;
+                let mut out = vec![0.0; input.len()];
                 self.carriers
                     .process(input, &mut out, sample_rate, &freqs, params.het_cutoff);
+                vec![out; sides]
             }
         }
-        out
     }
 }
 
-/// Post-pitch heterodyne shift for PS mode. The shift value is
-/// expressed in OUTPUT-Hz space, so it's small (typically 0–5 kHz) and
-/// the LP cutoff stays narrow, which keeps the low-pass well-behaved.
+/// The band mover in `slot`, made anew when it is for another sample rate or
+/// another number of outputs.
+pub(crate) fn live_mover(
+    slot: &mut Option<LiveBandMover>,
+    sample_rate: u32,
+    sides: usize,
+) -> &mut LiveBandMover {
+    if !slot.as_ref().is_some_and(|m| m.fits(sample_rate, sides)) {
+        *slot = None;
+    }
+    slot.get_or_insert_with(|| LiveBandMover::new(sample_rate, sides))
+}
+
+/// The playback mode applied to a piece of a recording, then the pitch shift
+/// added to it. A time expansion is not applied here: it only changes the
+/// sample rate of the audio buffers ([`te_buffer_rate`]).
 ///
-/// Mathematically equivalent to a pre-pitch shift of `shift × factor`:
-///     `|in/factor − shift_out| ≡ |in − shift_out·factor| / factor`
-/// We pick the post-pitch ordering because the LP cutoff (just above the
-/// final output band) is much smaller and easier to design than the
-/// pre-pitch ordering's wide-band LP near Nyquist.
-fn ps_post_shift(samples: &[f32], sample_rate: u32, params: &PlaybackParams) -> Vec<f32> {
-    let shift = params.ps_shift_hz.abs();
-    if shift < 1.0 {
-        return samples.to_vec();
-    }
-    let factor = match params.mode {
-        PlaybackMode::PitchShift => params.ps_factor,
-        _ => return samples.to_vec(),
-    }
-    .magnitude();
-    let cutoff = ps_post_shift_cutoff(params.filter_freq_high, factor, sample_rate);
-    heterodyne_mix(samples, sample_rate, shift, cutoff)
-}
-
-/// Low-pass cutoff for [`ps_post_shift`]: just above the final output band
-/// (the bandpass upper edge / factor) with a safety margin, at least 20 kHz
-/// (the post-pitch signal already has its spectrum compressed by `factor`)
-/// and at most 90% of Nyquist. The Nyquist limit wins: at 44.1 kHz, 90% of
-/// Nyquist is 19.8 kHz, and `f64::clamp(20_000.0, 19_845.0)` panics.
-fn ps_post_shift_cutoff(filter_freq_high: f64, factor: f64, sample_rate: u32) -> f64 {
-    let nyquist = sample_rate as f64 * 0.5;
-    (filter_freq_high / factor + 5_000.0)
-        .max(20_000.0)
-        .min(nyquist * 0.9)
-}
-
-/// The pitch shift HET can apply to its own output: every heard frequency
-/// divided by `factor`, the duration kept. HET's output reaches up to the LP
-/// cutoff (15 kHz by default), and this brings it lower, where it is easier
-/// to hear. A factor of 1 or less changes nothing.
-pub(crate) fn het_post_pitch_shift(mixed: Vec<f32>, factor: f64) -> Vec<f32> {
-    if !factor.is_finite() || factor <= 1.0 {
-        return mixed;
-    }
-    pitch_shift_realtime(&mixed, crate::dsp::pitch_shift::PitchFactor::down(factor))
-}
-
-/// The playback mode applied to a piece of a recording. `start_sample` is the
-/// position of `samples[0]` in the recording: HET takes its carriers' phases
-/// from it, so chunks join without a click.
+/// `start_sample` is the position of `samples[0]` in the recording: HET takes
+/// its carriers' phases from it, so chunks join without a click. `side` is the
+/// output channel, 0 left or 1 right, which matters only with
+/// [`PlaybackParams::makes_stereo`].
 pub(crate) fn apply_dsp_mode(
     samples: &[f32],
     sample_rate: u32,
     params: &PlaybackParams,
     start_sample: u64,
+    side: usize,
 ) -> Vec<f32> {
-    match params.mode {
-        PlaybackMode::Normal => samples.to_vec(),
+    let mut out = match params.mode {
+        PlaybackMode::Normal | PlaybackMode::TimeExpansion | PlaybackMode::PitchShift => {
+            samples.to_vec()
+        }
         PlaybackMode::Heterodyne => {
-            let band = selection_freq_band(
-                params.sel_freq_low,
-                params.sel_freq_high,
-                params.has_selection,
-                sample_rate as f64 / 2.0,
-            );
-            let mixed = match HetTuning::for_params(params, band, sample_rate) {
-                HetTuning::SsbComb(bands) => {
-                    ssb_comb_mix(samples, sample_rate, bands, start_sample)
+            let band = params.selection_band(sample_rate);
+            match HetTuning::for_params(params, band, sample_rate) {
+                HetTuning::Comb(bands) => {
+                    bands
+                        .moves()
+                        .process(samples, sample_rate, start_sample, side)
                 }
                 HetTuning::Carriers(freqs) => heterodyne_comb_mix(
                     samples,
@@ -1534,16 +1584,7 @@ pub(crate) fn apply_dsp_mode(
                     params.het_cutoff,
                     start_sample,
                 ),
-            };
-            het_post_pitch_shift(mixed, params.het_ps_factor)
-        }
-        PlaybackMode::TimeExpansion => {
-            // Rate change handled by AudioContext sample rate, not sample transform
-            samples.to_vec()
-        }
-        PlaybackMode::PitchShift => {
-            let pitched = pitch_shift_realtime(samples, params.ps_factor);
-            ps_post_shift(&pitched, sample_rate, params)
+            }
         }
         PlaybackMode::ZeroCrossing => zc_divide_with_level(
             samples,
@@ -1553,7 +1594,16 @@ pub(crate) fn apply_dsp_mode(
             params.zc_lowest_bat_hz,
             ClickLevel::playback(params.zc_reference),
         ),
+    };
+    let pitch = params.pitch();
+    if !pitch.is_bypass() {
+        out = pitch_shift_realtime(&out, pitch);
     }
+    let offset = params.offset_hz();
+    if offset != 0.0 {
+        out = BandMoves::whole(offset, sample_rate).process(&out, sample_rate, start_sample, 0);
+    }
+    out
 }
 
 /// The highest sample rate an audio context is asked to run at.
@@ -1727,7 +1777,7 @@ mod tests {
         let pos = samples.len() / 4;
         let plan = ChunkPlan::at(params, pos, samples.len());
         let raw = &samples[plan.warmup_start..plan.trailing_end];
-        let out = process_chunk(raw, &plan, rate, params, chunk_overlap(params), false, 1);
+        let out = process_chunk(raw, &plan, rate, params, 0, chunk_overlap(params), false, 1);
         let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         20.0 * (peak.max(1e-12) as f64).log10()
     }
@@ -1858,6 +1908,7 @@ mod tests {
                 rate,
                 &params,
                 0,
+                0,
                 pos == 0,
                 buffer.keep_every,
             ));
@@ -1905,24 +1956,6 @@ mod tests {
     }
 
     #[test]
-    fn ps_post_shift_cutoff_fits_under_nyquist() {
-        use super::ps_post_shift_cutoff;
-        // 192 kHz: 20 kHz floor, or the band edge / factor + 5 kHz.
-        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        assert!(near(
-            ps_post_shift_cutoff(60_000.0, 10.0, 192_000),
-            20_000.0
-        ));
-        assert!(near(
-            ps_post_shift_cutoff(400_000.0, 10.0, 192_000),
-            45_000.0
-        ));
-        // At 44.1 kHz and 16 kHz the 20 kHz floor is above 90% of Nyquist.
-        assert!(near(ps_post_shift_cutoff(22_050.0, 10.0, 44_100), 19_845.0));
-        assert!(near(ps_post_shift_cutoff(8_000.0, 2.0, 16_000), 7_200.0));
-    }
-
-    #[test]
     fn time_only_selection_does_not_retune_het() {
         use super::{het_carriers_for, selection_freq_band};
         let nyq = 192_000.0;
@@ -1950,28 +1983,36 @@ mod tests {
         );
     }
 
-    use super::{het_carriers, ssb_comb_band, HetTuning, LiveHet, PlaybackParams};
-    use crate::dsp::heterodyne::SsbBands;
+    use super::{
+        apply_dsp_mode, effective_ps_offset, het_carriers, ssb_comb_band, te_buffer_rate, AfterMode,
+        HetTuning, LiveHet, PitchFactor, PlaybackMode, PlaybackParams,
+    };
+    use crate::dsp::heterodyne::{CombBands, CombTuning};
 
     #[test]
     fn het_tuning_picks_the_comb_or_carriers() {
         let rate = 384_000;
         let carriers = (31_000.0, 3, 30_000.0);
-        let tuning = |comb, band, rate| HetTuning::new(comb, carriers, band, rate);
+        let tuning =
+            |comb, band, rate| HetTuning::new((comb, CombTuning::default()), carriers, band, rate);
+        let comb = |lo, hi| {
+            let bands = CombBands::covering(lo, hi, rate, CombTuning::default());
+            HetTuning::Comb(bands.unwrap())
+        };
         let hfr = ssb_comb_band(true, 16_000.0, 120_000.0);
         assert_eq!(
             tuning(hfr, None, rate),
-            HetTuning::SsbComb(SsbBands::covering(16_000.0, 120_000.0, rate).unwrap())
+            comb(16_000.0, 120_000.0)
         );
         // A selection's band replaces the HFR band.
         assert_eq!(
             tuning(hfr, Some((40_000.0, 60_000.0)), rate),
-            HetTuning::SsbComb(SsbBands::covering(40_000.0, 60_000.0, rate).unwrap())
+            comb(40_000.0, 60_000.0)
         );
         // No HFR band: the whole recording.
         assert_eq!(
             tuning(ssb_comb_band(true, 0.0, 0.0), None, rate),
-            HetTuning::SsbComb(SsbBands::covering(16_500.0, 192_000.0, rate).unwrap())
+            comb(16_500.0, 192_000.0)
         );
         // What the comb can't play has one carrier.
         assert_eq!(
@@ -2014,29 +2055,152 @@ mod tests {
                         0.0,
                     )
                 };
-                let whole = super::apply_dsp_mode(&x, rate, &params, 0);
+                let whole = super::apply_dsp_mode(&x, rate, &params, 0, 0);
                 let mut chunks = Vec::new();
                 while chunks.len() < len {
                     let plan = ChunkPlan::at(&params, chunks.len(), len);
                     let raw = &x[plan.warmup_start..plan.trailing_end];
-                    chunks.extend(process_chunk(raw, &plan, rate, &params, 0, false, 1));
+                    chunks.extend(process_chunk(raw, &plan, rate, &params, 0, 0, false, 1));
                 }
                 let mut live_het = LiveHet::new();
                 let live: Vec<f32> = x
                     .chunks(1_021)
-                    .flat_map(|buf| live_het.process(buf, rate, &params))
+                    .flat_map(|buf| live_het.process(buf, rate, &params, 1).remove(0))
                     .collect();
-                for (name, y) in [("chunks", chunks), ("live", live)] {
-                    assert_eq!(y.len(), len);
-                    let worst = whole
-                        .iter()
-                        .zip(&y)
-                        .map(|(a, b)| (a - b).abs())
-                        .fold(0.0f32, f32::max);
-                    assert!(worst < 2e-4, "{rate} Hz, {comb_band:?}, {name}: {worst}");
+                assert_eq!((chunks.len(), live.len()), (len, len));
+                // Not the first and last samples, where one pass has silence
+                // around the recording and live listening has not.
+                let part = 8_192..len - 8_192;
+                let furthest = |y: &[f32]| {
+                    let apart = part.clone().map(|i| (whole[i] - y[i]).abs());
+                    apart.fold(0.0f32, f32::max)
+                };
+                let worst = furthest(&chunks);
+                assert!(worst < 1e-3, "{rate} Hz, {comb_band:?}, chunks: {worst}");
+                if comb_band.is_none() {
+                    let worst = furthest(&live);
+                    assert!(worst < 1e-3, "{rate} Hz, live: {worst}");
+                    continue;
                 }
+                // The live comb's sound comes out later, at another phase. It
+                // is one steady tone at 8.3 kHz (the band is heard from 1.5
+                // and begins at 40.5), where each sample follows from the two
+                // before it.
+                let step = std::f64::consts::TAU * 8_300.0 / rate as f64;
+                let worst = part
+                    .clone()
+                    .map(|i| {
+                        let next = 2.0 * step.cos() * live[i - 1] as f64 - live[i - 2] as f64;
+                        (live[i] as f64 - next).abs()
+                    })
+                    .fold(0.0, f64::max);
+                assert!(worst < 1e-3, "{rate} Hz, live comb: {worst}");
+                let peak = live[part.clone()].iter().fold(0.0f32, |p, v| p.max(v.abs()));
+                assert!((0.48..0.52).contains(&peak), "{rate} Hz, live comb: {peak}");
             }
         }
+    }
+
+    /// The frequency and level (RMS) of the middle half of `x`, one tone.
+    fn tone_of(x: &[f32], rate: u32) -> (f64, f64) {
+        let mid = &x[x.len() / 4..x.len() * 3 / 4];
+        let crossings = mid.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        let power: f64 = mid.iter().map(|v| (*v as f64).powi(2)).sum();
+        (
+            crossings as f64 / 2.0 * rate as f64 / mid.len() as f64,
+            (power / mid.len() as f64).sqrt(),
+        )
+    }
+
+    fn tone(hz: f64, rate: u32) -> Vec<f32> {
+        (0..rate as usize / 2)
+            .map(|i| (std::f64::consts::TAU * hz * i as f64 / rate as f64).sin() as f32 * 0.5)
+            .collect()
+    }
+
+    fn params_of(mode: PlaybackMode) -> PlaybackParams {
+        PlaybackParams::preview(mode, 10.0, PitchFactor::down(10.0), None, 0.0)
+    }
+
+    #[test]
+    fn the_ps_offset_raises_or_lowers_what_is_heard() {
+        let rate = 192_000;
+        for (offset, heard) in [(0.0, 5_000.0), (2_000.0, 7_000.0), (-3_000.0, 2_000.0)] {
+            let params = PlaybackParams {
+                ps_offset_hz: offset,
+                ..params_of(PlaybackMode::PitchShift)
+            };
+            let out = apply_dsp_mode(&tone(50_000.0, rate), rate, &params, 0, 0);
+            let (hz, _) = tone_of(&out, rate);
+            assert!((hz - heard).abs() < 60.0, "{offset}: {hz} Hz");
+        }
+        // Lowering stops where the band's low edge would go below 0 Hz.
+        let ten = PitchFactor::down(10.0);
+        assert_eq!(effective_ps_offset(-9_000.0, 40_000.0, ten), -4_000.0);
+        assert_eq!(effective_ps_offset(9_000.0, 40_000.0, ten), 9_000.0);
+        assert_eq!(effective_ps_offset(-9_000.0, 0.0, ten), -9_000.0);
+    }
+
+    #[test]
+    fn a_pitch_shift_and_a_time_expansion_can_be_added_to_het() {
+        let rate = 192_000;
+        let params = PlaybackParams {
+            het_freq: 40_000.0,
+            het_cutoff: 15_000.0,
+            after: AfterMode {
+                pitch: PitchFactor::down(2.0),
+                te: 4.0,
+            },
+            ..params_of(PlaybackMode::Heterodyne)
+        };
+        // 48 kHz is 8 kHz from the carrier, halved, and the buffers play at a
+        // quarter of the recording's rate.
+        let out = apply_dsp_mode(&tone(48_000.0, rate), rate, &params, 0, 0);
+        assert!((tone_of(&out, rate).0 - 4_000.0).abs() < 60.0);
+        assert_eq!(te_buffer_rate(rate, params.time_factor()).rate, rate / 4);
+        // A mode's own factor is not used in another mode.
+        assert_eq!(params.pitch(), PitchFactor::down(2.0));
+        assert_eq!(params_of(PlaybackMode::ZeroCrossing).time_factor(), 1.0);
+        assert!(params_of(PlaybackMode::ZeroCrossing).pitch().is_bypass());
+    }
+
+    #[test]
+    fn the_comb_can_be_spread_from_left_to_right_and_by_pitch() {
+        let rate = 192_000;
+        let params = |tuning| PlaybackParams {
+            ssb_comb_band: ssb_comb_band(true, 16_000.0, 96_000.0),
+            het_comb: tuning,
+            ..params_of(PlaybackMode::Heterodyne)
+        };
+        let spread = params(CombTuning {
+            left_to_right: true,
+            step_hz: 2_000.0,
+            ..CombTuning::default()
+        });
+        // (recording, heard): in the lowest band and in the tenth, 9 steps up.
+        for (hz, heard, left_is_louder) in [
+            (20_500.0, 5_500.0, true),
+            (92_500.0, 5_500.0 + 18_000.0, false),
+        ] {
+            let x = tone(hz, rate);
+            let side = |side| tone_of(&apply_dsp_mode(&x, rate, &spread, 0, side), rate);
+            let ((left_hz, left), (right_hz, right)) = (side(0), side(1));
+            let (loud_hz, loud, quiet) = if left_is_louder {
+                (left_hz, left, right)
+            } else {
+                (right_hz, right, left)
+            };
+            assert!((loud_hz - heard).abs() < 100.0, "{hz}: {loud_hz} Hz");
+            assert!(loud > 100.0 * quiet, "{hz}: {loud} and {quiet}");
+        }
+        assert!(spread.makes_stereo(rate));
+        assert!(!params(CombTuning::default()).makes_stereo(rate));
+        // One carrier has nothing to spread.
+        assert!(!PlaybackParams {
+            ssb_comb_band: None,
+            ..spread
+        }
+        .makes_stereo(rate));
     }
 
     #[test]

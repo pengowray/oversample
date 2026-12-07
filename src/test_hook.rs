@@ -148,6 +148,24 @@ pub fn install(state: AppState) {
             "hetComb",
             JsValue::from_bool(state.transform.het_ssb_comb().get_untracked()),
         );
+        let tuning = state.transform.het_comb().get_untracked();
+        for (name, hz) in [
+            ("combWidth", tuning.width_hz),
+            ("combEdge", tuning.edge_hz),
+            ("combHeardLo", tuning.heard_lo_hz),
+            ("combStep", tuning.step_hz),
+            ("psOffset", state.transform.ps_offset_hz().get_untracked()),
+        ] {
+            set(&o, name, JsValue::from_f64(hz));
+        }
+        // The factors added to the mode, as stored (see factor.rs).
+        let after = state
+            .transform
+            .after()
+            .get_untracked()
+            .of(state.playback.mode().get_untracked());
+        set(&o, "afterPitch", JsValue::from_f64(after.pitch.signed()));
+        set(&o, "afterTe", JsValue::from_f64(after.te));
         // The current file: its rate and duration, the top of its
         // spectrogram's frequency axis, whether its overview image is built,
         // and what is drawn on it.

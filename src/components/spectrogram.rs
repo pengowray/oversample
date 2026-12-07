@@ -419,6 +419,11 @@ pub fn Spectrogram() -> impl IntoView {
         b.extend(crate::classifier::sound_boxes::boxes(state));
         b
     });
+    // Where the playback mode's sound is heard, for the frequency labels.
+    let heard_map =
+        Memo::new(move |_| crate::heard_map::heard_map(state, state.playback.mode().get()));
+    let het_after =
+        Memo::new(move |_| crate::heard_map::scale_after(state, PlaybackMode::Heterodyne));
     Effect::new({
         let disposed = disposed.clone();
         move || {
@@ -441,9 +446,9 @@ pub fn Spectrogram() -> impl IntoView {
             let het_comb_count = state.transform.het_comb_count().get();
             let het_comb_spacing = state.transform.het_comb_spacing().get();
             let ssb_bands = crate::components::mode_button::ssb_bands(state);
-            let te_factor = state.transform.te_factor().get();
-            let ps_factor = state.transform.ps_factor().get();
             let playback_mode = state.playback.mode().get();
+            let heard_map = heard_map.get();
+            let het_after = het_after.get();
             let min_display_freq = state.view.min_display_freq().get();
             let max_display_freq = state.view.max_display_freq().get();
             let mouse_freq = state.interaction.mouse_freq().get();
@@ -1201,28 +1206,18 @@ pub fn Spectrogram() -> impl IntoView {
             if base_drawn && !clean_view {
                 let show_het = het_interacting || playback_mode == PlaybackMode::Heterodyne;
                 let shift_mode = if show_het {
-                    ssb_bands.map_or(FreqShiftMode::Heterodyne(het_freq), FreqShiftMode::HetComb)
-                } else {
-                    match playback_mode {
-                        PlaybackMode::TimeExpansion if te_factor > 1.0 => {
-                            FreqShiftMode::Divide(te_factor)
-                        }
-                        PlaybackMode::TimeExpansion if te_factor < -1.0 => {
-                            FreqShiftMode::Multiply(te_factor.abs())
-                        }
-                        PlaybackMode::PitchShift
-                            if !ps_factor.is_bypass() && !ps_factor.is_up() =>
-                        {
-                            FreqShiftMode::Divide(ps_factor.magnitude())
-                        }
-                        PlaybackMode::PitchShift if !ps_factor.is_bypass() && ps_factor.is_up() => {
-                            FreqShiftMode::Multiply(ps_factor.magnitude())
-                        }
-                        PlaybackMode::ZeroCrossing => {
-                            FreqShiftMode::Divide(state.transform.zc_factor().get())
-                        }
-                        _ => FreqShiftMode::None,
+                    let after = het_after;
+                    match ssb_bands {
+                        Some(bands) => FreqShiftMode::HetComb { bands, after },
+                        None => FreqShiftMode::Heterodyne {
+                            carrier_hz: het_freq,
+                            after,
+                        },
                     }
+                } else if heard_map.is_none() {
+                    FreqShiftMode::None
+                } else {
+                    FreqShiftMode::All(heard_map)
                 };
 
                 let (adl2, adh2) = match (axis_drag_start, axis_drag_current) {
@@ -1563,13 +1558,12 @@ pub fn Spectrogram() -> impl IntoView {
                     spectrogram_renderer::draw_het_comb_overlay(
                         &ctx,
                         bands,
-                        min_freq,
-                        max_freq,
-                        display_h as f64,
-                        display_w as f64,
+                        (min_freq, max_freq),
+                        (display_w as f64, display_h as f64),
+                        spec_drag.or(spec_hover),
                     );
                 } else if show_het && !xform_on {
-                    let het_interactive = !het_freq_auto || !het_cutoff_auto;
+                    let by_hand = !het_freq_auto || !het_cutoff_auto;
                     spectrogram_renderer::draw_het_overlay(
                         &ctx,
                         het_freq,
@@ -1582,7 +1576,7 @@ pub fn Spectrogram() -> impl IntoView {
                         display_w as f64,
                         spec_hover,
                         spec_drag,
-                        het_interactive,
+                        by_hand,
                     );
                 }
 
@@ -2114,8 +2108,7 @@ pub fn Spectrogram() -> impl IntoView {
                     return format!("cursor: ns-resize; touch-action: {ta};");
                 }
                 if let Some(handle) = state.interaction.spec_hover_handle().get() {
-                    let is_ff = matches!(handle, SpectrogramHandle::BandFfUpper | SpectrogramHandle::BandFfLower | SpectrogramHandle::BandFfMiddle);
-                    if !is_ff || crate::canvas::hit_test::is_in_band_ff_drag_zone(
+                    if !handle.is_band_ff() || crate::canvas::hit_test::is_in_band_ff_drag_zone(
                         state.interaction.mouse_canvas_x().get(),
                         state.viewmode.spectrogram_canvas_width().get(),
                     ) {

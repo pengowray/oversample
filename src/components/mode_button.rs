@@ -14,25 +14,24 @@
 // live in this component because they're playback-mode-coupled. They
 // were previously inside `ModeButton`.
 
+use crate::after_mode::AfterMode;
 use crate::components::layer_panel::toggle_panel;
-use crate::components::factor_row::{FactorRow, PITCH_STOPS, TE_STOPS};
-use crate::components::fine_output::FineOutputSection;
+use crate::components::factor_row::PITCH_STOPS;
+use crate::components::mode_settings::ModeSettingsBody;
 use crate::components::popup::{Align, PopupPanel, Side};
-use crate::dsp::heterodyne::SsbBands;
+use crate::dsp::heterodyne::CombBands;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, BandpassMode, BandpassRange, FilterQuality, LayerPanel, PlaybackMode,
-    SpectrogramHandle,
 };
 use leptos::prelude::*;
 
 /// The largest factor Auto gives PS, and the end of its slider.
 pub(crate) const PS_AUTO_MAX: f64 = 32.0;
 
-const TE_FACTOR_TITLE: &str = "How many times slower the recording plays. Below 1 is faster: 0.5 plays twice as fast.";
-const PS_FACTOR_TITLE: &str =
-    "What every frequency is divided by. Below 1 raises the pitch: 0.5 doubles every frequency.";
+/// The LP cutoffs that can be set by hand.
+pub(crate) const LP_CUTOFF_RANGE_HZ: (f64, f64) = (1_000.0, 30_000.0);
 
 /// A setting with an "Auto" button: its value follows the HFR band.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +57,7 @@ const AUTO_CUTOFF_MAX_HZ: f64 = 15_000.0;
 /// when HET uses carriers picked by hand, or the comb can't play the HFR band
 /// and one carrier is used (see `HetTuning::new`). Tracks the settings and the
 /// open recording.
-pub(crate) fn ssb_bands(state: AppState) -> Option<SsbBands> {
+pub(crate) fn ssb_bands(state: AppState) -> Option<CombBands> {
     let (lo, hi) = crate::audio::streaming_playback::ssb_comb_band(
         state.transform.het_ssb_comb().get(),
         state.filter.band_ff_freq_lo().get(),
@@ -67,7 +66,27 @@ pub(crate) fn ssb_bands(state: AppState) -> Option<SsbBands> {
     state.library.current_index().track();
     state.mic.sample_rate().track();
     let nyquist = crate::components::hfr_switch::nyquist_for_current(state);
-    SsbBands::covering(lo, hi, (nyquist * 2.0).round() as u32)
+    CombBands::covering(
+        lo,
+        hi,
+        (nyquist * 2.0).round() as u32,
+        state.transform.het_comb().get(),
+    )
+}
+
+/// The highest frequency the comb is heard at when Auto sets its pitch shift.
+const COMB_PITCH_TOP_HZ: f64 = 10_000.0;
+
+/// The pitch shift Auto adds to HET. 1, or for a comb whose bands are heard
+/// at different pitches ("By pitch"), the smallest of the slider's factors
+/// that puts all of them below [`COMB_PITCH_TOP_HZ`].
+fn auto_het_pitch(bands: Option<CombBands>) -> PitchFactor {
+    let Some(bands) = bands.filter(|b| b.tuning().step_hz > 0.0) else {
+        return PitchFactor::NONE;
+    };
+    let needed = bands.heard_range_hz().1 / COMB_PITCH_TOP_HZ;
+    let stop = PITCH_STOPS.iter().copied().find(|f| *f >= needed.max(1.0));
+    PitchFactor::from_signed(stop.unwrap_or(PITCH_STOPS[PITCH_STOPS.len() - 1]))
 }
 
 /// Set every setting whose Auto is on from the band `lo` to `hi` (Hz), or
@@ -227,29 +246,6 @@ pub(crate) fn smart_auto_factor(band_ff_lo: f64, band_ff_hi: f64, max_factor: f6
     }
 }
 
-pub(crate) fn output_freq(input: f64, factor: f64) -> f64 {
-    if factor > 0.0 {
-        input / factor
-    } else if factor < 0.0 {
-        input * factor.abs()
-    } else {
-        input
-    }
-}
-
-pub(crate) fn format_freq_khz(f: f64) -> String {
-    if f >= 1000.0 {
-        let khz = f / 1000.0;
-        if (khz - khz.round()).abs() < 0.05 {
-            format!("{}k", khz.round() as i32)
-        } else {
-            format!("{:.1}k", khz)
-        }
-    } else {
-        format!("{:.0}", f)
-    }
-}
-
 /// One button of the mode radio group. Each stands for one playback mode.
 // Ord follows declaration order (Normal < Het < Te < Ps < Zc) — the canonical
 // display order used to keep the extra play buttons in a stable position.
@@ -399,6 +395,22 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
         }
         if state.transform.het_comb_count().get_untracked() != count {
             state.transform.het_comb_count().set(count);
+        }
+    });
+
+    // ── Effect B3: the comb's bands → HET's pitch shift ──
+    Effect::new(move || {
+        let bands = ssb_bands(state);
+        if !state.transform.het_pitch_auto().get() {
+            return;
+        }
+        let pitch = auto_het_pitch(bands);
+        let mut after = state.transform.after().get_untracked();
+        let het = after.of(PlaybackMode::Heterodyne);
+        if het.pitch != pitch {
+            crate::components::fine_output::freeze_spectrogram(&state);
+            after.set(PlaybackMode::Heterodyne, AfterMode { pitch, ..het });
+            state.transform.after().set(after);
         }
     });
 
@@ -754,7 +766,7 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
                     anchor=row_ref
                     preferred_side=Side::Above
                     preferred_align=Align::Start
-                    extra_style="min-width: 220px;"
+                    extra_style=""
                 >
                     <ModeSettingsBody/>
                 </PopupPanel>
@@ -780,7 +792,7 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
                 anchor=row_ref
                 preferred_side=Side::Below
                 preferred_align=Align::Start
-                extra_style="min-width: 220px;"
+                extra_style=""
             >
                 <ModeSettingsBody/>
             </PopupPanel>
@@ -789,303 +801,28 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
     .into_any()
 }
 
-/// The body of the mode settings popup — switches content by current playback mode.
-#[component]
-fn ModeSettingsBody() -> impl IntoView {
-    let state = expect_context::<AppState>();
-
-    // No handler here sets the playback mode: the panel only shows while its
-    // mode is the one in use. Setting it, even to the same mode, made the
-    // whole panel again, and a slider could not be dragged because it was
-    // replaced on the first step.
-    let set_te = move |factor: f64| {
-        state.transform.te_factor_auto().set(false);
-        state.transform.te_factor().set(factor);
-    };
-    let set_ps = move |factor: f64| {
-        state.transform.ps_factor_auto().set(false);
-        state
-            .transform
-            .ps_factor()
-            .set(PitchFactor::from_signed(factor));
-    };
-    let on_zc_change = move |ev: web_sys::Event| {
-        if let Ok(val) = event_target_value(&ev).parse::<f64>() {
-            state.transform.zc_factor().set(val);
-        }
-    };
-
-    // Five presets for TE and PS. The owner cut six to three on 2026-11-20
-    // (the rows of factor buttons were too much), then asked for 8x and 32x
-    // back on 2026-11-22. Other factors come from the slider (to 40 for TE,
-    // 32 for PS), the typed field (to 256) and "Fine output adjustment".
-    let presets: [(f64, &str); 5] =
-        [(4.0, "4x"), (8.0, "8x"), (10.0, "10x"), (16.0, "16x"), (32.0, "32x")];
-    // A preset is "sel" when the user chose its factor, and "auto-derived"
-    // when Auto chose it (as on the HET Carriers row).
-    fn preset_class(matches: bool, auto: bool) -> &'static str {
-        match (matches, auto) {
-            (true, false) => "factor-preset sel",
-            (true, true) => "factor-preset auto-derived",
-            _ => "factor-preset",
-        }
-    }
-
-    fn set_output_highlight<F, V>(
-        state: AppState,
-        factor_signal: F,
-    ) -> impl Fn(web_sys::MouseEvent) + Copy + 'static
-    where
-        F: leptos::prelude::GetUntracked<Value = V> + Copy + 'static,
-        V: Into<f64>,
-    {
-        move |_: web_sys::MouseEvent| {
-            let f: f64 = factor_signal.get_untracked().into();
-            let band_ff_lo = state.filter.band_ff_freq_lo().get_untracked();
-            let band_ff_hi = state.filter.band_ff_freq_hi().get_untracked();
-            if band_ff_hi > band_ff_lo {
-                let out_lo = output_freq(band_ff_lo, f);
-                let out_hi = output_freq(band_ff_hi, f);
-                let (lo, hi) = if out_lo < out_hi {
-                    (out_lo, out_hi)
-                } else {
-                    (out_hi, out_lo)
-                };
-                state.viewmode.output_freq_highlight().set(Some((lo, hi)));
-            }
-        }
-    }
-    let comb_in_use = Memo::new(move |_| ssb_bands(state).is_some());
-    // A memo, so that the controls are only made again for another mode.
-    let mode = Memo::new(move |_| state.playback.mode().get());
-    let clear_output_highlight = move |_: web_sys::MouseEvent| {
-        state.viewmode.output_freq_highlight().set(None);
-    };
-
-    view! {
-        <>
-            // ── Listening-muted notice (unchanged from old ModeButton) ──
-            <Show when=move || state.mic.listening().get() && state.mic.mute_output().get()>
-                <div style="padding: 6px 8px; background: rgba(255, 200, 0, 0.12); border: 1px solid rgba(255, 200, 0, 0.5); border-radius: 4px; margin: 0 4px 6px;">
-                    <div style="font-size: 11px; color: #ffcc00; line-height: 1.3; margin-bottom: 4px;">
-                        "Listening output is muted (warm-up). Spectrogram still updates."
-                    </div>
-                    <button class="layer-panel-opt"
-                        style="width: 100%;"
-                        on:click=move |_| state.mic.mute_output().set(false)
-                        title="Unmute speaker output"
-                    >"Unmute"</button>
-                </div>
-            </Show>
-
-            // ── Body: per-mode controls ──
-            {move || {
-                match mode.get() {
-                    PlaybackMode::Heterodyne => view! {
-                        <div class="layer-panel-title">"Heterodyne"</div>
-                        // First, so that the buttons stay in place when the
-                        // rows below come and go.
-                        <div class="layer-panel-slider-row het-carriers-row">
-                            <label title="Carriers: the frequencies the heterodyne is tuned to. More carriers cover more of the HFR band.">"Carriers"</label>
-                            <div class="het-carriers">
-                                {(1u32..=5).map(|n| {
-                                    let picked = move || {
-                                        !state.transform.het_ssb_comb().get()
-                                            && state.transform.het_comb_count().get() == n
-                                    };
-                                    view! {
-                                        <button
-                                            class=move || preset_class(picked(), state.transform.het_comb_auto().get())
-                                            on:click=move |_| {
-                                                state.transform.het_comb_auto().set(false);
-                                                state.transform.het_ssb_comb().set(false);
-                                                state.transform.het_comb_count().set(n);
-                                            }
-                                            title=if n == 1 {
-                                                "1 carrier, like a heterodyne bat detector. Calls further from the carrier than the LP cutoff are not heard.".to_string()
-                                            } else {
-                                                format!("{n} carriers, evenly spaced. Calls at a carrier's frequency or midway between two carriers can be hard to hear.")
-                                            }
-                                        >{n.to_string()}</button>
-                                    }
-                                }).collect::<Vec<_>>()}
-                                <button
-                                    class=move || preset_class(
-                                        state.transform.het_ssb_comb().get(),
-                                        state.transform.het_comb_auto().get(),
-                                    )
-                                    on:click=move |_| {
-                                        state.transform.het_comb_auto().set(false);
-                                        state.transform.het_ssb_comb().set(true);
-                                    }
-                                    title="Calls anywhere in the HFR band are heard at 1.5 to 9.5 kHz, without tuning. A sweeping call jumps in pitch every 8 kHz."
-                                >"Comb"</button>
-                            </div>
-                            <button class=move || if state.transform.het_comb_auto().get() { "auto-toggle on" } else { "auto-toggle" }
-                                on:click=move |_| state.transform.het_comb_auto().update(|v| *v = !*v)
-                                title="Auto: set Carriers from the HFR band. Uses Comb if the HFR band is more than 30 kHz wide, otherwise usually 1 carrier."
-                            >"Auto"</button>
-                        </div>
-                        // The comb has a fixed cutoff and spacing.
-                        <Show when=move || !comb_in_use.get()>
-                            <div class="layer-panel-slider-row het-text-row"
-                                on:mouseenter=move |_| {
-                                    state.transform.het_interacting().set(true);
-                                    state.interaction.spec_hover_handle().set(Some(SpectrogramHandle::HetBandUpper));
-                                }
-                                on:mouseleave=move |_| {
-                                    state.transform.het_interacting().set(false);
-                                    state.interaction.spec_hover_handle().set(None);
-                                }
-                            >
-                                <label title="Low-pass cutoff (kHz) applied to each carrier — controls how wide a band around the carrier you hear. Drag the cyan band edges on the spectrogram to adjust.">"LP cutoff"</label>
-                                <span class="het-value">{move || format!("{:.1} kHz", state.transform.het_cutoff().get() / 1000.0)}</span>
-                                <button class=move || if state.transform.het_cutoff_auto().get() { "auto-toggle on" } else { "auto-toggle" }
-                                    on:click=move |_| toggle_auto(state, AutoSetting::HetCutoff)
-                                    title="Auto: set the LP cutoff from the HFR band"
-                                >"Auto"</button>
-                            </div>
-                        </Show>
-                        <Show when=move || { !state.transform.het_ssb_comb().get() && state.transform.het_comb_count().get() > 1 }>
-                            <div class="layer-panel-slider-row het-text-row">
-                                <label title="Spacing between adjacent carriers (Hz).">"Spacing"</label>
-                                <span class="het-value">{move || format!("{:.0} kHz", state.transform.het_comb_spacing().get() / 1000.0)}</span>
-                                <input type="range" min="5" max="100" step="1"
-                                    prop:value=move || (state.transform.het_comb_spacing().get() / 1000.0).round().to_string()
-                                    on:input=move |ev| {
-                                        let v: f64 = leptos::prelude::event_target_value(&ev).parse().unwrap_or(30.0);
-                                        state.transform.het_comb_auto().set(false);
-                                        state.transform.het_comb_spacing().set(v * 1000.0);
-                                    }
-                                    on:dblclick=move |_| {
-                                        let two_cutoff = (state.transform.het_cutoff().get_untracked() * 2.0).clamp(5_000.0, 100_000.0);
-                                        state.transform.het_comb_spacing().set(two_cutoff);
-                                    }
-                                />
-                            </div>
-                        </Show>
-                        <FineOutputSection mode=PlaybackMode::Heterodyne/>
-                    }.into_any(),
-
-                    PlaybackMode::TimeExpansion => view! {
-                        <div class="layer-panel-title">"Time Expansion"</div>
-                        <FactorRow id="te-factor" label="Factor" stops=TE_STOPS
-                            title=TE_FACTOR_TITLE
-                            value=Signal::derive(move || state.transform.te_factor().get())
-                            set=set_te
-                        >
-                            <button class=move || if state.transform.te_factor_auto().get() { "auto-toggle on" } else { "auto-toggle" }
-                                on:click=move |_| toggle_auto(state, AutoSetting::TeFactor)
-                                title="Auto: set the factor from the HFR band"
-                            >"Auto"</button>
-                        </FactorRow>
-                        <div class="factor-presets">
-                            {presets.iter().map(|&(val, label)| {
-                                let matches = move || (state.transform.te_factor().get() - val).abs() < 0.01;
-                                view! {
-                                    <button class=move || preset_class(matches(), state.transform.te_factor_auto().get())
-                                        on:click=move |_| set_te(val)
-                                    >{label}</button>
-                                }
-                            }).collect::<Vec<_>>()}
-                        </div>
-                        <Show when=move || state.band_ff_range().is_some() && !state.viewmode.fine_output_open().get()>
-                            <div class="freq-summary">
-                                <div>"Input: "{move || format!("{}\u{2013}{}", format_freq_khz(state.filter.band_ff_freq_lo().get()), format_freq_khz(state.filter.band_ff_freq_hi().get()))}</div>
-                                <div class="freq-summary-output"
-                                    on:mouseenter=set_output_highlight(state, state.transform.te_factor())
-                                    on:mouseleave=clear_output_highlight
-                                >"Output: "{move || {
-                                    let f = state.transform.te_factor().get();
-                                    let lo = output_freq(state.filter.band_ff_freq_lo().get(), f);
-                                    let hi = output_freq(state.filter.band_ff_freq_hi().get(), f);
-                                    let (lo, hi) = if lo < hi { (lo, hi) } else { (hi, lo) };
-                                    format!("{}\u{2013}{}", format_freq_khz(lo), format_freq_khz(hi))
-                                }}</div>
-                            </div>
-                        </Show>
-                        <FineOutputSection mode=PlaybackMode::TimeExpansion/>
-                    }.into_any(),
-
-                    PlaybackMode::PitchShift => {
-                        view! {
-                            <div class="layer-panel-title">"Pitch Shift"</div>
-                            <FactorRow id="ps-factor" label="Factor" stops=PITCH_STOPS
-                                title=PS_FACTOR_TITLE
-                                value=Signal::derive(move || state.transform.ps_factor().get().signed())
-                                set=set_ps
-                            >
-                                <button class=move || if state.transform.ps_factor_auto().get() { "auto-toggle on" } else { "auto-toggle" }
-                                    on:click=move |_| toggle_auto(state, AutoSetting::PsFactor)
-                                    title="Auto: set the factor from the HFR band"
-                                >"Auto"</button>
-                            </FactorRow>
-                            <div class="factor-presets">
-                                {presets.iter().map(|&(val, label)| {
-                                    let matches = move || (state.transform.ps_factor().get().signed() - val).abs() < 0.01;
-                                    view! {
-                                        <button class=move || preset_class(matches(), state.transform.ps_factor_auto().get())
-                                            on:click=move |_| set_ps(val)
-                                        >{label}</button>
-                                    }
-                                }).collect::<Vec<_>>()}
-                            </div>
-                            <Show when=move || state.band_ff_range().is_some() && !state.viewmode.fine_output_open().get()>
-                                <div class="freq-summary">
-                                    <div>"Input: "{move || format!("{}\u{2013}{}", format_freq_khz(state.filter.band_ff_freq_lo().get()), format_freq_khz(state.filter.band_ff_freq_hi().get()))}</div>
-                                    <div class="freq-summary-output"
-                                        on:mouseenter=set_output_highlight(state, state.transform.ps_factor())
-                                        on:mouseleave=clear_output_highlight
-                                    >"Output: "{move || {
-                                        let f = state.transform.ps_factor().get().signed();
-                                        let band_lo = state.filter.band_ff_freq_lo().get();
-                                        // The output shift set under "Fine output adjustment".
-                                        let shift = crate::components::fine_output::effective_ps_shift(
-                                            state.transform.ps_shift_hz().get(), band_lo, f);
-                                        let lo = (output_freq(band_lo, f) - shift).max(0.0);
-                                        let hi = (output_freq(state.filter.band_ff_freq_hi().get(), f) - shift).max(0.0);
-                                        let (lo, hi) = if lo < hi { (lo, hi) } else { (hi, lo) };
-                                        format!("{}\u{2013}{}", format_freq_khz(lo), format_freq_khz(hi))
-                                    }}</div>
-                                </div>
-                            </Show>
-                            <FineOutputSection mode=PlaybackMode::PitchShift/>
-                        }.into_any()
-                    },
-
-                    PlaybackMode::ZeroCrossing => view! {
-                        <div class="layer-panel-title">"Zero Crossing"</div>
-                        <div class="layer-panel-slider-row">
-                            <label>"Division"</label>
-                            <input type="range" min="2" max="32" step="1"
-                                prop:value=move || (state.transform.zc_factor().get() as u32).to_string()
-                                on:input=on_zc_change
-                            />
-                            <span>{move || format!("\u{00f7}{}", state.transform.zc_factor().get() as u32)}</span>
-                        </div>
-                        <FineOutputSection mode=PlaybackMode::ZeroCrossing/>
-                    }.into_any(),
-
-                    PlaybackMode::Normal => view! {
-                        // 1:1 has no settings. The inaudible-band warning,
-                        // when applicable, is the only thing worth showing.
-                        {move || (state.filter.band_ff_freq_lo().get() >= crate::dsp::ultrasonic::HEARING_LIMIT_HZ).then(|| {
-                            view! {
-                                <div style="padding: 8px 10px; font-size: 11px; color: #e0a030; line-height: 1.35;">
-                                    "Band is above human hearing. 1:1 mode won\u{2019}t make it audible — try HET, TE, or PS."
-                                </div>
-                            }
-                        })}
-                    }.into_any(),
-                }
-            }}
-        </>
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::smart_auto_factor;
+    use super::{auto_het_pitch, smart_auto_factor};
+    use crate::dsp::heterodyne::{CombBands, CombTuning};
+    use crate::dsp::pitch_shift::PitchFactor;
+
+    #[test]
+    fn auto_lowers_only_a_comb_heard_by_pitch() {
+        let bands = |step_hz| {
+            let tuning = CombTuning {
+                step_hz,
+                ..CombTuning::default()
+            };
+            CombBands::covering(16_000.0, 96_000.0, 384_000, tuning)
+        };
+        assert_eq!(auto_het_pitch(None), PitchFactor::NONE);
+        assert_eq!(auto_het_pitch(bands(0.0)), PitchFactor::NONE);
+        // 10 bands, heard up to 1.5 + 9 x 2 + 8 = 27.5 kHz.
+        assert_eq!(auto_het_pitch(bands(2_000.0)), PitchFactor::down(3.0));
+        // And to 81.5 kHz with the bands side by side.
+        assert_eq!(auto_het_pitch(bands(8_000.0)), PitchFactor::down(9.0));
+    }
 
     #[test]
     fn auto_factor_lowers_a_bat_band() {

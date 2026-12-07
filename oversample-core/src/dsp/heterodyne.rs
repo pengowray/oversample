@@ -1,3 +1,4 @@
+use crate::dsp::band_shift::{BandMove, BandMoves};
 use crate::dsp::filters::Butterworth;
 use std::f64::consts::PI;
 
@@ -146,7 +147,7 @@ impl RealtimeHet {
 /// as it would on a detector tuned to more of the spectrum.
 ///
 /// A call at a carrier comes out at 0 Hz and a call midway between two at the
-/// cutoff, so parts of the range are hard to hear. [`SsbComb`] is the comb
+/// cutoff, so parts of the range are hard to hear. [`CombBands`] is the comb
 /// without that problem.
 ///
 /// `start_sample` is the position of `samples[0]` in the recording: the
@@ -239,40 +240,126 @@ impl RealtimeCombHet {
 
 // ── Single-sideband comb ─────────────────────────────────────────────────────
 
-/// Distance between the carriers of [`SsbComb`], and the width of the band
-/// heard through each.
-pub const SSB_SPACING_HZ: f64 = 8_000.0;
-
-/// The frequencies [`SsbComb`] gives out: each band of the recording is heard
-/// from 1.5 to 9.5 kHz.
-pub const SSB_HEARD_HZ: (f64, f64) = (1_500.0, 9_500.0);
-
-/// The lowest band starts here (its carrier is at 7 kHz). The next ones start
-/// at 16.5, 24.5, ... kHz.
-const SSB_LOWEST_BAND_HZ: u32 = 8_500;
-
 /// A band is used when more than this much of the wanted range is in it. The
-/// neighbouring band hears the rest, at most 13 dB quieter. Each band adds
-/// noise, and 16 kHz, where HFR starts by default, is 500 Hz below a band.
-const SSB_MIN_OVERLAP_HZ: f64 = 500.0;
+/// neighbouring band hears part of the rest. Each band adds noise, and 16 kHz,
+/// where HFR starts by default, is 500 Hz below a band.
+const COMB_MIN_OVERLAP_HZ: f64 = 500.0;
 
-/// The bands [`SsbComb`] hears. They are 8 kHz wide and always start at the
-/// same frequencies (8.5, 16.5, 24.5, ... kHz), so a call has the same pitch
-/// whichever part of the range is covered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SsbBands {
+/// Width of the fade where two bands meet. A call in it is heard as two notes.
+const COMB_FADE_HZ: f64 = 800.0;
+
+/// What the comb does with each band of the recording.
+///
+/// The comb cuts the recording into bands of the same width and moves each
+/// down to where it can be heard. A heterodyne with one carrier per band, each
+/// hearing only what is above its carrier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CombTuning {
+    /// Width of a band, and the distance between carriers.
+    pub width_hz: f64,
+    /// Where bands begin: at this frequency and every whole width above it.
+    pub edge_hz: f64,
+    /// The frequency a band's low edge is heard at.
+    pub heard_lo_hz: f64,
+    /// How much higher each band is heard than the one below it. At 0 all are
+    /// heard at the same frequencies, at `width_hz` they are side by side.
+    pub step_hz: f64,
+    /// The lowest band is heard on the left, the highest on the right, and
+    /// the others between them.
+    pub left_to_right: bool,
+}
+
+impl Default for CombTuning {
+    /// Bands of 8 kHz from 8.5, 16.5, 24.5, ... kHz, all heard from 1.5 to
+    /// 9.5 kHz.
+    fn default() -> Self {
+        Self {
+            width_hz: 8_000.0,
+            edge_hz: 500.0,
+            heard_lo_hz: 1_500.0,
+            step_hz: 0.0,
+            left_to_right: false,
+        }
+    }
+}
+
+impl CombTuning {
+    pub const WIDTH_RANGE_HZ: (f64, f64) = (2_000.0, 20_000.0);
+    pub const HEARD_LO_RANGE_HZ: (f64, f64) = (100.0, 10_000.0);
+
+    /// The same tuning with every value inside its range and `edge_hz` below
+    /// one width. A value that is not a number becomes the default.
+    pub fn in_range(self) -> Self {
+        let default = Self::default();
+        let keep = |v: f64, range: (f64, f64), other: f64| {
+            if v.is_finite() {
+                v.clamp(range.0, range.1)
+            } else {
+                other
+            }
+        };
+        let width_hz = keep(self.width_hz, Self::WIDTH_RANGE_HZ, default.width_hz);
+        Self {
+            width_hz,
+            edge_hz: if self.edge_hz.is_finite() {
+                self.edge_hz.rem_euclid(width_hz)
+            } else {
+                default.edge_hz
+            },
+            heard_lo_hz: keep(
+                self.heard_lo_hz,
+                Self::HEARD_LO_RANGE_HZ,
+                default.heard_lo_hz,
+            ),
+            step_hz: keep(self.step_hz, (0.0, width_hz), 0.0),
+            left_to_right: self.left_to_right,
+        }
+    }
+
+    /// The same tuning with a band that begins at `hz`.
+    pub fn with_edge(self, hz: f64) -> Self {
+        Self {
+            edge_hz: hz,
+            ..self
+        }
+        .in_range()
+    }
+
+    /// The same tuning with bands `width_hz` wide, one of which begins at
+    /// `anchor_hz`. The step between the bands keeps its share of the width.
+    pub fn with_width(self, width_hz: f64, anchor_hz: f64) -> Self {
+        let old = self.in_range();
+        let width_hz = width_hz.clamp(Self::WIDTH_RANGE_HZ.0, Self::WIDTH_RANGE_HZ.1);
+        Self {
+            width_hz,
+            step_hz: old.step_hz / old.width_hz * width_hz,
+            ..old
+        }
+        .with_edge(anchor_hz)
+    }
+}
+
+/// The bands the comb hears. They start at the same frequencies whichever part
+/// of the recording is covered, so a call keeps its pitch when the range
+/// changes (unless the bands are heard at different frequencies).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CombBands {
+    tuning: CombTuning,
+    /// Number of widths from `tuning.edge_hz` to the lowest band.
     first: u32,
     count: u32,
 }
 
-impl SsbBands {
+impl CombBands {
     /// The bands that cover `lo_hz` to `hi_hz` of a recording at
     /// `sample_rate`. None when the comb can't play any of it: the range is
-    /// empty, below 9 kHz or in the last 4 kHz below Nyquist, or the sample
-    /// rate is too low for the output (9.5 kHz).
-    pub fn covering(lo_hz: f64, hi_hz: f64, sample_rate: u32) -> Option<Self> {
+    /// empty, or so low that it would have to be raised (the comb only moves
+    /// bands down), or the sample rate is too low for the output.
+    pub fn covering(lo_hz: f64, hi_hz: f64, sample_rate: u32, tuning: CombTuning) -> Option<Self> {
+        let tuning = tuning.in_range();
+        let width = tuning.width_hz;
         let nyquist = sample_rate as f64 / 2.0;
-        if nyquist < SSB_HEARD_HZ.1 {
+        if nyquist < tuning.heard_lo_hz + width {
             return None;
         }
         let hi = hi_hz.min(nyquist);
@@ -280,239 +367,120 @@ impl SsbBands {
         if !(hi > lo_hz) {
             return None;
         }
-        // Position in bands above the lowest one.
-        let at = |hz: f64| (hz - SSB_LOWEST_BAND_HZ as f64) / SSB_SPACING_HZ;
-        let narrow = hi - lo_hz <= 2.0 * SSB_MIN_OVERLAP_HZ;
-        let trim = if narrow { 0.0 } else { SSB_MIN_OVERLAP_HZ };
-        let first = at(lo_hz + trim).floor().max(0.0) as u32;
+        // Position in bands above the first edge.
+        let at = |hz: f64| (hz - tuning.edge_hz) / width;
+        let overlap = COMB_MIN_OVERLAP_HZ.min(width / 8.0);
+        let trim = if hi - lo_hz <= 2.0 * overlap {
+            0.0
+        } else {
+            overlap
+        };
+        let lowest = at(tuning.heard_lo_hz).ceil().max(0.0);
+        let first = at(lo_hz + trim).floor().max(lowest) as u32;
         // One past the last band: a band starting at `hi - trim` is not used.
         let end = at(hi - trim).ceil().max(0.0) as u32;
-        // A band with its middle at or above Nyquist is left out. It would
-        // give calls in the band below it a second note, from their mirror
-        // image above Nyquist.
-        let last_middle = at(nyquist - SSB_SPACING_HZ / 2.0);
-        let end = end.min(last_middle.ceil().max(0.0) as u32);
         (end > first).then(|| Self {
+            tuning,
             first,
             count: end - first,
         })
     }
 
+    pub fn tuning(self) -> CombTuning {
+        self.tuning
+    }
+
+    pub fn count(self) -> u32 {
+        self.count
+    }
+
     /// Low and high edge of each band in the recording, lowest first.
     pub fn edges_hz(self) -> impl Iterator<Item = (f64, f64)> {
-        (self.first..self.first + self.count).map(|i| {
-            let lo = SSB_LOWEST_BAND_HZ as f64 + i as f64 * SSB_SPACING_HZ;
-            (lo, lo + SSB_SPACING_HZ)
+        (self.first..self.first + self.count).map(move |i| {
+            let lo = self.tuning.edge_hz + i as f64 * self.tuning.width_hz;
+            (lo, lo + self.tuning.width_hz)
         })
+    }
+
+    /// The frequency the low edge of band `index` (0 the lowest) is heard at.
+    fn heard_lo_hz(self, index: usize) -> f64 {
+        self.tuning.heard_lo_hz + index as f64 * self.tuning.step_hz
+    }
+
+    /// The lowest and highest frequency heard.
+    pub fn heard_range_hz(self) -> (f64, f64) {
+        (
+            self.tuning.heard_lo_hz,
+            self.heard_lo_hz(self.count as usize - 1) + self.tuning.width_hz,
+        )
     }
 
     /// The frequency `hz` of the recording is heard at. None outside the
     /// bands.
     pub fn heard_hz(self, hz: f64) -> Option<f64> {
         self.edges_hz()
-            .find(|&(lo, hi)| (lo..hi).contains(&hz))
-            .map(|(lo, _)| hz - lo + SSB_HEARD_HZ.0)
+            .enumerate()
+            .find(|(_, (lo, hi))| (*lo..*hi).contains(&hz))
+            .map(|(i, (lo, _))| hz - lo + self.heard_lo_hz(i))
     }
 
-    /// Middle of each band, lowest first. Whole numbers of 500 Hz.
-    fn centres_hz(self) -> impl Iterator<Item = u64> {
-        let half = SSB_SPACING_HZ as u64 / 2;
-        self.edges_hz().map(move |(lo, _)| lo as u64 + half)
-    }
-}
-
-/// Middle of the frequencies heard, 5.5 kHz.
-const SSB_HEARD_CENTRE_HZ: u64 = 5_500;
-
-/// Every oscillator frequency is a multiple of this, so together they repeat
-/// every `sample_rate / gcd(sample_rate, 500)` samples.
-const SSB_GRID_HZ: u64 = 500;
-
-/// Longest oscillator table. All usual sample rates repeat sooner (768 samples
-/// at 384 kHz). At other rates the table is computed again as it is used up.
-const SSB_TABLE_LEN: usize = 4_096;
-
-/// What one sample is multiplied by.
-#[derive(Clone, Copy, Debug, Default)]
-struct SsbOsc {
-    /// Sum of the carriers: cosine and minus sine.
-    down: [f32; 2],
-    /// Cosine and sine of the 5.5 kHz shift after the low-pass.
-    up: [f32; 2],
-}
-
-/// Heterodyne comb without dead spots: carriers 8 kHz apart (15, 23, 31, ...
-/// kHz), each with only the calls 1.5 to 9.5 kHz above it. Every call comes
-/// out between 1.5 and 9.5 kHz. Where two bands meet, each is 6 dB down and a
-/// call is heard as two notes 8 kHz apart.
-///
-/// Computed with Weaver's method: mix with oscillators at the middles of the
-/// bands, low-pass the real and imaginary parts at half the band's width, and
-/// shift the result up by 5.5 kHz. The low-pass is the same for all bands, so
-/// the number of bands costs almost nothing.
-///
-/// A steady tone in the middle of a band is as loud as through
-/// [`heterodyne_mix`] (half its input amplitude).
-///
-/// The highest band can reach past Nyquist by up to 4 kHz. Calls less than
-/// that far below Nyquist are heard as two notes: at 250 kHz the highest band
-/// is 120.5 to 128.5 kHz, so this happens from 121.5 to 125 kHz.
-///
-/// Keeps its state between calls, for live audio. For a recording read in
-/// pieces, [`SsbComb::new`] takes the position of the first sample.
-#[derive(Clone, Debug)]
-pub struct SsbComb {
-    sample_rate: u32,
-    bands: SsbBands,
-    /// Position in the recording of the next sample.
-    pos: u64,
-    table: Vec<SsbOsc>,
-    /// Position in the recording (or in the period) of `table[0]`.
-    table_start: u64,
-    /// The table is one whole period.
-    periodic: bool,
-    /// Low-pass of the real and of the imaginary part.
-    lp: [Butterworth; 2],
-}
-
-impl SsbComb {
-    pub fn new(sample_rate: u32, bands: SsbBands, start_sample: u64) -> Self {
-        let rate = u64::from(sample_rate.max(1));
-        let period = rate / gcd(rate, SSB_GRID_HZ);
-        let periodic = period <= SSB_TABLE_LEN as u64;
-        let len = if periodic {
-            period as usize
-        } else {
-            SSB_TABLE_LEN
-        };
-        // 6 dB down at the band's edge, where the next band takes over.
-        let half_width = SSB_SPACING_HZ / 2.0;
-        let cutoff = half_width / 3f64.powf(1.0 / (2 * HET_LP_ORDER) as f64);
-        let lp = Butterworth::lowpass(
-            HET_LP_ORDER,
-            sample_rate as f32,
-            safe_lp_cutoff(cutoff, sample_rate),
-        );
-        let mut comb = Self {
-            sample_rate,
-            bands,
-            pos: start_sample,
-            table: vec![SsbOsc::default(); len],
-            table_start: 0,
-            periodic,
-            lp: [lp.clone(), lp],
-        };
-        comb.fill_table(if periodic { 0 } else { start_sample });
-        comb
-    }
-
-    /// Change the bands or the sample rate between two pieces of live audio.
-    /// Does nothing when they are the same. New bands keep the filter's
-    /// memory, so the output has no step. The carriers' phases do change, so a
-    /// steady note can be up to 4 dB louder for a moment.
-    pub fn retune(&mut self, sample_rate: u32, bands: SsbBands) {
-        if self.sample_rate != sample_rate {
-            *self = Self::new(sample_rate, bands, 0);
-        } else if self.bands != bands {
-            self.bands = bands;
-            self.fill_table(if self.periodic { 0 } else { self.pos });
-        }
-    }
-
-    /// Compute the oscillators from position `start`.
-    fn fill_table(&mut self, start: u64) {
-        let rate = u64::from(self.sample_rate.max(1));
-        // Oscillator at `hz`, as (cosine, sine), from position `start` with
-        // `phase` added. The start is exact at any position, and the table is
-        // short enough for the rotation to stay exact too.
-        let osc = |hz: u64, phase: f64| {
-            let tau = std::f64::consts::TAU;
-            let at_start = (hz * (start % rate)) % rate;
-            let (mut s, mut c) = (tau * at_start as f64 / rate as f64 + phase).sin_cos();
-            let (ds, dc) = (tau * hz as f64 / rate as f64).sin_cos();
-            move || {
-                let now = (c, s);
-                (c, s) = (c * dc - s * ds, s * dc + c * ds);
-                now
-            }
-        };
-        self.table_start = start;
-        let mut up = osc(SSB_HEARD_CENTRE_HZ, 0.0);
-        for t in &mut self.table {
-            let (c, s) = up();
-            *t = SsbOsc {
-                down: [0.0; 2],
-                up: [c as f32, s as f32],
-            };
-        }
-        // With equal start phases the carriers would all peak together, many
-        // times a second, and a click there would be louder. These phases
-        // keep the sum near the square root of the number of carriers.
-        let count = self.bands.count as f64;
-        for (k, hz) in self.bands.centres_hz().enumerate() {
-            let mut carrier = osc(hz, PI * (k * k) as f64 / count);
-            for t in &mut self.table {
-                let (c, s) = carrier();
-                t.down[0] += c as f32;
-                t.down[1] -= s as f32;
-            }
-        }
-    }
-
-    /// Process the next `input` samples into `output` (same length).
-    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
-        debug_assert_eq!(input.len(), output.len());
-        let len = self.table.len() as u64;
-        let mut done = 0;
-        while done < input.len() {
-            let offset = if self.periodic {
-                self.pos % len
-            } else {
-                if self.pos >= self.table_start + len {
-                    self.fill_table(self.pos);
+    /// The bands as [`BandMoves`], which makes the sound.
+    ///
+    /// A steady tone in a band is as loud as through [`heterodyne_mix`] (half
+    /// its input amplitude). Where two bands meet, each is 6 dB down and the
+    /// tone is heard as two notes.
+    pub fn moves(self) -> BandMoves {
+        let last = (self.count - 1).max(1) as f64;
+        let moves = self
+            .edges_hz()
+            .enumerate()
+            .map(|(i, (lo_hz, hi_hz))| {
+                let gain = if self.tuning.left_to_right {
+                    // The same power at every place. One band alone is heard
+                    // in the middle.
+                    let place = if self.count == 1 { 0.5 } else { i as f64 / last };
+                    let (right, left) = (place * PI / 2.0).sin_cos();
+                    let level = 0.5 * std::f64::consts::SQRT_2;
+                    [(level * left) as f32, (level * right) as f32]
+                } else {
+                    [0.5; 2]
+                };
+                BandMove {
+                    lo_hz,
+                    hi_hz,
+                    shift_hz: self.heard_lo_hz(i) - lo_hz,
+                    gain,
                 }
-                self.pos - self.table_start
-            } as usize;
-            let n = (input.len() - done).min(self.table.len() - offset);
-            let [lp_re, lp_im] = &mut self.lp;
-            for ((&x, y), osc) in input[done..done + n]
-                .iter()
-                .zip(&mut output[done..done + n])
-                .zip(&self.table[offset..offset + n])
-            {
-                let re = lp_re.process(x * osc.down[0]);
-                let im = lp_im.process(x * osc.down[1]);
-                *y = re * osc.up[0] - im * osc.up[1];
-            }
-            self.pos += n as u64;
-            done += n;
+            })
+            .collect();
+        BandMoves {
+            moves,
+            fade_hz: COMB_FADE_HZ.min(self.tuning.width_hz / 4.0),
         }
-    }
-}
-
-/// Run [`SsbComb`] over a piece of a recording that starts at `start_sample`.
-pub fn ssb_comb_mix(
-    samples: &[f32],
-    sample_rate: u32,
-    bands: SsbBands,
-    start_sample: u64,
-) -> Vec<f32> {
-    let mut out = vec![0.0; samples.len()];
-    SsbComb::new(sample_rate, bands, start_sample).process(samples, &mut out);
-    out
-}
-
-fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 {
-        a
-    } else {
-        gcd(b, a % b)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wider_comb_keeps_a_band_at_the_anchor_and_the_share_of_its_step() {
+        let tuning = CombTuning {
+            step_hz: 2_000.0,
+            ..CombTuning::default()
+        };
+        let wide = tuning.with_width(10_000.0, 16_500.0);
+        assert_eq!(wide.width_hz, 10_000.0);
+        assert_eq!(wide.step_hz, 2_500.0);
+        let bands = CombBands::covering(16_000.0, 96_000.0, 384_000, wide).unwrap();
+        assert_eq!(bands.edges_hz().next(), Some((16_500.0, 26_500.0)));
+        // A band can begin at any frequency asked for.
+        let moved = tuning.with_edge(20_000.0);
+        let bands = CombBands::covering(20_000.0, 96_000.0, 384_000, moved).unwrap();
+        assert_eq!(bands.edges_hz().next(), Some((20_000.0, 28_000.0)));
+        assert_eq!(moved.width_hz, tuning.width_hz);
+    }
 
     #[test]
     fn test_heterodyne_shifts_frequency_down() {
@@ -741,28 +709,41 @@ mod tests {
         }
     }
 
-    /// Sample rates of recordings and live input, one of them odd enough
-    /// that the oscillator table is not one period.
-    const SSB_RATES: [u32; 7] = [96_000, 192_000, 250_000, 312_500, 383_987, 384_000, 500_000];
+    /// Sample rates of recordings and live input.
+    const COMB_RATES: [u32; 7] = [96_000, 192_000, 250_000, 312_500, 383_987, 384_000, 500_000];
 
-    fn ssb_tone_spectrum(hz: f64, sr: u32, bands: SsbBands) -> Spectrum {
-        let x = tone(hz, sr, sr as usize / 100 * 5);
-        Spectrum::of(&ssb_comb_mix(&x, sr, bands, 0), sr)
+    /// The comb with the usual bands.
+    fn comb(lo: f64, hi: f64, sr: u32) -> CombBands {
+        CombBands::covering(lo, hi, sr, CombTuning::default()).unwrap()
+    }
+
+    /// A tone through the comb, without the start and end of the piece, where
+    /// what comes before and after is missing.
+    fn comb_tone(hz: f64, sr: u32, bands: CombBands, n: usize) -> Vec<f32> {
+        let margin = sr as usize / 50;
+        let y = bands
+            .moves()
+            .process(&tone(hz, sr, n + 2 * margin), sr, 0, 0);
+        y[margin..margin + n].to_vec()
+    }
+
+    fn comb_tone_spectrum(hz: f64, sr: u32, bands: CombBands) -> Spectrum {
+        Spectrum::of(&comb_tone(hz, sr, bands, sr as usize / 25), sr)
     }
 
     #[test]
-    fn ssb_comb_has_no_dead_spots() {
-        // Every 0.25 kHz from 17 kHz to 4.5 kHz below Nyquist: the note
-        // between 1 and 12 kHz is within 6 dB of the mid-band level, which is
-        // that of the single-carrier heterodyne (-6 dB), it is at the
-        // expected frequency, and little comes out below 1 kHz.
-        for sr in SSB_RATES {
+    fn comb_has_no_dead_spots() {
+        // Every 0.25 kHz from 17 kHz to 1 kHz below Nyquist: the note between
+        // 1 and 12 kHz is within 6 dB of the mid-band level, which is that of
+        // the single-carrier heterodyne (-6 dB), it is at the expected
+        // frequency, and little comes out below 1 kHz.
+        for sr in COMB_RATES {
             let nyquist = sr as f64 / 2.0;
-            let bands = SsbBands::covering(16_000.0, nyquist, sr).unwrap();
+            let bands = comb(16_000.0, nyquist, sr);
             let (mut quietest, mut loudest, mut low) = (0.0f64, -99.0f64, -99.0f64);
             let mut hz = 17_000.0;
-            while hz <= nyquist - 4_500.0 {
-                let s = ssb_tone_spectrum(hz, sr, bands);
+            while hz <= nyquist - 1_000.0 {
+                let s = comb_tone_spectrum(hz, sr, bands);
                 let level = s.db(1_000.0, 12_000.0);
                 quietest = quietest.min(level);
                 loudest = loudest.max(level);
@@ -778,13 +759,13 @@ mod tests {
                 hz += if hz < 80_000.0 { 250.0 } else { 1_750.0 };
             }
             println!("{sr} Hz: {quietest:.1} to {loudest:.1} dB, below 0.9 kHz {low:.1} dB");
-            assert!(quietest > -12.0 && loudest < -5.5);
-            assert!(low < -18.0, "{sr} Hz: {low:.1} dB below 0.9 kHz");
+            assert!(quietest > -12.5 && loudest < -5.5);
+            assert!(low < -50.0, "{sr} Hz: {low:.1} dB below 0.9 kHz");
         }
     }
 
     #[test]
-    fn classic_comb_has_the_dead_spots_the_ssb_comb_avoids() {
+    fn carriers_have_the_dead_spots_the_comb_avoids() {
         // A call at a carrier is not heard above 900 Hz in the old comb.
         let sr = 192_000;
         let x = tone(61_000.0, sr, sr as usize / 100 * 12);
@@ -793,35 +774,35 @@ mod tests {
     }
 
     #[test]
-    fn ssb_comb_mid_band_is_as_loud_as_one_carrier() {
+    fn comb_is_as_loud_as_one_carrier() {
         let sr = 384_000;
         let n = sr as usize / 8;
-        let bands = SsbBands::covering(16_000.0, 192_000.0, sr).unwrap();
+        let bands = comb(16_000.0, 192_000.0, sr);
         for centre in [20_500.0, 60_500.0, 180_500.0] {
+            let y = peak_db(&comb_tone(centre, sr, bands, n));
             let x = tone(centre, sr, n);
-            let comb = peak_db(&ssb_comb_mix(&x, sr, bands, 0)[n / 2..]);
             let single = peak_db(&heterodyne_mix(&x, sr, centre - 5_500.0, 15_000.0)[n / 2..]);
             assert!(
-                (comb - single).abs() < 0.2,
-                "{centre} Hz: {comb:.2}, {single:.2} dB"
+                (y - single).abs() < 0.2,
+                "{centre} Hz: {y:.2}, {single:.2} dB"
             );
         }
     }
 
     #[test]
-    fn ssb_comb_second_note_falls_away_from_the_band_edge() {
+    fn the_second_note_is_only_near_the_band_edge() {
         let sr = 384_000;
-        let bands = SsbBands::covering(16_000.0, 192_000.0, sr).unwrap();
+        let bands = comb(16_000.0, 192_000.0, sr);
         // The bands meet at 56.5 kHz. (Hz above that, second note is weaker by)
         for (above, lo_db, hi_db) in [
             (0.0, -0.5, 0.5),
-            (500.0, 10.0, 13.5),
-            (1_000.0, 18.0, 22.0),
-            (2_000.0, 31.0, 36.0),
+            (200.0, 10.0, 20.0),
+            (450.0, 45.0, 200.0),
+            (2_000.0, 45.0, 200.0),
         ] {
-            let s = ssb_tone_spectrum(56_500.0 + above, sr, bands);
+            let s = comb_tone_spectrum(56_500.0 + above, sr, bands);
             let first = 1_500.0 + above;
-            let second = first + SSB_SPACING_HZ;
+            let second = first + 8_000.0;
             let weaker = s.db(first - 100.0, first + 100.0) - s.db(second - 100.0, second + 100.0);
             println!("{above} Hz above the edge: second note {weaker:.1} dB weaker");
             assert!(
@@ -849,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn ssb_comb_noise_grows_with_the_range_covered() {
+    fn comb_noise_grows_with_the_range_covered() {
         // One band hears 8 kHz of noise. A single carrier with a 5 kHz cutoff
         // hears 10 kHz, so it is 1 dB noisier, and K bands add 10 log K.
         let sr = 192_000;
@@ -860,9 +841,9 @@ mod tests {
             (16_500.0, 80_500.0, 8),
             (16_500.0, 96_000.0, 10),
         ] {
-            let bands = SsbBands::covering(lo, hi, sr).unwrap();
+            let bands = comb(lo, hi, sr);
             assert_eq!(bands.count, count);
-            let more = rms_db(&ssb_comb_mix(&x, sr, bands, 0)[10_000..]) - tuned;
+            let more = rms_db(&bands.moves().process(&x, sr, 0, 0)[10_000..]) - tuned;
             println!("{count} bands: noise {more:+.1} dB against one carrier with a 5 kHz cutoff");
             let expected = 10.0 * (count as f64 * 0.8).log10();
             assert!((more - expected).abs() < 1.0, "{count} bands: {more:.1} dB");
@@ -870,66 +851,77 @@ mod tests {
     }
 
     #[test]
-    fn ssb_comb_pieces_join_without_a_jump() {
-        for sr in SSB_RATES {
-            let bands = SsbBands::covering(16_000.0, sr as f64 / 2.0, sr).unwrap();
-            let x = tone(35_300.0, sr, 110_000);
-            let whole = ssb_comb_mix(&x, sr, bands, 0);
-            // Live audio: buffers of uneven length through one processor.
-            let mut live = vec![0.0; x.len()];
-            let mut comb = SsbComb::new(sr, bands, 0);
-            let mut at = 0;
-            for len in [1, 127, 4_096, 4_097, 333].into_iter().cycle() {
-                let end = (at + len).min(x.len());
-                comb.process(&x[at..end], &mut live[at..end]);
-                at = end;
-                if at == x.len() {
-                    break;
-                }
-            }
-            assert_eq!(whole, live, "{sr} Hz");
-            // Playback: a new processor for each chunk, with 4096 samples
-            // before the part that is kept.
-            let start = 96_000 - 4_096;
-            let chunk = ssb_comb_mix(&x[start..], sr, bands, start as u64);
-            let worst = whole[96_000..]
-                .iter()
-                .zip(&chunk[4_096..])
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
-            assert!(worst < 1e-4, "{sr} Hz: largest difference {worst}");
-        }
+    fn a_click_is_not_as_loud_as_all_bands_together() {
+        let sr = 384_000;
+        let mut x = vec![0.0f32; 40_000];
+        x[20_000] = 1.0;
+        let loudest = |bands: CombBands| {
+            let y = bands.moves().process(&x, sr, 0, 0);
+            y.iter().fold(0.0f32, |p, v| p.max(v.abs()))
+        };
+        let one = loudest(comb(48_500.0, 56_500.0, sr));
+        let all = loudest(comb(16_500.0, 192_000.0, sr));
+        assert!(all < 8.0 * one, "22 bands: {:.1} times one", all / one);
     }
 
     #[test]
-    fn ssb_comb_retunes_between_live_buffers() {
+    fn left_to_right_puts_low_calls_left_and_high_calls_right() {
+        let sr = 192_000;
+        let tuning = CombTuning {
+            left_to_right: true,
+            ..Default::default()
+        };
+        let bands = CombBands::covering(16_500.0, 80_500.0, sr, tuning).unwrap();
+        let sides = |hz: f64| {
+            let x = tone(hz, sr, 40_000);
+            [0, 1].map(|side| {
+                let y = bands.moves().process(&x, sr, 0, side);
+                rms_db(&y[10_000..30_000])
+            })
+        };
+        let [left, right] = sides(20_500.0);
+        assert!(left > right + 40.0, "20.5 kHz: {left:.1}, {right:.1} dB");
+        let [left, right] = sides(76_500.0);
+        assert!(right > left + 40.0, "76.5 kHz: {left:.1}, {right:.1} dB");
+        // In between, and as much power as with one output.
+        let [left, right] = sides(44_500.0);
+        assert!((left - right).abs() < 3.0 && left > right);
+        let both = 10.0 * (10f64.powf(left / 10.0) + 10f64.powf(right / 10.0)).log10();
+        let mono = rms_db(&tone(44_500.0, sr, 40_000)) - 6.0 + 3.0;
+        assert!((both - mono).abs() < 0.3, "{both:.1} against {mono:.1} dB");
+        // One band alone is in the middle.
+        let one = CombBands::covering(48_500.0, 56_500.0, sr, tuning).unwrap();
+        let gain = one.moves().moves[0].gain;
+        assert!((gain[0] - 0.5).abs() < 1e-6 && (gain[1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stacked_bands_are_heard_one_above_the_other() {
         let sr = 384_000;
-        let wide = SsbBands::covering(16_000.0, 100_000.0, sr).unwrap();
-        let narrow = SsbBands::covering(40_000.0, 60_000.0, sr).unwrap();
-        let x = tone(52_500.0, sr, sr as usize / 10);
-        let mut comb = SsbComb::new(sr, wide, 0);
-        let mut y = vec![0.0; x.len()];
-        let half = x.len() / 2;
-        comb.process(&x[..half], &mut y[..half]);
-        comb.retune(sr, narrow);
-        comb.process(&x[half..], &mut y[half..]);
-        // At the change the 5.5 kHz note is at most 4 dB louder, and has no
-        // step: it never changes twice as fast as a steady note does.
-        assert!(peak_db(&y[half..]) < -2.0);
-        let steepest = y[half - 200..half + 2_000]
-            .windows(2)
-            .map(|w| (w[1] - w[0]).abs() as f64)
-            .fold(0.0, f64::max);
-        let steady = 0.5 * std::f64::consts::TAU * 5_500.0 / sr as f64;
-        assert!(steepest < 2.0 * steady, "{steepest} against {steady}");
-        assert!((peak_db(&y[x.len() - 5_000..]) + 6.0).abs() < 0.2);
-        // Another sample rate starts again.
-        let low = SsbBands::covering(40_000.0, 48_000.0, 96_000).unwrap();
-        comb.retune(96_000, low);
-        let x = tone(44_500.0, 96_000, 9_600);
-        let mut y = vec![0.0; x.len()];
-        comb.process(&x, &mut y);
-        assert!((peak_db(&y[4_800..]) + 6.0).abs() < 0.2);
+        let tuning = CombTuning {
+            step_hz: 2_000.0,
+            ..Default::default()
+        };
+        let bands = CombBands::covering(16_500.0, 40_500.0, sr, tuning).unwrap();
+        assert_eq!(bands.heard_range_hz(), (1_500.0, 13_500.0));
+        assert_eq!(bands.heard_hz(18_500.0), Some(3_500.0));
+        assert_eq!(bands.heard_hz(26_500.0), Some(5_500.0));
+        assert_eq!(bands.heard_hz(34_500.0), Some(7_500.0));
+        for hz in [18_500.0, 26_500.0, 34_500.0] {
+            let note = bands.heard_hz(hz).unwrap();
+            let at = comb_tone_spectrum(hz, sr, bands).db(note - 100.0, note + 100.0);
+            assert!((at + 6.0).abs() < 0.3, "{hz} Hz at {note} Hz: {at:.1} dB");
+        }
+        // A whole width apart, the bands are side by side: everything is
+        // moved down by the same amount.
+        let side_by_side = CombTuning {
+            step_hz: 8_000.0,
+            ..Default::default()
+        };
+        let bands = CombBands::covering(16_500.0, 40_500.0, sr, side_by_side).unwrap();
+        for hz in [17_000.0, 26_000.0, 40_000.0] {
+            assert_eq!(bands.heard_hz(hz), Some(hz - 15_000.0));
+        }
     }
 
     #[test]
@@ -950,22 +942,9 @@ mod tests {
     }
 
     #[test]
-    fn ssb_comb_stays_exact_far_into_a_recording() {
-        // 24 hours into a 384 kHz recording, and at an odd sample rate.
-        for sr in [384_000, 383_987] {
-            let bands = SsbBands::covering(16_000.0, 100_000.0, sr).unwrap();
-            let x = tone(60_500.0, sr, sr as usize / 8);
-            let start = 86_400 * sr as u64 + 12_345;
-            let y = ssb_comb_mix(&x, sr, bands, start);
-            let db = peak_db(&y[y.len() / 2..]);
-            assert!((db + 6.0).abs() < 0.2, "{sr} Hz: {db:.2} dB");
-        }
-    }
-
-    #[test]
-    fn ssb_bands_cover_the_range_asked_for() {
+    fn comb_bands_cover_the_range_asked_for() {
         let edges = |lo: f64, hi: f64, sr: u32| {
-            SsbBands::covering(lo, hi, sr)
+            CombBands::covering(lo, hi, sr, CombTuning::default())
                 .map(|b| b.edges_hz().collect::<Vec<_>>())
                 .unwrap_or_default()
         };
@@ -975,9 +954,9 @@ mod tests {
         // Only as far as the recording goes.
         let e = edges(16_000.0, 192_000.0, 96_000);
         assert_eq!((e[0].0, e[e.len() - 1].1), (16_500.0, 48_500.0));
-        // 500 kHz: the band from 248.5 kHz is mostly above Nyquist.
+        // 500 kHz: the last band has 1.5 kHz below Nyquist.
         let e = edges(16_000.0, 250_000.0, 500_000);
-        assert_eq!(e[e.len() - 1].1, 248_500.0);
+        assert_eq!(e[e.len() - 1].0, 248_500.0);
         // A range inside two bands, and one under 1 kHz wide on an edge.
         assert_eq!(
             edges(45_000.0, 55_000.0, 384_000),
@@ -1003,15 +982,43 @@ mod tests {
     }
 
     #[test]
-    fn ssb_heard_frequency() {
-        let bands = SsbBands::covering(16_000.0, 80_000.0, 192_000).unwrap();
+    fn comb_tuning_moves_the_bands() {
+        let tuning = CombTuning {
+            width_hz: 5_000.0,
+            edge_hz: 22_000.0,
+            heard_lo_hz: 1_000.0,
+            ..Default::default()
+        };
+        // Bands begin at 22 kHz and every 5 kHz from it.
+        let bands = CombBands::covering(20_000.0, 40_000.0, 384_000, tuning).unwrap();
+        let edges: Vec<_> = bands.edges_hz().map(|e| e.0).collect();
+        assert_eq!(edges, [17_000.0, 22_000.0, 27_000.0, 32_000.0, 37_000.0]);
+        assert_eq!(bands.heard_hz(23_000.0), Some(2_000.0));
+        assert_eq!(bands.heard_range_hz(), (1_000.0, 6_000.0));
+        // Values outside their ranges.
+        let odd = CombTuning {
+            width_hz: 1e9,
+            edge_hz: -500.0,
+            heard_lo_hz: f64::NAN,
+            step_hz: -3.0,
+            left_to_right: true,
+        }
+        .in_range();
+        assert_eq!(odd.width_hz, 20_000.0);
+        assert_eq!(odd.edge_hz, 19_500.0);
+        assert_eq!((odd.heard_lo_hz, odd.step_hz), (1_500.0, 0.0));
+    }
+
+    #[test]
+    fn comb_heard_frequency() {
+        let bands = comb(16_000.0, 80_000.0, 192_000);
         assert_eq!(bands.heard_hz(45_000.0), Some(6_000.0));
         assert_eq!(bands.heard_hz(24_500.0), Some(1_500.0));
         assert_eq!(bands.heard_hz(10_000.0), None);
         assert_eq!(bands.heard_hz(90_000.0), None);
     }
 
-    /// Time per second of audio at 384 kHz, the new comb against the old.
+    /// Time per second of audio at 384 kHz, the comb against 1 to 5 carriers.
     /// `cargo test -p oversample-core --release comb_speed -- --ignored --nocapture`
     #[test]
     #[ignore = "prints timings"]
@@ -1030,14 +1037,14 @@ mod tests {
         for count in [1, 3, 5] {
             let carriers: Vec<f64> = (0..count).map(|i| 31_000.0 + i as f64 * 30_000.0).collect();
             let ms = ms_per_second(&|| heterodyne_comb_mix(&x, sr, &carriers, 15_000.0, 0));
-            println!("{count} carriers (old comb): {ms:.1} ms per second of audio");
+            println!("{count} carriers: {ms:.1} ms per second of audio");
         }
         for hi in [80_000.0, 192_000.0] {
-            let bands = SsbBands::covering(16_000.0, hi, sr).unwrap();
-            let ms = ms_per_second(&|| ssb_comb_mix(&x, sr, bands, 91_904));
+            let moves = comb(16_000.0, hi, sr).moves();
+            let ms = ms_per_second(&|| moves.process(&x, sr, 91_904, 0));
             println!(
-                "SsbComb, {} carriers: {ms:.1} ms per second of audio",
-                bands.count
+                "Comb, {} bands: {ms:.1} ms per second of audio",
+                moves.moves.len()
             );
         }
     }

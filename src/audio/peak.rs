@@ -283,7 +283,12 @@ pub(crate) fn start_processed_peak_scan(
     PROCESSED_IN_FLIGHT.with(|f| f.set(Some((file_id, fingerprint))));
 
     leptos::task::spawn_local(async move {
-        let views = crate::audio::export::export_channel_views(source.as_ref(), view);
+        let views = crate::audio::streaming_playback::output_views(
+            source.as_ref(),
+            view,
+            sr,
+            &params,
+        );
         let end = range_secs.1.min(duration);
         let mut peak: f32 = 0.0;
         let mut t = range_secs.0.max(0.0);

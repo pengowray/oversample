@@ -381,6 +381,16 @@ pub fn setup_cache_clearing_effects(state: AppState) {
     // The HET comb's bands, which change only when an edge of the HFR band
     // crosses into another one, not on every step of a drag.
     let ssb_bands = Memo::new(move |_| crate::components::mode_button::ssb_bands(state));
+    // The pitch shift added to the mode. A time expansion added to it only
+    // changes the axis labels.
+    let after_pitch = Memo::new(move |_| {
+        state
+            .transform
+            .after()
+            .get()
+            .of(state.playback.mode().get())
+            .pitch
+    });
 
     // Clear magnitude tiles when display transform/decimation toggles
     {
@@ -394,17 +404,15 @@ pub fn setup_cache_clearing_effects(state: AppState) {
             let _het_comb = state.transform.het_comb_count().get();
             let _het_spacing = state.transform.het_comb_spacing().get();
             let _het_bands = ssb_bands.get();
-            let _het_ps = state.transform.het_ps_factor().get();
+            let _pitch = after_pitch.get();
             let _te = state.transform.te_factor().get();
             let _ps = state.transform.ps_factor().get();
-            // The PS output shift and, while one is set, the band
-            // edge that limits it and the filter edge its low-pass is set
-            // from. The edges are read only then: they change on every step
-            // of a drag of the band, and each run here redraws every tile.
-            let ps_shift = state.transform.ps_shift_hz().get();
-            if ps_shift.abs() >= 1.0 && mode == crate::state::PlaybackMode::PitchShift {
+            // The PS shift and, while it lowers, the band edge that limits
+            // it. The edge is read only then: it changes on every step of a
+            // drag of the band, and each run here redraws every tile.
+            let ps_offset = state.transform.ps_offset_hz().get();
+            if ps_offset < 0.0 && mode == crate::state::PlaybackMode::PitchShift {
                 let _band_lo = state.filter.band_ff_freq_lo().get();
-                let _filter_hi = state.filter.freq_high().get();
             }
             let _zc = state.transform.zc_factor().get();
             // ZC division filters from just below the lowest bat frequency.

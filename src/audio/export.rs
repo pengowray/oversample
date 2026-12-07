@@ -9,7 +9,7 @@ use crate::audio::playback::apply_gain;
 use crate::audio::playback::snapshot_params;
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_playback::{
-    fixed_gain_db, process_chunk, te_speed_ratio, ChunkPlan, PlaybackParams,
+    fixed_gain_db, output_views, process_chunk, te_speed_ratio, ChunkPlan, PlaybackParams,
 };
 use crate::audio::wav_encoder::encode_wav_at;
 use crate::dsp::agc::{AgcConfig, AgcProcessor};
@@ -59,20 +59,6 @@ pub(crate) fn build_export_params(
         state.interaction.selection().get_untracked()
     };
     snapshot_params(state, selection, sample_rate)
-}
-
-/// The channel views an export reads, matching what playback sends to the
-/// speakers: a 2+ channel source in the Stereo view gives `[L, R]`, anything
-/// else gives the single view that playback uses.
-pub(crate) fn export_channel_views(
-    source: &dyn AudioSource,
-    view: ChannelView,
-) -> Vec<ChannelView> {
-    if source.channel_count() >= 2 && view == ChannelView::Stereo {
-        vec![ChannelView::Channel(0), ChannelView::Channel(1)]
-    } else {
-        vec![view]
-    }
 }
 
 /// Why [`process_region_ready`] stopped without the audio.
@@ -168,13 +154,14 @@ impl<'a> RegionProcessor<'a> {
                 at_secs: plan.pos as f64 / self.sample_rate as f64,
             });
         };
-        for (out, raw) in self.pending.iter_mut().zip(&raw_views) {
+        for (side, (out, raw)) in self.pending.iter_mut().zip(&raw_views).enumerate() {
             add_chunk(
                 out,
                 raw,
                 plan,
                 self.sample_rate,
                 self.params,
+                side,
                 self.chunk_overlap,
                 self.next == 0,
             );
@@ -323,6 +310,7 @@ fn add_chunk(
     plan: &ChunkPlan,
     sample_rate: u32,
     params: &PlaybackParams,
+    side: usize,
     chunk_overlap: usize,
     is_first_chunk: bool,
 ) {
@@ -331,6 +319,7 @@ fn add_chunk(
         plan,
         sample_rate,
         params,
+        side,
         chunk_overlap,
         is_first_chunk,
         1,
@@ -377,6 +366,7 @@ fn process_region_view(
             plan,
             sample_rate,
             params,
+            0,
             chunk_overlap,
             i == 0,
         );
@@ -422,7 +412,7 @@ pub(crate) fn trigger_browser_download(data: &[u8], filename: &str) {
 
 /// Encode one processed region as a WAV file with GUANO metadata, at `bits`
 /// bits per sample (32-bit float when `is_float`); see [`wav_export_format`].
-/// Stereo when `channels` has two entries (see [`export_channel_views`]).
+/// Stereo when `channels` has two entries (see [`output_views`]).
 #[allow(clippy::too_many_arguments)]
 fn encode_region(
     mut channels: Vec<Vec<f32>>,
@@ -506,56 +496,68 @@ fn factor_tag(f: f64) -> String {
 /// Empty when the audio is 1:1 (Normal mode, or a factor of 1).
 ///
 /// `_TE10` (10x slower), `_TE0.1` (10x faster), `_PS10` / `_PSup10`,
-/// `_HET45k`, `_HET-comb` (the comb), `_HET20k-comb4` (4 carriers), `_ZC8`.
+/// `_PS10+1.5k` (then raised by 1.5 kHz), `_HET45k`, `_HET-comb` (the comb of
+/// bands), `_HET20k-comb4` (4 carriers), `_ZC8`. A pitch shift and a time
+/// expansion added to a mode follow it: `_HET-comb-PS2-TE4`.
 pub(crate) fn transform_suffix(params: &PlaybackParams) -> String {
-    match params.mode {
-        PlaybackMode::Normal => String::new(),
-        PlaybackMode::TimeExpansion => {
-            let ratio = te_speed_ratio(params.te_factor);
-            if (ratio - 1.0).abs() < 1e-9 {
-                String::new()
-            } else {
-                format!("_TE{}", factor_tag(1.0 / ratio))
-            }
-        }
+    let pitch_tag = |factor: crate::dsp::pitch_shift::PitchFactor| {
+        (!factor.is_bypass()).then(|| {
+            let dir = if factor.is_up() { "up" } else { "" };
+            format!("PS{dir}{}", factor_tag(factor.magnitude()))
+        })
+    };
+    let te_tag = |factor: f64| {
+        let ratio = te_speed_ratio(factor);
+        ((ratio - 1.0).abs() >= 1e-9).then(|| format!("TE{}", factor_tag(1.0 / ratio)))
+    };
+    let khz = |hz: f64| factor_tag((hz / 100.0).round() / 10.0);
+    let mode = match params.mode {
+        PlaybackMode::Normal => None,
+        PlaybackMode::TimeExpansion => te_tag(params.te_factor),
         PlaybackMode::PitchShift => {
-            let factor = params.ps_factor;
-            if factor.is_bypass() {
-                String::new()
+            let offset = params.ps_offset_hz;
+            if offset.abs() < 50.0 {
+                pitch_tag(params.ps_factor)
             } else {
-                let dir = if factor.is_up() { "up" } else { "" };
-                format!("_PS{dir}{}", factor_tag(factor.magnitude()))
+                let sign = if offset > 0.0 { "+" } else { "-" };
+                Some(format!(
+                    "{}{sign}{}k",
+                    pitch_tag(params.ps_factor).unwrap_or_else(|| "PS1".to_string()),
+                    khz(offset.abs())
+                ))
             }
         }
         PlaybackMode::Heterodyne => {
             let has_sel =
                 params.has_selection && (params.sel_freq_low > 0.0 || params.sel_freq_high > 0.0);
-            let khz = |hz: f64| factor_tag((hz / 100.0).round() / 10.0);
-            // "-PS2": the HET output pitch shifted down by 2.
-            let post = if params.het_ps_factor > 1.0 {
-                format!("-PS{}", factor_tag(params.het_ps_factor))
-            } else {
-                String::new()
-            };
-            if params.ssb_comb_band.is_some() {
-                format!("_HET-comb{post}")
+            Some(if params.ssb_comb_band.is_some() {
+                "HET-comb".to_string()
             } else if params.het_comb_count <= 1 {
                 let carrier = if has_sel {
                     (params.sel_freq_low + params.sel_freq_high) / 2.0
                 } else {
                     params.het_freq
                 };
-                format!("_HET{}k{post}", khz(carrier))
+                format!("HET{}k", khz(carrier))
             } else {
                 let base = if has_sel {
                     params.sel_freq_low
                 } else {
                     params.het_freq
                 };
-                format!("_HET{}k-comb{}{post}", khz(base), params.het_comb_count)
-            }
+                format!("HET{}k-comb{}", khz(base), params.het_comb_count)
+            })
         }
-        PlaybackMode::ZeroCrossing => format!("_ZC{}", params.zc_factor as u32),
+        PlaybackMode::ZeroCrossing => Some(format!("ZC{}", params.zc_factor as u32)),
+    };
+    let tags: Vec<String> = [mode, pitch_tag(params.after.pitch), te_tag(params.after.te)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!("_{}", tags.join("-"))
     }
 }
 
@@ -764,9 +766,9 @@ fn build_export_guano(
     // TE factor and Length: per GUANO spec, Length is the "actual length"
     // which equals WAV length for direct recordings, but WAV length / TE
     // for time-expanded recordings.
-    if let PlaybackMode::TimeExpansion = params.mode {
-        // GUANO TE is the expansion factor: 10 for 10x slower, 0.1 for 10x faster.
-        let te = 1.0 / te_speed_ratio(params.te_factor);
+    // GUANO TE is the expansion factor: 10 for 10x slower, 0.1 for 10x faster.
+    let te = 1.0 / te_speed_ratio(params.time_factor());
+    if params.mode == PlaybackMode::TimeExpansion || te != 1.0 {
         let actual_length = wav_duration_secs / te;
         g.add("Length", &format!("{:.6}", actual_length));
         g.add("TE", &factor_tag(te));
@@ -894,10 +896,12 @@ pub fn get_export_info(state: &AppState) -> Option<ExportInfo> {
     };
 
     let mode = state.playback.mode().get();
-    let estimated_duration_secs = source_duration.map(|d| match mode {
-        PlaybackMode::TimeExpansion => d / te_speed_ratio(state.transform.te_factor().get()),
-        _ => d,
-    });
+    let factor = if mode == PlaybackMode::TimeExpansion {
+        state.transform.te_factor().get()
+    } else {
+        state.transform.after().get().of(mode).te
+    };
+    let estimated_duration_secs = source_duration.map(|d| d / te_speed_ratio(factor));
 
     Some(ExportInfo {
         count,
@@ -935,12 +939,14 @@ pub fn get_selected_regions(state: &AppState) -> Vec<(Annotation, Region)> {
 }
 
 /// One file an export writes: the name part after the base name (`_selection`,
-/// a region label, ...), the time range, and the DSP settings to apply.
+/// a region label, ...), the time range, the DSP settings to apply, and the
+/// channel view each channel of the file is made from.
 pub(crate) struct ExportJob {
     pub name_part: String,
     pub start: f64,
     pub end: f64,
     pub params: PlaybackParams,
+    pub views: Vec<ChannelView>,
 }
 
 /// The files a WAV export writes: one per selected region, else the current
@@ -948,48 +954,52 @@ pub(crate) struct ExportJob {
 pub(crate) fn export_jobs(state: &AppState, file: &LoadedFile) -> Vec<ExportJob> {
     let sample_rate = file.audio.sample_rate;
     let use_region_focus = state.annotations.export_use_region_focus().get_untracked();
+    let source = file.audio.source.as_ref();
+    let view = state.viewmode.channel_view().get_untracked();
+    let job = |name_part: String, (start, end): (f64, f64), params: PlaybackParams| ExportJob {
+        name_part,
+        start,
+        end,
+        views: output_views(source, view, sample_rate, &params),
+        params,
+    };
     let regions = get_selected_regions(state);
     if !regions.is_empty() {
         return regions
             .iter()
             .enumerate()
-            .map(|(i, (_annotation, region))| ExportJob {
-                name_part: match region.label.as_deref() {
-                    Some(l) if !l.is_empty() => format!("_{}", l.replace(' ', "_")),
-                    _ if regions.len() > 1 => format!("_{}", i + 1),
-                    _ => String::new(),
-                },
-                start: region.time_start,
-                end: region.time_end,
-                params: build_export_params(state, Some(region), use_region_focus, sample_rate),
+            .map(|(i, (_annotation, region))| {
+                job(
+                    match region.label.as_deref() {
+                        Some(l) if !l.is_empty() => format!("_{}", l.replace(' ', "_")),
+                        _ if regions.len() > 1 => format!("_{}", i + 1),
+                        _ => String::new(),
+                    },
+                    (region.time_start, region.time_end),
+                    build_export_params(state, Some(region), use_region_focus, sample_rate),
+                )
             })
             .collect();
     }
     let params = build_export_params(state, None, false, sample_rate);
-    match state.interaction.selection().get_untracked() {
-        Some(sel) => vec![ExportJob {
-            name_part: "_selection".to_string(),
-            start: sel.time_start,
-            end: sel.time_end,
+    vec![match state.interaction.selection().get_untracked() {
+        Some(sel) => job(
+            "_selection".to_string(),
+            (sel.time_start, sel.time_end),
             params,
-        }],
-        None => vec![ExportJob {
-            name_part: "_export".to_string(),
-            start: 0.0,
-            end: file.audio.source.duration_secs(),
-            params,
-        }],
-    }
+        ),
+        None => job("_export".to_string(), (0.0, source.duration_secs()), params),
+    }]
 }
 
 /// File name for one WAV export job.
-fn wav_file_name(file: &LoadedFile, views: &[ChannelView], job: &ExportJob) -> String {
+fn wav_file_name(file: &LoadedFile, job: &ExportJob) -> String {
     format!(
         "{}{}{}{}.wav",
         export_base_name(&file.name),
         job.name_part,
         transform_suffix(&job.params),
-        channel_suffix(file.audio.source.as_ref(), views),
+        channel_suffix(file.audio.source.as_ref(), &job.views),
     )
 }
 
@@ -1019,19 +1029,12 @@ pub(crate) fn planned_file_names(state: &AppState, format: ExportFormat) -> Vec<
     }) else {
         return Vec::new();
     };
-    let views = export_channel_views(
-        file.audio.source.as_ref(),
-        state.viewmode.channel_view().get_untracked(),
-    );
     let jobs = export_jobs(state, &file);
     match format {
-        ExportFormat::Wav => jobs
-            .iter()
-            .map(|job| wav_file_name(&file, &views, job))
-            .collect(),
+        ExportFormat::Wav => jobs.iter().map(|job| wav_file_name(&file, job)).collect(),
         ExportFormat::Mp4 => jobs
             .first()
-            .map(|job| vec![video_file_name(&file, &views, &job.params)])
+            .map(|job| vec![video_file_name(&file, &job.views, &job.params)])
             .unwrap_or_default(),
     }
 }
@@ -1088,7 +1091,6 @@ fn writes_long_exports_to_file(state: &AppState) -> bool {
 /// over [`MAX_EXPORT_SAMPLE_BYTES`].
 fn over_memory_limit(state: &AppState, file: &LoadedFile, format: ExportFormat) -> Option<TooLong> {
     let source = file.audio.source.as_ref();
-    let views = export_channel_views(source, state.viewmode.channel_view().get_untracked());
     let jobs = export_jobs(state, file);
     let counted = match format {
         ExportFormat::Wav => &jobs[..],
@@ -1101,7 +1103,8 @@ fn over_memory_limit(state: &AppState, file: &LoadedFile, format: ExportFormat) 
         .map(|job| (job.end.min(file_secs) - job.start.max(0.0)).max(0.0) * rate as f64)
         .sum();
     let output_rate = export_output_rate(rate, &counted.first()?.params);
-    too_long(frames as u64, views.len(), output_rate)
+    let channels = counted.iter().map(|job| job.views.len()).max()?;
+    too_long(frames as u64, channels, output_rate)
 }
 
 /// The message for an export in `format` that is too long, shown under the
@@ -1170,10 +1173,6 @@ pub fn export_selected(state: &AppState) {
         show_export_failed(&state, &too_long_text(&state, t, ExportFormat::Wav));
         return;
     }
-    let views = export_channel_views(
-        file.audio.source.as_ref(),
-        state.viewmode.channel_view().get_untracked(),
-    );
     let (bits, is_float) = wav_export_format(
         state.export.wav_depth().get_untracked(),
         &file.audio.metadata,
@@ -1193,7 +1192,7 @@ pub fn export_selected(state: &AppState) {
 
     leptos::task::spawn_local(async move {
         if to_file {
-            export_to_files(state, &file, &views, &jobs, bits, is_float, normalize).await;
+            export_to_files(state, &file, &jobs, bits, is_float, normalize).await;
             return;
         }
         // Collect every region's WAV bytes first, then hand them to
@@ -1205,7 +1204,7 @@ pub fn export_selected(state: &AppState) {
         for (i, job) in jobs.iter().enumerate() {
             let processed = process_region_ready(
                 file.audio.source.as_ref(),
-                &views,
+                &job.views,
                 file.audio.sample_rate,
                 job.start,
                 job.end,
@@ -1244,7 +1243,7 @@ pub fn export_selected(state: &AppState) {
                 is_float,
                 normalize,
             );
-            exports.push((wav_file_name(&file, &views, job), wav_data));
+            exports.push((wav_file_name(&file, job), wav_data));
         }
         state.export.progress().set(None);
         state.export.status().set(None);
@@ -1355,7 +1354,6 @@ impl ExportSink {
 async fn export_to_files(
     state: AppState,
     file: &LoadedFile,
-    views: &[ChannelView],
     jobs: &[ExportJob],
     bits: u16,
     is_float: bool,
@@ -1368,11 +1366,10 @@ async fn export_to_files(
     let mut downloads: Vec<(String, web_sys::File)> = Vec::new();
     let mut saved: Vec<String> = Vec::new();
     for (i, job) in jobs.iter().enumerate() {
-        let name = wav_file_name(file, views, job);
+        let name = wav_file_name(file, job);
         let result = export_job_to_file(
             &state,
             file,
-            views,
             job,
             bits,
             is_float,
@@ -1424,7 +1421,6 @@ async fn export_to_files(
 async fn export_job_to_file(
     state: &AppState,
     file: &LoadedFile,
-    views: &[ChannelView],
     job: &ExportJob,
     bits: u16,
     is_float: bool,
@@ -1435,10 +1431,19 @@ async fn export_job_to_file(
     use crate::audio::wav::{header_bytes, WavWriteFormat};
     let source = file.audio.source.as_ref();
     let rate = file.audio.sample_rate;
-    let region = || RegionProcessor::new(source, views, rate, job.start, job.end, &job.params);
+    let region = || {
+        RegionProcessor::new(
+            source,
+            &job.views,
+            rate,
+            job.start,
+            job.end,
+            &job.params,
+        )
+    };
     let fmt = WavWriteFormat::for_f32_samples(
         export_output_rate(rate, &job.params),
-        views.len().max(1) as u16,
+        job.views.len().max(1) as u16,
         bits,
         is_float,
     );
@@ -1646,89 +1651,56 @@ mod tests {
         assert_eq!(factor_tag(42.5), "42.5");
     }
 
-    /// HET at 40 kHz turns a 48 kHz tone into 8 kHz; "Then pitch shift" ÷2
-    /// brings that to 4 kHz, and the file name says so.
     #[test]
-    fn het_output_can_be_pitch_shifted() {
-        use crate::audio::streaming_playback::apply_dsp_mode;
-        let rate = 192_000u32;
-        let tone: Vec<f32> = (0..rate as usize / 2)
-            .map(|i| (2.0 * std::f32::consts::PI * 48_000.0 * i as f32 / rate as f32).sin() * 0.5)
-            .collect();
-        let heard_hz = |post: f64| {
-            let params = PlaybackParams {
-                mode: PlaybackMode::Heterodyne,
-                het_ps_factor: post,
-                ..ps_params()
-            };
-            let out = apply_dsp_mode(&tone, rate, &params, 0);
-            // Frequency from the zero crossings of the middle half.
-            let mid = &out[out.len() / 4..out.len() * 3 / 4];
-            let crossings = mid
-                .windows(2)
-                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
-                .count();
-            crossings as f64 / 2.0 / (mid.len() as f64 / rate as f64)
-        };
-        assert!((heard_hz(1.0) - 8_000.0).abs() < 200.0, "{}", heard_hz(1.0));
-        assert!((heard_hz(2.0) - 4_000.0).abs() < 200.0, "{}", heard_hz(2.0));
-
-        let named = |post: f64| {
+    fn the_file_name_gives_the_mode_and_what_is_added_to_it() {
+        use crate::after_mode::AfterMode;
+        use crate::dsp::pitch_shift::PitchFactor;
+        let named = |mode, after| {
             transform_suffix(&PlaybackParams {
-                mode: PlaybackMode::Heterodyne,
-                het_ps_factor: post,
+                mode,
+                after,
                 ..ps_params()
             })
         };
-        assert_eq!(named(1.0), "_HET40k");
-        assert_eq!(named(2.0), "_HET40k-PS2");
-        assert_eq!(named(2.5), "_HET40k-PS2.5");
+        let pitch = |factor| AfterMode {
+            pitch: PitchFactor::from_signed(factor),
+            te: 1.0,
+        };
+        assert_eq!(named(PlaybackMode::Heterodyne, AfterMode::NONE), "_HET40k");
+        assert_eq!(named(PlaybackMode::Heterodyne, pitch(2.0)), "_HET40k-PS2");
+        assert_eq!(named(PlaybackMode::Heterodyne, pitch(2.5)), "_HET40k-PS2.5");
+        let both = AfterMode { te: 4.0, ..pitch(2.0) };
         let comb = PlaybackParams {
             mode: PlaybackMode::Heterodyne,
             ssb_comb_band: Some((16_000.0, 96_000.0)),
+            after: both,
             ..ps_params()
         };
-        assert_eq!(transform_suffix(&comb), "_HET-comb");
+        assert_eq!(transform_suffix(&comb), "_HET-comb-PS2-TE4");
+        let raised = PlaybackParams {
+            ps_offset_hz: 1_500.0,
+            ..ps_params()
+        };
+        assert_eq!(transform_suffix(&raised), "_PS10+1.5k");
+        assert_eq!(transform_suffix(&ps_params()), "_PS10");
     }
 
     /// Playback parameters for pitch shift down by 10 with nothing else on.
     fn ps_params() -> PlaybackParams {
-        use crate::dsp::pitch_shift::PitchFactor;
         PlaybackParams {
-            mode: PlaybackMode::PitchShift,
             het_freq: 40_000.0,
             het_cutoff: 15_000.0,
-            het_comb_count: 1,
-            het_comb_spacing: 0.0,
-            ssb_comb_band: None,
-            het_ps_factor: 1.0,
-            te_factor: 10.0,
-            ps_factor: PitchFactor::down(10.0),
-            ps_shift_hz: 0.0,
             zc_factor: 8.0,
             zc_lowest_bat_hz: crate::dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ,
-            zc_reference: 0.0,
-            gain_db: 0.0,
             gain_mode: GainMode::Off,
-            auto_peak_gain_db: 0.0,
-            live_gain_db: 0.0,
-            filter_enabled: false,
-            filter_freq_low: 0.0,
             filter_freq_high: 128_000.0,
-            filter_db_below: 0.0,
-            filter_db_selected: 0.0,
-            filter_db_harmonics: 0.0,
-            filter_db_above: 0.0,
-            filter_band_mode: Default::default(),
-            filter_quality: crate::state::FilterQuality::Fast,
-            sel_freq_low: 0.0,
-            sel_freq_high: 0.0,
-            has_selection: false,
-            notch_enabled: false,
-            notch_bands: Vec::new(),
-            noise_reduce_enabled: false,
-            noise_reduce_strength: 0.0,
-            noise_reduce_floor: None,
+            ..PlaybackParams::preview(
+                PlaybackMode::PitchShift,
+                10.0,
+                crate::dsp::pitch_shift::PitchFactor::down(10.0),
+                None,
+                0.0,
+            )
         }
     }
 

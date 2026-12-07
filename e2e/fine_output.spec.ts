@@ -66,21 +66,46 @@ test("PS: the high handle changes the factor, and Snap starts at Free", async ({
   await expect(factorField(page)).not.toHaveValue(before);
 });
 
-test("PS: Divide and shift lets the low handle move alone", async ({ page }) => {
+/** The lines beside the heard range: the factor, the offset, "then ÷2". */
+const rule = (page: Page) => page.locator(".fine-out-factor, .fine-out-shift");
+
+test("PS: with Factor and offset, each end moves alone, up or down", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "PS");
-  await page.getByRole("button", { name: "Divide and shift" }).click();
+  await page.locator("#ps-factor").fill("10");
+  await page.locator("#ps-factor").press("Enter");
+  await page.getByRole("button", { name: "Factor and offset" }).click();
   const high = page.locator(".fine-out-value").first();
+  const low = page.locator(".fine-out-value").last();
   const highBefore = await high.textContent();
-  await expect(page.locator(".fine-out-shift")).toHaveText("");
-  const drag = await dragHandle(page, 1, 12);
-  await drag.release();
-  await expect(page.locator(".fine-out-shift")).toHaveText(/^−\d/);
+  await expect(rule(page)).toHaveText(["÷10", "", ""]);
+  const khz = async (label: typeof low) => {
+    const [, n, unit] = (await label.textContent())!.match(/([\d.]+)\s(k?Hz)/)!;
+    return Number(n) / (unit === "Hz" ? 1000 : 1);
+  };
+  const lowBefore = await khz(low);
+  await (await dragHandle(page, 1, -20)).release();
+  expect(await khz(low)).toBeGreaterThan(lowBefore + 0.5);
   await expect(high).toHaveText(highBefore!);
-  await expect(page.locator(".fine-out-row", { hasText: "then lower by" })).toBeVisible();
-  // "Divide only" takes the shift off again.
-  await page.getByRole("button", { name: "Divide only" }).click();
-  await expect(page.locator(".fine-out-shift")).toHaveText("");
+  await expect(rule(page).nth(1)).toHaveText(/^\+\d/);
+  await expect(page.locator("#ps-offset")).not.toHaveValue("0");
+
+  // Dragging the middle keeps the factor and changes the offset.
+  const factor = await page.locator("#ps-factor").inputValue();
+  const offset = await page.locator("#ps-offset").inputValue();
+  const grip = (await page.locator(".fine-out-band").boundingBox())!;
+  const at = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 10, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator("#ps-factor")).toHaveValue(factor);
+  expect(Number(await page.locator("#ps-offset").inputValue())).toBeGreaterThan(Number(offset));
+
+  // "Factor only" takes the offset off again.
+  await page.getByRole("button", { name: "Factor only" }).click();
+  await expect(rule(page).nth(1)).toHaveText("");
+  await expect(page.locator("#ps-offset")).toHaveValue("0");
 });
 
 test("a drag shows the XForm view and leaves it afterwards", async ({ page }) => {
@@ -103,33 +128,35 @@ test("HET draws one band per carrier and the handle sets the LP cutoff", async (
   await openSection(page, "HET");
   await pickCarriers(page, "3");
   await expect(page.locator(".fine-out-svg text.fine-out-in")).toHaveCount(3);
-  const cutoff = page.locator(".het-value").first();
-  const before = await cutoff.textContent();
+  const cutoff = page.locator("#het-cutoff");
+  const before = await cutoff.inputValue();
   const drag = await dragHandle(page, 0, 30);
   await drag.release();
-  await expect(cutoff).not.toHaveText(before!);
+  await expect(cutoff).not.toHaveValue(before);
 });
 
-test("HET: Then pitch shift halves what is heard and leaves the LP cutoff", async ({ page }, testInfo) => {
+test("HET: a pitch shift halves what is heard and leaves the LP cutoff", async ({ page }, testInfo) => {
   await openSweep(page);
   await openSection(page, "HET");
   await pickCarriers(page, "5");
   const heard = page.locator(".fine-out-value").first();
-  const cutoff = page.locator(".het-value").first();
+  const cutoff = page.locator("#het-cutoff");
   await expect(heard).toHaveText(/^15\.0\skHz$/);
-  await expect(page.locator(".fine-out-post")).toHaveText("Off");
-  await page.locator("#fine-out-het-ps").fill("2");
-  await expect(page.locator(".fine-out-post")).toHaveText("÷2");
-  await expect(page.locator(".fine-out-factor")).toHaveText("÷2");
+  await expect(rule(page)).toHaveText([""]);
+  await page.locator("#after-pitch").fill("2");
+  await page.locator("#after-pitch").press("Enter");
+  await expect(rule(page)).toHaveText(["then ÷2"]);
   await expect(heard).toHaveText(/^7\.5\skHz$/);
-  await expect(cutoff).toHaveText("15.0 kHz");
+  await expect(cutoff).toHaveValue("15");
   await page.screenshot({ path: testInfo.outputPath("het-ps.png") });
-  // The handle still sets the LP cutoff: 2 kHz lower heard is 4 kHz lower cutoff.
+  // The handle still sets the LP cutoff.
   await (await dragHandle(page, 0, 30)).release();
-  await expect(cutoff).not.toHaveText("15.0 kHz");
-  // A double click on the slider turns the pitch shift off.
-  await page.locator("#fine-out-het-ps").dblclick();
-  await expect(page.locator(".fine-out-post")).toHaveText("Off");
+  await expect(cutoff).not.toHaveValue("15");
+  const heardKhz = parseFloat((await heard.textContent())!);
+  expect(Math.abs(Number(await cutoff.inputValue()) - 2 * heardKhz)).toBeLessThan(0.2);
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(page.locator("#after-pitch")).toHaveValue("1");
+  await expect(cutoff).toHaveValue("15");
 });
 
 test("TE and ZC: the handle changes the factor", async ({ page }) => {
@@ -214,7 +241,7 @@ test.describe("on a phone", () => {
     test(`${modeName}: the section fits a 375 px screen`, async ({ page }, testInfo) => {
       await openSweep(page);
       await openOnPhone(page, modeName);
-      if (file === "ps") await page.getByRole("button", { name: "Divide and shift" }).tap();
+      if (file === "ps") await page.getByRole("button", { name: "Factor and offset" }).tap();
       const body = (await page.locator(".fine-out-body").boundingBox())!;
       expect(body.x).toBeGreaterThanOrEqual(0);
       expect(body.x + body.width).toBeLessThanOrEqual(375);

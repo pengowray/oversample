@@ -65,7 +65,8 @@ pub fn ExportPanel() -> impl IntoView {
         state.transform.te_factor().track();
         state.transform.ps_factor().track();
         state.transform.het_frequency().track();
-        state.transform.het_ps_factor().track();
+        state.transform.ps_offset_hz().track();
+        state.transform.after().track();
         state.transform.het_comb_count().track();
         state.transform.het_ssb_comb().track();
         state.transform.zc_factor().track();

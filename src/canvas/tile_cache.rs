@@ -1074,13 +1074,15 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             1
         };
 
-        // When xform is active with pitch shift, whose output differs at the
-        // start of each chunk, read extra pre-padding samples so the
-        // transform's onset fade/warmup falls on discarded samples rather than
-        // visible tile content.
-        let xform_on = state.display.transform().get_untracked();
-        let xform_mode = state.playback.mode().get_untracked();
-        let needs_padding = xform_on && matches!(xform_mode, PlaybackMode::PitchShift);
+        // A pitch shift and HET's comb give other output near the ends of a
+        // piece than inside it, so with those in XForm more is read before and
+        // after the tile and cut off again.
+        let transform = state
+            .display
+            .transform()
+            .get_untracked()
+            .then(|| display_transform_params(state, audio.sample_rate));
+        let needs_padding = transform.as_ref().is_some_and(|p| p.needs_audio_after());
 
         // "Dual FFT" averages each cell over the columns around it, so it
         // also reads columns before and after the tile (see
@@ -1154,10 +1156,8 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         // recording samples (zeros before the recording count), which puts
         // the pitch shifter's grains at the same samples in every tile.
         let xform_pad = if needs_padding { XFORM_TILE_PAD } else { 0 };
-        // The pitch shifter's last grains are taken from just inside the
-        // buffer. Reading two grains past the tile keeps those out of it.
-        let post_pad = if xform_on && xform_mode == PlaybackMode::PitchShift {
-            2 * crate::dsp::pitch_shift::GRAIN
+        let post_pad = if needs_padding {
+            crate::audio::chunk_params::FILTER_WARMUP
         } else {
             0
         };
@@ -1196,10 +1196,18 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         let buffer = plan.assemble(&raw_samples);
 
         // Apply DSP transform (heterodyne, pitch shift, etc.) when display_transform is active
-        let samples = if xform_on {
-            plan.extract(&apply_display_transform(&buffer, audio.sample_rate, state))
-        } else {
-            plan.extract(&buffer)
+        let samples = match &transform {
+            Some(params) => plan.extract(&crate::audio::streaming_playback::apply_dsp_mode(
+                &buffer,
+                audio.sample_rate,
+                params,
+                // The buffer of the first tile starts before the recording.
+                // Only the position in a cycle matters, and those are powers
+                // of two.
+                plan.buf_start.rem_euclid(1 << 40) as u64,
+                0,
+            )),
+            None => plan.extract(&buffer),
         };
 
         // Apply decimation if active; hops shrink by the same factor below.
@@ -2874,43 +2882,23 @@ pub async fn yield_to_browser() {
     }
 }
 
-/// Apply the current playback DSP mode transform to samples for display.
-/// Used when display_transform is true (Transform "Same" mode).
-fn apply_display_transform(samples: &[f32], sample_rate: u32, state: AppState) -> Vec<f32> {
-    let mode = state.playback.mode().get_untracked();
-    match mode {
-        PlaybackMode::Normal => samples.to_vec(),
-        // Time expansion only plays the recording at another speed, so the
-        // picture is the recording's own. The axes are labelled with the
-        // values heard instead (`crate::heard_axis`).
-        PlaybackMode::TimeExpansion => samples.to_vec(),
-        PlaybackMode::Heterodyne => {
-            // Playback's own steps, with the carriers retuned to the
-            // selection's band when it has one (tile_scheduler redraws once
-            // the band is drawn).
-            let selection = crate::audio::playback::effective_selection(&state);
-            let params =
-                crate::audio::playback::snapshot_dsp_params(&state, selection, sample_rate);
-            crate::audio::streaming_playback::apply_dsp_mode(samples, sample_rate, &params, 0)
-        }
-        // Playback's own steps: the shifter, then the output shift when
-        // one is set ("Fine output adjustment"), with playback's parameters.
-        PlaybackMode::PitchShift => {
-            let params = crate::audio::playback::snapshot_dsp_params(&state, None, sample_rate);
-            crate::audio::streaming_playback::apply_dsp_mode(samples, sample_rate, &params, 0)
-        }
-        PlaybackMode::ZeroCrossing => {
-            let factor = state.transform.zc_factor().get_untracked() as u32;
-            crate::dsp::zc_divide::zc_divide_with_level(
-                samples,
-                sample_rate,
-                factor,
-                false,
-                state.lowest_bat_hz_untracked(),
-                crate::dsp::zc_divide::ClickLevel::playback(state.zc_reference_untracked()),
-            )
-        }
-    }
+/// Playback's own parameters, for a spectrogram of what the playback mode
+/// makes of the recording (XForm's Xform row).
+fn display_transform_params(
+    state: AppState,
+    sample_rate: u32,
+) -> crate::audio::streaming_playback::PlaybackParams {
+    // HET is retuned to the selection's band when it has one (tile_scheduler
+    // redraws once the band is drawn).
+    let selection = (state.playback.mode().get_untracked() == PlaybackMode::Heterodyne)
+        .then(|| crate::audio::playback::effective_selection(&state))
+        .flatten();
+    let mut params = crate::audio::playback::snapshot_dsp_params(&state, selection, sample_rate);
+    // The picture is of all the comb's bands, not of the left ones.
+    params.het_comb.left_to_right = false;
+    // The samples have not been through the user's filter, so ZC uses its own.
+    params.filter_enabled = false;
+    params
 }
 
 // ── Resonator tile cache ─────────────────────────────────────────────────────

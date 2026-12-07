@@ -186,6 +186,11 @@ pub fn XformButton() -> impl IntoView {
                 PlaybackMode::ZeroCrossing => parts.push("zero-crossing".to_string()),
                 PlaybackMode::Normal => {}
             }
+            // Added to the mode with its "Pitch shift" row.
+            let mode = state.playback.mode().get();
+            if !state.transform.after().get().of(mode).pitch.is_bypass() {
+                parts.push("pitch-shift".to_string());
+            }
         }
         let boost = state.display.gain_boost().get();
         if boost.abs() >= 0.5 {

@@ -794,7 +794,7 @@ impl RightSidebarTab {
     ];
 }
 
-/// Snap policy for drags in "Fine output adjustment" (fine_output.rs).
+/// Snap policy for drags in "Fine output adjustment" (`components/fine_output/`).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum OutputSnap {
     /// Continuous — factor at 0.1 resolution, carrier at 100 Hz.
@@ -855,6 +855,24 @@ pub enum SpectrogramHandle {
     HetCenter,    // HET center freq
     HetBandUpper, // HET upper band edge
     HetBandLower, // HET lower band edge
+    /// An edge of the HET comb's bands, `index` (1 or more) bands above the
+    /// lowest edge, which is at `lowest_hz`. Dragging it changes the width of
+    /// the bands.
+    HetCombEdge { lowest_hz: f64, index: u32 },
+    /// The lowest edge of the comb's bands, or the middle of a band. Dragging
+    /// it moves all the bands. It is `above_edge_hz` above the low edge of
+    /// its band.
+    HetCombMove { above_edge_hz: f64 },
+}
+
+impl SpectrogramHandle {
+    /// A handle of the HFR band.
+    pub fn is_band_ff(self) -> bool {
+        matches!(
+            self,
+            Self::BandFfUpper | Self::BandFfLower | Self::BandFfMiddle
+        )
+    }
 }
 
 /// How the Play button initiates playback.
@@ -2583,10 +2601,14 @@ pub struct ExportState {
 pub struct TransformState {
     pub het_frequency: f64,
     pub het_cutoff: f64,
-    /// HET uses the comb with carriers every 8 kHz that covers the HFR band
-    /// (`dsp::heterodyne::SsbComb`, "Comb" in the HET panel). The carrier,
-    /// LP cutoff, count and spacing then have no effect.
+    /// HET uses the comb of bands that covers the HFR band
+    /// (`dsp::heterodyne::CombBands`, "Comb" in the HET panel), tuned by
+    /// `het_comb`. The carrier, LP cutoff, count and spacing then have no
+    /// effect.
     pub het_ssb_comb: bool,
+    /// The comb's band width, the frequencies its bands are heard at, and
+    /// whether they are spread out.
+    pub het_comb: crate::dsp::heterodyne::CombTuning,
     /// Number of carriers when `het_ssb_comb` is off: 1, or 2 to 5 for a comb
     /// whose carriers each hear both sides (|call - carrier|).
     pub het_comb_count: u32,
@@ -2598,16 +2620,19 @@ pub struct TransformState {
     pub het_interacting: bool,
     pub het_freq_auto: bool,
     pub het_cutoff_auto: bool,
-    /// Divide factor of a pitch shift applied to the HET output ("Then pitch
-    /// shift" in "Fine output adjustment"). 1 = none.
-    pub het_ps_factor: f64,
     pub te_factor: f64,
     pub te_factor_auto: bool,
     pub ps_factor: PitchFactor,
     pub ps_factor_auto: bool,
-    /// Output-side shift (Hz) applied AFTER pitch shifting in PS mode.
-    pub ps_shift_hz: f64,
+    /// Added to every frequency after pitch shifting in PS mode, in Hz.
+    /// Negative lowers.
+    pub ps_offset_hz: f64,
     pub zc_factor: f64,
+    /// The pitch shift and time expansion added to each mode.
+    pub after: crate::after_mode::AfterModes,
+    /// When true, the pitch shift added to HET is set by
+    /// `mode_button::auto_het_pitch`.
+    pub het_pitch_auto: bool,
 }
 
 /// Viewport: zoom, scroll, display frequency bounds, follow-cursor behaviour.
@@ -3409,19 +3434,21 @@ impl AppState {
                 het_frequency: 45_000.0,
                 het_cutoff: 15_000.0,
                 het_ssb_comb: false,
+                het_comb: Default::default(),
                 het_comb_count: 1,
                 het_comb_spacing: 30_000.0,
                 het_comb_auto: true,
                 het_interacting: false,
                 het_freq_auto: true,
                 het_cutoff_auto: true,
-                het_ps_factor: 1.0,
                 te_factor: 10.0,
                 te_factor_auto: true,
                 ps_factor: PitchFactor::down(10.0),
                 ps_factor_auto: true,
-                ps_shift_hz: 0.0,
+                ps_offset_hz: 0.0,
                 zc_factor: 8.0,
+                after: Default::default(),
+                het_pitch_auto: true,
             }),
             view: Store::new(ViewState {
                 zoom_level: 1.0,
@@ -4294,18 +4321,19 @@ impl AppState {
         let _ = self.playback.mode().get();
         let _ = self.transform.te_factor().get();
         let _ = self.transform.ps_factor().get();
-        let _ = self.transform.ps_shift_hz().get();
-        // BandFF lower edge affects the effective output-shift clamp for PS.
+        let _ = self.transform.ps_offset_hz().get();
+        let _ = self.transform.after().get();
+        // The band's lower edge limits how far PS can lower its output.
         let _ = self.filter.band_ff_freq_lo().get();
         let _ = self.transform.zc_factor().get();
         let _ = self.transform.het_frequency().get();
         let _ = self.transform.het_cutoff().get();
-        let _ = self.transform.het_ps_factor().get();
         let _ = self.transform.het_comb_count().get();
         let _ = self.transform.het_comb_spacing().get();
         if self.transform.het_ssb_comb().get() {
             // The comb covers the HFR band (its low edge is tracked above).
             let _ = self.filter.band_ff_freq_hi().get();
+            let _ = self.transform.het_comb().get();
         }
         let _ = self.gain.db().get();
         let _ = self.gain.auto().get();
@@ -4344,9 +4372,7 @@ impl AppState {
         let _ = self.filter.bandpass_mode().get();
         let _ = self.transform.het_frequency().get();
         let _ = self.transform.het_cutoff().get();
-        let _ = self.transform.het_ps_factor().get();
         let _ = self.transform.het_ssb_comb().get();
-        let _ = self.transform.ps_shift_hz().get();
         mode
     }
 
@@ -4813,6 +4839,8 @@ impl AppState {
             self.noise_reduce.strength().get(),
             self.transform.het_frequency().get(),
             self.transform.het_ssb_comb().get(),
+            self.transform.het_comb().get(),
+            self.transform.after().get(),
             self.viewmode.channel_view().get(),
             self.interaction.selection().get(),
             self.interaction.active_focus().get(),

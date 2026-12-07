@@ -4,7 +4,8 @@ use crate::canvas::colors::{
 };
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::dsp::filters::{harmonics_band_bounds, BandMode};
-use crate::dsp::heterodyne::{SsbBands, SSB_SPACING_HZ};
+use crate::dsp::heterodyne::CombBands;
+use crate::heard_map::HeardMap;
 use crate::state::ShieldStyle;
 use crate::state::{FftMode, ResizeHandlePosition, Selection, SpectrogramHandle};
 use web_sys::CanvasRenderingContext2d;
@@ -17,14 +18,38 @@ pub use crate::canvas::time_markers::draw_time_markers;
 pub enum FreqShiftMode {
     /// No shift annotation.
     None,
-    /// Heterodyne: show |freq - het_freq| for markers within ±15 kHz of het_freq.
-    Heterodyne(f64),
-    /// The HET comb: each of its bands is heard at 1.5 to 9.5 kHz.
-    HetComb(SsbBands),
-    /// Time expansion or pitch shift: all freqs divide by factor.
-    Divide(f64),
-    /// Shift up: all freqs multiply by factor (infrasound → audible).
-    Multiply(f64),
+    /// Heterodyne: |freq - `carrier_hz`| for markers within the LP cutoff.
+    /// `after` is what the pitch shift and time expansion added to HET
+    /// multiply it by.
+    Heterodyne { carrier_hz: f64, after: f64 },
+    /// The HET comb.
+    HetComb { bands: CombBands, after: f64 },
+    /// TE, PS and ZC: every frequency is moved by the same rule.
+    All(HeardMap),
+}
+
+impl FreqShiftMode {
+    /// Where `hz` is heard. None where it isn't, and with no shift.
+    fn heard_hz(self, hz: f64, het_cutoff: f64) -> Option<f64> {
+        match self {
+            Self::None => None,
+            Self::Heterodyne { carrier_hz, after } => {
+                let heard = (hz - carrier_hz).abs();
+                (heard <= het_cutoff).then_some(heard * after)
+            }
+            Self::HetComb { bands, after } => bands.heard_hz(hz).map(|heard| heard * after),
+            Self::All(map) => Some(map.heard(hz)),
+        }
+    }
+}
+
+/// "5 kHz", "3.1 kHz" or "800 Hz", for the frequency a label is heard at.
+fn heard_label(hz: f64) -> String {
+    if hz < 995.0 {
+        format!("{:.0} Hz", (hz / 10.0).round() * 10.0)
+    } else {
+        format!("{} kHz", (hz / 100.0).round() / 10.0)
+    }
 }
 
 /// Frequency marker hover/interaction state passed to drawing functions.
@@ -313,16 +338,10 @@ pub fn draw_freq_markers(
         let color = freq_marker_color(freq);
 
         // Determine alpha based on HET audible band
+        let heard = shift_mode.heard_hz(freq, cutoff);
         let base_alpha = match shift_mode {
-            FreqShiftMode::Heterodyne(hf) => {
-                if (freq - hf).abs() <= cutoff {
-                    0.8
-                } else {
-                    0.3
-                }
-            }
-            FreqShiftMode::HetComb(bands) => {
-                if bands.heard_hz(freq).is_some() {
+            FreqShiftMode::Heterodyne { .. } | FreqShiftMode::HetComb { .. } => {
+                if heard.is_some() {
                     0.8
                 } else {
                     0.3
@@ -406,60 +425,14 @@ pub fn draw_freq_markers(
         let label_alpha = base_alpha;
 
         // Build label with optional kHz suffix and shift info
-        let label = match shift_mode {
-            FreqShiftMode::Heterodyne(hf) => {
-                if ms.label_hover_opacity > 0.01 {
-                    let diff = (freq - hf).abs();
-                    if diff <= cutoff {
-                        let diff_khz = (diff / 1000.0).round() as u32;
-                        format!("{base_label} kHz \u{2192} {diff_khz} kHz")
-                    } else {
-                        format!("{base_label} kHz")
-                    }
-                } else {
-                    base_label.clone()
-                }
-            }
-            FreqShiftMode::HetComb(bands) if ms.label_hover_opacity > 0.01 => {
-                match bands.heard_hz(freq) {
-                    Some(heard) => {
-                        let heard_khz = (heard / 100.0).round() / 10.0;
-                        format!("{base_label} kHz \u{2192} {heard_khz} kHz")
-                    }
-                    None => format!("{base_label} kHz"),
-                }
-            }
-            FreqShiftMode::Divide(factor) if factor > 1.0 => {
-                if ms.label_hover_opacity > 0.01 {
-                    let shifted = freq / factor;
-                    let shifted_khz = shifted / 1000.0;
-                    if shifted_khz >= 1.0 {
-                        format!("{base_label} kHz \u{2192} {:.0} kHz", shifted_khz)
-                    } else {
-                        format!("{base_label} kHz \u{2192} {:.0} Hz", shifted)
-                    }
-                } else {
-                    base_label.clone()
-                }
-            }
-            FreqShiftMode::Multiply(factor) if factor > 1.0 => {
-                if ms.label_hover_opacity > 0.01 {
-                    let shifted = freq * factor;
-                    let shifted_khz = shifted / 1000.0;
-                    if shifted_khz >= 1.0 {
-                        format!("{base_label} kHz \u{2192} {:.0} kHz", shifted_khz)
-                    } else {
-                        format!("{base_label} kHz \u{2192} {:.0} Hz", shifted)
-                    }
-                } else {
-                    base_label.clone()
-                }
-            }
-            _ => {
-                // For FreqShiftMode::None, never include " kHz" here;
-                // it's drawn separately below with a smooth fade.
-                base_label.clone()
-            }
+        let label = if matches!(shift_mode, FreqShiftMode::None) || ms.label_hover_opacity <= 0.01 {
+            // For FreqShiftMode::None, never include " kHz" here;
+            // it's drawn separately below with a smooth fade.
+            base_label.clone()
+        } else if let Some(heard) = heard {
+            format!("{base_label} kHz \u{2192} {}", heard_label(heard))
+        } else {
+            format!("{base_label} kHz")
         };
 
         // kHz fade: use opacity^2 for faster visual fade
@@ -939,56 +912,109 @@ pub fn draw_band_ff_overlay(
     }
 }
 
+/// How high one of the comb's bands is drawn, in pixels.
+pub fn comb_band_px(bands: CombBands, min_freq: f64, max_freq: f64, canvas_height: f64) -> f64 {
+    bands.tuning().width_hz / (max_freq - min_freq).max(1.0) * canvas_height
+}
+
+/// Closer together than this, the edges of the comb's bands can't be told
+/// apart and are not drawn.
+pub const COMB_MIN_BAND_PX: f64 = 5.0;
+
+/// How high a band has to be drawn for its label to fit between its edges.
+/// (The bands at the back of the 3D surface are under half as high.)
+pub fn comb_label_min_px() -> f64 {
+    if crate::view_3d::drawing_marks() {
+        32.0
+    } else {
+        14.0
+    }
+}
+
 /// Draw the edges of the HET comb's bands. Where a call crosses one, the note
-/// heard jumps between 9.5 and 1.5 kHz. The bands are not tuned by hand, so
-/// there are no handles.
+/// heard jumps. `active` is the handle that the pointer is on or drags.
 pub fn draw_het_comb_overlay(
     ctx: &CanvasRenderingContext2d,
-    bands: SsbBands,
-    min_freq: f64,
-    max_freq: f64,
-    canvas_height: f64,
-    canvas_width: f64,
+    bands: CombBands,
+    (min_freq, max_freq): (f64, f64),
+    (canvas_width, canvas_height): (f64, f64),
+    active: Option<SpectrogramHandle>,
 ) {
-    let band_px = SSB_SPACING_HZ / (max_freq - min_freq).max(1.0) * canvas_height;
-    // Too close together to be told apart.
-    if band_px < 5.0 {
+    let band_px = comb_band_px(bands, min_freq, max_freq, canvas_height);
+    if band_px < COMB_MIN_BAND_PX {
         return;
     }
-    ctx.set_line_width(1.0);
+    let width = bands.tuning().width_hz;
     ctx.set_font("10px sans-serif");
     ctx.set_text_align("right");
+    let moving = matches!(active, Some(SpectrogramHandle::HetCombMove { .. }));
     let line_at = |hz: f64| {
         if hz > min_freq && hz < max_freq {
+            let lit = match active {
+                Some(SpectrogramHandle::HetCombMove { .. }) => true,
+                Some(SpectrogramHandle::HetCombEdge { lowest_hz, index }) => {
+                    (hz - lowest_hz - index as f64 * width).abs() < 1.0
+                }
+                _ => false,
+            };
             let y = freq_to_y(hz, min_freq, max_freq, canvas_height);
-            ctx.set_stroke_style_str("rgba(0, 200, 255, 0.3)");
+            ctx.set_stroke_style_str(&format!(
+                "rgba(0, 200, 255, {})",
+                if lit { 0.7 } else { 0.3 }
+            ));
+            ctx.set_line_width(if lit { 2.0 } else { 1.0 });
             ctx.begin_path();
             ctx.move_to(0.0, y);
             ctx.line_to(canvas_width, y);
             ctx.stroke();
+            draw_right_edge_handle(ctx, canvas_width, y, lit, band_px / 2.0);
         }
     };
     // A label gives both edges of its band and is drawn between them. One
     // frequency at a line would look like a carrier of the other HET overlay.
     // Every band has a label, or none has where they don't fit: with only
     // some labelled, the others look as if they are not heard.
-    // (The bands at the back of the 3D surface are under half as high.)
-    let in_3d = crate::view_3d::drawing_marks();
-    let labels_fit = band_px >= if in_3d { 32.0 } else { 14.0 };
+    let labels_fit = band_px >= comb_label_min_px();
     for (lo, hi) in bands.edges_hz() {
         line_at(lo);
         let middle = (lo + hi) / 2.0;
         if labels_fit && middle > min_freq && middle < max_freq {
             let y = freq_to_y(middle, min_freq, max_freq, canvas_height);
-            ctx.set_fill_style_str("rgba(0, 230, 255, 0.55)");
+            ctx.set_fill_style_str(if moving {
+                "rgba(0, 230, 255, 1.0)"
+            } else {
+                "rgba(0, 230, 255, 0.55)"
+            });
             let label = format!("{:.1}\u{2013}{:.1} kHz", lo / 1000.0, hi / 1000.0);
-            crate::view_3d::fill_text(ctx, &label, canvas_width - 6.0, y + 3.5);
+            crate::view_3d::fill_text(ctx, &label, canvas_width - 14.0, y + 3.5);
         }
     }
     if let Some((_, hi)) = bands.edges_hz().last() {
         line_at(hi);
     }
     ctx.set_text_align("start");
+}
+
+/// The triangle at the right edge of a line that can be dragged there, at
+/// most `max_size` pixels high either way.
+fn draw_right_edge_handle(
+    ctx: &CanvasRenderingContext2d,
+    canvas_width: f64,
+    y: f64,
+    active: bool,
+    max_size: f64,
+) {
+    let size = (if active { 10.0f64 } else { 6.0 }).min(max_size);
+    ctx.set_fill_style_str(&format!(
+        "rgba(0, 200, 255, {})",
+        if active { 0.9 } else { 0.4 }
+    ));
+    ctx.begin_path();
+    ctx.move_to(canvas_width, y - size);
+    ctx.line_to(canvas_width - size, y);
+    ctx.line_to(canvas_width, y + size);
+    ctx.close_path();
+    ctx.fill();
 }
 
 /// Draw the heterodyne frequency overlay: cyan center + band edge lines (no dimming — BandFF handles that).
@@ -1006,14 +1032,15 @@ pub fn draw_het_overlay(
     canvas_width: f64,
     hover_handle: Option<SpectrogramHandle>,
     drag_handle: Option<SpectrogramHandle>,
-    interactive: bool,
+    by_hand: bool,
 ) {
     let cutoff = het_cutoff;
     let n = comb_count.max(1);
     let spacing = comb_spacing;
 
-    // Opacity multiplier: lower when non-interactive (auto mode without hover)
-    let op = if interactive { 1.0 } else { 0.5 };
+    // Fainter while Auto sets both the carrier and the cutoff. They can be
+    // dragged then too, at the right edge, which turns their Auto off.
+    let op = if by_hand { 1.0 } else { 0.5 };
 
     let is_active = |handle: SpectrogramHandle| -> bool {
         drag_handle == Some(handle) || hover_handle == Some(handle)
@@ -1109,7 +1136,7 @@ pub fn draw_het_overlay(
         (y_band_top, SpectrogramHandle::HetBandUpper),
         (y_band_bottom, SpectrogramHandle::HetBandLower),
     ] {
-        let active = interactive && is_active(handle);
+        let active = is_active(handle);
         let alpha = (if active { 0.7 } else { 0.3 }) * op;
         let width = if active { 2.0 } else { 1.0 };
         ctx.set_stroke_style_str(&format!("rgba(0, 200, 255, {:.2})", alpha));
@@ -1119,23 +1146,12 @@ pub fn draw_het_overlay(
         ctx.line_to(canvas_width, y);
         ctx.stroke();
 
-        // Draw handle triangle at right edge (only when interactive)
-        if interactive {
-            let handle_size = if active { 10.0 } else { 6.0 };
-            let handle_alpha = if active { 0.9 } else { 0.4 };
-            ctx.set_fill_style_str(&format!("rgba(0, 200, 255, {:.2})", handle_alpha));
-            ctx.begin_path();
-            ctx.move_to(canvas_width, y - handle_size);
-            ctx.line_to(canvas_width - handle_size, y);
-            ctx.line_to(canvas_width, y + handle_size);
-            ctx.close_path();
-            ctx.fill();
-        }
+        draw_right_edge_handle(ctx, canvas_width, y, active, f64::INFINITY);
     }
 
     // Anchor centre line — same dashed cyan as the teeth, brighter/thicker
     // when hovered or dragged.
-    let center_active = interactive && is_active(SpectrogramHandle::HetCenter);
+    let center_active = is_active(SpectrogramHandle::HetCenter);
     if center_active {
         ctx.set_stroke_style_str("rgba(0, 230, 255, 1.0)");
         ctx.set_line_width(2.0);
@@ -1153,25 +1169,14 @@ pub fn draw_het_overlay(
     ctx.stroke();
     let _ = ctx.set_line_dash(&js_sys::Array::new());
 
-    // Anchor centre handle triangle (only when interactive)
-    if interactive {
-        let handle_size = if center_active { 10.0 } else { 6.0 };
-        let handle_alpha = if center_active { 0.9 } else { 0.5 };
-        ctx.set_fill_style_str(&format!("rgba(0, 230, 255, {:.2})", handle_alpha));
-        ctx.begin_path();
-        ctx.move_to(canvas_width, y_center - handle_size);
-        ctx.line_to(canvas_width - handle_size, y_center);
-        ctx.line_to(canvas_width, y_center + handle_size);
-        ctx.close_path();
-        ctx.fill();
-    }
+    draw_right_edge_handle(ctx, canvas_width, y_center, center_active, f64::INFINITY);
 
     // Anchor frequency label — same small, right-aligned style as the teeth,
     // so single- and multi-carrier HET read identically (no large left label).
     draw_label(het_freq, y_center);
 
     // LP cutoff label near band edges (show when any HET handle is active)
-    if interactive && (hover_handle.is_some() || drag_handle.is_some()) {
+    if hover_handle.is_some() || drag_handle.is_some() {
         ctx.set_fill_style_str("rgba(0, 200, 255, 0.7)");
         ctx.set_font("11px sans-serif");
         let lp_label = format!("LP ±{:.1} kHz", het_cutoff / 1000.0);

@@ -113,6 +113,19 @@ pub fn AnalysisPanel() -> impl IntoView {
                             let c = state.transform.het_cutoff().get();
                             format!("Heterodyne: {} ± {}", fmt_freq(f), fmt_freq(c))
                         }
+                        SpectrogramHandle::HetCombEdge { .. } | SpectrogramHandle::HetCombMove { .. } => {
+                            let bands = crate::components::mode_button::ssb_bands(state);
+                            bands
+                                .and_then(|bands| {
+                                    let (lowest, _) = bands.edges_hz().next()?;
+                                    Some(format!(
+                                        "Band width {}, lowest band starts at {}",
+                                        fmt_freq(bands.tuning().width_hz),
+                                        fmt_freq(lowest),
+                                    ))
+                                })
+                                .unwrap_or_default()
+                        }
                     };
                     return view! {
                         <span style="color: #888">{msg}</span>

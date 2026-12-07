@@ -990,7 +990,10 @@ pub fn ZcDotChart() -> impl IntoView {
             // edge the labels show with their unit and the ZC playback
             // frequency, as the spectrogram's left edge does.
             if in_label {
-                let shift_mode = FreqShiftMode::Divide(state.transform.zc_factor().get());
+                let shift_mode = FreqShiftMode::All(crate::heard_map::heard_map(
+                    state,
+                    crate::state::PlaybackMode::ZeroCrossing,
+                ));
                 let (adl, adh) = match (axis_drag_start, axis_drag_current) {
                     (Some(a), Some(b)) => (Some(a.min(b)), Some(a.max(b))),
                     _ => (None, None),
