@@ -4,7 +4,7 @@
 //! WAV files.
 //!
 //! In the browser the `.bin` file has to be picked or dropped with the audio
-//! files: a web page cannot read other files. In the
+//! files, or in their folder: a web page cannot read other files. In the
 //! desktop app the `.bin` file beside an audio file is read from disk
 //! ([`read_x8_project_beside`]). An Android file picker gives no path, so
 //! there it works as in the browser.
@@ -17,7 +17,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::audio::x8_project::{parse_x8_project, X8Project, X8_PROJECT_LEN};
 use std::collections::HashMap;
-use web_sys::{DataTransfer, File};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    DataTransfer, File, FileSystemDirectoryEntry, FileSystemDirectoryReader, FileSystemEntry,
+    FileSystemFileEntry,
+};
 
 /// File name extensions of the audio files Oversample opens.
 const AUDIO_EXTENSIONS: [&str; 8] = ["wav", "w4v", "flac", "mp3", "ogg", "m4a", "m4b", "zc"];
@@ -75,6 +80,10 @@ pub(super) enum OpenedFrom {
     /// Files dropped on the list, or the desktop app's file dialog: errors
     /// are shown.
     Files,
+    /// The files in a dropped folder: errors are shown, and a `.bin` file
+    /// that is not an X8 project file is skipped like the folder's other
+    /// files.
+    Folder,
 }
 
 /// The file name's extension in lower case.
@@ -82,6 +91,10 @@ fn extension(name: &str) -> String {
     name.rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default()
+}
+
+fn is_audio_name(name: &str) -> bool {
+    !name.starts_with('.') && AUDIO_EXTENSIONS.contains(&extension(name).as_str())
 }
 
 /// A path's folder, with its last separator, and file name.
@@ -114,7 +127,7 @@ pub(super) fn open_files(state: AppState, sources: Vec<Source>, from: OpenedFrom
             if let Some(project) = bin.read_x8_project().await {
                 let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
                 projects.insert(stem.to_string(), project);
-            } else {
+            } else if from != OpenedFrom::Folder {
                 // Not an X8 project file: reported like any other file that
                 // is not audio.
                 let load_id = state.loading_start(&name);
@@ -222,22 +235,85 @@ pub(super) fn read_x8_project_beside(state: AppState, file_id: u64, path: &str) 
     });
 }
 
-/// Open the files that were dropped on the file list.
+/// Open what was dropped on the file list: files, and the audio files in each
+/// dropped folder. Call it in the drop event, while the browser still gives
+/// access to the dropped items.
 pub(super) fn open_dropped(state: AppState, dropped: &DataTransfer) {
-    let Some(files) = dropped.files() else {
-        return;
+    let items = dropped.items();
+    let mut files = Vec::new();
+    for item in (0..items.length()).filter_map(|i| items.get(i)) {
+        match item.webkit_get_as_entry() {
+            Ok(Some(entry)) if entry.is_directory() => {
+                spawn_local(open_folder(state, entry));
+            }
+            _ => files.extend(item.get_as_file().ok().flatten().map(Source::Web)),
+        }
+    }
+    log::info!("Drop: {} file(s)", files.len());
+    open_files(state, files, OpenedFrom::Files);
+}
+
+/// Open the audio files in a dropped folder, with the X8 project files there.
+/// Files in its subfolders are not opened.
+async fn open_folder(state: AppState, folder: FileSystemEntry) {
+    let name = folder.name();
+    let mut files = match files_in(folder.unchecked_into()).await {
+        Ok(files) => files,
+        Err(e) => {
+            log::error!("Failed to read the folder {name}: {e:?}");
+            state.show_error_toast(format!("Couldn't read the folder \"{name}\"."));
+            return;
+        }
     };
-    log::info!("Drop: {} file(s)", files.length());
-    let sources = (0..files.length())
-        .filter_map(|i| files.get(i))
-        .map(Source::Web)
-        .collect();
-    open_files(state, sources, OpenedFrom::Files);
+    files.retain(|f| is_audio_name(&f.name()) || extension(&f.name()) == "bin");
+    if !files.iter().any(|f| is_audio_name(&f.name())) {
+        state.show_error_toast(format!(
+            "No audio files directly in the folder \"{name}\". Subfolders are not searched."
+        ));
+        return;
+    }
+    files.sort_by_key(|f| f.name());
+    open_files(
+        state,
+        files.into_iter().map(Source::Web).collect(),
+        OpenedFrom::Folder,
+    );
+}
+
+async fn files_in(folder: FileSystemDirectoryEntry) -> Result<Vec<File>, JsValue> {
+    let reader: FileSystemDirectoryReader = folder.create_reader();
+    let mut files = Vec::new();
+    // Each call gives some of the entries (100 in Chrome), and the last call
+    // gives none.
+    loop {
+        let entries = JsFuture::from(js_sys::Promise::new(&mut |resolve, reject| {
+            if let Err(e) = reader.read_entries_with_callback_and_callback(&resolve, &reject) {
+                let _ = reject.call1(&JsValue::NULL, &e);
+            }
+        }))
+        .await?;
+        let entries: js_sys::Array = entries.unchecked_into();
+        if entries.length() == 0 {
+            return Ok(files);
+        }
+        for entry in entries.iter() {
+            let entry: FileSystemEntry = entry.unchecked_into();
+            if !entry.is_file() {
+                continue;
+            }
+            let entry: FileSystemFileEntry = entry.unchecked_into();
+            let file = JsFuture::from(js_sys::Promise::new(&mut |resolve, reject| {
+                entry.file_with_callback_and_callback(&resolve, &reject);
+            }))
+            .await?;
+            files.push(file.unchecked_into());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{accept_list, extension, split_path};
+    use super::{accept_list, extension, is_audio_name, split_path};
 
     #[test]
     fn the_picker_offers_audio_and_project_files() {
@@ -251,6 +327,9 @@ mod tests {
     fn names_and_paths() {
         assert_eq!(extension("TASCAM_0001.BIN"), "bin");
         assert_eq!(extension("README"), "");
+        assert!(is_audio_name("261207_0179_3.WAV"));
+        assert!(!is_audio_name("._261207_0179_3.wav"));
+        assert!(!is_audio_name("261207_0179.bin"));
         assert_eq!(split_path("/card/SOUND/a.wav"), ("/card/SOUND/", "a.wav"));
         assert_eq!(split_path("E:\\SOUND\\a.wav"), ("E:\\SOUND\\", "a.wav"));
         assert_eq!(split_path("a.wav"), ("", "a.wav"));

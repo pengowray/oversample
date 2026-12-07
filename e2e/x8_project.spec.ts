@@ -52,7 +52,7 @@ async function pick(page: Page, files: Files) {
     );
 }
 
-/** Drops files that are on this computer's disk. */
+/** Drops files or folders that are on this computer's disk. */
 async function dropPaths(page: Page, paths: string[]) {
   const box = (await page.locator(".drop-zone").boundingBox())!;
   const cdp = await page.context().newCDPSession(page);
@@ -147,6 +147,47 @@ test.describe("in the browser", () => {
         "Couldn't open 261207_0179.bin: X8 project files contain no audio. Open it together with the take's audio files.",
       ),
     ).toBeVisible();
+  });
+
+  test("a dropped folder opens with its project files, and other files in it are skipped", async ({ page }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-x8-"));
+    try {
+      const card = path.join(dir, "SOUND");
+      fs.mkdirSync(path.join(card, "FOLDER_0001"), { recursive: true });
+      for (const [name, bytes] of Object.entries<Buffer | string>({
+        "261207_0180.bin": POCKET_STUDIO,
+        "261207_0180_1-2.wav": wav(),
+        "261207_0180_MIX.wav": wav(),
+        "261207_0190.bin": JUNK,
+        "261207_0190_3.wav": wav(),
+        "notes.txt": "pond",
+        "FOLDER_0001/261207_0200_3.wav": wav(),
+      })) {
+        fs.writeFileSync(path.join(card, name), bytes);
+      }
+      await dropPaths(page, [card]);
+      await expect(opened(page)).toHaveCount(3, { timeout: 30_000 });
+      await showInfoOf(page, "261207_0180_1-2.wav");
+      expect(await shown(page)).toEqual({
+        rows: [
+          "Recording app: POCKET STUDIO",
+          "MS DECODE: OFF",
+          "AUTO PUNCH IN: 1.008s",
+          "AUTO PUNCH OUT: 2.016s",
+        ],
+        tracks: ["1 | 90 | L20", "2 | 90 | R20"],
+      });
+      await showInfoOf(page, "261207_0190_3.wav");
+      await expect(section(page)).toHaveCount(0);
+      await expect(toast(page, /Couldn't open/)).toHaveCount(0);
+
+      await dropPaths(page, [dir]);
+      await expect(
+        toast(page, `No audio files directly in the folder "${path.basename(dir)}". Subfolders are not searched.`),
+      ).toBeVisible();
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
   });
 
   test("dropped files: a project file is matched, and another .bin file is an unknown format", async ({ page }) => {
