@@ -17,6 +17,7 @@
 use crate::components::layer_panel::toggle_panel;
 use crate::components::fine_output::FineOutputSection;
 use crate::components::popup::{Align, PopupPanel, Side};
+use crate::dsp::heterodyne::SsbBands;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -44,6 +45,26 @@ fn hfr_band(state: AppState) -> Option<(f64, f64)> {
     (hi > lo).then_some((lo, hi))
 }
 
+/// The highest LP cutoff Auto sets. One carrier then hears a band twice as
+/// wide, 30 kHz, and Auto uses the comb for anything wider.
+const AUTO_CUTOFF_MAX_HZ: f64 = 15_000.0;
+
+/// The bands of the HET comb for the HFR band and the open recording. None
+/// when HET uses carriers picked by hand, or the comb can't play the HFR band
+/// and one carrier is used (see `HetTuning::new`). Tracks the settings and the
+/// open recording.
+pub(crate) fn ssb_bands(state: AppState) -> Option<SsbBands> {
+    let (lo, hi) = crate::audio::streaming_playback::ssb_comb_band(
+        state.transform.het_ssb_comb().get(),
+        state.filter.band_ff_freq_lo().get(),
+        state.filter.band_ff_freq_hi().get(),
+    )?;
+    state.library.current_index().track();
+    state.mic.sample_rate().track();
+    let nyquist = crate::components::hfr_switch::nyquist_for_current(state);
+    SsbBands::covering(lo, hi, (nyquist * 2.0).round() as u32)
+}
+
 /// Set every setting whose Auto is on from the band `lo` to `hi` (Hz), or
 /// only the setting `only`. A setting is written only when its value
 /// changes, because each write restarts playback and redraws the XForm
@@ -57,7 +78,7 @@ fn apply_auto_values(state: AppState, lo: f64, hi: f64, only: Option<AutoSetting
     let freeze = || crate::components::fine_output::freeze_spectrogram(&state);
     // Auto LP cutoff: half the focus band, capped. Computed first so the
     // carrier anchor below can sit one cutoff above the band's low edge.
-    let auto_cutoff = ((hi - lo) / 2.0).min(15_000.0);
+    let auto_cutoff = ((hi - lo) / 2.0).min(AUTO_CUTOFF_MAX_HZ);
     if wanted(AutoSetting::HetCutoff)
         && t.het_cutoff_auto().get_untracked()
         && t.het_cutoff().get_untracked() != auto_cutoff
@@ -385,6 +406,12 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
         let cutoff = cutoff.max(1_000.0);
         let spacing = (cutoff * 2.0).max(5_000.0);
         let count = ((band_ff_bandwidth / spacing).ceil() as u32).clamp(1, 5);
+        // By the band alone, not the LP cutoff: dragging the cutoff would
+        // otherwise switch to the comb, which has no cutoff to drag.
+        let comb = band_ff_bandwidth > 2.0 * AUTO_CUTOFF_MAX_HZ;
+        if state.transform.het_ssb_comb().get_untracked() != comb {
+            state.transform.het_ssb_comb().set(comb);
+        }
         if (state.transform.het_comb_spacing().get_untracked() - spacing).abs() > 0.5 {
             state.transform.het_comb_spacing().set(spacing);
         }
@@ -904,6 +931,7 @@ fn ModeSettingsBody() -> impl IntoView {
             }
         }
     }
+    let comb_in_use = Memo::new(move |_| ssb_bands(state).is_some());
     let clear_output_highlight = move |_: web_sys::MouseEvent| {
         state.viewmode.output_freq_highlight().set(None);
     };
@@ -930,47 +958,70 @@ fn ModeSettingsBody() -> impl IntoView {
                 match mode {
                     PlaybackMode::Heterodyne => view! {
                         <div class="layer-panel-title">"Heterodyne"</div>
-                        <div class="layer-panel-slider-row het-text-row"
-                            on:mouseenter=move |_| {
-                                state.transform.het_interacting().set(true);
-                                state.interaction.spec_hover_handle().set(Some(SpectrogramHandle::HetBandUpper));
-                            }
-                            on:mouseleave=move |_| {
-                                state.transform.het_interacting().set(false);
-                                state.interaction.spec_hover_handle().set(None);
-                            }
-                        >
-                            <label title="Low-pass cutoff (kHz) applied to each carrier — controls how wide a band around the carrier you hear. Drag the cyan band edges on the spectrogram to adjust.">"LP cutoff"</label>
-                            <span class="het-value">{move || format!("{:.1} kHz", state.transform.het_cutoff().get() / 1000.0)}</span>
-                            <button class=move || if state.transform.het_cutoff_auto().get() { "auto-toggle on" } else { "auto-toggle" }
-                                on:click=move |_| toggle_auto(state, AutoSetting::HetCutoff)
-                                title="Auto: set the LP cutoff from the HFR band"
-                            >"Auto"</button>
-                        </div>
-                        <div class="layer-panel-slider-row">
-                            <label title="Number of heterodyne carriers — 1 is classic; more carriers tile upward from the low edge to cover a wider band.">"Carriers"</label>
-                            {(1u32..=5).map(|n| {
-                                view! {
-                                    <button class=move || {
-                                        let auto = state.transform.het_comb_auto().get();
-                                        let sel = !auto && state.transform.het_comb_count().get() == n;
-                                        if sel { "factor-preset sel" }
-                                        else if auto && state.transform.het_comb_count().get() == n { "factor-preset auto-derived" }
-                                        else { "factor-preset" }
+                        // First, so that the buttons stay in place when the
+                        // rows below come and go.
+                        <div class="layer-panel-slider-row het-carriers-row">
+                            <label title="Carriers: the frequencies the heterodyne is tuned to. More carriers cover more of the HFR band.">"Carriers"</label>
+                            <div class="het-carriers">
+                                {(1u32..=5).map(|n| {
+                                    let picked = move || {
+                                        !state.transform.het_ssb_comb().get()
+                                            && state.transform.het_comb_count().get() == n
+                                    };
+                                    view! {
+                                        <button
+                                            class=move || preset_class(picked(), state.transform.het_comb_auto().get())
+                                            on:click=move |_| {
+                                                state.transform.het_comb_auto().set(false);
+                                                state.transform.het_ssb_comb().set(false);
+                                                state.transform.het_comb_count().set(n);
+                                            }
+                                            title=if n == 1 {
+                                                "1 carrier, like a heterodyne bat detector. Calls further from the carrier than the LP cutoff are not heard.".to_string()
+                                            } else {
+                                                format!("{n} carriers, evenly spaced. Calls at a carrier's frequency or midway between two carriers can be hard to hear.")
+                                            }
+                                        >{n.to_string()}</button>
                                     }
-                                        on:click=move |_| {
-                                            state.transform.het_comb_auto().set(false);
-                                            state.transform.het_comb_count().set(n);
-                                        }
-                                    >{n.to_string()}</button>
-                                }
-                            }).collect::<Vec<_>>()}
+                                }).collect::<Vec<_>>()}
+                                <button
+                                    class=move || preset_class(
+                                        state.transform.het_ssb_comb().get(),
+                                        state.transform.het_comb_auto().get(),
+                                    )
+                                    on:click=move |_| {
+                                        state.transform.het_comb_auto().set(false);
+                                        state.transform.het_ssb_comb().set(true);
+                                    }
+                                    title="Calls anywhere in the HFR band are heard at 1.5 to 9.5 kHz, without tuning. A sweeping call jumps in pitch every 8 kHz."
+                                >"Comb"</button>
+                            </div>
                             <button class=move || if state.transform.het_comb_auto().get() { "auto-toggle on" } else { "auto-toggle" }
                                 on:click=move |_| state.transform.het_comb_auto().update(|v| *v = !*v)
-                                title="Auto-fit carrier count + spacing to the focus range"
+                                title="Auto: set Carriers from the HFR band. Uses Comb if the HFR band is more than 30 kHz wide, otherwise usually 1 carrier."
                             >"Auto"</button>
                         </div>
-                        <Show when=move || { state.transform.het_comb_count().get() > 1 }>
+                        // The comb has a fixed cutoff and spacing.
+                        <Show when=move || !comb_in_use.get()>
+                            <div class="layer-panel-slider-row het-text-row"
+                                on:mouseenter=move |_| {
+                                    state.transform.het_interacting().set(true);
+                                    state.interaction.spec_hover_handle().set(Some(SpectrogramHandle::HetBandUpper));
+                                }
+                                on:mouseleave=move |_| {
+                                    state.transform.het_interacting().set(false);
+                                    state.interaction.spec_hover_handle().set(None);
+                                }
+                            >
+                                <label title="Low-pass cutoff (kHz) applied to each carrier — controls how wide a band around the carrier you hear. Drag the cyan band edges on the spectrogram to adjust.">"LP cutoff"</label>
+                                <span class="het-value">{move || format!("{:.1} kHz", state.transform.het_cutoff().get() / 1000.0)}</span>
+                                <button class=move || if state.transform.het_cutoff_auto().get() { "auto-toggle on" } else { "auto-toggle" }
+                                    on:click=move |_| toggle_auto(state, AutoSetting::HetCutoff)
+                                    title="Auto: set the LP cutoff from the HFR band"
+                                >"Auto"</button>
+                            </div>
+                        </Show>
+                        <Show when=move || { !state.transform.het_ssb_comb().get() && state.transform.het_comb_count().get() > 1 }>
                             <div class="layer-panel-slider-row het-text-row">
                                 <label title="Spacing between adjacent carriers (Hz).">"Spacing"</label>
                                 <span class="het-value">{move || format!("{:.0} kHz", state.transform.het_comb_spacing().get() / 1000.0)}</span>

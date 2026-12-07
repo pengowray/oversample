@@ -441,6 +441,7 @@ pub fn Spectrogram() -> impl IntoView {
             let het_cutoff = state.transform.het_cutoff().get();
             let het_comb_count = state.transform.het_comb_count().get();
             let het_comb_spacing = state.transform.het_comb_spacing().get();
+            let ssb_bands = crate::components::mode_button::ssb_bands(state);
             let te_factor = state.transform.te_factor().get();
             let ps_factor = state.transform.ps_factor().get();
             let playback_mode = state.playback.mode().get();
@@ -1140,7 +1141,7 @@ pub fn Spectrogram() -> impl IntoView {
             if base_drawn && !clean_view {
                 let show_het = het_interacting || playback_mode == PlaybackMode::Heterodyne;
                 let shift_mode = if show_het {
-                    FreqShiftMode::Heterodyne(het_freq)
+                    ssb_bands.map_or(FreqShiftMode::Heterodyne(het_freq), FreqShiftMode::HetComb)
                 } else {
                     match playback_mode {
                         PlaybackMode::TimeExpansion if te_factor > 1.0 => {
@@ -1498,7 +1499,16 @@ pub fn Spectrogram() -> impl IntoView {
                 }
 
                 // HET overlay (cyan lines on top, no dimming) — skip in xform view
-                if show_het && !xform_on {
+                if let (true, false, Some(bands)) = (show_het, xform_on, ssb_bands) {
+                    spectrogram_renderer::draw_het_comb_overlay(
+                        &ctx,
+                        bands,
+                        min_freq,
+                        max_freq,
+                        display_h as f64,
+                        display_w as f64,
+                    );
+                } else if show_het && !xform_on {
                     let het_interactive = !het_freq_auto || !het_cutoff_auto;
                     spectrogram_renderer::draw_het_overlay(
                         &ctx,

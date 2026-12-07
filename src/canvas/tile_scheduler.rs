@@ -378,6 +378,9 @@ pub fn setup_cache_clearing_effects(state: AppState) {
     // The lowest bat frequency alone, so changing other call-detection
     // settings doesn't clear tiles.
     let lowest_bat_hz = Memo::new(move |_| state.lowest_bat_hz());
+    // The HET comb's bands, which change only when an edge of the HFR band
+    // crosses into another one, not on every step of a drag.
+    let ssb_bands = Memo::new(move |_| crate::components::mode_button::ssb_bands(state));
 
     // Clear magnitude tiles when display transform/decimation toggles
     {
@@ -390,6 +393,7 @@ pub fn setup_cache_clearing_effects(state: AppState) {
             let _het_cut = state.transform.het_cutoff().get();
             let _het_comb = state.transform.het_comb_count().get();
             let _het_spacing = state.transform.het_comb_spacing().get();
+            let _het_bands = ssb_bands.get();
             let _het_ps = state.transform.het_ps_factor().get();
             let _te = state.transform.te_factor().get();
             let _ps = state.transform.ps_factor().get();

@@ -94,11 +94,15 @@ test("a drag shows the XForm view and leaves it afterwards", async ({ page }) =>
   await expect(xform).toHaveAttribute("aria-checked", "false", { timeout: 5_000 });
 });
 
+/** Picks a number of HET carriers, or Comb. */
+const pickCarriers = (page: Page, name: string) =>
+  page.locator(".het-carriers").getByRole("button", { name, exact: true }).click();
+
 test("HET draws one band per carrier and the handle sets the LP cutoff", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "HET");
-  const carriers = await page.locator(".layer-panel .factor-preset.auto-derived, .layer-panel .factor-preset.sel").first().textContent();
-  await expect(page.locator(".fine-out-svg text.fine-out-in")).toHaveCount(Number(carriers));
+  await pickCarriers(page, "3");
+  await expect(page.locator(".fine-out-svg text.fine-out-in")).toHaveCount(3);
   const cutoff = page.locator(".het-value").first();
   const before = await cutoff.textContent();
   const drag = await dragHandle(page, 0, 30);
@@ -109,6 +113,7 @@ test("HET draws one band per carrier and the handle sets the LP cutoff", async (
 test("HET: Then pitch shift halves what is heard and leaves the LP cutoff", async ({ page }, testInfo) => {
   await openSweep(page);
   await openSection(page, "HET");
+  await pickCarriers(page, "5");
   const heard = page.locator(".fine-out-value").first();
   const cutoff = page.locator(".het-value").first();
   await expect(heard).toHaveText(/^15\.0\skHz$/);

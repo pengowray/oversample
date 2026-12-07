@@ -4,6 +4,7 @@ use crate::canvas::colors::{
 };
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::dsp::filters::{harmonics_band_bounds, BandMode};
+use crate::dsp::heterodyne::{SsbBands, SSB_SPACING_HZ};
 use crate::state::ShieldStyle;
 use crate::state::{FftMode, ResizeHandlePosition, Selection, SpectrogramHandle};
 use web_sys::CanvasRenderingContext2d;
@@ -18,6 +19,8 @@ pub enum FreqShiftMode {
     None,
     /// Heterodyne: show |freq - het_freq| for markers within ±15 kHz of het_freq.
     Heterodyne(f64),
+    /// The HET comb: each of its bands is heard at 1.5 to 9.5 kHz.
+    HetComb(SsbBands),
     /// Time expansion or pitch shift: all freqs divide by factor.
     Divide(f64),
     /// Shift up: all freqs multiply by factor (infrasound → audible).
@@ -318,6 +321,13 @@ pub fn draw_freq_markers(
                     0.3
                 }
             }
+            FreqShiftMode::HetComb(bands) => {
+                if bands.heard_hz(freq).is_some() {
+                    0.8
+                } else {
+                    0.3
+                }
+            }
             _ => 0.7,
         };
 
@@ -408,6 +418,15 @@ pub fn draw_freq_markers(
                     }
                 } else {
                     base_label.clone()
+                }
+            }
+            FreqShiftMode::HetComb(bands) if ms.label_hover_opacity > 0.01 => {
+                match bands.heard_hz(freq) {
+                    Some(heard) => {
+                        let heard_khz = (heard / 100.0).round() / 10.0;
+                        format!("{base_label} kHz \u{2192} {heard_khz} kHz")
+                    }
+                    None => format!("{base_label} kHz"),
                 }
             }
             FreqShiftMode::Divide(factor) if factor > 1.0 => {
@@ -918,6 +937,50 @@ pub fn draw_band_ff_overlay(
 
         ctx.set_text_baseline("alphabetic");
     }
+}
+
+/// Draw the edges of the HET comb's bands. Where a call crosses one, the note
+/// heard jumps between 9.5 and 1.5 kHz. The bands are not tuned by hand, so
+/// there are no handles.
+pub fn draw_het_comb_overlay(
+    ctx: &CanvasRenderingContext2d,
+    bands: SsbBands,
+    min_freq: f64,
+    max_freq: f64,
+    canvas_height: f64,
+    canvas_width: f64,
+) {
+    let band_px = SSB_SPACING_HZ / (max_freq - min_freq).max(1.0) * canvas_height;
+    // Too close together to be told apart.
+    if band_px < 5.0 {
+        return;
+    }
+    ctx.set_line_width(1.0);
+    ctx.set_font("10px sans-serif");
+    ctx.set_text_align("right");
+    // Each label is at least 30 px above the one before it.
+    let label_every = (30.0 / band_px).ceil() as usize;
+    let edges = bands.edges_hz().map(|(lo, _)| lo);
+    for (i, hz) in edges
+        .chain(bands.edges_hz().last().map(|(_, hi)| hi))
+        .enumerate()
+    {
+        if hz <= min_freq || hz >= max_freq {
+            continue;
+        }
+        let y = freq_to_y(hz, min_freq, max_freq, canvas_height);
+        ctx.set_stroke_style_str("rgba(0, 200, 255, 0.3)");
+        ctx.begin_path();
+        ctx.move_to(0.0, y);
+        ctx.line_to(canvas_width, y);
+        ctx.stroke();
+        if i % label_every == 0 {
+            ctx.set_fill_style_str("rgba(0, 230, 255, 0.55)");
+            let label = format!("{:.1} kHz", hz / 1000.0);
+            let _ = ctx.fill_text(&label, canvas_width - 6.0, y - 3.0);
+        }
+    }
+    ctx.set_text_align("start");
 }
 
 /// Draw the heterodyne frequency overlay: cyan center + band edge lines (no dimming — BandFF handles that).

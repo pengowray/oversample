@@ -1,0 +1,158 @@
+import { test, expect, type Page } from "@playwright/test";
+
+/**
+ * The HET comb: carriers every 8 kHz, each with only the calls 1.5 to 9.5 kHz
+ * above it, so every call in the HFR band is heard at 1.5 to 9.5 kHz. Auto
+ * uses it when the HFR band is wider than 30 kHz. The older comb (2 to 5
+ * carriers, hearing both sides of each) is still there.
+ */
+
+test.use({
+  viewport: { width: 1440, height: 900 },
+  launchOptions: { args: ["--autoplay-policy=no-user-gesture-required"] },
+});
+
+const RATE = 192_000;
+
+/** Mono 16-bit WAV of one tone, 2 s, so playback has several chunks. */
+function toneWav(hz: number): Buffer {
+  const n = RATE * 2;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(RATE, 24);
+  b.writeUInt32LE(RATE * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) {
+    b.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / RATE) * 8000), 44 + i * 2);
+  }
+  return b;
+}
+
+/** Keeps the samples of every buffer the app plays, as [rate, samples]. */
+function installAudioTap() {
+  const played: [number, number[]][] = [];
+  (window as any).__played = played;
+  const start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (...args: any[]) {
+    if (this.buffer) played.push([this.buffer.sampleRate, [...this.buffer.getChannelData(0)]]);
+    return start.apply(this, args as any);
+  };
+}
+
+async function openTone(page: Page, hz: number) {
+  await page.addInitScript(installAudioTap);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: "tone.wav",
+    mimeType: "audio/wav",
+    buffer: toneWav(hz),
+  });
+  await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
+  // The first click selects HET and turns HFR on, the second opens its panel.
+  const het = page.locator(".mode-radio-btn", { hasText: "HET" }).first();
+  await het.click();
+  await het.click();
+  await expect(page.locator(".het-carriers")).toBeVisible();
+}
+
+const carriers = (page: Page, name: string) =>
+  page.locator(".het-carriers").getByRole("button", { name, exact: true });
+const row = (page: Page, label: string) =>
+  page.locator(".layer-panel .layer-panel-slider-row").filter({ hasText: label });
+
+/** Plays and returns the pitch and peak level of the second buffer played. */
+async function heard(page: Page): Promise<{ hz: number; peak: number }> {
+  await page.evaluate(() => ((window as any).__played.length = 0));
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => (window as any).__played.length >= 2);
+  const result = await page.evaluate(() => {
+    const [rate, x] = (window as any).__played[1] as [number, number[]];
+    let peak = 0;
+    let crossings = 0;
+    for (let i = 1; i < x.length; i++) {
+      peak = Math.max(peak, Math.abs(x[i]));
+      if (x[i - 1] < 0 !== x[i] < 0) crossings++;
+    }
+    return { hz: (crossings / 2) * (rate / x.length), peak };
+  });
+  await page.keyboard.press("Space");
+  return result;
+}
+
+test("Auto uses the comb for a wide band, without the settings it ignores", async ({ page }) => {
+  await openTone(page, 61_000);
+  const auto = row(page, "Carriers").getByRole("button", { name: "Auto" });
+  await expect(carriers(page, "Comb")).toHaveClass(/auto-derived/);
+  await expect(row(page, "LP cutoff")).toHaveCount(0);
+  await expect(row(page, "Spacing")).toHaveCount(0);
+
+  await carriers(page, "3").click();
+  await expect(carriers(page, "3")).toHaveClass(/sel/);
+  await expect(carriers(page, "Comb")).toHaveClass("factor-preset");
+  await expect(row(page, "LP cutoff")).toBeVisible();
+  await expect(row(page, "Spacing")).toBeVisible();
+  await carriers(page, "1").click();
+  await expect(row(page, "LP cutoff")).toBeVisible();
+  await expect(row(page, "Spacing")).toHaveCount(0);
+
+  await carriers(page, "Comb").click();
+  await expect(carriers(page, "Comb")).toHaveClass(/sel/);
+  await expect(auto).not.toHaveClass(/on/);
+  await expect(row(page, "LP cutoff")).toHaveCount(0);
+
+  await carriers(page, "1").click();
+  await auto.click();
+  await expect(carriers(page, "Comb")).toHaveClass(/auto-derived/);
+});
+
+test("a call at a carrier of the old comb is heard at 6 kHz", async ({ page }) => {
+  // With the HFR band at 16-96 kHz, 3 carriers are at 31, 61 and 91 kHz.
+  await openTone(page, 61_000);
+  const comb = await heard(page);
+  expect(comb.hz).toBeGreaterThan(5_900);
+  expect(comb.hz).toBeLessThan(6_100);
+  expect(comb.peak).toBeGreaterThan(0.1);
+
+  await page.locator(".mode-radio-btn", { hasText: "HET" }).first().click();
+  await carriers(page, "3").click();
+  const old = await heard(page);
+  expect(old.hz).toBeLessThan(100);
+});
+
+test("Fine output adjustment shows the comb's range and has no carrier or snap", async ({
+  page,
+}) => {
+  await openTone(page, 61_000);
+  const head = page.locator(".fine-out-head");
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  await expect(page.locator(".fine-out-value")).toHaveText([/^9\.5\skHz$/, /^1\.5\skHz$/]);
+  // 16.5 to 96.5 kHz in steps of 8 kHz.
+  await expect(page.locator(".fine-out-comb-band")).toHaveCount(10);
+  await expect(page.locator(".fine-out-row", { hasText: "Carriers" })).toHaveText(
+    /^Carriers15–87\skHz, 8\skHz apart$/,
+  );
+  await expect(page.locator(".fine-out-num")).toHaveCount(0);
+  await expect(page.locator(".fine-out-snap")).toHaveCount(0);
+
+  const reset = page.getByRole("button", { name: "Reset", exact: true });
+  await expect(reset).toBeDisabled();
+  await page.locator("#fine-out-het-ps").fill("2");
+  await expect(page.locator(".fine-out-value")).toHaveText([/^4\.8\skHz$/, /^750\sHz$/]);
+  await reset.click();
+  await expect(page.locator(".fine-out-value")).toHaveText([/^9\.5\skHz$/, /^1\.5\skHz$/]);
+
+  // Picking carriers brings their settings back.
+  await carriers(page, "3").click();
+  await expect(page.locator(".fine-out-num")).toBeVisible();
+  await expect(page.locator(".fine-out-snap")).toBeVisible();
+});

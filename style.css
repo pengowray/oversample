@@ -6912,6 +6912,20 @@ a.open-link-btn {
     color: #0cf;
 }
 
+/* Carriers 1 to 5 and Comb, in the HET panel. */
+.het-carriers {
+    display: flex;
+    flex: 1;
+    gap: 4px;
+}
+.het-carriers .factor-preset {
+    min-width: 14px; /* 24px with the padding */
+}
+.het-carriers .factor-preset:last-child {
+    flex-grow: 2;
+    min-width: max-content;
+}
+
 /* Frequency summary (Input/Output display) */
 .freq-summary {
     padding: 2px 10px 4px;
@@ -13134,6 +13148,25 @@ body.hfr-nudge-on .hfr-switch {
         display: inline-flex;
         align-items: center;
         justify-content: center;
+    }
+    /* The Carriers buttons and Auto don't fit beside the label on a phone, so
+       the buttons have their own line below. */
+    .het-carriers-row {
+        flex-wrap: wrap;
+    }
+    .het-carriers {
+        order: 1;
+        flex-basis: 100%;
+        gap: 6px;
+    }
+    .het-carriers .factor-preset {
+        min-width: 36px;
+    }
+    .het-carriers .factor-preset:last-child {
+        flex-grow: 1.4;
+    }
+    .het-carriers-row .auto-toggle {
+        margin-left: 0;
     }
     .factor-presets {
         gap: 6px;

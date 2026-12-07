@@ -12,6 +12,8 @@
 //   PS       heard = recording ÷ factor − shift   (`ps_shift_hz`)
 //   HET      heard = |recording − carrier|, low-passed at the LP cutoff. With
 //            several carriers every carrier's band lands on 0 to the cutoff.
+//            The comb ("Comb") has no settings here: every 8 kHz of the
+//            recording is heard at 1.5 to 9.5 kHz.
 //            "Then pitch shift" (`het_ps_factor`) divides that output again.
 //
 // A drag does not write the playback settings on every pointer move. The
@@ -23,7 +25,10 @@
 use crate::audio::streaming_playback::{het_carriers_for, selection_freq_band};
 use crate::components::hfr_switch::nyquist_for_current;
 use crate::components::icons::Icon;
-use crate::components::mode_button::{format_factor_value, toggle_auto, turn_auto_on, AutoSetting};
+use crate::components::mode_button::{
+    format_factor_value, ssb_bands, toggle_auto, turn_auto_on, AutoSetting,
+};
+use crate::dsp::heterodyne::{SsbBands, SSB_HEARD_HZ, SSB_SPACING_HZ};
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OutputSnap, PlaybackMode};
@@ -772,6 +777,9 @@ fn footer_row(
 pub fn FineOutputSection(mode: PlaybackMode) -> impl IntoView {
     let state = expect_context::<AppState>();
     let open = move || state.viewmode.fine_output_open().get();
+    // Whether the comb is in use, and not its bands: dragging the HFR band
+    // must not rebuild the section.
+    let comb = Memo::new(move |_| mode == PlaybackMode::Heterodyne && ssb_bands(state).is_some());
     view! {
         <div class="fine-out">
             <button class="fine-out-head"
@@ -783,7 +791,9 @@ pub fn FineOutputSection(mode: PlaybackMode) -> impl IntoView {
                 "Fine output adjustment"
             </button>
             <Show when=open>
-                {move || if mode == PlaybackMode::Heterodyne {
+                {move || if comb.get() {
+                    view! { <CombDiagram/> }.into_any()
+                } else if mode == PlaybackMode::Heterodyne {
                     view! { <HetDiagram/> }.into_any()
                 } else {
                     view! { <DivideDiagram mode/> }.into_any()
@@ -1112,31 +1122,19 @@ fn snap_carrier(hz: f64, snap: OutputSnap) -> f64 {
     (hz.max(0.0) / step).round() * step
 }
 
-/// (carrier setting, LP cutoff), both in Hz.
-type HetSetting = (f64, f64);
-
-#[component]
-fn HetDiagram() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let wrap = NodeRef::<leptos::html::Div>::new();
-    let draft = RwSignal::new(None::<HetSetting>);
-    let dragging = RwSignal::new(false);
-
-    let nyquist = Memo::new(move |_| {
+/// Half the sample rate of the open recording.
+fn nyquist_memo(state: AppState) -> Memo<f64> {
+    Memo::new(move |_| {
         let _ = state.library.current_index().get();
         state.library.files().track();
         nyquist_for_current(state).max(1_000.0)
-    });
-    let setting = Memo::new(move |_| {
-        let set = (
-            state.transform.het_frequency().get(),
-            state.transform.het_cutoff().get(),
-        );
-        draft.get().unwrap_or(set)
-    });
-    // A selection with a frequency band retunes HET to that band, in
-    // playback and in the XForm picture.
-    let selection_band = Memo::new(move |_| {
+    })
+}
+
+/// The selection's frequency band. HET retunes to it, in playback and in the
+/// XForm picture.
+fn selection_band(state: AppState, nyquist: Memo<f64>) -> Memo<Option<(f64, f64)>> {
+    Memo::new(move |_| {
         let _ = state.interaction.selection().get();
         let _ = state.interaction.active_focus().get();
         let nyq = nyquist.get();
@@ -1148,17 +1146,200 @@ fn HetDiagram() -> impl IntoView {
                 nyq,
             )
         })
+    })
+}
+
+/// "Then pitch shift": the factor the HET output is divided by. 1 = off.
+fn post_factor(state: AppState) -> Memo<f64> {
+    Memo::new(move |_| state.transform.het_ps_factor().get().max(1.0))
+}
+
+/// "÷2" beside the heard band, as in the other modes. Empty when off.
+fn post_label(post: Memo<f64>) -> Option<String> {
+    let post = post.get();
+    (post > 1.0).then(|| format!("\u{00f7}{}", format_factor_value(post)))
+}
+
+fn turn_post_off(state: AppState) {
+    if state.transform.het_ps_factor().get_untracked() != 1.0 {
+        freeze_spectrogram(&state);
+        state.transform.het_ps_factor().set(1.0);
+    }
+}
+
+fn then_pitch_shift_row(state: AppState) -> impl IntoView {
+    let post = post_factor(state);
+    let on_post_input = move |ev: web_sys::Event| {
+        if let Ok(factor) = event_target_value(&ev).parse::<f64>() {
+            freeze_spectrogram(&state);
+            state.transform.het_ps_factor().set(factor.clamp(1.0, 8.0));
+        }
+    };
+    view! {
+            <div class="fine-out-row"
+                title="Divides every frequency of the HET output by this factor. At \u{00f7}2, a call heard at 8 kHz is heard at 4 kHz."
+            >
+                <label for="fine-out-het-ps">"Then pitch shift"</label>
+                <input type="range" id="fine-out-het-ps" class="fine-out-range" min="1" max="8" step="0.5"
+                    prop:value=move || post.get().to_string()
+                    on:input=on_post_input
+                    on:dblclick=move |_| turn_post_off(state)
+                />
+                <span class="fine-out-post">{move || post_label(post).unwrap_or_else(|| "Off".to_string())}</span>
+            </div>
+    }
+}
+
+/// The comb: the bands of the recording, each heard at 1.5 to 9.5 kHz.
+#[component]
+fn CombDiagram() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let nyquist = nyquist_memo(state);
+    let selection_band = selection_band(state, nyquist);
+    let post = post_factor(state);
+    let edges = Memo::new(move |_| {
+        // Playing a selection covers its frequency band (`HetTuning::new`).
+        let rate = (nyquist.get() * 2.0).round() as u32;
+        selection_band
+            .get()
+            .and_then(|(lo, hi)| SsbBands::covering(lo, hi, rate))
+            .or_else(|| ssb_bands(state))
+            .map(|bands| bands.edges_hz().collect::<Vec<_>>())
+            .unwrap_or_default()
     });
+    let heard = Signal::derive(move || {
+        let post = post.get();
+        (SSB_HEARD_HZ.0 / post, SSB_HEARD_HZ.1 / post)
+    });
+    let top = Signal::derive(move || heard_top_for(heard.get().1));
+    let heard_y = move || {
+        let (lo, hi) = heard.get();
+        (y_of(lo, top.get()), y_of(hi, top.get()))
+    };
+    let bands = move || {
+        let nyq = nyquist.get();
+        let (out_lo, out_hi) = heard_y();
+        let edges = edges.get();
+        // The ribbons all end at the same place, so many of them need to be
+        // fainter to stay apart.
+        let opacity = (1.1 / edges.len().max(1) as f64).clamp(0.06, 0.22);
+        edges
+            .into_iter()
+            .enumerate()
+            .map(|(i, (lo, hi))| {
+                let colour = HET_COLOURS[i % HET_COLOURS.len()];
+                let (in_lo, in_hi) = (y_of(lo, nyq), y_of(hi, nyq));
+                view! {
+                    <rect class="fine-out-comb-band" x=IN_X width=IN_W y=in_hi
+                        height=(in_lo - in_hi).max(1.0) fill=colour opacity="0.8"/>
+                    <path d=ribbon_path(in_lo, in_hi, out_lo, out_hi) fill=colour opacity=opacity/>
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    // Where the bands start and end in the recording. The axis already has a
+    // label at its top.
+    let ends = move || {
+        let nyq = nyquist.get();
+        let edges = edges.get();
+        let lo = edges.first().map(|e| e.0);
+        let hi = edges.last().map(|e| e.1).filter(|hi| *hi < nyq * 0.95);
+        lo.into_iter()
+            .chain(hi)
+            .map(|hz| {
+                view! {
+                    <text class="fine-out-in" x=IN_X + IN_W + 4.0 y=y_of(hz, nyq) + 3.0>
+                        {khz_number(hz)}
+                    </text>
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let carriers = move || {
+        // A band is heard from 1.5 kHz, so its carrier is that far below it.
+        let edges = edges.get();
+        let carrier = |e: &(f64, f64)| khz_number(e.0 - SSB_HEARD_HZ.0);
+        match (edges.first(), edges.last()) {
+            (Some(a), Some(b)) if edges.len() > 1 => format!(
+                "{}\u{2013}{}\u{00A0}kHz, {}\u{00A0}kHz apart",
+                carrier(a),
+                carrier(b),
+                khz_number(SSB_SPACING_HZ)
+            ),
+            (Some(a), _) => format!("{}\u{00A0}kHz", carrier(a)),
+            _ => String::new(),
+        }
+    };
+    view! {
+        <div class="fine-out-body">
+            <div class="fine-out-diagram">
+                <svg viewBox=format!("0 0 {VB_W} {VB_H}") class="fine-out-svg">
+                    {axes_view(nyquist.into(), top)}
+                    {bands}
+                    {ends}
+                    <rect class="fine-out-band still" x=OUT_X width=OUT_W
+                        y=move || heard_y().1
+                        height=move || (heard_y().0 - heard_y().1).max(1.0)
+                    />
+                    <text class="fine-out-value" x=OUT_X + OUT_W / 2.0 text-anchor="middle"
+                        y=move || heard_y().1 - 6.0
+                    >{move || freq_label(heard.get().1)}</text>
+                    <text class="fine-out-value" x=OUT_X + OUT_W / 2.0 text-anchor="middle"
+                        y=move || heard_y().0 + 12.0
+                    >{move || freq_label(heard.get().0)}</text>
+                    <text class="fine-out-factor" x=OUT_X + OUT_W + 30.0
+                        y=move || (heard_y().0 + heard_y().1) / 2.0 + 4.0
+                    >{move || post_label(post)}</text>
+                </svg>
+            </div>
+            <div class="fine-out-row">
+                <span>{move || if edges.get().len() > 1 { "Carriers" } else { "Carrier" }}</span>
+                <span class="fine-out-dim">{carriers}</span>
+            </div>
+            {then_pitch_shift_row(state)}
+            {footer_row(
+                heard,
+                Signal::derive(move || post.get() <= 1.0),
+                "Turn off \"Then pitch shift\"",
+                move || turn_post_off(state),
+            )}
+        </div>
+    }
+}
+
+/// (carrier setting, LP cutoff), both in Hz.
+type HetSetting = (f64, f64);
+
+#[component]
+fn HetDiagram() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let wrap = NodeRef::<leptos::html::Div>::new();
+    let draft = RwSignal::new(None::<HetSetting>);
+    let dragging = RwSignal::new(false);
+
+    let nyquist = nyquist_memo(state);
+    let setting = Memo::new(move |_| {
+        let set = (
+            state.transform.het_frequency().get(),
+            state.transform.het_cutoff().get(),
+        );
+        draft.get().unwrap_or(set)
+    });
+    let selection_band = selection_band(state, nyquist);
     let carriers = Memo::new(move |_| {
+        let count = if state.transform.het_ssb_comb().get() {
+            1 // The comb can't play this band.
+        } else {
+            state.transform.het_comb_count().get()
+        };
         het_carriers_for(
             setting.get().0,
-            state.transform.het_comb_count().get(),
+            count,
             state.transform.het_comb_spacing().get(),
             selection_band.get(),
         )
     });
-    // "Then pitch shift": the factor the HET output is divided by. 1 = off.
-    let post = Memo::new(move |_| state.transform.het_ps_factor().get().max(1.0));
+    let post = post_factor(state);
     // The highest frequency heard: the LP cutoff, divided by that factor.
     let heard_hi = move || setting.get().1 / post.get();
     let top = Memo::new(move |prev: Option<&f64>| match prev {
@@ -1284,13 +1465,6 @@ fn HetDiagram() -> impl IntoView {
             .collect::<Vec<_>>()
     };
     let cutoff_y = move || y_of(heard_hi(), top.get());
-    let on_post_input = move |ev: web_sys::Event| {
-        if let Ok(factor) = event_target_value(&ev).parse::<f64>() {
-            freeze_spectrogram(&state);
-            state.transform.het_ps_factor().set(factor.clamp(1.0, 8.0));
-        }
-    };
-
     let on_carrier_input = move |ev: web_sys::Event| {
         let el: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
         if let Ok(khz) = el.value().parse::<f64>() {
@@ -1320,10 +1494,7 @@ fn HetDiagram() -> impl IntoView {
             && state.transform.het_ps_factor().get() <= 1.0
     });
     let on_reset = move || {
-        if state.transform.het_ps_factor().get_untracked() != 1.0 {
-            freeze_spectrogram(&state);
-            state.transform.het_ps_factor().set(1.0);
-        }
+        turn_post_off(state);
         turn_auto_on(state, AutoSetting::HetCutoff);
         turn_auto_on(state, AutoSetting::HetCarrier);
     };
@@ -1369,10 +1540,7 @@ fn HetDiagram() -> impl IntoView {
                     // the other modes.
                     <text class="fine-out-factor" x=OUT_X + OUT_W + 30.0
                         y=move || (cutoff_y() + BOT) / 2.0 + 4.0
-                    >{move || {
-                        let post = post.get();
-                        (post > 1.0).then(|| format!("\u{00f7}{}", format_factor_value(post)))
-                    }}</text>
+                    >{move || post_label(post)}</text>
                 </svg>
             </div>
             <div class="fine-out-row">
@@ -1396,23 +1564,7 @@ fn HetDiagram() -> impl IntoView {
                     </span>
                 })}
             </div>
-            <div class="fine-out-row"
-                title="Divides every frequency of the HET output by this factor. At \u{00f7}2, a call heard at 8 kHz is heard at 4 kHz."
-            >
-                <label for="fine-out-het-ps">"Then pitch shift"</label>
-                <input type="range" id="fine-out-het-ps" class="fine-out-range" min="1" max="8" step="0.5"
-                    prop:value=move || post.get().to_string()
-                    on:input=on_post_input
-                    on:dblclick=move |_| {
-                        freeze_spectrogram(&state);
-                        state.transform.het_ps_factor().set(1.0);
-                    }
-                />
-                <span class="fine-out-post">{move || {
-                    let post = post.get();
-                    if post > 1.0 { format!("\u{00f7}{}", format_factor_value(post)) } else { "Off".to_string() }
-                }}</span>
-            </div>
+            {then_pitch_shift_row(state)}
             <div class="fine-out-row">
                 <span class="fine-out-gap"></span>
                 {snap_select(state, CARRIER_SNAPS)}

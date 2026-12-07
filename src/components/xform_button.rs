@@ -16,6 +16,7 @@
 // spectrogram settings stay in the Spectrogram menu and apply to both.
 
 use crate::components::layer_panel::toggle_panel;
+use crate::components::mode_button::ssb_bands;
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
@@ -171,6 +172,9 @@ pub fn XformButton() -> impl IntoView {
         }
         if state.display.transform().get() {
             match state.playback.mode().get() {
+                PlaybackMode::Heterodyne if ssb_bands(state).is_some() => {
+                    parts.push("heterodyne (Comb)".to_string());
+                }
                 PlaybackMode::Heterodyne => {
                     let f = state.transform.het_frequency().get();
                     parts.push(format!("heterodyne @ {:.0} kHz", f / 1000.0));

@@ -62,8 +62,11 @@ pub fn hit_test_spec_handles(
         }
     }
 
-    // HET handles (only when in HET mode and parameter is manual)
-    if state.playback.mode().get_untracked() == PlaybackMode::Heterodyne {
+    // HET handles (only when in HET mode and parameter is manual). The comb
+    // has none.
+    if state.playback.mode().get_untracked() == PlaybackMode::Heterodyne
+        && untrack(|| crate::components::mode_button::ssb_bands(*state)).is_none()
+    {
         let het_freq = state.transform.het_frequency().get_untracked();
         let het_cutoff = state.transform.het_cutoff().get_untracked();
 
