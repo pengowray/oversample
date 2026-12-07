@@ -64,6 +64,7 @@ pub mod view_bar;
 pub mod view_button;
 pub mod waveform;
 pub mod wiki_browser;
+pub mod webusb_mic_section;
 pub mod xc_browser;
 pub mod xform_button;
 pub mod zc_chart;
