@@ -970,12 +970,13 @@ pub fn draw_het_comb_overlay(
     };
     // A label gives both edges of its band and is drawn between them. One
     // frequency at a line would look like a carrier of the other HET overlay.
-    // Labels are at least 30 px apart.
-    let label_every = (30.0 / band_px).ceil() as usize;
-    for (i, (lo, hi)) in bands.edges_hz().enumerate() {
+    // Every band has a label, or none has where they don't fit: with only
+    // some labelled, the others look as if they are not heard.
+    let labels_fit = band_px >= 14.0;
+    for (lo, hi) in bands.edges_hz() {
         line_at(lo);
         let middle = (lo + hi) / 2.0;
-        if i % label_every == 0 && middle > min_freq && middle < max_freq {
+        if labels_fit && middle > min_freq && middle < max_freq {
             let y = freq_to_y(middle, min_freq, max_freq, canvas_height);
             ctx.set_fill_style_str("rgba(0, 230, 255, 0.55)");
             let label = format!("{:.1}\u{2013}{:.1} kHz", lo / 1000.0, hi / 1000.0);
