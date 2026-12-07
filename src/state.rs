@@ -2510,11 +2510,17 @@ pub struct ExportState {
 pub struct TransformState {
     pub het_frequency: f64,
     pub het_cutoff: f64,
-    /// Number of heterodyne carriers (1 = classic single-carrier, >1 = comb).
+    /// HET uses the comb with carriers every 8 kHz that covers the HFR band
+    /// (`dsp::heterodyne::SsbComb`, "Comb" in the HET panel). The carrier,
+    /// LP cutoff, count and spacing then have no effect.
+    pub het_ssb_comb: bool,
+    /// Number of carriers when `het_ssb_comb` is off: 1, or 2 to 5 for a comb
+    /// whose carriers each hear both sides (|call - carrier|).
     pub het_comb_count: u32,
-    /// Spacing (Hz) between adjacent comb carriers.
+    /// Spacing (Hz) between those carriers.
     pub het_comb_spacing: f64,
-    /// When true, comb count/spacing are derived from BandFF width + LP cutoff.
+    /// When true, `het_ssb_comb`, the count and the spacing follow the HFR
+    /// band and the LP cutoff.
     pub het_comb_auto: bool,
     pub het_interacting: bool,
     pub het_freq_auto: bool,
@@ -3246,6 +3252,7 @@ impl AppState {
             transform: Store::new(TransformState {
                 het_frequency: 45_000.0,
                 het_cutoff: 15_000.0,
+                het_ssb_comb: false,
                 het_comb_count: 1,
                 het_comb_spacing: 30_000.0,
                 het_comb_auto: true,
@@ -3349,13 +3356,6 @@ impl AppState {
                 color_gamma: 1.0,
                 color_scheme: FlowColorScheme::default(),
             }),
-            // Default: single carrier — comb engages only when the user opts in.
-            // Default spacing ~ 2× cutoff so initial comb mode covers cleanly.
-            // On by default — auto-fit carrier count + spacing to the
-            // focus range. Toggle "A" off in the Carriers row to pick a
-            // fixed count manually.
-
-            // New
             mic: Store::new(MicState {
                 listening: false,
                 recording: false,
@@ -4139,6 +4139,12 @@ impl AppState {
         let _ = self.transform.het_frequency().get();
         let _ = self.transform.het_cutoff().get();
         let _ = self.transform.het_ps_factor().get();
+        let _ = self.transform.het_comb_count().get();
+        let _ = self.transform.het_comb_spacing().get();
+        if self.transform.het_ssb_comb().get() {
+            // The comb covers the HFR band (its low edge is tracked above).
+            let _ = self.filter.band_ff_freq_hi().get();
+        }
         let _ = self.gain.db().get();
         let _ = self.gain.auto().get();
         let _ = self.gain.mode().get();
@@ -4177,6 +4183,7 @@ impl AppState {
         let _ = self.transform.het_frequency().get();
         let _ = self.transform.het_cutoff().get();
         let _ = self.transform.het_ps_factor().get();
+        let _ = self.transform.het_ssb_comb().get();
         let _ = self.transform.ps_shift_hz().get();
         mode
     }
@@ -4643,6 +4650,7 @@ impl AppState {
             self.noise_reduce.enabled().get(),
             self.noise_reduce.strength().get(),
             self.transform.het_frequency().get(),
+            self.transform.het_ssb_comb().get(),
             self.viewmode.channel_view().get(),
             self.interaction.selection().get(),
             self.interaction.active_focus().get(),

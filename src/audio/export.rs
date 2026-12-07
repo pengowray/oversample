@@ -510,7 +510,7 @@ fn factor_tag(f: f64) -> String {
 /// Empty when the audio is 1:1 (Normal mode, or a factor of 1).
 ///
 /// `_TE10` (10x slower), `_TE0.1` (10x faster), `_PS10` / `_PSup10`,
-/// `_HET45k`, `_HET20k-comb4`, `_ZC8`.
+/// `_HET45k`, `_HET-comb` (the comb), `_HET20k-comb4` (4 carriers), `_ZC8`.
 pub(crate) fn transform_suffix(params: &PlaybackParams) -> String {
     match params.mode {
         PlaybackMode::Normal => String::new(),
@@ -541,7 +541,9 @@ pub(crate) fn transform_suffix(params: &PlaybackParams) -> String {
             } else {
                 String::new()
             };
-            if params.het_comb_count <= 1 {
+            if params.ssb_comb_band.is_some() {
+                format!("_HET-comb{post}")
+            } else if params.het_comb_count <= 1 {
                 let carrier = if has_sel {
                     (params.sel_freq_low + params.sel_freq_high) / 2.0
                 } else {
@@ -1663,7 +1665,7 @@ mod tests {
                 het_ps_factor: post,
                 ..ps_params()
             };
-            let out = apply_dsp_mode(&tone, rate, &params);
+            let out = apply_dsp_mode(&tone, rate, &params, 0);
             // Frequency from the zero crossings of the middle half.
             let mid = &out[out.len() / 4..out.len() * 3 / 4];
             let crossings = mid
@@ -1685,6 +1687,12 @@ mod tests {
         assert_eq!(named(1.0), "_HET40k");
         assert_eq!(named(2.0), "_HET40k-PS2");
         assert_eq!(named(2.5), "_HET40k-PS2.5");
+        let comb = PlaybackParams {
+            mode: PlaybackMode::Heterodyne,
+            ssb_comb_band: Some((16_000.0, 96_000.0)),
+            ..ps_params()
+        };
+        assert_eq!(transform_suffix(&comb), "_HET-comb");
     }
 
     /// Playback parameters for pitch shift down by 10 with nothing else on.
@@ -1696,6 +1704,7 @@ mod tests {
             het_cutoff: 15_000.0,
             het_comb_count: 1,
             het_comb_spacing: 0.0,
+            ssb_comb_band: None,
             het_ps_factor: 1.0,
             te_factor: 10.0,
             ps_factor: PitchFactor::down(10.0),

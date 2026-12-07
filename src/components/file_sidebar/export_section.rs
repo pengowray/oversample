@@ -67,6 +67,7 @@ pub fn ExportPanel() -> impl IntoView {
         state.transform.het_frequency().track();
         state.transform.het_ps_factor().track();
         state.transform.het_comb_count().track();
+        state.transform.het_ssb_comb().track();
         state.transform.zc_factor().track();
         state.viewmode.channel_view().track();
         let names = export::planned_file_names(&state, format);

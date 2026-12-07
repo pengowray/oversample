@@ -843,6 +843,11 @@ fn snapshot_dsp_params_with(
         t.het_frequency().get_untracked(),
         t.het_comb_count().get_untracked().max(1),
     );
+    let mut ssb_comb_band = crate::audio::streaming_playback::ssb_comb_band(
+        t.het_ssb_comb().get_untracked(),
+        state.filter.band_ff_freq_lo().get_untracked(),
+        state.filter.band_ff_freq_hi().get_untracked(),
+    );
     let mut te_factor = t.te_factor().get_untracked();
     let mut ps_factor = t.ps_factor().get_untracked();
     let mut zc_factor = t.zc_factor().get_untracked();
@@ -859,6 +864,7 @@ fn snapshot_dsp_params_with(
             // the band doesn't retune it.
             het_freq = freq_hz;
             het_comb_count = 1;
+            ssb_comb_band = None;
             band = (0.0, sample_rate as f64 / 2.0);
         }
         Some(PlaySetting::TimeExpansion { factor }) => te_factor = factor,
@@ -874,6 +880,7 @@ fn snapshot_dsp_params_with(
         het_cutoff: t.het_cutoff().get_untracked(),
         het_comb_count,
         het_comb_spacing: t.het_comb_spacing().get_untracked(),
+        ssb_comb_band,
         het_ps_factor: t.het_ps_factor().get_untracked(),
         te_factor,
         ps_factor,

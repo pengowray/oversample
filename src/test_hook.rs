@@ -143,6 +143,11 @@ pub fn install(state: AppState) {
             "hetCutoff",
             JsValue::from_f64(state.transform.het_cutoff().get_untracked()),
         );
+        set(
+            &o,
+            "hetComb",
+            JsValue::from_bool(state.transform.het_ssb_comb().get_untracked()),
+        );
         // The current file: its rate and duration, the top of its
         // spectrogram's frequency axis, whether its overview image is built,
         // and what is drawn on it.

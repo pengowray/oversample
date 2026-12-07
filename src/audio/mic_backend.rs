@@ -6,8 +6,7 @@
 //! lives here.
 
 use crate::audio::playback::{apply_gain, snapshot_params};
-use crate::audio::streaming_playback::{apply_filters, PlaybackParams};
-use crate::dsp::heterodyne::RealtimeCombHet;
+use crate::audio::streaming_playback::{apply_filters, LiveHet, PlaybackParams};
 use crate::dsp::pitch_shift::pitch_shift_realtime;
 use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::store_fields::*;
@@ -389,14 +388,14 @@ impl ListenDspState {
 /// the pitch shifter's earlier samples, all carry over between chunks, so each channel
 /// needs its own or the channels would feed into each other.
 struct LiveChannelDsp {
-    het: RealtimeCombHet,
+    het: LiveHet,
     listen: ListenDspState,
 }
 
 impl LiveChannelDsp {
     fn new() -> Self {
         Self {
-            het: RealtimeCombHet::new(),
+            het: LiveHet::new(),
             listen: ListenDspState::new(),
         }
     }
@@ -527,19 +526,7 @@ fn process_live_audio(
 
     let mut result = match params.mode {
         PlaybackMode::Heterodyne => {
-            let carriers = crate::audio::streaming_playback::het_carriers(
-                params.het_freq,
-                params.het_comb_spacing,
-                params.het_comb_count,
-            );
-            let mut out = vec![0.0f32; filtered.len()];
-            rt_het.process(
-                &filtered,
-                &mut out,
-                sample_rate,
-                &carriers,
-                params.het_cutoff,
-            );
+            let out = rt_het.process(&filtered, sample_rate, params);
             // "Then pitch shift": the HET output divided again, as file
             // playback does (`het_post_pitch_shift`).
             if params.het_ps_factor.is_finite() && params.het_ps_factor > 1.0 {
@@ -2422,6 +2409,7 @@ mod tests {
             het_cutoff: 15_000.0,
             het_comb_count: 1,
             het_comb_spacing: 0.0,
+            ssb_comb_band: None,
             het_ps_factor: 1.0,
             te_factor: 10.0,
             ps_factor: PitchFactor::down(10.0),

@@ -15,7 +15,9 @@ use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source;
 use crate::dsp::agc::{AgcConfig, AgcProcessor};
 use crate::dsp::filters::{apply_eq_filter, apply_eq_filter_fast, BandMode};
-use crate::dsp::heterodyne::{heterodyne_comb_mix, heterodyne_mix};
+use crate::dsp::heterodyne::{
+    heterodyne_comb_mix, heterodyne_mix, ssb_comb_mix, RealtimeCombHet, SsbBands, SsbComb,
+};
 use crate::dsp::pitch_shift::{pitch_shift_realtime, PitchFactor};
 use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::{FilterQuality, GainMode, PlaybackMode};
@@ -113,7 +115,7 @@ pub(crate) fn process_chunk(
     let discard_len = plan.trailing_end - plan.keep_end;
 
     let filtered = apply_filters(raw, sample_rate, params);
-    let processed = apply_dsp_mode(&filtered, sample_rate, params);
+    let processed = apply_dsp_mode(&filtered, sample_rate, params, plan.warmup_start as u64);
     // Trim the warmup and what was read past the part that is kept.
     let trim_end = processed.len().saturating_sub(discard_len);
     let mut out = if warmup_len < trim_end {
@@ -411,10 +413,15 @@ pub(crate) struct PlaybackParams {
     pub mode: PlaybackMode,
     pub het_freq: f64,
     pub het_cutoff: f64,
-    /// Heterodyne carrier count (1 = single, >1 = comb).
+    /// Number of carriers picked by hand: 1, or 2 to 5 for the double-sideband
+    /// comb. Not used while `ssb_comb_band` is set and the recording has that
+    /// band.
     pub het_comb_count: u32,
-    /// Spacing (Hz) between comb carriers.
+    /// Spacing (Hz) between those carriers.
     pub het_comb_spacing: f64,
+    /// Set when HET uses the single-sideband comb ([`SsbComb`]): the band it
+    /// covers, from [`ssb_comb_band`].
+    pub ssb_comb_band: Option<(f64, f64)>,
     /// Divide factor of a pitch shift applied to the HET output. 1 = none.
     pub het_ps_factor: f64,
     pub te_factor: f64,
@@ -475,6 +482,7 @@ impl PlaybackParams {
             het_cutoff: 0.0,
             het_comb_count: 1,
             het_comb_spacing: 0.0,
+            ssb_comb_band: None,
             het_ps_factor: 1.0,
             te_factor,
             ps_factor,
@@ -1295,6 +1303,107 @@ pub(crate) fn het_carriers_for(
     }
 }
 
+/// The band the single-sideband comb covers: the HFR band, or the whole
+/// recording from the comb's usual lowest band (16.5 kHz) up when no band is
+/// set. None when HET doesn't use that comb.
+pub(crate) fn ssb_comb_band(on: bool, hfr_lo: f64, hfr_hi: f64) -> Option<(f64, f64)> {
+    on.then_some(if hfr_hi > hfr_lo {
+        (hfr_lo, hfr_hi)
+    } else {
+        (16_500.0, f64::INFINITY)
+    })
+}
+
+/// What HET mixes the recording with.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum HetTuning {
+    /// One carrier, or a comb of carriers that each hear both sides.
+    Carriers(Vec<f64>),
+    /// The single-sideband comb.
+    SsbComb(SsbBands),
+}
+
+impl HetTuning {
+    /// `comb_band` is [`PlaybackParams::ssb_comb_band`] and `band` the
+    /// selection's frequency band ([`selection_freq_band`]), which the comb
+    /// then covers in place of the HFR band. Where the single-sideband comb
+    /// can't play the band (below 9 kHz, or a sample rate under 19 kHz), one
+    /// carrier is used.
+    pub(crate) fn new(
+        comb_band: Option<(f64, f64)>,
+        (het_freq, comb_count, comb_spacing): (f64, u32, f64),
+        band: Option<(f64, f64)>,
+        sample_rate: u32,
+    ) -> Self {
+        let mut comb_count = comb_count;
+        if let Some((lo, hi)) = comb_band.map(|hfr| band.unwrap_or(hfr)) {
+            if let Some(bands) = SsbBands::covering(lo, hi, sample_rate) {
+                return Self::SsbComb(bands);
+            }
+            comb_count = 1;
+        }
+        Self::Carriers(het_carriers_for(het_freq, comb_count, comb_spacing, band))
+    }
+
+    fn for_params(params: &PlaybackParams, band: Option<(f64, f64)>, sample_rate: u32) -> Self {
+        Self::new(
+            params.ssb_comb_band,
+            (
+                params.het_freq,
+                params.het_comb_count,
+                params.het_comb_spacing,
+            ),
+            band,
+            sample_rate,
+        )
+    }
+}
+
+/// HET for live audio: keeps the state of the carriers and filters between
+/// buffers.
+pub(crate) struct LiveHet {
+    carriers: RealtimeCombHet,
+    comb: Option<SsbComb>,
+}
+
+impl LiveHet {
+    pub(crate) fn new() -> Self {
+        Self {
+            carriers: RealtimeCombHet::new(),
+            comb: None,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Mix one buffer of `input` with the carriers `params` asks for.
+    pub(crate) fn process(
+        &mut self,
+        input: &[f32],
+        sample_rate: u32,
+        params: &PlaybackParams,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0; input.len()];
+        match HetTuning::for_params(params, None, sample_rate) {
+            HetTuning::SsbComb(bands) => {
+                let comb = self
+                    .comb
+                    .get_or_insert_with(|| SsbComb::new(sample_rate, bands, 0));
+                comb.retune(sample_rate, bands);
+                comb.process(input, &mut out);
+            }
+            HetTuning::Carriers(freqs) => {
+                self.comb = None;
+                self.carriers
+                    .process(input, &mut out, sample_rate, &freqs, params.het_cutoff);
+            }
+        }
+        out
+    }
+}
+
 /// Post-pitch heterodyne shift for PS mode. The shift value is
 /// expressed in OUTPUT-Hz space, so it's small (typically 0–5 kHz) and
 /// the LP cutoff stays narrow, which keeps the low-pass well-behaved.
@@ -1341,10 +1450,14 @@ pub(crate) fn het_post_pitch_shift(mixed: Vec<f32>, factor: f64) -> Vec<f32> {
     pitch_shift_realtime(&mixed, crate::dsp::pitch_shift::PitchFactor::down(factor))
 }
 
+/// The playback mode applied to a piece of a recording. `start_sample` is the
+/// position of `samples[0]` in the recording: HET takes its carriers' phases
+/// from it, so chunks join without a click.
 pub(crate) fn apply_dsp_mode(
     samples: &[f32],
     sample_rate: u32,
     params: &PlaybackParams,
+    start_sample: u64,
 ) -> Vec<f32> {
     match params.mode {
         PlaybackMode::Normal => samples.to_vec(),
@@ -1355,13 +1468,18 @@ pub(crate) fn apply_dsp_mode(
                 params.has_selection,
                 sample_rate as f64 / 2.0,
             );
-            let carriers = het_carriers_for(
-                params.het_freq,
-                params.het_comb_count,
-                params.het_comb_spacing,
-                band,
-            );
-            let mixed = heterodyne_comb_mix(samples, sample_rate, &carriers, params.het_cutoff);
+            let mixed = match HetTuning::for_params(params, band, sample_rate) {
+                HetTuning::SsbComb(bands) => {
+                    ssb_comb_mix(samples, sample_rate, bands, start_sample)
+                }
+                HetTuning::Carriers(freqs) => heterodyne_comb_mix(
+                    samples,
+                    sample_rate,
+                    &freqs,
+                    params.het_cutoff,
+                    start_sample,
+                ),
+            };
             het_post_pitch_shift(mixed, params.het_ps_factor)
         }
         PlaybackMode::TimeExpansion => {
@@ -1706,7 +1824,94 @@ mod tests {
         );
     }
 
-    use super::het_carriers;
+    use super::{het_carriers, ssb_comb_band, HetTuning, LiveHet, PlaybackParams};
+    use crate::dsp::heterodyne::SsbBands;
+
+    #[test]
+    fn het_tuning_picks_the_comb_or_carriers() {
+        let rate = 384_000;
+        let carriers = (31_000.0, 3, 30_000.0);
+        let tuning = |comb, band, rate| HetTuning::new(comb, carriers, band, rate);
+        let hfr = ssb_comb_band(true, 16_000.0, 120_000.0);
+        assert_eq!(
+            tuning(hfr, None, rate),
+            HetTuning::SsbComb(SsbBands::covering(16_000.0, 120_000.0, rate).unwrap())
+        );
+        // A selection's band replaces the HFR band.
+        assert_eq!(
+            tuning(hfr, Some((40_000.0, 60_000.0)), rate),
+            HetTuning::SsbComb(SsbBands::covering(40_000.0, 60_000.0, rate).unwrap())
+        );
+        // No HFR band: the whole recording.
+        assert_eq!(
+            tuning(ssb_comb_band(true, 0.0, 0.0), None, rate),
+            HetTuning::SsbComb(SsbBands::covering(16_500.0, 192_000.0, rate).unwrap())
+        );
+        // What the comb can't play has one carrier.
+        assert_eq!(
+            tuning(hfr, Some((1_000.0, 5_000.0)), rate),
+            HetTuning::Carriers(vec![3_000.0])
+        );
+        assert_eq!(
+            tuning(ssb_comb_band(true, 0.0, 8_000.0), None, 16_000),
+            HetTuning::Carriers(vec![31_000.0])
+        );
+        // The comb is off.
+        assert_eq!(
+            tuning(ssb_comb_band(false, 16_000.0, 120_000.0), None, rate),
+            HetTuning::Carriers(vec![31_000.0, 61_000.0, 91_000.0])
+        );
+    }
+
+    /// Playback's chunks and live listening's buffers give the same audio as
+    /// one pass, with the comb and with carriers that don't complete whole
+    /// cycles in a chunk.
+    #[test]
+    fn het_chunks_and_live_buffers_join_without_a_click() {
+        use super::{process_chunk, ChunkPlan, CHUNK_SAMPLES};
+        use crate::state::PlaybackMode;
+        for rate in [192_000u32, 250_000, 384_000] {
+            let len = CHUNK_SAMPLES * 2 + 5_000;
+            let x: Vec<f32> = (0..len)
+                .map(|i| (std::f64::consts::TAU * 47_300.0 * i as f64 / rate as f64).sin() as f32)
+                .collect();
+            for comb_band in [Some((16_000.0, rate as f64 / 2.0)), None] {
+                let params = PlaybackParams {
+                    het_freq: 44_321.0,
+                    het_cutoff: 15_000.0,
+                    ssb_comb_band: comb_band,
+                    ..PlaybackParams::preview(
+                        PlaybackMode::Heterodyne,
+                        1.0,
+                        crate::dsp::pitch_shift::PitchFactor::down(1.0),
+                        None,
+                        0.0,
+                    )
+                };
+                let whole = super::apply_dsp_mode(&x, rate, &params, 0);
+                let mut chunks = Vec::new();
+                while chunks.len() < len {
+                    let plan = ChunkPlan::at(&params, chunks.len(), len);
+                    let raw = &x[plan.warmup_start..plan.trailing_end];
+                    chunks.extend(process_chunk(raw, &plan, rate, &params, 0, false));
+                }
+                let mut live_het = LiveHet::new();
+                let live: Vec<f32> = x
+                    .chunks(1_021)
+                    .flat_map(|buf| live_het.process(buf, rate, &params))
+                    .collect();
+                for (name, y) in [("chunks", chunks), ("live", live)] {
+                    assert_eq!(y.len(), len);
+                    let worst = whole
+                        .iter()
+                        .zip(&y)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0f32, f32::max);
+                    assert!(worst < 2e-4, "{rate} Hz, {comb_band:?}, {name}: {worst}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn het_carriers_single_is_just_base() {
