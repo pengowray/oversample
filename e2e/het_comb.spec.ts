@@ -69,14 +69,19 @@ const carriers = (page: Page, name: string) =>
 const row = (page: Page, label: string) =>
   page.locator(".layer-panel .layer-panel-slider-row").filter({ hasText: label });
 
-/** Plays and returns the pitch and peak level of the second buffer played. */
+/**
+ * Plays and returns the pitch and peak level of the second buffer played,
+ * without its mean: a constant offset (0 Hz) is not heard.
+ */
 async function heard(page: Page): Promise<{ hz: number; peak: number }> {
   await page.evaluate(() => ((window as any).__played.length = 0));
   await page.keyboard.press("Escape");
   await page.keyboard.press("Space");
   await page.waitForFunction(() => (window as any).__played.length >= 2);
   const result = await page.evaluate(() => {
-    const [rate, x] = (window as any).__played[1] as [number, number[]];
+    const [rate, raw] = (window as any).__played[1] as [number, number[]];
+    const mean = raw.reduce((a, b) => a + b, 0) / raw.length;
+    const x = raw.map((v) => v - mean);
     let peak = 0;
     let crossings = 0;
     for (let i = 1; i < x.length; i++) {
@@ -115,7 +120,7 @@ test("Auto uses the comb for a wide band, without the settings it ignores", asyn
   await expect(carriers(page, "Comb")).toHaveClass(/auto-derived/);
 });
 
-test("a call at a carrier of the old comb is heard at 6 kHz", async ({ page }) => {
+test("a call at a carrier of the old comb is heard at 6 kHz, where 3 carriers are silent", async ({ page }) => {
   // With the HFR band at 16-96 kHz, 3 carriers are at 31, 61 and 91 kHz.
   await openTone(page, 61_000);
   const comb = await heard(page);
@@ -126,7 +131,7 @@ test("a call at a carrier of the old comb is heard at 6 kHz", async ({ page }) =
   await page.locator(".mode-radio-btn", { hasText: "HET" }).first().click();
   await carriers(page, "3").click();
   const old = await heard(page);
-  expect(old.hz).toBeLessThan(100);
+  expect(old.peak).toBeLessThan(comb.peak / 100);
 });
 
 test("Fine output adjustment shows the comb's range and has no carrier or snap", async ({

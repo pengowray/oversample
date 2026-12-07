@@ -174,8 +174,11 @@ test("Snap shows the setting in every mode's panel", async ({ page }) => {
   await openSection(page, "TE");
   await expect(page.locator(".fine-out-snap select")).toHaveValue("Powers of 2");
   await page.keyboard.press("Escape");
-  // HET has one snap, shown for either of the factor snaps.
+  // HET has one snap, shown for either of the factor snaps. Comb has none, as
+  // it has no carrier to move.
   await openSection(page, "HET");
+  await expect(page.locator(".fine-out-snap")).toHaveCount(0);
+  await pickCarriers(page, "1");
   await expect(page.locator(".fine-out-snap option")).toHaveText(["Free", "5 kHz steps"]);
   await expect(page.locator(".fine-out-snap select")).toHaveValue("5 kHz steps");
 });

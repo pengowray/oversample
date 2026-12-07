@@ -958,27 +958,32 @@ pub fn draw_het_comb_overlay(
     ctx.set_line_width(1.0);
     ctx.set_font("10px sans-serif");
     ctx.set_text_align("right");
-    // Each label is at least 30 px above the one before it.
+    let line_at = |hz: f64| {
+        if hz > min_freq && hz < max_freq {
+            let y = freq_to_y(hz, min_freq, max_freq, canvas_height);
+            ctx.set_stroke_style_str("rgba(0, 200, 255, 0.3)");
+            ctx.begin_path();
+            ctx.move_to(0.0, y);
+            ctx.line_to(canvas_width, y);
+            ctx.stroke();
+        }
+    };
+    // A label gives both edges of its band and is drawn between them. One
+    // frequency at a line would look like a carrier of the other HET overlay.
+    // Labels are at least 30 px apart.
     let label_every = (30.0 / band_px).ceil() as usize;
-    let edges = bands.edges_hz().map(|(lo, _)| lo);
-    for (i, hz) in edges
-        .chain(bands.edges_hz().last().map(|(_, hi)| hi))
-        .enumerate()
-    {
-        if hz <= min_freq || hz >= max_freq {
-            continue;
-        }
-        let y = freq_to_y(hz, min_freq, max_freq, canvas_height);
-        ctx.set_stroke_style_str("rgba(0, 200, 255, 0.3)");
-        ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(canvas_width, y);
-        ctx.stroke();
-        if i % label_every == 0 {
+    for (i, (lo, hi)) in bands.edges_hz().enumerate() {
+        line_at(lo);
+        let middle = (lo + hi) / 2.0;
+        if i % label_every == 0 && middle > min_freq && middle < max_freq {
+            let y = freq_to_y(middle, min_freq, max_freq, canvas_height);
             ctx.set_fill_style_str("rgba(0, 230, 255, 0.55)");
-            let label = format!("{:.1} kHz", hz / 1000.0);
-            let _ = ctx.fill_text(&label, canvas_width - 6.0, y - 3.0);
+            let label = format!("{:.1}\u{2013}{:.1} kHz", lo / 1000.0, hi / 1000.0);
+            let _ = ctx.fill_text(&label, canvas_width - 6.0, y + 3.5);
         }
+    }
+    if let Some((_, hi)) = bands.edges_hz().last() {
+        line_at(hi);
     }
     ctx.set_text_align("start");
 }

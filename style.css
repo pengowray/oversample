@@ -13158,6 +13158,7 @@ body.hfr-nudge-on .hfr-switch {
         order: 1;
         flex-basis: 100%;
         gap: 6px;
+        margin-bottom: 6px;
     }
     .het-carriers .factor-preset {
         min-width: 36px;

@@ -1248,7 +1248,7 @@ fn CombDiagram() -> impl IntoView {
             .chain(hi)
             .map(|hz| {
                 view! {
-                    <text class="fine-out-in" x=IN_X + IN_W + 4.0 y=y_of(hz, nyq) + 3.0>
+                    <text class="fine-out-tick" x=IN_X + IN_W + 4.0 y=y_of(hz, nyq) + 3.0>
                         {khz_number(hz)}
                     </text>
                 }
