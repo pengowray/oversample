@@ -14,8 +14,6 @@ pub const X8_PROJECT_LEN: usize = 268;
 
 /// The highest level.
 pub const X8_MAX_LEVEL: u8 = 127;
-/// The level that is 0 dB. Levels are steps, not decibels.
-pub const X8_LEVEL_0_DB: u8 = 97;
 
 /// The pan step for the centre. 0 is L20 and 40 is R20.
 const PAN_CENTRE: u8 = 20;
@@ -77,7 +75,8 @@ impl X8App {
 /// One track's settings on the X8's MIXER screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X8MixerTrack {
-    /// LEVEL as a step from 0 to [`X8_MAX_LEVEL`]. [`X8_LEVEL_0_DB`] is 0 dB.
+    /// LEVEL as a step from 0 to [`X8_MAX_LEVEL`]. [`Self::level_text`] gives
+    /// it in dB.
     pub level: u8,
     /// PAN as a step from 0 (L20) to 40 (R20).
     pub pan: u8,
@@ -87,6 +86,15 @@ pub struct X8MixerTrack {
 }
 
 impl X8MixerTrack {
+    /// LEVEL in dB: "-34.0 dB", "0.0 dB", "+1.6 dB", or "-\u{221e} dB" for step 0.
+    pub fn level_text(&self) -> String {
+        match level_tenths_db(self.level) {
+            None => "-\u{221e}\u{a0}dB".to_string(),
+            Some(0) => "0.0\u{a0}dB".to_string(),
+            Some(tenths) => format!("{:+.1}\u{a0}dB", f64::from(tenths) / 10.0),
+        }
+    }
+
     /// PAN as the X8 shows it: "L20" to "L1", "C", "R1" to "R20".
     pub fn pan_text(&self) -> String {
         match self.pan {
@@ -95,6 +103,28 @@ impl X8MixerTrack {
             p => format!("R{}", p - PAN_CENTRE),
         }
     }
+}
+
+/// The gain of a LEVEL step in tenths of a dB, or `None` for step 0, which is
+/// silent. 97 is the default, 0 dB.
+///
+/// The steps are from a table in the X8's firmware V2.03 (ITCM 0x2b69c). In
+/// eight takes with a stereo mix, the gain of each track in the mix was the
+/// track's LEVEL plus the MASTER level from this table, within 0.05 dB
+/// (tracks at steps 57, 97, 98, 99 and 101, MASTER at 97 and 100).
+fn level_tenths_db(step: u8) -> Option<i32> {
+    let l = i32::from(step);
+    Some(match l {
+        ..=0 => return None,
+        1..=10 => -960 + 40 * (l - 1),
+        11..=23 => -600 + 20 * (l - 10),
+        24..=27 => -340 + 10 * (l - 23),
+        28..=81 => -300 + 5 * (l - 27),
+        82..=96 => -30 + 2 * (l - 81),
+        97..=98 => 0,
+        99..=113 => 2 * (l - 98),
+        _ => 30 + 5 * (l - 113),
+    })
 }
 
 /// The settings read from a project file.
@@ -252,6 +282,46 @@ mod tests {
         assert_eq!(points(9, 0), (None, None));
         // Left from the project that was open before a MANUAL take.
         assert_eq!(points(2, 3), (None, None));
+    }
+
+    #[test]
+    fn levels_are_shown_in_db() {
+        let text = |level| {
+            let t = X8MixerTrack {
+                level,
+                pan: PAN_CENTRE,
+                in_mix: true,
+            };
+            t.level_text().replace('\u{a0}', " ")
+        };
+        // Where the size of a step changes in the firmware's table, and the
+        // steps measured in real mixes.
+        for (level, want) in [
+            (0, "-\u{221e} dB"),
+            (1, "-96.0 dB"),
+            (10, "-60.0 dB"),
+            (23, "-34.0 dB"),
+            (27, "-30.0 dB"),
+            (57, "-15.0 dB"),
+            (59, "-14.0 dB"),
+            (81, "-3.0 dB"),
+            (82, "-2.8 dB"),
+            (95, "-0.2 dB"),
+            (96, "0.0 dB"),
+            (97, "0.0 dB"),
+            (98, "0.0 dB"),
+            (99, "+0.2 dB"),
+            (101, "+0.6 dB"),
+            (113, "+3.0 dB"),
+            (X8_MAX_LEVEL, "+10.0 dB"),
+        ] {
+            assert_eq!(text(level), want, "step {level}");
+        }
+        // No step is quieter than the one before it.
+        let all: Vec<_> = (1..=X8_MAX_LEVEL)
+            .map(|l| level_tenths_db(l).unwrap())
+            .collect();
+        assert!(all.is_sorted());
     }
 
     #[test]

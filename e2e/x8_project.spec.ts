@@ -89,7 +89,7 @@ async function shown(page: Page) {
       ),
     tracks: await section(page)
       .locator("tbody tr")
-      .evaluateAll((rows) => rows.map((r) => [...r.children].map((c) => c.textContent).join(" | "))),
+      .evaluateAll((rows) => rows.map((r) => [...r.children].map((c) => c.textContent!.replace(/\u00a0/g, " ")).join(" | "))),
   };
 }
 
@@ -112,18 +112,18 @@ test.describe("in the browser", () => {
     await showInfoOf(page, "261207_0179_3.wav");
     expect(await shown(page)).toEqual({
       rows: ["Recording app: PODCAST", "MS DECODE: OFF"],
-      tracks: ["3 | 59 | C"],
+      tracks: ["3 | -14.0 dB | C"],
     });
     await showInfoOf(page, "261207_0179_1-2.wav");
-    expect((await shown(page)).tracks).toEqual(["1 | 50 | L20", "2 | Not in stereo mix"]);
+    expect((await shown(page)).tracks).toEqual(["1 | -18.5 dB | L20", "2 | Not in stereo mix"]);
     await showInfoOf(page, "261207_0179_MIX.wav");
     expect((await shown(page)).tracks).toEqual([
-      "1 | 50 | L20",
+      "1 | -18.5 dB | L20",
       "2 | Not in stereo mix",
-      "3 | 59 | C",
-      "4 | 59 | C",
-      "5 | 106 | L20",
-      "6 | 106 | R20",
+      "3 | -14.0 dB | C",
+      "4 | -14.0 dB | C",
+      "5 | +1.6 dB | L20",
+      "6 | +1.6 dB | R20",
     ]);
     // Another take, whose project file was not picked.
     await showInfoOf(page, "261207_0176_3-4.wav");
@@ -134,7 +134,7 @@ test.describe("in the browser", () => {
     await expect(section(page)).toBeVisible();
     expect(await shown(page)).toEqual({
       rows: ["Recording app: MANUAL", "MS DECODE: TRACK 1-2"],
-      tracks: ["3 | 23 | L17", "4 | 23 | R17"],
+      tracks: ["3 | -34.0 dB | L17", "4 | -34.0 dB | R17"],
     });
     await expect(opened(page)).toHaveCount(4);
   });
@@ -175,7 +175,7 @@ test.describe("in the browser", () => {
           "AUTO PUNCH OUT: 2.016s",
           "MS DECODE: OFF",
         ],
-        tracks: ["1 | 90 | L20", "2 | 90 | R20"],
+        tracks: ["1 | -1.2 dB | L20", "2 | -1.2 dB | R20"],
       });
       await showInfoOf(page, "261207_0190_3.wav");
       await expect(section(page)).toHaveCount(0);

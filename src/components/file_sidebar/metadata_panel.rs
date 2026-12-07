@@ -7,7 +7,7 @@ use crate::types::AudioFormat;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::audio::source::ChannelView;
-use oversample_core::audio::x8_project::{X8App, X8_LEVEL_0_DB};
+use oversample_core::audio::x8_project::X8App;
 use oversample_core::dsp::chime_scan::{
     self, ChimeScanResult, ChimeScanner, FoundChime, RemoteCommand,
 };
@@ -1407,7 +1407,7 @@ fn x8_project_section(f: &crate::state::LoadedFile) -> impl IntoView {
         .map(|(n, track)| {
             let settings = if track.in_mix {
                 view! {
-                    <td class="voice-num">{track.level}</td>
+                    <td class="voice-num">{track.level_text()}</td>
                     <td class="voice-num">{track.pan_text()}</td>
                 }
                 .into_any()
@@ -1430,9 +1430,7 @@ fn x8_project_section(f: &crate::state::LoadedFile) -> impl IntoView {
                 <thead>
                     <tr class="voice-subhead">
                         <th scope="col">"Track"</th>
-                        <th scope="col" class="voice-num">
-                            {format!("LEVEL ({X8_LEVEL_0_DB} = 0\u{a0}dB)")}
-                        </th>
+                        <th scope="col" class="voice-num">"LEVEL"</th>
                         <th scope="col" class="voice-num">"PAN"</th>
                     </tr>
                 </thead>
