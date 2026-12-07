@@ -92,6 +92,10 @@ test.beforeAll(() => {
 });
 test.afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+/** Stop every request to another host, so no model is downloaded. */
+const stayLocal = (page: Page) =>
+  page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
+
 const chButton = (page: Page) => page.locator('button.layer-btn[title^="Channel"]');
 
 async function choose(page: Page, name: string) {
@@ -290,8 +294,8 @@ test("annotations already added stay when other channels are chosen", async ({ p
 
 test("Birds and bats needs Analyse again for other channels", async ({ page }) => {
   test.setTimeout(120_000);
-  // No model can be downloaded: Analyse fails, after asking for the search.
-  await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
+  // Analyse fails, after asking for the search.
+  await stayLocal(page);
   await openBats(page, "six.wav");
   await pickMethod(page, "Birds and bats");
   await choose(page, "Surround left");
@@ -427,6 +431,7 @@ function fakeWorker(options: WorkerOptions) {
 async function openV3(page: Page, file: string, analyse: boolean, waitMs = 0): Promise<string[]> {
   const asked: string[] = [];
   const options: WorkerOptions = { analyse, waitMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES };
+  await stayLocal(page);
   await page.route("**/birdnet-worker_loader.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: `(${fakeWorker.toString()})(${JSON.stringify(options)});` }),
   );
