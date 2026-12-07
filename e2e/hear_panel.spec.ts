@@ -85,6 +85,83 @@ test("TE: a typed factor goes up to 256", async ({ page }) => {
   await expect(factorField(page)).toHaveValue("256");
 });
 
+/** Drags the slider's thumb with the mouse in small steps, and gives the
+ * typed field's value after each. */
+async function dragSlider(page: Page, slider: ReturnType<Page["locator"]>, toShare: number) {
+  const box = (await slider.boundingBox())!;
+  const max = Number(await slider.getAttribute("max"));
+  const thumb = 16;
+  const x = (share: number) => box.x + thumb / 2 + share * (box.width - thumb);
+  const from = Number(await slider.inputValue()) / max;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x(from), y);
+  await page.mouse.down();
+  const seen: string[] = [];
+  for (let i = 1; i <= 10; i++) {
+    await page.mouse.move(x(from + ((toShare - from) * i) / 10), y);
+    // Long enough for the panel to be drawn again, as in a real drag.
+    await page.waitForTimeout(40);
+    seen.push(await factorField(page).inputValue());
+  }
+  await page.mouse.up();
+  return seen;
+}
+
+for (const mode of ["TE", "PS"]) {
+  test(`${mode}: the factor slider follows a drag, down to factors below 1`, async ({ page }) => {
+    await openSweep(page);
+    await openSection(page, mode);
+    const slider = page.locator(".layer-panel .layer-panel-slider-row input[type=range]").first();
+    const down = await dragSlider(page, slider, 0);
+    expect(new Set(down).size).toBeGreaterThan(6);
+    await expect(factorField(page)).toHaveValue("0.0625");
+    const up = await dragSlider(page, slider, 1);
+    expect(new Set(up).size).toBeGreaterThan(6);
+    await expect(factorField(page)).toHaveValue(mode === "TE" ? "40" : "32");
+    await expect(auto(page)).not.toHaveClass(/\bon\b/);
+  });
+}
+
+test("TE: 0.5 plays a 384 kHz recording in half its time", async ({ page }) => {
+  await page.addInitScript(() => {
+    const started: { seconds: number; rate: number }[] = [];
+    (window as unknown as { __started: typeof started }).__started = started;
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.buffer) {
+        started.push({ seconds: this.buffer.duration, rate: this.buffer.sampleRate });
+      }
+      return start.apply(this, args as []);
+    };
+  });
+  await openSweep(page);
+  await openSection(page, "TE");
+  await factorField(page).fill("0.5");
+  await factorField(page).press("Enter");
+  await expect(factorField(page)).toHaveValue("0.5");
+  await expect(page.locator(".fine-out-factor")).toHaveText("×2");
+  // Text that is not a factor gives way to the factor in use.
+  await factorField(page).fill("fast");
+  await factorField(page).press("Enter");
+  await expect(factorField(page)).toHaveValue("0.5");
+  await page.keyboard.press("Escape");
+  await page.locator(".hearing-bar-play, .play-btn, [title^='Play']").first().click();
+  const total = () =>
+    page.evaluate(() =>
+      (window as unknown as { __started: { seconds: number; rate: number }[] }).__started.reduce(
+        (sum, b) => sum + b.seconds,
+        0,
+      ),
+    );
+  // The recording is 2 s long.
+  await expect.poll(total).toBeGreaterThan(0.95);
+  expect(await total()).toBeLessThan(1.05);
+  const rates = await page.evaluate(() =>
+    (window as unknown as { __started: { rate: number }[] }).__started.map((b) => b.rate),
+  );
+  expect(Math.max(...rates)).toBeLessThanOrEqual(96_000);
+});
+
 test("ZC: Reset returns the division to 8", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "ZC");

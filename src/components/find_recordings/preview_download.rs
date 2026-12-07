@@ -87,7 +87,7 @@ fn ps_factor_with(rate: u32, lowest_bat_hz: f64) -> f64 {
 /// The sample rate the audio output runs at for `mode`.
 fn output_rate(mode: PreviewMode, rate: u32) -> u32 {
     match mode {
-        PreviewMode::TimeExpansion => engine::te_output_rate(rate, TE_FACTOR),
+        PreviewMode::TimeExpansion => engine::te_buffer_rate(rate, TE_FACTOR).rate,
         _ => rate,
     }
 }

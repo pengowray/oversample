@@ -102,6 +102,9 @@ impl ChunkPlan {
 /// samples unless it is the range's first chunk, and a fade-out over the part
 /// past its nominal end. Playback and export both add the faded parts of
 /// neighbouring chunks together.
+///
+/// `keep_every` is [`BufferRate::keep_every`] for playback. Export keeps every
+/// sample (1).
 pub(crate) fn process_chunk(
     raw: &[f32],
     plan: &ChunkPlan,
@@ -109,13 +112,20 @@ pub(crate) fn process_chunk(
     params: &PlaybackParams,
     overlap: usize,
     is_first_chunk: bool,
+    keep_every: usize,
 ) -> Vec<f32> {
     let warmup_len = plan.pos - plan.warmup_start;
     let trailing_len = plan.keep_end - plan.chunk_end;
     let discard_len = plan.trailing_end - plan.keep_end;
 
     let filtered = apply_filters(raw, sample_rate, params);
-    let processed = apply_dsp_mode(&filtered, sample_rate, params, plan.warmup_start as u64);
+    let mut processed = apply_dsp_mode(&filtered, sample_rate, params, plan.warmup_start as u64);
+    if keep_every > 1 {
+        // Before the warmup is cut off, so the filter has settled where the
+        // chunk starts and chunks join without a click.
+        crate::dsp::filters::Butterworth::lowpass(8, 1.0, 0.4 / keep_every as f32)
+            .process_in_place(&mut processed);
+    }
     // Trim the warmup and what was read past the part that is kept.
     let trim_end = processed.len().saturating_sub(discard_len);
     let mut out = if warmup_len < trim_end {
@@ -123,24 +133,26 @@ pub(crate) fn process_chunk(
     } else {
         processed
     };
-    if overlap == 0 {
-        return out;
-    }
-    if !is_first_chunk {
-        let core_len = plan.chunk_end - plan.pos;
-        let fade_in_len = overlap.min(core_len).min(out.len());
-        for (i, sample) in out.iter_mut().enumerate().take(fade_in_len) {
-            let t = i as f32 / fade_in_len as f32;
-            *sample *= 0.5 * (1.0 - (std::f32::consts::PI * t).cos());
+    if overlap > 0 {
+        if !is_first_chunk {
+            let core_len = plan.chunk_end - plan.pos;
+            let fade_in_len = overlap.min(core_len).min(out.len());
+            for (i, sample) in out.iter_mut().enumerate().take(fade_in_len) {
+                let t = i as f32 / fade_in_len as f32;
+                *sample *= 0.5 * (1.0 - (std::f32::consts::PI * t).cos());
+            }
+        }
+        if trailing_len > 0 {
+            let fade_out_start = out.len().saturating_sub(trailing_len);
+            let fade_out_len = out.len() - fade_out_start;
+            for i in 0..fade_out_len {
+                let t = i as f32 / fade_out_len as f32;
+                out[fade_out_start + i] *= 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
+            }
         }
     }
-    if trailing_len > 0 {
-        let fade_out_start = out.len().saturating_sub(trailing_len);
-        let fade_out_len = out.len() - fade_out_start;
-        for i in 0..fade_out_len {
-            let t = i as f32 / fade_out_len as f32;
-            out[fade_out_start + i] *= 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
-        }
+    if keep_every > 1 {
+        out = out.into_iter().step_by(keep_every).collect();
     }
     out
 }
@@ -463,6 +475,15 @@ pub(crate) struct PlaybackParams {
 }
 
 impl PlaybackParams {
+    /// How much slower playback runs than the recording, in `te_factor`'s
+    /// convention. 1 when it keeps the recording's speed.
+    pub(crate) fn time_factor(&self) -> f64 {
+        match self.mode {
+            PlaybackMode::TimeExpansion => self.te_factor,
+            _ => 1.0,
+        }
+    }
+
     /// A preview of a recording outside the main player (Find recordings): `mode`
     /// with `te_factor` or `ps_factor`, gain `gain_db` (Manual, so the "quiet
     /// playback" card stays out of it), the user's filters off. With `band` the
@@ -677,27 +698,55 @@ pub(crate) fn te_factor_in_range(te_factor: f64) -> f64 {
     te_factor.clamp(-TE_MAX_FACTOR, TE_MAX_FACTOR)
 }
 
-/// The lowest and highest sample rates TE playback gives its audio buffers.
-/// The low end only stops a rate of 0: buffers under [`MIN_BUFFER_RATE`] are
-/// raised to a rate the browser takes in `make_buffer`, so a 384 kHz file at
-/// ×256 plays at 1.5 kHz.
-const TE_OUTPUT_RATE_RANGE: (u32, u32) = (50, 384_000);
+/// The lowest sample rate TE playback gives its audio buffers. It only stops a
+/// rate of 0: buffers under [`MIN_BUFFER_RATE`] are raised to a rate the
+/// browser takes in `make_buffer`, so a 384 kHz file at ×256 plays at 1.5 kHz.
+const TE_MIN_OUTPUT_RATE: f64 = 50.0;
 
-/// The sample rate TE playback gives the audio output for a file at
-/// `sample_rate`: the file's rate times [`te_speed_ratio`], kept under
-/// 384 kHz.
-pub(crate) fn te_output_rate(sample_rate: u32, te_factor: f64) -> u32 {
-    let rate = sample_rate as f64 * te_speed_ratio(te_factor_in_range(te_factor));
-    (rate.round() as u32).clamp(TE_OUTPUT_RATE_RANGE.0, TE_OUTPUT_RATE_RANGE.1)
+/// The audio buffers playback makes of a recording.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BufferRate {
+    /// The buffers' sample rate.
+    pub rate: u32,
+    /// One of every this many samples of the recording goes into a buffer. 1
+    /// unless playback is faster than the recording and the buffers' rate
+    /// would be over [`SAFE_BUFFER_RATE`].
+    pub keep_every: usize,
+}
+
+/// The buffers for a file at `sample_rate` played with the TE factor
+/// `te_factor`.
+///
+/// Played at twice the speed, a 384 kHz file would need 768 kHz buffers. One
+/// in 8 of its samples in 96 kHz buffers last as long, and only lose what
+/// would be heard above 38 kHz (the low-pass in [`process_chunk`]).
+pub(crate) fn te_buffer_rate(sample_rate: u32, te_factor: f64) -> BufferRate {
+    let speed = te_speed_ratio(te_factor_in_range(te_factor));
+    let rate = sample_rate as f64 * speed;
+    let keep_every = if speed > 1.0 {
+        // A divisor of the chunk length, so that every chunk has a whole
+        // number of kept samples.
+        (1..=CHUNK_SAMPLES)
+            .filter(|n| CHUNK_SAMPLES.is_multiple_of(*n))
+            .find(|n| rate / *n as f64 <= SAFE_BUFFER_RATE as f64)
+            .unwrap_or(1)
+    } else {
+        1
+    };
+    BufferRate {
+        rate: (rate / keep_every as f64).max(TE_MIN_OUTPUT_RATE).round() as u32,
+        keep_every,
+    }
 }
 
 /// The TE factor playback really applies to a file at `sample_rate`, in
 /// `te_factor`'s convention (above 1 slower, below -1 faster, 1 unchanged).
-/// It is `te_factor` unless [`te_output_rate`] had to limit the rate.
+/// It is `te_factor` unless [`te_buffer_rate`] had to limit the rate.
 /// Playback, the playhead and the axis labels (`crate::heard_axis`) all take
 /// the factor from the output rate, so they cannot disagree.
 pub(crate) fn te_applied_factor(sample_rate: u32, te_factor: f64) -> f64 {
-    let out = te_output_rate(sample_rate, te_factor) as f64;
+    let buffer = te_buffer_rate(sample_rate, te_factor);
+    let out = buffer.rate as f64 * buffer.keep_every as f64;
     let rate = sample_rate as f64;
     if out < rate {
         rate / out
@@ -735,10 +784,8 @@ pub(crate) fn start_stream(
     });
     STREAM_HEALTH.with(|h| h.set(StreamHealth::NEW));
 
-    let final_rate = match params.mode {
-        PlaybackMode::TimeExpansion => te_output_rate(sample_rate, params.te_factor),
-        _ => sample_rate,
-    };
+    let buffer_rate = te_buffer_rate(sample_rate, params.time_factor());
+    let final_rate = buffer_rate.rate;
 
     // Stereo output: stereo source + Stereo view (all modes, not just Normal)
     let stereo_out = source.channel_count() >= 2 && channel_view == ChannelView::Stereo;
@@ -784,7 +831,7 @@ pub(crate) fn start_stream(
         channel_view,
         stereo_out,
         sample_rate,
-        final_rate,
+        buffer_rate,
         start_sample,
         end_sample,
         params,
@@ -803,12 +850,16 @@ async fn chunk_loop(
     channel_view: ChannelView,
     stereo_out: bool,
     source_rate: u32,
-    final_rate: u32,
+    buffer_rate: BufferRate,
     start_sample: usize,
     end_sample: usize,
     params: PlaybackParams,
     play_to_eof: bool,
 ) {
+    let BufferRate {
+        rate: final_rate,
+        keep_every,
+    } = buffer_rate;
     let mut pos = start_sample;
     let crossfade_mode = chunk_overlap(&params) > 0;
 
@@ -862,6 +913,7 @@ async fn chunk_loop(
             pos,
             start_sample,
             effective_end,
+            keep_every,
         )
         .await;
         pos = new_pos;
@@ -892,9 +944,9 @@ async fn chunk_loop(
         let _ = param.linear_ramp_to_value_at_time(trim, scheduled_time + FADE_IN_MS / 1000.0);
     }
 
-    // With crossfaded chunks, stride duration is CHUNK_SAMPLES/rate (the
-    // overlap is extra audio that blends with the next chunk via crossfade).
-    let stride_duration = CHUNK_SAMPLES as f64 / final_rate as f64;
+    // With crossfaded chunks, the stride is the chunk without its overlap,
+    // which blends with the next chunk's start.
+    let stride_duration = (CHUNK_SAMPLES / keep_every) as f64 / final_rate as f64;
 
     let advance = |chunk: &ChunkAudio| {
         if crossfade_mode {
@@ -946,6 +998,7 @@ async fn chunk_loop(
             pos,
             start_sample,
             effective_end,
+            keep_every,
         )
         .await;
         pos = new_pos;
@@ -1122,6 +1175,7 @@ async fn process_one_chunk(
     pos: usize,
     start_sample: usize,
     end_sample: usize,
+    keep_every: usize,
 ) -> (ChunkAudio, usize) {
     let overlap = chunk_overlap(params);
     let plan = ChunkPlan::at(params, pos, end_sample);
@@ -1170,6 +1224,7 @@ async fn process_one_chunk(
             params,
             overlap,
             pos <= start_sample,
+            keep_every,
         );
         apply_gain(&mut out, global_gain);
         out
@@ -1672,7 +1727,7 @@ mod tests {
         let pos = samples.len() / 4;
         let plan = ChunkPlan::at(params, pos, samples.len());
         let raw = &samples[plan.warmup_start..plan.trailing_end];
-        let out = process_chunk(raw, &plan, rate, params, chunk_overlap(params), false);
+        let out = process_chunk(raw, &plan, rate, params, chunk_overlap(params), false, 1);
         let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         20.0 * (peak.max(1e-12) as f64).log10()
     }
@@ -1735,7 +1790,8 @@ mod tests {
     /// above it.
     #[test]
     fn te_applied_factor_follows_the_output_rate() {
-        use super::{te_applied_factor, te_output_rate, te_playback_speed};
+        use super::{te_applied_factor, te_buffer_rate, te_playback_speed, BufferRate};
+        let te_output_rate = |rate, factor| te_buffer_rate(rate, factor).rate;
         assert_eq!(te_output_rate(256_000, 10.0), 25_600);
         assert_eq!(te_applied_factor(256_000, 10.0), 10.0);
         assert_eq!(te_applied_factor(256_000, 1.0), 1.0);
@@ -1748,10 +1804,80 @@ mod tests {
         assert_eq!(te_applied_factor(384_000, 256.0), 256.0);
         // A factor past x256 is x256.
         assert_eq!(te_output_rate(384_000, 1_000.0), 1_500);
-        // 256 kHz sped up x2 would be 512 kHz: limited to 384 kHz.
-        assert_eq!(te_output_rate(256_000, -2.0), 384_000);
-        assert!((te_applied_factor(256_000, -2.0) + 1.5).abs() < 1e-12);
-        assert!((te_playback_speed(256_000, -2.0) - 1.5).abs() < 1e-12);
+        // 256 kHz sped up x2 is 512 kHz: one sample in 6 at 85.3 kHz.
+        assert_eq!(
+            te_buffer_rate(256_000, -2.0),
+            BufferRate {
+                rate: 85_333,
+                keep_every: 6
+            }
+        );
+        // The fastest there is, of the highest rate there is.
+        for (rate, factor) in [
+            (256_000, -2.0),
+            (384_000, -2.0),
+            (500_000, -256.0),
+            (44_100, -1.5),
+            (8_000, -16.0),
+        ] {
+            let buffer = te_buffer_rate(rate, factor);
+            assert!(buffer.rate <= 96_000, "{rate} Hz, {factor}: {buffer:?}");
+            assert_eq!(96_000 % buffer.keep_every, 0);
+            let applied = te_applied_factor(rate, factor);
+            assert!((applied / factor - 1.0).abs() < 1e-4, "{rate} Hz: {applied}");
+        }
+        // At the recording's own speed every sample is kept.
+        assert_eq!(te_buffer_rate(500_000, 1.0).keep_every, 1);
+        assert_eq!(te_buffer_rate(500_000, 1.0).rate, 500_000);
+    }
+
+    #[test]
+    fn sped_up_chunks_join_and_keep_the_tone() {
+        // A 3 kHz tone in a 384 kHz file, played 4 times as fast: heard at
+        // 12 kHz, with no step where two chunks meet.
+        use super::{process_chunk, te_buffer_rate, ChunkPlan, PitchFactor, PlaybackMode, PlaybackParams};
+        let rate = 384_000;
+        let x: Vec<f32> = (0..250_000)
+            .map(|i| (std::f64::consts::TAU * 3_000.0 * i as f64 / rate as f64).sin() as f32)
+            .collect();
+        let params = PlaybackParams::preview(
+            PlaybackMode::TimeExpansion,
+            -4.0,
+            PitchFactor::from_signed(1.0),
+            None,
+            0.0,
+        );
+        let buffer = te_buffer_rate(rate, params.time_factor());
+        let mut out = Vec::new();
+        for pos in [0, 96_000] {
+            let plan = ChunkPlan::at(&params, pos, x.len());
+            let raw = &x[plan.warmup_start..plan.trailing_end];
+            out.extend(process_chunk(
+                raw,
+                &plan,
+                rate,
+                &params,
+                0,
+                pos == 0,
+                buffer.keep_every,
+            ));
+        }
+        assert_eq!(out.len(), 2 * 96_000 / buffer.keep_every);
+        // Past the filter's start.
+        let steady = &out[500..];
+        let crossings = steady.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let hz = crossings as f64 * buffer.rate as f64 / steady.len() as f64;
+        assert!((hz - 12_000.0).abs() < 100.0, "{hz} Hz");
+        let peak = steady.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        assert!((0.95..1.02).contains(&peak), "{peak}");
+        // The second difference of a sine of this pitch is at most
+        // (2 pi f / rate)^2.
+        let limit = (std::f64::consts::TAU * 12_000.0 / buffer.rate as f64).powi(2) as f32;
+        let worst = steady
+            .windows(3)
+            .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1.05 * limit, "{worst} against {limit}");
     }
 
     #[test]
@@ -1893,7 +2019,7 @@ mod tests {
                 while chunks.len() < len {
                     let plan = ChunkPlan::at(&params, chunks.len(), len);
                     let raw = &x[plan.warmup_start..plan.trailing_end];
-                    chunks.extend(process_chunk(raw, &plan, rate, &params, 0, false));
+                    chunks.extend(process_chunk(raw, &plan, rate, &params, 0, false, 1));
                 }
                 let mut live_het = LiveHet::new();
                 let live: Vec<f32> = x

@@ -15,6 +15,7 @@ pub mod combo_button;
 pub mod debug_panel;
 pub mod display_filter_button;
 pub mod drive_settings;
+pub mod factor_row;
 pub mod file_sidebar;
 pub mod find_recordings;
 pub mod freq_range_button;

@@ -618,19 +618,21 @@ fn SelectionOverflowMenu() -> impl IntoView {
             .filter(|s| s.time_end - s.time_start >= 0.0001)
     });
 
+    let anchor = Memo::new(move |_| {
+        let (x, y) = pos.get()?;
+        let canvas_w = state.viewmode.spectrogram_canvas_width().get();
+        Some(overflow_anchor(x, y, canvas_w, play_button_width(None)))
+    });
+    // The menu is made again only when it goes away and comes back. While it
+    // moves with the view, text being typed in it stays.
+    let shown = Memo::new(move |_| anchor.with(Option::is_some));
+
     view! {
         {move || {
-            let (x, y) = match pos.get() { Some(p) => p, None => return None };
-            let canvas_w = state.viewmode.spectrogram_canvas_width().get();
-
-
-            let (anchor_style, anchor_class) =
-                overflow_anchor(x, y, canvas_w, play_button_width(None));
-
-            Some(view! {
+            shown.get().then(|| view! {
                 <div
-                    class=anchor_class
-                    style=anchor_style
+                    class=move || anchor.get().map_or("", |a| a.1)
+                    style=move || anchor.get().map_or_else(String::new, |a| a.0)
                 >
                     <button
                         class="canvas-overflow-btn"
@@ -971,22 +973,25 @@ fn AnnotationOverflowMenu() -> impl IntoView {
         })
     });
 
+    let anchor = Memo::new(move |_| {
+        // The label editor opens over this corner.
+        if state.annotations.editing().get() {
+            return None;
+        }
+        let (x, y) = pos.get()?;
+        let canvas_w = state.viewmode.spectrogram_canvas_width().get();
+        let play_w = play_button_width(play_target.get().and_then(|t| t.2));
+        Some(overflow_anchor(x, y, canvas_w, play_w))
+    });
+    // As in the selection's menu: text being typed stays while it moves.
+    let shown = Memo::new(move |_| anchor.with(Option::is_some));
+
     view! {
         {move || {
-            // The label editor opens over this corner.
-            if state.annotations.editing().get() {
-                return None;
-            }
-            let (x, y) = match pos.get() { Some(p) => p, None => return None };
-            let canvas_w = state.viewmode.spectrogram_canvas_width().get();
-
-            let play_w = play_button_width(play_target.get().and_then(|t| t.2));
-            let (anchor_style, anchor_class) = overflow_anchor(x, y, canvas_w, play_w);
-
-            Some(view! {
+            shown.get().then(|| view! {
                 <div
-                    class=anchor_class
-                    style=anchor_style
+                    class=move || anchor.get().map_or("", |a| a.1)
+                    style=move || anchor.get().map_or_else(String::new, |a| a.0)
                 >
                     <button
                         class="canvas-overflow-btn"

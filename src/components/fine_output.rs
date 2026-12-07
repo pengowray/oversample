@@ -26,7 +26,7 @@ use crate::audio::streaming_playback::{het_carriers_for, selection_freq_band};
 use crate::components::hfr_switch::nyquist_for_current;
 use crate::components::icons::Icon;
 use crate::components::mode_button::{
-    format_factor_value, ssb_bands, toggle_auto, turn_auto_on, AutoSetting,
+    ssb_bands, toggle_auto, turn_auto_on, AutoSetting,
 };
 use crate::dsp::heterodyne::{SsbBands, SSB_HEARD_HZ, SSB_SPACING_HZ};
 use crate::dsp::pitch_shift::PitchFactor;
@@ -927,9 +927,9 @@ fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
     let factor_text = move || {
         let scale = mapping.get().scale;
         if scale > 1.0 {
-            format!("\u{00d7}{}", format_factor_value(scale))
+            format!("\u{00d7}{}", crate::factor::number(scale))
         } else {
-            format!("\u{00f7}{}", format_factor_value(1.0 / scale.max(1e-9)))
+            format!("\u{00f7}{}", crate::factor::number(1.0 / scale.max(1e-9)))
         }
     };
     let shift_text = move || {
@@ -1089,7 +1089,7 @@ fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
             {is_ps.then(|| view! {
                 <Show when=move || allow_shift.get()>
                     <div class="fine-out-row">
-                        <span>{move || format!("Divide by {}, then lower by", format_factor_value(1.0 / mapping.get().scale.max(1e-9)))}</span>
+                        <span>{move || format!("Divide by {}, then lower by", crate::factor::number(1.0 / mapping.get().scale.max(1e-9)))}</span>
                         <input type="number" class="factor-input fine-out-num" min="0" step="0.1"
                             aria-label="Lower the output by, in kHz"
                             prop:value=move || format!("{:.2}", mapping.get().shift / 1000.0)
@@ -1157,7 +1157,7 @@ fn post_factor(state: AppState) -> Memo<f64> {
 /// "÷2" beside the heard band, as in the other modes. Empty when off.
 fn post_label(post: Memo<f64>) -> Option<String> {
     let post = post.get();
-    (post > 1.0).then(|| format!("\u{00f7}{}", format_factor_value(post)))
+    (post > 1.0).then(|| format!("\u{00f7}{}", crate::factor::number(post)))
 }
 
 fn turn_post_off(state: AppState) {

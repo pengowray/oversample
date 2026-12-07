@@ -302,6 +302,7 @@ pub enum PlaySetting {
     /// One carrier at `freq_hz`, which also holds for an annotation with a
     /// frequency range (playing a selection otherwise tunes to its centre).
     Heterodyne { freq_hz: f64 },
+    /// Above 1 is slower, and below -1 is faster (`crate::factor`).
     TimeExpansion { factor: f64 },
     /// Signed as [`crate::dsp::pitch_shift::PitchFactor`]: positive lowers.
     PitchShift { factor: f64 },
@@ -338,7 +339,9 @@ impl PlaySetting {
             Self::Heterodyne { freq_hz } => {
                 format!("HET {}", crate::format_units::khz(freq_hz.round() as i64, 1))
             }
-            Self::TimeExpansion { factor } => format!("TE \u{00D7}{}", fmt_factor(factor)),
+            Self::TimeExpansion { factor } => {
+                format!("TE \u{00D7}{}", crate::factor::text(factor))
+            }
             Self::PitchShift { factor } if factor < 0.0 => {
                 format!("PS \u{00D7}{}", fmt_factor(-factor))
             }
@@ -353,16 +356,16 @@ impl PlaySetting {
     pub fn value(self) -> Option<f64> {
         match self {
             Self::Heterodyne { freq_hz } => Some(freq_hz / 1000.0),
-            Self::TimeExpansion { factor }
-            | Self::PitchShift { factor }
-            | Self::ZeroCrossing { factor } => Some(factor),
+            // 0.5 for twice as fast.
+            Self::TimeExpansion { factor } => Some(crate::factor::shown(factor)),
+            Self::PitchShift { factor } | Self::ZeroCrossing { factor } => Some(factor),
             Self::Direct | Self::Unknown => None,
         }
     }
 
     /// The same mode set to `value` (kHz for HET), or None when the value
-    /// can't be used: HET above 0 Hz, factors from 1 to 1000 (PS also -1000
-    /// to -1, a shift up).
+    /// can't be used: HET above 0 Hz, factors from 1 to 1000 (TE also 0.001 to
+    /// 1, which is faster, and PS -1000 to -1, a shift up).
     pub fn with_value(self, value: f64) -> Option<Self> {
         if !value.is_finite() {
             return None;
@@ -372,7 +375,9 @@ impl PlaySetting {
             Self::Heterodyne { .. } if value > 0.0 => Some(Self::Heterodyne {
                 freq_hz: value * 1000.0,
             }),
-            Self::TimeExpansion { .. } if factor_ok => Some(Self::TimeExpansion { factor: value }),
+            Self::TimeExpansion { .. } if (0.001..=1000.0).contains(&value) => {
+                crate::factor::stored(value).map(|factor| Self::TimeExpansion { factor })
+            }
             Self::PitchShift { .. } if factor_ok || (1.0..=1000.0).contains(&-value) => {
                 Some(Self::PitchShift { factor: value })
             }
@@ -896,7 +901,11 @@ mod play_setting_tests {
         assert_eq!(het.with_value(0.0), None);
         let te = PlaySetting::TimeExpansion { factor: 10.0 };
         assert_eq!(te.short_label(), "TE \u{d7}10");
-        assert_eq!(te.with_value(0.5), None);
+        assert_eq!(te.with_value(0.0), None);
+        // 0.5 is twice as fast.
+        let fast = te.with_value(0.5).unwrap();
+        assert_eq!(fast, PlaySetting::TimeExpansion { factor: -2.0 });
+        assert_eq!((fast.value(), fast.short_label()), (Some(0.5), "TE \u{d7}0.5".into()));
         assert_eq!(PlaySetting::PitchShift { factor: 2.5 }.short_label(), "PS \u{f7}2.5");
         assert_eq!(PlaySetting::PitchShift { factor: -4.0 }.short_label(), "PS \u{d7}4");
         assert_eq!(PlaySetting::ZeroCrossing { factor: 8.0 }.short_label(), "ZC \u{f7}8");

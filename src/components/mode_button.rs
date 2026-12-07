@@ -15,6 +15,7 @@
 // were previously inside `ModeButton`.
 
 use crate::components::layer_panel::toggle_panel;
+use crate::components::factor_row::{FactorRow, PITCH_STOPS, TE_STOPS};
 use crate::components::fine_output::FineOutputSection;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::dsp::heterodyne::SsbBands;
@@ -28,6 +29,10 @@ use leptos::prelude::*;
 
 /// The largest factor Auto gives PS, and the end of its slider.
 pub(crate) const PS_AUTO_MAX: f64 = 32.0;
+
+const TE_FACTOR_TITLE: &str = "How many times slower the recording plays. Below 1 is faster: 0.5 plays twice as fast.";
+const PS_FACTOR_TITLE: &str =
+    "What every frequency is divided by. Below 1 raises the pitch: 0.5 doubles every frequency.";
 
 /// A setting with an "Auto" button: its value follows the HFR band.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,29 +247,6 @@ pub(crate) fn format_freq_khz(f: f64) -> String {
         }
     } else {
         format!("{:.0}", f)
-    }
-}
-
-pub(crate) fn format_factor_value(f: f64) -> String {
-    let abs = f.abs();
-    let num = if (abs - abs.round()).abs() < 0.001 {
-        format!("{}", abs.round() as i32)
-    } else {
-        format!("{:.1}", abs)
-    };
-    if f < -1.0 {
-        format!("\u{00f7}{}", num)
-    } else {
-        num
-    }
-}
-
-fn parse_factor_input(s: &str) -> Option<f64> {
-    let s = s.trim();
-    if let Some(rest) = s.strip_prefix('\u{00f7}') {
-        rest.trim().parse::<f64>().ok().map(|v| -v.abs())
-    } else {
-        s.parse::<f64>().ok()
     }
 }
 
@@ -812,89 +794,31 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
 fn ModeSettingsBody() -> impl IntoView {
     let state = expect_context::<AppState>();
 
-    let on_te_change = move |ev: web_sys::Event| {
-        use wasm_bindgen::JsCast;
-        let input: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
-        if let Ok(val) = input.value().parse::<f64>() {
-            state.transform.te_factor_auto().set(false);
-            state.playback.mode().set(PlaybackMode::TimeExpansion);
-            state.transform.te_factor().set(val);
-        }
+    // No handler here sets the playback mode: the panel only shows while its
+    // mode is the one in use. Setting it, even to the same mode, made the
+    // whole panel again, and a slider could not be dragged because it was
+    // replaced on the first step.
+    let set_te = move |factor: f64| {
+        state.transform.te_factor_auto().set(false);
+        state.transform.te_factor().set(factor);
     };
-
-    let on_ps_change = move |ev: web_sys::Event| {
-        use wasm_bindgen::JsCast;
-        let input: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
-        if let Ok(val) = input.value().parse::<f64>() {
-            state.transform.ps_factor_auto().set(false);
-            state.playback.mode().set(PlaybackMode::PitchShift);
-            state
-                .transform
-                .ps_factor()
-                .set(PitchFactor::from_signed(val));
-        }
+    let set_ps = move |factor: f64| {
+        state.transform.ps_factor_auto().set(false);
+        state
+            .transform
+            .ps_factor()
+            .set(PitchFactor::from_signed(factor));
     };
-
     let on_zc_change = move |ev: web_sys::Event| {
-        use wasm_bindgen::JsCast;
-        let input: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
-        if let Ok(val) = input.value().parse::<f64>() {
-            state.playback.mode().set(PlaybackMode::ZeroCrossing);
+        if let Ok(val) = event_target_value(&ev).parse::<f64>() {
             state.transform.zc_factor().set(val);
         }
     };
 
-    let on_te_text = move |ev: web_sys::Event| {
-        use wasm_bindgen::JsCast;
-        let input: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
-        if let Some(val) = parse_factor_input(&input.value()) {
-            // The typed field takes up to x256; the slider stops at 40.
-            let val = crate::audio::streaming_playback::te_factor_in_range(val);
-            state.transform.te_factor_auto().set(false);
-            state.transform.te_factor().set(val);
-        }
-        // `prop:value` does not update when the limited factor equals the
-        // previous one, so a typed 999 would otherwise stay on screen.
-        input.set_value(&format_factor_value(state.transform.te_factor().get_untracked()));
-    };
-
-    let on_ps_text = move |ev: web_sys::Event| {
-        use wasm_bindgen::JsCast;
-        let input: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
-        if let Some(val) = parse_factor_input(&input.value()) {
-            state.transform.ps_factor_auto().set(false);
-            state
-                .transform
-                .ps_factor()
-                .set(PitchFactor::from_signed(val));
-        }
-    };
-
-    // Generic over the signal handle so it accepts both `RwSignal` and store
-    // subfields (`state.transform.te_factor()` etc.), which are distinct types.
-    fn make_preset_click<F, A, V>(
-        state: AppState,
-        factor_signal: F,
-        auto_signal: A,
-        mode: PlaybackMode,
-        value: V,
-    ) -> impl Fn(web_sys::MouseEvent) + Copy + 'static
-    where
-        F: leptos::prelude::Set<Value = V> + Copy + 'static,
-        A: leptos::prelude::Set<Value = bool> + Copy + 'static,
-        V: Copy + 'static,
-    {
-        move |_: web_sys::MouseEvent| {
-            auto_signal.set(false);
-            factor_signal.set(value);
-            state.playback.mode().set(mode);
-        }
-    }
-
     // Five presets for TE and PS. The owner cut six to three on 2026-11-20
     // (the rows of factor buttons were too much), then asked for 8x and 32x
     // back on 2026-11-22. Other factors come from the slider (to 40 for TE,
-    // 32 for PS), the typed field (TE to 256) and "Fine output adjustment".
+    // 32 for PS), the typed field (to 256) and "Fine output adjustment".
     let presets: [(f64, &str); 5] =
         [(4.0, "4x"), (8.0, "8x"), (10.0, "10x"), (16.0, "16x"), (32.0, "32x")];
     // A preset is "sel" when the user chose its factor, and "auto-derived"
@@ -932,6 +856,8 @@ fn ModeSettingsBody() -> impl IntoView {
         }
     }
     let comb_in_use = Memo::new(move |_| ssb_bands(state).is_some());
+    // A memo, so that the controls are only made again for another mode.
+    let mode = Memo::new(move |_| state.playback.mode().get());
     let clear_output_highlight = move |_: web_sys::MouseEvent| {
         state.viewmode.output_freq_highlight().set(None);
     };
@@ -954,8 +880,7 @@ fn ModeSettingsBody() -> impl IntoView {
 
             // ── Body: per-mode controls ──
             {move || {
-                let mode = state.playback.mode().get();
-                match mode {
+                match mode.get() {
                     PlaybackMode::Heterodyne => view! {
                         <div class="layer-panel-title">"Heterodyne"</div>
                         // First, so that the buttons stay in place when the
@@ -1044,35 +969,22 @@ fn ModeSettingsBody() -> impl IntoView {
 
                     PlaybackMode::TimeExpansion => view! {
                         <div class="layer-panel-title">"Time Expansion"</div>
-                        <div class="layer-panel-slider-row">
-                            <label>"Factor"</label>
-                            <input type="range" min="-40" max="40" step="1"
-                                prop:value=move || (state.transform.te_factor().get() as i32).to_string()
-                                on:input=on_te_change
-                            />
-                            <input type="text" class="factor-input"
-                                prop:value=move || format_factor_value(state.transform.te_factor().get())
-                                on:change=on_te_text
-                                on:focus=move |ev: web_sys::FocusEvent| {
-                                    use wasm_bindgen::JsCast;
-                                    if let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
-                                        input.select();
-                                    }
-                                }
-                                title="Type a factor, up to 256 (e.g. 10, 7.5, \u{00f7}2)"
-                            />
+                        <FactorRow id="te-factor" label="Factor" stops=TE_STOPS
+                            title=TE_FACTOR_TITLE
+                            value=Signal::derive(move || state.transform.te_factor().get())
+                            set=set_te
+                        >
                             <button class=move || if state.transform.te_factor_auto().get() { "auto-toggle on" } else { "auto-toggle" }
                                 on:click=move |_| toggle_auto(state, AutoSetting::TeFactor)
                                 title="Auto: set the factor from the HFR band"
                             >"Auto"</button>
-                        </div>
+                        </FactorRow>
                         <div class="factor-presets">
                             {presets.iter().map(|&(val, label)| {
-                                let on_click = make_preset_click(state, state.transform.te_factor(), state.transform.te_factor_auto(), PlaybackMode::TimeExpansion, val);
                                 let matches = move || (state.transform.te_factor().get() - val).abs() < 0.01;
                                 view! {
                                     <button class=move || preset_class(matches(), state.transform.te_factor_auto().get())
-                                        on:click=on_click
+                                        on:click=move |_| set_te(val)
                                     >{label}</button>
                                 }
                             }).collect::<Vec<_>>()}
@@ -1098,35 +1010,22 @@ fn ModeSettingsBody() -> impl IntoView {
                     PlaybackMode::PitchShift => {
                         view! {
                             <div class="layer-panel-title">"Pitch Shift"</div>
-                            <div class="layer-panel-slider-row">
-                                <label>"Factor"</label>
-                                <input type="range" min="-32" max="32" step="1"
-                                    prop:value=move || (state.transform.ps_factor().get().signed() as i32).to_string()
-                                    on:input=on_ps_change
-                                />
-                                <input type="text" class="factor-input"
-                                    prop:value=move || format_factor_value(state.transform.ps_factor().get().signed())
-                                    on:change=on_ps_text
-                                    on:focus=move |ev: web_sys::FocusEvent| {
-                                        use wasm_bindgen::JsCast;
-                                        if let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
-                                            input.select();
-                                        }
-                                    }
-                                    title="Enter a custom factor (e.g. 10, 7.5, \u{00f7}2)"
-                                />
+                            <FactorRow id="ps-factor" label="Factor" stops=PITCH_STOPS
+                                title=PS_FACTOR_TITLE
+                                value=Signal::derive(move || state.transform.ps_factor().get().signed())
+                                set=set_ps
+                            >
                                 <button class=move || if state.transform.ps_factor_auto().get() { "auto-toggle on" } else { "auto-toggle" }
                                     on:click=move |_| toggle_auto(state, AutoSetting::PsFactor)
                                     title="Auto: set the factor from the HFR band"
                                 >"Auto"</button>
-                            </div>
+                            </FactorRow>
                             <div class="factor-presets">
                                 {presets.iter().map(|&(val, label)| {
-                                    let on_click = make_preset_click(state, state.transform.ps_factor(), state.transform.ps_factor_auto(), PlaybackMode::PitchShift, PitchFactor::from_signed(val));
                                     let matches = move || (state.transform.ps_factor().get().signed() - val).abs() < 0.01;
                                     view! {
                                         <button class=move || preset_class(matches(), state.transform.ps_factor_auto().get())
-                                            on:click=on_click
+                                            on:click=move |_| set_ps(val)
                                         >{label}</button>
                                     }
                                 }).collect::<Vec<_>>()}

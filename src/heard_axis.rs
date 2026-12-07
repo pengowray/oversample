@@ -89,7 +89,7 @@ impl HeardAxis {
 
     /// The scale for TE playback of a file at `sample_rate`: of the factor
     /// playback really applies (`te_applied_factor`), which is smaller than
-    /// `te_factor` when the output rate would be over 384 kHz.
+    /// `te_factor` past the largest factor there is.
     pub fn for_te(sample_rate: u32, te_factor: f64) -> Option<Self> {
         let applied = crate::audio::streaming_playback::te_applied_factor(sample_rate, te_factor);
         let mut axis = Self::for_te_factor(applied)?;
@@ -194,21 +194,20 @@ impl HeardAxis {
             ),
             Mode::TimeExpansion => {
                 let (freq, time) = (op(self.freq_scale), self.time_op());
+                let slower = self.time_scale > 1.0;
                 match self.asked_factor {
-                    None => format!(
+                    None if slower => format!(
                         "Axes show what is heard at {factor}\u{00D7} time-expansion: frequency {freq}, time {time}."
                     ),
-                    // Slower than playback can go, or faster. The limit
-                    // comes first: it is why the labels are not of the
-                    // factor that was set.
+                    None => format!(
+                        "Axes show what is heard at {factor}\u{00D7} speed: frequency {freq}, time {time}."
+                    ),
+                    // The limit comes first: it is why the labels are not of
+                    // the factor that was set.
                     Some(asked) => {
-                        let limit = if self.time_scale > 1.0 {
-                            "the largest time expansion is 256\u{00D7}"
-                        } else {
-                            "the highest playback sample rate is 384 kHz"
-                        };
+                        let limit = if slower { "time expansion" } else { "speed-up" };
                         format!(
-                            "This file plays at {factor}\u{00D7}, not {}\u{00D7}: {limit}. Axes show what is heard: frequency {freq}, time {time}.",
+                            "This file plays at {factor}\u{00D7}, not {}\u{00D7}: the largest {limit} is 256\u{00D7}. Axes show what is heard: frequency {freq}, time {time}.",
                             number(asked)
                         )
                     }
@@ -515,22 +514,26 @@ mod tests {
         );
     }
 
-    /// TE labels use the factor playback really applies. A 256 kHz file sped
-    /// up ×2 would need 512 kHz: playback uses 384 kHz, which is ×1.5. A
-    /// slower rate has no limit: a 44.1 kHz file at ×10 plays at ×10.
+    /// TE labels use the factor playback really applies, which is 256 at
+    /// most, slower or faster.
     #[test]
     fn te_labels_use_the_factor_playback_applies() {
         let slow = HeardAxis::for_te(44_100, 10.0).unwrap();
         assert_eq!(slow, HeardAxis::for_te_factor(10.0).unwrap());
         assert!(!slow.blurb().contains("This file"));
 
-        let fast = HeardAxis::for_te(256_000, -2.0).unwrap();
-        assert!((fast.freq_scale - 1.5).abs() < 1e-9);
-        assert_eq!(fast.freq_caption(), "heard kHz = recording ×1.5");
+        let fast = HeardAxis::for_te(384_000, -2.0).unwrap();
+        assert_eq!(fast.freq_caption(), "heard kHz = recording ×2");
+        assert_eq!(fast.time_caption().unwrap(), "heard time = recording ÷2");
         assert_eq!(
             fast.blurb(),
-            "This file plays at 1.5×, not 2×: the highest playback sample rate is 384 kHz. \
-             Axes show what is heard: frequency ×1.5, time ÷1.5."
+            "Axes show what is heard at 2× speed: frequency ×2, time ÷2."
+        );
+        let limited = HeardAxis::for_te(384_000, 1_000.0).unwrap();
+        assert_eq!(
+            limited.blurb(),
+            "This file plays at 256×, not 1000×: the largest time expansion is 256×. \
+             Axes show what is heard: frequency ÷256, time ×256."
         );
 
         // Inside the output's range the factor is the one asked for.

@@ -14,6 +14,7 @@ pub mod denoise_copy;
 pub mod device_location;
 pub mod dsp;
 pub mod fetch_progress;
+pub mod factor;
 pub mod file_identity;
 pub mod focus_stack;
 pub mod format_time;

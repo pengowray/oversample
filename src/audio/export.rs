@@ -289,12 +289,7 @@ pub(crate) const NORMALIZE_DBFS: f64 = -3.0;
 /// Sample rate of the exported audio. Time expansion keeps every sample and
 /// changes the rate instead (slower for TE > 1, faster for negative TE).
 pub(crate) fn export_output_rate(sample_rate: u32, params: &PlaybackParams) -> u32 {
-    match params.mode {
-        PlaybackMode::TimeExpansion => {
-            (sample_rate as f64 * te_speed_ratio(params.te_factor)) as u32
-        }
-        _ => sample_rate,
-    }
+    (sample_rate as f64 * te_speed_ratio(params.time_factor())).round() as u32
 }
 
 /// The chunks that cover `start_time..end_time` of a source with
@@ -338,6 +333,7 @@ fn add_chunk(
         params,
         chunk_overlap,
         is_first_chunk,
+        1,
     );
     // The overlap region is the last `chunk_overlap` samples of the existing
     // output, which fade out. Sum with this chunk's fade-in region.
