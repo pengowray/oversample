@@ -174,7 +174,7 @@ fn parse_track_in(stem: &str) -> Option<TrackInfo> {
     // Pattern 4: a bare channel number like "3", after a take number.
     let after_take = prefix
         .rsplit_once('_')
-        .is_some_and(|(_, take)| !take.is_empty() && take.chars().all(|c| c.is_ascii_digit()));
+        .is_some_and(|(_, take)| is_take_number(take));
     if after_take && track_part.len() <= 2 && track_part.chars().all(|c| c.is_ascii_digit()) {
         return Some(TrackInfo {
             group_key: prefix.to_string(),
@@ -183,6 +183,40 @@ fn parse_track_in(stem: &str) -> Option<TrackInfo> {
     }
 
     None
+}
+
+/// Whether `s` is a take number: digits, or 4 or more digits and an F or M.
+/// The TASCAM X8 adds the letter to the name of the second copy that DUAL REC
+/// makes (F for 32-bit float, M for MP3): "261207_0178F_3.wav".
+fn is_take_number(s: &str) -> bool {
+    let digits = match s.strip_suffix(['F', 'M']) {
+        Some(digits) if digits.len() >= 4 => digits,
+        _ => s,
+    };
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The names, without ".bin", that the TASCAM X8 project file of an audio
+/// file can have. The first one that exists is the right one.
+///
+/// - `261207_0179_3-4.wav`, `261207_0179_MIX.wav` → "261207_0179"
+/// - `260209_0028.wav` (a take whose only file is the mix) → "260209_0028"
+/// - `260209_0028 pond.wav` → "260209_0028 pond", "260209_0028"
+///
+/// Empty for a denoised copy, which the X8 did not record.
+pub fn x8_project_stems(filename: &str) -> Vec<String> {
+    if denoised_original_stem(filename).is_some() {
+        return Vec::new();
+    }
+    if let Some(track) = parse_track_suffix(filename) {
+        return vec![track.group_key];
+    }
+    let stem = file_stem(filename);
+    let mut stems = vec![stem.to_string()];
+    if let Some((head, _)) = stem.split_once(' ').filter(|(head, _)| !head.is_empty()) {
+        stems.push(head.to_string());
+    }
+    stems
 }
 
 /// The take and channel a file's name gives it, whether or not the take's
@@ -528,6 +562,32 @@ mod scope_tests {
         let groups = groups_of(&["260227_0056_1-2.wav", "260227_0056_3 my_recording.wav"]);
         assert_eq!(multitrack_members(&groups, 1), vec![0, 1]);
         assert_eq!(groups[1].track.as_ref().unwrap().label, "3");
+    }
+
+    #[test]
+    fn x8_project_files_are_found_by_the_take_s_name() {
+        for (name, stems) in [
+            ("261207_0179_1-2.wav", vec!["261207_0179"]),
+            ("261207_0179_3.wav", vec!["261207_0179"]),
+            ("261207_0179_MIX.wav", vec!["261207_0179"]),
+            ("TASCAM_0001_4.WAV", vec!["TASCAM_0001"]),
+            // DUAL REC's second copy has its own project file.
+            ("261207_0178F_3-4.wav", vec!["261207_0178F"]),
+            ("261207_0178F_3.wav", vec!["261207_0178F"]),
+            ("261207_0177M_MIX.mp3", vec!["261207_0177M"]),
+            // A take whose only file is the mix, and renamed files.
+            ("260209_0028.wav", vec!["260209_0028"]),
+            (
+                "260209_0028 pond.wav",
+                vec!["260209_0028 pond", "260209_0028"],
+            ),
+            ("260227_0055_3 my recording.wav", vec!["260227_0055"]),
+            ("261207_0179_3 (denoised).wav", vec![]),
+        ] {
+            assert_eq!(x8_project_stems(name), stems, "{name}");
+        }
+        // A letter after fewer than 4 digits is part of a name.
+        assert_eq!(parse_track_suffix("pond_12M_3.wav"), None);
     }
 
     fn ti(key: &str, label: &str) -> Option<TrackInfo> {

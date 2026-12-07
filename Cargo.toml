@@ -3,7 +3,7 @@ members = [".", "src-tauri", "xc-lib", "xc-cli", "oversample-core", "oversample-
 
 [package]
 name = "oversample"
-version = "0.5.476"
+version = "0.5.477"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -36,6 +36,8 @@ web-sys = { version = "0.3", features = [
     "BaseAudioContext",
     "DragEvent",
     "DataTransfer",
+    "DataTransferItem",
+    "DataTransferItemList",
     "FileList",
     "File",
     "FileReader",
@@ -78,7 +80,11 @@ web-sys = { version = "0.3", features = [
     "ScriptProcessorNode",
     "AudioProcessingEvent",
     "StorageManager",
+    "FileSystemDirectoryEntry",
     "FileSystemDirectoryHandle",
+    "FileSystemDirectoryReader",
+    "FileSystemEntry",
+    "FileSystemFileEntry",
     "FileSystemFileHandle",
     "FileSystemGetDirectoryOptions",
     "FileSystemGetFileOptions",

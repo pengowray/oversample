@@ -165,6 +165,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
             opened_time_expansion: None,
             hfr_on_at_correction: None,
             suggested_time_expansion: None,
+            x8_project: None,
         });
     });
 
@@ -270,6 +271,7 @@ pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
             opened_time_expansion: None,
             hfr_on_at_correction: None,
             suggested_time_expansion: None,
+            x8_project: None,
         });
     });
 
@@ -527,6 +529,7 @@ pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize 
             opened_time_expansion: None,
             hfr_on_at_correction: None,
             suggested_time_expansion: None,
+            x8_project: None,
         });
     });
 
@@ -1641,6 +1644,7 @@ fn update_or_create_file(
                 opened_time_expansion: None,
                 hfr_on_at_correction: None,
                 suggested_time_expansion: None,
+                x8_project: None,
             });
         });
         state.library.current_index().set(Some(idx));
