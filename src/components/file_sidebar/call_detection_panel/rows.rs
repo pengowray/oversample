@@ -51,9 +51,10 @@ fn strip_auto(state: AppState, method: Method, scientific: &str) -> bool {
         return false;
     };
     let min = classifier::min_confidence(state, method);
+    let key = classifier::run_key(state, file, method);
     state.classifier.results().with(|m| {
-        m.get(&(file, method)).is_some_and(|run| {
-            classifier::kept_order::auto_rows(file, method, run, min)
+        m.get(&key).is_some_and(|run| {
+            classifier::kept_order::auto_rows(key, run, min)
                 .iter()
                 .any(|&c| run.labels[c as usize].scientific == scientific)
         })

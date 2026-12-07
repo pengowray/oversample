@@ -195,8 +195,9 @@ fn strip_window_at(state: AppState, px_y: f64, t: f64, reach: f64) -> Option<f64
     let method = state.call_detection.method().get_untracked().classifier()?;
     let file = state.current_file_id()?;
     let min = crate::classifier::min_confidence_untracked(state, method);
+    let key = untrack(|| crate::classifier::run_key(state, file, method));
     state.classifier.results().with_untracked(|m| {
-        let run = m.get(&(file, method))?;
+        let run = m.get(&key)?;
         let cells = run.cells();
         let i = crate::classifier::strips::window_at(&cells, t)?;
         (window_kind(run, i, min) != WindowKind::Below).then(|| run.windows[i].start_s)

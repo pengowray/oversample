@@ -133,8 +133,9 @@ fn found(state: AppState, file: Option<u64>) -> Option<Found> {
     })?;
     let min = cd.box_min_confidence().get();
     let gap = boxes::phrase_gap(cd.box_calls().get());
+    let channels = crate::channel_choice::measured(state, file);
     state.classifier.boxes().with(|m| {
-        let run = m.get(&file).filter(|b| b.source_rate == rate)?;
+        let run = m.get(&channels).filter(|b| b.source_rate == rate)?;
         let merged = run.merged(min, gap);
         let best = merged
             .iter()
@@ -191,8 +192,8 @@ pub(super) fn analyse_again_note(state: AppState, file: Option<u64>) -> Option<&
     if !state.call_detection.bird_boxes().get() || file_excluded(state, file) {
         return None;
     }
-    let file = file?;
-    let has = state.classifier.boxes().with(|m| m.contains_key(&file));
+    let channels = crate::channel_choice::measured(state, file?);
+    let has = state.classifier.boxes().with(|m| m.contains_key(&channels));
     (!has).then_some("Analyse again to add bird sound boxes to this file.")
 }
 

@@ -1034,10 +1034,7 @@ fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::Ove
     let file = state.current_file_id_tracked()?;
     let method = state.call_detection.method().get();
     if method == crate::state::DetectionMethod::Combined {
-        let scanned = state
-            .call_detection
-            .scanned()
-            .with(|s| s.as_ref().map(|(id, _)| *id));
+        let scanned = state.detected_on();
         let boxes = crate::classifier::boxes::drawn(state);
         let as_noise = crate::classifier::combined::calls_in_modulated(state, file);
         let birds = boxes.iter().map(|b| (b.t0, b.t1));
@@ -1053,12 +1050,9 @@ fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::Ove
     }
     match method.classifier() {
         None => {
-            // Only results from this file; another file's may still be held.
-            let scanned = state
-                .call_detection
-                .scanned()
-                .with(|s| s.as_ref().map(|(id, _)| *id));
-            if scanned != Some(file) {
+            // Only results from this file and its chosen channels; others
+            // may still be held.
+            if state.detected_on() != Some(file) {
                 return None;
             }
             Some(state.call_detection.detected().with(|calls| {
@@ -1072,11 +1066,12 @@ fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::Ove
             use crate::classifier::kept_order::colour_order;
             use crate::classifier::summary::spans;
             let min = crate::classifier::min_confidence(state, m);
+            let key = crate::classifier::run_key(state, file, m);
             state.classifier.results().with(|results| {
-                let run = results.get(&(file, m))?;
+                let run = results.get(&key)?;
                 Some(classifier_marks(
                     &spans(run, min, true),
-                    &colour_order(file, m, run, min),
+                    &colour_order(key, run, min),
                 ))
             })
         }

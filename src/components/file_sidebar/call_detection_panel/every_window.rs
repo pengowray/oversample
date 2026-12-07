@@ -50,16 +50,17 @@ pub(super) fn window_table(
     let rows = Memo::new(move |_| {
         let min = classifier::min_confidence(state, method);
         state.classifier.results().with(|m| {
-            let Some((file, run)) = current_file
+            let Some((key, run)) = current_file
                 .get()
-                .and_then(|f| m.get(&(f, method)).map(|r| (f, r)))
+                .map(|f| classifier::run_key(state, f, method))
+                .and_then(|key| m.get(&key).map(|r| (key, r)))
             else {
                 return (true, Vec::new());
             };
             // With overlapping windows the numbers change as a run adds
             // windows between others, so the column is left out.
             let numbered = !run.overlapping();
-            let order = classifier::kept_order::colour_order(file, method, run, min);
+            let order = classifier::kept_order::colour_order(key, run, min);
             let rows = run
                 .windows
                 .iter()

@@ -156,8 +156,9 @@ pub(super) fn SpeciesMapDialog(
         let Some(file) = current_file.get_untracked() else {
             return;
         };
+        let key = untrack(|| classifier::run_key(state, file, method));
         let times = state.classifier.results().with_untracked(|m| {
-            m.get(&(file, method))
+            m.get(&key)
                 .and_then(|r| r.windows.get(i))
                 .map(|w| (w.start_s, w.end_s))
         });
@@ -183,7 +184,7 @@ pub(super) fn SpeciesMapDialog(
         // nothing on the map, so redraw only when what is drawn changes, and
         // send the species points only when the file changes.
         let json = state.classifier.results().with(|r| {
-            let run = r.get(&(file, method))?;
+            let run = r.get(&classifier::run_key(state, file, method))?;
             let unlikely = |class: u16| {
                 run.labels
                     .get(class as usize)
@@ -245,7 +246,7 @@ pub(super) fn SpeciesMapDialog(
         let min = classifier::min_confidence(state, method);
         let selected = state.call_detection.selected_window().get();
         state.classifier.results().with(|r| {
-            r.get(&(file, method)).map(|run| {
+            r.get(&classifier::run_key(state, file, method)).map(|run| {
                 let shown = |i: usize| window_kind(run, i, min) == WindowKind::Species;
                 let n = (0..run.windows.len()).filter(|&i| shown(i)).count();
                 (

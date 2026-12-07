@@ -70,11 +70,11 @@ pub(super) fn strip_search(
     let with_components = method.info().component_rows;
     let labels = Memo::new_with_compare(
         move |_| {
-            let file = current_file.get()?;
+            let key = crate::classifier::run_key(state, current_file.get()?, method);
             state
                 .classifier
                 .results()
-                .with(|m| m.get(&(file, method)).map(|r| LabelList(r.labels.clone())))
+                .with(|m| m.get(&key).map(|r| LabelList(r.labels.clone())))
         },
         |a, b| {
             a.map(|a| a.as_ref().map(LabelList::key)) != b.map(|b| b.as_ref().map(LabelList::key))

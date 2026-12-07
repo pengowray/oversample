@@ -21,6 +21,7 @@
 //! scored (`super::run_task`).
 
 use super::{ClassifierRun, Score, SpeciesLabel};
+use crate::channel_choice::{measured, MeasuredChannels};
 use oversample_core::erased_sort::SortErased;
 use oversample_ipc::classifier::boxes::{
     fuse, limit_to_content, padded_end_s, MergedBox, RawBox, CLIP_HOP_S, CLIP_S,
@@ -55,8 +56,8 @@ fn scores_boxes(run: Option<&ClassifierRun>) -> bool {
     run.is_some_and(|r| r.analysed_windows() > 0)
 }
 
-/// True when BirdNET+ V3.0 has scored file `file` at its present sample
-/// rate ([`DrawnBox::scored`]). Reactive.
+/// True when BirdNET+ V3.0 has scored the channels now chosen of file `file`
+/// at its present sample rate ([`DrawnBox::scored`]). Reactive.
 pub fn scored_for(state: crate::state::AppState, file: u64) -> bool {
     use crate::state::store_fields::*;
     use crate::state::ClassifierStateStoreFields;
@@ -69,7 +70,7 @@ pub fn scored_for(state: crate::state::AppState, file: u64) -> bool {
     });
     state.classifier.results().with(|m| {
         scores_boxes(
-            m.get(&(file, super::Method::BirdNetV3))
+            m.get(&super::run_key(state, file, super::Method::BirdNetV3))
                 .filter(|r| Some(r.source_rate) == rate),
         )
     })
@@ -86,7 +87,8 @@ const RATE: f64 = 32_000.0;
 const CLIP_SAMPLES: u64 = 96_000;
 const HOP_SAMPLES: u64 = 48_000;
 
-/// One file's bird boxes, as the worker found them.
+/// The bird boxes of one file and the channels read of it, as the worker
+/// found them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoxRun {
     /// The recording's sample rate when they were found: a rate change
@@ -351,8 +353,9 @@ pub fn applies_to(file: &crate::state::LoadedFile) -> bool {
 }
 
 /// The boxes to draw on the current file, named: when BirdNET+ V3.0 is the
-/// method picked, "Find bird boxes" is on and the file has boxes found at its
-/// present sample rate. Reactive. Also kept for [`box_at`].
+/// method picked, "Find bird boxes" is on and the file has boxes found in the
+/// channels now chosen at its present sample rate. Reactive. Also kept for
+/// [`box_at`].
 pub fn drawn(state: crate::state::AppState) -> Arc<Vec<DrawnBox>> {
     let out = Arc::new(drawn_now(state));
     DRAWN.with(|d| *d.borrow_mut() = out.clone());
@@ -388,8 +391,9 @@ fn drawn_now(state: crate::state::AppState) -> Vec<DrawnBox> {
     };
     let min = cd.box_min_confidence().get();
     let gap = phrase_gap(cd.box_calls().get());
+    let channels = measured(state, file);
     let merged = state.classifier.boxes().with(|m| {
-        m.get(&file)
+        m.get(&channels)
             .filter(|b| b.source_rate == rate)
             .map(|b| (b.merged(min, gap), b.samples))
     });
@@ -399,14 +403,14 @@ fn drawn_now(state: crate::state::AppState) -> Vec<DrawnBox> {
     let samples = samples.unwrap_or((duration * RATE).round() as u64);
     state.classifier.results().with(|m| {
         let run = m
-            .get(&(file, super::Method::BirdNetV3))
+            .get(&(channels, super::Method::BirdNetV3))
             .filter(|r| r.source_rate == rate);
         name_boxes(&merged, run, samples)
     })
 }
 
-/// True when file `file` has bird boxes from an Analyse at its present
-/// sample rate (none found counts). Reactive.
+/// True when file `file` has bird boxes from an Analyse of the channels now
+/// chosen at its present sample rate (none found counts). Reactive.
 pub fn found_for(state: crate::state::AppState, file: u64) -> bool {
     use crate::state::store_fields::*;
     use crate::state::ClassifierStateStoreFields;
@@ -417,38 +421,39 @@ pub fn found_for(state: crate::state::AppState, file: u64) -> bool {
             .find(|f| f.id == file)
             .map(|f| f.audio.sample_rate)
     });
+    let channels = measured(state, file);
     state
         .classifier
         .boxes()
-        .with(|m| m.get(&file).is_some_and(|b| Some(b.source_rate) == rate))
+        .with(|m| m.get(&channels).is_some_and(|b| Some(b.source_rate) == rate))
 }
 
-/// True when file `file` has bird boxes from a run over the whole recording
-/// at its present sample rate: an Analyse, or Just-Bird on its own
+/// True when `channels` has bird boxes from a run over the whole recording
+/// at the file's present sample rate: an Analyse, or Just-Bird on its own
 /// (`super::find_boxes`), that was not stopped. Reactive.
-pub fn complete_for(state: crate::state::AppState, file: u64) -> bool {
+pub fn complete_for(state: crate::state::AppState, channels: MeasuredChannels) -> bool {
     use crate::state::store_fields::*;
     use crate::state::ClassifierStateStoreFields;
     use leptos::prelude::*;
     let rate = state.library.files().with(|files| {
         files
             .iter()
-            .find(|f| f.id == file)
+            .find(|f| f.id == channels.file)
             .map(|f| f.audio.sample_rate)
     });
     state.classifier.boxes().with(|m| {
-        m.get(&file)
+        m.get(&channels)
             .is_some_and(|b| Some(b.source_rate) == rate && b.complete())
     })
 }
 
-/// The stretches of file `file` that its bird boxes cover, as drawn now
+/// The stretches that the bird boxes of `channels` cover, as drawn now
 /// (minimum confidence and box size as picked), start and end in seconds;
-/// empty when it has no boxes at its present sample rate. Every window on
-/// the 1.5 s grid that names a box ([`grid_windows`]) overlaps its box, so
-/// an Analyse scores the windows that overlap these first
+/// empty when there are no boxes at the file's present sample rate. Every
+/// window on the 1.5 s grid that names a box ([`grid_windows`]) overlaps its
+/// box, so an Analyse scores the windows that overlap these first
 /// (`super::run_task`) and every box has its name early.
-pub fn box_spans(state: crate::state::AppState, file: u64) -> Vec<(f64, f64)> {
+pub fn box_spans(state: crate::state::AppState, channels: MeasuredChannels) -> Vec<(f64, f64)> {
     use crate::state::store_fields::*;
     use crate::state::ClassifierStateStoreFields;
     use leptos::prelude::*;
@@ -458,11 +463,11 @@ pub fn box_spans(state: crate::state::AppState, file: u64) -> Vec<(f64, f64)> {
     let rate = state.library.files().with_untracked(|files| {
         files
             .iter()
-            .find(|f| f.id == file)
+            .find(|f| f.id == channels.file)
             .map(|f| f.audio.sample_rate)
     });
     state.classifier.boxes().with_untracked(|m| {
-        m.get(&file)
+        m.get(&channels)
             .filter(|b| Some(b.source_rate) == rate)
             .map(|b| b.merged(min, gap).iter().map(|b| (b.t0, b.t1)).collect())
             .unwrap_or_default()

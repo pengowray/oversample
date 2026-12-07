@@ -96,7 +96,7 @@ pub(super) fn in_recording_section(
         let sounds = state.classifier.results().with(|m| {
             current_file
                 .get()
-                .and_then(|f| m.get(&(f, method)))
+                .and_then(|f| m.get(&classifier::run_key(state, f, method)))
                 .map_or(0, |r| {
                     s.species
                         .iter()
@@ -155,13 +155,14 @@ pub(super) fn in_recording_section(
     let species_rows = Memo::new(move |_| {
         let min = min_conf();
         state.classifier.results().with(|m| {
-            let Some((file, run)) = current_file
+            let Some((key, run)) = current_file
                 .get()
-                .and_then(|f| m.get(&(f, method)).map(|r| (f, r)))
+                .map(|f| classifier::run_key(state, f, method))
+                .and_then(|key| m.get(&key).map(|r| (key, r)))
             else {
                 return (false, Vec::new());
             };
-            let order = classifier::kept_order::colour_order(file, method, run, min);
+            let order = classifier::kept_order::colour_order(key, run, min);
             let s = summary::summarise(run, min);
             let rows = s
                 .species
@@ -237,7 +238,9 @@ pub(super) fn in_recording_section(
         let listed: Vec<String> =
             species_rows.with(|r| r.1.iter().map(|r| r.scientific.clone()).collect());
         state.classifier.results().with(|m| {
-            let run = current_file.get().and_then(|f| m.get(&(f, method)));
+            let run = current_file
+                .get()
+                .and_then(|f| m.get(&classifier::run_key(state, f, method)));
             picked
                 .into_iter()
                 .filter(|s| !listed.contains(s))
@@ -348,7 +351,7 @@ pub(super) fn in_recording_section(
                     let name = state.classifier.results().with(|m| {
                         current_file
                             .get()
-                            .and_then(|f| m.get(&(f, method)))
+                            .and_then(|f| m.get(&classifier::run_key(state, f, method)))
                             .map(|r| class_name(r.labels.get(class as usize)))
                             .unwrap_or_default()
                     });
@@ -430,7 +433,9 @@ fn top_three(state: AppState, method: Method, current_file: Memo<Option<u64>>) -
     let data = Memo::new(move |_| {
         let start = state.call_detection.selected_window().get()?;
         state.classifier.results().with(|m| {
-            let run = current_file.get().and_then(|f| m.get(&(f, method)))?;
+            let run = current_file
+                .get()
+                .and_then(|f| m.get(&classifier::run_key(state, f, method)))?;
             let i = run.window_at_start(start)?;
             let w = run.windows.get(i)?;
             let (a, b) = (

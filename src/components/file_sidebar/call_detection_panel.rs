@@ -5,11 +5,11 @@
 //! detector (`oversample_core::dsp::call_detect`), lists every detection with
 //! its kind, and adds calls or trains as annotations.
 //!
-//! The search runs when the tab is open and the file or the detector settings
-//! change. It reads the file a piece at a time and yields to the browser
-//! between pieces, so long files keep the page responsive. Results live in
-//! `AppState::call_detection`, so they survive closing the tab and the overlay keeps
-//! showing them.
+//! The search runs when the tab is open and the file, the channels chosen of a
+//! file with more than 2 or the detector settings change. It reads the file a
+//! piece at a time and yields to the browser between pieces, so long files
+//! keep the page responsive. Results live in `AppState::call_detection`, so
+//! they survive closing the tab and the overlay keeps showing them.
 
 mod annotate;
 mod bird_boxes;
@@ -31,6 +31,7 @@ use crate::call_annotations::{
     build_call_annotations, count_call_annotations, count_detector_annotations, detector_tags_in,
     kind_label, remove_detector_annotations, AnnotateWhat,
 };
+use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
 use crate::dsp::call_detect::content_top::{self, ContentTopEstimator};
 use crate::dsp::call_detect::{
@@ -41,7 +42,6 @@ use crate::state::{AppState, DetectionMethod, RightSidebarTab};
 use classifier_section::ClassifierSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::ChannelView;
 use parts::{in_force_line, section_head, settings_button, Fold};
 
 /// Seconds of audio searched between yields to the browser.
@@ -152,7 +152,8 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
 /// Stop a search of file `file_id` and drop its results, if there are any.
 /// A later search (the in-built method's) starts again.
 fn drop_search(state: AppState, file_id: u64) {
-    let of_file = |k: &Option<(u64, _)>| k.as_ref().is_some_and(|(id, _)| *id == file_id);
+    let of_file =
+        |k: &Option<(MeasuredChannels, _)>| k.as_ref().is_some_and(|(c, _)| c.file == file_id);
     let scanned = state.call_detection.scanned().with_untracked(of_file);
     let scanning = state.call_detection.scanning().with_untracked(of_file);
     if !scanned && !scanning {
@@ -171,14 +172,14 @@ fn drop_search(state: AppState, file_id: u64) {
     state.call_detection.hovered_index().set(None);
 }
 
-/// Search the current file for calls, unless the results for this file and
-/// these settings are already there or on their way.
-fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
-    let key = (file_id, search_key(&params));
+/// Search `channels` of the current file for calls. The whole search reads
+/// these channels.
+fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanParams) {
+    let key = (channels, search_key(&params));
     let file = state.library.files().with_untracked(|files| {
         files
             .iter()
-            .find(|f| f.id == file_id)
+            .find(|f| f.id == channels.file)
             .map(|f| {
                 (
                     f.audio.source.clone(),
@@ -194,6 +195,10 @@ fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
     // setting is still being handled.
     spawn_local(async move {
         crate::web_util::yield_now().await;
+        // Other channels were chosen meanwhile, with a search of their own.
+        if measured_untracked(state, channels.file) != channels {
+            return;
+        }
         let generation = state
             .call_detection
             .scan_generation()
@@ -219,7 +224,7 @@ fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
             for (start, len) in content_top::sample_plan(source.total_samples(), rate) {
                 let read = crate::audio::streaming_source::read_region_ready(
                     &*source,
-                    ChannelView::MonoMix,
+                    channels.view,
                     start,
                     len,
                 )
@@ -247,7 +252,7 @@ fn start_search(state: AppState, file_id: u64, params: CallScanParams) {
                 let len = piece.min(total - at) as usize;
                 let read = crate::audio::streaming_source::read_region_ready(
                     &*source,
-                    ChannelView::MonoMix,
+                    channels.view,
                     at,
                     len,
                 )
@@ -305,11 +310,7 @@ fn add_annotations(state: AppState, what: AnnotateWhat, bat_calls_only: bool) {
     let Some(file_id) = state.file_id_at(idx) else {
         return;
     };
-    let results_file = state
-        .call_detection
-        .scanned()
-        .with_untracked(|s| s.as_ref().map(|(id, _)| *id));
-    if results_file != Some(file_id) {
+    if untrack(|| state.detected_on()) != Some(file_id) {
         return;
     }
     let now = now_iso8601();
@@ -371,13 +372,15 @@ fn add_annotations(state: AppState, what: AnnotateWhat, bat_calls_only: bool) {
     state.show_info_toast(toast);
 }
 
-/// Run the call detector on the current file while the Call detection tab
-/// is open, again when the file or the search settings change, and regroup
-/// the trains when only the train settings change. For the in-built
-/// detector's panel and the combined scan's. With `after_analyse` (the
-/// combined scan), a file is searched only once Analyse was pressed for it.
+/// Run the call detector on the current file while the Call detection tab is
+/// open, again when the file, the channels chosen of a file with more than 2
+/// or the search settings change, and regroup the trains when only the train
+/// settings change. For the in-built detector's panel and the combined scan's.
+/// With `after_analyse` (the combined scan), a file is searched only once
+/// Analyse was pressed for it.
 fn search_when_open(state: AppState, after_analyse: bool) {
-    // Search when the tab is open and the file or the search settings change.
+    // Search when the tab is open and the file, its channels or the search
+    // settings change.
     Effect::new(move || {
         if state.panels.right_tab().get() != RightSidebarTab::CallDetection {
             return;
@@ -398,13 +401,14 @@ fn search_when_open(state: AppState, after_analyse: bool) {
             }
         }
         let params = state.call_detection_params();
-        let key = Some((file_id, search_key(&params)));
+        let channels = measured(state, file_id);
+        let key = Some((channels, search_key(&params)));
         if state.call_detection.scanned().get_untracked() == key
             || state.call_detection.scanning().get_untracked() == key
         {
             return;
         }
-        start_search(state, file_id, params);
+        start_search(state, channels, params);
     });
 
     // Regroup trains when the train settings change; no new search needed.
@@ -473,10 +477,7 @@ fn InbuiltDetection() -> impl IntoView {
     // these values change, not on every change to the file list.
     let current_file = Memo::new(move |_| state.current_file_id_tracked());
     let has_results = Memo::new(move |_| {
-        let scanned = state
-            .call_detection
-            .scanned()
-            .with(|s| s.as_ref().map(|(id, _)| *id));
+        let scanned = state.detected_on();
         state.call_detection.scanning().with(|s| s.is_none())
             && scanned.is_some()
             && scanned == current_file.get()

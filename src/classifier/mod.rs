@@ -23,7 +23,8 @@
 //!
 //! Analysis, one at a time:
 //! - [`run`]: analyse a file (it must be the current file; switching files
-//!   cancels the run). Fails with [`ClassifierError::NotDownloaded`] if a file
+//!   cancels the run, and so does choosing other channels of a file with more
+//!   than 2). Fails with [`ClassifierError::NotDownloaded`] if a file
 //!   is missing, and with [`ClassifierError::SampleRateTooLow`] for bats below
 //!   96 kHz.
 //! - [`rescore`]: score a file's stored BattyBirdNET results with another
@@ -43,13 +44,14 @@
 //! - `run()`: [`RunStatus`]: idle, loading the model, running with a fraction,
 //!   rescoring, done, or failed with a [`ClassifierError`] (its `Display` is a
 //!   sentence to show).
-//! - `results()`: `HashMap<(file_id, Method), ClassifierRun>`. Windows fill in
+//! - `results()`: `HashMap<RunKey, ClassifierRun>`, keyed by the file, the
+//!   channels read of it and the method ([`run_key`]). Windows fill in
 //!   while a run goes (about every 100 ms), kept in time order; with a step
 //!   shorter than the window, later passes insert windows between earlier
 //!   ones ([`ClassifierRun::insert_reading`]). The live view adds its
 //!   readings of a file too, wherever it plays ([`played`]). Read with
 //!   `.with(..)`, not `.get()`.
-//! - `embeddings()`: `HashMap<(file_id, Method), Vec<f32>>`, 1,024 floats per
+//! - `embeddings()`: `HashMap<RunKey, Vec<f32>>`, 1,024 floats per
 //!   window (1,536 for Perch, 1,280 for BirdNET+ V3.0) in the order the
 //!   windows arrived, which only ever grows at the end; each window's `slot`
 //!   says where its embedding is (see [`types::embedding`]). For the sound
@@ -90,16 +92,26 @@ pub use oversample_ipc::classifier::{
 };
 pub use types::{ClassifierRun, DownloadStatus, RunStatus, SpeciesLabel, WindowScores};
 
+use crate::channel_choice::{is_current, measured, measured_untracked, MeasuredChannels};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::ChannelView;
 use oversample_core::erased_sort::SortErased;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use worker::{Reply, Stopped};
+
+/// What a run's results are kept under: the file, the channels read of it
+/// and the method.
+pub type RunKey = (MeasuredChannels, Method);
+
+/// The key of `method`'s results for file `file` with the channels now
+/// chosen. Reactive.
+pub fn run_key(state: AppState, file: u64, method: Method) -> RunKey {
+    (measured(state, file), method)
+}
 
 /// Windows of audio per piece sent to the worker. Two windows keep a cancel
 /// quick (well under a second) while the next piece is read in parallel.
@@ -561,6 +573,19 @@ pub fn cancel(state: AppState) {
     }
 }
 
+/// The classifiers now read other channels of `files`. A run on one of them
+/// stops, as when the user switches files, and an error from one is cleared.
+pub fn channels_changed(state: AppState, files: &[u64]) {
+    let on_one = state
+        .classifier
+        .run()
+        .with_untracked(|r| r.file().is_some_and(|f| files.contains(&f)));
+    if on_one {
+        cancel(state);
+        state.classifier.run().set(RunStatus::Idle);
+    }
+}
+
 /// Stop the worker and free its memory. Results are kept.
 pub fn unload(state: AppState) {
     cancel(state);
@@ -624,12 +649,12 @@ pub enum BirdBoxes {
 
 impl BirdBoxes {
     /// [`BirdBoxes::Find`] or [`BirdBoxes::Name`] when `wanted`, by whether
-    /// file `file_id` has its boxes from a whole run at its present sample
+    /// `channels` has its boxes from a whole run at the file's present sample
     /// rate ([`boxes::complete_for`]).
-    pub fn for_file(state: AppState, file_id: u64, wanted: bool) -> BirdBoxes {
+    pub fn for_channels(state: AppState, channels: MeasuredChannels, wanted: bool) -> BirdBoxes {
         match wanted {
             false => BirdBoxes::None,
-            true if untrack(|| boxes::complete_for(state, file_id)) => BirdBoxes::Name,
+            true if untrack(|| boxes::complete_for(state, channels)) => BirdBoxes::Name,
             true => BirdBoxes::Find,
         }
     }
@@ -668,9 +693,10 @@ pub async fn ensure_files(
 }
 
 /// Analyse file `file_id` (the current file) with `choice`, with `step_secs`
-/// between window starts ([`step_for`]). Replaces that file's earlier results
-/// for the same method, except the readings the live view made of it
-/// ([`played`]), and cancels any other run.
+/// between window starts ([`step_for`]). Reads the channels chosen now to the
+/// end of the run. Replaces their earlier results for the same method, except
+/// the readings the live view made of them ([`played`]), and cancels any
+/// other run.
 ///
 /// With a step shorter than the window the run goes over the recording more
 /// than once (`oversample_ipc::classifier::refine_passes`): first the windows
@@ -686,9 +712,10 @@ pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
         .classifier
         .run()
         .set(RunStatus::LoadingModel { file_id, method });
-    let boxes = BirdBoxes::for_file(state, file_id, finds_boxes(state, file_id, choice));
+    let channels = measured_untracked(state, file_id);
+    let boxes = BirdBoxes::for_channels(state, channels, finds_boxes(state, file_id, choice));
     spawn_local(async move {
-        let res = run_task(state, generation, file_id, choice, step_secs, boxes).await;
+        let res = run_task(state, generation, channels, choice, step_secs, boxes).await;
         if !is_latest(state, generation) {
             return;
         }
@@ -707,18 +734,19 @@ pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
     });
 }
 
-/// One Analyse of `file_id` with `choice`. With `boxes` (BirdNET+ V3.0
+/// One Analyse of `channels` with `choice`. With `boxes` (BirdNET+ V3.0
 /// only), Just-Bird also finds bird boxes, or the boxes found already are
 /// named; the caller decides, so the combined scan can find them whatever
 /// "Find bird boxes" is set to.
 async fn run_task(
     state: AppState,
     generation: u32,
-    file_id: u64,
+    channels: MeasuredChannels,
     choice: ModelChoice,
     step_secs: f64,
     boxes: BirdBoxes,
 ) -> Result<(), Stopped> {
+    let file_id = channels.file;
     let finds = boxes == BirdBoxes::Find;
     let names = boxes != BirdBoxes::None;
     let method = choice.method();
@@ -806,7 +834,7 @@ async fn run_task(
             },
         );
     }
-    let key = (file_id, method);
+    let key = (channels, method);
     // The new run starts with the readings the live view made of this file
     // (`played`), which are the windows Analyse gives for their starts; the
     // windows of an earlier Analyse go. Its own windows then go in around
@@ -849,9 +877,9 @@ async fn run_task(
         if finds {
             let progress = |fraction| running(fraction, None, false, true);
             progress(0.0);
-            box_pass(state, generation, file_id, &*source, rate, progress).await?;
+            box_pass(state, generation, channels, &*source, rate, progress).await?;
         }
-        spans = boxes::box_spans(state, file_id);
+        spans = boxes::box_spans(state, channels);
     }
     let run_id = generation;
     for step in plan_steps(&passes, naming_pass, &spans, model_rate) {
@@ -878,7 +906,7 @@ async fn run_task(
         let piece = ((piece_secs * rate as f64) as u64).max(4096);
         worker::start(run_id, key, rate, offsets, filter, worker::BoxPass::None)?;
         stream_pass(
-            state, generation, file_id, &*source, run_id, piece, progress,
+            state, generation, channels, &*source, run_id, piece, progress,
         )
         .await?;
         if let Some(spacing) = done {
@@ -994,8 +1022,9 @@ pub fn find_boxes(state: AppState, file_id: u64) {
         file_id,
         fraction: None,
     });
+    let channels = measured_untracked(state, file_id);
     spawn_local(async move {
-        let res = find_boxes_task(state, generation, file_id).await;
+        let res = find_boxes_task(state, generation, channels).await;
         if !is_latest(state, generation) {
             return;
         }
@@ -1009,7 +1038,12 @@ pub fn find_boxes(state: AppState, file_id: u64) {
     });
 }
 
-async fn find_boxes_task(state: AppState, generation: u32, file_id: u64) -> Result<(), Stopped> {
+async fn find_boxes_task(
+    state: AppState,
+    generation: u32,
+    channels: MeasuredChannels,
+) -> Result<(), Stopped> {
+    let file_id = channels.file;
     let method = Method::BirdNetV3;
     let file = state.library.files().with_untracked(|files| {
         files
@@ -1037,28 +1071,28 @@ async fn find_boxes_task(state: AppState, generation: u32, file_id: u64) -> Resu
         })
     };
     progress(0.0);
-    box_pass(state, generation, file_id, &*source, rate, progress).await
+    box_pass(state, generation, channels, &*source, rate, progress).await
 }
 
-/// Find the bird boxes of file `file_id` with Just-Bird alone, over the
-/// whole recording, replacing any it had. Just-Bird must be loaded in the
+/// Find the bird boxes of `channels` with Just-Bird alone, over the
+/// whole recording, replacing any they had. Just-Bird must be loaded in the
 /// worker. `progress` gets the share of the recording done.
 async fn box_pass(
     state: AppState,
     generation: u32,
-    file_id: u64,
+    channels: MeasuredChannels,
     source: &dyn oversample_core::audio::source::AudioSource,
     rate: u32,
     progress: impl Fn(f64),
 ) -> Result<(), Stopped> {
     let method = Method::BirdNetV3;
     state.classifier.boxes().update(|m| {
-        m.insert(file_id, boxes::BoxRun::new(rate));
+        m.insert(channels, boxes::BoxRun::new(rate));
     });
     let run_id = generation;
     worker::start(
         run_id,
-        (file_id, method),
+        (channels, method),
         rate,
         vec![0],
         None,
@@ -1067,19 +1101,20 @@ async fn box_pass(
     let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
     let piece = ((piece_secs * rate as f64) as u64).max(4096);
     stream_pass(
-        state, generation, file_id, source, run_id, piece, progress,
+        state, generation, channels, source, run_id, piece, progress,
     )
     .await
 }
 
-/// Send the whole recording to the worker for one pass that
-/// [`worker::start`] began, `piece` samples at a time, and wait until the
+/// Send the whole recording, read as `channels`, to the worker for one pass
+/// that [`worker::start`] began, `piece` samples at a time, and wait until the
 /// worker has scored its last window. `progress` gets the share of the
-/// recording done.
+/// recording done. Stops when the user switches files or chooses other
+/// channels.
 async fn stream_pass(
     state: AppState,
     generation: u32,
-    file_id: u64,
+    channels: MeasuredChannels,
     source: &dyn oversample_core::audio::source::AudioSource,
     run_id: u32,
     piece: u64,
@@ -1096,12 +1131,12 @@ async fn stream_pass(
             1.0
         })
     };
-    let still_wanted = || is_latest(state, generation) && current_file_id(state) == Some(file_id);
+    let still_wanted = || is_latest(state, generation) && is_current(state, channels);
     while at < total {
         let len = piece.min(total - at) as usize;
         let read = crate::audio::streaming_source::read_region_ready(
             source,
-            ChannelView::MonoMix,
+            channels.view,
             at,
             len,
         )
@@ -1150,17 +1185,17 @@ async fn stream_pass(
     Ok(())
 }
 
-/// Score file `file_id`'s stored BattyBirdNET results with `scope`'s head (or
-/// every head), replacing their scores and labels. Downloads the heads and
-/// labels if needed.
-/// Fails at once with [`ClassifierError::Busy`] while a run is going and with
+/// Score file `file_id`'s stored BattyBirdNET results for the channels now
+/// chosen with `scope`'s head (or every head), replacing their scores and
+/// labels. Downloads the heads and labels if needed. Fails at once with
+/// [`ClassifierError::Busy`] while a run is going and with
 /// [`ClassifierError::NoResults`] when the file has no bat results; later
 /// errors go to `run()` as [`RunStatus::Failed`].
 pub fn rescore(state: AppState, file_id: u64, scope: BatScope) -> Result<(), ClassifierError> {
     if state.classifier.run().with_untracked(|r| r.is_busy()) {
         return Err(ClassifierError::Busy);
     }
-    let key = (file_id, Method::Bats);
+    let key = (measured_untracked(state, file_id), Method::Bats);
     let windows = state
         .classifier
         .results()
@@ -1200,7 +1235,7 @@ pub fn rescore(state: AppState, file_id: u64, scope: BatScope) -> Result<(), Cla
 async fn rescore_task(
     state: AppState,
     generation: u32,
-    key: (u64, Method),
+    key: RunKey,
     scope: BatScope,
 ) -> Result<(), Stopped> {
     for f in catalog::bat_label_files(scope)

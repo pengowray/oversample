@@ -5,9 +5,9 @@
 //!
 //! The grouping is worked out off the reactive path and cached:
 //!
-//! - per (file, method), the reduced embeddings (the slow step, about
-//!   `2 * windows * 1,024 * 10` multiply-adds per round) and the number of
-//!   windows they cover;
+//! - per file, channels read and method, the reduced embeddings (the slow
+//!   step, about `2 * windows * 1,024 * 10` multiply-adds per round) and the
+//!   number of windows they cover;
 //! - per number of groups, the k-means result on those (fast), so switching
 //!   between 2, 3 and 4 groups answers at once.
 //!
@@ -19,11 +19,11 @@
 //! until playback stops (`ClassifierState::live_filling`).
 //!
 //! Quiet windows (`crate::classifier::quiet`) are left out of the grouping.
-//! Their check needs the file's frame levels, measured once per file and
-//! method by reading the whole file in pieces (streamed files too) after the
-//! run has stopped, and cached. During a run the quiet check is used only if
-//! the levels are already cached (a rerun); otherwise every window is grouped
-//! until the run stops.
+//! Their check needs the file's frame levels, measured once per file, channels
+//! read and method by reading the whole file in pieces (streamed files too)
+//! after the run has stopped, and cached. During a run the quiet check is used
+//! only if the levels are already cached (a rerun); otherwise every window is
+//! grouped until the run stops.
 //!
 //! The group hints ("mostly Gentoo Penguin") are not cached: a BattyBirdNET
 //! rescore changes the top classes but not the embeddings.
@@ -34,19 +34,16 @@ use crate::classifier::sound_groups::{
 };
 use crate::classifier::strips::{display_name, ScoreRow, ScoreRowKind};
 use crate::classifier::summary::time_amount;
-use crate::classifier::{ClassifierRun, Method, RunStatus};
+use crate::classifier::{run_key, ClassifierRun, Method, RunKey, RunStatus};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::ChannelView;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-type Key = (u64, Method);
-
-/// The cached grouping work for one file and method.
+/// The cached grouping work for one run.
 struct Entry {
     /// Windows the reduction covers.
     windows: usize,
@@ -66,7 +63,8 @@ struct Entry {
     done_at: f64,
 }
 
-/// A file's frame levels for one method, and the file length they cover.
+/// The frame levels of a file's channels for one method, and the file length
+/// they cover.
 struct Levels {
     total_samples: u64,
     /// `None` when the file could not be found.
@@ -74,14 +72,14 @@ struct Levels {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<Key, Entry>> = RefCell::new(HashMap::new());
-    static LEVELS: RefCell<HashMap<Key, Levels>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<RunKey, Entry>> = RefCell::new(HashMap::new());
+    static LEVELS: RefCell<HashMap<RunKey, Levels>> = RefCell::new(HashMap::new());
     /// Notified when a grouping is added to the cache.
     static UPDATED: ArcTrigger = ArcTrigger::new();
     /// A reduction or grouping is being worked out.
     static BUSY: Cell<bool> = const { Cell::new(false) };
-    /// The file and method a delayed reduction is waiting for (during a run).
-    static WAITING: Cell<Option<Key>> = const { Cell::new(None) };
+    /// The run a delayed reduction is waiting for (while it goes on).
+    static WAITING: Cell<Option<RunKey>> = const { Cell::new(None) };
 }
 
 /// Shortest gap between reductions while a run is going, in ms.
@@ -107,7 +105,7 @@ fn now_ms() -> f64 {
 }
 
 /// Windows with embeddings for `key`, and their fingerprint. Reactive.
-fn embedded(state: AppState, key: Key) -> (usize, u64) {
+fn embedded(state: AppState, key: RunKey) -> (usize, u64) {
     let len = key.1.embedding_len();
     let step = step_of(state, key);
     state.classifier.embeddings().with(|m| {
@@ -117,14 +115,14 @@ fn embedded(state: AppState, key: Key) -> (usize, u64) {
 }
 
 /// The step between window starts the run for `key` asked for. Reactive.
-fn step_of(state: AppState, key: Key) -> f64 {
+fn step_of(state: AppState, key: RunKey) -> f64 {
     state
         .classifier
         .results()
         .with(|m| m.get(&key).map_or(0.0, |r| r.step_secs))
 }
 
-/// The current state of the sound groups of one file and method.
+/// The current state of the sound groups of one run.
 pub struct Current {
     /// The grouping with the picked number of groups; `None` with too few
     /// windows that are not quiet.
@@ -135,21 +133,22 @@ pub struct Current {
     pub kept: usize,
 }
 
-/// The current grouping of `file`'s windows for `method`, with the picked
-/// number of groups, and which windows are quiet. `None` until worked out or
-/// when the row is off. Reactive. While a run adds windows, the last
-/// grouping is returned until the next one is ready; windows after it have
-/// no group.
+/// The current grouping of `file`'s windows for `method` and the channels now
+/// chosen, with the picked number of groups, and which windows are quiet.
+/// `None` until worked out or when the row is off. Reactive. While a run adds
+/// windows, the last grouping is returned until the next one is ready; windows
+/// after it have no group.
 pub fn current(state: AppState, file: u64, method: Method) -> Option<Current> {
     UPDATED.with(|t| t.track());
     if !state.call_detection.sound_groups().get() {
         return None;
     }
     let k = state.call_detection.sound_group_count().get();
-    let (windows, first) = embedded(state, (file, method));
+    let key = run_key(state, file, method);
+    let (windows, first) = embedded(state, key);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        let e = c.get_mut(&(file, method))?;
+        let e = c.get_mut(&key)?;
         // Made from other embeddings (a new run that is shorter so far).
         if e.first != first || e.windows > windows {
             return None;
@@ -248,19 +247,20 @@ const LEVEL_PIECE: u64 = 1 << 20;
 /// What [`measure`] found.
 enum Measured {
     Levels(Option<Rc<FrameLevels>>),
-    /// The file was left before the measuring finished.
+    /// The file was left, or other channels chosen, before the measuring
+    /// finished.
     Abandoned,
 }
 
-/// `file`'s frame levels for `method`, from the cache or by reading the
+/// The frame levels for `key`, from the cache or by reading the
 /// whole file in pieces with the page drawing in between. A piece that
 /// cannot be read counts as silence, as it does in the run.
-async fn measure(state: AppState, key: Key) -> Measured {
-    let (file, method) = key;
+async fn measure(state: AppState, key: RunKey) -> Measured {
+    let (channels, method) = key;
     let found = state.library.files().with_untracked(|files| {
         files
             .iter()
-            .find(|f| f.id == file)
+            .find(|f| f.id == channels.file)
             .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
     });
     let Some((source, rate)) = found else {
@@ -286,12 +286,12 @@ async fn measure(state: AppState, key: Key) -> Measured {
         let len = LEVEL_PIECE.min(total - at) as usize;
         let read = crate::audio::streaming_source::read_region_ready(
             &*source,
-            ChannelView::MonoMix,
+            channels.view,
             at,
             len,
         )
         .await;
-        if state.current_file_id() != Some(file) {
+        if !crate::channel_choice::is_current(state, channels) {
             return Measured::Abandoned;
         }
         let samples = read.unwrap_or_else(|| vec![0.0; len]);
@@ -320,7 +320,7 @@ async fn measure(state: AppState, key: Key) -> Measured {
 
 /// The cached levels for `key`, if measured: `Some(None)` when the file
 /// could not be found.
-fn cached_levels(key: Key) -> Option<Option<Rc<FrameLevels>>> {
+fn cached_levels(key: RunKey) -> Option<Option<Rc<FrameLevels>>> {
     LEVELS.with(|l| l.borrow().get(&key).map(|l| l.levels.clone()))
 }
 
@@ -329,7 +329,7 @@ fn cached_levels(key: Key) -> Option<Option<Rc<FrameLevels>>> {
 /// `measure_levels`, the file's levels are measured if not cached; without,
 /// cached levels are used if there are any. The cache entry is replaced only
 /// once all is ready, so the row keeps showing the last grouping until then.
-fn compute(state: AppState, key: Key, k: usize, measure_levels: bool, done: ArcTrigger) {
+fn compute(state: AppState, key: RunKey, k: usize, measure_levels: bool, done: ArcTrigger) {
     BUSY.with(|b| b.set(true));
     spawn_local(async move {
         crate::web_util::yield_now().await;
@@ -420,7 +420,7 @@ pub fn drive(state: AppState) {
         let Some(file) = state.current_file_id_tracked() else {
             return;
         };
-        let key = (file, method);
+        let key = run_key(state, file, method);
         let (windows, first) = embedded(state, key);
         if windows == 0 || BUSY.with(Cell::get) || WAITING.with(|w| w.get() == Some(key)) {
             return;
@@ -502,7 +502,8 @@ fn legend(state: AppState, file: u64, method: Method) -> Option<AnyView> {
         .as_ref()
         .map_or(0, |c| c.quiet.iter().filter(|&&q| q).count());
     state.classifier.results().with(|m| {
-        let run = m.get(&(file, method))?;
+        let key = run_key(state, file, method);
+        let run = m.get(&key)?;
         // Overlapping windows would count the same audio more than once, so
         // the legend gives times: the length of the windows' cells.
         let overlapping = run.overlapping();
@@ -525,7 +526,7 @@ fn legend(state: AppState, file: u64, method: Method) -> Option<AnyView> {
         let Some(g) = cur.as_ref().and_then(|c| c.grouping.clone()) else {
             // A run that will never have enough windows says so; one still
             // going may get them.
-            let (windows, _) = embedded(state, (file, method));
+            let (windows, _) = embedded(state, key);
             let kept = cur.as_ref().map_or(windows, |c| c.kept);
             let short = run.complete && windows > 0 && kept < k + 1;
             let text = if quiet > 0 {

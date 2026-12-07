@@ -2,19 +2,19 @@
 //! modulated carriers in the current file, for Birds and bats
 //! (`super::combined`): `oversample_core::dsp::noise_events` and
 //! `oversample_core::dsp::digital_signals` run together over the whole file a piece at a time, with the page drawing in between, while the
-//! Call detection tab shows Birds and bats. Results are kept per file for
-//! this session.
+//! Call detection tab shows Birds and bats. Results are kept per file, and
+//! per channels read of it, for this session.
 //!
 //! In a 32-bit float file, the scan in `crate::low_gain_scan` then finds
 //! where each channel was on a dual-ADC recorder's low-gain ADC, which raises
 //! the background noise. Data analysis uses the same scan.
 
 use crate::canvas::overlays::LabelledBox;
+use crate::channel_choice::{is_current, measured, MeasuredChannels};
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, RightSidebarTab};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::ChannelView;
 use oversample_core::dsp::digital_signals::{DigitalEvent, DigitalKind, DigitalScanner};
 use oversample_core::dsp::noise_events::{NoiseEvent, NoiseKind, NoiseScanner};
 use std::cell::RefCell;
@@ -33,11 +33,13 @@ pub struct LowGainStretch {
 }
 
 thread_local! {
-    /// Per file id: the sample rate the file was scanned at, and the events.
-    static FOUND: RefCell<HashMap<u64, (u32, Vec<NoiseEvent>, Vec<DigitalEvent>)>> =
+    /// Per file and channels read: the sample rate the file was scanned at,
+    /// and the events.
+    #[allow(clippy::type_complexity)]
+    static FOUND: RefCell<HashMap<MeasuredChannels, (u32, Vec<NoiseEvent>, Vec<DigitalEvent>)>> =
         RefCell::new(HashMap::new());
-    /// Files being scanned now.
-    static SCANNING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    /// Files and channels being scanned now.
+    static SCANNING: RefCell<HashSet<MeasuredChannels>> = RefCell::new(HashSet::new());
     /// Bumped when a scan finishes, so readers draw again.
     static VERSION: ArcRwSignal<u32> = ArcRwSignal::new(0);
 }
@@ -56,37 +58,37 @@ pub fn kind_name(kind: NoiseKind) -> &'static str {
     }
 }
 
-/// The events found in file `file` at sample rate `rate`, once its scan has
+/// The events found in `channels` at sample rate `rate`, once the scan has
 /// finished. Reactive.
-pub fn events(file: u64, rate: u32) -> Option<Vec<NoiseEvent>> {
+pub fn events(channels: MeasuredChannels, rate: u32) -> Option<Vec<NoiseEvent>> {
     version().track();
     FOUND.with(|f| {
         f.borrow()
-            .get(&file)
+            .get(&channels)
             .filter(|(r, _, _)| *r == rate)
             .map(|(_, e, _)| e.clone())
     })
 }
 
-/// The square waves and modulated carriers found in file `file` at sample
-/// rate `rate`, once its scan has finished. Reactive.
-pub fn digital(file: u64, rate: u32) -> Option<Vec<DigitalEvent>> {
+/// The square waves and modulated carriers found in `channels` at sample
+/// rate `rate`, once the scan has finished. Reactive.
+pub fn digital(channels: MeasuredChannels, rate: u32) -> Option<Vec<DigitalEvent>> {
     version().track();
     FOUND.with(|f| {
         f.borrow()
-            .get(&file)
+            .get(&channels)
             .filter(|(r, _, _)| *r == rate)
             .map(|(_, _, d)| d.clone())
     })
 }
 
-/// The stretches where a channel of file `file` at sample rate `rate` was on
-/// its low-gain ADC, and the file's channel count, once this file's scan and
-/// the low-gain scan have both finished. Reactive.
-pub fn low_gain(file: u64, rate: u32) -> Option<(u32, Vec<LowGainStretch>)> {
-    events(file, rate)?;
-    let channels = crate::low_gain_scan::result(file, rate)?;
-    let stretches = channels
+/// The stretches where any channel of the file of `channels` at sample rate
+/// `rate` was on its low-gain ADC, and the file's channel count, once the
+/// scan of `channels` and the low-gain scan have both finished. Reactive.
+pub fn low_gain(channels: MeasuredChannels, rate: u32) -> Option<(u32, Vec<LowGainStretch>)> {
+    events(channels, rate)?;
+    let each = crate::low_gain_scan::result(channels.file, rate)?;
+    let stretches = each
         .iter()
         .enumerate()
         .flat_map(|(c, ch)| {
@@ -100,7 +102,7 @@ pub fn low_gain(file: u64, rate: u32) -> Option<(u32, Vec<LowGainStretch>)> {
                 })
         })
         .collect();
-    Some((channels.len() as u32, stretches))
+    Some((each.len() as u32, stretches))
 }
 
 /// The name of the low-gain stretches of channel `channel` (from 0), on
@@ -114,11 +116,11 @@ pub fn low_gain_name(channel: u32, channels: u32) -> String {
     }
 }
 
-/// The modulated carriers found in file `file` at sample rate `rate`, as
+/// The modulated carriers found in `channels` at sample rate `rate`, as
 /// start and end in seconds and lowest and highest frequency in Hz.
 /// Reactive.
-pub fn modulated_bands(file: u64, rate: u32) -> Vec<(f64, f64, f64, f64)> {
-    digital(file, rate)
+pub fn modulated_bands(channels: MeasuredChannels, rate: u32) -> Vec<(f64, f64, f64, f64)> {
+    digital(channels, rate)
         .unwrap_or_default()
         .iter()
         .filter(|e| e.kind == DigitalKind::Modulated)
@@ -159,9 +161,10 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
     let Some(rate) = file_rate(state, file) else {
         return Vec::new();
     };
-    let noise = events(file, rate).unwrap_or_default();
-    let digital = digital(file, rate).unwrap_or_default();
-    let (channels, low) = low_gain(file, rate).unwrap_or_default();
+    let read = measured(state, file);
+    let noise = events(read, rate).unwrap_or_default();
+    let digital = digital(read, rate).unwrap_or_default();
+    let (channels, low) = low_gain(read, rate).unwrap_or_default();
     // A low-gain stretch raises the noise at every frequency the file holds,
     // so its box is the spectrogram's full height.
     let low_boxes = low.into_iter().map(move |s| LabelledBox {
@@ -204,8 +207,8 @@ fn file_rate(state: AppState, file: u64) -> Option<u32> {
 }
 
 /// Scan the current file while the Call detection tab shows Birds and bats
-/// and Analyse was pressed for the file, unless it has been scanned at its
-/// present sample rate.
+/// and Analyse was pressed for the file, unless the channels now chosen have
+/// been scanned at its present sample rate.
 pub fn scan_when_shown(state: AppState) {
     Effect::new(move || {
         if state.panels.right_tab().get() != RightSidebarTab::CallDetection
@@ -222,33 +225,34 @@ pub fn scan_when_shown(state: AppState) {
         let Some(rate) = file_rate(state, file) else {
             return;
         };
-        if SCANNING.with(|s| s.borrow().contains(&file)) {
+        let channels = measured(state, file);
+        if SCANNING.with(|s| s.borrow().contains(&channels)) {
             return;
         }
         // After this file's scan, so the two do not read the file at once.
         // Tracked, so a low-gain scan that stopped part-way starts again.
-        if events(file, rate).is_some() {
+        if events(channels, rate).is_some() {
             if crate::low_gain_scan::status(file, rate) == crate::low_gain_scan::Status::NotStarted
             {
                 untrack(|| crate::low_gain_scan::ensure(state, file));
             }
             return;
         }
-        scan(state, file);
+        scan(state, channels);
     });
 }
 
-fn scan(state: AppState, file: u64) {
+fn scan(state: AppState, channels: MeasuredChannels) {
     let found = state.library.files().with_untracked(|files| {
         files
             .iter()
-            .find(|f| f.id == file)
+            .find(|f| f.id == channels.file)
             .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
     });
     let Some((source, rate)) = found else {
         return;
     };
-    SCANNING.with(|s| s.borrow_mut().insert(file));
+    SCANNING.with(|s| s.borrow_mut().insert(channels));
     spawn_local(async move {
         crate::web_util::yield_now().await;
         let mut scanner = NoiseScanner::new(rate);
@@ -260,12 +264,12 @@ fn scan(state: AppState, file: u64) {
             let len = PIECE.min(total - at) as usize;
             let read = crate::audio::streaming_source::read_region_ready(
                 &*source,
-                ChannelView::MonoMix,
+                channels.view,
                 at,
                 len,
             )
             .await;
-            if state.current_file_id() != Some(file) {
+            if !is_current(state, channels) {
                 left = true;
                 break;
             }
@@ -290,14 +294,15 @@ fn scan(state: AppState, file: u64) {
             at += len as u64;
             crate::web_util::yield_now().await;
         }
-        SCANNING.with(|s| s.borrow_mut().remove(&file));
-        // A file left part-way is scanned again when it is shown again.
+        SCANNING.with(|s| s.borrow_mut().remove(&channels));
+        // A file or channels left part-way are scanned again when they are
+        // shown again.
         if left {
             return;
         }
         let events = scanner.finish();
         let digital = digital.finish();
-        FOUND.with(|f| f.borrow_mut().insert(file, (rate, events, digital)));
+        FOUND.with(|f| f.borrow_mut().insert(channels, (rate, events, digital)));
         version().update(|v| *v = v.wrapping_add(1));
     });
 }

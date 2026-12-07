@@ -9,13 +9,15 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 
-/// Add the windows at or above the minimum confidence as annotations,
-/// replacing the ones this method (and region) added before.
+/// Add the windows at or above the minimum confidence, of the channels now
+/// chosen, as annotations, replacing the ones this method (and region) added
+/// before.
 fn add_annotations(state: AppState, file_id: u64, method: Method, merge: bool) {
     let min = classifier::min_confidence_untracked(state, method);
     let now = now_iso8601();
+    let key = untrack(|| classifier::run_key(state, file_id, method));
     let built = state.classifier.results().with_untracked(|m| {
-        m.get(&(file_id, method)).map(|run| {
+        m.get(&key).map(|run| {
             let spans = summary::spans(run, min, merge);
             (
                 summary::build_annotations(run, &spans, &now, AnnotationId::new, |l| {

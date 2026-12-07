@@ -13,7 +13,8 @@
 //! - `rescore(region)`, `cancel()`, `unload()`
 //! - `status()`: a JSON string with downloads, the run status and a summary of
 //!   each result (window count, completeness, best class) and of each file's
-//!   bird sound boxes
+//!   bird sound boxes. `chosen` says whether they are of the channels now
+//!   chosen of the file
 //! - `seedBoxes(json)`: made-up bird box windows for the current file (see
 //!   [`seed_boxes`]); `boxes()`: the boxes the spectrogram draws, as JSON
 //! - `annotations()`: the current file's region annotations, labels and
@@ -115,7 +116,7 @@ fn status_json(state: AppState) -> String {
     let run = run_text(&state.classifier.run().get_untracked());
     let results: Vec<serde_json::Value> = state.classifier.results().with_untracked(|m| {
         m.iter()
-            .map(|((file_id, method), r)| {
+            .map(|((channels, method), r)| {
                 let best = r
                     .windows
                     .iter()
@@ -131,9 +132,10 @@ fn status_json(state: AppState) -> String {
                 let emb = state
                     .classifier
                     .embeddings()
-                    .with_untracked(|e| e.get(&(*file_id, *method)).map_or(0, Vec::len));
+                    .with_untracked(|e| e.get(&(*channels, *method)).map_or(0, Vec::len));
                 serde_json::json!({
-                    "file": file_id,
+                    "file": channels.file,
+                    "chosen": measured_untracked(state, channels.file) == *channels,
                     "method": method_name(*method),
                     "region": r.region.map(|g| g.stem()),
                     "windows": r.windows.len(),
@@ -148,9 +150,10 @@ fn status_json(state: AppState) -> String {
     });
     let boxes: Vec<serde_json::Value> = state.classifier.boxes().with_untracked(|m| {
         m.iter()
-            .map(|(file_id, b)| {
+            .map(|(channels, b)| {
                 serde_json::json!({
-                    "file": file_id,
+                    "file": channels.file,
+                    "chosen": measured_untracked(state, channels.file) == *channels,
                     "windows": b.windows,
                     "windowBoxes": b.raw.len(),
                     "samples": b.samples,
@@ -244,14 +247,15 @@ fn seed(state: AppState, json: &str) -> String {
         whole_file: true,
         complete: true,
     };
+    let key = (measured_untracked(state, file_id), method);
     state
         .classifier
         .embeddings()
-        .update(|m| drop(m.insert((file_id, method), vec![0.0; n * method.embedding_len()])));
+        .update(|m| drop(m.insert(key, vec![0.0; n * method.embedding_len()])));
     state
         .classifier
         .results()
-        .update(|m| drop(m.insert((file_id, method), run)));
+        .update(|m| drop(m.insert(key, run)));
     String::new()
 }
 
@@ -297,7 +301,7 @@ fn seed_boxes(state: AppState, json: &str) -> String {
     state
         .classifier
         .boxes()
-        .update(|m| drop(m.insert(file_id, run)));
+        .update(|m| drop(m.insert(measured_untracked(state, file_id), run)));
     String::new()
 }
 

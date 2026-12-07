@@ -81,9 +81,10 @@ fn strip_row(
     use crate::classifier::summary::{window_kind, WindowKind};
     let min = crate::classifier::min_confidence(state, method);
     let selected = state.call_detection.selected_window().get();
+    let key = crate::classifier::run_key(state, file, method);
     state.classifier.results().with(|m| {
-        let run = m.get(&(file, method))?;
-        let order = crate::classifier::kept_order::colour_order(file, method, run, min);
+        let run = m.get(&key)?;
+        let order = crate::classifier::kept_order::colour_order(key, run, min);
         // Each window is drawn over its cell, so overlapping windows give one
         // box per stretch, not a stack. Ticks mark the window boundaries
         // inside a stretch only for windows end to end; with a shorter step
@@ -497,10 +498,7 @@ pub fn Spectrogram() -> impl IntoView {
             bird_boxes.track();
             labelled_boxes.track();
             calls_as_noise.track();
-            let detection_file = state
-                .call_detection
-                .scanned()
-                .with(|s| s.as_ref().map(|(id, _)| *id));
+            let detection_file = state.detected_on();
             let annotate_preview = state.call_detection.preview().get();
             // The Voice tab's marks: changes only when a measurement finishes.
             let voice_marks = state
@@ -1383,7 +1381,8 @@ pub fn Spectrogram() -> impl IntoView {
                     species_strip.as_ref().map_or(0.0, SpeciesStrip::height).max(4.0),
                     display_w as f64,
                 );
-                // Call detection overlay, for the file the calls came from.
+                // Call detection overlay, for the file and channels the calls
+                // came from.
                 // Also under the classifiers with `MethodInfo::call_boxes`
                 // (BattyBirdNET), so each call box sits under the species
                 // label of its window; BirdNET and Perch (mostly not bats)

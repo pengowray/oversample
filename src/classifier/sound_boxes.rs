@@ -4,27 +4,28 @@
 //! finds the most prominent sound in each stretch of neighbouring windows
 //! with the same top class and gives its times and frequency range.
 //!
-//! Stretches are measured one at a time, with the page drawing in between,
-//! and kept per file for this session. A stretch longer than [`PIECE_S`] is
-//! measured in pieces of that length, each with a box of its own.
+//! Stretches are measured one at a time, with the page drawing in between, and
+//! kept per file and channels read for this session. A stretch longer than
+//! [`PIECE_S`] is measured in pieces of that length, each with a box of its
+//! own.
 
-use super::{boxes, summary, Method};
+use super::{boxes, run_key, summary, Method};
 use crate::canvas::box_class::BoxClass;
 use crate::canvas::overlays::LabelledBox;
+use crate::channel_choice::{is_current, measured, MeasuredChannels};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields, DetectionMethod};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::ChannelView;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// Longest stretch measured at once, in seconds.
 const PIECE_S: f64 = 30.0;
 
-/// One stretch to measure: file, top class, start and end in seconds (as
-/// bits, to be a key).
-type Key = (u64, u16, u64, u64);
+/// One stretch to measure: file and channels, top class, start and end in
+/// seconds (as bits, to be a key).
+type Key = (MeasuredChannels, u16, u64, u64);
 
 /// A stretch BirdNET+ V3.0 named, with what the box shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,14 +50,16 @@ fn version() -> ArcRwSignal<u32> {
     VERSION.with(|v| v.clone())
 }
 
-/// The stretches of file `file` BirdNET+ V3.0 named with a class that is not
-/// a bird, split into pieces of at most [`PIECE_S`]. Reactive.
+/// The stretches BirdNET+ V3.0 named with a class that is not a bird in the
+/// channels now chosen of file `file`, split into pieces of at most
+/// [`PIECE_S`]. Reactive.
 fn stretches(state: AppState, file: u64) -> Vec<Stretch> {
     let min = super::min_confidence(state, Method::BirdNetV3);
+    let run_key = run_key(state, file, Method::BirdNetV3);
     state.classifier.results().with(|m| {
         // Only a finished run: while windows arrive, a stretch grows and
         // would be measured again each time.
-        let Some(run) = m.get(&(file, Method::BirdNetV3)).filter(|r| r.complete) else {
+        let Some(run) = m.get(&run_key).filter(|r| r.complete) else {
             return Vec::new();
         };
         let is_bird = boxes::bird_test(&run.labels);
@@ -78,7 +81,7 @@ fn stretches(state: AppState, file: u64) -> Vec<Stretch> {
             while t < s.end_s - 1e-6 {
                 let end = (t + PIECE_S).min(s.end_s);
                 out.push(Stretch {
-                    key: (file, s.class, t.to_bits(), end.to_bits()),
+                    key: (run_key.0, s.class, t.to_bits(), end.to_bits()),
                     start_s: t,
                     end_s: end,
                     label: label.clone(),
@@ -142,15 +145,16 @@ pub fn measure_when_shown(state: AppState) {
         if todo.is_empty() || BUSY.with(|b| b.get()) {
             return;
         }
-        measure(state, file, todo);
+        measure(state, measured(state, file), todo);
     });
 }
 
-fn measure(state: AppState, file: u64, todo: Vec<Stretch>) {
+/// Measure `todo`, stretches of `channels`.
+fn measure(state: AppState, channels: MeasuredChannels, todo: Vec<Stretch>) {
     let found = state.library.files().with_untracked(|files| {
         files
             .iter()
-            .find(|f| f.id == file)
+            .find(|f| f.id == channels.file)
             .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
     });
     let Some((source, rate)) = found else {
@@ -161,14 +165,14 @@ fn measure(state: AppState, file: u64, todo: Vec<Stretch>) {
     spawn_local(async move {
         for s in todo {
             crate::web_util::yield_now().await;
-            if state.current_file_id() != Some(file) {
+            if !is_current(state, channels) {
                 break;
             }
             let at = (s.start_s * rate as f64).round() as u64;
             let len = ((s.end_s - s.start_s) * rate as f64).round() as usize;
             let read = crate::audio::streaming_source::read_region_ready(
                 &*source,
-                ChannelView::MonoMix,
+                channels.view,
                 at,
                 len,
             )

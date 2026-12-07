@@ -117,14 +117,15 @@ fn build(state: AppState) -> Option<ScoreStrips> {
     let pcs = (!picked_pcs.is_empty())
         .then(|| components_for(method))
         .flatten();
+    let key = classifier::run_key(state, file, method);
     state.classifier.results().with(|m| {
-        let run = m.get(&(file, method))?;
+        let run = m.get(&key)?;
         let mut rows = Vec::new();
-        let order = classifier::kept_order::colour_order(file, method, run, min);
+        let order = classifier::kept_order::colour_order(key, run, min);
         // A row without a pin for the species found (`auto_rows`), as the
         // live view's rows appeared by themselves, apart from those the
         // user removed. Then the pinned species.
-        let mut classes: Vec<u16> = classifier::kept_order::auto_rows(file, method, run, min)
+        let mut classes: Vec<u16> = classifier::kept_order::auto_rows(key, run, min)
             .into_iter()
             .filter(|&c| !hidden.contains(&run.labels[c as usize].scientific))
             .collect();
@@ -157,7 +158,7 @@ fn build(state: AppState) -> Option<ScoreStrips> {
                 .collect();
             let slots: Vec<u32> = run.windows.iter().map(|w| w.slot).collect();
             let cells = state.classifier.embeddings().with(|e| {
-                let e = e.get(&(file, method)).map_or(&[][..], |v| &v[..]);
+                let e = e.get(&key).map_or(&[][..], |v| &v[..]);
                 component_cells(e, method, &slots, &picked, |x| pcs.percentiles(x))
             });
             for (k, cells) in picked.iter().zip(cells) {

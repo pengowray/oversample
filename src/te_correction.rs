@@ -572,11 +572,11 @@ pub fn set_time_expansion(
     let detection_is_for_file = state
         .call_detection
         .scanned()
-        .with_untracked(|s| s.as_ref().is_some_and(|(id, _)| *id == file_id))
+        .with_untracked(|s| s.as_ref().is_some_and(|(c, _)| c.file == file_id))
         || state
             .call_detection
             .scanning()
-            .with_untracked(|s| s.as_ref().is_some_and(|(id, _)| *id == file_id));
+            .with_untracked(|s| s.as_ref().is_some_and(|(c, _)| c.file == file_id));
     if detection_is_for_file {
         state
             .call_detection
