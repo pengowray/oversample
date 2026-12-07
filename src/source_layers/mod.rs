@@ -166,6 +166,9 @@ pub struct SourceLayersState {
     pub load_error: Option<String>,
     /// Goes up whenever a tile is added to the cache, so the overlay redraws.
     pub tiles_ready: u32,
+    /// Goes up in the frame after a redraw that left some tiles' pictures to
+    /// make ([`overlay::draw`]), so that the next redraw makes more of them.
+    pub pictures_left: u32,
     /// The time per tile, in ms, of the last batch of tiles that kept every
     /// worker busy: the batch's time from its first tile to its last, model
     /// loading included, over its tiles. `None` until one has run. The MP4
@@ -184,6 +187,7 @@ impl Default for SourceLayersState {
             status: Status::Idle,
             load_error: None,
             tiles_ready: 0,
+            pictures_left: 0,
             ms_per_tile: None,
         }
     }

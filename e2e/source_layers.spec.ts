@@ -1,0 +1,240 @@
+import { test, expect, type Page } from "@playwright/test";
+
+/**
+ * Where Source layers (src/source_layers/) are drawn, in the flat view and on
+ * the 3D surface. The model file is 55 MB and not in the repository, so a fake
+ * worker answers instead: in every tile it draws a Lines line at half of the
+ * highest frequency and a Transients line at the tile's start. The recording
+ * is silent, so the whole 3D surface is at height 0 and every position on the
+ * screen is known. Headless Chromium has no GPU, so WebGL runs on SwiftShader.
+ */
+test.use({
+  launchOptions: {
+    args: [
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--autoplay-policy=no-user-gesture-required",
+    ],
+  },
+  viewport: { width: 1440, height: 900 },
+});
+
+const RATE = 192_000;
+const TILE_SAMPLES = 256 * 128;
+
+// 3 pictures x 1024 rows x 384 columns. The app keeps the middle 256, so the
+// 13 columns round a tile's start are partly in the tile before it. They are
+// about 3 px wide at the first zoom, and thinner at the back in 3D.
+const FAKE_WORKER = `
+self.onmessage = (ev) => {
+  if (ev.data.type === "load") return self.postMessage({ type: "loaded", ms: 1 });
+  const layers = new Uint8Array(3 * 1024 * 384);
+  for (let row = 510; row <= 514; row++) layers.fill(255, row * 384, (row + 1) * 384);
+  for (let row = 0; row < 1024; row++) {
+    for (const column of [64, 320]) {
+      const at = (1024 + row) * 384 + column;
+      layers.fill(255, at - 6, at + 7);
+    }
+  }
+  self.postMessage({ type: "done", req: ev.data.req, ms: 1, layers }, [layers.buffer]);
+};`;
+
+function silentWav(seconds: number) {
+  const n = RATE * seconds;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(RATE, 24);
+  b.writeUInt32LE(RATE * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  return { name: "silent.wav", mimeType: "audio/wav", buffer: b };
+}
+
+const surface = (page: Page) => page.locator("canvas.view-3d-canvas");
+const tiltButton = (page: Page) => page.locator(".view-3d-switch .switch-btn-value");
+const specButton = (page: Page) => page.locator(".view-radio-group button", { hasText: "Spec" });
+const layerRow = (page: Page, name: string) => page.locator(".source-layers-layer", { hasText: name });
+
+/** Closes the View menu. (Escape does nothing while a checkbox has the focus.) */
+async function closeMenu(page: Page) {
+  await specButton(page).click();
+  await expect(page.locator(".source-layers-switch")).toHaveCount(0);
+}
+
+/** Opens the file with Source layers on and gives the two layers' colours. */
+async function open(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if (/3D spectrogram|WebGL: INVALID/.test(m.text())) errors.push(m.text());
+  });
+  await page.route("**/dev-models/source_layers.onnx", (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "content-type": "application/octet-stream", "content-length": "2000000" },
+    }),
+  );
+  await page.route("**/source-layers-worker.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: FAKE_WORKER }),
+  );
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(silentWav(12));
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
+  await specButton(page).click();
+  await page.locator(".source-layers-switch input").check();
+  const colour = (name: string) =>
+    layerRow(page, name)
+      .locator(".source-layers-swatch")
+      .evaluate((el) => getComputedStyle(el).backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number));
+  const colours = { lines: await colour("Lines"), transients: await colour("Transients") };
+  await closeMenu(page);
+  return { errors, colours };
+}
+
+/** Ticks or unticks a layer in the View menu. */
+async function setLayer(page: Page, name: string, on: boolean) {
+  await specButton(page).click();
+  await layerRow(page, name).locator("input").setChecked(on);
+  await closeMenu(page);
+}
+
+/** The seconds at the left edge, and from there to the right edge. */
+const timeInView = (page: Page) =>
+  page.evaluate(() => {
+    type View = { scrollOffset: number; visibleTime: number };
+    const { scrollOffset, visibleTime } = (window as unknown as { __oversample_test: () => View }).__oversample_test();
+    return { scrollOffset, visibleTime };
+  });
+
+/** A point of the flat picture on the 3D one: `Floor::project` in view_3d.rs. */
+function project(x: number, y: number, w: number, h: number, tiltDeg: number) {
+  const [sin, cos] = [Math.sin((tiltDeg * Math.PI) / 180), Math.cos((tiltDeg * Math.PI) / 180)];
+  const distance = 3 * h;
+  const back = h * (1 - 0.2 * sin);
+  const depth = (back * distance) / (cos * distance - (back - h / 2) * sin);
+  const along = (1 - y / h) * depth;
+  const scale = distance / (distance + along * sin);
+  return [w / 2 + (x - w / 2) * scale, h - (h / 2 + (along * cos - h / 2) * scale)];
+}
+
+/**
+ * Looks for the lines of the layers in `colours` where they should be, and
+ * gives how far off the farthest one is, in px. Infinity when a line is
+ * missing. `tilt` is null in the flat view.
+ */
+async function linesOff(page: Page, colours: Record<string, number[]>, tilt: number | null) {
+  const view = await timeInView(page);
+  const stage = page.locator(".main-view .chart-stage");
+  const { width, height } = (await stage.boundingBox())!;
+  const at = (x: number, y: number) => (tilt === null ? [x, y] : project(x, y, width, height, tilt));
+  const starts = [];
+  for (let t = 0; t * RATE < 12 * RATE; t += TILE_SAMPLES / RATE) {
+    const x = ((t - view.scrollOffset) / view.visibleTime) * width;
+    // Not at the edges, where the frequency axis and buttons are.
+    if (x > width * 0.2 && x < width * 0.8) starts.push(x);
+  }
+  expect(starts.length).toBeGreaterThan(1);
+  const half = (starts[1] - starts[0]) / 2;
+  const points = starts.flatMap((x) => [
+    { name: "lines", dx: 0, dy: 1, at: at(x + half, height / 2) },
+    { name: "transients", dx: 1, dy: 0, at: at(x, height * 0.3) },
+    { name: "transients", dx: 1, dy: 0, at: at(x, height * 0.75) },
+  ]).filter((p) => p.name in colours);
+  const png = await stage.screenshot();
+  return page.evaluate(
+    async ({ b64, points, colours }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const { data } = ctx.getImageData(0, 0, c.width, c.height);
+      // This colour or a darker shade of it: a thin line is mixed with the
+      // black beside it.
+      const has = (x: number, y: number, rgb: number[]) => {
+        const i = (Math.round(y) * c.width + Math.round(x)) * 4;
+        const px = [data[i], data[i + 1], data[i + 2]];
+        const dot = px[0] * rgb[0] + px[1] * rgb[1] + px[2] * rgb[2];
+        return Math.max(...px) > 80 && dot / (Math.hypot(...px) * Math.hypot(...rgb)) > 0.97;
+      };
+      let worst = 0;
+      for (const p of points) {
+        // The middle of the pixels of this colour within 15 px.
+        const hits = [];
+        for (let d = -15; d <= 15; d++) {
+          if (has(p.at[0] + d * p.dx, p.at[1] + d * p.dy, colours[p.name])) hits.push(d);
+        }
+        if (!hits.length) return Infinity;
+        worst = Math.max(worst, Math.abs(hits.reduce((a, b) => a + b, 0) / hits.length));
+      }
+      return worst;
+    },
+    { b64: png.toString("base64"), points, colours },
+  );
+}
+
+test("Source layers lie on the 3D surface at their times and frequencies", async ({ page }) => {
+  const { errors, colours } = await open(page);
+  const inPlace = (tilt: number | null) =>
+    expect.poll(() => linesOff(page, colours, tilt), { timeout: 20_000 }).toBeLessThan(2);
+  await inPlace(null);
+
+  await page.locator(".view-3d-switch .switch-btn-top").click();
+  await expect(surface(page)).toBeVisible();
+  await inPlace(45);
+  for (const tilt of [20, 60]) {
+    await tiltButton(page).click();
+    await page.getByRole("slider", { name: "Tilt" }).fill(String(tilt));
+    await page.keyboard.press("Escape");
+    await inPlace(tilt);
+  }
+
+  const before = await timeInView(page);
+  // Scrolled to tiles that have not been computed, and zoomed in.
+  const box = (await surface(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.1, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await timeInView(page)).scrollOffset).toBeGreaterThan(before.scrollOffset + 0.5);
+  await inPlace(60);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -100);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await timeInView(page)).visibleTime).toBeLessThan(before.visibleTime * 0.95);
+  await inPlace(60);
+  expect(errors).toEqual([]);
+});
+
+test("in 3D, ticking a layer and turning Source layers off take effect at once", async ({ page }) => {
+  const { errors, colours } = await open(page);
+  await page.locator(".view-3d-switch .switch-btn-top").click();
+  await expect(surface(page)).toBeVisible();
+  const { lines, transients } = colours;
+  const off = (c: Record<string, number[]>) => linesOff(page, c, 45);
+  await expect.poll(() => off(colours), { timeout: 20_000 }).toBeLessThan(2);
+
+  await setLayer(page, "Lines", false);
+  await expect.poll(() => off({ lines })).toBe(Infinity);
+  expect(await off({ transients })).toBeLessThan(2);
+  await setLayer(page, "Lines", true);
+  await expect.poll(() => off(colours)).toBeLessThan(2);
+
+  await specButton(page).click();
+  await page.locator(".source-layers-switch input").uncheck();
+  await closeMenu(page);
+  await expect.poll(() => off({ lines })).toBe(Infinity);
+  expect(await off({ transients })).toBe(Infinity);
+  await expect(page.locator("canvas.source-layers-canvas")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

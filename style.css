@@ -3499,8 +3499,7 @@ a.open-link-btn {
 .chart-stage:has(> canvas.view-3d-canvas) > canvas:first-of-type {
     opacity: 0;
 }
-/* Flat layers over a surface would be in the wrong places. */
-.chart-stage:has(> canvas.view-3d-canvas) > canvas.source-layers-canvas,
+/* A flat playhead over a surface would be in the wrong place. */
 .chart-stage:has(> canvas.view-3d-canvas) > .playhead-line {
     visibility: hidden;
 }
@@ -3533,7 +3532,8 @@ a.open-link-btn {
 }
 
 /* Source layers (beta, src/source_layers/): drawn on a canvas of its own
-   over the spectrogram canvas. Clicks go through to the spectrogram. */
+   over the spectrogram canvas. Clicks go through to the spectrogram. In 3D
+   the layers are on the surface, and this canvas has only their note. */
 .chart-stage > canvas.source-layers-canvas {
     position: absolute;
     top: 0;
@@ -3542,8 +3542,9 @@ a.open-link-btn {
 }
 
 /* While the layers are shown, the spectrogram under them is grey and dimmed,
-   so the only colours in the picture are the layers' own. */
-.chart-stage:has(> canvas.source-layers-canvas) > canvas:not(.source-layers-canvas) {
+   so the only colours in the picture are the layers' own. (In 3D the shader in
+   js/spectrogram-3d.js does this to the surface.) */
+.chart-stage:has(> canvas.source-layers-canvas) > canvas:first-of-type {
     filter: grayscale(1) brightness(0.55);
 }
 

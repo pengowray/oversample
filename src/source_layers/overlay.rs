@@ -1,9 +1,11 @@
-//! Drawing the source layers over the spectrogram: a canvas of its own above
-//! the spectrogram canvas, redrawn by its own Effect, so the spectrogram's
-//! render Effect gains no subscriptions.
+//! Drawing the source layers over the spectrogram. In the flat view they have
+//! a canvas of their own above the spectrogram canvas, redrawn by its own
+//! Effect, so the spectrogram's render Effect gains no subscriptions. In 3D
+//! that render Effect draws them ([`draw`]) on the canvas that is laid over
+//! the surface, with the same scroll and zoom as the surface.
 
 use super::{cache, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS};
-use super::{tiles_for, TILE_SAMPLES};
+use super::{tiles_for, Target, TILE_SAMPLES};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -15,14 +17,22 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// opacity: under 1 makes faint parts stronger. Lines are drawn on top and
 /// most opaque; echo is the broadest picture, so it is drawn underneath
 /// and more transparent (at 0.35 and without the boost it could not be seen
-/// on bat calls). Lines are white because the
-/// spectrogram's colour maps have no white: cyan was tried and was hard to
-/// tell from the teal of viridis over loud calls.
+/// on bat calls).
+///
+/// The spectrogram under the layers is grey with every colour map ([`on`]), so
+/// the layers have strong colours: white lines looked like loud parts of the
+/// spectrogram. Green lines were tried too, and over the amber of echo they
+/// were the yellow-green of the boxes round detected animals.
 pub const STYLE: [([u8; 3], f32, f32); SOURCE_LAYERS_COUNT] = [
-    ([255, 255, 255], 1.0, 0.6), // Lines: white
-    ([255, 70, 215], 0.9, 0.6),  // Transients: magenta
-    ([255, 166, 50], 0.7, 0.6),  // Echo: amber
+    ([0, 229, 255], 1.0, 0.6),  // Lines: cyan
+    ([255, 70, 215], 0.9, 0.6), // Transients: magenta
+    ([255, 166, 50], 0.7, 0.6), // Echo: amber
 ];
+
+/// Where lines or transients are over echo, their share of the pixel's colour
+/// is this many times what usual alpha blending gives, up to all of it. With
+/// usual blending a half opaque cyan line over amber is grey.
+const OVER_ECHO: f32 = 2.0;
 
 /// How long, in ms, one redraw of the overlay may spend making tiles'
 /// pictures before leaving the rest to the next frame. Making one took 0.3
@@ -231,7 +241,8 @@ pub fn blend_packed(packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Poo
 
 /// RGBA pixels from each shown layer's brightest value in each of `pixels`
 /// pixels: echo underneath, then transients, then lines, each layer's
-/// opacity from its brightness and its [`STYLE`].
+/// opacity from its brightness and its [`STYLE`], with the colours mixed as
+/// [`OVER_ECHO`] says.
 fn compose(
     brightest: &[Vec<u8>; SOURCE_LAYERS_COUNT],
     shown: [bool; SOURCE_LAYERS_COUNT],
@@ -244,8 +255,12 @@ fn compose(
     });
     let mut out = vec![0u8; pixels * 4];
     for p in 0..pixels {
-        let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for layer in [Layer::Echo, Layer::Transients, Layer::Lines] {
+        let (mut rgb, mut a) = ([0.0f32; 3], 0.0f32);
+        for (layer, weight) in [
+            (Layer::Lines, 1.0),
+            (Layer::Transients, 1.0),
+            (Layer::Echo, OVER_ECHO),
+        ] {
             let i = layer.index();
             if !shown[i] {
                 continue;
@@ -254,26 +269,160 @@ fn compose(
             if v == 0 {
                 continue;
             }
-            let rgb = STYLE[i].0;
-            let la = opacity[i][usize::from(v)];
-            // Straight-alpha "over".
-            let na = la + a * (1.0 - la);
-            let keep = a * (1.0 - la);
-            r = (f32::from(rgb[0]) * la + r * keep) / na;
-            g = (f32::from(rgb[1]) * la + g * keep) / na;
-            b = (f32::from(rgb[2]) * la + b * keep) / na;
+            // This layer goes under what is already there. Straight alpha.
+            let under = opacity[i][usize::from(v)];
+            let na = a + under * (1.0 - a);
+            let keep = (a / na * weight).min(1.0);
+            for (c, &layer_c) in rgb.iter_mut().zip(&STYLE[i].0) {
+                *c = *c * keep + f32::from(layer_c) * (1.0 - keep);
+            }
             a = na;
         }
         if a == 0.0 {
             continue;
         }
         let o = p * 4;
-        out[o] = r as u8;
-        out[o + 1] = g as u8;
-        out[o + 2] = b as u8;
+        for (out, c) in out[o..o + 3].iter_mut().zip(rgb) {
+            *out = (c + 0.5) as u8;
+        }
         out[o + 3] = (a * 255.0 + 0.5) as u8;
     }
     out
+}
+
+/// Whether the switch is on and can be used here. Tracks.
+///
+/// The spectrogram under the layers is then grey and dimmed, so that the only
+/// colours in the picture are the layers' own: by a CSS filter in the flat
+/// view (`.source-layers-canvas` in style.css) and by the shader in 3D. An MP4
+/// export with the layers does it with a canvas filter.
+pub fn on(state: AppState) -> bool {
+    let sl = state.source_layers;
+    sl.enabled().get() && sl.available().get() == Some(true)
+}
+
+/// The layers to draw now.
+pub struct Wanted {
+    target: Target,
+    shown: [bool; SOURCE_LAYERS_COUNT],
+}
+
+/// What [`draw`] would draw, or `None` when the switch is off, every layer is
+/// unticked, or the main view can't have layers. Tracks everything that
+/// changes the layers' pictures, but not the view (the scroll, the zoom, the
+/// frequencies in view and the canvas size).
+pub fn wanted(state: AppState) -> Option<Wanted> {
+    let sl = state.source_layers;
+    if !on(state) {
+        return None;
+    }
+    sl.tiles_ready().track();
+    sl.pictures_left().track();
+    let shown = sl.shown().get();
+    let target = target(state)?;
+    shown.iter().any(|&s| s).then_some(Wanted { target, shown })
+}
+
+/// The part of the recording on a canvas `width` by `height` px, with
+/// `scroll` seconds at the left edge.
+pub struct View {
+    pub width: f64,
+    pub height: f64,
+    pub scroll: f64,
+    pub zoom: f64,
+    /// Seconds in one spectrogram column, which is `zoom` px wide.
+    pub time_res: f64,
+    /// The lowest and highest frequency in view. `None`: 0 Hz and Nyquist.
+    pub min_display: Option<f64>,
+    pub max_display: Option<f64>,
+}
+
+/// Draws the computed tiles in view. Once this redraw has taken
+/// [`MAKING_MS`], tiles' pictures that would have to be made wait for the
+/// next frame, when `pictures_left` goes up.
+pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, view: &View) {
+    let &View {
+        width,
+        height,
+        scroll,
+        zoom,
+        time_res,
+        min_display,
+        max_display,
+    } = view;
+    if width <= 0.0 || height <= 0.0 || time_res <= 0.0 || zoom <= 0.0 {
+        return;
+    }
+    let Wanted { target: t, shown } = wanted;
+    let rate = f64::from(t.rate);
+    let nyquist = rate / 2.0;
+    let max_freq = max_display.unwrap_or(nyquist).min(nyquist);
+    let min_freq = min_display.unwrap_or(0.0);
+    if max_freq <= min_freq {
+        return;
+    }
+    let visible = crate::viewport::visible_time(width, zoom, time_res);
+    let place = Placement {
+        rate,
+        min_freq,
+        max_freq,
+        height,
+        px_per_sec: zoom / time_res,
+    };
+    ctx.set_image_smoothing_enabled(true);
+    let pool = place.pool();
+    cache::begin_frame();
+    let t0 = js_sys::Date::now();
+    // Tiles from the middle outwards. A tile whose picture waits is drawn
+    // with its picture at its old pooling.
+    let mut waiting = false;
+    for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
+        let key = cache::key(t, tile);
+        let make = js_sys::Date::now() - t0 < MAKING_MS;
+        let img = cache::canvas(&key, *shown, pool, make).or_else(|| {
+            if make || !cache::contains(&key) {
+                return None;
+            }
+            waiting = true;
+            cache::canvas_any_pool(&key, *shown)
+        });
+        let Some(img) = img else {
+            continue;
+        };
+        place.draw(ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
+    }
+    if waiting {
+        request_animation_frame(move || {
+            let _ = state
+                .source_layers
+                .pictures_left()
+                .try_update(|n| *n = n.wrapping_add(1));
+        });
+    }
+}
+
+/// What the layers are doing, to write over the picture, so it can be read
+/// without opening the View menu. Tracks the layers' state, not the view.
+fn note(state: AppState) -> Option<String> {
+    if !on(state) {
+        return None;
+    }
+    let Some(t) = target(state) else {
+        return super::blocked_note(state).map(str::to_string);
+    };
+    match state.source_layers.status().get() {
+        super::Status::Idle => super::partial_view(state, &t).map(|seconds| {
+            format!("Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.", super::menu::seconds_down(seconds))
+        }),
+        super::Status::Computing { done, total } => Some(format!(
+            "Source layers: {done} of {total} sections done"
+        )),
+        super::Status::ZoomedOut(seconds) => Some(format!(
+            "Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.",
+            super::menu::seconds_down(seconds)
+        )),
+        other => super::menu::status_text(other),
+    }
 }
 
 /// The overlay canvas. Goes inside `.chart-stage`, after the spectrogram
@@ -282,22 +431,22 @@ fn compose(
 pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-    let sl = state.source_layers;
-    // Goes up in the frame after a redraw that left pictures to make.
-    let more = RwSignal::new(0u32);
 
     Effect::new(move || {
         let _ = size_tick.get();
-        more.track();
-        let _ = sl.tiles_ready().get();
-        let shown = sl.shown().get();
-        let on = sl.enabled().get() && sl.available().get() == Some(true);
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
         let min_display = state.view.min_display_freq().get();
         let max_display = state.view.max_display_freq().get();
         let _ = state.viewmode.spectrogram_canvas_width().get();
-        let t = if on { target(state) } else { None };
+        let note = note(state);
+        // In 3D the spectrogram's draw Effect draws the layers, on the canvas
+        // that is laid over the surface, and only the note is drawn here.
+        let wanted = if crate::view_3d::shown(state) {
+            None
+        } else {
+            wanted(state)
+        };
         let Some(canvas_el) = canvas_ref.get() else {
             return;
         };
@@ -321,27 +470,6 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
             canvas.set_height(h);
         }
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
-        // What the layers are doing, written over the picture, so it can be
-        // read without opening the View menu.
-        let note = if !on {
-            None
-        } else if t.is_none() {
-            super::blocked_note(state).map(str::to_string)
-        } else {
-            match sl.status().get() {
-                super::Status::Idle => t.as_ref().and_then(|t| super::partial_view(state, t)).map(|seconds| {
-                    format!("Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.", super::menu::seconds_down(seconds))
-                }),
-                super::Status::Computing { done, total } => Some(format!(
-                    "Source layers: {done} of {total} sections done"
-                )),
-                super::Status::ZoomedOut(seconds) => Some(format!(
-                    "Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.",
-                    super::menu::seconds_down(seconds)
-                )),
-                other => super::menu::status_text(other),
-            }
-        };
         if let Some(note) = note {
             ctx.set_font("12px sans-serif");
             let tw = ctx.measure_text(&note).map(|m| m.width()).unwrap_or(0.0);
@@ -350,12 +478,9 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
             ctx.set_fill_style_str("#fff");
             let _ = ctx.fill_text(&note, 14.0, 22.0);
         }
-        let Some(t) = t else {
+        let Some(wanted) = wanted else {
             return;
         };
-        if w == 0 || h == 0 || !shown.iter().any(|&s| s) {
-            return;
-        }
         let index = state.library.current_index().get_untracked();
         let time_res = state.library.files().with_untracked(|files| {
             index
@@ -363,58 +488,22 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
                 .map(|f| f.spectrogram.time_resolution)
                 .unwrap_or(1.0)
         });
-        if time_res <= 0.0 || zoom <= 0.0 {
-            return;
-        }
-        let rate = f64::from(t.rate);
-        let nyquist = rate / 2.0;
-        let max_freq = max_display.unwrap_or(nyquist).min(nyquist);
-        let min_freq = min_display.unwrap_or(0.0);
-        if max_freq <= min_freq {
-            return;
-        }
-        let visible = crate::viewport::visible_time(f64::from(w), zoom, time_res);
-        let place = Placement {
-            rate,
-            min_freq,
-            max_freq,
+        let view = View {
+            width: f64::from(w),
             height: f64::from(h),
-            px_per_sec: zoom / time_res,
+            scroll,
+            zoom,
+            time_res,
+            min_display,
+            max_display,
         };
-        ctx.set_image_smoothing_enabled(true);
-        let pool = place.pool();
-        cache::begin_frame();
-        let t0 = js_sys::Date::now();
-        // Tiles from the middle outwards. Once this redraw has taken
-        // MAKING_MS, pictures that would have to be made wait for the next
-        // frame; meanwhile a tile's picture at its old pooling is drawn.
-        let mut waiting = false;
-        for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
-            let key = cache::key(&t, tile);
-            let make = js_sys::Date::now() - t0 < MAKING_MS;
-            let img = cache::canvas(&key, shown, pool, make).or_else(|| {
-                if make || !cache::contains(&key) {
-                    return None;
-                }
-                waiting = true;
-                cache::canvas_any_pool(&key, shown)
-            });
-            let Some(img) = img else {
-                continue;
-            };
-            place.draw(&ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
-        }
-        if waiting {
-            request_animation_frame(move || {
-                let _ = more.try_update(|n| *n = n.wrapping_add(1));
-            });
-        }
+        draw(state, &ctx, &wanted, &view);
     });
 
     // Only in the page while the overlay is on, so the spectrogram canvas
     // stays the only canvas in `.chart-stage` for everyone else.
     view! {
-        <Show when=move || sl.enabled().get() && sl.available().get() == Some(true)>
+        <Show when=move || on(state)>
             <canvas class="source-layers-canvas" node_ref=canvas_ref/>
         </Show>
     }
@@ -461,6 +550,21 @@ mod tests {
         let skip = (SOURCE_LAYERS_ROWS - 800) / pool.rows;
         assert_eq!(part.len(), 100 * w);
         assert_eq!(part[..], full[skip * w..(skip + 100) * w]);
+    }
+
+    #[test]
+    fn a_half_opaque_line_over_echo_has_the_colour_of_lines() {
+        let plane = SOURCE_LAYERS_ROWS * TILE_COLUMNS;
+        let mut layers = vec![0u8; SOURCE_LAYERS_COUNT * plane];
+        // The first two cells of the top row: echo, and echo with a line.
+        let top = plane - TILE_COLUMNS;
+        layers[Layer::Echo.index() * plane + top..][..2].fill(255);
+        layers[Layer::Lines.index() * plane + top + 1] = 100;
+        let rgba = blend(&layers, [true; 3], Pool { cols: 1, rows: 1 });
+        assert_eq!(rgba[..3], STYLE[Layer::Echo.index()].0);
+        assert_eq!(rgba[4..7], STYLE[Layer::Lines.index()].0);
+        assert!(rgba[7] > rgba[3]);
+        assert_eq!(rgba[8..12], [0; 4]);
     }
 
     #[test]

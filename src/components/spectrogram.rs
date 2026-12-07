@@ -550,7 +550,13 @@ pub fn Spectrogram() -> impl IntoView {
             let _rsidebar = state.panels.right_collapsed().get();
             let _rsidebar_width = state.panels.right_width().get();
             let clean_view = state.viewmode.clean_view().get();
-            let _in_3d = crate::view_3d::shown(state);
+            let shown_3d = crate::view_3d::shown(state);
+            // In 3D the source layers are drawn on this canvas. In the flat
+            // view they have a canvas and an Effect of their own.
+            let layers_3d = shown_3d
+                .then(|| crate::source_layers::overlay::wanted(state))
+                .flatten();
+            let dimmed_3d = shown_3d && crate::source_layers::overlay::on(state);
             let _tilt_3d = state.spect.tilt_3d().get();
             let _height_3d = state.spect.height_3d().get();
 
@@ -746,6 +752,19 @@ pub fn Spectrogram() -> impl IntoView {
                     .unwrap_or(0.0)
             };
             let visible_time = (display_w as f64 / zoom) * time_res;
+
+            if let (true, Some(layers)) = (in_3d, &layers_3d) {
+                let view = crate::source_layers::overlay::View {
+                    width: display_w as f64,
+                    height: display_h as f64,
+                    scroll,
+                    zoom,
+                    time_res,
+                    min_display: min_display_freq,
+                    max_display: max_display_freq,
+                };
+                crate::source_layers::overlay::draw(state, &ctx, layers, &view);
+            }
 
             // The time strip below is right for the front edge of the 3D
             // surface only, so its ticks go on as lines to the back.
@@ -1801,6 +1820,7 @@ pub fn Spectrogram() -> impl IntoView {
                         end_px: (duration - scroll) * px_per_sec,
                         height_pct: height_3d,
                         colormap: colormap_3d,
+                        dimmed: dimmed_3d,
                         crop_lo: freq_crop_lo,
                         crop_hi: freq_crop_hi,
                         mobile: state.status.is_mobile().get_untracked(),
