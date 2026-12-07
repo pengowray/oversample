@@ -4,6 +4,7 @@ use crate::state::{
 };
 use crate::tauri_bridge::tauri_invoke_typed_no_args;
 use crate::components::modal::Modal;
+use crate::components::webusb_mic_section::WebUsbMicSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::erased_sort::SortErased;
@@ -24,6 +25,8 @@ fn select_device(
     selected: Option<String>,
     device_info: Option<MicDeviceInfo>,
 ) {
+    // Before the backend changes, so that this closes the mic in use.
+    crate::audio::webusb_mic::deselect(state);
     state.mic.backend().set(Some(backend));
     state.mic.strategy().set(MicStrategy::Selected);
     state.mic.selected_device().set(selected);
@@ -232,6 +235,7 @@ pub fn MicChooserModal() -> impl IntoView {
     let on_close = Callback::new(move |()| {
         state.mic.show_chooser().set(false);
         state.mic.pending_action().set(None);
+        state.mic.webusb_problem().set(None);
         if state.mic.acquisition_state().get_untracked() == MicAcquisitionState::AwaitingChoice {
             state.mic.acquisition_state().set(MicAcquisitionState::Idle);
         }
@@ -276,6 +280,14 @@ pub fn MicChooserModal() -> impl IntoView {
                 <div style="padding: 8px 16px; overflow-y: auto; max-height: 60vh;">
                     {move || loading.get().then(|| view! {
                         <div style="color: #888; padding: 16px; text-align: center;">"Loading devices\u{2026}"</div>
+                    })}
+
+                    // The Batchi Bat Mic, in browsers that can read it.
+                    {crate::audio::webusb_mic::supported(&state).then(|| view! {
+                        <WebUsbMicSection on_chosen=Callback::new(move |()| {
+                            state.mic.show_chooser().set(false);
+                            run_pending_action(state);
+                        }) />
                     })}
 
                     // USB (Raw) section — shown first (ideal for bat detectors)

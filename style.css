@@ -2004,6 +2004,46 @@ details.da-row > summary:focus-visible {
     color: #888;
     margin-top: 2px;
 }
+/* 4.5:1 contrast on the selected row's blue. */
+.mic-chooser-device.selected .mic-chooser-device-caps {
+    color: #a0a0a0;
+}
+/* A real button, so that it can be reached with the keyboard. It looks like
+   the other rows. */
+.webusb-mic-row {
+    display: block;
+    width: 100%;
+    border: none;
+    background: none;
+    font: inherit;
+    text-align: left;
+}
+/* What the user has to do before pressing the row, so it is brighter than the
+   other rows' facts. */
+.webusb-mic-row.needs-mode .mic-chooser-device-caps {
+    color: #c0c0c0;
+}
+/* Lined up with the row's text above it. */
+.webusb-mic-problem {
+    padding: 4px 12px 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #ccc;
+    display: grid;
+    gap: 4px;
+}
+.webusb-mic-problem-title {
+    font-weight: 600;
+    color: #fc8;
+}
+.webusb-mic-problem code {
+    font-size: 11px;
+    overflow-wrap: anywhere;
+    user-select: all;
+    background: #15151f;
+    border-radius: 4px;
+    padding: 6px 8px;
+}
 
 /* ── Debug Log Panel ────────────────────────────────────────────────────── */
 .debug-panel {

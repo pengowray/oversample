@@ -59,3 +59,16 @@ async function opfs_audio_free_bytes() {
     if (typeof e.quota !== "number" || typeof e.usage !== "number") return -1;
     return Math.max(0, e.quota - e.usage);
 }
+
+// The WebUSB client for the Batchi Bat Mic (src/audio/webusb_mic.rs), an ES
+// module. Loaded only in a browser that has WebUSB.
+function webusb_mic_module() {
+    return import(new URL('bat-mic-usb.js', document.baseURI).href);
+}
+
+// Keeps the screen on until the returned WakeLockSentinel is released or the
+// page is hidden. Resolves to null when the browser refuses.
+async function screen_wake_lock() {
+    if (!navigator.wakeLock) return null;
+    return navigator.wakeLock.request('screen').catch(() => null);
+}

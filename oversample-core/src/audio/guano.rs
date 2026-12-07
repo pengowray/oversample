@@ -113,6 +113,12 @@ pub struct RecordingGuanoExtra {
     /// Pre-roll duration in seconds (listen buffer captured before user pressed record).
     /// None or 0.0 = no pre-roll.
     pub preroll_secs: Option<f64>,
+    /// The mic itself removes sound below this frequency before sending it
+    /// (the Batchi Bat Mic in its Chrome USB mode: 10 kHz).
+    pub mic_highpass_hz: Option<u32>,
+    /// Seconds of sound lost on the way from the mic and replaced by silence.
+    /// None or 0.0 = none lost.
+    pub lost_secs: Option<f64>,
 }
 
 /// Build GUANO metadata for a recording.
@@ -186,6 +192,13 @@ pub fn build_recording_guano(
         g.add("Loc Accuracy", &format!("{:.1}", acc));
     }
 
+    // The mic's own high-pass, in kHz. Also written in words below, because
+    // an export writes its own filter here and copies only `Oversample|*`.
+    let highpass = extra.mic_highpass_hz.filter(|&hz| hz > 0);
+    if let Some(hz) = highpass {
+        g.add("Filter HP", &format!("{:.1}", f64::from(hz) / 1000.0));
+    }
+
     // ── Oversample-specific fields (after standard ones) ────────────────
     g.add("Oversample|App|Version", version);
     g.add("Oversample|App|Platform", platform);
@@ -220,10 +233,22 @@ pub fn build_recording_guano(
         }
     }
 
+    if let Some(hz) = highpass {
+        g.add(
+            "Oversample|Mic|Filter",
+            &format!("Removed sound below {} kHz", f64::from(hz) / 1000.0),
+        );
+    }
+
     // Pre-roll: seconds of listen buffer captured before the user pressed record.
     if let Some(preroll) = extra.preroll_secs {
         if preroll > 0.0 {
             g.add("Oversample|Audio|Preroll", &format!("{:.3}", preroll));
+        }
+    }
+    if let Some(lost) = extra.lost_secs {
+        if lost > 0.0 {
+            g.add("Oversample|Audio|Lost over USB", &format!("{:.3}", lost));
         }
     }
 
@@ -262,6 +287,46 @@ mod tests {
     }
 
     const TEXT: &str = "GUANO|Version: 1.0\nMake: TASCAM\n";
+
+    #[test]
+    fn a_mic_that_filters_is_named_and_its_filter_written() {
+        let extra = RecordingGuanoExtra {
+            mic_interface: Some("USB (WebUSB)".into()),
+            mic_name: Some("Batchi Bat Mic (Chrome USB)".into()),
+            mic_make: Some("Batchi".into()),
+            mic_highpass_hz: Some(10_000),
+            lost_secs: Some(0.16),
+            ..Default::default()
+        };
+        let g = build_recording_guano(192_000, 1.0, "a.wav", false, true, &extra, "t", "1");
+        let value = |key: &str| {
+            g.fields
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(value("Make"), Some("Batchi"));
+        assert_eq!(value("Model"), Some("Batchi Bat Mic (Chrome USB)"));
+        assert_eq!(value("Filter HP"), Some("10.0"));
+        assert_eq!(
+            value("Oversample|Mic|Filter"),
+            Some("Removed sound below 10 kHz")
+        );
+        assert_eq!(value("Oversample|Audio|Lost over USB"), Some("0.160"));
+
+        let g = build_recording_guano(
+            48_000,
+            1.0,
+            "a.wav",
+            false,
+            true,
+            &RecordingGuanoExtra::default(),
+            "t",
+            "1",
+        );
+        assert!(!g.fields.iter().any(|(k, _)| k.contains("Filter")));
+        assert!(!g.fields.iter().any(|(k, _)| k.contains("Lost")));
+    }
 
     #[test]
     fn found_after_even_sized_audio() {

@@ -301,6 +301,9 @@ pub fn App() -> impl IntoView {
         usb_cb.forget();
     }
 
+    // The Batchi Bat Mic in browsers with WebUSB (not Tauri).
+    crate::audio::webusb_mic::install(state);
+
     // Live playback parameter switching: when any playback-relevant signal
     // changes while audio is playing, restart the stream from the current
     // playhead position with fresh parameters.

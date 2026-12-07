@@ -25,3 +25,4 @@ pub mod synthetic_mic;
 pub mod video_export;
 pub mod wav_encoder;
 pub mod webcodecs_bindings;
+pub mod webusb_mic;
