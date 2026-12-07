@@ -2318,6 +2318,19 @@ details.da-row > summary:focus-visible {
     color: #888;
 }
 
+/* The X8 project file's mixer table: in line with the 16px rows above it
+   (the table's cells have 3px of padding), with their value size and
+   colour. */
+.x8-mixer-table {
+    width: calc(100% - 26px);
+    margin: 0 13px;
+    font-size: 11px;
+    color: #888;
+}
+.x8-mixer-table .voice-num {
+    padding-left: 12px;
+}
+
 /* Formatted/Original toggle at the top of the Info panel. */
 .metadata-view-toggle {
     display: flex;

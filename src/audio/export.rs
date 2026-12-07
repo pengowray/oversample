@@ -1945,6 +1945,7 @@ mod tests {
             opened_time_expansion: None,
             hfr_on_at_correction: None,
             suggested_time_expansion: None,
+            x8_project: None,
         }
     }
 

@@ -397,6 +397,10 @@ pub struct LoadedFile {
     /// header states, and the Info panel offers the correction
     /// ([`crate::rate_notes`]). Only for this session: not saved.
     pub suggested_time_expansion: Option<f64>,
+    /// The settings of the take this file belongs to, from its TASCAM X8
+    /// project file (a `.bin` file beside the audio file). Read each time the
+    /// file is opened (`file_sidebar::open_files`): not saved.
+    pub x8_project: Option<oversample_core::audio::x8_project::X8Project>,
 }
 
 impl LoadedFile {

@@ -505,6 +505,7 @@ pub(crate) async fn load_named_bytes_id(
         opened_time_expansion,
         hfr_on_at_correction: None,
         suggested_time_expansion: None,
+        x8_project: None,
     };
     // Needs the built file: the species is looked up as the typical-calls
     // strip does, by the recording's country as well as its name.
@@ -1054,8 +1055,8 @@ async fn load_native_file_in_memory(
 
 /// Record that the file at `file_index` came from `path` on disk: saves then
 /// write its annotation file beside it, its hashes are computed from the file
-/// on disk when the Info panel asks for them, and an annotation file already
-/// beside it is loaded.
+/// on disk when the Info panel asks for them, and an annotation file or a
+/// TASCAM X8 project file already beside it is loaded.
 fn attach_native_path(state: AppState, file_index: usize, path: &str) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
@@ -1070,10 +1071,13 @@ fn attach_native_path(state: AppState, file_index: usize, path: &str) {
 
     // The central store was already tried by start_identity_computation, but
     // the identity had no path then.
-    let identity = state
-        .library
-        .files()
-        .with_untracked(|files| files.get(file_index).and_then(|f| f.identity.clone()));
+    let (file_id, identity) = state.library.files().with_untracked(|files| {
+        let f = files.get(file_index);
+        (f.map(|f| f.id), f.and_then(|f| f.identity.clone()))
+    });
+    if let Some(file_id) = file_id {
+        super::open_files::read_x8_project_beside(state, file_id, path);
+    }
     if let Some(id) = identity {
         crate::opfs::load_annotations(state, file_index, id);
     }

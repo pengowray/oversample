@@ -17,7 +17,8 @@ use web_sys::{
     CanvasRenderingContext2d, DragEvent, HtmlCanvasElement, HtmlInputElement, ImageData, MouseEvent,
 };
 
-use super::loading::{load_native_file, read_and_load_file, DemoEntry};
+use super::loading::DemoEntry;
+use super::open_files::{accept_list, open_dropped, open_files, OpenedFrom, Source};
 use super::suggestions::BatsForYou;
 
 /// Reconcile the index-keyed state that `Vec::remove(removed)` invalidates,
@@ -192,24 +193,11 @@ pub(super) fn FilesPanel() -> impl IntoView {
                 )
                 .await
                 {
-                    Ok(paths) => {
-                        for path in paths {
-                            let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string();
-                            let state = state;
-                            let load_id = state.loading_start(&name);
-                            spawn_local(async move {
-                                match load_native_file(path, state, load_id).await {
-                                    Ok(()) => {}
-                                    Err(e) => {
-                                        log::error!("Failed to load {name}: {e}");
-                                        state
-                                            .show_error_toast(format!("Couldn't open {name}: {e}"));
-                                    }
-                                }
-                                state.loading_done(load_id);
-                            });
-                        }
-                    }
+                    Ok(paths) => open_files(
+                        state,
+                        paths.into_iter().map(Source::Native).collect(),
+                        OpenedFrom::Files,
+                    ),
                     Err(e) => log::error!("File dialog error: {e}"),
                 }
             });
@@ -226,20 +214,11 @@ pub(super) fn FilesPanel() -> impl IntoView {
             return;
         };
 
-        for i in 0..file_list.length() {
-            let Some(file) = file_list.get(i) else {
-                continue;
-            };
-            let state = state_for_upload;
-            let load_id = state.loading_start(&file.name());
-            spawn_local(async move {
-                match read_and_load_file(file, state, load_id).await {
-                    Ok(()) => {}
-                    Err(e) => log::error!("Failed to load file: {e}"),
-                }
-                state.loading_done(load_id);
-            });
-        }
+        let sources = (0..file_list.length())
+            .filter_map(|i| file_list.get(i))
+            .map(Source::Web)
+            .collect();
+        open_files(state_for_upload, sources, OpenedFrom::Picker);
 
         // Reset the input so the same file can be re-selected
         input.set_value("");
@@ -260,31 +239,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
             log::warn!("Drop: no DataTransfer");
             return;
         };
-        let Some(file_list) = dt.files() else {
-            log::warn!("Drop: no files in DataTransfer");
-            return;
-        };
-
-        log::info!("Drop: {} file(s)", file_list.length());
-
-        for i in 0..file_list.length() {
-            let Some(file) = file_list.get(i) else {
-                continue;
-            };
-            let state = state_for_drop;
-            let file_name = file.name();
-            let load_id = state.loading_start(&file_name);
-            spawn_local(async move {
-                match read_and_load_file(file, state, load_id).await {
-                    Ok(()) => {}
-                    Err(e) => {
-                        log::error!("Failed to load {}: {}", file_name, e);
-                        state.show_error_toast(&format!("Couldn't open {file_name}: {e}"));
-                    }
-                }
-                state.loading_done(load_id);
-            });
-        }
+        open_dropped(state_for_drop, &dt);
     };
 
     view! {
@@ -298,7 +253,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
             <input
                 node_ref=file_input_ref
                 type="file"
-                accept=".wav,.w4v,.flac,.mp3,.ogg,.m4a,.m4b,.zc"
+                accept=accept_list()
                 multiple=true
                 style="display:none"
                 on:change=on_file_input_change
