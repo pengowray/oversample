@@ -85,6 +85,7 @@ pub fn App() -> impl IntoView {
     // The Voice tab's measurement, kept running for its marks over the
     // spectrogram while another tab is shown.
     crate::voice::install(state);
+    crate::channel_choice::install(state);
     crate::source_layers::install(state);
     // Expose synth-test start/stop on window for e2e (dev/test feature).
     crate::audio::synthetic_mic::install_test_hooks(state);
@@ -760,6 +761,9 @@ pub fn App() -> impl IntoView {
             let nr_mode = state.display.filter_nr().get();
             let enabled = state.display.xform_enabled().get();
             let file_idx = state.library.current_index().get();
+            // `channel_choice::choose` clears the floor of the channels chosen
+            // before.
+            let channel_view = state.viewmode.channel_view().get();
             // Only auto-learn when DSP is enabled and NR is Auto or Custom
             if !enabled || !matches!(nr_mode, DisplayFilterMode::Auto | DisplayFilterMode::Custom) {
                 return;
@@ -784,11 +788,14 @@ pub fn App() -> impl IntoView {
             // Learn from the first LEARN_SECS. The floor is a median, so calls
             // in the stretch do not raise it unless they fill over half of it,
             // which a 0.5 s stretch at the start of a bat pass often did.
-            // Reuse audio.samples (already in-memory mono-mix).
+            // Reuse the samples in memory: the mono mix, or the channels
+            // chosen of a file with more than 2.
+            let view = file.audio.source.measured_view(channel_view);
+            let in_memory = file.audio.samples_of(view);
             let learn_secs = crate::dsp::spectral_sub::LEARN_SECS;
             let needed = (learn_secs * sample_rate as f64).ceil() as usize;
-            let slice_len = needed.min(file.audio.samples.len());
-            let mut samples = file.audio.samples[..slice_len].to_vec();
+            let slice_len = needed.min(in_memory.len());
+            let mut samples = in_memory[..slice_len].to_vec();
             let dc_target = crate::canvas::display_dc::DcTarget::of(&file);
             let source = file.audio.source.clone();
 
@@ -797,13 +804,9 @@ pub fn App() -> impl IntoView {
                 // Learn from what the display draws: without the file's
                 // offset. Otherwise the floor's lowest bin holds the offset
                 // and darkens the display's now-quiet lowest row to black.
-                let dc = crate::canvas::display_dc::offset(
-                    dc_target,
-                    source.as_ref(),
-                    crate::audio::source::ChannelView::MonoMix,
-                )
-                .await
-                .unwrap_or(0.0);
+                let dc = crate::canvas::display_dc::offset(dc_target, source.as_ref(), view)
+                    .await
+                    .unwrap_or(0.0);
                 crate::canvas::display_dc::subtract_dc(&mut samples, dc);
                 let floor = crate::dsp::spectral_sub::learn_noise_floor_async(
                     &samples,

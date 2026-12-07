@@ -16,6 +16,7 @@
 //! It reads the file's own samples, so playback modes, filters and gain do not
 //! change it.
 
+use crate::audio::channel_layout::choice_name;
 use crate::audio::mic_backend::{live_input_is_stereo, live_stereo_tail};
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::{read_views_ready, region_ready};
@@ -78,10 +79,22 @@ enum FileKind {
     Live,
     Timeline,
     OneChannel,
-    /// Two or more channels; the plot uses the first two.
+    /// A file with more than 2 channels, and a choice heard in mono.
+    MonoChosen,
+    /// Two channels, or more with two of them or the stereo mix chosen.
     Stereo {
-        channels: u32,
+        /// For a file with more than 2 channels, the choice plotted.
+        chosen: Option<ChannelView>,
     },
+}
+
+/// The views plotted as left and right: the two channels of a stereo file, or
+/// what plays left and right for a file with more channels.
+fn sides(source: &dyn AudioSource, view: ChannelView) -> Option<[ChannelView; 2]> {
+    if source.channel_count() == 2 {
+        return Some([ChannelView::Channel(0), ChannelView::Channel(1)]);
+    }
+    source.played_views(view).try_into().ok()
 }
 
 /// What the rAF loop draws. Shared with the Effect that measures the paused
@@ -323,13 +336,22 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
         }
         let index = state.library.current_index().get();
         let mic_live = state.mic.recording().get() || state.mic.listening().get();
+        let view = state.viewmode.channel_view().get();
         state.library.files().with(|files| {
-            let file = index.and_then(|i| files.get(i));
-            match file.map(|f| (f.audio.channels, f.is_recording || f.is_live_listen)) {
-                None => FileKind::NoFile,
-                Some((_, true)) if mic_live => FileKind::Live,
-                Some((channels, _)) if channels < 2 => FileKind::OneChannel,
-                Some((channels, _)) => FileKind::Stereo { channels },
+            let Some(file) = index.and_then(|i| files.get(i)) else {
+                return FileKind::NoFile;
+            };
+            let source = file.audio.source.as_ref();
+            if mic_live && (file.is_recording || file.is_live_listen) {
+                return FileKind::Live;
+            }
+            match file.audio.channels {
+                0 | 1 => FileKind::OneChannel,
+                2 => FileKind::Stereo { chosen: None },
+                _ if sides(source, view).is_none() => FileKind::MonoChosen,
+                _ => FileKind::Stereo {
+                    chosen: Some(source.shown_view(view)),
+                },
             }
         })
     });
@@ -435,7 +457,10 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             } else {
                 0
             };
-            let views = [ChannelView::Channel(0), ChannelView::Channel(1)];
+            let view = state.viewmode.channel_view().get_untracked();
+            let Some(views) = sides(&*source, view) else {
+                return;
+            };
             let read =
                 read_views_ready(&*source, &views, start - warmup as u64, len + warmup).await;
             if !is_latest() {
@@ -572,10 +597,13 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     0
                 };
                 let (read_start, read_len) = (start - warmup as u64, len + warmup);
-                if len > 0 && region_ready(&*source, read_start, read_len) {
+                let view = state.viewmode.channel_view().get_untracked();
+                let sides = sides(&*source, view)
+                    .filter(|_| len > 0 && region_ready(&*source, read_start, read_len));
+                if let Some([left, right]) = sides {
                     let read = |view| source.read_region(view, read_start, read_len);
-                    let left = band_limited(read(ChannelView::Channel(0)), rate, band, warmup);
-                    let right = band_limited(read(ChannelView::Channel(1)), rate, band, warmup);
+                    let left = band_limited(read(left), rate, band, warmup);
+                    let right = band_limited(read(right), rate, band, warmup);
                     let levels = polar_levels(&left, &right, BINS);
                     show_moving(
                         levels,
@@ -623,9 +651,13 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
         request(f);
     }
 
+    // The choice plotted of a file with more than 2 channels, as the channel
+    // menu names it.
     let channel_note = move || match file_kind.get() {
-        FileKind::Stereo { channels } if channels > 2 => {
-            Some(format!("Channels 1 and 2 of {channels}"))
+        FileKind::Stereo { chosen: Some(view) } => {
+            let (source, ..) = current_source()?;
+            let layout = source.channel_layout();
+            Some(choice_name(view, source.channel_count(), layout.as_ref()))
         }
         _ => None,
     };
@@ -640,6 +672,9 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             FileKind::NoFile => Some("No file selected"),
             FileKind::Timeline => Some("Stereo image shows one recording, not a timeline"),
             FileKind::OneChannel => Some("This recording has one channel"),
+            FileKind::MonoChosen => Some(
+                "A mono option is chosen in the Ch menu. To plot left and right, choose one of its stereo options.",
+            ),
             FileKind::Live => live_mono.get().then_some(
                 "Live input is mono. To plot it, set Channels to Stereo in Microphone options.",
             ),

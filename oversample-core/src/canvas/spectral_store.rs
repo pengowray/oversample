@@ -314,7 +314,43 @@ pub fn clear_file(file_idx: usize) {
     });
 }
 
+/// Forget the columns of a file's store and keep the store, when the samples
+/// they were computed from are no longer the ones shown.
+pub fn forget_columns(file_idx: usize) {
+    STORES.with(|s| {
+        if let Some(store) = s.borrow_mut().get_mut(&file_idx) {
+            store.columns.iter_mut().for_each(|c| *c = None);
+            store.max_magnitude = 0.0;
+            store.present_count = 0;
+        }
+    });
+}
+
 /// Clear all stores.
 pub fn clear() {
     STORES.with(|s| s.borrow_mut().clear());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgotten_columns_are_computed_again() {
+        let column = SpectrogramColumn {
+            magnitudes: vec![0.5; 5],
+            time_offset: 0.0,
+        };
+        init(0, 4, 8);
+        init(1, 4, 8);
+        for file in [0, 1] {
+            insert_columns(file, 0, &vec![column.clone(); 4]);
+            assert!(tile_complete(file, 0, 4));
+        }
+        forget_columns(0);
+        assert!(has_store(0) && fft_matches(0, 8));
+        assert!(!tile_complete(0, 0, 4));
+        assert_eq!(get_max_magnitude_dbfs(0), None);
+        assert!(tile_complete(1, 0, 4));
+    }
 }

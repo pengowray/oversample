@@ -19,6 +19,7 @@ use crate::audio::source::ChannelView;
 use crate::audio::{microphone, playback};
 use crate::components::channel_menu::WideChannelRow;
 use crate::components::combo_button::ComboButton;
+use crate::components::file_channel_menu::{file_channels, FileChannelMenu};
 use crate::components::icons::Icon;
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::components::listen_button::ListenButton;
@@ -593,8 +594,21 @@ pub fn BottomToolbar() -> impl IntoView {
                     let has_stereo = idx.and_then(|i| files.get(i)).map(|f| f.audio.channels).unwrap_or(1) > 1;
                     has_stereo || timeline_tracks().is_some()
                 };
+                // A file with more than 2 channels has its own menu.
+                let wide = Memo::new(move |_| file_channels(state));
+                // The choice as the current file can use it: one made for a
+                // file with more channels is Stereo here.
+                let shown_choice = move || {
+                    let view = state.viewmode.channel_view().get();
+                    let idx = state.library.current_index().get();
+                    state.library.files().with(|files| {
+                        idx.and_then(|i| files.get(i))
+                            .map_or(view, |f| f.audio.source.resolve_view(view))
+                    })
+                };
+                let anchor = NodeRef::<leptos::html::Div>::new();
                 view! {
-                <div style="position:relative">
+                <div node_ref=anchor style="position:relative">
                     <button
                         class=move || {
                             if !is_multi() { "layer-btn disabled" }
@@ -603,9 +617,10 @@ pub fn BottomToolbar() -> impl IntoView {
                         }
                         on:click=move |_| { if is_multi() { toggle_panel(&state, LayerPanel::Channel); } }
                         title=move || {
+                            if let Some(file) = wide.get() { return file.button_title(state); }
                             if timeline_tracks().is_some() { "Channel shown on the timeline" }
                             else if is_multi() { "Channel view" }
-                            else { "Mono file \u{2014} no channel options" }
+                            else { "Mono file \u{2014} no channel options" }.to_string()
                         }
                     >
                         <span class="layer-btn-category">"Ch"</span>
@@ -621,19 +636,17 @@ pub fn BottomToolbar() -> impl IntoView {
                                     None => "Varies".to_string(),
                                 };
                             }
-                            match state.viewmode.channel_view().get() {
-                                ChannelView::Stereo => "Stereo".to_string(),
-                                ChannelView::MonoMix => "L+R".to_string(),
-                                ChannelView::Channel(0) => "L".to_string(),
-                                ChannelView::Channel(1) => "R".to_string(),
-                                ChannelView::Difference => "L-R".to_string(),
-                                ChannelView::Channel(2) => "Ch3".to_string(),
-                                ChannelView::Channel(3) => "Ch4".to_string(),
-                                ChannelView::Channel(_) => "Ch?".to_string(),
-                            }
+                            if let Some(file) = wide.get() { return file.button_text(state); }
+                            match shown_choice() {
+                                ChannelView::MonoMix => "L+R",
+                                ChannelView::Channel(0) => "L",
+                                ChannelView::Channel(_) => "R",
+                                ChannelView::Difference => "L-R",
+                                _ => "Stereo",
+                            }.to_string()
                         }}</span>
                     </button>
-                    <Show when=move || state.panels.layer_panel_open().get() == Some(LayerPanel::Channel)>
+                    <Show when=move || state.panels.layer_panel_open().get() == Some(LayerPanel::Channel) && wide.get().is_none()>
                         {
                             let set_ch = move |cv: ChannelView| {
                                 move |_: web_sys::MouseEvent| {
@@ -647,7 +660,7 @@ pub fn BottomToolbar() -> impl IntoView {
                             // Check if current file is stereo
                             let files = state.library.files().get_untracked();
                             let idx = state.library.current_index().get_untracked();
-                            let is_stereo = idx.and_then(|i| files.get(i)).map(|f| f.audio.channels).unwrap_or(1) > 1;
+                            let is_stereo = idx.and_then(|i| files.get(i)).map(|f| f.audio.channels).unwrap_or(1) == 2;
 
                             // The channels a multitrack timeline can show.
                             let (tracks, take_count) = state.timeline.active().with_untracked(|t| {
@@ -660,23 +673,23 @@ pub fn BottomToolbar() -> impl IntoView {
                                     {if is_stereo {
                                         Some(view! {
                                             <button
-                                                class=move || layer_opt_class(state.viewmode.channel_view().get() == ChannelView::Stereo)
+                                                class=move || layer_opt_class(shown_choice() == ChannelView::Stereo)
                                                 on:click=set_ch(ChannelView::Stereo)
                                             >"Stereo"</button>
                                             <button
-                                                class=move || layer_opt_class(state.viewmode.channel_view().get() == ChannelView::MonoMix)
+                                                class=move || layer_opt_class(shown_choice() == ChannelView::MonoMix)
                                                 on:click=set_ch(ChannelView::MonoMix)
                                             >"Mono (L+R)"</button>
                                             <button
-                                                class=move || layer_opt_class(state.viewmode.channel_view().get() == ChannelView::Channel(0))
+                                                class=move || layer_opt_class(shown_choice() == ChannelView::Channel(0))
                                                 on:click=set_ch(ChannelView::Channel(0))
                                             >"Left"</button>
                                             <button
-                                                class=move || layer_opt_class(state.viewmode.channel_view().get() == ChannelView::Channel(1))
+                                                class=move || layer_opt_class(shown_choice() == ChannelView::Channel(1))
                                                 on:click=set_ch(ChannelView::Channel(1))
                                             >"Right"</button>
                                             <button
-                                                class=move || layer_opt_class(state.viewmode.channel_view().get() == ChannelView::Difference)
+                                                class=move || layer_opt_class(shown_choice() == ChannelView::Difference)
                                                 on:click=set_ch(ChannelView::Difference)
                                             >"Diff (L-R)"</button>
                                         })
@@ -714,6 +727,7 @@ pub fn BottomToolbar() -> impl IntoView {
                             }
                         }
                     </Show>
+                    <FileChannelMenu file=wide anchor=anchor/>
                 </div>
                 }
             }

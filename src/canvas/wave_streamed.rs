@@ -45,14 +45,6 @@ pub struct Streamed<'a> {
     pub tick: RwSignal<u32>,
 }
 
-/// The view the cells are read through: Stereo draws the mono mix.
-fn cell_view(cv: ChannelView) -> ChannelView {
-    match cv {
-        ChannelView::Stereo => ChannelView::MonoMix,
-        other => other,
-    }
-}
-
 /// Ask for the cells of `kind` for the view and return them per pixel.
 fn cells(s: &Streamed, v: &WaveView, kind: CellKind, bands: usize) -> wave_cells::Columns {
     let key = CellKey::new(s.source, s.sample_rate, kind);
@@ -216,16 +208,8 @@ pub fn draw_wave(
     cv: ChannelView,
     color: &str,
 ) {
-    let cols = envelope_columns(s, v, cell_view(cv)).unwrap_or_else(|| {
-        cells(
-            s,
-            v,
-            CellKind::Wave {
-                view: cell_view(cv),
-            },
-            1,
-        )
-    });
+    let cols =
+        envelope_columns(s, v, cv).unwrap_or_else(|| cells(s, v, CellKind::Wave { view: cv }, 1));
     background(ctx, v);
     let mid = v.height / 2.0;
     draw_center_line(ctx, mid, v.width);
@@ -255,16 +239,7 @@ pub fn draw_split(
     (lo, hi): (f64, f64),
     lanes: Option<&[TripleLane]>,
 ) {
-    let cols = cells(
-        s,
-        v,
-        CellKind::Split {
-            lo,
-            hi,
-            view: cell_view(cv),
-        },
-        4,
-    );
+    let cols = cells(s, v, CellKind::Split { lo, hi, view: cv }, 4);
     background(ctx, v);
     let gain = 10f64.powf(v.gain_db / 20.0);
     let (spans, line) = (&cols.spans, cols.line_mode);
@@ -336,7 +311,7 @@ pub fn draw_zc(
         s.source,
         s.sample_rate,
         CellKind::Zc {
-            view: cell_view(cv),
+            view: cv,
             filter,
             lowest_bat_hz,
             bin,

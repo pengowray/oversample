@@ -598,6 +598,13 @@ fn draw_live_waveform_cached(
     ctx.stroke();
 }
 
+/// Forget the drawn waveform, when a buffer can have the address of another
+/// one that was dropped.
+pub(crate) fn clear_wave_cache() {
+    OVERVIEW_ENVELOPE.with(|e| *e.borrow_mut() = None);
+    OVERVIEW_WAVEFORM_CANVAS.with(|c| *c.borrow_mut() = None);
+}
+
 fn draw_overview_waveform(
     ctx: &CanvasRenderingContext2d,
     canvas: &HtmlCanvasElement,
@@ -1533,36 +1540,21 @@ pub fn OverviewPanel() -> impl IntoView {
                             h,
                             file.id,
                             waves.as_deref(),
-                            cv,
+                            file.audio.source.shown_view(cv),
                             total,
                             gain_db,
                         );
                     }
                     OverviewView::Waveform => {
-                        let ov_buf;
-                        // Cap non-MonoMix reads to file.audio.samples.len() so
-                        // streaming sources don't allocate gigabytes for
-                        // multi-hour files.
-                        let read_len = file.audio.samples.len();
-                        let ov_samples: &[f32] = match cv {
-                            // Stereo (the default view) and MonoMix both resolve to the
-                            // mono buffer (read_samples → read_mono), so borrow it
-                            // zero-copy instead of read_region's full-length alloc+copy
-                            // — which, on a gain-drag redraw, would re-copy the entire
-                            // (potentially hundreds-of-MB) buffer to reproduce identical
-                            // data. Per-channel / Difference views still go through it.
-                            crate::audio::source::ChannelView::MonoMix
-                            | crate::audio::source::ChannelView::Stereo => &file.audio.samples,
-                            _ => {
-                                ov_buf = file.audio.source.read_region(cv, 0, read_len);
-                                &ov_buf
-                            }
-                        };
+                        // The buffer the file has, without a copy, for the
+                        // mono mix and for a file with more than 2 channels. A
+                        // gain drag redraws this many times.
+                        let ov_samples = file.audio.samples_of(cv);
                         draw_overview_waveform(
                             &ctx,
                             canvas,
                             file.id,
-                            ov_samples,
+                            &ov_samples,
                             file.audio.sample_rate,
                             file.spectrogram.time_resolution,
                             0.0,

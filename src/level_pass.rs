@@ -21,6 +21,10 @@
 //!   fill. When every column is computed, the image becomes the file's
 //!   `overview_image`. So the file is read once for both overviews and the
 //!   levels.
+//! - For a file with more than 2 channels it does the same for every choice
+//!   of the channel menu, so another choice needs no new reading: its peak
+//!   ([`FileLevels::played_peak`]), its envelope and its Spectrogram overview
+//!   ([`show_view`] changes which one is drawn).
 //!
 //! Replaces a peak scan that used `read_region`, which reads silence for the
 //! chunks of a streamed file that are not loaded, so long streamed files got
@@ -32,10 +36,11 @@ use crate::state::AppState;
 use crate::types::PreviewImage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use oversample_core::audio::source::{AudioSource, ChannelView};
+use oversample_core::audio::channel_layout::choices;
+use oversample_core::audio::source::{view_read, AudioSource, ChannelView, ViewRead};
 use oversample_core::dsp::level_stats::{LevelAccumulator, LevelStats};
 use oversample_core::dsp::overview_spectrogram::{
-    image_columns_done, overview_image, OverviewColumns,
+    image_columns_done, overview_image, overview_image_or_black, OverviewColumns,
 };
 use oversample_core::dsp::wave_envelope::{WaveEnvelope, OVERVIEW_BUCKETS};
 use std::cell::{Cell, RefCell};
@@ -55,6 +60,9 @@ pub struct FileLevels {
     pub channels: Vec<LevelStats>,
     /// The mono mix, as the rest of the app mixes it (`ChannelView::MonoMix`).
     pub mono: Option<LevelStats>,
+    /// For a file with more than 2 channels, the highest sample value of each
+    /// choice that is heard in stereo: the larger of its two sides.
+    pub stereo_peaks: Vec<(ChannelView, f32)>,
     /// Frames read so far, from the start of the file, counting any that
     /// could not be read.
     pub frames_read: u64,
@@ -76,6 +84,21 @@ impl FileLevels {
     pub fn whole_file(&self) -> bool {
         self.done && self.missing == 0 && !self.length_estimated
     }
+
+    /// The highest sample value that playing `view` of a file with more than
+    /// 2 channels sends to either speaker, before the playback filters.
+    /// `view` is as `shown_view` gives it.
+    pub fn played_peak(&self, view: ChannelView) -> Option<f32> {
+        match view {
+            ChannelView::MonoMix => self.mono.as_ref().map(|m| m.raw_peak()),
+            ChannelView::Channel(c) => self.channels.get(c as usize).map(|s| s.raw_peak()),
+            view => self
+                .stereo_peaks
+                .iter()
+                .find(|(v, _)| *v == view)
+                .map(|(_, peak)| *peak),
+        }
+    }
 }
 
 /// The waveform envelope of a streamed file, for the overview: one per view,
@@ -87,12 +110,15 @@ pub struct FileWaves {
     pub mono: WaveEnvelope,
     /// Per channel; empty for a mono file.
     pub channels: Vec<WaveEnvelope>,
-    /// Left minus right, for files with two or more channels.
+    /// Left minus right, for files with 2 channels.
     pub difference: Option<WaveEnvelope>,
+    /// For files with more than 2 channels: each choice that is heard in
+    /// stereo, as the average of its two sides.
+    pub stereo: Vec<(ChannelView, WaveEnvelope)>,
 }
 
 impl FileWaves {
-    fn new(total: u64, channels: u32) -> Self {
+    fn new(total: u64, channels: u32, stereo: &[StereoChannels]) -> Self {
         let env = || WaveEnvelope::new(total, OVERVIEW_BUCKETS);
         FileWaves {
             mono: env(),
@@ -101,27 +127,82 @@ impl FileWaves {
             } else {
                 Vec::new()
             },
-            difference: (channels > 1).then(env),
+            difference: (channels == 2).then(env),
+            stereo: stereo.iter().map(|s| (s.view, env())).collect(),
         }
     }
 
-    /// The envelope the overview draws for channel view `view`, as
-    /// `read_region` reads that view. `None` for left minus right of a mono
-    /// file, which is silence.
+    /// The envelope the overview draws for channel view `view`, which is as
+    /// `shown_view` gives it.
     pub fn view(&self, view: ChannelView) -> Option<&WaveEnvelope> {
         match view {
             ChannelView::Stereo | ChannelView::MonoMix => Some(&self.mono),
             ChannelView::Channel(c) if self.channels.is_empty() => (c == 0).then_some(&self.mono),
             ChannelView::Channel(c) => self.channels.get(c as usize),
             ChannelView::Difference => self.difference.as_ref(),
+            view => self
+                .stereo
+                .iter()
+                .find(|(v, _)| *v == view)
+                .map(|(_, env)| env),
         }
     }
 }
 
-/// The Spectrogram overview of a streamed file, computed from the mono mix
-/// as the reading reads it.
+/// A choice heard in stereo of a file with more than 2 channels, and the
+/// channels that make up its left and right, each with how much of it.
+struct StereoChannels {
+    view: ChannelView,
+    sides: [Vec<(u32, f32)>; 2],
+}
+
+impl StereoChannels {
+    /// Every choice heard in stereo of `source`; none for a file with 1 or 2
+    /// channels.
+    fn all(source: &dyn AudioSource) -> Vec<Self> {
+        let channels = source.channel_count();
+        if channels <= 2 {
+            return Vec::new();
+        }
+        let parts = |view| match view_read(source, view) {
+            ViewRead::Mixed(parts) => parts,
+            ViewRead::Direct(_) => Vec::new(),
+        };
+        choices(channels, source.channel_layout().as_ref())
+            .0
+            .into_iter()
+            .filter_map(|view| match source.played_views(view)[..] {
+                [left, right] => Some(StereoChannels {
+                    view,
+                    sides: [parts(left), parts(right)],
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Left and right of the first `len` frames of `channels`.
+    fn mix(&self, channels: &[Vec<f32>], len: usize) -> [Vec<f32>; 2] {
+        [0, 1].map(|side| {
+            let mut out = vec![0.0f32; len];
+            for &(channel, part) in &self.sides[side] {
+                for (sum, sample) in out.iter_mut().zip(&channels[channel as usize]) {
+                    *sum += sample * part;
+                }
+            }
+            out
+        })
+    }
+}
+
+/// The Spectrogram overview of a streamed file, computed from the samples as
+/// the reading reads them.
 struct SpectOverview {
-    columns: OverviewColumns,
+    /// The mono mix, and for a file with more than 2 channels each other
+    /// choice of the channel menu.
+    views: Vec<(ChannelView, OverviewColumns)>,
+    /// Which of `views` the display shows.
+    shown: usize,
     /// The file's bit depth, which sets the image's darkest level.
     bits_per_sample: u16,
     is_float: bool,
@@ -136,19 +217,52 @@ struct SpectOverview {
 }
 
 impl SpectOverview {
+    /// The columns of the view the display shows.
+    fn columns(&self) -> &OverviewColumns {
+        &self.views[self.shown].1
+    }
+
+    /// The columns of `view`, when it is one of `views`.
+    fn of_view(&mut self, view: ChannelView) -> Option<&mut OverviewColumns> {
+        self.views
+            .iter_mut()
+            .find(|(v, _)| *v == view)
+            .map(|(_, columns)| columns)
+    }
+
     /// Makes the image of the columns computed so far.
     fn publish(&mut self) {
-        self.image = overview_image(
-            self.columns.mags(),
-            self.columns.cols(),
+        let columns = self.columns();
+        // A silent channel of a file with more than 2 is drawn black.
+        let image = if self.views.len() > 1 {
+            overview_image_or_black
+        } else {
+            overview_image
+        };
+        self.image = image(
+            columns.mags(),
+            columns.cols(),
             self.bits_per_sample,
             self.is_float,
         )
         .map(|image| {
-            let read = image_columns_done(image.width, self.columns.cols(), self.columns.done());
+            let read = image_columns_done(image.width, columns.cols(), columns.done());
             (image, read)
         });
     }
+}
+
+/// The views a Spectrogram overview is computed for: the mono mix, then the
+/// other choices of a file with more than 2 channels.
+fn overview_views(source: &dyn AudioSource) -> Vec<ChannelView> {
+    let mut views = vec![ChannelView::MonoMix];
+    let channels = source.channel_count();
+    if channels > 2 {
+        let (stereo, mono) = choices(channels, source.channel_layout().as_ref());
+        views.extend(stereo);
+        views.extend(mono.into_iter().filter(|v| *v != ChannelView::MonoMix));
+    }
+    views
 }
 
 type Key = (u64, u32);
@@ -161,6 +275,9 @@ struct Job {
     at: u64,
     per_channel: Vec<LevelAccumulator>,
     mono: LevelAccumulator,
+    /// The choices heard in stereo of a file with more than 2 channels, and
+    /// the highest sample value of each so far.
+    stereo: Vec<(StereoChannels, f32)>,
     last_publish: f64,
     /// When the first piece was read (`Date.now()` ms).
     started: Option<f64>,
@@ -200,6 +317,11 @@ impl Job {
         FileLevels {
             channels,
             mono,
+            stereo_peaks: self
+                .stereo
+                .iter()
+                .map(|(s, peak)| (s.view, *peak))
+                .collect(),
             frames_read: self.at,
             total: self.total,
             missing: self.mono.missing(),
@@ -299,7 +421,7 @@ fn give_overview(state: AppState, (id, rate): Key, spect: &RefCell<SpectOverview
         log::info!("level pass: file {id} is silent, no Spectrogram overview");
         return;
     };
-    let cols = spect.borrow().columns.cols();
+    let cols = spect.borrow().columns().cols();
     let mut given = false;
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
@@ -316,6 +438,31 @@ fn give_overview(state: AppState, (id, rate): Key, spect: &RefCell<SpectOverview
             .update(|n| *n = n.wrapping_add(1));
         log::info!("level pass: file {id} Spectrogram overview complete ({cols} columns)");
     }
+}
+
+/// Show `view` in the Spectrogram overview of streamed file `file`, a file
+/// with more than 2 channels. `view` is as `shown_view` gives it. The columns
+/// computed so far are drawn at once.
+pub fn show_view(state: AppState, file: u64, rate: u32, view: ChannelView) {
+    let Some(spect) = SPECTS.with(|s| s.borrow().get(&(file, rate)).cloned()) else {
+        return;
+    };
+    let finished = {
+        let mut spect = spect.borrow_mut();
+        let Some(shown) = spect.views.iter().position(|(v, _)| *v == view) else {
+            return;
+        };
+        if spect.shown == shown {
+            return;
+        }
+        spect.shown = shown;
+        spect.publish();
+        spect.finished
+    };
+    if finished {
+        give_overview(state, (file, rate), &spect);
+    }
+    bump();
 }
 
 /// Queue the file with id `file` to be read, unless it has been read or is
@@ -358,8 +505,15 @@ pub fn ensure(state: AppState, file: u64) {
         .then(|| OverviewColumns::new(total, rate, 0.0))
         .flatten()
         .map(|columns| {
+            let views: Vec<_> = overview_views(source.as_ref())
+                .into_iter()
+                .map(|view| (view, columns.clone()))
+                .collect();
+            let shown = source.shown_view(state.viewmode.channel_view().get_untracked());
             Rc::new(RefCell::new(SpectOverview {
-                columns,
+                // Files with 1 or 2 channels always show the mono mix.
+                shown: views.iter().position(|(v, _)| *v == shown).unwrap_or(0),
+                views,
                 bits_per_sample,
                 is_float,
                 dc_known: false,
@@ -370,6 +524,7 @@ pub fn ensure(state: AppState, file: u64) {
     if let Some(spect) = spect.as_ref() {
         SPECTS.with(|s| s.borrow_mut().insert(key, spect.clone()));
     }
+    let stereo = StereoChannels::all(source.as_ref());
     JOBS.with(|j| {
         j.borrow_mut().push(Job {
             key,
@@ -384,7 +539,8 @@ pub fn ensure(state: AppState, file: u64) {
             started: None,
             longest_block_ms: 0.0,
             pieces_while_playing: 0,
-            waves: streamed.then(|| FileWaves::new(total, channels)),
+            waves: streamed.then(|| FileWaves::new(total, channels, &stereo)),
+            stereo: stereo.into_iter().map(|s| (s, 0.0)).collect(),
             spect,
             dc_target,
             source,
@@ -463,19 +619,22 @@ async fn work(state: AppState) {
         job.started.get_or_insert_with(js_sys::Date::now);
         if let Some(spect) = job.spect.clone() {
             if !spect.borrow().dc_known {
-                // The same offset the main view removes. Loaders record the
+                // The same offsets the main view removes. Loaders record the
                 // mono mix's offset with the file, so this reads nothing for
-                // them.
-                let dc = crate::canvas::display_dc::offset(
-                    job.dc_target,
-                    job.source.as_ref(),
-                    ChannelView::MonoMix,
-                )
-                .await
-                .unwrap_or(0.0);
-                let mut spect = spect.borrow_mut();
-                spect.columns.set_dc(dc);
-                spect.dc_known = true;
+                // them. The other views' offsets are measured from the part
+                // of the file held in memory.
+                let views: Vec<ChannelView> =
+                    spect.borrow().views.iter().map(|(v, _)| *v).collect();
+                for view in views {
+                    let dc =
+                        crate::canvas::display_dc::offset(job.dc_target, job.source.as_ref(), view)
+                            .await
+                            .unwrap_or(0.0);
+                    if let Some(columns) = spect.borrow_mut().of_view(view) {
+                        columns.set_dc(dc);
+                    }
+                }
+                spect.borrow_mut().dc_known = true;
             }
         }
         if state.playback.is_playing().get_untracked() {
@@ -494,7 +653,7 @@ async fn work(state: AppState) {
         )
         .await
         .views;
-        let block_start = js_sys::Date::now();
+        let mut block_start = js_sys::Date::now();
         // Decoding the last piece of an MP3 or Ogg file can find its end
         // before the estimated length: the frames after the end do not count
         // as missing.
@@ -525,10 +684,42 @@ async fn work(state: AppState) {
                 }
                 if let Some(spect) = job.spect.as_ref() {
                     let mut spect = spect.borrow_mut();
-                    spect.columns.push(job.at, mono);
-                    spect
-                        .columns
-                        .gap(job.at + mono.len() as u64, (len - mono.len()) as u64);
+                    for (view, columns) in spect.views.iter_mut() {
+                        let samples = match view {
+                            ChannelView::MonoMix => mono,
+                            ChannelView::Channel(c) => {
+                                let samples = &channels[*c as usize];
+                                &samples[..samples.len().min(len)]
+                            }
+                            // Heard in stereo: below.
+                            _ => continue,
+                        };
+                        columns.push(job.at, samples);
+                        let end = job.at + samples.len() as u64;
+                        columns.gap(end, (len - samples.len()) as u64);
+                    }
+                }
+                let have = channels.iter().map(Vec::len).min().unwrap_or(0).min(len);
+                for (i, (stereo, peak)) in job.stereo.iter_mut().enumerate() {
+                    // Adding up the channels takes a few ms for each choice.
+                    let now = js_sys::Date::now();
+                    job.longest_block_ms = job.longest_block_ms.max(now - block_start);
+                    crate::web_util::yield_now().await;
+                    block_start = js_sys::Date::now();
+                    let [mut left, right] = stereo.mix(channels, have);
+                    *peak = left.iter().chain(&right).fold(*peak, |p, s| p.max(s.abs()));
+                    for (l, r) in left.iter_mut().zip(&right) {
+                        *l = (*l + r) / 2.0;
+                    }
+                    if let Some(waves) = job.waves.as_mut() {
+                        waves.stereo[i].1.push(job.at, &left);
+                    }
+                    if let Some(spect) = job.spect.as_ref() {
+                        if let Some(columns) = spect.borrow_mut().of_view(stereo.view) {
+                            columns.push(job.at, &left);
+                            columns.gap(job.at + have as u64, (len - have) as u64);
+                        }
+                    }
                 }
             }
             None => {
@@ -537,7 +728,9 @@ async fn work(state: AppState) {
                     acc.gap(len as u64);
                 }
                 if let Some(spect) = job.spect.as_ref() {
-                    spect.borrow_mut().columns.gap(job.at, len as u64);
+                    for (_, columns) in spect.borrow_mut().views.iter_mut() {
+                        columns.gap(job.at, len as u64);
+                    }
                 }
             }
         }
@@ -548,11 +741,13 @@ async fn work(state: AppState) {
             if done {
                 // If the file turned out shorter than when its columns were
                 // planned, the columns past its end are drawn as silence.
-                spect.borrow_mut().columns.finish();
+                for (_, columns) in spect.borrow_mut().views.iter_mut() {
+                    columns.finish();
+                }
             }
             let complete = {
                 let s = spect.borrow();
-                s.columns.is_complete() && !s.finished
+                s.views.iter().all(|(_, c)| c.is_complete()) && !s.finished
             };
             if complete {
                 give_overview(state, job.key, spect);
@@ -561,7 +756,9 @@ async fn work(state: AppState) {
         let now = js_sys::Date::now();
         if done || now - job.last_publish >= PUBLISH_MS {
             job.last_publish = now;
-            let levels = job.snapshot(done);
+            let levels = Rc::new(job.snapshot(done));
+            // Stored before `finish`, which can make the gain be read again.
+            RESULTS.with(|r| r.borrow_mut().insert(job.key, levels.clone()));
             if done {
                 log::info!(
                     "level pass: file {} read in {:.0} ms, {} of its pieces while playing, longest piece {:.1} ms",
@@ -572,7 +769,6 @@ async fn work(state: AppState) {
                 );
                 finish(state, job.key, &levels);
             }
-            RESULTS.with(|r| r.borrow_mut().insert(job.key, Rc::new(levels)));
             if let Some(waves) = job.waves.as_ref() {
                 WAVES.with(|w| w.borrow_mut().insert(job.key, Rc::new(waves.clone())));
             }
@@ -619,14 +815,18 @@ fn finish(state: AppState, (id, rate): Key, levels: &FileLevels) {
             .get(idx)
             .is_some_and(|f| f.audio.sample_rate == rate && f.cached_full_peak_db != peak_db)
     });
-    if !changed {
+    // Auto gain for a file with more than 2 channels uses the peak of the
+    // channels chosen, which can be new when the mono mix's is not.
+    if !changed && levels.stereo_peaks.is_empty() {
         return;
     }
-    state.library.files().update(|files| {
-        if let Some(f) = files.get_mut(idx) {
-            f.cached_full_peak_db = peak_db;
-        }
-    });
+    if changed {
+        state.library.files().update(|files| {
+            if let Some(f) = files.get_mut(idx) {
+                f.cached_full_peak_db = peak_db;
+            }
+        });
+    }
     // Playing with Full-wave Auto gain: a lower gain applies now, a higher
     // one from the next play.
     if state.current_file_id() == Some(id) {

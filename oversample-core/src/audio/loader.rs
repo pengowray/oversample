@@ -1,8 +1,8 @@
+use crate::audio::channel_layout::{flac_channel_mask_tag, ChannelLayout};
 use crate::audio::guano::{self, parse_guano, GuanoMetadata};
-use crate::audio::source::InMemorySource;
+use crate::audio::source::decoded_source;
 use crate::types::{AudioData, AudioFormat, FileMetadata, WavMarker};
 use std::io::Cursor;
-use std::sync::Arc;
 
 pub use super::wav::{parse_wav_header, parse_wav_header_with_file_size, WavHeader};
 
@@ -233,7 +233,7 @@ fn load_zc(bytes: &[u8]) -> Result<AudioData, String> {
     } else {
         synth
     };
-    let (samples, source) = build_source(synth_samples, channels, sample_rate);
+    let (samples, source) = decoded_source(synth_samples, channels, sample_rate, None);
     let metadata = FileMetadata {
         file_size: bytes.len(),
         format: AudioFormat::Zc,
@@ -563,7 +563,7 @@ fn load_w4v(bytes: &[u8]) -> Result<AudioData, String> {
     let channels = header.channels as u32;
     let sample_rate = header.sample_rate;
 
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, None);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {
@@ -597,7 +597,8 @@ fn load_wav(bytes: &[u8]) -> Result<AudioData, String> {
     let channels = header.channels as u32;
     let sample_rate = header.sample_rate;
 
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let layout = ChannelLayout::wav(&header);
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, layout);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {
@@ -646,7 +647,8 @@ fn load_flac(bytes: &[u8]) -> Result<AudioData, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("FLAC sample error: {e}"))?;
 
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let layout = ChannelLayout::flac(channels, flac_channel_mask_tag(bytes));
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, layout);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {
@@ -771,7 +773,12 @@ fn load_ogg(bytes: &[u8]) -> Result<AudioData, String> {
         }
     }
 
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let (samples, source) = decoded_source(
+        all_samples,
+        channels,
+        sample_rate,
+        ChannelLayout::vorbis(channels),
+    );
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {
@@ -800,8 +807,8 @@ fn load_ogg(bytes: &[u8]) -> Result<AudioData, String> {
 /// The first audio track of an Ogg file that holds other streams too, such as
 /// the Vorbis track of an .ogv video.
 fn load_ogg_multiplexed(bytes: &[u8]) -> Result<AudioData, String> {
-    let (all_samples, channels, sample_rate) = symphonia_decode_all(bytes, "OGG")?;
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let (all_samples, channels, sample_rate, layout) = symphonia_decode_all(bytes, "OGG")?;
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, layout);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
     let (data_offset, data_size) = ogg_page_region(bytes);
     Ok(AudioData {
@@ -845,9 +852,13 @@ pub fn symphonia_media_source(
 }
 
 /// Decode every packet of a file's default audio track with symphonia.
-/// Returns the interleaved samples, the channel count and the sample rate.
+/// Returns the interleaved samples, the channel count, the sample rate and
+/// which speaker each channel is for.
 /// `label` names the format in error messages ("MP3", "OGG").
-fn symphonia_decode_all(bytes: &[u8], label: &str) -> Result<(Vec<f32>, u32, u32), String> {
+fn symphonia_decode_all(
+    bytes: &[u8],
+    label: &str,
+) -> Result<(Vec<f32>, u32, u32, Option<ChannelLayout>), String> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error as SymphoniaError;
     use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
@@ -879,11 +890,12 @@ fn symphonia_decode_all(bytes: &[u8], label: &str) -> Result<(Vec<f32>, u32, u32
     let sample_rate = audio_params
         .sample_rate
         .ok_or_else(|| format!("{label} missing sample rate"))?;
-    let channels = audio_params
+    let positions = audio_params
         .channels
         .as_ref()
-        .ok_or_else(|| format!("{label} missing channel info"))?
-        .count() as u32;
+        .ok_or_else(|| format!("{label} missing channel info"))?;
+    let channels = positions.count() as u32;
+    let layout = ChannelLayout::symphonia(positions);
     let track_id = track.id;
 
     let mut decoder = symphonia::default::get_codecs()
@@ -917,7 +929,7 @@ fn symphonia_decode_all(bytes: &[u8], label: &str) -> Result<(Vec<f32>, u32, u32
             Err(e) => return Err(format!("{label} decode error: {e}")),
         }
     }
-    Ok((all_samples, channels, sample_rate))
+    Ok((all_samples, channels, sample_rate, layout))
 }
 
 fn load_mp3(bytes: &[u8]) -> Result<AudioData, String> {
@@ -940,9 +952,9 @@ fn load_mp3(bytes: &[u8]) -> Result<AudioData, String> {
         }
     }
 
-    let (all_samples, channels, sample_rate) = symphonia_decode_all(bytes, "MP3")?;
+    let (all_samples, channels, sample_rate, layout) = symphonia_decode_all(bytes, "MP3")?;
 
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, layout);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {
@@ -1010,44 +1022,6 @@ fn alac_cookie_bits(mut cookie: &[u8]) -> Option<u16> {
         return None;
     }
     Some(cookie[5] as u16).filter(|bits| (1..=32).contains(bits))
-}
-
-/// Build mono-mixed samples and an InMemorySource from decoded interleaved samples.
-/// For mono files, raw_samples is None (saves memory by sharing the Arc).
-fn build_source(
-    all_samples: Vec<f32>,
-    channels: u32,
-    sample_rate: u32,
-) -> (Arc<Vec<f32>>, Arc<InMemorySource>) {
-    if channels == 1 {
-        let samples = Arc::new(all_samples);
-        let source = Arc::new(InMemorySource {
-            samples: samples.clone(),
-            raw_samples: None,
-            sample_rate,
-            channels: 1,
-        });
-        (samples, source)
-    } else {
-        let raw = Arc::new(all_samples);
-        let mono = mix_to_mono(&raw, channels);
-        let samples = Arc::new(mono);
-        let source = Arc::new(InMemorySource {
-            samples: samples.clone(),
-            raw_samples: Some(raw),
-            sample_rate,
-            channels,
-        });
-        (samples, source)
-    }
-}
-
-fn mix_to_mono(samples: &[f32], channels: u32) -> Vec<f32> {
-    let ch = channels as usize;
-    samples
-        .chunks_exact(ch)
-        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-        .collect()
 }
 
 /// Parsed M4A (MP4 container) header — format metadata extracted by symphonia.
@@ -1638,6 +1612,7 @@ fn load_m4a(bytes: &[u8]) -> Result<AudioData, String> {
     // don't match what symphonia's AAC decoder actually emits.
     let mut actual_rate: Option<u32> = None;
     let mut actual_channels: Option<u32> = None;
+    let mut layout: Option<ChannelLayout> = None;
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -1657,6 +1632,7 @@ fn load_m4a(bytes: &[u8]) -> Result<AudioData, String> {
                     let spec = decoded.spec();
                     actual_rate = Some(spec.rate());
                     actual_channels = Some(spec.channels().count() as u32);
+                    layout = ChannelLayout::symphonia(spec.channels());
                 }
                 decoded.copy_to_vec_interleaved(&mut scratch);
                 all_samples.extend_from_slice(&scratch);
@@ -1668,7 +1644,7 @@ fn load_m4a(bytes: &[u8]) -> Result<AudioData, String> {
 
     let sample_rate = actual_rate.unwrap_or(sample_rate);
     let channels = actual_channels.unwrap_or(channels);
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, layout);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {

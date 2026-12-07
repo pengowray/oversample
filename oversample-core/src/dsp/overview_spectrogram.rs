@@ -66,6 +66,23 @@ pub fn overview_image(
     Some(overview_image_in_range(mags, cols, range))
 }
 
+/// [`overview_image`], or a black image when the columns are all silent: one
+/// channel of a file can be silent when the others are not. `None` when there
+/// are no columns.
+pub fn overview_image_or_black(
+    mags: &[Vec<f32>],
+    cols: usize,
+    bits_per_sample: u16,
+    is_float: bool,
+) -> Option<PreviewImage> {
+    // Any range gives black for silence.
+    const RANGE_DB: f32 = 60.0;
+    (!mags.is_empty()).then(|| {
+        overview_image(mags, cols, bits_per_sample, is_float)
+            .unwrap_or_else(|| overview_image_in_range(mags, cols, RANGE_DB))
+    })
+}
+
 /// The brightness range, in dB, for columns `mags`: the Auto range for their
 /// own noise floor and the file's bit depth. `None` when they are all silent.
 pub fn overview_range_db(mags: &[Vec<f32>], bits_per_sample: u16, is_float: bool) -> Option<f32> {

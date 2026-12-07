@@ -561,19 +561,38 @@ pub(crate) fn transform_suffix(params: &PlaybackParams) -> String {
     }
 }
 
-/// Filename suffix for exporting one channel of a multi-channel file
-/// (`_L`, `_R`, `_ch3`, `_mono`, `_L-R`). Empty for stereo or mono sources.
+/// Filename suffix for the channels exported: `_L`, `_R`, `_mono` or `_L-R`
+/// for one channel of a stereo file, and `_stereo-mix`, `_ch3-4`, `_ch3` or
+/// `_mono` for a file with more than 2 channels. Empty when all the file's
+/// channels are exported.
 pub(crate) fn channel_suffix(source: &dyn AudioSource, views: &[ChannelView]) -> String {
-    if source.channel_count() < 2 || views.len() != 1 {
+    let channels = source.channel_count();
+    // Left and right are both made from one view (see `output_views`).
+    let one_view = views.len() == 1 || views[0] == views[1];
+    if channels < 2 || (channels == 2 && !one_view) {
         return String::new();
     }
     match views[0] {
-        ChannelView::Stereo => String::new(),
+        // The file is in stereo and has both channels.
+        ChannelView::MonoMix if channels == 2 && views.len() == 2 => String::new(),
         ChannelView::MonoMix => "_mono".to_string(),
-        ChannelView::Channel(0) => "_L".to_string(),
-        ChannelView::Channel(1) => "_R".to_string(),
+        ChannelView::Channel(0) if channels == 2 => "_L".to_string(),
+        ChannelView::Channel(1) if channels == 2 => "_R".to_string(),
         ChannelView::Channel(n) => format!("_ch{}", n + 1),
         ChannelView::Difference => "_L-R".to_string(),
+        ChannelView::Left(choice) | ChannelView::Right(choice) => {
+            stereo_suffix(source.shown_view(choice.view()))
+        }
+        view => stereo_suffix(source.shown_view(view)),
+    }
+}
+
+/// [`channel_suffix`] for channels of a file with more than 2 that are heard
+/// in stereo.
+fn stereo_suffix(shown: ChannelView) -> String {
+    match shown {
+        ChannelView::Pair(a, b) => format!("_ch{}-{}", a + 1, b + 1),
+        _ => "_stereo-mix".to_string(),
     }
 }
 
@@ -1611,6 +1630,41 @@ mod tests {
         );
         assert_eq!(wav_export_format(Pcm16, &meta(24, false)), (16, false));
         assert_eq!(wav_export_format(Float32, &meta(16, false)), (32, true));
+    }
+
+    #[test]
+    fn the_file_name_says_which_channels() {
+        use oversample_core::audio::source::decoded_source;
+        use ChannelView::*;
+        let suffix = |channels: u32, view| {
+            let silence = vec![0.0; 8 * channels as usize];
+            let (_, source) = decoded_source(silence, channels, 96_000, None);
+            channel_suffix(source.as_ref(), &source.played_views(view))
+        };
+        assert_eq!(suffix(1, Stereo), "");
+        assert_eq!(suffix(2, Stereo), "");
+        assert_eq!(suffix(2, MonoMix), "_mono");
+        assert_eq!(suffix(2, Channel(1)), "_R");
+        assert_eq!(suffix(2, Difference), "_L-R");
+        assert_eq!(suffix(6, Stereo), "_ch1-2");
+        assert_eq!(suffix(6, StereoMix), "_stereo-mix");
+        assert_eq!(suffix(6, Pair(2, 3)), "_ch3-4");
+        assert_eq!(suffix(6, Channel(0)), "_ch1");
+        assert_eq!(suffix(6, MonoMix), "_mono");
+
+        // A HET comb with its bands from left to right makes both output
+        // channels from one view.
+        let spread = |channels: u32, view| {
+            let silence = vec![0.0; 8 * channels as usize];
+            let (_, source) = decoded_source(silence, channels, 96_000, None);
+            channel_suffix(source.as_ref(), &[source.shown_view(view); 2])
+        };
+        assert_eq!(spread(1, Stereo), "");
+        assert_eq!(spread(2, Stereo), "");
+        assert_eq!(spread(2, Channel(1)), "_R");
+        assert_eq!(spread(6, Stereo), "_ch1-2");
+        assert_eq!(spread(6, StereoMix), "_stereo-mix");
+        assert_eq!(spread(6, Channel(0)), "_ch1");
     }
 
     #[test]

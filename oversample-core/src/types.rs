@@ -1,5 +1,5 @@
 use crate::audio::guano::GuanoMetadata;
-use crate::audio::source::{AudioSource, InMemorySource};
+use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::zc::ZcData;
 use std::sync::Arc;
 
@@ -331,15 +331,24 @@ impl AudioData {
         // rebuilt this cheaply (everything in it is behind an Arc), and it is
         // the only kind that reaches this path — corrections are applied right
         // after a full decode, never to a streaming source.
-        if let Some(mem) = self.source.as_any().downcast_ref::<InMemorySource>() {
-            self.source = Arc::new(InMemorySource {
-                samples: mem.samples.clone(),
-                raw_samples: mem.raw_samples.clone(),
-                sample_rate: corrected,
-                channels: mem.channels,
-            });
+        if self.source.is_fully_loaded() {
+            if let Some(source) = self.source.with_sample_rate(corrected) {
+                self.source = source;
+            }
         }
         true
+    }
+
+    /// The samples of `view` that are in memory: the whole file, or the start
+    /// of a streamed one, like [`AudioData::samples`] for the mono mix.
+    pub fn samples_of(&self, view: ChannelView) -> Arc<Vec<f32>> {
+        match self.source.shown_view(view) {
+            ChannelView::MonoMix => self.samples.clone(),
+            view => self
+                .source
+                .view_buffer(view)
+                .unwrap_or_else(|| Arc::new(self.source.read_region(view, 0, self.samples.len()))),
+        }
     }
 
     /// The rate the file itself states: the header rate before any
@@ -554,6 +563,7 @@ pub enum FlowColorScheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::source::InMemorySource;
 
     const FILE: TimeExpansionOrigin = TimeExpansionOrigin::File;
     const USER: TimeExpansionOrigin = TimeExpansionOrigin::User;

@@ -13,8 +13,9 @@
 //!   budget still finds its canvases in the next frame.
 
 use super::overlay::Pool;
-use super::{view_code, CONTEXT_COLUMNS, TILE_COLUMNS};
 use super::{Target, SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS};
+use super::{CONTEXT_COLUMNS, TILE_COLUMNS};
+use crate::audio::source::ChannelView;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use wasm_bindgen::{Clamped, JsCast};
@@ -37,10 +38,10 @@ const CANVAS_BUDGET: usize = 96 << 20;
 
 /// (file id, channel view, tile index). Not the sample rate: correcting
 /// for time expansion changes where a tile is drawn, not what is in it.
-pub type Key = (u64, u32, u64);
+pub type Key = (u64, ChannelView, u64);
 
 pub fn key(t: &Target, tile: u64) -> Key {
-    (t.file_id, view_code(t.view), tile)
+    (t.file_id, t.view, tile)
 }
 
 /// Bytes of one tile's pictures, unpacked.

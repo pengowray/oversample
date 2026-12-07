@@ -15,13 +15,15 @@
 //! One recording at a time. A stereo recording gives a stereo copy: the
 //! worker works out each channel's gains and gives both channels the larger
 //! one, so the level difference between left and right stays as it was. A
-//! recording with more than two channels is mixed to mono first. The result
-//! is added to the file list as a new recording, so playback, the spectrogram, export and the call detector all
+//! recording with more than two channels gives a copy of the channels chosen,
+//! in stereo or mono as they are played. The result is added to the file list as a new recording, so playback, the spectrogram, export and the call detector all
 //! work on it without knowing about the denoiser.
 
-use crate::audio::source::ChannelView;
+use crate::audio::source::{AudioSource, ChannelView};
 use crate::classifier::{catalog, store, ClassifierError};
-use crate::state::{AppState, DenoiseStateStoreFields, DenoiseStatus, DenoiseStrength};
+use crate::state::{
+    AppState, DenoiseStateStoreFields, DenoiseStatus, DenoiseStrength, ViewModeStateStoreFields,
+};
 use futures_channel::oneshot;
 use leptos::prelude::*;
 use oversample_ipc::classifier::{attach, DenoiseGain, FromWorker, ModelPart, ToWorker};
@@ -116,13 +118,13 @@ pub fn sample_limit(state: AppState) -> Option<usize> {
     (!crate::denoise_copy::supported(state)).then(in_memory_max)
 }
 
-/// Channels in the copy of a recording with `channels` channels: stereo
-/// stays stereo, and anything else is one channel (a mono mix).
-pub fn copy_channels(channels: u32) -> u32 {
-    if channels == 2 {
-        2
-    } else {
-        1
+/// What the channels of `source`'s copy are read from: left and right of a
+/// stereo recording whichever of them is played, and what is played for a
+/// recording with more than two channels, with `view` chosen.
+pub fn copy_views(source: &dyn AudioSource, view: ChannelView) -> Vec<ChannelView> {
+    match source.channel_count() {
+        2 => vec![ChannelView::Channel(0), ChannelView::Channel(1)],
+        _ => source.played_views(view),
     }
 }
 
@@ -175,14 +177,11 @@ pub mod text {
         format!("Model: trained on {trained_on}")
     }
     /// What the button does. A recording with more than two channels gives a
-    /// mono copy.
-    pub fn result_line(mono_mix: bool, selection: bool) -> &'static str {
-        match (mono_mix, selection) {
-            (true, false) => "Adds a mono copy and keeps the original.",
-            (false, false) => "Adds a copy and keeps the original.",
-            (true, true) => "Adds a mono copy of the selection and keeps the original.",
-            (false, true) => "Adds a copy of the selection and keeps the original.",
-        }
+    /// copy of the channels chosen, `chosen` as the channel menu names them.
+    pub fn result_line(chosen: Option<&str>, selection: bool) -> String {
+        let selection = if selection { " of the selection" } else { "" };
+        let chosen = chosen.map_or(String::new(), |c| format!(" ({c})"));
+        format!("Adds a copy{selection}{chosen} and keeps the original.")
     }
     /// Shared with the source layers overlay.
     pub use crate::classifier::store::text::{download_line, downloading};
@@ -426,20 +425,20 @@ pub fn is_busy(state: AppState) -> bool {
 }
 
 /// Why the open recording can't be denoised, or `None` when it can. `frames`
-/// is the recording's length in samples of one channel, and `limit` is
+/// is the recording's length in samples of one channel, `copy_channels` is how
+/// many channels its copy has ([`copy_views`]), and `limit` is
 /// [`sample_limit`]'s answer for this device.
 pub fn refusal(
     sample_rate: u32,
     frames: u64,
-    channels: u32,
+    copy_channels: usize,
     limit: Option<usize>,
 ) -> Option<String> {
     let min_rate = model().min_rate;
     if sample_rate < min_rate {
         return Some(text::rate_too_low(sample_rate, min_rate));
     }
-    let copy_channels = u64::from(copy_channels(channels));
-    let max_frames = limit? as u64 / copy_channels;
+    let max_frames = limit? as u64 / copy_channels as u64;
     (frames > max_frames)
         .then(|| text::too_long(frames, max_frames, sample_rate, copy_channels == 2))
 }
@@ -557,15 +556,15 @@ async fn run(state: AppState, generation: u32, strength: DenoiseStrength) -> Res
     // Read once, here: a selection changed while the copy is made has no effect.
     let range = copy_range(state, &file);
     let frames = range.frames;
-    if let Some(why) = refusal(
-        sample_rate,
-        frames,
-        file.audio.channels,
-        sample_limit(state),
-    ) {
+    // Read once too: the channels the copy will have.
+    let views = copy_views(
+        file.audio.source.as_ref(),
+        state.viewmode.channel_view().get_untracked(),
+    );
+    if let Some(why) = refusal(sample_rate, frames, views.len(), sample_limit(state)) {
         return Err(why);
     }
-    let channels = copy_channels(file.audio.channels);
+    let channels = views.len() as u32;
     let in_pieces = frames.saturating_mul(u64::from(channels)) > in_memory_max() as u64;
     // In memory, the recording is short enough to count in a `usize`.
     let total = frames as usize;
@@ -593,13 +592,8 @@ async fn run(state: AppState, generation: u32, strength: DenoiseStrength) -> Res
     let bytes = store::read_js(model)
         .await
         .map_err(|e| text::failed(&e.to_string()))?;
-    // The channels the copy will have, read from the source the app already
-    // holds, and interleaved for the worker.
-    let views: Vec<ChannelView> = if channels == 1 {
-        vec![ChannelView::MonoMix]
-    } else {
-        (0..channels).map(ChannelView::Channel).collect()
-    };
+    // The copy's channels are read from the source the app already holds, and
+    // interleaved for the worker.
     if in_pieces {
         return run_in_pieces(state, generation, &file, range, bytes, &views, strength).await;
     }
@@ -1151,8 +1145,6 @@ mod tests {
             refusal(44_100, 44_100 * 300, 2).unwrap(),
             "Recording too long for this browser\nMaximum at 44.1\u{a0}kHz stereo: 4 min 32 s. This recording: 5 min 0 s."
         );
-        // More than two channels are mixed to one, so the mono limit applies.
-        assert!(refusal(44_100, 44_100 * 300, 4).is_none());
     }
 
     #[test]

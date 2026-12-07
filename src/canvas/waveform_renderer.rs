@@ -520,6 +520,12 @@ fn draw_mip_core(
     });
 }
 
+/// Forget the mip, when a buffer can have the address of another one that was
+/// dropped.
+pub fn clear_wave_mip() {
+    WAVE_MIP.with(|m| *m.borrow_mut() = None);
+}
+
 /// Draw the Simple waveform from a decimated min/max mip over a STATIC whole
 /// channel buffer (`buf`, `abs_offset = 0`). Cache key includes `buf.len()` so a
 /// reused heap address can't serve stale cells. The caller guarantees spp >= MIP_D.

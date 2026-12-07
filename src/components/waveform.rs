@@ -1,4 +1,4 @@
-use crate::audio::source::ChannelView;
+use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::is_streaming;
 use crate::canvas::waveform_renderer;
 use crate::components::gutter::{BandGutter, TimeGutter};
@@ -114,6 +114,21 @@ fn draw_streamed(
     }
 }
 
+/// The whole file's samples of `cv` when they are in one buffer: the mono mix,
+/// or `view_buffer`, which files with more than 2 channels have for every view
+/// (`AudioSource::view_buffer`). `cv` is as `shown_view` gives it.
+fn whole_buffer<'a>(
+    source: &'a dyn AudioSource,
+    cv: ChannelView,
+    view_buffer: Option<&'a Vec<f32>>,
+) -> Option<&'a [f32]> {
+    match (view_buffer, cv) {
+        (Some(buffer), _) => Some(buffer),
+        (None, ChannelView::MonoMix) => source.as_contiguous(),
+        (None, _) => None,
+    }
+}
+
 #[component]
 pub fn Waveform() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -147,11 +162,7 @@ pub fn Waveform() -> impl IntoView {
             .filter(|f| !is_streaming(f.audio.source.as_ref()));
         file.map(|file| {
             let sr = file.audio.sample_rate;
-            let read_len = file.audio.samples.len();
-            let ch_samples = match cv {
-                ChannelView::MonoMix => std::borrow::Cow::Borrowed(file.audio.samples.as_slice()),
-                _ => std::borrow::Cow::Owned(file.audio.source.read_region(cv, 0, read_len)),
-            };
+            let ch_samples = file.audio.samples_of(cv);
             let samples = if filter_enabled {
                 match quality {
                     FilterQuality::Fast => apply_eq_filter_fast(
@@ -178,7 +189,7 @@ pub fn Waveform() -> impl IntoView {
                     ),
                 }
             } else {
-                ch_samples.into_owned()
+                ch_samples.to_vec()
             };
             zc_rate_per_bin(&samples, sr, ZC_BIN_DURATION, filter_enabled, lowest_bat_hz)
         })
@@ -255,14 +266,7 @@ pub fn Waveform() -> impl IntoView {
             .filter(|f| !is_streaming(f.audio.source.as_ref()));
         let result = file.map(|file| {
             let sr = file.audio.sample_rate;
-            let read_len = file.audio.samples.len();
-            let ch_samples = match cv {
-                // Stereo (default) + MonoMix both resolve to the mono buffer.
-                ChannelView::MonoMix | ChannelView::Stereo => {
-                    std::borrow::Cow::Borrowed(file.audio.samples.as_slice())
-                }
-                _ => std::borrow::Cow::Owned(file.audio.source.read_region(cv, 0, read_len)),
-            };
+            let ch_samples = file.audio.samples_of(cv);
 
             // Brick-wall band separation via overlap-add FFT. Cascaded IIR
             // lowpasses had poor passband flatness so content from the middle
@@ -558,9 +562,11 @@ pub fn Waveform() -> impl IntoView {
                 }
                 // Borrow the visible window zero-copy for Stereo/MonoMix (mirrors the
                 // single-file path) instead of read_region's per-frame Vec alloc.
+                let cv = source.shown_view(cv);
+                let view_buffer = source.view_buffer(cv);
                 let waveform_buf: std::borrow::Cow<[f32]> =
-                    match (cv, seg_file.audio.source.as_contiguous()) {
-                        (ChannelView::MonoMix | ChannelView::Stereo, Some(all)) => {
+                    match whole_buffer(source.as_ref(), cv, view_buffer.as_deref()) {
+                        Some(all) => {
                             let end = (region_start + region_len).min(all.len());
                             std::borrow::Cow::Borrowed(if region_start < end {
                                 &all[region_start..end]
@@ -568,7 +574,7 @@ pub fn Waveform() -> impl IntoView {
                                 &[]
                             })
                         }
-                        _ => std::borrow::Cow::Owned(seg_file.audio.source.read_region(
+                        None => std::borrow::Cow::Owned(seg_file.audio.source.read_region(
                             cv,
                             region_start as u64,
                             region_len,
@@ -609,6 +615,7 @@ pub fn Waveform() -> impl IntoView {
             let max_freq_khz = file.spectrogram.max_freq / 1000.0;
             let buf_duration = file.audio.duration_secs;
             let sr = file.audio.sample_rate;
+            let cv = file.audio.source.shown_view(cv);
 
             // During live listening, scroll_offset is in waterfall time (grows
             // forever) but the sample buffer only holds the last ~10s.  Map scroll
@@ -636,32 +643,30 @@ pub fn Waveform() -> impl IntoView {
             let region_len = region_end.saturating_sub(region_start);
             // Borrow the visible window straight from the contiguous sample
             // buffer instead of allocating + copying it every scroll frame —
-            // `read_region` always allocates a fresh Vec. `as_contiguous()` is
-            // the mono-mix buffer, which is exactly what `read_samples` returns
-            // for both Stereo and MonoMix (see InMemorySource::read_samples →
-            // read_mono). The DEFAULT view is Stereo, so matching only MonoMix
-            // here missed the common case entirely. Per-channel / Difference
-            // views and streaming sources still go through read_region.
+            // `read_region` always allocates a fresh Vec. See `whole_buffer`
+            // for the views that have a buffer. The other views of a stereo
+            // file and streaming sources still go through read_region.
             let _rp = web_sys::window().and_then(|w| w.performance());
             let _rt0 = _rp.as_ref().map(|p| p.now());
-            let waveform_buf: std::borrow::Cow<[f32]> =
-                match (cv, file.audio.source.as_contiguous()) {
-                    // Read in slices by canvas::wave_streamed instead.
-                    _ if streamed => std::borrow::Cow::Borrowed(&[]),
-                    (ChannelView::MonoMix | ChannelView::Stereo, Some(all)) => {
-                        let end = (region_start + region_len).min(all.len());
-                        std::borrow::Cow::Borrowed(if region_start < end {
-                            &all[region_start..end]
-                        } else {
-                            &[]
-                        })
-                    }
-                    _ => std::borrow::Cow::Owned(file.audio.source.read_region(
-                        cv,
-                        region_start as u64,
-                        region_len,
-                    )),
-                };
+            let view_buffer = file.audio.source.view_buffer(cv);
+            let whole = whole_buffer(file.audio.source.as_ref(), cv, view_buffer.as_deref());
+            let waveform_buf: std::borrow::Cow<[f32]> = match whole {
+                // Read in slices by canvas::wave_streamed instead.
+                _ if streamed => std::borrow::Cow::Borrowed(&[]),
+                Some(all) => {
+                    let end = (region_start + region_len).min(all.len());
+                    std::borrow::Cow::Borrowed(if region_start < end {
+                        &all[region_start..end]
+                    } else {
+                        &[]
+                    })
+                }
+                None => std::borrow::Cow::Owned(file.audio.source.read_region(
+                    cv,
+                    region_start as u64,
+                    region_len,
+                )),
+            };
             if let (Some(p), Some(t0)) = (_rp.as_ref(), _rt0) {
                 waveform_renderer::wf_diag_record_read(p.now() - t0);
             }
@@ -784,7 +789,7 @@ pub fn Waveform() -> impl IntoView {
                 // active filter split. (`hfr_on` computed at the top of the Effect.)
 
                 // Full-band single-wave draw. When zoomed out enough (spp >= MIP_D)
-                // on an in-memory MonoMix buffer, render from the decimated min/max
+                // on a whole-file buffer in memory, render from the decimated min/max
                 // mip — folded incrementally, indexes ~spp/MIP_D cells per pixel —
                 // instead of re-scanning the whole visible window every frame. Else
                 // the raw windowed path (zoomed-in needs sub-cell resolution, and
@@ -794,11 +799,7 @@ pub fn Waveform() -> impl IntoView {
                 } else {
                     0.0
                 };
-                let mip_buf = if matches!(cv, ChannelView::MonoMix | ChannelView::Stereo) {
-                    file.audio.source.as_contiguous()
-                } else {
-                    None
-                };
+                let mip_buf = whole;
                 let mip_d = waveform_renderer::MIP_D as f64;
                 let draw_full_wave = |color: &str| {
                     let _perf = web_sys::window().and_then(|w| w.performance());

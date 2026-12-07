@@ -597,21 +597,18 @@ impl PlaybackParams {
 /// The channel view each output channel is made from: left and right, or one.
 ///
 /// With [`PlaybackParams::makes_stereo`] left and right are both made from one
-/// view. A stereo recording's two channels are mixed for it, because the place
-/// of a sound between left and right then gives its frequency band.
+/// view. What is otherwise heard in stereo is mixed to mono for it, because
+/// the place of a sound between left and right then gives its frequency band.
 pub(crate) fn output_views(
     source: &dyn AudioSource,
     view: ChannelView,
     sample_rate: u32,
     params: &PlaybackParams,
 ) -> Vec<ChannelView> {
-    let stereo = source.channel_count() >= 2 && view == ChannelView::Stereo;
     if params.makes_stereo(sample_rate) {
-        vec![if stereo { ChannelView::MonoMix } else { view }; 2]
-    } else if stereo {
-        vec![ChannelView::Channel(0), ChannelView::Channel(1)]
+        vec![source.shown_view(view); 2]
     } else {
-        vec![view]
+        source.played_views(view)
     }
 }
 
@@ -2195,6 +2192,23 @@ mod tests {
         }
         assert!(spread.makes_stereo(rate));
         assert!(!params(CombTuning::default()).makes_stereo(rate));
+
+        // Both sides are made from the channels chosen, mixed to mono.
+        let views = |channels: u32, view, params: &PlaybackParams| {
+            let silence = vec![0.0; 8 * channels as usize];
+            let (_, source) =
+                oversample_core::audio::source::decoded_source(silence, channels, rate, None);
+            super::output_views(source.as_ref(), view, rate, params)
+        };
+        use crate::audio::source::ChannelView::*;
+        assert_eq!(views(2, Stereo, &spread), [MonoMix; 2]);
+        assert_eq!(views(2, Channel(1), &spread), [Channel(1); 2]);
+        assert_eq!(views(6, Pair(2, 3), &spread), [Pair(2, 3); 2]);
+        let plain = params(CombTuning::default());
+        assert_eq!(views(2, Stereo, &plain), [Channel(0), Channel(1)]);
+        assert_eq!(views(6, Pair(2, 3), &plain).len(), 2);
+        assert_eq!(views(6, Channel(3), &plain), [Channel(3)]);
+
         // One carrier has nothing to spread.
         assert!(!PlaybackParams {
             ssb_comb_band: None,

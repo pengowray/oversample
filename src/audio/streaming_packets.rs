@@ -27,6 +27,7 @@ use symphonia::core::packet::PacketRef;
 use symphonia::core::units::{Duration, Timestamp};
 
 use super::streaming_chunks::{ChunkDecoder, ChunkedSource};
+use crate::audio::channel_layout::ChannelLayout;
 
 /// A streamed MP3 or Ogg file.
 pub type PacketSource = ChunkedSource<PacketStream>;
@@ -65,6 +66,7 @@ pub struct PacketStream {
     track_id: u32,
     sample_rate: u32,
     channels: usize,
+    layout: Option<ChannelLayout>,
     warmup: usize,
     total_frames: u64,
 }
@@ -119,11 +121,12 @@ impl PacketStream {
         let sample_rate = params
             .sample_rate
             .ok_or_else(|| format!("{label} missing sample rate"))?;
-        let channels = params
+        let positions = params
             .channels
             .as_ref()
-            .ok_or_else(|| format!("{label} missing channel info"))?
-            .count();
+            .ok_or_else(|| format!("{label} missing channel info"))?;
+        let channels = positions.count();
+        let layout = ChannelLayout::symphonia(positions);
         // The same options as the in-memory loader: the decoder trims the
         // encoder's delay and padding.
         let decoder = symphonia::default::get_codecs()
@@ -207,6 +210,7 @@ impl PacketStream {
             track_id,
             sample_rate,
             channels,
+            layout,
             warmup,
             total_frames: 0,
         };
@@ -220,6 +224,10 @@ impl PacketStream {
 
     pub(crate) fn channels(&self) -> usize {
         self.channels
+    }
+
+    pub(crate) fn layout(&self) -> Option<ChannelLayout> {
+        self.layout
     }
 
     /// Exact decoded length of the file.

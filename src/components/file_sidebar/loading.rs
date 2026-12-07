@@ -16,9 +16,10 @@ use web_sys::{File, FileReader};
 use crate::audio::streaming_source::FileHandle;
 
 use super::streaming_load::{
-    build_streaming_overview, try_streaming_flac, try_streaming_flac_handle, try_streaming_m4a,
-    try_streaming_m4a_handle, try_streaming_mp3, try_streaming_mp3_handle, try_streaming_ogg,
-    try_streaming_ogg_handle, try_streaming_wav, try_streaming_wav_handle, SilenceCheck,
+    build_streaming_overview, head_silence_check, try_streaming_flac, try_streaming_flac_handle,
+    try_streaming_m4a, try_streaming_m4a_handle, try_streaming_mp3, try_streaming_mp3_handle,
+    try_streaming_ogg, try_streaming_ogg_handle, try_streaming_wav, try_streaming_wav_handle,
+    SilenceCheck,
 };
 
 /// Maximum file size the browser can handle for full in-memory decode (~2 GB).
@@ -430,28 +431,7 @@ pub(crate) async fn load_named_bytes_id(
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
 
     // Check for silent/quiet files — scan first 30s only
-    let (silence_check, cached_peak_db) = {
-        use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
-        let total_len = audio.source.total_samples() as usize;
-        let scan_end =
-            total_len.min((DEFAULT_ANALYSIS_WINDOW_SECS * audio.sample_rate as f64) as usize);
-        let scan_samples = audio.source.read_region(ChannelView::MonoMix, 0, scan_end);
-        let peak = scan_samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        if peak < 0.002 {
-            (Some(SilenceCheck::Silent), None)
-        } else if peak > 1e-10 {
-            let peak_db = 20.0 * (peak as f64).log10();
-            let auto_db = -3.0 - peak_db;
-            let sc = if auto_db > 30.0 {
-                Some(SilenceCheck::HighGain(auto_db))
-            } else {
-                None
-            };
-            (sc, Some(peak_db))
-        } else {
-            (None, None)
-        }
-    };
+    let (silence_check, cached_peak_db) = head_silence_check(state, &audio);
 
     let total_len = audio.source.total_samples() as usize;
     let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);

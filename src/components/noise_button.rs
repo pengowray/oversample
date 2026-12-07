@@ -23,14 +23,22 @@ use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
+use crate::audio::channel_layout::choice_name;
 use crate::audio::source::ChannelView;
 use crate::components::switch_button::{SwitchButton, SwitchRow};
 use crate::dsp::notch::{self, DetectionConfig};
-use crate::state::{AppState, LayerPanel};
+use crate::state::{AppState, LayerPanel, LoadedFile};
 
 /// Notch detection threshold (prominence, as a ratio) until the Sensitivity
 /// slider is moved.
 const DEFAULT_SENSITIVITY: f64 = 6.0;
+
+/// What noise tools measure of `file`: the chosen channels of a file with
+/// more than 2, else the mono mix.
+fn measured_view(state: &AppState, file: &LoadedFile) -> ChannelView {
+    let view = state.viewmode.channel_view().get_untracked();
+    file.audio.source.measured_view(view)
+}
 
 async fn yield_to_browser() {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
@@ -110,10 +118,10 @@ fn run_detect(state: AppState, sensitivity: RwSignal<f64>, from: DetectFrom) {
         // Detection looks at the first `analysis_secs` only, so read no more.
         let total = file.audio.source.total_samples() as usize;
         let wanted = (analysis_secs * sample_rate as f64).ceil() as usize;
-        let samples = file
-            .audio
-            .source
-            .read_region(ChannelView::MonoMix, 0, total.min(wanted));
+        let samples =
+            file.audio
+                .source
+                .read_region(measured_view(&state, &file), 0, total.min(wanted));
         (samples, sample_rate, analysis_secs)
     };
     let Some(threshold) = sensitivity.try_get_untracked() else {
@@ -219,7 +227,7 @@ fn run_learn(state: AppState) {
     let total = file.audio.source.total_samples() as usize;
     let wanted = (learn_secs * sample_rate as f64).ceil() as usize;
     let samples = Arc::new(file.audio.source.read_region(
-        ChannelView::MonoMix,
+        measured_view(&state, &file),
         0,
         total.min(wanted),
     ));
@@ -630,17 +638,26 @@ fn DenoiseSection() -> impl IntoView {
     let state = expect_context::<AppState>();
     denoise::check_model_stored(state);
 
-    // Sample rate, length in samples and channels of what the button would
-    // copy: the selection when there is one, else the open recording.
+    // Sample rate, length in samples and channels of the copy the button would
+    // make: of the selection when there is one, else of the open recording.
     let range = move || {
         state.interaction.selection().track();
         state.current_file().map(|f| denoise::copy_range(state, &f))
     };
     let open = move || {
         let frames = range()?.frames;
-        state
-            .current_file()
-            .map(|f| (f.audio.sample_rate, frames, f.audio.channels))
+        let view = state.viewmode.channel_view().get();
+        state.current_file().map(|f| {
+            let channels = denoise::copy_views(f.audio.source.as_ref(), view).len();
+            (f.audio.sample_rate, frames, channels)
+        })
+    };
+    // The channels chosen of a recording with more than two.
+    let chosen = move || {
+        let view = state.viewmode.channel_view().get();
+        let file = state.current_file().filter(|f| f.audio.channels > 2)?;
+        let layout = file.audio.source.channel_layout();
+        Some(choice_name(view, file.audio.channels, layout.as_ref()))
     };
     let of_selection = move || range().is_some_and(|r| r.selection);
     let refusal = move || {
@@ -690,13 +707,11 @@ fn DenoiseSection() -> impl IntoView {
                     Some(why) => muted(why),
                     None => {
                         let stored = state.denoise.model_stored().get().unwrap_or(true);
-                        // More than two channels are mixed to one.
-                        let mono_mix = open().is_some_and(|(_, _, channels)| channels > 2);
                         view! {
                             <div class="denoise-note">
                                 {text::model_line(denoise::model().trained_on)}
                             </div>
-                            <div class="denoise-note">{text::result_line(mono_mix, of_selection())}</div>
+                            <div class="denoise-note">{text::result_line(chosen().as_deref(), of_selection())}</div>
                             {(!stored).then(|| view! {
                                 <div class="denoise-note">
                                     {text::download_line(&denoise::model_size_text())}

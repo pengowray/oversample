@@ -1,3 +1,4 @@
+use crate::audio::source::ChannelView;
 use crate::canvas::spectrogram_renderer::{self, FreqMarkerState, FreqShiftMode};
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
@@ -92,6 +93,8 @@ struct BinsKey {
     file_id: u64,
     sample_rate: u32,
     len: usize,
+    /// The mono mix, or the channels chosen of a file with more than 2.
+    view: ChannelView,
     settings: String,
 }
 
@@ -223,8 +226,8 @@ fn request_bins(state: AppState, jobs: Vec<BinsJob>) {
             if cached_bins(&job.key).is_some() {
                 continue;
             }
-            // Use audio.samples directly: read_region would allocate a
-            // duplicate Vec, which for multi-hour M4A files runs the WASM
+            // For the mono mix this is audio.samples itself: read_region would
+            // allocate a duplicate Vec, which for multi-hour M4A files runs the WASM
             // heap out of memory. For a streamed file this is its head.
             let samples = state.library.files().try_with_untracked(|files| {
                 files
@@ -234,7 +237,7 @@ fn request_bins(state: AppState, jobs: Vec<BinsJob>) {
                             && f.audio.sample_rate == job.key.sample_rate
                             && f.audio.samples.len() == job.key.len
                     })
-                    .map(|f| f.audio.samples.clone())
+                    .map(|f| f.audio.samples_of(job.key.view))
             });
             let Some(Some(samples)) = samples else {
                 continue;
@@ -276,6 +279,8 @@ struct DotsClip {
     sample_rate: u32,
     /// Samples in memory: the whole file, or the decoded head of a streamed one.
     len: usize,
+    /// The view measured (`AudioSource::measured_view`).
+    view: ChannelView,
     /// Start on the timeline (0 for a single file), and length, in seconds.
     offset: f64,
     duration: f64,
@@ -296,6 +301,7 @@ impl DotsClip {
             file_id: self.file_id,
             sample_rate: self.sample_rate,
             len: self.len,
+            view: self.view,
             // With the filter off its settings do not change the bins.
             settings: if filter.enabled {
                 format!("{filter:?}|{}", self.lowest_bat_hz)
@@ -475,6 +481,7 @@ pub fn ZcDotChart() -> impl IntoView {
         // A file's lowest bat frequency comes from its .batm or the setting.
         let _setting = state.lowest_bat_hz_setting();
         state.annotations.store().track();
+        let view = state.viewmode.channel_view().get();
         state.library.files().with(|files| {
             let clip = |file_index: usize, offset: f64, duration: f64, row: usize| {
                 let f = files.get(file_index)?;
@@ -487,6 +494,7 @@ pub fn ZcDotChart() -> impl IntoView {
                     file_id: f.id,
                     sample_rate: sr,
                     len,
+                    view: f.audio.source.measured_view(view),
                     offset,
                     duration,
                     row,

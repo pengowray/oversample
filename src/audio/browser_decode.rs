@@ -4,14 +4,13 @@
 //! profiles (common in consumer m4a exports), this fallback uses the webview's
 //! built-in decoder which supports whatever the OS media stack handles.
 
-use std::sync::Arc;
-
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AudioBuffer, AudioContext, AudioContextOptions};
 
-use crate::audio::source::InMemorySource;
+use crate::audio::channel_layout::ChannelLayout;
+use crate::audio::source::decoded_source;
 use crate::types::{AudioData, AudioFormat, FileMetadata};
 
 /// Decode `bytes` using the browser's native audio decoder.
@@ -74,7 +73,8 @@ pub async fn decode_via_audio_context(
 
     let _ = ctx.close();
 
-    let (samples, source) = build_source(all_samples, channels, sample_rate);
+    let layout = ChannelLayout::web_audio(channels);
+    let (samples, source) = decoded_source(all_samples, channels, sample_rate, layout);
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     Ok(AudioData {
@@ -103,40 +103,4 @@ pub async fn decode_via_audio_context(
             wav: None,
         },
     })
-}
-
-fn build_source(
-    all_samples: Vec<f32>,
-    channels: u32,
-    sample_rate: u32,
-) -> (Arc<Vec<f32>>, Arc<InMemorySource>) {
-    if channels == 1 {
-        let samples = Arc::new(all_samples);
-        let source = Arc::new(InMemorySource {
-            samples: samples.clone(),
-            raw_samples: None,
-            sample_rate,
-            channels: 1,
-        });
-        (samples, source)
-    } else {
-        let raw = Arc::new(all_samples);
-        let mono = mix_to_mono(&raw, channels);
-        let samples = Arc::new(mono);
-        let source = Arc::new(InMemorySource {
-            samples: samples.clone(),
-            raw_samples: Some(raw),
-            sample_rate,
-            channels,
-        });
-        (samples, source)
-    }
-}
-
-fn mix_to_mono(samples: &[f32], channels: u32) -> Vec<f32> {
-    let ch = channels as usize;
-    samples
-        .chunks_exact(ch)
-        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-        .collect()
 }

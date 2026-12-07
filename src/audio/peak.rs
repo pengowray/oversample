@@ -6,9 +6,10 @@ use std::collections::HashMap;
 
 const CHUNK_SIZE: usize = 256 * 1024; // 256K samples per chunk
 
-/// Key for the selection peak cache: (file_index, start_sample, end_sample).
+/// Key for the selection peak cache: (file_index, start_sample, end_sample,
+/// and the view measured, from `AudioSource::measured_view`).
 /// Using sample indices avoids floating-point comparison issues.
-type SelectionPeakKey = (usize, u64, u64);
+type SelectionPeakKey = (usize, u64, u64, ChannelView);
 
 /// LRU-style cache for recently computed selection peaks.
 /// Keeps the most recent entries so switching between selections is instant.
@@ -62,7 +63,8 @@ fn peak_db_of(peak: f32) -> Option<f64> {
 /// Start an async selection peak computation. The result is stored in the
 /// selection peak cache signal. If already cached, does nothing.
 ///
-/// The peak is of the mono mix. A streamed file's samples are loaded before
+/// The peak is of the mono mix, or for a file with more than 2 channels, of
+/// what each speaker gets for `view`. A streamed file's samples are loaded before
 /// they are read; if part of the selection can't be loaded, nothing is
 /// stored and Auto gain keeps using the first-30 s peak. A selection of the
 /// whole file takes the whole-file reading's peak once it has finished.
@@ -71,8 +73,9 @@ pub fn start_selection_peak_scan(
     file_index: usize,
     start_sample: u64,
     end_sample: u64,
+    view: ChannelView,
 ) {
-    let key: SelectionPeakKey = (file_index, start_sample, end_sample);
+    let key: SelectionPeakKey = (file_index, start_sample, end_sample, view);
 
     // Already cached, or being measured?
     if state
@@ -97,7 +100,7 @@ pub fn start_selection_peak_scan(
     if start_sample == 0 && end_sample >= total_file_samples {
         let whole = untrack(|| crate::level_pass::levels(id, sr))
             .filter(|l| l.whole_file())
-            .and_then(|l| l.mono.as_ref().map(|m| m.raw_peak()));
+            .and_then(|l| l.played_peak(view));
         if let Some(peak) = whole {
             state
                 .gain
@@ -113,8 +116,11 @@ pub fn start_selection_peak_scan(
     // For small selections of a file held in memory (< 2 chunks), compute
     // synchronously: fast enough.
     if !streaming && len <= CHUNK_SIZE * 2 {
-        let samples = source.read_region(ChannelView::MonoMix, start_sample, len);
-        let peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        let peak = source
+            .played_views(view)
+            .into_iter()
+            .flat_map(|v| source.read_region(v, start_sample, len))
+            .fold(0.0f32, |peak, s| peak.max(s.abs()));
         state
             .gain
             .selection_peak_cache()
@@ -135,7 +141,7 @@ pub fn start_selection_peak_scan(
     });
 }
 
-/// The mono-mix peak of the selection `key`, read a piece at a time. `None`
+/// The peak of the selection `key`, read a piece at a time. `None`
 /// when the file was closed or changed, the selection changed, or part of it
 /// could not be loaded.
 async fn selection_peak(
@@ -145,7 +151,8 @@ async fn selection_peak(
     total_file_samples: u64,
     source: std::sync::Arc<dyn crate::audio::source::AudioSource>,
 ) -> Option<f32> {
-    let (file_index, start_sample, end_sample) = key;
+    let (file_index, start_sample, end_sample, view) = key;
+    let views = source.played_views(view);
     let end_sample = end_sample.min(total_file_samples);
     let mut peak: f32 = 0.0;
     let mut offset = start_sample;
@@ -157,13 +164,14 @@ async fn selection_peak(
             if attempt > 0 {
                 crate::web_util::sleep_ms(200).await;
             }
-            samples = crate::audio::streaming_source::read_region_ready(
+            samples = crate::audio::streaming_source::read_views_ready(
                 source.as_ref(),
-                ChannelView::MonoMix,
+                &views,
                 offset,
                 chunk_len,
             )
-            .await;
+            .await
+            .views;
             if samples.is_some() {
                 break;
             }
@@ -175,7 +183,10 @@ async fn selection_peak(
             );
             return None;
         };
-        peak = samples.iter().map(|s| s.abs()).fold(peak, f32::max);
+        peak = samples
+            .iter()
+            .flatten()
+            .fold(peak, |peak, s| peak.max(s.abs()));
         offset += chunk_len as u64;
 
         // Yield to keep UI responsive

@@ -2,7 +2,6 @@
 //! the level in dB, rotated by dragging. Drawn by Plotly (js/surface-3d.js),
 //! which is loaded the first time the dialog opens.
 
-use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::read_region_ready;
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::surface_grid::{surface_grid, SurfaceFft, SurfaceGrid};
@@ -237,10 +236,7 @@ fn Surface3dBody(region: Selection) -> impl IntoView {
             status.try_set(Status::Failed("No recording open".into()));
             return;
         };
-        let view = match state.viewmode.channel_view().get_untracked() {
-            ChannelView::Stereo => ChannelView::MonoMix,
-            other => other,
-        };
+        let view = source.shown_view(state.viewmode.channel_view().get_untracked());
         // The main spectrogram's FFT size at its widest zoom, so the 3D view has
         // the same time and frequency resolution as the 2D view.
         let fft_mode = state.spect.fft_mode().get_untracked();

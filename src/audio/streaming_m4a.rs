@@ -15,7 +15,8 @@ use symphonia::core::formats::{FormatReader, SeekMode, SeekTo};
 use symphonia::core::units::Time;
 
 use super::streaming_source::{mix_to_mono, CachedChunk, ChunkCache, FileHandle, CHUNK_FRAMES};
-use crate::audio::source::{AudioSource, ChannelView};
+use crate::audio::channel_layout::ChannelLayout;
+use crate::audio::source::{read_mixed, view_read, AudioSource, ChannelView, ViewRead};
 
 /// Clears `decoding_in_progress` on scope exit, so an early return or error
 /// path can't leave the source locked forever.
@@ -42,6 +43,7 @@ pub struct StreamingM4aSource {
     handle: FileHandle,
     sample_rate: u32,
     channels: u32,
+    layout: Option<ChannelLayout>,
     file_size: u64,
     total_frames: u64,
     head_mono: Arc<Vec<f32>>,
@@ -85,6 +87,7 @@ impl StreamingM4aSource {
         track_id: u32,
         sample_rate: u32,
         channels: u32,
+        layout: Option<ChannelLayout>,
         total_frames: u64,
         file_size: u64,
         head_mono: Arc<Vec<f32>>,
@@ -96,6 +99,7 @@ impl StreamingM4aSource {
             handle,
             sample_rate,
             channels,
+            layout,
             file_size,
             total_frames,
             head_mono,
@@ -515,6 +519,9 @@ impl AudioSource for StreamingM4aSource {
     fn channel_count(&self) -> u32 {
         self.channels
     }
+    fn channel_layout(&self) -> Option<ChannelLayout> {
+        self.layout
+    }
     fn is_fully_loaded(&self) -> bool {
         false
     }
@@ -528,26 +535,12 @@ impl AudioSource for StreamingM4aSource {
         let buf = &mut buf[..total_len];
         let head_end = self.head_frames as u64;
 
+        let channel = match view_read(self, channel) {
+            ViewRead::Direct(view) => view,
+            ViewRead::Mixed(parts) => return read_mixed(self, &parts, start, buf),
+        };
         match channel {
-            ChannelView::Stereo | ChannelView::MonoMix => {
-                if end <= head_end {
-                    self.read_head_mono(start, buf)
-                } else if start >= head_end {
-                    self.read_cached_mono(start, buf)
-                } else {
-                    let head_part = (head_end - start) as usize;
-                    self.read_head_mono(start, &mut buf[..head_part]);
-                    self.read_cached_mono(head_end, &mut buf[head_part..]);
-                    total_len
-                }
-            }
             ChannelView::Channel(ch) => {
-                if ch >= self.channels {
-                    for s in buf.iter_mut() {
-                        *s = 0.0;
-                    }
-                    return total_len;
-                }
                 if end <= head_end {
                     self.read_head_channel(ch, start, buf)
                 } else if start >= head_end {
@@ -560,12 +553,6 @@ impl AudioSource for StreamingM4aSource {
                 }
             }
             ChannelView::Difference => {
-                if self.channels < 2 {
-                    for s in buf.iter_mut() {
-                        *s = 0.0;
-                    }
-                    return total_len;
-                }
                 let mut left = vec![0.0f32; total_len];
                 let mut right = vec![0.0f32; total_len];
                 self.read_samples(ChannelView::Channel(0), start, &mut left);
@@ -574,6 +561,18 @@ impl AudioSource for StreamingM4aSource {
                     buf[i] = left[i] - right[i];
                 }
                 total_len
+            }
+            _ => {
+                if end <= head_end {
+                    self.read_head_mono(start, buf)
+                } else if start >= head_end {
+                    self.read_cached_mono(start, buf)
+                } else {
+                    let head_part = (head_end - start) as usize;
+                    self.read_head_mono(start, &mut buf[..head_part]);
+                    self.read_cached_mono(head_end, &mut buf[head_part..]);
+                    total_len
+                }
             }
         }
     }

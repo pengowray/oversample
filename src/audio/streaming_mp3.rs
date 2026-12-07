@@ -34,7 +34,8 @@ pub async fn open_mp3(handle: &FileHandle, file_size: u64) -> Result<StreamingMp
         stream.channels() as u32,
         stream.total_frames(),
     );
-    ChunkedSource::open(stream, "MP3", rate, channels, total).await
+    let layout = stream.layout();
+    ChunkedSource::open(stream, "MP3", rate, channels, layout, total).await
 }
 
 #[cfg(test)]

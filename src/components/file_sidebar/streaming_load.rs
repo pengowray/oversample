@@ -1,3 +1,4 @@
+use crate::audio::channel_layout::ChannelLayout;
 use crate::audio::loader::{
     id3v2_tag_size, is_m4a, is_mp3, is_ogg, parse_flac_header, parse_m4a_chapters,
     parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
@@ -407,33 +408,7 @@ pub(super) async fn try_streaming_wav_handle(
     let preview = compute_preview(&audio, 256, 128, display_dc);
 
     // Check for silence/quiet in head
-    let (silence_check, cached_peak_db) = {
-        use crate::audio::source::ChannelView;
-        let scan = audio.source.read_region(
-            ChannelView::MonoMix,
-            0,
-            audio
-                .source
-                .total_samples()
-                .min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as u64)
-                as usize,
-        );
-        let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        if peak < 0.002 {
-            (Some(SilenceCheck::Silent), None)
-        } else if peak > 1e-10 {
-            let peak_db = 20.0 * (peak as f64).log10();
-            let auto_db = -3.0 - peak_db;
-            let sc = if auto_db > 30.0 {
-                Some(SilenceCheck::HighGain(auto_db))
-            } else {
-                None
-            };
-            (sc, Some(peak_db))
-        } else {
-            (None, None)
-        }
-    };
+    let (silence_check, cached_peak_db) = head_silence_check(state, &audio);
 
     // Build placeholder spectrogram metadata (tiles computed on demand)
     const HOP_SIZE: usize = 512;
@@ -674,29 +649,39 @@ pub(super) async fn try_streaming_mp3_handle(
     Ok(())
 }
 
-/// The silent or quiet-file note for a streamed file, and the peak of its
-/// first 30 s in dBFS, from the samples held in memory.
-fn head_silence_check(audio: &AudioData) -> (Option<SilenceCheck>, Option<f64>) {
+/// The silent or quiet-file note for a file just opened, and the peak of the
+/// mono mix of its first 30 s in dBFS (`None` when that is silent). A streamed
+/// file holds its first 30 s in memory.
+///
+/// The note is about the mono mix too, except for a file with more than 2
+/// channels: there it is about the channels that will be played.
+pub(super) fn head_silence_check(
+    state: AppState,
+    audio: &AudioData,
+) -> (Option<SilenceCheck>, Option<f64>) {
     use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
-    let scan = audio.source.read_region(
-        ChannelView::MonoMix,
-        0,
-        audio
-            .source
-            .total_samples()
-            .min((DEFAULT_ANALYSIS_WINDOW_SECS * audio.sample_rate as f64) as u64) as usize,
-    );
-    let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-    if peak < 0.002 {
-        (Some(SilenceCheck::Silent), None)
-    } else if peak > 1e-10 {
-        let peak_db = 20.0 * (peak as f64).log10();
-        let auto_db = -3.0 - peak_db;
-        let sc = (auto_db > 30.0).then_some(SilenceCheck::HighGain(auto_db));
-        (sc, Some(peak_db))
+    use crate::channel_choice::head_peak;
+    const SILENT_PEAK: f32 = 0.002;
+    let source = audio.source.as_ref();
+    let len = source
+        .total_samples()
+        .min((DEFAULT_ANALYSIS_WINDOW_SECS * audio.sample_rate as f64) as u64)
+        as usize;
+    let db = |peak: f32| 20.0 * (peak as f64).log10();
+    let mono = head_peak(source, ChannelView::MonoMix, len);
+    let played = if audio.channels > 2 {
+        let view = state.viewmode.channel_view().get_untracked();
+        head_peak(source, view, len)
     } else {
-        (None, None)
-    }
+        mono
+    };
+    let note = if played < SILENT_PEAK {
+        Some(SilenceCheck::Silent)
+    } else {
+        let auto_db = -3.0 - db(played);
+        (auto_db > 30.0).then_some(SilenceCheck::HighGain(auto_db))
+    };
+    (note, (mono >= SILENT_PEAK).then(|| db(mono)))
 }
 
 /// Add a streamed file whose source decodes any chunk when it is read (MP3,
@@ -724,7 +709,7 @@ async fn push_chunked_file(
     };
     let display_dc = crate::canvas::display_dc::head_offset(&audio);
     let preview = compute_preview(&audio, 256, 128, display_dc);
-    let (silence_check, cached_peak_db) = head_silence_check(&audio);
+    let (silence_check, cached_peak_db) = head_silence_check(state, &audio);
 
     let fft_size: usize = state
         .spect
@@ -878,14 +863,22 @@ pub(crate) async fn build_streaming_overview(
     // Pin to the file's stable id before any await: the index shifts if another
     // file is closed, and duplicate filenames (common in bat datasets) make a
     // name check ambiguous. Re-resolve the index from the id at each use.
-    let Some((expected_id, streamed)) = state.library.files().with_untracked(|files| {
-        files
-            .get(file_index)
-            .map(|f| (f.id, !f.audio.source.is_fully_loaded()))
+    let Some((expected_id, streamed, wide)) = state.library.files().with_untracked(|files| {
+        files.get(file_index).map(|f| {
+            (
+                f.id,
+                !f.audio.source.is_fully_loaded(),
+                f.audio.channels > 2,
+            )
+        })
     }) else {
         return;
     };
     if streamed && crate::level_pass::takes_overview(state, expected_id) {
+        return;
+    }
+    if wide && !streamed {
+        // `channel_choice` makes it for the channels chosen.
         return;
     }
 
@@ -1210,6 +1203,7 @@ pub(super) async fn try_streaming_m4a_handle(
     // what symphonia's AAC decoder actually outputs.
     let mut actual_rate: Option<u32> = None;
     let mut actual_channels: Option<usize> = None;
+    let mut layout: Option<ChannelLayout> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -1237,6 +1231,7 @@ pub(super) async fn try_streaming_m4a_handle(
                     }
                     actual_rate = Some(spec.rate());
                     actual_channels = Some(dec_ch);
+                    layout = ChannelLayout::symphonia(spec.channels());
                 }
                 let ch = actual_channels.unwrap();
                 decoded.copy_to_vec_interleaved(&mut scratch);
@@ -1310,6 +1305,7 @@ pub(super) async fn try_streaming_m4a_handle(
         track_id,
         sample_rate,
         channels as u32,
+        layout,
         total_frames,
         file_size,
         head_mono.clone(),
@@ -1347,33 +1343,7 @@ pub(super) async fn try_streaming_m4a_handle(
     let display_dc = crate::canvas::display_dc::head_offset(&audio);
     let preview = compute_preview(&audio, 256, 128, display_dc);
 
-    let (silence_check, cached_peak_db) = {
-        use crate::audio::source::ChannelView;
-        let scan = audio.source.read_region(
-            ChannelView::MonoMix,
-            0,
-            audio
-                .source
-                .total_samples()
-                .min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as u64)
-                as usize,
-        );
-        let peak = scan.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        if peak < 0.002 {
-            (Some(SilenceCheck::Silent), None)
-        } else if peak > 1e-10 {
-            let peak_db = 20.0 * (peak as f64).log10();
-            let auto_db = -3.0 - peak_db;
-            let sc = if auto_db > 30.0 {
-                Some(SilenceCheck::HighGain(auto_db))
-            } else {
-                None
-            };
-            (sc, Some(peak_db))
-        } else {
-            (None, None)
-        }
-    };
+    let (silence_check, cached_peak_db) = head_silence_check(state, &audio);
 
     const HOP_SIZE: usize = 512;
     let fft_size: usize = state

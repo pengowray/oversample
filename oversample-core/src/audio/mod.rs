@@ -1,6 +1,7 @@
 pub mod alsa_card;
 pub mod alsa_pcm;
 pub mod channel_labels;
+pub mod channel_layout;
 pub mod guano;
 pub mod guano_edit;
 pub mod live_schedule;

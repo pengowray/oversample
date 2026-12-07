@@ -193,24 +193,6 @@ impl Default for SourceLayersState {
     }
 }
 
-/// A channel view as a number, for cache keys.
-pub fn view_code(view: ChannelView) -> u32 {
-    match view {
-        ChannelView::Stereo | ChannelView::MonoMix => 0,
-        ChannelView::Difference => 1,
-        ChannelView::Channel(c) => 2 + c,
-    }
-}
-
-/// The channel view the spectrogram shows: a stereo file's spectrogram is
-/// its mono mix.
-pub fn shown_view(view: ChannelView) -> ChannelView {
-    match view {
-        ChannelView::Stereo => ChannelView::MonoMix,
-        other => other,
-    }
-}
-
 /// The file the overlay is drawn on, when it can be: a single file (no
 /// timeline), not a recording or live input, in the plain spectrogram view.
 #[derive(Clone)]
@@ -244,7 +226,7 @@ pub fn file_target(state: AppState) -> Option<Target> {
         return None;
     }
     let index = state.library.current_index().get()?;
-    let view = shown_view(state.viewmode.channel_view().get());
+    let view = state.viewmode.channel_view().get();
     state.library.files().with(|files| {
         let f = files.get(index)?;
         if f.is_recording || f.is_live_listen {
@@ -252,7 +234,7 @@ pub fn file_target(state: AppState) -> Option<Target> {
         }
         Some(Target {
             file_id: f.id,
-            view,
+            view: f.audio.source.shown_view(view),
             rate: f.audio.sample_rate,
             total: f.audio.source.total_samples(),
             source: f.audio.source.clone(),
@@ -388,7 +370,7 @@ thread_local! {
     /// stops.
     static GENERATION: Cell<u32> = const { Cell::new(0) };
     /// The RMS of each file's loudest block, by (file id, channel view).
-    static FILE_RMS: RefCell<Vec<((u64, u32), f32)>> = const { RefCell::new(Vec::new()) };
+    static FILE_RMS: RefCell<Vec<((u64, ChannelView), f32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// True when the page is served from this computer over http, the only
@@ -1037,7 +1019,7 @@ const RMS_BLOCK_SAMPLES: u64 = 32_768;
 /// through it for a long one.
 async fn loudest_rms(t: &Target) -> f32 {
     use crate::audio::streaming_source::read_region_ready;
-    let key = (t.file_id, view_code(t.view));
+    let key = (t.file_id, t.view);
     if let Some(v) = FILE_RMS.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|e| e.1)) {
         return v;
     }

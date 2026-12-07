@@ -37,7 +37,8 @@ pub async fn open_ogg(handle: &FileHandle, file_size: u64) -> Result<StreamingOg
         stream.channels() as u32,
         stream.total_frames(),
     );
-    ChunkedSource::open(stream, "Ogg", rate, channels, total).await
+    let layout = stream.layout();
+    ChunkedSource::open(stream, "Ogg", rate, channels, layout, total).await
 }
 
 #[cfg(test)]

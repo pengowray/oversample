@@ -2452,6 +2452,11 @@ fn schedule_chroma_tile_fft(state: AppState, file_idx: usize, tile_idx: usize, k
                 CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
                 return;
             };
+            if state.viewmode.channel_view().get_untracked() != cv {
+                // Other channels were chosen during the read, which cleared
+                // the cache and the request.
+                return;
+            }
             let cols = frames.columns(&samples, audio.sample_rate, 0, TILE_COLS);
             if cols.is_empty() {
                 CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
@@ -2609,6 +2614,12 @@ fn schedule_chroma_tile_resonator(
         display_dc::subtract_dc(&mut samples, dc);
 
         yield_to_browser().await;
+
+        if state.viewmode.channel_view().get_untracked() != cv {
+            // Other channels were chosen during the read, which cleared the
+            // cache and the request.
+            return;
+        }
 
         let chromas = compute_chroma_columns_resonators(
             &samples,

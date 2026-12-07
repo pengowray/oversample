@@ -4105,7 +4105,13 @@ impl AppState {
             {
                 return None;
             }
-            Some((f.id, f.audio.samples.clone(), f.loading_id.is_some()))
+            // The mono mix, or the channels chosen of a file with more than 2
+            // (`channel_choice` has this measured again for another choice).
+            let view = f
+                .audio
+                .source
+                .measured_view(self.viewmode.channel_view().get_untracked());
+            Some((f.id, f.audio.samples_of(view), f.loading_id.is_some()))
         });
         let Some((id, samples, loading)) = job else {
             return;
@@ -4790,8 +4796,9 @@ impl AppState {
             return 0.0;
         };
 
+        let first_30s_db = crate::channel_choice::first_30s_peak_db(self, file);
         let peak_db = match self.gain.peak_source().get() {
-            PeakSource::First30s => file.cached_peak_db,
+            PeakSource::First30s => first_30s_db,
             // The first-30 s peak until the whole file has been read
             // (`level_pass`). When the whole-file peak arrives while playing,
             // a lower gain is applied to the playing stream smoothly, and a
@@ -4803,17 +4810,14 @@ impl AppState {
                         return held_db;
                     }
                 }
-                file.cached_full_peak_db.or(file.cached_peak_db)
+                crate::channel_choice::whole_file_peak_db(self, file).or(first_30s_db)
             }
             PeakSource::Selection => self
                 .lookup_selection_peak(file_index, file)
-                .or(file.cached_peak_db),
+                .or(first_30s_db),
             // Until the processed peak is measured (and while playing, when
             // no scan starts), use the raw first-30 s peak.
-            PeakSource::Processed => self
-                .lookup_processed_peak(file)
-                .flatten()
-                .or(file.cached_peak_db),
+            PeakSource::Processed => self.lookup_processed_peak(file).flatten().or(first_30s_db),
         };
         let Some(peak_db) = peak_db else { return 0.0 };
         // Cap at +60 dB to avoid extreme amplification of very quiet recordings
@@ -4905,7 +4909,11 @@ impl AppState {
             return None;
         }
 
-        let key = (file_index, start_sample, end_sample);
+        let view = file
+            .audio
+            .source
+            .measured_view(self.viewmode.channel_view().get());
+        let key = (file_index, start_sample, end_sample, view);
 
         // Check cache (reactive read so we re-run when cache updates)
         if let Some(&peak_db) = self.gain.selection_peak_cache().get().get(&key) {
@@ -4918,7 +4926,13 @@ impl AppState {
         }
 
         // Not cached — kick off async scan
-        crate::audio::peak::start_selection_peak_scan(*self, file_index, start_sample, end_sample);
+        crate::audio::peak::start_selection_peak_scan(
+            *self,
+            file_index,
+            start_sample,
+            end_sample,
+            view,
+        );
 
         // Return None for now; will re-run when cache is updated
         None
@@ -5313,7 +5327,12 @@ impl AppState {
         self.library.files().with_untracked(|files| {
             files
                 .get(idx)
-                .and_then(|f| f.cached_full_peak_db.or(f.cached_peak_db))
+                .and_then(|f| {
+                    untrack(|| {
+                        crate::channel_choice::whole_file_peak_db(self, f)
+                            .or_else(|| crate::channel_choice::first_30s_peak_db(self, f))
+                    })
+                })
                 .map_or(0.0, |db| 10f64.powf(db / 20.0) as f32)
         })
     }

@@ -2,7 +2,7 @@ use crate::annotations::{
     now_iso8601, Annotation, AnnotationId, AnnotationKind, AnnotationSet, Group, Region,
 };
 use crate::audio::playback::effective_selection;
-use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
+use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
 use crate::dsp::psd::{self, PsdResult};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -1064,6 +1064,7 @@ fn start_psd_compute(
     };
 
     let source = file.audio.source.clone();
+    let view = source.measured_view(state.viewmode.channel_view().get_untracked());
     let live = move || compute_gen.try_get_untracked() == Some(generation);
 
     spawn_local(async move {
@@ -1071,7 +1072,7 @@ fn start_psd_compute(
         // can't be loaded, the spectrum is of the part before it.
         let Some(samples) = crate::audio::piece_read::read_views_in_pieces(
             source.as_ref(),
-            &[ChannelView::MonoMix],
+            &[view],
             start_sample as u64,
             end_sample.saturating_sub(start_sample),
             live,

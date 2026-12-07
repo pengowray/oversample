@@ -128,14 +128,16 @@ fn check_both_paths(name: &str, bytes: &[u8], e: &Expect) -> Vec<f32> {
     assert_eq!(Some(h.data_size), audio.metadata.data_size, "{name}");
 
     let streamed = decode_segments(bytes, &h);
-    let in_memory: Vec<f32> = match &audio
-        .source
-        .as_any()
-        .downcast_ref::<oversample_core::audio::source::InMemorySource>(
-    ) {
-        Some(src) => src.raw_samples.as_deref().unwrap_or(&src.samples).clone(),
-        None => panic!("{name}: expected an in-memory source"),
-    };
+    assert!(audio.source.is_fully_loaded(), "{name}: in memory");
+    let channels: Vec<Vec<f32>> = (0..audio.channels)
+        .map(|c| {
+            let view = oversample_core::audio::source::ChannelView::Channel(c);
+            audio.source.read_region(view, 0, e.frames as usize)
+        })
+        .collect();
+    let in_memory: Vec<f32> = (0..e.frames as usize)
+        .flat_map(|frame| channels.iter().map(move |c| c[frame]))
+        .collect();
     assert_eq!(
         streamed, in_memory,
         "{name}: streamed and in-memory samples differ"

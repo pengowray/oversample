@@ -46,15 +46,6 @@ impl DcTarget {
     }
 }
 
-/// `Stereo` displays the mono mix, so it shares the mono mix's offset.
-fn view_key(view: ChannelView) -> (u8, u32) {
-    match view {
-        ChannelView::Stereo | ChannelView::MonoMix => (0, 0),
-        ChannelView::Channel(ch) => (1, ch),
-        ChannelView::Difference => (2, 0),
-    }
-}
-
 enum Entry {
     /// One read is measuring it; others wait.
     Measuring,
@@ -62,9 +53,11 @@ enum Entry {
 }
 
 thread_local! {
-    /// Keyed by (file id, view). File ids are never reused, so entries need
+    /// Keyed by (file id, view as `AudioSource::shown_view` gives it): a
+    /// stereo file's Stereo view displays the mono mix, so it shares the mono
+    /// mix's offset. File ids are never reused, so entries need
     /// no clearing when files close.
-    static OFFSETS: RefCell<HashMap<(u64, (u8, u32)), Entry>> = RefCell::new(HashMap::new());
+    static OFFSETS: RefCell<HashMap<(u64, ChannelView), Entry>> = RefCell::new(HashMap::new());
 }
 
 /// The offset of the head of `audio`'s mono mix, measured on the spot for the
@@ -79,7 +72,7 @@ pub fn head_offset(audio: &AudioData) -> f32 {
 pub fn seed_mono(file_id: u64, dc: f32) {
     OFFSETS.with(|m| {
         m.borrow_mut()
-            .insert((file_id, view_key(ChannelView::MonoMix)), Entry::Known(dc))
+            .insert((file_id, ChannelView::MonoMix), Entry::Known(dc))
     });
 }
 
@@ -92,23 +85,22 @@ pub fn reseed_mono(file_id: u64, dc: f32) {
 }
 
 /// The offset if it is known now, without measuring: 0 for files that keep
-/// theirs, `None` while it is unmeasured.
+/// theirs, `None` while it is unmeasured. `view` is as
+/// `AudioSource::shown_view` gives it.
 pub fn known_offset(target: DcTarget, view: ChannelView) -> Option<f32> {
     if !target.removes_offset {
         return Some(0.0);
     }
-    OFFSETS.with(
-        |m| match m.borrow().get(&(target.file_id, view_key(view))) {
-            Some(Entry::Known(dc)) => Some(*dc),
-            _ => None,
-        },
-    )
+    OFFSETS.with(|m| match m.borrow().get(&(target.file_id, view)) {
+        Some(Entry::Known(dc)) => Some(*dc),
+        _ => None,
+    })
 }
 
 /// Clears a `Measuring` entry if the measuring read is dropped before it
 /// finishes, so the reads waiting on it measure for themselves.
 struct MeasuringGuard {
-    key: (u64, (u8, u32)),
+    key: (u64, ChannelView),
     done: bool,
 }
 
@@ -132,7 +124,8 @@ pub async fn offset(target: DcTarget, source: &dyn AudioSource, view: ChannelVie
     if !target.removes_offset {
         return Some(0.0);
     }
-    let key = (target.file_id, view_key(view));
+    let view = source.shown_view(view);
+    let key = (target.file_id, view);
     loop {
         let state = OFFSETS.with(|m| match m.borrow().get(&key) {
             Some(Entry::Known(dc)) => Some(Some(*dc)),
@@ -161,26 +154,5 @@ pub async fn offset(target: DcTarget, source: &dyn AudioSource, view: ChannelVie
             OFFSETS.with(|m| m.borrow_mut().remove(&key));
             None
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stereo_shares_the_mono_offset() {
-        assert_eq!(
-            view_key(ChannelView::Stereo),
-            view_key(ChannelView::MonoMix)
-        );
-        assert_ne!(
-            view_key(ChannelView::Channel(0)),
-            view_key(ChannelView::Channel(1))
-        );
-        assert_ne!(
-            view_key(ChannelView::Channel(0)),
-            view_key(ChannelView::MonoMix)
-        );
     }
 }

@@ -24,7 +24,8 @@ use crate::audio::loader::WavHeader;
 pub use super::streaming_flac::StreamingFlacSource;
 pub use super::streaming_m4a::StreamingM4aSource;
 use super::streaming_packets::PacketSource;
-use crate::audio::source::{AudioSource, ChannelView};
+use crate::audio::channel_layout::ChannelLayout;
+use crate::audio::source::{read_mixed, view_read, AudioSource, ChannelView, ViewRead};
 
 /// Number of per-channel frames per cache chunk (~256K frames).
 /// At 384 kHz stereo 32-bit float, one chunk ≈ 2 MB raw + 1 MB mono = 3 MB.
@@ -41,6 +42,7 @@ struct WavFormatInfo {
     encoding: crate::audio::wav::SampleEncoding,
     data_offset: u64,
     bytes_per_frame: u32,
+    layout: Option<ChannelLayout>,
 }
 
 /// A single cached chunk of decoded audio.
@@ -384,6 +386,7 @@ impl StreamingWavSource {
                 encoding: header.encoding,
                 data_offset: header.data_offset,
                 bytes_per_frame: header.block_align as u32,
+                layout: ChannelLayout::wav(header),
             },
             total_frames: header.total_frames,
             head_mono,
@@ -630,6 +633,10 @@ impl AudioSource for StreamingWavSource {
         self.info.channels
     }
 
+    fn channel_layout(&self) -> Option<ChannelLayout> {
+        self.info.layout
+    }
+
     fn is_fully_loaded(&self) -> bool {
         false
     }
@@ -644,29 +651,12 @@ impl AudioSource for StreamingWavSource {
 
         let head_end = self.head_frames as u64;
 
+        let channel = match view_read(self, channel) {
+            ViewRead::Direct(view) => view,
+            ViewRead::Mixed(parts) => return read_mixed(self, &parts, start, buf),
+        };
         match channel {
-            ChannelView::Stereo | ChannelView::MonoMix => {
-                if end <= head_end {
-                    // Entirely within head
-                    self.read_head_mono(start, buf)
-                } else if start >= head_end {
-                    // Entirely in cache region
-                    self.read_cached_mono(start, buf)
-                } else {
-                    // Spans head and cache
-                    let head_part = (head_end - start) as usize;
-                    self.read_head_mono(start, &mut buf[..head_part]);
-                    self.read_cached_mono(head_end, &mut buf[head_part..]);
-                    total_len
-                }
-            }
             ChannelView::Channel(ch) => {
-                if ch >= self.info.channels {
-                    for s in buf.iter_mut() {
-                        *s = 0.0;
-                    }
-                    return total_len;
-                }
                 if end <= head_end {
                     self.read_head_channel(ch, start, buf)
                 } else if start >= head_end {
@@ -679,12 +669,6 @@ impl AudioSource for StreamingWavSource {
                 }
             }
             ChannelView::Difference => {
-                if self.info.channels < 2 {
-                    for s in buf.iter_mut() {
-                        *s = 0.0;
-                    }
-                    return total_len;
-                }
                 // Read L and R separately, compute difference.
                 // RE-ENTRANCY INVARIANT: read_samples recurses here. This is only
                 // sound because every `self.cache.borrow_mut()` inside the channel
@@ -701,6 +685,21 @@ impl AudioSource for StreamingWavSource {
                     buf[i] = left[i] - right[i];
                 }
                 total_len
+            }
+            _ => {
+                if end <= head_end {
+                    // Entirely within head
+                    self.read_head_mono(start, buf)
+                } else if start >= head_end {
+                    // Entirely in cache region
+                    self.read_cached_mono(start, buf)
+                } else {
+                    // Spans head and cache
+                    let head_part = (head_end - start) as usize;
+                    self.read_head_mono(start, &mut buf[..head_part]);
+                    self.read_cached_mono(head_end, &mut buf[head_part..]);
+                    total_len
+                }
             }
         }
     }

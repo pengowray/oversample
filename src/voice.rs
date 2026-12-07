@@ -227,25 +227,19 @@ pub fn cap_secs(rate: u32, params: &VoiceParams) -> f64 {
     MAX_SECS.min(by_samples).min(by_frames)
 }
 
-/// The view the measurement reads: the mono mix for "Stereo", whose display
-/// is the mono mix too.
-fn measured_view(view: ChannelView) -> ChannelView {
-    match view {
-        ChannelView::Stereo => ChannelView::MonoMix,
-        other => other,
-    }
-}
-
 /// The current file when Voice can measure it: not in a timeline and not a
-/// file being recorded or listened to. (id, rate).
-fn current_file(state: AppState) -> Option<(u64, u32)> {
+/// file being recorded or listened to. (id, rate, the view it is displayed
+/// in, which is the one measured).
+fn current_file(state: AppState) -> Option<(u64, u32, ChannelView)> {
     if state.timeline.active().get().is_some() {
         return None;
     }
     let index = state.library.current_index().get()?;
+    let view = state.viewmode.channel_view().get();
     state.library.files().with(|files| {
         let f = files.get(index)?;
-        (!f.is_recording && !f.is_live_listen).then_some((f.id, f.audio.sample_rate))
+        (!f.is_recording && !f.is_live_listen)
+            .then(|| (f.id, f.audio.sample_rate, f.audio.source.shown_view(view)))
     })
 }
 
@@ -255,7 +249,7 @@ pub fn install(state: AppState) {
 
     // A different file clears the result, so the marks of one file are never
     // drawn over another.
-    let file_id = Memo::new(move |_| file.get().map(|(id, _)| id));
+    let file_id = Memo::new(move |_| file.get().map(|(id, ..)| id));
     Effect::new(move |prev: Option<Option<u64>>| {
         let id = file_id.get();
         if prev.is_some_and(|p| p != id) {
@@ -294,11 +288,10 @@ pub fn install(state: AppState) {
             stop(state.voice.progress().get_untracked().is_some());
             return;
         }
-        let Some((file_id, rate)) = file.get() else {
+        let Some((file_id, rate, view)) = file.get() else {
             stop(state.voice.progress().get_untracked().is_some());
             return;
         };
-        let view = measured_view(state.viewmode.channel_view().get());
         let ceiling = state.voice.ceiling().get();
         let (kind, start_s, end_s) = match selection.get() {
             Some((a, b)) => (StretchKind::Selection, a, b),

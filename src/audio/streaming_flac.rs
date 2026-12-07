@@ -20,6 +20,7 @@ use claxon::frame::{Block, FrameReader};
 
 use super::streaming_chunks::{ChunkDecoder, ChunkedSource};
 use super::streaming_source::FileHandle;
+use crate::audio::channel_layout::{channel_mask_comment, ChannelLayout};
 
 /// A streamed FLAC file.
 pub type StreamingFlacSource = ChunkedSource<FlacFrames>;
@@ -53,10 +54,12 @@ pub struct FlacInfo {
     /// SEEKTABLE points: first sample of a frame, and its byte offset from
     /// `audio_start`.
     pub seek_points: Vec<(u64, u64)>,
+    /// The channel mask in the file's tags.
+    pub channel_mask: Option<u32>,
 }
 
 /// Read the metadata blocks of the FLAC file behind `handle`. Only
-/// STREAMINFO and SEEKTABLE are read; other blocks (pictures, tags) are
+/// STREAMINFO, SEEKTABLE and the tags are read; other blocks (pictures) are
 /// skipped without reading them.
 pub async fn read_flac_info(handle: &FileHandle, file_size: u64) -> Result<FlacInfo, String> {
     let head = handle.read_range(0, (64u64 << 10).min(file_size)).await?;
@@ -65,6 +68,7 @@ pub async fn read_flac_info(handle: &FileHandle, file_size: u64) -> Result<FlacI
     }
     let mut info: Option<FlacInfo> = None;
     let mut seek_points = Vec::new();
+    let mut channel_mask = None;
     let mut pos = 4u64;
     loop {
         let header = metadata_bytes(handle, &head, pos, 4, file_size).await?;
@@ -89,6 +93,7 @@ pub async fn read_flac_info(handle: &FileHandle, file_size: u64) -> Result<FlacI
                     max_frame_bytes: si.max_frame_size.unwrap_or(0),
                     audio_start: 0,
                     seek_points: Vec::new(),
+                    channel_mask: None,
                 });
             }
             3 => {
@@ -101,6 +106,11 @@ pub async fn read_flac_info(handle: &FileHandle, file_size: u64) -> Result<FlacI
                         seek_points.push((sample, offset));
                     }
                 }
+            }
+            // Only a file with more than 2 channels uses its channel mask.
+            4 if info.as_ref().is_some_and(|i| i.channels > 2) => {
+                let bytes = metadata_bytes(handle, &head, body, u64::from(len), file_size).await?;
+                channel_mask = channel_mask_comment(&bytes);
             }
             127 => return Err("FLAC: invalid metadata block".into()),
             _ => {}
@@ -119,6 +129,7 @@ pub async fn read_flac_info(handle: &FileHandle, file_size: u64) -> Result<FlacI
     }
     info.audio_start = pos;
     info.seek_points = seek_points;
+    info.channel_mask = channel_mask;
     Ok(info)
 }
 
@@ -565,7 +576,8 @@ pub async fn open_flac(
     let frames = FlacFrames::new(handle.clone(), file_size, info.clone()).await?;
     let total = frames.total_frames();
     let (rate, channels) = (info.sample_rate, info.channels);
-    let source = ChunkedSource::open(frames, "FLAC", rate, channels, total).await?;
+    let layout = ChannelLayout::flac(channels, info.channel_mask);
+    let source = ChunkedSource::open(frames, "FLAC", rate, channels, layout, total).await?;
     Ok((source, info))
 }
 

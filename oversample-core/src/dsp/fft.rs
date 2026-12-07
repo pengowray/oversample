@@ -1,3 +1,4 @@
+use crate::audio::source::ChannelView;
 use crate::canvas::colors::{dbfs_to_greyscale, magnitude_to_db};
 use crate::dsp::depth_range::max_display_range_db;
 use crate::dsp::spectrum_level::{
@@ -726,6 +727,18 @@ pub fn compute_preview(
     target_height: u32,
     dc: f32,
 ) -> PreviewImage {
+    compute_view_preview(audio, ChannelView::MonoMix, target_width, target_height, dc)
+}
+
+/// [`compute_preview`] of one channel view. `view` is as `shown_view` gives
+/// it, and `dc` is its offset.
+pub fn compute_view_preview(
+    audio: &AudioData,
+    view: ChannelView,
+    target_width: u32,
+    target_height: u32,
+    dc: f32,
+) -> PreviewImage {
     // For streaming files, only the head samples are in memory — don't try to
     // read the entire multi-GB file. audio.samples contains the loaded portion.
     let total = if audio.source.is_fully_loaded() {
@@ -750,7 +763,11 @@ pub fn compute_preview(
     let mut frames = Vec::new();
     let mut pos = 0;
     while pos + fft_size <= samples.len() {
-        frames.extend_from_slice(&samples[pos..pos + fft_size]);
+        if view == ChannelView::MonoMix {
+            frames.extend_from_slice(&samples[pos..pos + fft_size]);
+        } else {
+            frames.extend(audio.source.read_region(view, pos as u64, fft_size));
+        }
         pos += hop;
     }
     super::dc_offset::subtract_dc(&mut frames, dc);

@@ -10,11 +10,13 @@ use std::cell::RefCell;
 /// channel view: 0 for live and in-app recordings, `None` until measured.
 fn current_display_offset(state: &AppState) -> Option<f32> {
     let idx = state.library.current_index().get_untracked()?;
-    let target = state
-        .library
-        .files()
-        .with_untracked(|files| files.get(idx).map(DcTarget::of))?;
-    display_dc::known_offset(target, state.viewmode.channel_view().get_untracked())
+    let view = state.viewmode.channel_view().get_untracked();
+    let (target, view) = state.library.files().with_untracked(|files| {
+        files
+            .get(idx)
+            .map(|f| (DcTarget::of(f), f.audio.source.shown_view(view)))
+    })?;
+    display_dc::known_offset(target, view)
 }
 
 /// Maps a frequency of the picture to the recording's frequency drawn there.

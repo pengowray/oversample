@@ -17,7 +17,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::streaming_source::{mix_to_mono, CachedChunk, ChunkCache, CHUNK_FRAMES};
-use crate::audio::source::{AudioSource, ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
+use crate::audio::channel_layout::ChannelLayout;
+use crate::audio::source::{
+    read_mixed, view_read, AudioSource, ChannelView, ViewRead, DEFAULT_ANALYSIS_WINDOW_SECS,
+};
 
 /// Decodes any span of frames of one file.
 #[allow(async_fn_in_trait)] // only used single-threaded, with spawn_local
@@ -54,6 +57,7 @@ pub struct ChunkedSource<D> {
     label: &'static str,
     sample_rate: u32,
     channels: u32,
+    layout: Option<ChannelLayout>,
     total_frames: u64,
     head_mono: Arc<Vec<f32>>,
     head_raw: Option<Arc<Vec<f32>>>,
@@ -87,12 +91,14 @@ impl<D> std::fmt::Debug for ChunkedSource<D> {
 
 impl<D: ChunkDecoder> ChunkedSource<D> {
     /// Decode the first 30 s of the file (or all of it, if shorter) into
-    /// memory and make the source. `total_frames` is the file's exact length.
+    /// memory and make the source. `total_frames` is the file's exact length,
+    /// and `layout` is for files with more than 2 channels.
     pub(crate) async fn open(
         decoder: D,
         label: &'static str,
         sample_rate: u32,
         channels: u32,
+        layout: Option<ChannelLayout>,
         total_frames: u64,
     ) -> Result<Self, String> {
         let ch = channels.max(1) as usize;
@@ -117,6 +123,7 @@ impl<D: ChunkDecoder> ChunkedSource<D> {
             label,
             sample_rate,
             channels: ch as u32,
+            layout,
             total_frames,
             head_mono: Arc::new(head_mono),
             head_raw: head_raw.map(Arc::new),
@@ -336,6 +343,10 @@ impl<D: 'static> AudioSource for ChunkedSource<D> {
         self.channels
     }
 
+    fn channel_layout(&self) -> Option<ChannelLayout> {
+        self.layout
+    }
+
     fn is_fully_loaded(&self) -> bool {
         false
     }
@@ -347,18 +358,13 @@ impl<D: 'static> AudioSource for ChunkedSource<D> {
         }
         let total_len = (end - start) as usize;
         let buf = &mut buf[..total_len];
+        let channel = match view_read(self, channel) {
+            ViewRead::Direct(view) => view,
+            ViewRead::Mixed(parts) => return read_mixed(self, &parts, start, buf),
+        };
         match channel {
-            ChannelView::Stereo | ChannelView::MonoMix => self.read_view(None, start, buf),
-            ChannelView::Channel(ch) if ch >= self.channels => {
-                buf.fill(0.0);
-                total_len
-            }
             ChannelView::Channel(ch) => self.read_view(Some(ch), start, buf),
             ChannelView::Difference => {
-                if self.channels < 2 {
-                    buf.fill(0.0);
-                    return total_len;
-                }
                 // Each read below releases its cache borrow before returning,
                 // so these calls do not overlap a borrow.
                 let mut left = vec![0.0f32; total_len];
@@ -370,6 +376,7 @@ impl<D: 'static> AudioSource for ChunkedSource<D> {
                 }
                 total_len
             }
+            _ => self.read_view(None, start, buf),
         }
     }
 
