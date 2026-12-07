@@ -27,6 +27,7 @@ test.use({
 
 type Snap = {
   zoom: number;
+  currentFile?: string | null;
   minFreq: number | null;
   maxFreq: number | null;
   scrollOffset: number;
@@ -206,4 +207,48 @@ test.describe("live listening", () => {
     await page.waitForTimeout(800);
     expect((await snapshot(page)).following, "must stay parked within the grace window").toBe(false);
   });
+});
+
+test("the live view keeps running when a recording stops while listening", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
+
+  // Record first, then turn on Listen during the recording.
+  const record = page.locator('button[title="Record"]').first();
+  const listen = page.locator('button[title="Toggle live listening (L)"]').first();
+  await record.click();
+  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+  await expect
+    .poll(async () => {
+      if (await confirm.isVisible()) await confirm.click().catch(() => {});
+      return (await snapshot(page)).recording;
+    })
+    .toBe(true);
+  await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(1);
+  await listen.click();
+  await expect.poll(async () => (await snapshot(page)).listening).toBe(true);
+
+  await record.click();
+  await expect.poll(async () => (await snapshot(page)).recording).toBe(false);
+
+  // The finished recording is processed within this time.
+  await page.waitForTimeout(3000);
+  const a = await snapshot(page);
+  expect(a.listening).toBe(true);
+  expect(a.liveActive).toBe(true);
+  await page.waitForTimeout(1000);
+  const b = await snapshot(page);
+  expect(b.liveTotalTime).toBeGreaterThan(a.liveTotalTime + 0.5);
+  expect(b.following).toBe(true);
+  // The view follows the newest sound, and the zoom is still the live one.
+  expect(b.zoom).toBeCloseTo(a.zoom, 5);
+  expect(Math.abs(b.scrollOffset - b.recordingTargetScroll)).toBeLessThan(0.5);
+
+  // The recording is in the file list, and opens after listening.
+  await listen.click();
+  await expect.poll(async () => (await snapshot(page)).liveActive).toBe(false);
+  await page.locator(".file-item", { hasText: "batcap_" }).first().click();
+  await expect.poll(async () => (await snapshot(page)).currentFile).toContain("batcap_");
 });

@@ -1969,6 +1969,7 @@ pub(crate) fn finalize_recording(params: FinalizeParams, state: AppState) {
             .files()
             .with_untracked(|f| f.get(i).map(|f| f.id))
     });
+    let live_gen = state.mic.processing_gen().get_untracked();
     // A recording kept in memory is not written now: the heading shows it as
     // unsaved, with a Save or Download button.
     if !kept_in_memory(&state, native.as_ref(), &saved_path) {
@@ -1987,10 +1988,32 @@ pub(crate) fn finalize_recording(params: FinalizeParams, state: AppState) {
             webusb,
             live_idx,
             live_id,
+            live_gen,
             state,
         )
         .await;
     });
+}
+
+/// Fit the view to a finished recording, if it is the file on screen. After a
+/// recording stops while listening, the new listening session is on screen
+/// instead, and the view follows its newest sound.
+fn fit_view_to_recording(
+    state: &AppState,
+    file_index: usize,
+    time_resolution: f64,
+    duration_secs: f64,
+) {
+    if state.library.current_index().get_untracked() != Some(file_index) {
+        return;
+    }
+    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
+    state.view.zoom_level().set(crate::viewport::fit_zoom(
+        canvas_w,
+        time_resolution,
+        duration_secs,
+    ));
+    state.view.scroll_offset().set(0.0);
 }
 
 /// Heavy tail of `finalize_recording`: WAV encode + preview + file update +
@@ -2008,6 +2031,7 @@ async fn finalize_in_memory_recording(
     webusb: Option<WebUsbRecordingMeta>,
     live_idx: Option<usize>,
     live_id: Option<u64>,
+    live_gen: u32,
     state: AppState,
 ) {
     use crate::canvas::live_waterfall;
@@ -2130,7 +2154,10 @@ async fn finalize_in_memory_recording(
         sample_rate,
     );
 
-    live_waterfall::clear();
+    // A live session started since Stop has its own waterfall.
+    if state.mic.processing_gen().get_untracked() == live_gen {
+        live_waterfall::clear();
+    }
 
     // Wire up the file handle to the on-disk file so identity hashing (and any
     // later re-open) read from disk. A real path → TauriPath; an Android shared
@@ -2200,14 +2227,12 @@ async fn finalize_in_memory_recording(
         state.mic.preroll_samples().set(0);
     }
 
-    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let final_time_res = 512.0 / sample_rate as f64;
-    state.view.zoom_level().set(crate::viewport::fit_zoom(
-        canvas_w,
-        final_time_res,
+    fit_view_to_recording(
+        &state,
+        file_index,
+        512.0 / sample_rate as f64,
         duration_secs,
-    ));
-    state.view.scroll_offset().set(0.0);
+    );
 
     spawn_spectrogram_computation(audio_for_stft, name_check, file_index, state);
 }
@@ -2366,14 +2391,12 @@ async fn finalize_streaming_tauri_recording(
         }
     });
 
-    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let final_time_res = HOP_SIZE as f64 / header.sample_rate as f64;
-    state.view.zoom_level().set(crate::viewport::fit_zoom(
-        canvas_w,
-        final_time_res,
+    fit_view_to_recording(
+        &state,
+        file_index,
+        HOP_SIZE as f64 / header.sample_rate as f64,
         duration_secs,
-    ));
-    state.view.scroll_offset().set(0.0);
+    );
 
     // Place the "Recording start" cue marker at the pre-roll boundary. The native
     // side seeded the pre-roll from its listening ring (and recorded the duration

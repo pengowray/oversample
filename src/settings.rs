@@ -48,6 +48,9 @@ pub mod keys {
     pub const MIC_BIT_DEPTHS: &str = "oversample_mic_bit_depths";
     /// JSON map of mic device name -> manual bit-depth override (Auto if absent).
     pub const MIC_BIT_DEPTH_OVERRIDES: &str = "oversample_mic_bit_depth_overrides";
+    /// "true" in a browser where `?batmic=on` was used: the app then offers
+    /// the Batchi Bat Mic over WebUSB (see `audio::webusb_mic`).
+    pub const BAT_MIC_SHOWN: &str = "oversample_bat_mic_shown";
     /// The mic panel's Channels setting: "mono" or "stereo".
     pub const MIC_CHANNEL_MODE: &str = "oversample_mic_channel_mode";
     /// JSON map of mic device name -> the channels to record from it, for

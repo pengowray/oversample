@@ -16,6 +16,10 @@
 //! WebUSB exists in Chrome, Edge and other Chromium browsers, on HTTPS and
 //! localhost. [`supported`] is false elsewhere and in the Tauri apps, and the
 //! app then shows nothing of this mic.
+//!
+//! The app shows nothing of this mic by default. Opening the app with
+//! `?batmic=on` in the address shows it in that browser from then on, and
+//! `?batmic=off` hides it again (see [`turned_on`]).
 
 use crate::audio::mic_backend::{
     cleanup_webusb_state, process_webusb_chunk, setup_het_context, store_lost_web_audio,
@@ -147,10 +151,33 @@ fn navigator_usb() -> Option<web_sys::EventTarget> {
     usb.is_object().then(|| usb.unchecked_into())
 }
 
-/// Whether this browser can read the mic. False in the Tauri apps, which read
-/// USB mics themselves (Windows's WebView2 has WebUSB too).
+/// Whether the app offers the mic: it is turned on in this browser, and the
+/// browser can read it. False in the Tauri apps, which read USB mics
+/// themselves (Windows's WebView2 has WebUSB too).
 pub fn supported(state: &AppState) -> bool {
-    !state.is_tauri && navigator_usb().is_some()
+    !state.is_tauri && navigator_usb().is_some() && turned_on()
+}
+
+/// Whether `?batmic=on` was used in this browser. The choice is stored, so
+/// later visits do not need it in the address.
+fn turned_on() -> bool {
+    use crate::settings;
+    let address = web_sys::window().and_then(|w| w.location().search().ok());
+    if let Some(on) = address.as_deref().and_then(address_choice) {
+        settings::set_bool(settings::keys::BAT_MIC_SHOWN, on);
+        return on;
+    }
+    settings::get_bool(settings::keys::BAT_MIC_SHOWN, false)
+}
+
+/// The `batmic` value in an address's query string: "on" or "off".
+fn address_choice(search: &str) -> Option<bool> {
+    let query = search.strip_prefix('?').unwrap_or(search);
+    query.split('&').find_map(|part| match part {
+        "batmic=on" => Some(true),
+        "batmic=off" => Some(false),
+        _ => None,
+    })
 }
 
 async fn client() -> Result<Client, JsValue> {
@@ -331,7 +358,7 @@ pub fn deselect(state: &AppState) {
 // ── At start-up ─────────────────────────────────────────────────────────
 
 /// Select the mic when it is plugged in and this site may already use it, and
-/// keep the screen on while it records. Does nothing without WebUSB.
+/// keep the screen on while it records. Does nothing unless [`supported`].
 pub fn install(state: AppState) {
     if !supported(&state) {
         return;
@@ -724,5 +751,19 @@ fn unplugged(state: &AppState) {
         state.mic.selected_device().set(None);
         state.mic.device_info().set(None);
         state.mic.hardware_rates().set(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address_choice;
+
+    #[test]
+    fn the_address_turns_the_mic_on_or_off() {
+        assert_eq!(address_choice("?batmic=on"), Some(true));
+        assert_eq!(address_choice("?pc=rec&batmic=off"), Some(false));
+        assert_eq!(address_choice(""), None);
+        assert_eq!(address_choice("?batmic=onward"), None);
+        assert_eq!(address_choice("?notbatmic=on"), None);
     }
 }

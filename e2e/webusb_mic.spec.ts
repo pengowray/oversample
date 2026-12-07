@@ -266,8 +266,9 @@ async function openApp(page: Page, setup: Setup = {}) {
   await load(page);
 }
 
-async function load(page: Page) {
-  await page.goto("/");
+// The app shows the mic only where it was turned on with ?batmic=on.
+async function load(page: Page, address = "/?batmic=on") {
+  await page.goto(address);
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function", undefined, { timeout: 15_000 });
   // At phone width the file sidebar covers the page: close it.
@@ -567,6 +568,26 @@ test("choosing Browser in the mic menu closes the USB mic and listens with the b
 });
 
 // ── Browsers and apps without it ────────────────────────────────────────
+
+test("the mic is hidden until ?batmic=on, which is remembered", async ({ page }) => {
+  await page.addInitScript(installFakeMic, { calls: CALLS, setup: {}, sampleAtText: sampleAt.toString() });
+  const open = async (address: string) => {
+    await load(page, address);
+    await openChooser(page);
+  };
+  await open("/");
+  await expect(page.locator(".mic-chooser-group-title", { hasText: "Browser Audio Devices" })).toBeVisible();
+  await expect(page.locator(".modal-dialog")).not.toContainText("Batchi Bat Mic");
+  await shot(page, "chooser-hidden");
+  await open("/?batmic=on");
+  await expect(micRow(page)).toBeVisible();
+  await open("/");
+  await expect(micRow(page)).toBeVisible();
+  await open("/?batmic=off");
+  await expect(micRow(page)).toHaveCount(0);
+  await open("/");
+  await expect(micRow(page)).toHaveCount(0);
+});
 
 test("a browser without WebUSB shows nothing of the mic", async ({ page }) => {
   await page.addInitScript(() => {
