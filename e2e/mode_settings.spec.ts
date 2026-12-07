@@ -54,6 +54,14 @@ test("the offset's slider can be dragged up and down, and a double-click sets it
   expect((await state(page)).psOffset).toBe(0);
 });
 
+test("the highest offset puts the top of the HFR band at 20 kHz", async ({ page }) => {
+  await openTone(page, 40_000, "PS");
+  await typeInto(page, "#ps-factor", "10");
+  await typeInto(page, "#ps-offset", "100");
+  await expect(page.locator(".mode-settings")).toContainText(/is heard at [\d.]+–⁠?20\skHz/);
+  await expect(page.locator(".mode-settings")).not.toContainText("too high to hear");
+});
+
 test("HET: a pitch shift and a time expansion each lower what is heard", async ({ page }) => {
   await openTone(page, 45_000, "HET");
   await page.locator(".het-carriers").getByRole("button", { name: "1", exact: true }).click();

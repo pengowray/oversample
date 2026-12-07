@@ -28,8 +28,22 @@ const PS_FACTOR_TITLE: &str =
 const AFTER_PITCH_TITLE: &str = "Changes the pitch but not the speed. 2 halves every frequency you hear, 0.5 doubles every frequency.";
 const AFTER_TE_TITLE: &str = "Changes the speed and the pitch together. 2 plays at half speed and halves every frequency you hear.";
 
-/// The furthest the Offset slider goes up.
-const MAX_OFFSET_HZ: f64 = 10_000.0;
+/// The furthest the Offset slider goes either way when no HFR band is set.
+const OFFSET_WITHOUT_BAND_HZ: f64 = 10_000.0;
+/// The least it goes up, for a band that is already heard near 20 kHz.
+const LEAST_MAX_OFFSET_HZ: f64 = 1_000.0;
+
+/// How far the PS offset can go down and up: from the low edge `lo` of the HFR
+/// band heard at 0 Hz to its high edge `hi` heard at the highest frequency
+/// people can hear. `scale` is the pitch shift, and `after` what is added to
+/// the mode.
+fn offset_range((lo, hi): (f64, f64), scale: f64, after: f64) -> (f64, f64) {
+    if hi <= lo {
+        return (-OFFSET_WITHOUT_BAND_HZ, OFFSET_WITHOUT_BAND_HZ);
+    }
+    let up = HEARING_LIMIT_HZ / after - hi * scale;
+    (-lo * scale, up.max(LEAST_MAX_OFFSET_HZ))
+}
 
 /// Presets for TE and PS. The owner cut six to three on 2026-11-20 (the rows
 /// of factor buttons were too much), then asked for 8x and 32x back on
@@ -370,11 +384,13 @@ fn PsSettings() -> impl IntoView {
     };
     let value = Signal::derive(move || t.ps_factor().get().signed());
     let auto = Signal::derive(move || t.ps_factor_auto().get());
-    // The lowest offset puts the low edge of the HFR band at 0 Hz.
     let offset_range = Memo::new(move |_| {
-        let lowest = state.filter.band_ff_freq_lo().get() * t.ps_factor().get().scale();
-        let lowest = if lowest > 0.0 { lowest } else { MAX_OFFSET_HZ };
-        (-lowest, MAX_OFFSET_HZ)
+        let band = (
+            state.filter.band_ff_freq_lo().get(),
+            state.filter.band_ff_freq_hi().get(),
+        );
+        let after = scale_after(state, PlaybackMode::PitchShift);
+        offset_range(band, t.ps_factor().get().scale(), after)
     });
     let set_offset = move |hz: f64| t.ps_offset_hz().set(hz);
     view! {
@@ -542,5 +558,22 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
                 })}
             </div>
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_offset_keeps_the_band_between_0_and_20_khz() {
+        // 16 to 128 kHz ÷16 is heard at 1 to 8 kHz.
+        let band = (16_000.0, 128_000.0);
+        assert_eq!(offset_range(band, 1.0 / 16.0, 1.0), (-1_000.0, 12_000.0));
+        // At half speed the offset is halved too.
+        assert_eq!(offset_range(band, 1.0 / 16.0, 0.5), (-1_000.0, 32_000.0));
+        // Already too high to hear.
+        assert_eq!(offset_range(band, 0.25, 1.0), (-4_000.0, 1_000.0));
+        assert_eq!(offset_range((0.0, 0.0), 0.1, 1.0), (-10_000.0, 10_000.0));
     }
 }
