@@ -6444,7 +6444,9 @@ a.open-link-btn {
     border-radius: 4px;
     color: #fcc;
     font-size: 12px;
-    white-space: nowrap;
+    /* Long messages wrap, so a phone shows all of the text. */
+    display: inline-block;
+    overflow-wrap: anywhere;
 }
 .status-toast.status-toast-info {
     background: rgba(180, 150, 40, 0.9);
