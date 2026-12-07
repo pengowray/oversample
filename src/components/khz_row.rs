@@ -32,6 +32,9 @@ pub(crate) fn KhzRow<F>(
     /// Id of the typed field, which the label belongs to.
     id: &'static str,
     #[prop(into)] label: Signal<&'static str>,
+    /// Shown before the typed field: "±" for a distance either way.
+    #[prop(optional)]
+    sign: &'static str,
     /// What the setting does, in the tooltips.
     #[prop(into)]
     title: Signal<&'static str>,
@@ -84,7 +87,7 @@ where
                 max=move || (range.get().1 / step).ceil().to_string()
                 title=title
                 aria-label=label
-                aria-valuetext=move || format!("{} kHz", khz_text(value.get()))
+                aria-valuetext=move || format!("{sign}{} kHz", khz_text(value.get()))
                 // The range is read too: the browser limits the slider to its
                 // old ends until the value is set again.
                 prop:value=move || {
@@ -94,6 +97,9 @@ where
                 on:input=on_slide
                 on:dblclick=move |_| if let Some(reset) = reset { reset.run(()) }
             />
+            {(!sign.is_empty()).then(|| view! {
+                <span class="typed-sign" aria-hidden="true">{sign}</span>
+            })}
             <TypedNumber id=id title=title text=Signal::derive(move || khz_text(value.get())) set=on_type />
             <span class="khz-row-unit">"kHz"</span>
             {children.map(|c| c())}

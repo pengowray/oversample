@@ -18,7 +18,7 @@ import {
  * goes to the heard range (0 to 11, 22 or 44 kHz) while in that state.
  */
 
-/** Opens the sweep file with PS at the factor preset `preset` ("4x"). */
+/** Opens the sweep file with PS at the factor preset `preset` ("÷4"). */
 async function openWithPs(page: Page, preset: string) {
   await page.addInitScript(recordCanvasText);
   await page.setViewportSize({ width: 1400, height: 900 });
@@ -100,7 +100,7 @@ function brightBetween(b: Bright, loHz: number, hiHz: number): number {
 }
 
 test("PS under XForm draws each call once, with no copies and no gaps", async ({ page }) => {
-  await openWithPs(page, "4x");
+  await openWithPs(page, "÷4");
   await xformRowOnly(page);
 
   // At ÷4 the 90 to 30 kHz sweep is at 22.5 to 7.5 kHz.
@@ -136,7 +136,7 @@ test("PS under XForm draws each call once, with no copies and no gaps", async ({
 });
 
 test("PS under XForm marks the frequency labels as heard and keeps the time labels", async ({ page }) => {
-  await openWithPs(page, "10x");
+  await openWithPs(page, "÷10");
   const before = await drawnNow(page);
   const rawFreq = numberLabels(before, "band-gutter");
   const rawTime = numberLabels(before, "time-gutter", "s");
@@ -186,7 +186,7 @@ test("PS under XForm marks the frequency labels as heard and keeps the time labe
     // The same settings as the screenshot taken before the shifter was fixed.
     const ps = page.getByTitle(/^PS —/).first();
     await ps.click();
-    await page.locator(".factor-presets button").filter({ hasText: /^16x$/ }).first().click();
+    await page.locator(".factor-presets button").filter({ hasText: /^÷16$/ }).first().click();
     await page.keyboard.press("Escape");
     await page.mouse.move(700, 20);
     await page.waitForTimeout(4000);
@@ -225,7 +225,7 @@ async function setPsFactor(page: Page, preset: string) {
 }
 
 test("PS under XForm shows the heard range, keeps the user's zoom, and puts the view back", async ({ page }) => {
-  await openWithPs(page, "10x");
+  await openWithPs(page, "÷10");
   // The range the user had before: zoomed in one step from the full range.
   await zoomFreqIn(page);
   await expect.poll(async () => (await freqView(page))[1]).not.toBeNull();
@@ -248,7 +248,7 @@ test("PS under XForm shows the heard range, keeps the user's zoom, and puts the 
   expect(await freqView(page)).toEqual(own);
 
   // A new factor sets the view again. At ÷16 the top is 8 kHz: 0 to 11 kHz.
-  await setPsFactor(page, "16x");
+  await setPsFactor(page, "÷16");
   await expect.poll(() => freqView(page)).toEqual([0, 11_000]);
   await page.waitForTimeout(2500);
   if (process.env.PS_SHOT_DIR) {

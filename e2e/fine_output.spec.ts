@@ -159,7 +159,7 @@ test("a drag shows the XForm view and leaves it afterwards", async ({ page }) =>
 const pickCarriers = (page: Page, name: string) =>
   page.locator(".het-carriers").getByRole("button", { name, exact: true }).click();
 
-test("HET draws one band per carrier and the handle sets the LP cutoff", async ({ page }) => {
+test("HET draws one band per carrier and the handle sets the range", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "HET");
   await pickCarriers(page, "3");
@@ -171,7 +171,7 @@ test("HET draws one band per carrier and the handle sets the LP cutoff", async (
   await expect(cutoff).not.toHaveValue(before);
 });
 
-test("HET: a pitch shift halves what is heard and leaves the LP cutoff", async ({ page }, testInfo) => {
+test("HET: a pitch shift halves what is heard and leaves the range", async ({ page }, testInfo) => {
   await openSweep(page);
   await openSection(page, "HET");
   await pickCarriers(page, "5");
@@ -185,7 +185,7 @@ test("HET: a pitch shift halves what is heard and leaves the LP cutoff", async (
   await expect(heard).toHaveText(/^7\.5\skHz$/);
   await expect(cutoff).toHaveValue("15");
   await page.screenshot({ path: testInfo.outputPath("het-ps.png") });
-  // The handle still sets the LP cutoff.
+  // The handle still sets the range.
   await (await dragHandle(page, 0, 30)).release();
   await expect(cutoff).not.toHaveValue("15");
   const heardKhz = parseFloat((await heard.textContent())!);

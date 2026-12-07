@@ -210,7 +210,7 @@ pub(super) fn HetDiagram() -> impl IntoView {
                         transform=move || format!("translate(0,{:.1})", cutoff_y())
                         on:pointerdown=start_cutoff_drag
                     >
-                        <title>"Drag to set the LP cutoff: the highest frequency heard"</title>
+                        <title>"Drag to change the range around the carriers. This is also the highest frequency heard."</title>
                         <rect class="fine-out-hit" x=OUT_X y="-18" width=OUT_W height="24"/>
                         <rect class="fine-out-knob" x=OUT_X + 14.0 y="-4" width="28" height="8" rx="3"/>
                     </g>

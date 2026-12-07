@@ -8,7 +8,7 @@
 
 use crate::after_mode::{takes_pitch, takes_te, AfterMode};
 use crate::audio::streaming_playback::het_carriers_for;
-use crate::components::factor_row::{FactorRow, PITCH_STOPS, TE_STOPS};
+use crate::components::factor_row::{FactorKind, FactorRow};
 use crate::components::fine_output::{freeze_spectrogram, FineOutputSection, COMB_MIN_STEP_HZ};
 use crate::components::khz_row::KhzRow;
 use crate::components::mode_button::{ssb_bands, toggle_auto, AutoSetting, LP_CUTOFF_RANGE_HZ};
@@ -16,7 +16,7 @@ use crate::components::mode_reset::ModeTitle;
 use crate::dsp::heterodyne::{CombBands, CombTuning};
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
-use crate::heard_map::{heard_map, mode_map, scale_after};
+use crate::heard_map::{heard_map, mode_map, scale_after, speed, speed_text};
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, SpectrogramHandle};
 use leptos::prelude::*;
@@ -46,16 +46,10 @@ fn offset_range((lo, hi): (f64, f64), scale: f64, after: f64) -> (f64, f64) {
 }
 
 /// Presets for TE and PS. The owner cut six to three on 2026-11-20 (the rows
-/// of factor buttons were too much), then asked for 8x and 32x back on
+/// of factor buttons were too much), then asked for 8 and 32 back on
 /// 2026-11-22. Other factors come from the slider (to 40 for TE, 32 for PS),
 /// the typed field (to 256) and "Fine output adjustment".
-const PRESETS: [(f64, &str); 5] = [
-    (4.0, "4x"),
-    (8.0, "8x"),
-    (10.0, "10x"),
-    (16.0, "16x"),
-    (32.0, "32x"),
-];
+const PRESETS: [f64; 5] = [4.0, 8.0, 10.0, 16.0, 32.0];
 
 /// The settings of the playback mode in use.
 #[component]
@@ -137,6 +131,7 @@ fn preset_class(matches: bool, auto: bool) -> &'static str {
 
 #[component]
 fn FactorPresets(
+    kind: FactorKind,
     /// The stored factor.
     #[prop(into)]
     value: Signal<f64>,
@@ -145,11 +140,11 @@ fn FactorPresets(
 ) -> impl IntoView {
     view! {
         <div class="factor-presets">
-            {PRESETS.map(|(factor, label)| view! {
+            {PRESETS.map(|factor| view! {
                 <button
                     class=move || preset_class((value.get() - factor).abs() < 0.01, auto.get())
                     on:click=move |_| set(factor)
-                >{label}</button>
+                >{kind.text(factor)}</button>
             }).collect_view()}
         </div>
     }
@@ -183,7 +178,7 @@ fn HetSettings() -> impl IntoView {
                         )
                         on:click=move |_| pick_carriers(false, Some(n))
                         title=if n == 1 {
-                            "1 carrier, like a heterodyne bat detector. Calls further from the carrier than the LP cutoff are not heard.".to_string()
+                            "1 carrier, like a heterodyne bat detector. Only calls within the range of the carrier are heard.".to_string()
                         } else {
                             format!("{n} carriers, evenly spaced. Calls at a carrier's frequency or midway between two carriers can be hard to hear.")
                         }
@@ -255,8 +250,8 @@ fn CarrierRows() -> impl IntoView {
         <div on:mouseenter=move |_| light(Some(SpectrogramHandle::HetBandUpper))
             on:mouseleave=move |_| light(None)
         >
-            <KhzRow id="het-cutoff" label="LP cutoff"
-                title="Only frequencies closer to a carrier than this are heard. You can also drag the cutoff at the right edge of the spectrogram."
+            <KhzRow id="het-cutoff" label="Range" sign="\u{00B1}"
+                title="How far above and below a carrier frequencies are heard. You can also drag the edges of the range at the right edge of the spectrogram."
                 range=LP_CUTOFF_RANGE_HZ
                 step=100.0
                 value=Signal::derive(move || t.het_cutoff().get())
@@ -266,14 +261,14 @@ fn CarrierRows() -> impl IntoView {
                 }
             >
                 <AutoButton on=Signal::derive(move || t.het_cutoff_auto().get())
-                    title="Auto: set the LP cutoff from the HFR band"
+                    title="Auto: set the range from the HFR band"
                     toggle=move || toggle_auto(state, AutoSetting::HetCutoff)
                 />
             </KhzRow>
         </div>
         <Show when=move || several.get()>
             <KhzRow id="het-spacing" label="Spacing"
-                title="The distance between one carrier and the next. Double-click the slider for twice the LP cutoff."
+                title="The distance between one carrier and the next. Double-click the slider for twice the range."
                 range=(5_000.0, 100_000.0)
                 step=1_000.0
                 value=Signal::derive(move || t.het_comb_spacing().get())
@@ -328,7 +323,7 @@ fn CombRows() -> impl IntoView {
                         left_to_right: !tuning.left_to_right,
                         ..tuning
                     })
-                >"Left to right"</button>
+                >"Low\u{00A0}left, high\u{00A0}right"</button>
                 <button class=move || choice(by_pitch.get())
                     aria-pressed=move || by_pitch.get().to_string()
                     title="Plays each band a bit higher than the band below it, then lowers the pitch of all the bands so that they are easy to hear."
@@ -364,12 +359,12 @@ fn TeSettings() -> impl IntoView {
     let value = Signal::derive(move || t.te_factor().get());
     let auto = Signal::derive(move || t.te_factor_auto().get());
     view! {
-        <FactorRow id="te-factor" label="Factor" stops=TE_STOPS title=TE_FACTOR_TITLE value set>
+        <FactorRow id="te-factor" label="Factor" kind=FactorKind::Time title=TE_FACTOR_TITLE value set>
             <AutoButton on=auto title="Auto: set the factor from the HFR band"
                 toggle=move || toggle_auto(state, AutoSetting::TeFactor)
             />
         </FactorRow>
-        <FactorPresets value auto set/>
+        <FactorPresets kind=FactorKind::Time value auto set/>
     }
 }
 
@@ -394,12 +389,12 @@ fn PsSettings() -> impl IntoView {
     });
     let set_offset = move |hz: f64| t.ps_offset_hz().set(hz);
     view! {
-        <FactorRow id="ps-factor" label="Factor" stops=PITCH_STOPS title=PS_FACTOR_TITLE value set>
+        <FactorRow id="ps-factor" label="Factor" kind=FactorKind::Pitch title=PS_FACTOR_TITLE value set>
             <AutoButton on=auto title="Auto: set the factor from the HFR band"
                 toggle=move || toggle_auto(state, AutoSetting::PsFactor)
             />
         </FactorRow>
-        <FactorPresets value auto set/>
+        <FactorPresets kind=FactorKind::Pitch value auto set/>
         <KhzRow id="ps-offset" label="Offset"
             title="Raises or lowers every frequency you hear by the same number of kHz. With factor 10 and offset 1, 40 to 60 kHz is heard as 5 to 7 kHz."
             range=offset_range
@@ -456,7 +451,7 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
     view! {
         <div class="after-mode">
             {takes_pitch(mode).then(|| view! {
-                <FactorRow id="after-pitch" label="Pitch shift" stops=PITCH_STOPS
+                <FactorRow id="after-pitch" label="Pitch shift" kind=FactorKind::Pitch
                     title=AFTER_PITCH_TITLE
                     value=Signal::derive(move || after().pitch.signed())
                     set=move |factor| {
@@ -476,7 +471,7 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
             })}
             {takes_te(mode).then(|| view! {
                 <div class:no-effect=no_effect>
-                    <FactorRow id="after-te" label="Time expansion" stops=TE_STOPS
+                    <FactorRow id="after-te" label="Time expansion" kind=FactorKind::Time
                         title=AFTER_TE_TITLE
                         value=Signal::derive(move || after().te)
                         set=move |te| put(&|after| AfterMode { te, ..after })
@@ -529,14 +524,20 @@ fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64
     ))
 }
 
-/// "40–60 kHz is heard at 4–6 kHz", and a warning when part of it is too high
-/// to hear. The diagram of "Fine output adjustment"
+/// "40–60 kHz is heard at 4–6 kHz, 10× slower", and a warning when part of it
+/// is too high to hear. The diagram of "Fine output adjustment"
 /// shows the same, so it is hidden while that is open. With the pointer over
 /// it the heard range is marked on the spectrogram.
 #[component]
 fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
     let state = expect_context::<AppState>();
     let ranges = Memo::new(move |_| heard_ranges(state, mode));
+    // Live audio is never slowed down.
+    let slower = Memo::new(move |_| {
+        (!state.mic.listening().get())
+            .then(|| speed_text(speed(state, mode)))
+            .flatten()
+    });
     let highlight = state.viewmode.output_freq_highlight();
     on_cleanup(move || highlight.set(None));
     let range_text =
@@ -553,6 +554,7 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
             >
                 {range_text(recording)}{if too_high { " plays at " } else { " is heard at " }}
                 <span class="freq-summary-output">{range_text(heard)}</span>
+                {slower.get().map(|text| format!(", {text}"))}
                 {too_high.then(|| view! {
                     <div class="freq-summary-warning">"Above 20\u{00A0}kHz is too high to hear."</div>
                 })}

@@ -36,23 +36,23 @@ const preset = (page: Page, label: string) =>
 const footer = (page: Page, name: string) =>
   page.locator(".fine-out-btn", { hasText: new RegExp(`^${name}$`) });
 
-for (const mode of ["TE", "PS"]) {
+for (const [mode, sign] of [["TE", "×"], ["PS", "÷"]]) {
   test(`${mode}: Auto sets the factor as soon as it is pressed`, async ({ page }) => {
     await openSweep(page);
     await openSection(page, mode);
     await expect(page.locator(".layer-panel .factor-preset")).toHaveText([
-      "4x", "8x", "10x", "16x", "32x",
-    ]);
+      "4", "8", "10", "16", "32",
+    ].map((n) => sign + n));
     await expect(auto(page)).toHaveText("Auto");
     await expect(auto(page)).toHaveClass(/\bon\b/);
     const autoFactor = await factorField(page).inputValue();
 
     // A preset the Auto factor is not: Auto goes off and the factor is the preset's.
     const other = autoFactor === "32" ? "4" : "32";
-    await preset(page, `${other}x`).click();
+    await preset(page, sign + other).click();
     await expect(factorField(page)).toHaveValue(other);
     await expect(auto(page)).not.toHaveClass(/\bon\b/);
-    await expect(preset(page, `${other}x`)).toHaveClass(/\bsel\b/);
+    await expect(preset(page, sign + other)).toHaveClass(/\bsel\b/);
 
     await auto(page).click();
     await expect(auto(page)).toHaveClass(/\bon\b/);
@@ -64,7 +64,7 @@ for (const mode of ["TE", "PS"]) {
     await openSection(page, mode);
     const autoFactor = await factorField(page).inputValue();
     await expect(footer(page, "Reset")).toBeDisabled();
-    await preset(page, autoFactor === "32" ? "4x" : "32x").click();
+    await preset(page, sign + (autoFactor === "32" ? "4" : "32")).click();
     await expect(footer(page, "Reset")).toBeEnabled();
     await footer(page, "Reset").click();
     await expect(factorField(page)).toHaveValue(autoFactor);
@@ -107,7 +107,7 @@ async function dragSlider(page: Page, slider: ReturnType<Page["locator"]>, toSha
   return seen;
 }
 
-for (const mode of ["TE", "PS"]) {
+for (const [mode, sign] of [["TE", "×"], ["PS", "÷"]]) {
   test(`${mode}: the factor slider follows a drag, down to factors below 1`, async ({ page }) => {
     await openSweep(page);
     await openSection(page, mode);

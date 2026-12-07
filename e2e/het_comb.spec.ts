@@ -24,22 +24,22 @@ test("Auto uses the comb for a wide band, without the settings it ignores", asyn
   await openTone(page, 61_000);
   const auto = row(page, "Carriers").getByRole("button", { name: "Auto" });
   await expect(carriers(page, "Comb")).toHaveClass(/auto-derived/);
-  await expect(row(page, "LP cutoff")).toHaveCount(0);
+  await expect(row(page, "Range")).toHaveCount(0);
   await expect(row(page, "Spacing")).toHaveCount(0);
 
   await carriers(page, "3").click();
   await expect(carriers(page, "3")).toHaveClass(/sel/);
   await expect(carriers(page, "Comb")).toHaveClass("factor-preset");
-  await expect(row(page, "LP cutoff")).toBeVisible();
+  await expect(row(page, "Range")).toBeVisible();
   await expect(row(page, "Spacing")).toBeVisible();
   await carriers(page, "1").click();
-  await expect(row(page, "LP cutoff")).toBeVisible();
+  await expect(row(page, "Range")).toBeVisible();
   await expect(row(page, "Spacing")).toHaveCount(0);
 
   await carriers(page, "Comb").click();
   await expect(carriers(page, "Comb")).toHaveClass(/sel/);
   await expect(auto).not.toHaveClass(/on/);
-  await expect(row(page, "LP cutoff")).toHaveCount(0);
+  await expect(row(page, "Range")).toHaveCount(0);
 
   await carriers(page, "1").click();
   await auto.click();
@@ -137,11 +137,11 @@ test("the band width can be dragged, and changes the pitch heard", async ({ page
   expect(Math.abs((await heard(page)).hz - 6_000)).toBeLessThan(100);
 });
 
-test("Left to right plays low bands on the left and high bands on the right", async ({ page }) => {
+test("Low left, high right plays low bands on the left and high bands on the right", async ({ page }) => {
   await openTone(page, 20_500);
   expect(await heardChannels(page)).toHaveLength(1);
   await openSettings(page, "HET");
-  await page.getByRole("button", { name: "Left to right" }).click();
+  await page.getByRole("button", { name: "Low left, high right" }).click();
   const [left, right] = await heardChannels(page);
   expect(Math.abs(left.hz - 5_500)).toBeLessThan(100);
   expect(left.peak).toBeGreaterThan(0.1);
@@ -185,7 +185,7 @@ test("the popup says when bands are too high to hear, and which side they are on
   await typeInto(page, "#after-pitch", "1");
   await expect(page.locator(".fine-out-inaudible")).toHaveCount(1);
   await expect(page.locator(".fine-out-side")).toHaveCount(0);
-  await page.getByRole("button", { name: "Left to right" }).click();
+  await page.getByRole("button", { name: "Low left, high right" }).click();
   await expect(page.locator(".fine-out-side")).toHaveText(["left", "right"]);
   await head.click();
   await expect(summary).toContainText(/Above 20\skHz is too high to hear\./);

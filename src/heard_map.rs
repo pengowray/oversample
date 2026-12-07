@@ -4,6 +4,7 @@
 
 use crate::after_mode::AfterMode;
 use crate::audio::streaming_playback::{effective_ps_offset, te_applied_factor, te_speed_ratio};
+use crate::factor;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode};
 use leptos::prelude::*;
@@ -87,6 +88,28 @@ pub(crate) fn mode_map(state: AppState, mode: PlaybackMode) -> HeardMap {
     }
 }
 
+/// How fast `mode` plays: 0.1 is ten times slower than the recording. Tracks
+/// the settings.
+pub(crate) fn speed(state: AppState, mode: PlaybackMode) -> f64 {
+    let rate = sample_rate(state);
+    let added = te_scale(state.transform.after().get().of(mode).te, rate);
+    match mode {
+        PlaybackMode::TimeExpansion => added * te_scale(state.transform.te_factor().get(), rate),
+        _ => added,
+    }
+}
+
+/// "10× slower", "2× faster", or None at the recording's own speed.
+pub(crate) fn speed_text(speed: f64) -> Option<String> {
+    if (speed - 1.0).abs() < 0.005 || speed <= 0.0 {
+        None
+    } else if speed < 1.0 {
+        Some(format!("{}\u{00D7} slower", factor::number(1.0 / speed)))
+    } else {
+        Some(format!("{}\u{00D7} faster", factor::number(speed)))
+    }
+}
+
 /// Where `mode` is heard, with the pitch shift and time expansion added to
 /// it. Tracks the settings.
 pub(crate) fn heard_map(state: AppState, mode: PlaybackMode) -> HeardMap {
@@ -97,6 +120,14 @@ pub(crate) fn heard_map(state: AppState, mode: PlaybackMode) -> HeardMap {
 mod tests {
     use super::*;
     use crate::dsp::pitch_shift::PitchFactor;
+
+    #[test]
+    fn speeds_are_slower_or_faster_than_the_recording() {
+        assert_eq!(speed_text(0.1).unwrap(), "10\u{00D7} slower");
+        assert_eq!(speed_text(0.4).unwrap(), "2.5\u{00D7} slower");
+        assert_eq!(speed_text(2.0).unwrap(), "2\u{00D7} faster");
+        assert_eq!(speed_text(1.0), None);
+    }
 
     #[test]
     fn what_is_added_to_a_mode_scales_its_offset_too() {

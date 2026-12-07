@@ -6972,6 +6972,14 @@ a.open-link-btn {
     min-width: 0;
     flex-shrink: 0;
 }
+/* "×", "÷" or "±" before a typed field (factor_row.rs, khz_row.rs). */
+.layer-panel-slider-row .typed-sign {
+    min-width: 0;
+    flex-shrink: 0;
+    margin-right: -3px;
+    font-size: 14px;
+    color: #bbb;
+}
 
 /* The settings popup of the HET, TE, PS and ZC buttons (mode_settings.rs). One
    width, so that nothing moves when rows come and go. It fits the diagram of

@@ -65,11 +65,11 @@ async function openWithTe10(page: Page) {
     .setInputFiles({ name: "sweeps.wav", mimeType: "audio/wav", buffer: sweepWav(256_000, 1.0) });
   await expect(page.locator(".chart-stage canvas").first()).toBeVisible();
 
-  // TE, at 10x. The second click on the selected mode opens its settings.
+  // TE, at ×10. The second click on the selected mode opens its settings.
   const te = page.getByTitle(/^TE —/).first();
   await te.click();
   await te.click();
-  await page.locator(".factor-presets button").filter({ hasText: /^10x$/ }).first().click();
+  await page.locator(".factor-presets button").filter({ hasText: /^×10$/ }).first().click();
   await page.keyboard.press("Escape");
   // Park the pointer away from the spectrogram, so no hover text is drawn.
   await page.mouse.move(700, 20);

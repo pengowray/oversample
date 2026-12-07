@@ -8,7 +8,7 @@ use leptos::prelude::*;
 /// Where the slider of a time expansion factor stops, from fastest to
 /// slowest. The typed field takes every factor up to
 /// `streaming_playback::TE_MAX_FACTOR` either way.
-pub(crate) const TE_STOPS: &[f64] = &[
+const TE_STOPS: &[f64] = &[
     -16.0, -10.0, -8.0, -5.0, -4.0, -3.0, -2.0, -1.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0,
     8.0, 9.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0,
 ];
@@ -19,6 +19,35 @@ pub(crate) const PITCH_STOPS: &[f64] = &[
     -16.0, -10.0, -8.0, -5.0, -4.0, -3.0, -2.0, -1.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0,
     8.0, 9.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0,
 ];
+
+/// What a factor changes. Everywhere in the app a time expansion factor is
+/// written "×10" and a pitch shift factor "÷10".
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum FactorKind {
+    Time,
+    Pitch,
+}
+
+impl FactorKind {
+    fn sign(self) -> &'static str {
+        match self {
+            Self::Time => "\u{00D7}",
+            Self::Pitch => "\u{00F7}",
+        }
+    }
+
+    /// A stored factor: "×10", "÷0.5".
+    pub(crate) fn text(self, stored: f64) -> String {
+        format!("{}{}", self.sign(), factor::text(stored))
+    }
+
+    fn stops(self) -> &'static [f64] {
+        match self {
+            Self::Time => TE_STOPS,
+            Self::Pitch => PITCH_STOPS,
+        }
+    }
+}
 
 /// The stop nearest to `stored`, by ratio.
 fn nearest_stop(stops: &[f64], stored: f64) -> usize {
@@ -38,8 +67,7 @@ pub(crate) fn FactorRow<F>(
     label: &'static str,
     /// What the factor does, in the label's and the fields' tooltips.
     title: &'static str,
-    /// Stored factors, in the slider's order.
-    stops: &'static [f64],
+    kind: FactorKind,
     /// The stored factor.
     #[prop(into)]
     value: Signal<f64>,
@@ -53,6 +81,7 @@ where
     F: Fn(f64) + Copy + 'static,
 {
     use crate::audio::streaming_playback::te_factor_in_range;
+    let stops = kind.stops();
     let on_slide = move |ev: web_sys::Event| {
         let stop = event_target_value(&ev)
             .parse::<usize>()
@@ -73,10 +102,11 @@ where
             <input type="range" min="0" max=stops.len() - 1 step="1"
                 title=title
                 aria-label=label
-                aria-valuetext=move || factor::text(value.get())
+                aria-valuetext=move || kind.text(value.get())
                 prop:value=move || nearest_stop(stops, value.get()).to_string()
                 on:input=on_slide
             />
+            <span class="typed-sign" aria-hidden="true">{kind.sign()}</span>
             <TypedNumber id=id title=title text=Signal::derive(move || factor::text(value.get())) set=on_type />
             {children.map(|c| c())}
         </div>
@@ -86,6 +116,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_factor_has_the_sign_of_what_it_changes() {
+        assert_eq!(FactorKind::Time.text(10.0), "\u{00D7}10");
+        assert_eq!(FactorKind::Pitch.text(16.0), "\u{00F7}16");
+        assert_eq!(FactorKind::Pitch.text(-2.0), "\u{00F7}0.5");
+    }
 
     #[test]
     fn slider_stops_rise_and_include_1() {

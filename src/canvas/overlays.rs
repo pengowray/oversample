@@ -1175,12 +1175,12 @@ pub fn draw_het_overlay(
     // so single- and multi-carrier HET read identically (no large left label).
     draw_label(het_freq, y_center);
 
-    // LP cutoff label near band edges (show when any HET handle is active)
+    // The range around the carrier, near the band edges (show when any HET handle is active)
     if hover_handle.is_some() || drag_handle.is_some() {
         ctx.set_fill_style_str("rgba(0, 200, 255, 0.7)");
         ctx.set_font("11px sans-serif");
-        let lp_label = format!("LP ±{:.1} kHz", het_cutoff / 1000.0);
-        crate::view_3d::fill_text(ctx, &lp_label, 55.0, y_band_bottom + 14.0);
+        let range = format!("Range ±{:.1} kHz", het_cutoff / 1000.0);
+        crate::view_3d::fill_text(ctx, &range, 55.0, y_band_bottom + 14.0);
     }
 }
 

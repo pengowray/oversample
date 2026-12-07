@@ -20,7 +20,7 @@ const SIX: [(&str, &str, f64); 6] = [
     ("FL", "Front left", 1000.0),
     ("FR", "Front right", 1500.0),
     ("FC", "Centre", 2000.0),
-    ("LFE", "LFE", 60.0),
+    ("LFE", "LFE (bass)", 60.0),
     ("BL", "Surround left", 2500.0),
     ("BR", "Surround right", 3000.0),
 ];

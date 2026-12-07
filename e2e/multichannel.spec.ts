@@ -160,11 +160,11 @@ async function open(page: Page, file: string, threshold: number | null = null) {
  * left and right, and the loudest channel shown. */
 const CHOICES = [
   ["Front left and right", "L, R", "FL / FR", "FL"],
-  ["Centre and LFE", "C, LFE", "C / LFE", "LFE"],
+  ["Centre and LFE (bass)", "C, LFE", "C / LFE", "LFE"],
   ["Surround left and right", "SL, SR", "SL / SR", "SL"],
   ["Mono mix", "Mono", "FL FR C LFE SL SR / FL FR C LFE SL SR", "LFE"],
   ["Surround right", "SR", "SR / SR", "SR"],
-  ["Stereo mix", "Mix", "FL C SL / FR C SR", "C"],
+  ["Stereo mix", "Stereo", "FL C SL / FR C SR", "C"],
 ];
 
 for (const [what, file, threshold] of [
@@ -175,7 +175,7 @@ for (const [what, file, threshold] of [
   test(`${what}: the sound, the spectrogram and the overview follow the choice`, async ({ page }) => {
     test.setTimeout(180_000);
     await open(page, file, threshold);
-    await expect(value(page)).toHaveText("Mix");
+    await expect(value(page)).toHaveText("Stereo");
     await expectShown(page, "C");
     for (const [name, short, sound, loudest] of CHOICES) {
       await choose(page, name);
@@ -238,7 +238,7 @@ test("a streamed file: the Wave view and the overview wave show the chosen chann
       return `${top(s.waveView?.bands[0])} / ${top(s.overviewWave?.columns)}`;
     });
   for (const [name, peak] of [
-    ["LFE", "0.7"],
+    ["LFE (bass)", "0.7"],
     ["Front right", "0.2"],
     ["Centre", "0.4"],
   ]) {
@@ -262,7 +262,7 @@ test("a file in memory: the Wave view shows the chosen channels", async ({ page 
       return drawn / c.height / 0.9;
     });
   for (const [name, expected] of [
-    ["LFE", 0.7],
+    ["LFE (bass)", 0.7],
     ["Front right", 0.2],
     ["Centre", 0.4],
   ] as const) {
@@ -279,8 +279,8 @@ test("the Stereo image tab plots the chosen channels", async ({ page }) => {
   const panel = page.locator(".right-sidebar");
   await expect(page.locator(".stereo-image-canvas")).toBeVisible();
   await expect(panel.getByText("Stereo mix", { exact: true })).toBeVisible();
-  await choose(page, "Centre and LFE");
-  await expect(panel.getByText("Centre and LFE", { exact: true })).toBeVisible();
+  await choose(page, "Centre and LFE (bass)");
+  await expect(panel.getByText("Centre and LFE (bass)", { exact: true })).toBeVisible();
   await choose(page, "Centre");
   await expect(panel.locator(".sidebar-panel-empty")).toHaveText(
     "A mono option is chosen in the Ch menu. To plot left and right, choose one of its stereo options.",
@@ -294,13 +294,13 @@ test("the menu of a 5.1 file", async ({ page }) => {
   await expect(menu(page).getByRole("option")).toHaveText([
     "Stereo mix",
     "Front left and right",
-    "Centre and LFE",
+    "Centre and LFE (bass)",
     "Surround left and right",
     "Mono mix",
     "Front left",
     "Front right",
     "Centre",
-    "LFE",
+    "LFE (bass)",
     "Surround left",
     "Surround right",
   ]);
@@ -363,7 +363,7 @@ test("a WAV export has the chosen channels and names them", async ({ page }) => 
   await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).first().click();
   for (const [name, file, channels, sound] of [
     ["Stereo mix", "six_export_stereo-mix.wav", 2, "FL C SL / FR C SR"],
-    ["Centre and LFE", "six_export_ch3-4.wav", 2, "C / LFE"],
+    ["Centre and LFE (bass)", "six_export_ch3-4.wav", 2, "C / LFE"],
     ["Centre", "six_export_ch3.wav", 1, "C"],
   ] as const) {
     await choose(page, name);
@@ -437,7 +437,7 @@ test("an AAC 5.1 file has its channels by name", async ({ page }) => {
   // AAC leaves out most of a high LFE tone, so only the other five are checked.
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", at("six.wav"), "-c:a", "aac", "-b:a", "512k", at("six.m4a")]);
   await open(page, "six.m4a");
-  await expect(value(page)).toHaveText("Mix");
+  await expect(value(page)).toHaveText("Stereo");
   for (const [name, sound] of [
     ["Front left and right", "FL / FR"],
     ["Centre", "C / C"],

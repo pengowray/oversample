@@ -35,6 +35,15 @@ impl FileChannels {
         choice_name(view, self.channels, self.layout.as_ref())
     }
 
+    /// The tooltip of a pair of channels: which is heard on which side.
+    fn sides(&self, view: ChannelView) -> Option<String> {
+        let ChannelView::Pair(left, right) = view else {
+            return None;
+        };
+        let name = |channel| self.name(ChannelView::Channel(channel));
+        Some(format!("Left: {}. Right: {}.", name(left), name(right)))
+    }
+
     /// The text of the button that opens the menu: "SL, SR".
     pub fn button_text(&self, state: AppState) -> String {
         choice_short_name(self.chosen(state), self.channels, self.layout.as_ref())
@@ -89,6 +98,7 @@ pub fn FileChannelMenu(
         view! {
             <button
                 role="option"
+                title=file.sides(view)
                 aria-selected=move || if selected() { "true" } else { "false" }
                 class=move || crate::components::layer_panel::layer_opt_class(selected())
                 on:click=move |_| {

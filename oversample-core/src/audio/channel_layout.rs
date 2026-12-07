@@ -196,7 +196,8 @@ impl ChannelLayout {
             FRONT_LEFT => ("Front left", "L"),
             FRONT_RIGHT => ("Front right", "R"),
             FRONT_CENTRE => ("Centre", "C"),
-            LFE => ("LFE", "LFE"),
+            // Low-frequency effects. Few people know the abbreviation.
+            LFE => ("LFE (bass)", "LFE"),
             BACK_LEFT => ("Back left", "BL"),
             BACK_RIGHT => ("Back right", "BR"),
             LEFT_OF_CENTRE => ("Front left of centre", "LC"),
@@ -489,7 +490,7 @@ pub fn choice_name(view: ChannelView, channels: u32, layout: Option<&ChannelLayo
     }
 }
 
-/// [`choice_name`] short enough for the button that opens the menu: "Mix",
+/// [`choice_name`] short enough for the button that opens the menu: "Stereo",
 /// "SL, SR", "3, 4", "Mono", "C", "3".
 pub fn choice_short_name(
     view: ChannelView,
@@ -505,7 +506,7 @@ pub fn choice_short_name(
         ChannelView::MonoMix => "Mono".to_string(),
         ChannelView::Channel(c) => one(c),
         ChannelView::Pair(a, b) => format!("{}, {}", one(a), one(b)),
-        _ => "Mix".to_string(),
+        _ => "Stereo".to_string(),
     }
 }
 
@@ -543,7 +544,7 @@ mod tests {
             "Front left",
             "Front right",
             "Centre",
-            "LFE",
+            "LFE (bass)",
             "Surround left",
             "Surround right",
         ];
@@ -562,7 +563,7 @@ mod tests {
                 "Front right",
                 "Surround left",
                 "Surround right",
-                "LFE"
+                "LFE (bass)"
             ]
         );
         assert_eq!(
@@ -692,7 +693,7 @@ mod tests {
             [
                 "Stereo mix",
                 "Front left and right",
-                "Centre and LFE",
+                "Centre and LFE (bass)",
                 "Surround left and right"
             ]
         );
@@ -703,14 +704,14 @@ mod tests {
                 "Front left",
                 "Front right",
                 "Centre",
-                "LFE",
+                "LFE (bass)",
                 "Surround left",
                 "Surround right"
             ]
         );
         let short = |v| choice_short_name(v, 6, Some(&layout));
-        assert_eq!(short(ChannelView::Stereo), "Mix");
-        assert_eq!(short(ChannelView::StereoMix), "Mix");
+        assert_eq!(short(ChannelView::Stereo), "Stereo");
+        assert_eq!(short(ChannelView::StereoMix), "Stereo");
         assert_eq!(short(ChannelView::Pair(0, 1)), "L, R");
         assert_eq!(short(ChannelView::Pair(2, 3)), "C, LFE");
         assert_eq!(short(ChannelView::Pair(4, 5)), "SL, SR");
@@ -736,7 +737,7 @@ mod tests {
         assert_eq!(mono[8], "Channel 8");
         let short = |v| choice_short_name(v, 8, None);
         assert_eq!(short(ChannelView::Stereo), "1, 2");
-        assert_eq!(short(ChannelView::StereoMix), "Mix");
+        assert_eq!(short(ChannelView::StereoMix), "Stereo");
         assert_eq!(short(ChannelView::Pair(6, 7)), "7, 8");
         assert_eq!(short(ChannelView::Channel(7)), "8");
     }
