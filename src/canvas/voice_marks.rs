@@ -209,6 +209,6 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
         ctx.set_fill_style_str(color);
         ctx.fill();
         ctx.set_fill_style_str(LABEL_TEXT);
-        let _ = ctx.fill_text(text, left + LABEL_PAD + SWATCH_W, y);
+        crate::view_3d::fill_text(ctx, text, left + LABEL_PAD + SWATCH_W, y);
     }
 }

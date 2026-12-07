@@ -7,7 +7,6 @@ use crate::components::playhead::Playhead;
 use crate::components::spectrogram_events::{self, SpectInteraction, LABEL_AREA_WIDTH};
 use crate::state::store_fields::*;
 use crate::state::{AppState, CanvasTool, MainView, PlaybackMode, SpectrogramHandle};
-use crate::viewport;
 use js_sys;
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -551,6 +550,9 @@ pub fn Spectrogram() -> impl IntoView {
             let _rsidebar = state.panels.right_collapsed().get();
             let _rsidebar_width = state.panels.right_width().get();
             let clean_view = state.viewmode.clean_view().get();
+            let _in_3d = crate::view_3d::shown(state);
+            let _tilt_3d = state.spect.tilt_3d().get();
+            let _height_3d = state.spect.height_3d().get();
 
             // Coalesce to one paint per animation frame. Every run above subscribed
             // to its signals (cheap); only a gate-driven run falls through to draw.
@@ -614,6 +616,20 @@ pub fn Spectrogram() -> impl IntoView {
                 .unwrap()
                 .dyn_into::<CanvasRenderingContext2d>()
                 .unwrap();
+
+            // In 3D the spectrogram goes to a canvas of its own, in grey, and
+            // this canvas has only what is drawn over it: see `view_3d`.
+            let floor_3d = crate::view_3d::floor(state, display_w as f64, display_h as f64);
+            let height_3d = state.spect.height_3d().get();
+            let level_ctx =
+                floor_3d.and_then(|_| crate::view_3d::level_context(display_w, display_h));
+            let in_3d = level_ctx.is_some();
+            let base_ctx = level_ctx.unwrap_or_else(|| ctx.clone());
+            if in_3d {
+                ctx.clear_rect(0.0, 0.0, display_w as f64, display_h as f64);
+            }
+            let _flat_labels =
+                floor_3d.and_then(|floor| crate::view_3d::flat_labels(floor, display_w, display_h));
 
             let files = state.library.files().get_untracked();
             let timeline = state.timeline.active().get_untracked();
@@ -712,6 +728,12 @@ pub fn Spectrogram() -> impl IntoView {
             } else {
                 ColormapMode::Uniform(colormap_pref)
             };
+            let colormap_3d = colormap;
+            let colormap = if in_3d {
+                ColormapMode::Uniform(Colormap::Greyscale)
+            } else {
+                colormap
+            };
 
             // Timeline or single-file duration and rendering setup
             let duration = if waterfall_active {
@@ -724,6 +746,24 @@ pub fn Spectrogram() -> impl IntoView {
                     .unwrap_or(0.0)
             };
             let visible_time = (display_w as f64 / zoom) * time_res;
+
+            // The time strip below is right for the front edge of the 3D
+            // surface only, so its ticks go on as lines to the back.
+            if in_3d && !state.viewmode.clean_view().get_untracked() {
+                let time_scale = crate::heard_axis::heard_axis_untracked(&state)
+                    .filter(|h| h.scales_time())
+                    .map_or(1.0, |h| h.time_scale);
+                ctx.set_fill_style_str("rgba(255, 255, 255, 0.22)");
+                for x in crate::canvas::time_markers::labelled_ticks_x(
+                    scroll,
+                    visible_time,
+                    display_w as f64,
+                    duration,
+                    time_scale,
+                ) {
+                    ctx.fill_rect(x - 0.75, 0.0, 1.5, display_h as f64);
+                }
+            }
 
             // In timeline mode, use primary segment for ref_db/auto-gain/debug;
             // in single-file mode, use the current file index.
@@ -809,7 +849,7 @@ pub fn Spectrogram() -> impl IntoView {
 
                 {
                     let rendered = crate::canvas::live_waterfall::render_viewport(
-                        &ctx,
+                        &base_ctx,
                         display_w as f64,
                         display_h as f64,
                         wf_scroll_col,
@@ -823,8 +863,8 @@ pub fn Spectrogram() -> impl IntoView {
                     if !rendered {
                         // No waterfall data yet — clear to black so the old file's
                         // spectrogram doesn't remain visible.
-                        ctx.set_fill_style_str("#000");
-                        ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
+                        base_ctx.set_fill_style_str("#000");
+                        base_ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
                     }
                     rendered
                 }
@@ -838,6 +878,7 @@ pub fn Spectrogram() -> impl IntoView {
                 if let Some(tl) = timeline.as_ref() {
                     // ── Timeline mode: render each visible segment ──
                     crate::components::spectrogram_timeline::draw_timeline(
+                        &base_ctx,
                         &ctx,
                         &crate::components::spectrogram_timeline::TimelineDraw {
                             state,
@@ -884,7 +925,7 @@ pub fn Spectrogram() -> impl IntoView {
                         scheme: flow_scheme,
                     };
                     let drawn = spectrogram_renderer::blit_tiles_viewport(
-                        &ctx,
+                        &base_ctx,
                         display_w as f64,
                         display_h as f64,
                         file_idx_val,
@@ -941,7 +982,7 @@ pub fn Spectrogram() -> impl IntoView {
                             (freq_crop_lo, freq_crop_hi)
                         };
                     let drawn = spectrogram_renderer::blit_tiles_viewport(
-                        &ctx,
+                        &base_ctx,
                         display_w as f64,
                         display_h as f64,
                         file_idx_val,
@@ -1037,7 +1078,7 @@ pub fn Spectrogram() -> impl IntoView {
                     pre_rendered.with_untracked(|pr| {
                         if let Some(rendered) = pr {
                             spectrogram_renderer::blit_viewport(
-                                &ctx,
+                                &base_ctx,
                                 rendered,
                                 display_w as f64,
                                 display_h as f64,
@@ -1052,7 +1093,7 @@ pub fn Spectrogram() -> impl IntoView {
                     true
                 } else if let Some(pv) = file.and_then(|f| f.preview.as_ref()) {
                     spectrogram_renderer::blit_preview_as_background(
-                        &ctx,
+                        &base_ctx,
                         pv,
                         display_w as f64,
                         display_h as f64,
@@ -1065,8 +1106,8 @@ pub fn Spectrogram() -> impl IntoView {
                     );
                     true
                 } else {
-                    ctx.set_fill_style_str("#000");
-                    ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
+                    base_ctx.set_fill_style_str("#000");
+                    base_ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
                     false
                 }
             }; // end of waterfall-or-tile if/else
@@ -1715,7 +1756,7 @@ pub fn Spectrogram() -> impl IntoView {
                             // Label
                             ctx.set_fill_style_str(color);
                             ctx.set_font("10px monospace");
-                            let _ = ctx.fill_text(label, 4.0, y - 3.0);
+                            crate::view_3d::fill_text(&ctx, label, 4.0, y - 3.0);
                         }
                     }
                 }
@@ -1728,24 +1769,15 @@ pub fn Spectrogram() -> impl IntoView {
                 let px_per_sec = display_w as f64 / visible_time;
 
                 // Draw static position marker when not playing in FromHere mode
-                if state.playback.start_mode().get().uses_from_here()
-                    && !is_playing
-                    && canvas_tool == CanvasTool::Hand
-                {
-                    let here_x = display_w as f64 * viewport::PLAY_FROM_HERE_FRACTION;
-                    let here_time = viewport::play_from_here_time(scroll, visible_time);
-                    state.playback.from_here_time().set(here_time);
-                    ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
-                    ctx.set_line_width(1.5);
-                    let _ = ctx.set_line_dash(&js_sys::Array::of2(
-                        &wasm_bindgen::JsValue::from_f64(4.0),
-                        &wasm_bindgen::JsValue::from_f64(3.0),
-                    ));
-                    ctx.begin_path();
-                    ctx.move_to(here_x, 0.0);
-                    ctx.line_to(here_x, display_h as f64);
-                    ctx.stroke();
-                    let _ = ctx.set_line_dash(&js_sys::Array::new());
+                if !is_playing && canvas_tool == CanvasTool::Hand {
+                    crate::canvas::overlays::draw_play_mark(
+                        &ctx,
+                        &state,
+                        display_w as f64,
+                        display_h as f64,
+                        scroll,
+                        visible_time,
+                    );
                 }
 
                 // Draw bookmark dots (yellow circles at top edge)
@@ -1758,6 +1790,22 @@ pub fn Spectrogram() -> impl IntoView {
                         ctx.fill();
                     }
                 }
+            }
+            if let (Some(floor), true) = (floor_3d, in_3d) {
+                let px_per_sec = zoom / time_res;
+                crate::view_3d::draw(
+                    canvas,
+                    &crate::view_3d::Frame {
+                        floor,
+                        start_px: -scroll * px_per_sec,
+                        end_px: (duration - scroll) * px_per_sec,
+                        height_pct: height_3d,
+                        colormap: colormap_3d,
+                        crop_lo: freq_crop_lo,
+                        crop_hi: freq_crop_hi,
+                        mobile: state.status.is_mobile().get_untracked(),
+                    },
+                );
             }
             if let (Some(p), Some(t0)) = (_sperf.as_ref(), _st0) {
                 spec_diag_record(p.now() - t0);
@@ -2100,6 +2148,11 @@ pub fn Spectrogram() -> impl IntoView {
                 on:touchmove=on_touchmove
                 on:touchend=on_touchend
             />
+            // After the spectrogram's canvas: other code finds that one as the
+            // stage's first canvas.
+            {move || crate::view_3d::shown(state).then(|| view! {
+                <crate::view_3d::View3dCanvas redraw=canvas_size_tick/>
+            })}
             <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
             <crate::components::species_panel::SpeciesCalls canvas_ref=canvas_ref/>
             <crate::components::timeline_rows::TimelineRowLabels/>

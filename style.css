@@ -3486,6 +3486,52 @@ a.open-link-btn {
     display: block;
 }
 
+/* The 3D spectrogram (src/view_3d.rs) covers the spectrogram's own canvas,
+   which then has only the marks that are laid over the surface. That canvas
+   stays in place, see-through, for the pointer. */
+.chart-stage > canvas.view-3d-canvas,
+.chart-stage > canvas.view-3d-labels {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+}
+.chart-stage:has(> canvas.view-3d-canvas) > canvas:first-of-type {
+    opacity: 0;
+}
+/* Flat layers over a surface would be in the wrong places. */
+.chart-stage:has(> canvas.view-3d-canvas) > canvas.source-layers-canvas,
+.chart-stage:has(> canvas.view-3d-canvas) > .playhead-line {
+    visibility: hidden;
+}
+/* 24px: the smallest height that is easy to press. */
+.dsp-custom-slider-row:has(> .view-3d-value) > .setting-range {
+    height: 24px;
+}
+@media (max-width: 640px) {
+    .dsp-custom-slider-row:has(> .view-3d-value) > .setting-range {
+        height: 40px;
+    }
+}
+.view-3d-value {
+    flex: 0 0 34px;
+    text-align: right;
+    font-size: 11px;
+    color: #ccc;
+    font-variant-numeric: tabular-nums;
+}
+.playhead-position {
+    display: flex;
+    gap: 4px;
+    padding: 2px 8px 6px;
+}
+.playhead-position .peak-src-btn {
+    min-height: 24px;
+}
+.setting-row .playhead-position {
+    padding: 0;
+}
+
 /* Source layers (beta, src/source_layers/): drawn on a canvas of its own
    over the spectrogram canvas. Clicks go through to the spectrogram. */
 .chart-stage > canvas.source-layers-canvas {
@@ -4727,6 +4773,42 @@ a.open-link-btn {
     background: #1d1d1d;
     padding: 3px 8px;
     align-items: center;
+}
+
+/* VIEW and HEAR share a line when both fit on it, and each takes a line of
+   its own when they don't. The bars wrap before anything inside them does:
+   a flex item's wrap size is its contents on one line. HEAR's large grow
+   factor gives it the spare width on a shared line, so VIEW's Tool button
+   stays beside the other VIEW controls. */
+.bars-row {
+    flex-shrink: 0;
+    display: flex;
+    flex-wrap: wrap;
+}
+.bars-row > .view-bar,
+.bars-row > .hearing-bar {
+    flex: 1 1 auto;
+    /* On phones each bar is as wide as the screen and scrolls sideways. */
+    min-width: 0;
+}
+.bars-row > .hearing-bar {
+    flex-grow: 999;
+}
+/* Narrower gaps, so both bars fit on one line in a 1440 px window with the
+   Files sidebar open. */
+.bars-row .bar-sep {
+    margin: 0 2px;
+}
+.bars-row > .hearing-bar {
+    padding-right: 2px;
+    /* Between the bars when they share a line. */
+    border-left: 1px solid #333;
+}
+.bars-row .band-affected-row {
+    margin-right: 4px;
+}
+.bars-row .hearing-bar .bar-controls {
+    padding-left: 4px;
 }
 
 /* When any combo dropdown is open, lift the bar above .main-overlays

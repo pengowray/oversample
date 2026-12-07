@@ -1,0 +1,202 @@
+import { test, expect, type Page } from "@playwright/test";
+
+/**
+ * The 3D spectrogram in the main view (src/view_3d.rs), the playhead position
+ * (Left, Centre, Right), and the VIEW and HEAR bars sharing a line. Headless
+ * Chromium has no GPU, so WebGL runs on SwiftShader.
+ */
+test.use({
+  launchOptions: {
+    args: [
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--autoplay-policy=no-user-gesture-required",
+    ],
+  },
+  viewport: { width: 1440, height: 900 },
+});
+
+const surface = (page: Page) => page.locator("canvas.view-3d-canvas");
+const switch3d = (page: Page) => page.locator(".view-3d-switch .switch-btn-top");
+const playhead = (page: Page) => page.locator(".main-view .chart-stage .playhead-line");
+
+/** 12 s of quiet noise at 192 kHz: several screens wide at the default zoom. */
+function longWav() {
+  const rate = 192_000;
+  const n = rate * 12;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  let x = 1;
+  for (let i = 0; i < n; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+    b.writeInt16LE((x >> 16) % 600, 44 + i * 2);
+  }
+  return { name: "long.wav", mimeType: "audio/wav", buffer: b };
+}
+
+async function open(page: Page, file: string | ReturnType<typeof longWav> = "e2e/fixtures/fake-audio.wav") {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if (/3D spectrogram|WebGL: INVALID/.test(m.text())) errors.push(m.text());
+  });
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles(file);
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
+  return errors;
+}
+
+/** How many different colours a screenshot of the surface's lower half has. */
+async function colours(page: Page) {
+  const box = (await surface(page).boundingBox())!;
+  const png = await page.screenshot({
+    clip: { x: box.x, y: box.y + box.height / 2, width: box.width, height: box.height / 2 },
+  });
+  return page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const seen = new Set<number>();
+    for (let i = 0; i < d.length; i += 4) seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    return seen.size;
+  }, png.toString("base64"));
+}
+
+test("the 3D switch draws the spectrogram as a surface, and is remembered", async ({ page }) => {
+  const errors = await open(page);
+  await expect(surface(page)).toHaveCount(0);
+  await switch3d(page).click();
+  await expect(surface(page)).toBeVisible();
+  await expect.poll(() => colours(page)).toBeGreaterThan(500);
+
+  // The menu's sliders.
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  const tilt = page.getByRole("slider", { name: "Tilt" });
+  await tilt.fill("60");
+  await expect(page.locator(".view-3d-switch .switch-btn-value")).toContainText("Tilt 60°");
+  // Escape closes the menu while a slider has the focus.
+  await tilt.focus();
+  await page.keyboard.press("Escape");
+  await expect(tilt).toHaveCount(0);
+
+  // Views without 3D are flat, and 3D comes back with the spectrogram.
+  await page.locator(".view-radio-group button", { hasText: "Wave" }).click();
+  await expect(surface(page)).toHaveCount(0);
+  await expect(page.locator(".view-3d-switch")).toHaveClass(/disabled/);
+  await page.locator(".view-radio-group button", { hasText: "Spec" }).click();
+  await expect(surface(page)).toBeVisible();
+
+  await page.reload();
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles("e2e/fixtures/fake-audio.wav");
+  await expect(surface(page)).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".view-3d-switch .switch-btn-value")).toContainText("Tilt 60°");
+  expect(errors).toEqual([]);
+});
+
+test("a selection dragged in 3D has the times under the pointer", async ({ page }) => {
+  const errors = await open(page);
+  await switch3d(page).click();
+  await expect(surface(page)).toBeVisible();
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  const box = (await surface(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.85, { steps: 5 });
+  await page.mouse.up();
+
+  // The menu button is at the selection, in the 3D picture.
+  const menu = page.locator('.canvas-overflow-btn[title="Selection options"]');
+  await expect(menu).toBeVisible();
+  const at = (await menu.boundingBox())!;
+  expect(at.x).toBeGreaterThan(box.x + box.width * 0.35);
+  expect(at.x).toBeLessThan(box.x + box.width * 0.6);
+  expect(at.y).toBeGreaterThan(box.y + box.height * 0.4);
+  expect(at.y).toBeLessThan(box.y + box.height * 0.9);
+  expect(errors).toEqual([]);
+});
+
+test("without WebGL the view stays flat and says why", async ({ page }) => {
+  await page.addInitScript(() => {
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+      return a[0] === "webgl2" ? null : (get as (...b: unknown[]) => unknown).apply(this, a);
+    } as typeof get;
+  });
+  await open(page);
+  await switch3d(page).click();
+  await expect(page.getByText("The 3D view needs WebGL 2")).toBeVisible();
+  await expect(surface(page)).toHaveCount(0);
+  await expect(switch3d(page)).toHaveAttribute("aria-checked", "false");
+
+  // Opening the app again doesn't turn it on and fail again.
+  await open(page);
+  await expect(switch3d(page)).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByText("The 3D view needs WebGL 2")).toHaveCount(0);
+});
+
+/** Where the playhead is across the view, 0 to 1. */
+async function playheadFraction(page: Page) {
+  return page.evaluate(() => {
+    const line = document.querySelector(".main-view .chart-stage .playhead-line")!.getBoundingClientRect();
+    const stage = document.querySelector(".main-view .chart-stage")!.getBoundingClientRect();
+    return (line.left - stage.left) / stage.width;
+  });
+}
+
+for (const [name, fraction] of [["Centre", 0.5], ["Right", 0.9]] as const) {
+  test(`playhead position ${name}: the spectrogram scrolls under the playhead`, async ({ page }) => {
+    await open(page, longWav());
+    await page.locator('button[title="Play start position"]').click();
+    const button = page.locator(".playhead-position button", { hasText: name });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await page.locator(".play-main-btn").click();
+    await expect(playhead(page)).toBeVisible();
+    await expect.poll(() => playheadFraction(page), { timeout: 15_000 }).toBeCloseTo(fraction, 1);
+    await page.waitForTimeout(300);
+    expect(await playheadFraction(page)).toBeCloseTo(fraction, 1);
+  });
+}
+
+test("VIEW and HEAR share a line when both fit", async ({ page }) => {
+  await open(page);
+  const tops = async () => {
+    const view = (await page.locator(".view-bar").boundingBox())!;
+    const hear = (await page.locator(".hearing-bar").boundingBox())!;
+    return { same: Math.abs(view.y - hear.y) < 1, view, hear };
+  };
+  expect((await tops()).same).toBe(true);
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect.poll(async () => (await tops()).same).toBe(false);
+  // On a phone both bars stay inside the screen and scroll sideways.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(async () => (await tops()).view.width).toBeLessThanOrEqual(375);
+  expect((await tops()).hear.width).toBeLessThanOrEqual(375);
+});

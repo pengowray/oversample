@@ -502,7 +502,7 @@ pub fn App() -> impl IntoView {
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
         let canvas_w = state.viewmode.spectrogram_canvas_width().get();
-        let from_here_mode = state.playback.start_mode().get().uses_from_here();
+        let here_fraction = state.here_fraction();
         let timeline = state.timeline.active().get();
         let files = state.library.files().get();
         let idx = state.library.current_index().get();
@@ -541,12 +541,12 @@ pub fn App() -> impl IntoView {
         } else {
             duration
         };
-        let effective_from_here = from_here_mode && !is_live;
+        let effective_here = here_fraction.filter(|_| !is_live);
         let clamped = viewport::clamp_scroll_for_mode(
             scroll,
             effective_duration,
             visible_time,
-            effective_from_here,
+            effective_here,
         );
         if (clamped - scroll).abs() > f64::EPSILON {
             state.view.scroll_offset().set(clamped);
@@ -1162,7 +1162,14 @@ pub fn App() -> impl IntoView {
             if let Some(target) = ev.target() {
                 if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
                     let tag = el.tag_name();
-                    if tag == "INPUT" || tag == "SELECT" || tag == "TEXTAREA" {
+                    // A slider has no use for Space and Escape, so they still
+                    // play and close the menu after a slider is dragged.
+                    let slider = el.get_attribute("type").as_deref() == Some("range");
+                    let passes_slider = matches!(ev.key().as_str(), " " | "Escape");
+                    if (tag == "INPUT" && !(slider && passes_slider))
+                        || tag == "SELECT"
+                        || tag == "TEXTAREA"
+                    {
                         return;
                     }
                 }
@@ -1335,44 +1342,40 @@ pub fn App() -> impl IntoView {
                     let zoom = state_kb.view.zoom_level().get_untracked();
                     let canvas_w = state_kb.viewmode.spectrogram_canvas_width().get_untracked();
                     let visible_time = viewport::visible_time(canvas_w, zoom, time_res);
-                    let from_here_mode = state_kb
-                        .playback
-                        .start_mode()
-                        .get_untracked()
-                        .uses_from_here();
+                    let here_fraction = state_kb.here_fraction_untracked();
                     let (_min_scroll, max_scroll) =
-                        viewport::scroll_bounds_for_mode(duration, visible_time, from_here_mode);
+                        viewport::scroll_bounds_for_mode(duration, visible_time, here_fraction);
                     let new_scroll = match key.as_str() {
                         "Home" => viewport::clamp_scroll_for_mode(
                             0.0,
                             duration,
                             visible_time,
-                            from_here_mode,
+                            here_fraction,
                         ),
                         "End" => max_scroll,
                         "ArrowLeft" => viewport::clamp_scroll_for_mode(
                             state_kb.view.scroll_offset().get_untracked() - visible_time * 0.2,
                             duration,
                             visible_time,
-                            from_here_mode,
+                            here_fraction,
                         ),
                         "ArrowRight" => viewport::clamp_scroll_for_mode(
                             state_kb.view.scroll_offset().get_untracked() + visible_time * 0.2,
                             duration,
                             visible_time,
-                            from_here_mode,
+                            here_fraction,
                         ),
                         "PageUp" => viewport::clamp_scroll_for_mode(
                             state_kb.view.scroll_offset().get_untracked() - visible_time * 0.8,
                             duration,
                             visible_time,
-                            from_here_mode,
+                            here_fraction,
                         ),
                         "PageDown" => viewport::clamp_scroll_for_mode(
                             state_kb.view.scroll_offset().get_untracked() + visible_time * 0.8,
                             duration,
                             visible_time,
-                            from_here_mode,
+                            here_fraction,
                         ),
                         _ => state_kb.view.scroll_offset().get_untracked(),
                     };
@@ -1963,10 +1966,12 @@ fn MainArea() -> impl IntoView {
 
                         // View Bar — visualization-layer controls (which view,
                         // which overlays, canvas tool)
-                        <ViewBar />
-
-                        // Hearing Bar — sound-output / DSP row above the main view
-                        <HearingBar />
+                        // and the Hearing Bar — sound-output / DSP controls.
+                        // On one line when the window is wide enough for both.
+                        <div class="bars-row">
+                            <ViewBar />
+                            <HearingBar />
+                        </div>
 
                         // Main view (takes remaining space)
                         <div class="main-view">

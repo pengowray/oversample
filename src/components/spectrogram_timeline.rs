@@ -100,7 +100,14 @@ impl TimelineFrame {
 }
 
 /// Draws the timeline view. Returns true when any clip drew tiles.
-pub(crate) fn draw_timeline(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<'_>) -> bool {
+///
+/// The recordings are drawn to `ctx`, and the lines and labels over them to
+/// `marks`. In the flat view both are the same canvas.
+pub(crate) fn draw_timeline(
+    ctx: &CanvasRenderingContext2d,
+    marks: &CanvasRenderingContext2d,
+    args: &TimelineDraw<'_>,
+) -> bool {
     let frame = TimelineFrame {
         display_w: args.display_w,
         display_h: args.display_h,
@@ -113,16 +120,17 @@ pub(crate) fn draw_timeline(ctx: &CanvasRenderingContext2d, args: &TimelineDraw<
     ctx.set_fill_style_str("#000");
     ctx.fill_rect(0.0, 0.0, args.display_w, args.display_h);
 
-    let any_drawn = draw_clips(ctx, args, &frame);
-    draw_gaps(ctx, args.timeline, &frame);
-    draw_missing(ctx, args.timeline, &frame);
-    draw_row_lines(ctx, &frame);
+    let any_drawn = draw_clips(ctx, marks, args, &frame);
+    draw_gaps(marks, args.timeline, &frame);
+    draw_missing(marks, args.timeline, &frame);
+    draw_row_lines(marks, &frame);
     any_drawn
 }
 
 /// Draws each visible clip in its row and schedules its missing tiles.
 fn draw_clips(
     ctx: &CanvasRenderingContext2d,
+    marks: &CanvasRenderingContext2d,
     args: &TimelineDraw<'_>,
     frame: &TimelineFrame,
 ) -> bool {
@@ -272,8 +280,15 @@ fn draw_clips(
             .filter(|vg| vg.ideal_lod > 1)
             {
                 let nyquist = seg_file.spectrogram.sample_rate as f64 / 2.0;
+                // `marks` may be the same canvas as `ctx`, which is already
+                // moved to the clip, so the position is set, not added.
+                marks.save();
+                let _ = marks.set_transform(1.0, 0.0, 0.0, 1.0, translate_x, row_top + seg_top);
+                marks.begin_path();
+                marks.rect(0.0, 0.0, clip_right - clip_left, seg_h);
+                marks.clip();
                 crate::canvas::reassign_line::draw_main_frequency_line(
-                    ctx,
+                    marks,
                     &crate::canvas::reassign_line::LineView {
                         file_idx: seg.file_index,
                         lod: vg.ideal_lod,
@@ -287,6 +302,7 @@ fn draw_clips(
                         height: seg_h,
                     },
                 );
+                marks.restore();
             }
         }
 
@@ -435,7 +451,7 @@ pub(crate) fn draw_missing(
             let line_h = 16.0;
             let top = h / 2.0 - line_h * (lines.len() as f64 - 1.0) / 2.0;
             for (i, line) in lines.iter().enumerate() {
-                let _ = ctx.fill_text(line, (x1 + x2) / 2.0, top + line_h * i as f64);
+                crate::view_3d::fill_text(ctx, line, (x1 + x2) / 2.0, top + line_h * i as f64);
             }
             ctx.set_text_align("start");
             ctx.set_text_baseline("alphabetic");

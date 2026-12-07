@@ -50,6 +50,7 @@ pub mod te_correction;
 pub mod test_hook;
 pub mod timeline;
 pub mod types;
+pub mod view_3d;
 pub mod viewport;
 pub mod voice;
 pub mod web_util;

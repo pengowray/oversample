@@ -55,6 +55,9 @@ pub fn AnnotationLabelEditor() -> impl IntoView {
             None => 0.0,
         };
 
+        let (x0, y0) = crate::view_3d::floor(state, canvas_w, canvas_h)
+            .map_or((x0, y0), |f| f.project(x0, y0));
+
         let is_default = ann.label_default.unwrap_or(false);
         let initial = if is_default {
             String::new()

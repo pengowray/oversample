@@ -163,9 +163,8 @@ pub fn ViewBar() -> impl IntoView {
                 on:wheel=move |ev| pan.on_wheel(ev)
             >
                 <MainViewButton />
-                <div class="bar-sep"></div>
+                <crate::components::view_3d_button::View3dButton />
                 <XformButton />
-                <div class="bar-sep"></div>
                 <OverlayToggles />
                 <div class="bar-spacer"></div>
                 // Always shown (no longer hidden on mobile or when the window

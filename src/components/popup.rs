@@ -217,6 +217,11 @@ pub fn PopupPanel(
             let Some(Some(panel_el)) = panel_ref.try_get_untracked() else {
                 return;
             };
+            // Closed before this frame: the cleanup below has run and dropped
+            // its copy, so nothing would disconnect an observer made now.
+            if std::rc::Rc::strong_count(&observer_slot) < 2 {
+                return;
+            }
             let on_resize = Closure::wrap(Box::new(move || raf_once(measure)) as Box<dyn Fn()>);
             if let Ok(ro) = web_sys::ResizeObserver::new(on_resize.as_ref().unchecked_ref()) {
                 ro.observe(&panel_el);

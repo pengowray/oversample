@@ -627,7 +627,7 @@ pub fn ZcDotChart() -> impl IntoView {
         let cw = state.viewmode.spectrogram_canvas_width().get_untracked();
         let zoom = state.view.zoom_level().get_untracked();
         let visible_time = viewport::visible_time(cw, zoom, layout.time_res);
-        let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+        let here_fraction = state.here_fraction_untracked();
         state.suspend_follow();
         state
             .view
@@ -636,10 +636,11 @@ pub fn ZcDotChart() -> impl IntoView {
                 viewport::scroll_for_play_from_here(
                     t - visible_time * GO_TO_LEAD_FRACTION,
                     visible_time,
+                    state.view.playhead_position().get_untracked().fraction(),
                 ),
                 layout.duration,
                 visible_time,
-                from_here_mode,
+                here_fraction,
             ));
     };
 
@@ -947,24 +948,8 @@ pub fn ZcDotChart() -> impl IntoView {
         }
 
         // Draw "play here" marker when not playing
-        if state.playback.start_mode().get().uses_from_here()
-            && !is_playing
-            && canvas_tool == CanvasTool::Hand
-        {
-            let here_x = cw * viewport::PLAY_FROM_HERE_FRACTION;
-            let here_time = viewport::play_from_here_time(scroll, visible_time);
-            state.playback.from_here_time().set(here_time);
-            ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
-            ctx.set_line_width(1.5);
-            let _ = ctx.set_line_dash(&js_sys::Array::of2(
-                &wasm_bindgen::JsValue::from_f64(4.0),
-                &wasm_bindgen::JsValue::from_f64(3.0),
-            ));
-            ctx.begin_path();
-            ctx.move_to(here_x, 0.0);
-            ctx.line_to(here_x, ch);
-            ctx.stroke();
-            let _ = ctx.set_line_dash(&js_sys::Array::new());
+        if !is_playing && canvas_tool == CanvasTool::Hand {
+            crate::canvas::overlays::draw_play_mark(&ctx, &state, cw, ch, scroll, visible_time);
         }
 
         // The overlays below are placed by frequency. A timeline whose clips
@@ -1050,72 +1035,7 @@ pub fn ZcDotChart() -> impl IntoView {
 
     // Auto-scroll to follow playhead during playback (with suspension support)
     Effect::new(move || {
-        let playhead = state.playback.playhead_time().get();
-        let is_playing = state.playback.is_playing().get();
-        let follow = state.view.follow_cursor().get();
-        let suspended = state.view.follow_suspended().get_untracked();
-
-        if !follow {
-            return;
-        }
-        if !is_playing {
-            if suspended {
-                state.view.follow_suspended().set(false);
-                state.view.follow_visible_since().set(None);
-            }
-            return;
-        }
-
-        let Some(canvas_el) = canvas_ref.get() else {
-            return;
-        };
-        let canvas: &HtmlCanvasElement = canvas_el.as_ref();
-        let display_w = canvas.width() as f64;
-        if display_w == 0.0 {
-            return;
-        }
-
-        let Some(layout) = layout.get_untracked() else {
-            return;
-        };
-        let (time_res, duration) = (layout.time_res, layout.duration);
-        let zoom = state.view.zoom_level().get_untracked();
-        let scroll = state.view.scroll_offset().get_untracked();
-        let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
-
-        let visible_time = viewport::visible_time(display_w, zoom, time_res);
-        let playhead_rel = playhead - scroll;
-
-        if suspended {
-            let playhead_visible = playhead_rel >= 0.0 && playhead_rel <= visible_time;
-            if playhead_visible {
-                let resume = match state.view.follow_visible_since().get_untracked() {
-                    Some(since) => js_sys::Date::now() - since >= 200.0,
-                    None => true,
-                };
-                if resume {
-                    state.view.follow_suspended().set(false);
-                    state.view.follow_visible_since().set(None);
-                }
-            }
-            return;
-        }
-
-        if visible_time < viewport::FOLLOW_EXACT_THRESHOLD_SECS
-            || playhead_rel > visible_time * viewport::FOLLOW_CURSOR_EDGE_FRACTION
-            || playhead_rel < 0.0
-        {
-            let target_scroll = playhead - visible_time * viewport::FOLLOW_CURSOR_FRACTION;
-            state
-                .view
-                .scroll_offset()
-                .set(viewport::clamp_scroll_for_mode(
-                    target_scroll,
-                    duration,
-                    visible_time,
-                    from_here_mode,
-                ));
-        }
+        crate::components::spectrogram_events::follow_playhead(&state, canvas_ref);
     });
 
     // Helper: get display freq range from canvas + state (untracked)
@@ -1165,14 +1085,14 @@ pub fn ZcDotChart() -> impl IntoView {
             let visible_time = viewport::visible_time(canvas_w, zoom, layout.time_res);
             let delta =
                 raw_delta.signum() * visible_time * 0.1 * (raw_delta.abs() / 100.0).min(3.0);
-            let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+            let here_fraction = state.here_fraction_untracked();
             state.suspend_follow();
             state.view.scroll_offset().update(|s| {
                 *s = viewport::clamp_scroll_for_mode(
                     *s + delta,
                     layout.duration,
                     visible_time,
-                    from_here_mode,
+                    here_fraction,
                 )
             });
         }
@@ -1313,7 +1233,7 @@ pub fn ZcDotChart() -> impl IntoView {
                     mid_x,
                     time_res,
                     duration,
-                    state.playback.start_mode().get_untracked().uses_from_here(),
+                    state.here_fraction_untracked(),
                 )));
             }
             state.interaction.is_dragging().set(false);

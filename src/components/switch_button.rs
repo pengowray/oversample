@@ -58,7 +58,8 @@ pub fn SwitchButton(
     /// CSS width of the control. Fixed so that a changing value moves nothing.
     width: &'static str,
     /// Tooltip for the top row.
-    switch_title: &'static str,
+    #[prop(into)]
+    switch_title: Signal<&'static str>,
     /// Tooltip for the bottom row. Without a menu the bottom row shows
     /// `switch_title`.
     #[prop(default = "")]
@@ -104,7 +105,7 @@ pub fn SwitchButton(
                 class:locked=locked
                 role="switch"
                 aria-checked=move || on.get().to_string()
-                title=switch_title
+                title=move || switch_title.get()
                 on:click=move |_: web_sys::MouseEvent| {
                     if !disabled.get_untracked() && !locked() {
                         toggle.run(());
@@ -121,7 +122,7 @@ pub fn SwitchButton(
                 aria-expanded=move || has_menu.then(|| is_open.get().to_string())
                 aria-hidden=(!has_menu).then_some("true")
                 tabindex=(!has_menu).then_some("-1")
-                title=if has_menu { menu_title } else { switch_title }
+                title=move || if has_menu { menu_title } else { switch_title.get() }
                 on:click=move |_: web_sys::MouseEvent| {
                     if disabled.get_untracked() {
                         return;

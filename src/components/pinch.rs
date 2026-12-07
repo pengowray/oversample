@@ -114,7 +114,7 @@ pub struct PinchState {
     /// File duration in seconds (for scroll clamping).
     pub duration: f64,
     /// Whether FromHere viewport bounds should be used.
-    pub from_here_mode: bool,
+    pub here_fraction: Option<f64>,
     /// During live capture: was the view following the live edge when the pinch
     /// began? If so, keep it butted against the edge while zooming; otherwise
     /// anchor-zoom in place. Always false for non-live pinches.
@@ -133,7 +133,7 @@ impl PinchState {
         initial_mid_client_x: f64,
         time_res: f64,
         duration: f64,
-        from_here_mode: bool,
+        here_fraction: Option<f64>,
     ) -> Self {
         Self {
             initial_dist_x,
@@ -147,7 +147,7 @@ impl PinchState {
             nyquist: 1.0,
             time_res,
             duration,
-            from_here_mode,
+            here_fraction,
             was_following: false,
         }
     }
@@ -252,7 +252,7 @@ pub fn apply_pinch(
         raw_scroll,
         pinch.duration,
         new_visible_time,
-        pinch.from_here_mode,
+        pinch.here_fraction,
     );
 
     (new_zoom, new_scroll)
@@ -307,7 +307,7 @@ mod tests {
     fn time_pinch() -> PinchState {
         // 100px initial separation, zoom 1.0, scroll 0, mid at left edge,
         // 1ms/col, long file.
-        PinchState::horizontal(100.0, 1.0, 0.0, 0.0, 0.001, 1000.0, false)
+        PinchState::horizontal(100.0, 1.0, 0.0, 0.0, 0.001, 1000.0, None)
     }
 
     #[test]

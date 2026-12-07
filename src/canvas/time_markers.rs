@@ -149,6 +149,43 @@ impl Default for TimeLabelStyle {
     }
 }
 
+/// Seconds between labelled ticks: the smallest nice interval that keeps
+/// labels at least 100 px apart.
+fn label_interval(px_per_sec: f64) -> f64 {
+    let min_interval = 100.0 / px_per_sec;
+    TICK_INTERVALS
+        .iter()
+        .copied()
+        .find(|&i| i >= min_interval)
+        .unwrap_or(*TICK_INTERVALS.last().unwrap())
+}
+
+/// The x of each labelled tick that [`draw_time_markers`] draws, for lines
+/// across the 3D spectrogram.
+pub fn labelled_ticks_x(
+    scroll_offset: f64,
+    visible_time: f64,
+    canvas_width: f64,
+    duration: f64,
+    time_scale: f64,
+) -> Vec<f64> {
+    if visible_time <= 0.0 || canvas_width <= 0.0 {
+        return Vec::new();
+    }
+    let px_per_sec = canvas_width / (visible_time * time_scale);
+    let interval = label_interval(px_per_sec);
+    let start = scroll_offset * time_scale;
+    let end = ((scroll_offset + visible_time).min(duration)) * time_scale;
+    let first = (start / interval).ceil().max(0.0) as u64;
+    let last = (end / interval).floor();
+    if last < first as f64 {
+        return Vec::new();
+    }
+    (first..=last as u64)
+        .map(|n| (n as f64 * interval - start) * px_per_sec)
+        .collect()
+}
+
 /// [`draw_time_markers`] with the label colour and right limit given.
 pub fn draw_time_markers_styled(
     ctx: &CanvasRenderingContext2d,
@@ -175,13 +212,7 @@ pub fn draw_time_markers_styled(
 
     let px_per_sec = canvas_width / scaled_visible;
 
-    // Pick the smallest nice interval that keeps labels ≥100 px apart
-    let min_interval = 100.0 / px_per_sec;
-    let interval = TICK_INTERVALS
-        .iter()
-        .copied()
-        .find(|&i| i >= min_interval)
-        .unwrap_or(*TICK_INTERVALS.last().unwrap());
+    let interval = label_interval(px_per_sec);
 
     let end_time = (scaled_scroll + scaled_visible).min(scaled_duration);
 

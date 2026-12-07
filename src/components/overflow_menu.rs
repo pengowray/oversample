@@ -283,6 +283,12 @@ fn corner_top_left(
     Some((x, y))
 }
 
+/// A position on the flat spectrogram, moved to where it is on the 3D one
+/// while the main view is in 3D. Tracked.
+fn on_picture(state: AppState, (x, y): (f64, f64), width: f64, height: f64) -> (f64, f64) {
+    crate::view_3d::floor(state, width, height).map_or((x, y), |f| f.project(x, y))
+}
+
 /// Top-left corner of the transient selection.
 fn selection_top_left(
     sel: &Selection,
@@ -504,6 +510,7 @@ fn SelectionOverflowMenu() -> impl IntoView {
         selection_top_left(
             &sel, scroll, time_res, zoom, canvas_w, canvas_h, min_freq, max_freq, left_edge,
         )
+        .map(|corner| on_picture(state, corner, canvas_w, canvas_h))
     });
 
     let sel_details = Signal::derive(move || {
@@ -755,6 +762,7 @@ fn AnnotationOverflowMenu() -> impl IntoView {
             max_freq,
             state.bat_book.sketch_cover_px().get(),
         )
+        .map(|corner| on_picture(state, corner, canvas_w, canvas_h))
     });
 
     // Get annotation info for display

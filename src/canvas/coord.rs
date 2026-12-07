@@ -60,9 +60,15 @@ pub fn pointer_to_xtf(
     let canvas_el = canvas_ref.get()?;
     let canvas: &HtmlCanvasElement = canvas_el.as_ref();
     let rect = canvas.get_bounding_client_rect();
-    let px_x = client_x - rect.left();
     let cw = canvas.width() as f64;
-    let (px_y, ch) = y_in_row(state, client_y - rect.top(), canvas.height() as f64);
+    let canvas_h = canvas.height() as f64;
+    let on_screen = (client_x - rect.left(), client_y - rect.top());
+    // In 3D, the flat picture's position of what is under the pointer, so
+    // everything after this works as on the flat picture.
+    let (px_x, px_y) =
+        crate::view_3d::flat_position(*state, on_screen.0, on_screen.1, cw, canvas_h)
+            .unwrap_or(on_screen);
+    let (px_y, ch) = y_in_row(state, px_y, canvas_h);
 
     let files = state.library.files().get_untracked();
     let timeline = state.timeline.active().get_untracked();

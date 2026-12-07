@@ -74,6 +74,15 @@ pub mod keys {
     pub const EXPORT_VIDEO_ANNOTATIONS: &str = "oversample_export_video_annotations";
     /// The spectrogram's FFT Size choice (`FftMode::key`).
     pub const FFT_MODE: &str = "oversample_fft_mode";
+    /// Where the playhead belongs across the main view
+    /// ([`crate::state::PlayheadPosition::key`]). Unset means left.
+    pub const PLAYHEAD_POSITION: &str = "oversample_playhead_position";
+    /// "true" while the View bar's 3D switch is on.
+    pub const VIEW_3D: &str = "oversample_view_3d";
+    /// The 3D menu's Tilt, in degrees.
+    pub const TILT_3D: &str = "oversample_tilt_3d";
+    /// The 3D menu's Height, in percent of the picture's height.
+    pub const HEIGHT_3D: &str = "oversample_height_3d";
     /// The View menu's "Source layers (beta)" switch, "true" or "false".
     pub const SOURCE_LAYERS_ON: &str = "oversample_source_layers_on";
     /// The Noise menu's Denoised copy Strength: "normal" or "heavy".
@@ -203,6 +212,15 @@ pub fn remove_raw(key: &str) {
 /// Read a bool setting, falling back to `default` when unset/unrecognised.
 pub fn get_bool(key: &str, default: bool) -> bool {
     parse_bool(get_raw(key).as_deref(), default)
+}
+
+/// Read a number setting, falling back to `default` when it is unset or not a
+/// finite number.
+pub fn get_f64(key: &str, default: f64) -> f64 {
+    get_raw(key)
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
 }
 
 /// Write a bool setting as `"true"`/`"false"`.

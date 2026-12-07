@@ -199,6 +199,14 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         StripRange { lo, hi, whole_hi }
     };
 
+    // In 3D, the strip's frequencies are at the heights the surface has them.
+    let floor_for = move |h: f64| {
+        follow_view
+            .then(|| crate::view_3d::strip_floor(state, h))
+            .flatten()
+    };
+    let flat_y = move |y: f64, h: f64| untrack(|| floor_for(h)).map_or(y, |f| f.unproject_y(y));
+
     // Redraw when any relevant signal changes.
     Effect::new(move |_| {
         let band_lo = state.filter.band_ff_freq_lo().get();
@@ -290,6 +298,8 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
                 shield_style,
                 drag_range.map(|(s, c)| (s * axis_scale, c * axis_scale)),
                 heard.is_some(),
+                // Only the strip beside the spectrogram follows its tilt.
+                floor_for(row_h),
             );
             ctx.restore();
         }
@@ -410,7 +420,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
             }
         }
 
-        let freq = gutter_renderer::y_to_freq(y, min_freq, max_freq, h);
+        let freq = gutter_renderer::y_to_freq(flat_y(y, h), min_freq, max_freq, h);
         let shift = ev.shift_key();
         let band_lo = state.filter.band_ff_freq_lo().get_untracked();
         let band_hi = state.filter.band_ff_freq_hi().get_untracked();
@@ -495,7 +505,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
             drag_active.set_value(true);
         }
 
-        let freq = gutter_renderer::y_to_freq(y, min_freq, max_freq, h);
+        let freq = gutter_renderer::y_to_freq(flat_y(y, h), min_freq, max_freq, h);
         apply_axis_drag(state, raw_start, freq, ev.shift_key());
     };
 

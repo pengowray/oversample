@@ -7,6 +7,7 @@
 use crate::canvas::colors::{freq_resistor_bands, freq_shield_color};
 use crate::canvas::overlays::{draw_bend_shield, draw_solid_shield};
 use crate::state::ShieldStyle;
+use crate::view_3d::Floor;
 use web_sys::CanvasRenderingContext2d;
 
 /// Size (px) of one checkerboard cell. One cell fits across the desktop
@@ -117,13 +118,17 @@ pub fn draw_band_gutter(
     shield_style: ShieldStyle,
     drag_range: Option<(f64, f64)>,
     heard: bool,
+    floor: Option<Floor>,
 ) {
     let range = (max_freq - min_freq).max(1.0);
     let zoomed = is_zoomed(min_freq, max_freq, whole_max_freq);
     // The flags keep the usual rule's divisions (they are coloured per
     // 10, 5 or 1 kHz); only the labels may take a finer step when zoomed.
-    let div_interval = usual_label_step(range, h, heard);
-    let label_step = strip_label_step(min_freq, max_freq, h, heard, zoomed);
+    // In 3D the far frequencies are closer together, so the steps are those
+    // of a shorter strip.
+    let step_h = floor.map_or(h, |f| far_scale(&f, h) * h);
+    let div_interval = usual_label_step(range, step_h, heard);
+    let label_step = strip_label_step(min_freq, max_freq, step_h, heard, zoomed);
     // A strip in heard values (`heard`, see `crate::heard_axis`) has green
     // labels, stepped by that module's rule.
     let label_rgb = if heard {
@@ -134,7 +139,7 @@ pub fn draw_band_gutter(
 
     // Lay out the labels first: a label too wide for the column moves the
     // fog's left edge right, so nothing is cut off.
-    let labels = AxisLabels::measure(ctx, h, min_freq, max_freq, label_step, zoomed);
+    let labels = AxisLabels::measure(ctx, h, min_freq, max_freq, label_step, zoomed, floor);
     let shield_x = (labels.right_x + LABEL_TICK_SPACE).min((w - FLAG_WIDTH).max(LABEL_COL_X));
 
     // Clear the bar and label column to the container background so the
@@ -183,7 +188,7 @@ pub fn draw_band_gutter(
     }
 
     // Match the spectrogram's y-mapping: min_freq at y=h, max_freq at y=0.
-    let freq_y = |f: f64| -> f64 { h - ((f - min_freq) / range).clamp(0.0, 1.0) * h };
+    let freq_y = |f: f64| picture_y(freq_to_y(f, min_freq, max_freq, h), floor);
 
     // Drag always paints bright; steady state fades when HFR is off so the
     // dashed-outline hint still reads as "last selection, inactive".
@@ -315,7 +320,7 @@ pub fn draw_band_gutter(
     // every major division, always visible (regardless of selection). Helps
     // the user understand which resistor colours correspond to which
     // frequency without needing a numeric label on every flag.
-    draw_right_edge_ticks(ctx, w, h, min_freq, max_freq, div_interval);
+    draw_right_edge_ticks(ctx, w, h, min_freq, max_freq, div_interval, floor);
 
     // Flags Off and HFR on: a solid outline, since the cleared area alone
     // is faint against the fog.
@@ -492,13 +497,14 @@ impl AxisLabels {
         max_freq: f64,
         step: f64,
         zoomed: bool,
+        floor: Option<Floor>,
     ) -> Self {
         let rows: Vec<(String, f64, f64)> = label_freqs(min_freq, max_freq, h, step, zoomed)
             .into_iter()
             .map(|freq| {
                 (
                     crate::heard_axis::div_label(freq, step),
-                    freq_to_y(freq, min_freq, max_freq, h),
+                    picture_y(freq_to_y(freq, min_freq, max_freq, h), floor),
                     freq,
                 )
             })
@@ -637,6 +643,7 @@ fn draw_right_edge_ticks(
     min_freq: f64,
     max_freq: f64,
     div_interval: f64,
+    floor: Option<Floor>,
 ) {
     let range = (max_freq - min_freq).max(1.0);
     if h <= 0.0 || range <= 0.0 {
@@ -647,7 +654,7 @@ fn draw_right_edge_ticks(
     let first_div = ((min_freq / div_interval).ceil() * div_interval).max(div_interval);
     let mut freq = first_div;
     while freq < max_freq {
-        let y = freq_to_y(freq, min_freq, max_freq, h);
+        let y = picture_y(freq_to_y(freq, min_freq, max_freq, h), floor);
         let c = freq_shield_color(freq, div_interval);
         // Lighten toward white so ticks read against dark fog.
         let r = 160 + (c[0] as u16 * 95 / 255) as u8;
@@ -668,13 +675,24 @@ fn draw_right_edge_ticks(
             let ratio = mf / div_interval;
             let is_major = (ratio - ratio.round()).abs() < 0.001;
             if !is_major {
-                let y = freq_to_y(mf, min_freq, max_freq, h);
+                let y = picture_y(freq_to_y(mf, min_freq, max_freq, h), floor);
                 ctx.set_fill_style_str("rgba(180,180,180,0.3)");
                 ctx.fill_rect(w - 2.0, y - 0.5, 2.0, 1.0);
             }
             mf += 1_000.0;
         }
     }
+}
+
+/// A height on the flat picture moved to where the 3D picture's floor has it.
+fn picture_y(y: f64, floor: Option<Floor>) -> f64 {
+    floor.map_or(y, |f| f.project_y(y))
+}
+
+/// Px on the 3D picture for one px of the flat picture, at the back edge.
+fn far_scale(floor: &Floor, h: f64) -> f64 {
+    let step = h / 100.0;
+    (floor.project_y(step) - floor.project_y(0.0)) / step
 }
 
 /// Map a frequency (Hz) to a Y pixel in a gutter of height `h` where

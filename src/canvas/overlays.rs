@@ -490,13 +490,13 @@ pub fn draw_freq_markers(
             ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
 
             ctx.set_fill_style_str(&format!("rgba({label_rgb},{:.2})", label_alpha));
-            let _ = ctx.fill_text(&base_label, text_x, label_y);
+            crate::view_3d::fill_text(ctx, &base_label, text_x, label_y);
             let khz_alpha = label_alpha * khz_fade;
             if khz_alpha > 0.002 {
                 let metrics = ctx.measure_text(&base_label).unwrap();
                 let num_w = metrics.width();
                 ctx.set_fill_style_str(&format!("rgba({label_rgb},{:.2})", khz_alpha));
-                let _ = ctx.fill_text(&suffix, text_x + num_w, label_y);
+                crate::view_3d::fill_text(ctx, &suffix, text_x + num_w, label_y);
             }
         } else {
             let bg_metrics = ctx.measure_text(&label).unwrap();
@@ -512,7 +512,7 @@ pub fn draw_freq_markers(
             ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
 
             ctx.set_fill_style_str(&format!("rgba({label_rgb},{:.2})", label_alpha));
-            let _ = ctx.fill_text(&label, text_x, label_y);
+            crate::view_3d::fill_text(ctx, &label, text_x, label_y);
         }
 
         // --- Short left tick line (lightly colored, under the label) ---
@@ -603,7 +603,7 @@ pub fn draw_freq_markers(
                     } else {
                         label_x
                     };
-                    let _ = ctx.fill_text(&mlabel, text_x, mlabel_y);
+                    crate::view_3d::fill_text(ctx, &mlabel, text_x, mlabel_y);
                 }
             }
 
@@ -692,7 +692,7 @@ pub fn draw_freq_markers(
         ctx.set_fill_style_str("rgba(0,0,0,0.7)");
         ctx.fill_rect(caption_x - 4.0, 0.0, caption_w + 8.0, 16.0);
         ctx.set_fill_style_str(&format!("rgba({},0.95)", crate::heard_axis::HEARD_RGB));
-        let _ = ctx.fill_text(caption, caption_x, 2.0);
+        crate::view_3d::fill_text(ctx, caption, caption_x, 2.0);
     }
 
     // --- Nyquist / MAX marker ---
@@ -713,7 +713,7 @@ pub fn draw_freq_markers(
         } else {
             label_x
         };
-        let _ = ctx.fill_text(&ny_label, ny_text_x, ny_y);
+        crate::view_3d::fill_text(ctx, &ny_label, ny_text_x, ny_y);
         ctx.set_stroke_style_str("rgba(255,255,255,0.3)");
         ctx.set_line_width(1.0);
         ctx.begin_path();
@@ -923,7 +923,7 @@ pub fn draw_band_ff_overlay(
         ctx.set_fill_style_str("rgba(0, 0, 0, 0.7)");
         ctx.fill_rect(label_x - 3.0, y_top - 4.0 - bg_h, bg_w, bg_h);
         ctx.set_fill_style_str("rgba(255, 180, 60, 0.9)");
-        let _ = ctx.fill_text(&top_label, label_x, y_top - 4.0);
+        crate::view_3d::fill_text(ctx, &top_label, label_x, y_top - 4.0);
 
         // Bottom frequency label: just below the lower BandFF line
         let bottom_label = format!("{:.1} kHz", band_ff_lo / 1000.0);
@@ -933,7 +933,7 @@ pub fn draw_band_ff_overlay(
         ctx.set_fill_style_str("rgba(0, 0, 0, 0.7)");
         ctx.fill_rect(label_x - 3.0, y_bottom + 4.0, bg_w, bg_h);
         ctx.set_fill_style_str("rgba(255, 180, 60, 0.9)");
-        let _ = ctx.fill_text(&bottom_label, label_x, y_bottom + 4.0);
+        crate::view_3d::fill_text(ctx, &bottom_label, label_x, y_bottom + 4.0);
 
         ctx.set_text_baseline("alphabetic");
     }
@@ -972,7 +972,9 @@ pub fn draw_het_comb_overlay(
     // frequency at a line would look like a carrier of the other HET overlay.
     // Every band has a label, or none has where they don't fit: with only
     // some labelled, the others look as if they are not heard.
-    let labels_fit = band_px >= 14.0;
+    // (The bands at the back of the 3D surface are under half as high.)
+    let in_3d = crate::view_3d::drawing_marks();
+    let labels_fit = band_px >= if in_3d { 32.0 } else { 14.0 };
     for (lo, hi) in bands.edges_hz() {
         line_at(lo);
         let middle = (lo + hi) / 2.0;
@@ -980,7 +982,7 @@ pub fn draw_het_comb_overlay(
             let y = freq_to_y(middle, min_freq, max_freq, canvas_height);
             ctx.set_fill_style_str("rgba(0, 230, 255, 0.55)");
             let label = format!("{:.1}\u{2013}{:.1} kHz", lo / 1000.0, hi / 1000.0);
-            let _ = ctx.fill_text(&label, canvas_width - 6.0, y + 3.5);
+            crate::view_3d::fill_text(ctx, &label, canvas_width - 6.0, y + 3.5);
         }
     }
     if let Some((_, hi)) = bands.edges_hz().last() {
@@ -1029,7 +1031,7 @@ pub fn draw_het_overlay(
         ctx.set_fill_style_str(&format!("rgba(0, 230, 255, {:.2})", 0.85 * op));
         ctx.set_font("10px sans-serif");
         ctx.set_text_align("right");
-        let _ = ctx.fill_text(&label, canvas_width - 6.0, y - 3.0);
+        crate::view_3d::fill_text(ctx, &label, canvas_width - 6.0, y - 3.0);
         ctx.set_text_align("start");
     };
 
@@ -1173,7 +1175,7 @@ pub fn draw_het_overlay(
         ctx.set_fill_style_str("rgba(0, 200, 255, 0.7)");
         ctx.set_font("11px sans-serif");
         let lp_label = format!("LP ±{:.1} kHz", het_cutoff / 1000.0);
-        let _ = ctx.fill_text(&lp_label, 55.0, y_band_bottom + 14.0);
+        crate::view_3d::fill_text(ctx, &lp_label, 55.0, y_band_bottom + 14.0);
     }
 }
 
@@ -1419,7 +1421,7 @@ impl BoxLabels {
         ctx.set_fill_style_str(BIRD_BOX_LABEL_BG);
         ctx.fill_rect(lx, ly - Self::HEIGHT, w, Self::HEIGHT);
         ctx.set_fill_style_str(colour);
-        let _ = ctx.fill_text(text, lx + 3.0, ly - 1.0);
+        crate::view_3d::fill_text(ctx, text, lx + 3.0, ly - 1.0);
     }
 }
 
@@ -1688,7 +1690,7 @@ pub fn draw_calls(
                 } else {
                     bc::NOISE_LABEL
                 });
-                let _ = ctx.fill_text(&label, x0, y0 - 1.0);
+                crate::view_3d::fill_text(ctx, &label, x0, y0 - 1.0);
             }
         }
     }
@@ -1797,7 +1799,7 @@ pub fn draw_bird_boxes(
     ctx.stroke_rect(cx + 0.5, cy + 0.5, width - 1.0, height - 1.0);
     ctx.set_text_baseline("top");
     ctx.set_fill_style_str(BIRD_BOX_CARD_MUTED);
-    let _ = ctx.fill_text(&first, cx + 6.0, cy + 4.0);
+    crate::view_3d::fill_text(ctx, &first, cx + 6.0, cy + 4.0);
     ctx.set_stroke_style_str("rgba(220, 225, 210, 0.35)");
     ctx.begin_path();
     ctx.move_to(cx + 6.0, cy + line_h + 6.5);
@@ -1809,7 +1811,7 @@ pub fn draw_bird_boxes(
         "rgba(255, 255, 255, 0.95)"
     });
     for (i, l) in lines.iter().enumerate() {
-        let _ = ctx.fill_text(l, cx + 6.0, cy + 10.0 + line_h * (i + 1) as f64);
+        crate::view_3d::fill_text(ctx, l, cx + 6.0, cy + 10.0 + line_h * (i + 1) as f64);
     }
     ctx.set_text_baseline("bottom");
 }
@@ -2070,7 +2072,7 @@ pub fn draw_score_strips(
         ctx.set_stroke_style_str("#0a0a0a");
         let _ = ctx.stroke_text(&row.label, x, y);
         ctx.set_fill_style_str("#ffffff");
-        let _ = ctx.fill_text(&row.label, x, y);
+        crate::view_3d::fill_text(ctx, &row.label, x, y);
     }
 }
 
@@ -2213,7 +2215,7 @@ pub fn draw_species_strip(
             } else {
                 "rgba(240, 240, 245, 0.95)"
             });
-            let _ = ctx.fill_text(&span.label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
+            crate::view_3d::fill_text(ctx, &span.label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
             ctx.restore();
         }
     }
@@ -2270,17 +2272,33 @@ pub fn draw_selection(
         _ => (0.0, canvas_height),
     };
 
+    // On the 3D surface, light and shadow hide a 1 px dotted line.
+    let in_3d = crate::view_3d::drawing_marks();
+
     // Fill
-    ctx.set_fill_style_str("rgba(50, 120, 200, 0.15)");
+    ctx.set_fill_style_str(if in_3d {
+        "rgba(110, 180, 255, 0.16)"
+    } else {
+        "rgba(50, 120, 200, 0.15)"
+    });
     ctx.fill_rect(x0, y0, x1 - x0, y1 - y0);
 
     // Dotted border (distinguishes transient selection from annotations)
+    let (line, dash, gap) = if in_3d {
+        (2.5, 5.0, 4.0)
+    } else {
+        (1.0, 1.0, 3.0)
+    };
     let _ = ctx.set_line_dash(&js_sys::Array::of2(
-        &wasm_bindgen::JsValue::from_f64(1.0),
-        &wasm_bindgen::JsValue::from_f64(3.0),
+        &wasm_bindgen::JsValue::from_f64(dash),
+        &wasm_bindgen::JsValue::from_f64(gap),
     ));
-    ctx.set_stroke_style_str("rgba(120, 190, 255, 0.95)");
-    ctx.set_line_width(1.0);
+    ctx.set_stroke_style_str(if in_3d {
+        "rgba(190, 225, 255, 1.0)"
+    } else {
+        "rgba(120, 190, 255, 0.95)"
+    });
+    ctx.set_line_width(line);
     ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
     let _ = ctx.set_line_dash(&js_sys::Array::new());
 }
@@ -2521,7 +2539,7 @@ pub fn draw_notch_bands(
         } else {
             format!("{:.0}", center)
         };
-        let _ = ctx.fill_text(&label, canvas_width - 40.0, y_center - 2.0);
+        crate::view_3d::fill_text(ctx, &label, canvas_width - 40.0, y_center - 2.0);
     }
 }
 
@@ -2871,7 +2889,11 @@ pub fn draw_annotations(
             "rgba(100, 230, 160, 0.75)"
         };
         ctx.set_stroke_style_str(stroke_color);
-        ctx.set_line_width(1.0);
+        ctx.set_line_width(if crate::view_3d::drawing_marks() {
+            2.0
+        } else {
+            1.0
+        });
         ctx.stroke_rect(x0, y0, x1 - x0, y1 - y0);
 
         // Label
@@ -2907,7 +2929,12 @@ pub fn draw_annotations(
                     .map(|m| label_inset + m.width() <= x1 - x0)
                     .unwrap_or(false);
             if fits {
-                let _ = ctx.fill_text(label, x0 + label_inset, y0.max(label_top) + 12.0);
+                crate::view_3d::fill_text_beside(
+                    ctx,
+                    label,
+                    (x0, y0.max(label_top)),
+                    (label_inset, 12.0),
+                );
             }
         }
 
@@ -3119,7 +3146,7 @@ pub fn draw_time_marker_lines(
             ctx.set_fill_style_str(style.label_bg());
             ctx.fill_rect(box_x, 2.0, box_w, box_h);
             ctx.set_fill_style_str(style.label_fg());
-            let _ = ctx.fill_text(label, text_x, 13.0);
+            crate::view_3d::fill_text(ctx, label, text_x, 13.0);
         }
     }
 
@@ -3153,4 +3180,36 @@ mod tests {
         assert_eq!(freq_label_bottom(15.0, FREQ_LABEL_BOX_H), 31.0);
         assert_eq!(freq_label_bottom(5.0, MINOR_LABEL_H), 17.0);
     }
+}
+
+/// The dashed line where Play starts from, drawn while stopped with the Hand
+/// tool. Tracks the playhead position and the Play button's start setting.
+/// `width` and `height` are the data area's size, and its left edge is x 0.
+pub fn draw_play_mark(
+    ctx: &CanvasRenderingContext2d,
+    state: &crate::state::AppState,
+    width: f64,
+    height: f64,
+    scroll: f64,
+    visible_time: f64,
+) {
+    use crate::state::store_fields::*;
+    use leptos::prelude::*;
+    if state.here_fraction().is_none() || visible_time <= 0.0 {
+        return;
+    }
+    let time = state.play_mark_time(scroll, visible_time);
+    state.playback.from_here_time().set(time);
+    let x = (time - scroll) / visible_time * width;
+    ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
+    ctx.set_line_width(1.5);
+    let _ = ctx.set_line_dash(&js_sys::Array::of2(
+        &wasm_bindgen::JsValue::from_f64(4.0),
+        &wasm_bindgen::JsValue::from_f64(3.0),
+    ));
+    ctx.begin_path();
+    ctx.move_to(x, 0.0);
+    ctx.line_to(x, height);
+    ctx.stroke();
+    let _ = ctx.set_line_dash(&js_sys::Array::new());
 }

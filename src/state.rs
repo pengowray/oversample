@@ -874,6 +874,51 @@ impl PlayStartMode {
     }
 }
 
+/// How far across the main view the playhead belongs: where the "play here"
+/// mark is while stopped, and where the playhead stays while the view follows
+/// it (see [`AppState::follow_untracked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum PlayheadPosition {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
+impl PlayheadPosition {
+    pub const ALL: [PlayheadPosition; 3] = [Self::Left, Self::Centre, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Centre => "Centre",
+            Self::Right => "Right",
+        }
+    }
+
+    /// The saved form of the setting.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Centre => "centre",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+
+    /// 0 is the view's left edge, 1 its right edge.
+    pub fn fraction(self) -> f64 {
+        match self {
+            Self::Left => crate::viewport::PLAYHEAD_LEFT_FRACTION,
+            Self::Centre => crate::viewport::PLAYHEAD_CENTRE_FRACTION,
+            Self::Right => crate::viewport::PLAYHEAD_RIGHT_FRACTION,
+        }
+    }
+}
+
 /// What happens when the Record button is pressed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RecordMode {
@@ -1398,6 +1443,8 @@ pub enum LayerPanel {
     MainView,
     /// XForm display-processing combo in the View bar.
     Xform,
+    /// The 3D switch's tilt and height, in the View bar.
+    View3d,
     PlayMode,
     RecordMode,
     Channel,
@@ -1429,7 +1476,9 @@ impl LayerPanel {
             | LayerPanel::Noise
             | LayerPanel::Gain
             | LayerPanel::ListenMode => Bar::Hearing,
-            LayerPanel::MainView | LayerPanel::Tool | LayerPanel::Xform => Bar::View,
+            LayerPanel::MainView | LayerPanel::Tool | LayerPanel::Xform | LayerPanel::View3d => {
+                Bar::View
+            }
             LayerPanel::PlayMode
             | LayerPanel::RecordMode
             | LayerPanel::Channel
@@ -2569,6 +2618,7 @@ pub struct ViewState {
     pub min_display_freq: Option<f64>,
     pub max_display_freq: Option<f64>,
     pub follow_cursor: bool,
+    pub playhead_position: PlayheadPosition,
     pub follow_suspended: bool,
     pub follow_visible_since: Option<f64>,
     pub pre_play_scroll: f64,
@@ -2808,6 +2858,15 @@ pub struct SpectState {
     /// Draw the loudest-frequency line over the spectrogram (placed by the
     /// reassignment method; see `canvas::reassign_line`).
     pub loudest_freq_line: bool,
+    /// The 3D switch. [`crate::view_3d::shown`] says whether the picture is
+    /// in 3D now.
+    pub view_3d: bool,
+    /// How far the 3D picture leans back, in degrees. 0 is seen from straight
+    /// above.
+    pub tilt_3d: f64,
+    /// Height of the loudest sound in the 3D picture, in percent of the
+    /// picture's height.
+    pub height_3d: f64,
     /// Colormap preference (when not overridden by HFR/flow).
     pub colormap_preference: Colormap,
     /// Colormap preference used when HFR mode is active.
@@ -3255,6 +3314,74 @@ impl AppState {
         self.library.current_index().get().is_none() && self.timeline.active().get().is_none()
     }
 
+    /// Where the "play here" mark is across the view, 0 to 1, or `None` when
+    /// playback never starts from it (Play set to All or Selected).
+    pub fn here_fraction(&self) -> Option<f64> {
+        let fraction = self.view.playhead_position().get().fraction();
+        self.playback
+            .start_mode()
+            .get()
+            .uses_from_here()
+            .then_some(fraction)
+    }
+
+    /// [`Self::here_fraction`] without tracking.
+    pub fn here_fraction_untracked(&self) -> Option<f64> {
+        untrack(|| self.here_fraction())
+    }
+
+    /// The time playback starts from at the "play here" mark. Tracked.
+    ///
+    /// Auto plays from the start of the recording while the view is at its
+    /// start (`playback::resolve_play_start`). With the mark at 10% of the
+    /// view the two are close, and the mark stays put. With the mark in the
+    /// centre or at the right it goes to the recording's start, where
+    /// playback will start.
+    pub fn play_mark_time(&self, scroll: f64, visible_time: f64) -> f64 {
+        let position = self.view.playhead_position().get();
+        if scroll <= 0.0
+            && position != PlayheadPosition::Left
+            && self.playback.start_mode().get() == PlayStartMode::Auto
+        {
+            return 0.0;
+        }
+        crate::viewport::play_from_here_time(scroll, visible_time, position.fraction())
+    }
+
+    /// How the view follows the playhead now. The 3D spectrogram always
+    /// scrolls: a jump by most of a screen is hard to follow there.
+    pub fn follow_untracked(&self) -> crate::viewport::Follow {
+        let position = self.view.playhead_position().get_untracked();
+        if position == PlayheadPosition::Left && !untrack(|| crate::view_3d::shown(*self)) {
+            crate::viewport::Follow::Page
+        } else {
+            crate::viewport::Follow::Pinned(position.fraction())
+        }
+    }
+
+    /// Seconds per column and length of what the main view shows: the open
+    /// timeline, or the open file.
+    pub fn view_time_scale_untracked(&self) -> (f64, f64) {
+        self.library.files().with_untracked(|files| {
+            self.timeline.active().with_untracked(|tl| match tl {
+                Some(tl) => (
+                    tl.primary_segment()
+                        .and_then(|s| files.get(s.file_index))
+                        .map_or(1.0, |f| f.spectrogram.time_resolution),
+                    tl.total_duration_secs,
+                ),
+                None => self
+                    .library
+                    .current_index()
+                    .get_untracked()
+                    .and_then(|i| files.get(i))
+                    .map_or((1.0, 0.0), |f| {
+                        (f.spectrogram.time_resolution, f.audio.duration_secs)
+                    }),
+            })
+        })
+    }
+
     pub fn new() -> Self {
         let saved_strips = crate::settings::get_score_strips();
         let s = Self {
@@ -3269,6 +3396,20 @@ impl AppState {
                     .and_then(|k| FftMode::from_key(&k))
                     .unwrap_or(FftMode::AdaptiveM),
                 loudest_freq_line: false,
+                view_3d: crate::settings::get_bool(crate::settings::keys::VIEW_3D, false),
+                tilt_3d: crate::settings::get_f64(
+                    crate::settings::keys::TILT_3D,
+                    crate::view_3d::DEFAULT_TILT_DEG,
+                )
+                .clamp(crate::view_3d::MIN_TILT_DEG, crate::view_3d::MAX_TILT_DEG),
+                height_3d: crate::settings::get_f64(
+                    crate::settings::keys::HEIGHT_3D,
+                    crate::view_3d::DEFAULT_HEIGHT_PCT,
+                )
+                .clamp(
+                    crate::view_3d::MIN_HEIGHT_PCT,
+                    crate::view_3d::MAX_HEIGHT_PCT,
+                ),
                 colormap_preference: Colormap::Viridis,
                 hfr_colormap_preference: Colormap::Inferno,
                 auto_range: true,
@@ -3299,6 +3440,11 @@ impl AppState {
                 min_display_freq: None,
                 max_display_freq: None,
                 follow_cursor: true,
+                playhead_position: crate::settings::get_raw(
+                    crate::settings::keys::PLAYHEAD_POSITION,
+                )
+                .and_then(|k| PlayheadPosition::from_key(&k))
+                .unwrap_or_default(),
                 follow_suspended: false,
                 follow_visible_since: None,
                 pre_play_scroll: 0.0,

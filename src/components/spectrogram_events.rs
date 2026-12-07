@@ -20,7 +20,7 @@ pub const LABEL_AREA_WIDTH: f64 = 60.0;
 /// Effect in each canvas component — the `.get()`s here establish its deps.
 ///
 /// Extracted from the previously copy-pasted (and drift-prone) follow Effects
-/// in `spectrogram.rs` + `waveform.rs`; a fix now lands in both at once.
+/// in the four main views; a fix now lands in all of them at once.
 pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canvas>) {
     let playhead = state.playback.playhead_time().get();
     let is_playing = state.playback.is_playing().get();
@@ -50,15 +50,10 @@ pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canva
         return;
     }
 
-    let files = state.library.files().get_untracked();
-    let idx = state.library.current_index().get_untracked();
-    let (time_res, duration) = idx
-        .and_then(|i| files.get(i))
-        .map(|f| (f.spectrogram.time_resolution, f.audio.duration_secs))
-        .unwrap_or((1.0, 0.0));
+    let (time_res, duration) = state.view_time_scale_untracked();
     let zoom = state.view.zoom_level().get_untracked();
     let scroll = state.view.scroll_offset().get_untracked();
-    let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+    let here_fraction = state.here_fraction_untracked();
 
     let visible_time = viewport::visible_time(display_w, zoom, time_res);
     let playhead_rel = playhead - scroll;
@@ -79,34 +74,17 @@ pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canva
         return;
     }
 
-    // When very zoomed in (viewport < 0.5s), follow every frame to keep the
-    // playhead pinned at FOLLOW_CURSOR_FRACTION — the edge trigger would fire
-    // too frequently and look jarring.
-    if visible_time < viewport::FOLLOW_EXACT_THRESHOLD_SECS {
-        let target_scroll = playhead - visible_time * viewport::FOLLOW_CURSOR_FRACTION;
-        state
-            .view
-            .scroll_offset()
-            .set(viewport::clamp_scroll_for_mode(
-                target_scroll,
-                duration,
-                visible_time,
-                from_here_mode,
-            ));
-    }
-    // Normal follow: scroll when the playhead nears the edge.
-    else if playhead_rel > visible_time * viewport::FOLLOW_CURSOR_EDGE_FRACTION
-        || playhead_rel < 0.0
+    if let Some(target) =
+        viewport::follow_scroll(state.follow_untracked(), playhead, scroll, visible_time)
     {
-        let target_scroll = playhead - visible_time * viewport::FOLLOW_CURSOR_FRACTION;
         state
             .view
             .scroll_offset()
             .set(viewport::clamp_scroll_for_mode(
-                target_scroll,
+                target,
                 duration,
                 visible_time,
-                from_here_mode,
+                here_fraction,
             ));
     }
 }
@@ -435,8 +413,8 @@ pub fn apply_hand_pan(
                 .map(|f| f.audio.duration_secs)
                 .unwrap_or(f64::MAX)
         };
-        let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
-        viewport::clamp_scroll_for_mode(start_scroll + dt, duration, visible_time, from_here_mode)
+        let here_fraction = state.here_fraction_untracked();
+        viewport::clamp_scroll_for_mode(start_scroll + dt, duration, visible_time, here_fraction)
     };
     state.view.scroll_offset().set(new_scroll);
 }
@@ -1331,7 +1309,7 @@ pub fn on_touchstart(
                 nyquist,
                 time_res,
                 duration,
-                from_here_mode: state.playback.start_mode().get_untracked().uses_from_here(),
+                here_fraction: state.here_fraction_untracked(),
                 was_following,
             }));
             // New gesture — axis is decided on first significant move.
@@ -1831,15 +1809,15 @@ pub fn on_touchend(
                                 .map(|f| f.audio.duration_secs)
                                 .unwrap_or(f64::MAX)
                         };
-                        let from_here_mode =
-                            state.playback.start_mode().get_untracked().uses_from_here();
+                        let here_fraction =
+                            state.here_fraction_untracked();
                         crate::components::inertia::start_inertia(
                             state,
                             velocity,
                             cw,
                             time_res,
                             duration,
-                            from_here_mode,
+                            here_fraction,
                             ix.inertia_generation,
                         );
                     }
@@ -1977,7 +1955,7 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
             let zoom = state.view.zoom_level().get_untracked();
             let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
             let visible_time = viewport::visible_time(canvas_w, zoom, time_res);
-            let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+            let here_fraction = state.here_fraction_untracked();
             // Scroll proportional to visible time (like arrow keys),
             // normalized so a typical wheel tick (~100px) scrolls ~10% of the view
             let delta =
@@ -1988,7 +1966,7 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
                     *s + delta,
                     duration,
                     visible_time,
-                    from_here_mode,
+                    here_fraction,
                 );
             });
         }

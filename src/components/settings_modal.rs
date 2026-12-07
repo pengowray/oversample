@@ -225,6 +225,10 @@ pub fn SettingsModal() -> impl IntoView {
                     />
                 </label>
                 <div class="setting-row">
+                    <span class="setting-label">"Playhead position"</span>
+                    <crate::components::playhead_position::PlayheadPositionButtons/>
+                </div>
+                <div class="setting-row">
                     <label class="setting-label wraps" for="gain-nudge-enabled">
                         {crate::components::gain_nudge::NUDGE_SETTING}
                     </label>

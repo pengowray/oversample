@@ -1070,30 +1070,19 @@ pub fn Waveform() -> impl IntoView {
             }
 
             // Draw "play here" marker when not playing
-            if !clean_view
-                && state.playback.start_mode().get().uses_from_here()
-                && !is_playing
-                && canvas_tool == CanvasTool::Hand
-            {
-                let visible_time = viewport::visible_time(
+            if !clean_view && !is_playing && canvas_tool == CanvasTool::Hand {
+                crate::canvas::overlays::draw_play_mark(
+                    &ctx,
+                    &state,
                     display_w as f64,
-                    zoom,
-                    file.spectrogram.time_resolution,
+                    wave_h,
+                    scroll,
+                    viewport::visible_time(
+                        display_w as f64,
+                        zoom,
+                        file.spectrogram.time_resolution,
+                    ),
                 );
-                let here_x = display_w as f64 * viewport::PLAY_FROM_HERE_FRACTION;
-                let here_time = viewport::play_from_here_time(scroll, visible_time);
-                state.playback.from_here_time().set(here_time);
-                ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
-                ctx.set_line_width(1.5);
-                let _ = ctx.set_line_dash(&js_sys::Array::of2(
-                    &wasm_bindgen::JsValue::from_f64(4.0),
-                    &wasm_bindgen::JsValue::from_f64(3.0),
-                ));
-                ctx.begin_path();
-                ctx.move_to(here_x, 0.0);
-                ctx.line_to(here_x, wave_h);
-                ctx.stroke();
-                let _ = ctx.set_line_dash(&js_sys::Array::new());
             }
         } else {
             ctx.set_fill_style_str("#0a0a0a");
@@ -1139,14 +1128,14 @@ pub fn Waveform() -> impl IntoView {
             };
             let delta =
                 raw_delta.signum() * visible_time * 0.1 * (raw_delta.abs() / 100.0).min(3.0);
-            let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+            let here_fraction = state.here_fraction_untracked();
             state.suspend_follow();
             state.view.scroll_offset().update(|s| {
                 *s = viewport::clamp_scroll_for_mode(
                     *s + delta,
                     duration,
                     visible_time,
-                    from_here_mode,
+                    here_fraction,
                 );
             });
         }
@@ -1215,12 +1204,12 @@ pub fn Waveform() -> impl IntoView {
             (start_scroll + dt).clamp(oldest, max_scroll)
         } else {
             let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(0.0);
-            let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+            let here_fraction = state.here_fraction_untracked();
             viewport::clamp_scroll_for_mode(
                 start_scroll + dt,
                 duration,
                 visible_time,
-                from_here_mode,
+                here_fraction,
             )
         };
         state.view.scroll_offset().set(new_scroll);
@@ -1284,7 +1273,7 @@ pub fn Waveform() -> impl IntoView {
                     mid_x,
                     time_res,
                     duration,
-                    state.playback.start_mode().get_untracked().uses_from_here(),
+                    state.here_fraction_untracked(),
                 )));
             }
             state.interaction.is_dragging().set(false);
@@ -1380,12 +1369,12 @@ pub fn Waveform() -> impl IntoView {
             (start_scroll + dt).clamp(oldest, max_scroll)
         } else {
             let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(0.0);
-            let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+            let here_fraction = state.here_fraction_untracked();
             viewport::clamp_scroll_for_mode(
                 start_scroll + dt,
                 duration,
                 visible_time,
-                from_here_mode,
+                here_fraction,
             )
         };
         state.view.scroll_offset().set(new_scroll);
@@ -1447,15 +1436,14 @@ pub fn Waveform() -> impl IntoView {
                                 .map(|f| f.audio.duration_secs)
                                 .unwrap_or(f64::MAX)
                         };
-                        let from_here_mode =
-                            state.playback.start_mode().get_untracked().uses_from_here();
+                        let here_fraction = state.here_fraction_untracked();
                         crate::components::inertia::start_inertia(
                             state,
                             vel,
                             cw,
                             time_res,
                             duration,
-                            from_here_mode,
+                            here_fraction,
                             inertia_generation,
                         );
                     }

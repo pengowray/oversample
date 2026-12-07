@@ -248,7 +248,7 @@ pub fn play_start_time(state: &AppState) -> Option<f64> {
         if visible <= 0.0 {
             state.playback.from_here_time().get_untracked()
         } else {
-            viewport::play_from_here_time(scroll, visible)
+            untrack(|| state.play_mark_time(scroll, visible))
         }
     };
     let mode = state.playback.start_mode().get_untracked();
@@ -592,7 +592,7 @@ fn current_play_from_here_time(state: &AppState) -> f64 {
     if visible_time <= 0.0 {
         state.playback.from_here_time().get_untracked()
     } else {
-        viewport::play_from_here_time(scroll, visible_time).clamp(0.0, target.duration_secs)
+        untrack(|| state.play_mark_time(scroll, visible_time)).clamp(0.0, target.duration_secs)
     }
 }
 

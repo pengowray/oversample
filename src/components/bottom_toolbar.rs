@@ -565,6 +565,9 @@ pub fn BottomToolbar() -> impl IntoView {
                             }
                         }
                     >"Selected \u{2014} Play selection"</button>
+                    <hr />
+                    <div class="layer-panel-title">"Playhead position"</div>
+                    <crate::components::playhead_position::PlayheadPositionButtons/>
                 </ComboButton>
                 </div>
             })}

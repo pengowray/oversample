@@ -156,108 +156,21 @@ pub fn ChromagramView() -> impl IntoView {
         }
 
         // Draw "play here" marker when not playing
-        if state.playback.start_mode().get().uses_from_here()
-            && !is_playing
-            && canvas_tool == CanvasTool::Hand
-        {
-            let visible_time = viewport::visible_time(display_w as f64, zoom, time_res);
-            let here_x = display_w as f64 * viewport::PLAY_FROM_HERE_FRACTION;
-            let here_time = viewport::play_from_here_time(scroll, visible_time);
-            state.playback.from_here_time().set(here_time);
-            ctx.set_stroke_style_str("rgba(100, 160, 255, 0.35)");
-            ctx.set_line_width(1.5);
-            let _ = ctx.set_line_dash(&js_sys::Array::of2(
-                &wasm_bindgen::JsValue::from_f64(4.0),
-                &wasm_bindgen::JsValue::from_f64(3.0),
-            ));
-            ctx.begin_path();
-            ctx.move_to(here_x, 0.0);
-            ctx.line_to(here_x, display_h as f64);
-            ctx.stroke();
-            let _ = ctx.set_line_dash(&js_sys::Array::new());
+        if !is_playing && canvas_tool == CanvasTool::Hand {
+            crate::canvas::overlays::draw_play_mark(
+                &ctx,
+                &state,
+                display_w as f64,
+                display_h as f64,
+                scroll,
+                viewport::visible_time(display_w as f64, zoom, time_res),
+            );
         }
     });
 
     // Auto-scroll to follow playhead (with suspension support)
     Effect::new(move || {
-        let playhead = state.playback.playhead_time().get();
-        let is_playing = state.playback.is_playing().get();
-        let follow = state.view.follow_cursor().get();
-        let suspended = state.view.follow_suspended().get_untracked();
-
-        if !follow {
-            return;
-        }
-        if !is_playing {
-            if suspended {
-                state.view.follow_suspended().set(false);
-                state.view.follow_visible_since().set(None);
-            }
-            return;
-        }
-
-        let Some(canvas_el) = canvas_ref.get() else {
-            return;
-        };
-        let canvas: &HtmlCanvasElement = canvas_el.as_ref();
-        let display_w = canvas.width() as f64;
-        if display_w == 0.0 {
-            return;
-        }
-
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        let (time_res, duration) = idx
-            .and_then(|i| files.get(i))
-            .map(|f| (f.spectrogram.time_resolution, f.audio.duration_secs))
-            .unwrap_or((1.0, 0.0));
-        let zoom = state.view.zoom_level().get_untracked();
-        let scroll = state.view.scroll_offset().get_untracked();
-        let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
-
-        let visible_time = viewport::visible_time(display_w, zoom, time_res);
-        let playhead_rel = playhead - scroll;
-
-        if suspended {
-            let playhead_visible = playhead_rel >= 0.0 && playhead_rel <= visible_time;
-            if playhead_visible {
-                let resume = match state.view.follow_visible_since().get_untracked() {
-                    Some(since) => js_sys::Date::now() - since >= 200.0,
-                    None => true,
-                };
-                if resume {
-                    state.view.follow_suspended().set(false);
-                    state.view.follow_visible_since().set(None);
-                }
-            }
-            return;
-        }
-
-        if visible_time < viewport::FOLLOW_EXACT_THRESHOLD_SECS {
-            let target_scroll = playhead - visible_time * viewport::FOLLOW_CURSOR_FRACTION;
-            state
-                .view
-                .scroll_offset()
-                .set(viewport::clamp_scroll_for_mode(
-                    target_scroll,
-                    duration,
-                    visible_time,
-                    from_here_mode,
-                ));
-        } else if playhead_rel > visible_time * viewport::FOLLOW_CURSOR_EDGE_FRACTION
-            || playhead_rel < 0.0
-        {
-            let target_scroll = playhead - visible_time * viewport::FOLLOW_CURSOR_FRACTION;
-            state
-                .view
-                .scroll_offset()
-                .set(viewport::clamp_scroll_for_mode(
-                    target_scroll,
-                    duration,
-                    visible_time,
-                    from_here_mode,
-                ));
-        }
+        crate::components::spectrogram_events::follow_playhead(&state, canvas_ref);
     });
 
     let on_wheel = move |ev: web_sys::WheelEvent| {
@@ -285,13 +198,13 @@ pub fn ChromagramView() -> impl IntoView {
             let delta =
                 raw_delta.signum() * visible_time * 0.1 * (raw_delta.abs() / 100.0).min(3.0);
             state.suspend_follow();
-            let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+            let here_fraction = state.here_fraction_untracked();
             state.view.scroll_offset().update(|s| {
                 *s = viewport::clamp_scroll_for_mode(
                     *s + delta,
                     duration,
                     visible_time,
-                    from_here_mode,
+                    here_fraction,
                 )
             });
         }
@@ -337,7 +250,7 @@ pub fn ChromagramView() -> impl IntoView {
         let zoom = state.view.zoom_level().get_untracked();
         let visible_time = viewport::visible_time(cw, zoom, time_res);
         let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(0.0);
-        let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+        let here_fraction = state.here_fraction_untracked();
         let dt = -(dx / cw) * visible_time;
         state.suspend_follow();
         state
@@ -347,7 +260,7 @@ pub fn ChromagramView() -> impl IntoView {
                 start_scroll + dt,
                 duration,
                 visible_time,
-                from_here_mode,
+                here_fraction,
             ));
     };
 
@@ -401,7 +314,7 @@ pub fn ChromagramView() -> impl IntoView {
                     mid_x,
                     time_res,
                     duration,
-                    state.playback.start_mode().get_untracked().uses_from_here(),
+                    state.here_fraction_untracked(),
                 )));
             }
             state.interaction.is_dragging().set(false);
@@ -479,7 +392,7 @@ pub fn ChromagramView() -> impl IntoView {
         let zoom = state.view.zoom_level().get_untracked();
         let visible_time = viewport::visible_time(cw, zoom, time_res);
         let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(0.0);
-        let from_here_mode = state.playback.start_mode().get_untracked().uses_from_here();
+        let here_fraction = state.here_fraction_untracked();
         let dt = -(dx / cw) * visible_time;
         state.suspend_follow();
         state
@@ -489,7 +402,7 @@ pub fn ChromagramView() -> impl IntoView {
                 start_scroll + dt,
                 duration,
                 visible_time,
-                from_here_mode,
+                here_fraction,
             ));
     };
 

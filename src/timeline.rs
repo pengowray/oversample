@@ -788,7 +788,7 @@ fn show_whole_timeline(state: &AppState, tv: &TimelineView) {
             .clamp(crate::viewport::MIN_ZOOM, crate::viewport::MAX_ZOOM);
         state.view.zoom_level().set(zoom);
         let visible_time = crate::viewport::visible_time(canvas_w, zoom, time_res);
-        let from_here = state.playback.start_mode().get_untracked().uses_from_here();
+        let here_fraction = state.here_fraction_untracked();
         state
             .view
             .scroll_offset()
@@ -796,7 +796,7 @@ fn show_whole_timeline(state: &AppState, tv: &TimelineView) {
                 0.0,
                 duration,
                 visible_time,
-                from_here,
+                here_fraction,
             ));
     } else {
         state.view.scroll_offset().set(0.0);

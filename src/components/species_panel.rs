@@ -77,6 +77,8 @@ struct ViewScale {
     /// the picture is of the shifted audio, and the calls are drawn shifted
     /// with it.
     heard: Option<HeardAxis>,
+    /// Set while the spectrogram is in 3D.
+    floor: Option<crate::view_3d::Floor>,
 }
 
 impl ViewScale {
@@ -88,7 +90,8 @@ impl ViewScale {
 
     /// The y position of a frequency of the recording, CSS px.
     fn y_of(&self, khz: f64) -> f64 {
-        freq_to_y(self.picture_hz(khz), self.min_hz, self.max_hz, self.css_h)
+        let y = freq_to_y(self.picture_hz(khz), self.min_hz, self.max_hz, self.css_h);
+        self.floor.map_or(y, |f| f.project_y(y))
     }
 }
 
@@ -799,6 +802,7 @@ pub fn SpeciesCalls(canvas_ref: NodeRef<leptos::html::Canvas>) -> impl IntoView 
             css_w,
             css_h,
             heard: crate::heard_axis::heard_axis(&state),
+            floor: crate::view_3d::floor(state, css_w, css_h),
         })
     });
 
