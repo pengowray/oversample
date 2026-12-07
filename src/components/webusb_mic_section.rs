@@ -56,6 +56,7 @@ pub fn WebUsbMicSection(on_chosen: Callback<()>) -> impl IntoView {
         <button
             class="mic-chooser-device webusb-mic-row"
             class:selected=selected
+            class:needs-mode=move || known.with(Option::is_none)
             on:click=connect
         >
             <div class="mic-chooser-device-name">
@@ -70,7 +71,7 @@ pub fn WebUsbMicSection(on_chosen: Callback<()>) -> impl IntoView {
                 } else if known.with(Option::is_some) {
                     "192\u{a0}kHz, 16-bit. The mic removes sound below 10\u{a0}kHz."
                 } else {
-                    "First hold down MODE on the mic while you plug it in. A green light on the mic then flashes once a second."
+                    "Hold down MODE on the mic while you plug it in. If it is already plugged in, unplug it first. A green light on the mic then flashes once a second."
                 }}
             </div>
         </button>

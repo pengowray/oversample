@@ -628,7 +628,7 @@ fn tell_lost(state: &AppState, channels: u16) {
     });
     if !told {
         state.show_error_toast(if channels == 2 {
-            "Some sound was lost: USB data was read too slowly. Set Channels to Mono to halve the data."
+            "Some sound was lost: USB data was read too slowly. To halve the data, set Channels to Mono in the microphone options."
         } else {
             "Some sound was lost: USB data was read too slowly. The lost parts are silent."
         });

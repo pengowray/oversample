@@ -5,9 +5,9 @@
 //! open/close/record/listen methods. All thread-local state for each backend
 //! lives here, except the WebUSB connection, which is in `webusb_mic`.
 
+use super::webusb_mic;
 use crate::audio::playback::{apply_gain, snapshot_params};
 use crate::audio::streaming_playback::{apply_filters, PlaybackParams};
-use crate::audio::webusb_mic;
 use crate::dsp::heterodyne::RealtimeCombHet;
 use crate::dsp::pitch_shift::pitch_shift_realtime;
 use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};

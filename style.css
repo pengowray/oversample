@@ -2018,6 +2018,11 @@ details.da-row > summary:focus-visible {
     font: inherit;
     text-align: left;
 }
+/* What the user has to do before pressing the row, so it is brighter than the
+   other rows' facts. */
+.webusb-mic-row.needs-mode .mic-chooser-device-caps {
+    color: #c0c0c0;
+}
 /* Lined up with the row's text above it. */
 .webusb-mic-problem {
     padding: 4px 12px 8px;
