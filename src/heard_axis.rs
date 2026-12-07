@@ -104,6 +104,14 @@ impl HeardAxis {
         })
     }
 
+    /// The top of the frequency view for a file at `sample_rate`, when the
+    /// picture is of shifted audio. An offset down does not lower it: the view
+    /// would move while the offset is dragged, with nothing out of sight.
+    fn view_top(self, sample_rate: u32) -> Option<f64> {
+        let recording_top = f64::from(sample_rate) / 2.0;
+        heard_view_top(recording_top * self.pitch_scale + self.offset_hz.max(0.0))
+    }
+
     /// What a frequency of the picture is multiplied by to give its label.
     pub fn label_scale(self) -> f64 {
         1.0 / self.time_scale
@@ -398,8 +406,9 @@ pub struct HeardView {
 /// band's: the Xform row draws the whole shifted recording, whether or not
 /// the EQ row has cut it to the band.
 ///
-/// The value changes only when the state is entered or left, or the factor
-/// or the open file changes. `app.rs` sets the view to it on each change and
+/// The value changes only when the state is entered or left, the factor or
+/// the open file changes, or a PS offset moves the audio past the top or back
+/// under it. `app.rs` sets the view to it on each change and
 /// does not save it to the file, so the user's own zoom in between is kept
 /// and the file's stored range is what comes back on leaving.
 /// Subscribes the calling Memo.
@@ -408,9 +417,7 @@ pub fn heard_view(state: &AppState) -> Option<HeardView> {
     let sample_rate = current_sample_rate(state, Track::SettingsAndFiles);
     let file_id = state.current_file_id_tracked();
     let axis = axis.filter(|a| a.picture == Picture::Shifted)?;
-    // Not `picture_hz`: the view would move on every step of a drag of the
-    // PS shift. At most 11 kHz is left over the shifted audio either way.
-    let top_hz = heard_view_top(f64::from(sample_rate?) / 2.0 * axis.pitch_scale)?;
+    let top_hz = axis.view_top(sample_rate?)?;
     Some(HeardView {
         top_hz,
         pitch_scale: axis.pitch_scale,
@@ -657,6 +664,20 @@ mod tests {
         // A 384 kHz file at ÷8 and at ÷4.
         assert_eq!(heard_view_top(24_000.0), Some(44_000.0));
         assert_eq!(heard_view_top(48_000.0), None);
+    }
+
+    /// PS ÷16 of a 256 kHz file reaches 8 kHz without an offset.
+    #[test]
+    fn an_offset_up_raises_the_views_top() {
+        let top = |offset_hz| {
+            let pitch = (PitchFactor::from_signed(16.0), offset_hz);
+            HeardAxis::new(PlaybackMode::PitchShift, pitch, 1.0, Some(256_000))
+                .and_then(|axis| axis.view_top(256_000))
+        };
+        assert_eq!(top(0.0), Some(11_000.0));
+        assert_eq!(top(2_500.0), Some(11_000.0));
+        assert_eq!(top(10_000.0), Some(22_000.0));
+        assert_eq!(top(-1_000.0), Some(11_000.0));
     }
 
     #[test]

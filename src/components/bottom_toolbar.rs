@@ -611,9 +611,9 @@ pub fn BottomToolbar() -> impl IntoView {
                 <div node_ref=anchor style="position:relative">
                     <button
                         class=move || {
-                            if !is_multi() { "layer-btn disabled" }
-                            else if state.panels.layer_panel_open().get() == Some(LayerPanel::Channel) { "layer-btn open" }
-                            else { "layer-btn" }
+                            if !is_multi() { "layer-btn ch-btn disabled" }
+                            else if state.panels.layer_panel_open().get() == Some(LayerPanel::Channel) { "layer-btn ch-btn open" }
+                            else { "layer-btn ch-btn" }
                         }
                         on:click=move |_| { if is_multi() { toggle_panel(&state, LayerPanel::Channel); } }
                         title=move || {
@@ -650,9 +650,7 @@ pub fn BottomToolbar() -> impl IntoView {
                         {
                             let set_ch = move |cv: ChannelView| {
                                 move |_: web_sys::MouseEvent| {
-                                    state.viewmode.channel_view().set(cv);
-                                    crate::canvas::tile_cache::clear_all_caches();
-                                    state.viewmode.tile_ready_signal().update(|n| *n = n.wrapping_add(1));
+                                    crate::channel_choice::set(state, cv);
                                     state.panels.layer_panel_open().set(None);
                                 }
                             };

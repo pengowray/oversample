@@ -37,6 +37,7 @@ pub mod map_pick;
 pub mod mic_chooser;
 pub mod modal;
 pub mod mode_button;
+mod mode_reset;
 mod mode_settings;
 pub mod noise_button;
 pub mod fine_output;

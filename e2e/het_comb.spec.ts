@@ -167,6 +167,41 @@ test("By pitch plays each band higher than the one below it, lowered to fit", as
   await expect(page.locator("#after-pitch")).toHaveValue("1.5");
 });
 
+test("the popup says when bands are too high to hear, and which side they are on", async ({ page }) => {
+  await openTone(page, 61_000);
+  const summary = page.locator(".freq-summary");
+  await expect(summary).toHaveText(/^16\.5–\u2060?96\skHz is heard at 1\.5–\u2060?9\.5\skHz$/);
+  // A wider band, dragged in the diagram, leaves the pitch shift on Auto.
+  const head = page.locator(".fine-out-head");
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  const knob = (await page.locator(".fine-out-knob").first().boundingBox())!;
+  await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(knob.x + knob.width / 2, knob.y - 10, { steps: 4 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "By pitch" }).click();
+  await expect(page.locator("#after-pitch")).not.toHaveValue("1");
+  await expect(page.locator(".fine-out-inaudible")).toHaveCount(0);
+  await typeInto(page, "#after-pitch", "1");
+  await expect(page.locator(".fine-out-inaudible")).toHaveCount(1);
+  await expect(page.locator(".fine-out-side")).toHaveCount(0);
+  await page.getByRole("button", { name: "Left to right" }).click();
+  await expect(page.locator(".fine-out-side")).toHaveText(["left", "right"]);
+  await head.click();
+  await expect(summary).toContainText(/Above 20\skHz is too high to hear\./);
+});
+
+test("Reset is in the popup's first row and covers Carriers", async ({ page }) => {
+  await openTone(page, 61_000);
+  const reset = page.locator(".mode-title-row").getByRole("button", { name: "Reset" });
+  await expect(reset).toBeDisabled();
+  await carriers(page, "3").click();
+  await expect(reset).toBeEnabled();
+  await reset.click();
+  await expect(carriers(page, "Comb")).toHaveClass(/auto-derived/);
+  await expect(reset).toBeDisabled();
+});
+
 test("the comb's lines can be dragged at the right edge of the spectrogram", async ({ page }) => {
   await openTone(page, 61_000);
   await page.keyboard.press("Escape");

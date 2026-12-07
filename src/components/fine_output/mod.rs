@@ -47,12 +47,29 @@ pub fn FineOutputSection(mode: PlaybackMode) -> impl IntoView {
     // Whether the comb is in use, and not its bands: dragging the HFR band
     // must not rebuild the section.
     let comb = Memo::new(move |_| mode == PlaybackMode::Heterodyne && ssb_bands(state).is_some());
+    let section = NodeRef::<leptos::html::Div>::new();
+    let toggle = move |_| {
+        state.viewmode.fine_output_open().update(|v| *v = !*v);
+        // Read now: the popup, and `section` with it, can be gone by the next
+        // frame.
+        let opened = state.viewmode.fine_output_open().get_untracked();
+        let Some(el) = section.get_untracked().filter(|_| opened) else {
+            return;
+        };
+        // On a phone the popup is often too low for the diagram, which would
+        // be out of sight until the popup is scrolled.
+        request_animation_frame(move || {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            el.scroll_into_view_with_scroll_into_view_options(&options);
+        });
+    };
     view! {
-        <div class="fine-out">
+        <div class="fine-out" node_ref=section>
             <button class="fine-out-head"
                 class:open=open
                 aria-expanded=move || open().to_string()
-                on:click=move |_| state.viewmode.fine_output_open().update(|v| *v = !*v)
+                on:click=toggle
             >
                 <Icon kind=Icon::ChevronRight />
                 "Fine output adjustment"

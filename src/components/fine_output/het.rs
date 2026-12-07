@@ -4,9 +4,8 @@
 use super::diagram::*;
 use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
-use crate::after_mode::AfterMode;
 use crate::audio::streaming_playback::{het_carriers_for, selection_freq_band};
-use crate::components::mode_button::{turn_auto_on, AutoSetting, LP_CUTOFF_RANGE_HZ};
+use crate::components::mode_button::LP_CUTOFF_RANGE_HZ;
 use crate::heard_map::scale_after;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OutputSnap, PlaybackMode};
@@ -176,19 +175,6 @@ pub(super) fn HetDiagram() -> impl IntoView {
     };
     let cutoff_y = move || y_of(heard_hi(), top.get());
 
-    let is_default = Signal::derive(move || {
-        t.het_freq_auto().get()
-            && t.het_cutoff_auto().get()
-            && t.after().get().of(PlaybackMode::Heterodyne).is_none()
-    });
-    let on_reset = move || {
-        freeze_spectrogram(&state);
-        t.after()
-            .update(|after| after.set(PlaybackMode::Heterodyne, AfterMode::NONE));
-        t.het_pitch_auto().set(true);
-        turn_auto_on(state, AutoSetting::HetCutoff);
-        turn_auto_on(state, AutoSetting::HetCarrier);
-    };
     let heard_range = Signal::derive(move || (0.0, heard_hi()));
 
     const CARRIER_SNAPS: &[(OutputSnap, &str)] = &[
@@ -236,12 +222,7 @@ pub(super) fn HetDiagram() -> impl IntoView {
                     >{move || after_text(after.get())}</text>
                 </svg>
             </div>
-            {footer_row(
-                heard_range,
-                is_default,
-                "Sets the carrier and the LP cutoff from the HFR band (Auto), and the pitch shift and time expansion to 1",
-                on_reset,
-            )}
+            {footer_row(heard_range)}
         </div>
     }
 }

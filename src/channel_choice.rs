@@ -7,7 +7,7 @@
 //! made once when a file is opened is made again here for another choice: the
 //! preview, the whole-file overview and the noise floor of the Auto range.
 //!
-//! Files with 1 or 2 channels are not affected by anything in this module.
+//! For files with 1 or 2 channels only [`set`] is used.
 
 use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
 use crate::canvas::display_dc::{self, DcTarget};
@@ -44,6 +44,12 @@ pub fn choose(state: AppState, view: ChannelView) {
     }
     // Learned again from the new channels when the display uses it.
     state.display.auto_noise_floor().set(None);
+    set(state, view);
+}
+
+/// Set the choice and draw the tiles again, for a file with any number of
+/// channels.
+pub fn set(state: AppState, view: ChannelView) {
     let before = state.viewmode.channel_view().get_untracked();
     state.viewmode.channel_view().set(view);
     crate::canvas::tile_cache::clear_all_caches();

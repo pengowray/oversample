@@ -2,6 +2,7 @@
 
 use super::preview::{begin_preview, end_preview};
 use crate::components::hfr_switch::nyquist_for_current;
+use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OutputSnap};
 use leptos::prelude::*;
@@ -26,19 +27,25 @@ pub(super) const OUT_W: f64 = 56.0;
 /// written (and the spectrogram and playback follow).
 const COMMIT_IDLE_MS: i32 = 140;
 
-/// Tops the heard axis can have, in Hz. The smallest that leaves room above
-/// the heard band is used.
-const HEARD_TOPS: [f64; 6] = [10_000.0, 20_000.0, 50_000.0, 100_000.0, 200_000.0, 500_000.0];
+/// Tops the heard axis can have above [`HEARING_LIMIT_HZ`], in Hz. The
+/// smallest that leaves room above the heard band is used.
+const HIGH_TOPS: [f64; 4] = [50_000.0, 100_000.0, 200_000.0, 500_000.0];
 
 pub(super) fn y_of(hz: f64, top_hz: f64) -> f64 {
     BOT - (hz / top_hz.max(1.0)).clamp(0.0, 1.0) * (BOT - TOP)
 }
 
+/// The top of the heard axis for a band heard up to `heard_hi`: what people
+/// can hear, 0 to 20 kHz, whenever the band is inside it. With a scale that
+/// followed the band, a band moved up could be drawn lower than before.
 pub(super) fn heard_top_for(heard_hi: f64) -> f64 {
-    HEARD_TOPS
+    if heard_hi <= HEARING_LIMIT_HZ + 50.0 {
+        return HEARING_LIMIT_HZ;
+    }
+    HIGH_TOPS
         .into_iter()
         .find(|top| heard_hi <= top * 0.9)
-        .unwrap_or(HEARD_TOPS[HEARD_TOPS.len() - 1])
+        .unwrap_or(HIGH_TOPS[HIGH_TOPS.len() - 1])
 }
 
 /// "5.0 kHz", or "800 Hz" under 1 kHz.
@@ -255,11 +262,23 @@ pub(super) fn axes_view(nyquist: Signal<f64>, top: Signal<f64>) -> impl IntoView
             })
             .collect::<Vec<_>>()
     };
+    // The part of the heard column that is too high to hear.
+    let inaudible = move || {
+        let top = top.get();
+        (top > HEARING_LIMIT_HZ).then(|| {
+            view! {
+                <rect class="fine-out-inaudible" x=OUT_X y=TOP width=OUT_W height=y_of(HEARING_LIMIT_HZ, top) - TOP/>
+                <text class="fine-out-warning" x=OUT_X + OUT_W + 28.0 y=TOP + 3.0>"Too high"</text>
+                <text class="fine-out-warning" x=OUT_X + OUT_W + 28.0 y=TOP + 14.0>"to hear"</text>
+            }
+        })
+    };
     view! {
         <text class="fine-out-col" x=IN_X + IN_W / 2.0 y="10" text-anchor="middle">"RECORDING"</text>
         <text class="fine-out-col" x=OUT_X + OUT_W / 2.0 y="10" text-anchor="middle">"HEARD"</text>
         <rect x=IN_X y=TOP width=IN_W height=BOT - TOP fill="#1f1f1f" stroke="#333"/>
         <rect x=OUT_X y=TOP width=OUT_W height=BOT - TOP fill="#1f1f1f" stroke="#333"/>
+        {inaudible}
         {in_ticks}
         {out_ticks}
         <text class="fine-out-tick" x=IN_X - 7.0 y=VB_H - 6.0 text-anchor="end">"kHz"</text>
@@ -304,10 +323,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn heard_axis_top_leaves_room_above_the_band() {
-        assert_eq!(heard_top_for(5_000.0), 10_000.0);
-        assert_eq!(heard_top_for(9_600.0), 20_000.0);
-        assert_eq!(heard_top_for(15_000.0), 20_000.0);
+    fn the_heard_axis_is_what_people_can_hear_or_has_room_above_the_band() {
+        assert_eq!(heard_top_for(500.0), 20_000.0);
+        assert_eq!(heard_top_for(20_000.0), 20_000.0);
+        assert_eq!(heard_top_for(21_000.0), 50_000.0);
+        assert_eq!(heard_top_for(46_000.0), 100_000.0);
         assert_eq!(heard_top_for(1e9), 500_000.0);
     }
 

@@ -5228,6 +5228,12 @@ a.open-link-btn {
     color: #c8c8c8;
 }
 
+/* As wide as its widest text ("SL, SR"), so that a choice does not move the
+   microphone controls after it. */
+.ch-btn {
+    min-width: 64px;
+}
+
 /* Don't force uppercase on combo-left categories (e.g. "with" for DSP) */
 .combo-btn-left .layer-btn-category {
     text-transform: none;
@@ -6980,6 +6986,14 @@ a.open-link-btn {
     width: 0;
 }
 
+/* The mode's name and its Reset button (mode_reset.rs). */
+.mode-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 8px;
+}
+
 /* The pitch shift and time expansion that can be added to a mode
    (mode_settings.rs). */
 .after-mode {
@@ -7100,6 +7114,9 @@ a.open-link-btn {
     font-size: 11px;
     color: #aaa;
     line-height: 1.4;
+}
+.freq-summary-warning {
+    color: #ffcc66;
 }
 .freq-summary-output {
     color: #8fc; /* heard values, as in "Fine output adjustment" */
@@ -11191,6 +11208,9 @@ button.canvas-overflow-action-btn.disabled {
 .fine-out-svg text { font-size: 10px; fill: #ddd; pointer-events: none; }
 .fine-out-svg text.fine-out-col { font-size: 9px; fill: #808080; letter-spacing: 0.5px; }
 .fine-out-svg text.fine-out-tick { font-size: 9px; fill: #808080; }
+.fine-out-svg text.fine-out-side { fill: #ddd; }
+.fine-out-svg text.fine-out-warning { font-size: 9px; fill: #ffcc66; }
+.fine-out-inaudible { fill: rgba(255, 200, 0, 0.10); }
 .fine-out-svg text.fine-out-in { fill: #e8b458; }
 .fine-out-svg text.fine-out-value { font-size: 11px; font-weight: 600; fill: #8fc; }
 /* 13px: at 11px the division sign reads as a plus. */

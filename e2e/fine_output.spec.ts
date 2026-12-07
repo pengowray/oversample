@@ -52,6 +52,24 @@ test("the OUT button is gone and each mode's panel has the section", async ({ pa
   }
 });
 
+test("closing the popup in the same moment as the section is opened or closed is safe", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await openSweep(page);
+  await openSection(page, "PS");
+  for (let i = 0; i < 4; i++) {
+    // Both in one task, so that the popup is gone by the next frame.
+    await page.locator(".fine-out-head").evaluate((head: HTMLElement) => {
+      head.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await expect(page.locator(".fine-out-head")).toHaveCount(0);
+    await page.locator(".mode-radio-btn", { hasText: "PS" }).click();
+    await expect(page.locator(".fine-out-head")).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
 test("PS: the high handle changes the factor, and Snap starts at Free", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "PS");
@@ -68,6 +86,24 @@ test("PS: the high handle changes the factor, and Snap starts at Free", async ({
 
 /** The lines beside the heard range: the factor, the offset, "then ÷2". */
 const rule = (page: Page) => page.locator(".fine-out-factor, .fine-out-shift");
+
+test("PS: dragging the middle moves the heard range and keeps the factor", async ({ page }) => {
+  await openSweep(page);
+  await openSection(page, "PS");
+  const factor = await factorField(page).inputValue();
+  await expect(page.getByRole("button", { name: "Factor only" })).toHaveClass("sel");
+  const band = (await page.locator(".fine-out-band").boundingBox())!;
+  const at = { x: band.x + band.width / 2, y: band.y + band.height / 2 };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 30, { steps: 4 });
+  await page.mouse.up();
+  await expect(factorField(page)).toHaveValue(factor);
+  expect(Number(await page.locator("#ps-offset").inputValue())).toBeGreaterThan(1);
+  await expect(page.getByRole("button", { name: "Factor and offset" })).toHaveClass("sel");
+  // The scale is the same, so the range is drawn higher.
+  expect((await page.locator(".fine-out-band").boundingBox())!.y).toBeLessThan(band.y - 20);
+});
 
 test("PS: with Factor and offset, each end moves alone, up or down", async ({ page }) => {
   await openSweep(page);
@@ -156,7 +192,8 @@ test("HET: a pitch shift halves what is heard and leaves the LP cutoff", async (
   expect(Math.abs(Number(await cutoff.inputValue()) - 2 * heardKhz)).toBeLessThan(0.2);
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await expect(page.locator("#after-pitch")).toHaveValue("1");
-  await expect(cutoff).toHaveValue("15");
+  // Reset sets Carriers to Auto, which uses the comb for this band.
+  await expect(page.locator(".het-carriers .auto-derived")).toHaveText("Comb");
 });
 
 test("TE and ZC: the handle changes the factor", async ({ page }) => {
@@ -260,6 +297,9 @@ test.describe("on a phone", () => {
     const before = await label.textContent();
     const scrollBefore = await page.locator(".hearing-bar").evaluate((el) => el.scrollLeft);
     const knob = page.locator(".fine-out-handle .fine-out-knob").first();
+    // Opening the section scrolled it into sight.
+    await expect(knob).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Play tones" })).toBeInViewport({ ratio: 1 });
     const box = (await knob.boundingBox())!;
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
     // Pointer events of type "touch", as a finger sends them.

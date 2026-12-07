@@ -162,7 +162,7 @@ const CHOICES = [
   ["Front left and right", "L, R", "FL / FR", "FL"],
   ["Centre and LFE", "C, LFE", "C / LFE", "LFE"],
   ["Surround left and right", "SL, SR", "SL / SR", "SL"],
-  ["All channels averaged", "Mono", "FL FR C LFE SL SR / FL FR C LFE SL SR", "LFE"],
+  ["Mono mix", "Mono", "FL FR C LFE SL SR / FL FR C LFE SL SR", "LFE"],
   ["Surround right", "SR", "SR / SR", "SR"],
   ["Stereo mix", "Mix", "FL C SL / FR C SR", "C"],
 ];
@@ -296,7 +296,7 @@ test("the menu of a 5.1 file", async ({ page }) => {
     "Front left and right",
     "Centre and LFE",
     "Surround left and right",
-    "All channels averaged",
+    "Mono mix",
     "Front left",
     "Front right",
     "Centre",
@@ -322,7 +322,7 @@ test("a file with 8 channels and no layout has numbers and opens with channels 1
     "Channels 3 and 4",
     "Channels 5 and 6",
     "Channels 7 and 8",
-    "All channels averaged",
+    "Mono mix",
     ...Array.from({ length: 8 }, (_, i) => `Channel ${i + 1}`),
   ]);
   await page.keyboard.press("Escape");

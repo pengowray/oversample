@@ -4,8 +4,6 @@
 use super::diagram::*;
 use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
-use crate::after_mode::AfterMode;
-use crate::components::mode_button::{turn_auto_on, AutoSetting};
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::heard_map::{mode_map, scale_after, HeardMap};
 use crate::state::store_fields::*;
@@ -15,8 +13,6 @@ use leptos::prelude::*;
 const STANDARD_FACTORS: [f64; 9] = [2.0, 4.0, 8.0, 10.0, 16.0, 32.0, 64.0, 128.0, 256.0];
 /// Powers of 2: each halving is one octave, so musical intervals are kept.
 const CHROMA_FACTORS: [f64; 8] = [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0];
-/// The division ZC starts with (`zc_factor` in state.rs); Reset returns to it.
-const ZC_DEFAULT_FACTOR: f64 = 8.0;
 
 /// Which handle of the heard band is dragged.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,12 +201,21 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
         };
         // The handle keeps its distance from the pointer.
         let grab = handle_hz - hz_at(ev.client_y() as f64);
-        let separate = separate.get_untracked();
+        // PS moves the whole range with the offset, also in "Factor only",
+        // which an offset turns into "Factor and offset".
+        let middle = anchor == Anchor::Mid;
+        let separate = separate.get_untracked() || (is_ps && middle);
         let snap = state.viewmode.output_snap().get_untracked();
+        // The high end stays inside the diagram.
+        let highest = if separate && middle {
+            top_hz - (heard_hi - heard_lo) / 2.0
+        } else {
+            top_hz
+        };
         draft.drag(
             state,
             move |client_y| {
-                let target = (hz_at(client_y) + grab).clamp(0.0, top_hz) / after;
+                let target = (hz_at(client_y) + grab).clamp(0.0, highest.max(0.0)) / after;
                 solve_drag(anchor, target, band, start, separate, |f| {
                     usable_factor(f, mode, snap)
                 })
@@ -245,34 +250,6 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
             t.ps_offset_hz().set(0.0);
         }
     };
-    // Reset: TE and PS go back to Auto, ZC to its starting division, and
-    // nothing is added. Snap is a preference and stays.
-    let is_default = Signal::derive(move || {
-        t.after().get().of(mode).is_none()
-            && match mode {
-                PlaybackMode::TimeExpansion => t.te_factor_auto().get(),
-                PlaybackMode::ZeroCrossing => (t.zc_factor().get() - ZC_DEFAULT_FACTOR).abs() < 0.01,
-                _ => t.ps_factor_auto().get() && !separate.get(),
-            }
-    });
-    let on_reset = move || {
-        freeze_spectrogram(&state);
-        t.after().update(|after| after.set(mode, AfterMode::NONE));
-        match mode {
-            PlaybackMode::TimeExpansion => turn_auto_on(state, AutoSetting::TeFactor),
-            PlaybackMode::ZeroCrossing => t.zc_factor().set(ZC_DEFAULT_FACTOR),
-            _ => {
-                remove_offset();
-                turn_auto_on(state, AutoSetting::PsFactor);
-            }
-        }
-    };
-    let reset_title = match mode {
-        PlaybackMode::TimeExpansion => "Sets the factor from the HFR band (Auto) and the pitch shift to 1",
-        PlaybackMode::ZeroCrossing => "Sets the division to 8, and the pitch shift and time expansion to 1",
-        _ => "Sets the factor from the HFR band (Auto), the offset to 0 and the time expansion to 1",
-    };
-
     const FACTOR_SNAPS: &[(OutputSnap, &str)] = &[
         (OutputSnap::Free, "Free"),
         (OutputSnap::Standard, "Standard factors"),
@@ -373,7 +350,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
                         .collect_view()}
                 </svg>
             </div>
-            {footer_row(heard.into(), is_default, reset_title, on_reset)}
+            {footer_row(heard.into())}
         </div>
     }
 }

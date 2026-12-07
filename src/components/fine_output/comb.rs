@@ -5,7 +5,6 @@ use super::diagram::*;
 use super::het::{selection_band, HET_COLOURS};
 use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
-use crate::after_mode::AfterMode;
 use crate::components::mode_button::ssb_bands;
 use crate::dsp::heterodyne::{CombBands, CombTuning};
 use crate::heard_map::scale_after;
@@ -79,7 +78,9 @@ pub(super) fn CombDiagram() -> impl IntoView {
     // `handle_hz` is where the handle is on the heard axis, and `to_tuning`
     // gives the tuning that puts it at a frequency before what is added to
     // the mode.
+    // With `whole` the high end of the heard range stays inside the diagram.
     let drag_heard = move |ev: web_sys::PointerEvent,
+                           whole: bool,
                            handle_hz: fn((f64, f64)) -> f64,
                            to_tuning: fn(CombBands, f64) -> CombTuning| {
         ev.prevent_default();
@@ -87,26 +88,31 @@ pub(super) fn CombDiagram() -> impl IntoView {
         let (Some(el), Some(start)) = (wrap.get_untracked(), bands.get_untracked()) else {
             return;
         };
-        let hz_at = heard_hz_at(&el, top.get_untracked());
+        let top_hz = top.get_untracked();
+        let hz_at = heard_hz_at(&el, top_hz);
         let after = after.get_untracked();
-        let grab = handle_hz(heard.get_untracked()) - hz_at(ev.client_y() as f64);
+        let heard = heard.get_untracked();
+        let handle = handle_hz(heard);
+        let grab = handle - hz_at(ev.client_y() as f64);
+        let highest = if whole { top_hz - (heard.1 - handle) } else { top_hz };
         draft.drag(
             state,
-            move |client_y| to_tuning(start, (hz_at(client_y) + grab) / after),
+            move |client_y| to_tuning(start, (hz_at(client_y) + grab).min(highest) / after),
             move |tuning| {
-                // Auto would change the pitch shift, and with it where the
-                // handle is.
-                if t.het_comb().get_untracked() != tuning {
+                // With the bands heard at different pitches, Auto would change
+                // the pitch shift, and with it where the handle is.
+                if tuning.step_hz > 0.0 && t.het_comb().get_untracked() != tuning {
                     t.het_pitch_auto().set(false);
                 }
                 commit(tuning);
             },
         );
     };
-    let drag_highest = move |ev| drag_heard(ev, |heard| heard.1, with_highest);
+    let drag_highest = move |ev| drag_heard(ev, false, |heard| heard.1, with_highest);
     let drag_whole = move |ev| {
         drag_heard(
             ev,
+            true,
             |heard| (heard.0 + heard.1) / 2.0,
             |start, middle| {
                 let (lo, hi) = start.heard_range_hz();
@@ -196,17 +202,15 @@ pub(super) fn CombDiagram() -> impl IntoView {
             .collect::<Vec<_>>()
     };
 
-    let is_default = Signal::derive(move || {
-        t.het_comb().get() == CombTuning::default()
-            && t.het_pitch_auto().get()
-            && t.after().get().of(PlaybackMode::Heterodyne).is_none()
-    });
-    let on_reset = move || {
-        freeze_spectrogram(&state);
-        t.het_comb().set(CombTuning::default());
-        t.after()
-            .update(|after| after.set(PlaybackMode::Heterodyne, AfterMode::NONE));
-        t.het_pitch_auto().set(true);
+    // Which side the lowest and the highest band are heard on.
+    let sides = move || {
+        let bands = bands.get().filter(|b| b.tuning().left_to_right && b.count() > 1)?;
+        let lo = bands.edges_hz().next()?.0;
+        let hi = bands.edges_hz().last()?.1;
+        let nyq = nyquist.get();
+        Some([(y_of(lo, nyq) - 10.0, "left"), (y_of(hi, nyq) + 15.0, "right")].map(|(y, side)| {
+            view! { <text class="fine-out-side" x=IN_X + IN_W + 4.0 y=y>{side}</text> }
+        }))
     };
 
     view! {
@@ -216,6 +220,7 @@ pub(super) fn CombDiagram() -> impl IntoView {
                     {axes_view(nyquist.into(), top.into())}
                     {band_shapes}
                     {ends}
+                    {sides}
                     <rect class="fine-out-carriers" x=IN_X y=TOP width=IN_W height=BOT - TOP
                         on:pointerdown=drag_edges
                     >
@@ -251,12 +256,7 @@ pub(super) fn CombDiagram() -> impl IntoView {
                     >{move || after_text(after.get())}</text>
                 </svg>
             </div>
-            {footer_row(
-                heard,
-                is_default,
-                "Sets the band width, the frequencies and Separate bands to their defaults, the pitch shift to Auto and the time expansion to 1",
-                on_reset,
-            )}
+            {footer_row(heard)}
         </div>
     }
 }

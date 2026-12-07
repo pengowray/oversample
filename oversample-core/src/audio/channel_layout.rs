@@ -473,11 +473,11 @@ pub fn choices(
 }
 
 /// The name of one of the [`choices`]: "Stereo mix", "Surround left and
-/// right", "Channels 3 and 4", "All channels averaged", "Centre",
+/// right", "Channels 3 and 4", "Mono mix", "Centre",
 /// "Channel 3".
 pub fn choice_name(view: ChannelView, channels: u32, layout: Option<&ChannelLayout>) -> String {
     match explicit(view, channels, layout) {
-        ChannelView::MonoMix => "All channels averaged".to_string(),
+        ChannelView::MonoMix => "Mono mix".to_string(),
         ChannelView::Channel(c) => layout.and_then(|l| l.names(c)).map_or_else(
             || format!("Channel {}", c + 1),
             |(name, _)| name.to_string(),
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(
             mono,
             [
-                "All channels averaged",
+                "Mono mix",
                 "Front left",
                 "Front right",
                 "Centre",
@@ -732,7 +732,7 @@ mod tests {
             ]
         );
         assert_eq!(mono.len(), 9);
-        assert_eq!(mono[0], "All channels averaged");
+        assert_eq!(mono[0], "Mono mix");
         assert_eq!(mono[8], "Channel 8");
         let short = |v| choice_short_name(v, 8, None);
         assert_eq!(short(ChannelView::Stereo), "1, 2");

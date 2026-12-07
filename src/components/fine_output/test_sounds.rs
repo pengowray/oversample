@@ -161,13 +161,8 @@ fn play_test_sound(kind: TestSound, lo: f64, hi: f64) {
 }
 
 /// The row under each diagram: "Play tones" and "Play noise" for the heard
-/// band, and "Reset".
-pub(super) fn footer_row(
-    heard: Signal<(f64, f64)>,
-    is_default: Signal<bool>,
-    reset_title: &'static str,
-    on_reset: impl Fn() + 'static,
-) -> impl IntoView {
+/// band.
+pub(super) fn footer_row(heard: Signal<(f64, f64)>) -> impl IntoView {
     on_cleanup(stop_test_tones);
     let playable = move || {
         let (lo, hi) = heard.get();
@@ -192,12 +187,6 @@ pub(super) fn footer_row(
                     }
                 >{label}</button>
             }).collect_view()}
-            <span class="fine-out-gap"></span>
-            <button class="fine-out-btn"
-                disabled=move || is_default.get()
-                title=reset_title
-                on:click=move |_| on_reset()
-            >"Reset"</button>
         </div>
     }
 }

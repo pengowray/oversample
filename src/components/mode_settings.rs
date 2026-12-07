@@ -12,8 +12,10 @@ use crate::components::factor_row::{FactorRow, PITCH_STOPS, TE_STOPS};
 use crate::components::fine_output::{freeze_spectrogram, FineOutputSection, COMB_MIN_STEP_HZ};
 use crate::components::khz_row::KhzRow;
 use crate::components::mode_button::{ssb_bands, toggle_auto, AutoSetting, LP_CUTOFF_RANGE_HZ};
+use crate::components::mode_reset::ModeTitle;
 use crate::dsp::heterodyne::{CombBands, CombTuning};
 use crate::dsp::pitch_shift::PitchFactor;
+use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
 use crate::heard_map::{heard_map, mode_map, scale_after};
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, SpectrogramHandle};
@@ -64,6 +66,7 @@ pub(crate) fn ModeSettingsBody() -> impl IntoView {
             {move || match mode.get() {
                 PlaybackMode::Normal => view! { <NormalNote/> }.into_any(),
                 mode => view! {
+                    <ModeTitle mode/>
                     {match mode {
                         PlaybackMode::Heterodyne => view! { <HetSettings/> }.into_any(),
                         PlaybackMode::TimeExpansion => view! { <TeSettings/> }.into_any(),
@@ -84,7 +87,7 @@ pub(crate) fn ModeSettingsBody() -> impl IntoView {
 fn NormalNote() -> impl IntoView {
     let state = expect_context::<AppState>();
     move || {
-        (state.filter.band_ff_freq_lo().get() >= crate::dsp::ultrasonic::HEARING_LIMIT_HZ).then(|| view! {
+        (state.filter.band_ff_freq_lo().get() >= HEARING_LIMIT_HZ).then(|| view! {
             <div style="padding: 8px 10px; font-size: 11px; color: #e0a030; line-height: 1.35;">
                 "Band is above human hearing. 1:1 mode won\u{2019}t make it audible — try HET, TE, or PS."
             </div>
@@ -153,7 +156,6 @@ fn HetSettings() -> impl IntoView {
         }
     };
     view! {
-        <div class="layer-panel-title">"Heterodyne"</div>
         // First, so that the buttons stay in place when the rows below come
         // and go.
         <div class="layer-panel-slider-row het-carriers-row">
@@ -348,7 +350,6 @@ fn TeSettings() -> impl IntoView {
     let value = Signal::derive(move || t.te_factor().get());
     let auto = Signal::derive(move || t.te_factor_auto().get());
     view! {
-        <div class="layer-panel-title">"Time Expansion"</div>
         <FactorRow id="te-factor" label="Factor" stops=TE_STOPS title=TE_FACTOR_TITLE value set>
             <AutoButton on=auto title="Auto: set the factor from the HFR band"
                 toggle=move || toggle_auto(state, AutoSetting::TeFactor)
@@ -377,7 +378,6 @@ fn PsSettings() -> impl IntoView {
     });
     let set_offset = move |hz: f64| t.ps_offset_hz().set(hz);
     view! {
-        <div class="layer-panel-title">"Pitch Shift"</div>
         <FactorRow id="ps-factor" label="Factor" stops=PITCH_STOPS title=PS_FACTOR_TITLE value set>
             <AutoButton on=auto title="Auto: set the factor from the HFR band"
                 toggle=move || toggle_auto(state, AutoSetting::PsFactor)
@@ -410,7 +410,6 @@ fn ZcSettings() -> impl IntoView {
         }
     };
     view! {
-        <div class="layer-panel-title">"Zero Crossing"</div>
         <div class="layer-panel-slider-row">
             <label for="zc-division">"Division"</label>
             <input type="range" id="zc-division" min="2" max="32" step="1"
@@ -514,7 +513,8 @@ fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64
     ))
 }
 
-/// "40–60 kHz is heard at 4–6 kHz". The diagram of "Fine output adjustment"
+/// "40–60 kHz is heard at 4–6 kHz", and a warning when part of it is too high
+/// to hear. The diagram of "Fine output adjustment"
 /// shows the same, so it is hidden while that is open. With the pointer over
 /// it the heard range is marked on the spectrogram.
 #[component]
@@ -529,13 +529,17 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
         let (recording, heard) = ranges
             .get()
             .filter(|_| !state.viewmode.fine_output_open().get())?;
+        let too_high = heard.1 > HEARING_LIMIT_HZ + 50.0;
         Some(view! {
             <div class="freq-summary"
                 on:mouseenter=move |_| highlight.set(Some(heard))
                 on:mouseleave=move |_| highlight.set(None)
             >
-                {range_text(recording)}" is heard at "
+                {range_text(recording)}{if too_high { " plays at " } else { " is heard at " }}
                 <span class="freq-summary-output">{range_text(heard)}</span>
+                {too_high.then(|| view! {
+                    <div class="freq-summary-warning">"Above 20\u{00A0}kHz is too high to hear."</div>
+                })}
             </div>
         })
     }
