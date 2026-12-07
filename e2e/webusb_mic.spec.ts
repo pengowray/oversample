@@ -108,6 +108,7 @@ function installFakeMic({ calls, setup, sampleAtText }: { calls: number[]; setup
     sentFrames = 0;
     startedAt = 0;
     reads: Promise<unknown> = Promise.resolve();
+    closes = 0;
 
     check() {
       if (this.gone) throw new DOMException("The device was disconnected.", "NotFoundError");
@@ -122,6 +123,7 @@ function installFakeMic({ calls, setup, sampleAtText }: { calls: number[]; setup
     async close() {
       await sleep(30);
       this.opened = false;
+      this.closes++;
       this.session = 0;
     }
     async selectConfiguration() {
@@ -155,15 +157,18 @@ function installFakeMic({ calls, setup, sampleAtText }: { calls: number[]; setup
         this.session = 0;
       }
     }
-    // Reads finish in the order they were made, as on real USB.
+    // Reads finish in the order they were made, as on real USB. Closing the
+    // device ends the waiting ones, also when it is opened again at once.
     transferIn() {
-      const p = this.reads.then(() => this.read());
+      const closes = this.closes;
+      const p = this.reads.then(() => this.read(closes));
       this.reads = p.catch(() => {});
       return p;
     }
-    async read() {
+    async read(closes: number) {
       for (;;) {
         this.check();
+        if (closes !== this.closes) throw new DOMException("The transfer was cancelled.", "AbortError");
         const frames = this.channels === 1 ? 504 : 252;
         const due = ((performance.now() - this.startedAt) / 1000) * 192_000;
         if (this.session && !this.stalled && due - this.sentFrames >= 16 * frames) {
@@ -512,6 +517,19 @@ test("a mic that the site may already use is chosen without the browser's list",
   expect((await control.stats(page)).requests).toBe(0);
 });
 
+test("after a reload, a known mic is chosen again", async ({ page }) => {
+  await openApp(page, { known: true });
+  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await setChannels(page, "stereo");
+  await listen(page);
+  await page.reload();
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await listen(page);
+  expect((await snapshot(page)).liveMaxFreq).toBe(RATE / 2);
+  expect((await control.stats(page)).requests).toBe(0);
+});
+
 test("a known mic is chosen when it is plugged in later", async ({ page }) => {
   await openApp(page, { known: true, pluggedIn: false });
   await expect(micButton(page)).not.toContainText("Batchi Bat Mic");
@@ -559,6 +577,7 @@ test("a browser without WebUSB shows nothing of the mic", async ({ page }) => {
   await openChooser(page);
   await expect(page.locator(".mic-chooser-group-title", { hasText: "Browser Audio Devices" })).toBeVisible();
   await expect(page.locator(".modal-dialog")).not.toContainText("Batchi Bat Mic");
+  await shot(page, "chooser-no-webusb");
 });
 
 test("the Tauri apps show nothing of the mic and do not ask WebUSB", async ({ page }) => {
@@ -677,6 +696,36 @@ for (const channels of ["mono", "stereo"] as const) {
     expect(guanoField(wav, "Oversample|Audio|Lost over USB")).toBe((lost / RATE).toFixed(3));
   });
 }
+
+test("a recording that starts while listening has the sound from before, with its lost part", async ({ page }) => {
+  await withMic(page);
+  await listen(page);
+  const lost = 30_000;
+  await control.lose(page, lost);
+  await expect(toast(page, "Some sound was lost")).toBeVisible();
+  await startRecording(page);
+  await page.waitForTimeout(1_000);
+  await recordButton(page).click();
+  const wav = await saveRecording(page);
+  expect(differences(wav)).toHaveLength(1);
+  expect(guanoField(wav, "Oversample|Audio|Lost over USB")).toBe((lost / RATE).toFixed(3));
+});
+
+test("Channels changed after listening is used by the next recording", async ({ page }) => {
+  await withMic(page);
+  await listen(page);
+  await listenButton(page).click();
+  // The app keeps a mic open after listening.
+  expect(await control.opened(page)).toBe(true);
+  await setChannels(page, "stereo");
+  await startRecording(page);
+  expect((await control.stats(page)).channels).toBe(2);
+  await page.waitForTimeout(1_000);
+  await recordButton(page).click();
+  const wav = await saveRecording(page);
+  expect(wav.channels).toBe(2);
+  expect(differences(wav)).toEqual([]);
+});
 
 // ── Faults ──────────────────────────────────────────────────────────────
 
