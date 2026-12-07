@@ -171,9 +171,9 @@ test.describe("in the browser", () => {
       expect(await shown(page)).toEqual({
         rows: [
           "Recording app: POCKET STUDIO",
-          "MS DECODE: OFF",
           "AUTO PUNCH IN: 1.008s",
           "AUTO PUNCH OUT: 2.016s",
+          "MS DECODE: OFF",
         ],
         tracks: ["1 | 90 | L20", "2 | 90 | R20"],
       });

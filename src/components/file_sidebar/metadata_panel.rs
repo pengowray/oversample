@@ -1380,8 +1380,9 @@ fn x8_tracks_in_file(name: &str, app: X8App) -> std::ops::RangeInclusive<u8> {
 }
 
 /// The settings of the take the file belongs to, from its TASCAM X8 project
-/// file. The LEVEL and PAN settings change the X8's stereo mix and not the
-/// track files, so the table's heading names the stereo mix.
+/// file. MS DECODE, LEVEL and PAN are settings of the X8's mixer: they change
+/// its stereo mix and not the track files, so they are under a heading that
+/// names the stereo mix.
 fn x8_project_section(f: &crate::state::LoadedFile) -> impl IntoView {
     let Some(project) = f.x8_project.as_ref() else {
         return view! { <span></span> }.into_any();
@@ -1421,10 +1422,10 @@ fn x8_project_section(f: &crate::state::LoadedFile) -> impl IntoView {
         <div class="setting-group" data-testid="x8-project">
             <div class="setting-group-title setting-group-title-major">"TASCAM X8 project file"</div>
             {app}
-            {inline_row("MS DECODE".into(), project.ms_decode_text(), None)}
             {punch("AUTO PUNCH IN", project.punch_in)}
             {punch("AUTO PUNCH OUT", project.punch_out)}
-            <div class="setting-group-title setting-group-title-sub">"Stereo mix settings"</div>
+            <div class="setting-group-title setting-group-title-sub">"MIXER (stereo mix only)"</div>
+            {inline_row("MS DECODE".into(), project.ms_decode_text(), None)}
             <table class="voice-table x8-mixer-table">
                 <thead>
                     <tr class="voice-subhead">
