@@ -115,7 +115,9 @@ function drawnToneInRow(
         const median = sorted[sorted.length >> 1];
         let best = 0;
         for (let y = 1; y < h; y++) if (sums[y] > sums[best]) best = y;
-        if (sums[best] < median + 120) return 0;
+        // A tone is a line 1 pixel high in a short row, and less bright than
+        // in a tall one.
+        if (sums[best] < median + 80) return 0;
         return Math.round(a.nyquist * (1 - (best + 2) / rowH));
       },
       { frac: atSecs / totalSecs, nyquist, row, rows },

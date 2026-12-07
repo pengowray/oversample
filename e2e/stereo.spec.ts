@@ -224,7 +224,9 @@ test.describe("live listen", () => {
     await waitForBlocks(page, 30);
     const tap = await readTap(page);
     expect(tap.processorChannels.at(-1)).toBe(1);
-    expect(tap.blocks.every((b) => b.channels === 1)).toBe(true);
+    // One microphone channel is played the same on both sides.
+    expect(tap.blocks.some((b) => b.left > 1e-3)).toBe(true);
+    expect(tap.blocks.filter((b) => b.left !== b.right)).toEqual([]);
   });
 });
 
