@@ -2004,6 +2004,10 @@ details.da-row > summary:focus-visible {
     color: #888;
     margin-top: 2px;
 }
+/* 4.5:1 contrast on the selected row's blue. */
+.mic-chooser-device.selected .mic-chooser-device-caps {
+    color: #a0a0a0;
+}
 /* A real button, so that it can be reached with the keyboard. It looks like
    the other rows. */
 .webusb-mic-row {
