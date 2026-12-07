@@ -1,5 +1,5 @@
 use crate::audio::live_recompute::{ColumnKind, Recompute};
-use crate::audio::mic_backend::{trim_live_samples, with_live_samples};
+use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebUsbRecordingMeta};
 use crate::audio::source::InMemorySource;
 use crate::audio::wav_encoder::try_tauri_save;
 use crate::dsp::fft::{
@@ -1412,6 +1412,8 @@ pub(crate) struct FinalizeParams {
     /// The native side's mic fields and pre-roll, for the GUANO metadata.
     /// `None` for a browser recording.
     pub native: Option<NativeRecordingMeta>,
+    /// Set for a recording from the WebUSB mic.
+    pub webusb: Option<WebUsbRecordingMeta>,
 }
 
 /// What the native side (cpal or USB) reports about a recording, so that the
@@ -1449,13 +1451,14 @@ struct RecordingMeta {
 /// Read mic info, location, device model, and preroll from state to build
 /// GUANO metadata and WAV cue markers. Pure state-read, no mutations.
 /// `native` (cpal and USB recordings) gives the mic fields and pre-roll in
-/// place of the ones in state.
+/// place of the ones in state. `webusb` gives what only the WebUSB mic has.
 fn build_recording_meta(
     state: &AppState,
     sample_rate: u32,
     duration_secs: f64,
     filename: &str,
     native: Option<&NativeRecordingMeta>,
+    webusb: Option<&WebUsbRecordingMeta>,
 ) -> RecordingMeta {
     let mic_name = state.mic.device_name().get_untracked();
     let mic_manufacturer = state.mic.manufacturer().get_untracked();
@@ -1518,6 +1521,8 @@ fn build_recording_meta(
         device_make: dev_make,
         device_model: dev_model,
         preroll_secs,
+        mic_highpass_hz: webusb.map(|w| w.highpass_hz),
+        lost_secs: webusb.map(|w| w.lost_frames as f64 / sample_rate as f64),
     };
     let guano = crate::audio::guano::build_recording_guano(
         sample_rate,
@@ -1822,6 +1827,7 @@ pub(crate) fn finalize_recording(params: FinalizeParams, state: AppState) {
         saved_path,
         file_size,
         native,
+        webusb,
     } = params;
 
     let live_idx = state.mic.live_file_idx().get_untracked();
@@ -1974,6 +1980,7 @@ pub(crate) fn finalize_recording(params: FinalizeParams, state: AppState) {
             saved_path,
             file_size,
             native,
+            webusb,
             live_idx,
             live_id,
             state,
@@ -1994,6 +2001,7 @@ async fn finalize_in_memory_recording(
     saved_path: String,
     file_size: Option<usize>,
     native: Option<NativeRecordingMeta>,
+    webusb: Option<WebUsbRecordingMeta>,
     live_idx: Option<usize>,
     live_id: Option<u64>,
     state: AppState,
@@ -2028,6 +2036,7 @@ async fn finalize_in_memory_recording(
         duration_secs,
         &recording_name,
         native.as_ref(),
+        webusb.as_ref(),
     );
 
     // Whether the native side already wrote the file to disk (a "To file"

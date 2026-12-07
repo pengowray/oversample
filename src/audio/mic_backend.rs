@@ -1,10 +1,11 @@
 //! Backend-specific microphone operations.
 //!
-//! Abstracts the three mic backends (Browser/Web Audio, cpal/Tauri native,
-//! Raw USB) behind the `MicBackend` enum (defined in `state`) with uniform
+//! Abstracts the mic backends (Browser/Web Audio, cpal/Tauri native, Raw USB,
+//! WebUSB) behind the `MicBackend` enum (defined in `state`) with uniform
 //! open/close/record/listen methods. All thread-local state for each backend
-//! lives here.
+//! lives here, except the WebUSB connection, which is in `webusb_mic`.
 
+use super::webusb_mic;
 use crate::audio::playback::{apply_gain, snapshot_params};
 use crate::audio::streaming_playback::{apply_filters, LiveHet, PlaybackParams};
 use crate::dsp::pitch_shift::pitch_shift_realtime;
@@ -164,6 +165,8 @@ thread_local! {
     /// MIC_STEREO_BUFFER grows by one 4096-frame block at a time (every 85 ms
     /// at 48 kHz). None for a mono mic.
     static MIC_ANALYSERS: RefCell<Option<(web_sys::AnalyserNode, web_sys::AnalyserNode)>> = const { RefCell::new(None) };
+    /// Where MIC_BUFFER has silence in place of sound lost over USB (WebUSB mic).
+    static WEB_LOST: RefCell<LostSpans> = const { RefCell::new(LostSpans(Vec::new())) };
     /// Live DSP state for each channel (web).
     static WEB_LIVE_DSP: RefCell<LiveDsp> = RefCell::new(new_live_dsp());
 }
@@ -228,14 +231,43 @@ enum NativeMode {
     Usb,
 }
 
+/// The silent parts of a live buffer that stand in for lost sound, as
+/// (first frame, frames), in order.
+struct LostSpans(Vec<(usize, usize)>);
+
+impl LostSpans {
+    /// The oldest `frames` frames were removed from the buffer.
+    fn trim(&mut self, frames: usize) {
+        self.0.retain_mut(|(start, len)| {
+            let end = (*start + *len).saturating_sub(frames);
+            *start = start.saturating_sub(frames);
+            *len = end.saturating_sub(*start);
+            *len > 0
+        });
+    }
+
+    fn total_frames(&self) -> usize {
+        self.0.iter().map(|(_, len)| len).sum()
+    }
+}
+
+/// What the WebUSB mic adds to a recording's metadata.
+pub struct WebUsbRecordingMeta {
+    /// The mic removes sound below this frequency.
+    pub highpass_hz: u32,
+    /// Frames lost over USB, which are silent in the recording.
+    pub lost_frames: usize,
+}
+
 /// Result of stopping a recording.
 pub enum StopResult {
-    /// Browser mode: raw samples extracted from the JS callback buffer. `samples`
+    /// Browser and WebUSB: samples from the web live buffers. `samples`
     /// is a mono mix; `interleaved` has L/R for a stereo recording.
     Samples {
         samples: Vec<f32>,
         interleaved: Option<Vec<f32>>,
         sample_rate: u32,
+        webusb: Option<WebUsbRecordingMeta>,
     },
     /// Native (cpal/USB) mode: parsed result from Tauri command.
     TauriResult(TauriRecordingResult),
@@ -597,15 +629,17 @@ impl MicBackend {
             MicBackend::Browser => MIC_CTX.with(|c| c.borrow().is_some()),
             MicBackend::Cpal => NATIVE_MIC_OPEN.with(|o| *o.borrow() == Some(NativeMode::Cpal)),
             MicBackend::RawUsb => NATIVE_MIC_OPEN.with(|o| *o.borrow() == Some(NativeMode::Usb)),
+            MicBackend::WebUsb => webusb_mic::is_open(),
         }
     }
 
     /// Clear the live sample buffer for this backend.
     pub fn clear_buffer(&self) {
         match self {
-            MicBackend::Browser => {
-                MIC_BUFFER.with(|buf| buf.borrow_mut().clear());
-                MIC_STEREO_BUFFER.with(|buf| buf.borrow_mut().clear());
+            MicBackend::Browser => clear_web_buffers(),
+            MicBackend::WebUsb => {
+                webusb_mic::take_pending();
+                clear_web_buffers();
             }
             MicBackend::Cpal | MicBackend::RawUsb => {
                 NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
@@ -619,7 +653,9 @@ impl MicBackend {
     pub fn clear_dsp_state(&self) {
         match self {
             MicBackend::Browser => reset_live_dsp(&WEB_LIVE_DSP),
-            MicBackend::Cpal | MicBackend::RawUsb => reset_live_dsp(&NATIVE_LIVE_DSP),
+            MicBackend::Cpal | MicBackend::RawUsb | MicBackend::WebUsb => {
+                reset_live_dsp(&NATIVE_LIVE_DSP)
+            }
         }
     }
 
@@ -630,6 +666,7 @@ impl MicBackend {
             MicBackend::Browser => open_web(state).await,
             MicBackend::Cpal => open_cpal(state).await,
             MicBackend::RawUsb => open_usb(state).await,
+            MicBackend::WebUsb => webusb_mic::open(state).await,
         };
         if opened {
             OPENED_CHANNEL_MODE.with(|m| m.set(channel_mode));
@@ -656,6 +693,7 @@ impl MicBackend {
             MicBackend::Browser => close_web(state),
             MicBackend::Cpal => close_cpal(state).await,
             MicBackend::RawUsb => close_usb(state).await,
+            MicBackend::WebUsb => webusb_mic::close(state),
         }
     }
 
@@ -666,13 +704,13 @@ impl MicBackend {
         }
     }
 
-    /// Signal the backend to start recording. For browser mode this is a no-op
-    /// because the ScriptProcessorNode callback is already accumulating samples.
+    /// Signal the backend to start recording. For browser mode and WebUSB this
+    /// is a no-op because their callbacks are already accumulating samples.
     /// On mobile Tauri, acquires a ContentResolver fd for direct shared storage
     /// write, except for a "To memory" recording.
     pub async fn start_recording(&self, state: &AppState) -> Result<(), String> {
         match self {
-            MicBackend::Browser => Ok(()),
+            MicBackend::Browser | MicBackend::WebUsb => Ok(()),
             MicBackend::Cpal => {
                 let to_memory = is_to_memory(state);
                 let fd = shared_fd_for_recording(state, to_memory).await;
@@ -694,13 +732,26 @@ impl MicBackend {
         }
     }
 
-    /// Stop recording and return the result. For browser mode, extracts samples
-    /// from the JS callback buffer. For native modes, calls the Tauri command.
+    /// Stop recording and return the result. For browser mode and WebUSB, takes
+    /// the samples from the web live buffers. For native modes, calls the Tauri
+    /// command.
     pub async fn stop_recording(&self, state: &AppState) -> StopResult {
         match self {
-            MicBackend::Browser => {
+            MicBackend::Browser | MicBackend::WebUsb => {
                 state.mic.recording().set(false);
                 state.mic.recording_start_time().set(None);
+                let webusb = webusb_mic::highpass_hz()
+                    .filter(|_| *self == MicBackend::WebUsb)
+                    .map(|highpass_hz| {
+                        // The newest audio, less than one chunk.
+                        let (interleaved, channels) = webusb_mic::take_pending();
+                        store_web_audio(&interleaved, channels);
+                        WebUsbRecordingMeta {
+                            highpass_hz,
+                            lost_frames: WEB_LOST.with(|l| l.borrow().total_frames()),
+                        }
+                    });
+                WEB_LOST.with(|l| l.borrow_mut().0.clear());
                 let sample_rate = state.mic.sample_rate().get_untracked();
                 let samples = MIC_BUFFER.with(|buf| std::mem::take(&mut *buf.borrow_mut()));
                 let stereo = MIC_STEREO_BUFFER.with(|buf| std::mem::take(&mut *buf.borrow_mut()));
@@ -722,6 +773,7 @@ impl MicBackend {
                         samples,
                         interleaved,
                         sample_rate,
+                        webusb,
                     }
                 }
             }
@@ -779,7 +831,8 @@ impl MicBackend {
     /// the `mic_set_listening` command. For USB, no backend command needed.
     pub async fn set_listening(&self, _state: &AppState, enabled: bool) {
         match self {
-            MicBackend::Browser => { /* callback checks mic_listening signal */ }
+            MicBackend::Browser | MicBackend::WebUsb => { /* callback checks mic_listening signal */
+            }
             MicBackend::Cpal => {
                 let _ = tauri_invoke_args(
                     "mic_set_listening",
@@ -912,7 +965,14 @@ pub fn trim_live_samples(is_tauri: bool, frames: usize) {
             let stereo_samples = (frames * 2).min(buf.len());
             buf.drain(..stereo_samples);
         });
+        WEB_LOST.with(|l| l.borrow_mut().trim(frames));
     }
+}
+
+fn clear_web_buffers() {
+    MIC_BUFFER.with(|buf| buf.borrow_mut().clear());
+    MIC_STEREO_BUFFER.with(|buf| buf.borrow_mut().clear());
+    WEB_LOST.with(|l| l.borrow_mut().0.clear());
 }
 
 /// Extract samples from the native buffer (for error-path finalization).
@@ -1032,7 +1092,7 @@ pub(crate) async fn cancel_shared_entry() {
 // ── Shared native helpers (used by both cpal and USB) ───────────────────
 
 /// Create and resume the HET playback AudioContext, resetting the scheduling state.
-async fn setup_het_context(state: &AppState) -> bool {
+pub(super) async fn setup_het_context(state: &AppState) -> bool {
     let het_ctx = match AudioContext::new() {
         Ok(c) => c,
         Err(e) => {
@@ -1150,17 +1210,64 @@ fn process_native_chunk(state_cb: AppState, input_data: Vec<f32>) {
         }
     }
 
-    // Listen mode: process input through selected DSP and play through speakers
-    if state_cb.mic.listening().get_untracked() {
+    match &stereo_input {
+        Some((left, right)) => play_live_chunk(&state_cb, &[left, right]),
+        None => play_live_chunk(&state_cb, &[mono]),
+    }
+}
+
+/// Put audio from the WebUSB mic in the web live buffers, which the live view
+/// and recordings read. `interleaved` is L/R when `channels` is 2.
+fn store_web_audio(interleaved: &[f32], channels: u16) {
+    MIC_BUFFER.with(|buf| {
+        let mut buf = buf.borrow_mut();
+        if channels == 2 {
+            let (left, right) = split_stereo(interleaved);
+            buf.extend(mix_stereo(&left, &right));
+            MIC_STEREO_BUFFER.with(|s| s.borrow_mut().extend_from_slice(interleaved));
+        } else {
+            buf.extend_from_slice(interleaved);
+        }
+    });
+}
+
+/// One chunk from the WebUSB mic while listening or recording: store it and,
+/// while listening, play it.
+pub(super) fn process_webusb_chunk(state: &AppState, interleaved: &[f32], channels: u16) {
+    store_web_audio(interleaved, channels);
+    if state.mic.recording().get_untracked() {
+        let frames = MIC_BUFFER.with(|buf| buf.borrow().len());
+        state.mic.samples_recorded().set(frames);
+    }
+    if channels == 2 {
+        let (left, right) = split_stereo(interleaved);
+        play_live_chunk(state, &[&left, &right]);
+    } else {
+        play_live_chunk(state, &[interleaved]);
+    }
+}
+
+/// Put silence in the web live buffers for `frames` frames that were lost over
+/// USB, so that the times after them stay right. Nothing is added at the start
+/// of an empty buffer: a recording starts with its first sound.
+pub(super) fn store_lost_web_audio(frames: usize, channels: u16) {
+    let start = MIC_BUFFER.with(|buf| buf.borrow().len());
+    if start == 0 || frames == 0 {
+        return;
+    }
+    WEB_LOST.with(|l| l.borrow_mut().0.push((start, frames)));
+    store_web_audio(&vec![0.0; frames * channels as usize], channels);
+}
+
+/// While listening, run one chunk of mic audio (one slice for each channel)
+/// through the live DSP and schedule it in the HET context.
+fn play_live_chunk(state_cb: &AppState, inputs: &[&[f32]]) {
+    if state_cb.mic.listening().get_untracked() && !inputs[0].is_empty() {
         let sr = state_cb.mic.sample_rate().get_untracked();
-        let params = snapshot_params(&state_cb, None, sr);
+        let params = snapshot_params(state_cb, None, sr);
         let mute = state_cb.mic.mute_output().get_untracked();
-        let inputs: Vec<&[f32]> = match &stereo_input {
-            Some((left, right)) => vec![left, right],
-            None => vec![mono],
-        };
         let out_channels = NATIVE_LIVE_DSP
-            .with(|d| process_live_channels(&inputs, sr, &mut d.borrow_mut(), &params, mute));
+            .with(|d| process_live_channels(inputs, sr, &mut d.borrow_mut(), &params, mute));
 
         // Schedule playback via AudioBuffer with bounded look-ahead so a
         // backgrounded-then-resumed burst of queued chunks can't build a
@@ -1323,6 +1430,12 @@ fn start_audio_pull_loop(state: AppState) {
             crate::web_util::sleep_ms(remaining as i32).await;
         }
     });
+}
+
+/// Clean up after the WebUSB mic: its playback and the web live buffers.
+pub(super) fn cleanup_webusb_state() {
+    clear_web_buffers();
+    cleanup_native_state();
 }
 
 /// Clean up all native thread-local state (HET context, buffer).
@@ -1662,8 +1775,7 @@ fn close_web(state: &AppState) {
         }
     });
 
-    MIC_BUFFER.with(|buf| buf.borrow_mut().clear());
-    MIC_STEREO_BUFFER.with(|buf| buf.borrow_mut().clear());
+    clear_web_buffers();
     reset_live_dsp(&WEB_LIVE_DSP);
     crate::canvas::live_waterfall::clear();
 
@@ -2081,6 +2193,7 @@ async fn open_usb(state: &AppState) -> bool {
                         saved_path: String::new(),
                         file_size: None,
                         native: None,
+                        webusb: None,
                     },
                     state_err,
                 );
@@ -2547,6 +2660,23 @@ mod tests {
     fn mono_input_uses_one_channel() {
         let out = run_mono(PlaybackMode::Heterodyne, 38_000.0, 1);
         assert_eq!(out[0].len(), CHUNK);
+    }
+}
+
+#[cfg(test)]
+mod lost_span_tests {
+    use super::LostSpans;
+
+    #[test]
+    fn trimming_the_buffer_moves_and_cuts_the_lost_parts() {
+        let mut lost = LostSpans(vec![(10, 5), (100, 20)]);
+        assert_eq!(lost.total_frames(), 25);
+        lost.trim(12);
+        assert_eq!(lost.0, [(0, 3), (88, 20)]);
+        lost.trim(3);
+        assert_eq!(lost.0, [(85, 20)]);
+        lost.trim(200);
+        assert_eq!(lost.total_frames(), 0);
     }
 }
 

@@ -26,7 +26,8 @@ use crate::components::mode_button::ModeBucket;
 use crate::project::Arrangement;
 use crate::state::store_fields::*;
 use crate::state::{
-    AppState, Bar, ChannelMode, LayerPanel, MicStrategy, PlayStartMode, PlaybackMode, RecordMode,
+    AppState, Bar, ChannelMode, LayerPanel, MicBackend, MicStrategy, PlayStartMode, PlaybackMode,
+    RecordMode,
 };
 use leptos::prelude::*;
 use oversample_core::audio::channel_labels::ChannelLabels;
@@ -921,6 +922,7 @@ pub fn BottomToolbar() -> impl IntoView {
                                     <div style="display: flex; gap: 2px; padding: 0 6px 4px;">
                                         <button class=move || layer_opt_class(state.mic.strategy().get() == MicStrategy::Ask)
                                             on:click=move |_| {
+                                                crate::audio::webusb_mic::deselect(&state);
                                                 state.mic.strategy().set(MicStrategy::Ask);
                                                 state.mic.backend().set(None);
                                                 state.mic.device_info().set(None);
@@ -950,13 +952,17 @@ pub fn BottomToolbar() -> impl IntoView {
                                         }
                                             on:click=move |_| {
                                                 if !state.is_tauri {
+                                                    crate::audio::webusb_mic::deselect(&state);
                                                     state.mic.strategy().set(MicStrategy::Browser);
                                                 }
                                             }
                                             title=move || if state.is_tauri { "Not available on desktop/mobile" } else { "Use browser Web Audio API" }
                                         >"Browser"</button>
                                         <button class=move || layer_opt_class(state.mic.strategy().get() == MicStrategy::None)
-                                            on:click=move |_| state.mic.strategy().set(MicStrategy::None)
+                                            on:click=move |_| {
+                                                crate::audio::webusb_mic::deselect(&state);
+                                                state.mic.strategy().set(MicStrategy::None);
+                                            }
                                         >"None"</button>
                                     </div>
 
@@ -980,6 +986,10 @@ pub fn BottomToolbar() -> impl IntoView {
                                                                 <span style="color: #fff;">{info.name.clone()}</span>
                                                                 <br />
                                                                 <span style="color: #888;">{format!("{} {} {}", info.connection_type, rate_str, bits_str)}</span>
+                                                                {(state.mic.backend().get() == Some(MicBackend::WebUsb)).then(|| view! {
+                                                                    <br />
+                                                                    <span style="color: #888;">"Mic removes sound below 10\u{a0}kHz"</span>
+                                                                })}
                                                             </div>
                                                         }.into_any()
                                                     }
@@ -1024,7 +1034,11 @@ pub fn BottomToolbar() -> impl IntoView {
                                             }
                                             None => view! {
                                         <div class="layer-panel-slider-row het-text-row">
-                                            <label style="font-size: 11px;" title="Mono averages left and right into one channel. Stereo keeps them separate. A one-channel mic is mono either way. On a 2-channel interface with one mic plugged in, use Mono. The live spectrogram shows left and right averaged.">"Channels"</label>
+                                            <label style="font-size: 11px;" title=move || if state.mic.backend().get() == Some(MicBackend::WebUsb) {
+                                                "Mono records the left microphone only, with half the USB data. Stereo records the left and right microphones as separate channels, and the live spectrogram shows them averaged."
+                                            } else {
+                                                "Mono averages left and right into one channel. Stereo keeps them separate. A one-channel mic is mono either way. On a 2-channel interface with one mic plugged in, use Mono. The live spectrogram shows left and right averaged."
+                                            }>"Channels"</label>
                                             <select style="font-size: 11px; background: #333; color: #ccc; border: 1px solid #555; padding: 1px 2px;"
                                                 on:change=move |ev| {
                                                     let val = leptos::prelude::event_target_value(&ev);
@@ -1158,12 +1172,13 @@ const DEFAULT_MAX_RATES: [u32; 7] = oversample_ipc::mic::COMMON_RATES;
 
 /// The chosen native mic's hardware rates, or `None` when they are not known.
 fn known_mic_rates(state: &AppState) -> Option<Vec<u32>> {
-    use crate::state::MicBackend;
     let native = state.is_tauri
         && !matches!(
             state.mic.backend().get(),
             Some(MicBackend::RawUsb | MicBackend::Browser)
         );
+    // The WebUSB mic has one fixed rate.
+    let native = native || state.mic.backend().get() == Some(MicBackend::WebUsb);
     let rates = state.mic.hardware_rates().get();
     (native && !rates.is_empty()).then_some(rates)
 }
@@ -1242,10 +1257,9 @@ fn MaxSampleRateSelect() -> impl IntoView {
 /// The channel count of the USB or native device the mic uses, when it has
 /// more than 2 channels (so the Channels row lists them), or `None`.
 fn wide_picker_channels(state: &AppState) -> Option<u32> {
-    use crate::state::MicBackend;
     let n = match state.mic.backend().get() {
         Some(MicBackend::Cpal) => state.mic.cpal_device_channels().get(),
-        Some(MicBackend::Browser) => 0,
+        Some(MicBackend::Browser | MicBackend::WebUsb) => 0,
         Some(MicBackend::RawUsb) | None => state.mic.usb_device_channels().get(),
     };
     (n > 2).then_some(n)
@@ -1255,11 +1269,10 @@ fn wide_picker_channels(state: &AppState) -> Option<u32> {
 /// channels: the names a USB device reported (raw USB only), then the
 /// built-in names for the mic's device name, or `None`.
 fn wide_picker_labels(state: &AppState, channels: u32) -> Option<ChannelLabels> {
-    use crate::state::MicBackend;
     let device = state.mic.device_name().get();
     let reported = match state.mic.backend().get() {
         Some(MicBackend::RawUsb) | None => state.mic.usb_channel_names().get(),
-        Some(MicBackend::Cpal) | Some(MicBackend::Browser) => Vec::new(),
+        Some(MicBackend::Cpal | MicBackend::Browser | MicBackend::WebUsb) => Vec::new(),
     };
     oversample_core::audio::channel_labels::device_channel_labels(
         &reported,
@@ -1271,7 +1284,6 @@ fn wide_picker_labels(state: &AppState, channels: u32) -> Option<ChannelLabels> 
 /// What each channel of the mic's device carries, when a patched X8 sent its
 /// input report (raw USB only, all 8 channels).
 fn wide_picker_sources(state: &AppState, channels: u32) -> Option<Vec<Option<String>>> {
-    use crate::state::MicBackend;
     if channels != 8 || !matches!(state.mic.backend().get(), Some(MicBackend::RawUsb) | None) {
         return None;
     }

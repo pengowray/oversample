@@ -1700,6 +1700,26 @@ pub enum MicBackend {
     Browser,
     Cpal,
     RawUsb,
+    /// The Batchi Bat Mic in its Chrome USB mode, read over WebUSB. Web build
+    /// only (`audio::webusb_mic`).
+    WebUsb,
+}
+
+/// Why the Batchi Bat Mic could not be connected over WebUSB. Shown in Choose
+/// Microphone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebUsbProblem {
+    /// The browser's device list was closed without a choice.
+    NotChosen,
+    /// The browser or the system refused access.
+    Denied,
+    /// The mic was chosen earlier and is not plugged in now.
+    NotPluggedIn,
+    /// The mic did not open, with the browser's error message.
+    OpenFailed(String),
+    /// The mic opened, but its stream format is not one this app reads. With
+    /// the error message.
+    UnknownFormat(String),
 }
 
 /// State of mic acquisition lifecycle.
@@ -2739,6 +2759,8 @@ pub struct MicState {
     /// The input report of a connected Portacapture X8 on the patched
     /// firmware, read once per plug. `None` on any other device.
     pub usb_x8_report: Option<oversample_core::audio::x8_report::X8Report>,
+    /// Why the last attempt to connect the Batchi Bat Mic over WebUSB failed.
+    pub webusb_problem: Option<WebUsbProblem>,
     /// Information about the selected mic device.
     pub device_info: Option<MicDeviceInfo>,
     /// When true, mic input is processed but the speakers stay silent.
@@ -3420,6 +3442,7 @@ impl AppState {
                 usb_device_channels: 0,
                 usb_channel_names: Vec::new(),
                 usb_x8_report: None,
+                webusb_problem: None,
                 cpal_device_channels: 0,
                 device_info: None,
                 mute_output: false,

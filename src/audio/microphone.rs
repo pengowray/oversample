@@ -1,7 +1,7 @@
 //! Microphone control: unified record/listen API.
 //!
 //! This module provides the public API for microphone recording and listening.
-//! Backend-specific operations (Web Audio, cpal, USB) are delegated to the
+//! Backend-specific operations (Web Audio, cpal, USB, WebUSB) are delegated to the
 //! `MicBackend` methods in `mic_backend`. Finalization is handled by
 //! `live_recording`.
 
@@ -241,7 +241,7 @@ pub async fn query_mic_info(state: &AppState) {
                 }
             }
         }
-        Some(MicBackend::Browser) => {}
+        Some(MicBackend::Browser | MicBackend::WebUsb) => {}
     }
 
     // Also check for USB devices to update usb_connected status
@@ -574,6 +574,17 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
                     state.mic.backend().set(None);
                     state.mic.device_info().set(None);
                     state.mic.selected_device().set(None);
+                    // The WebUSB mic's problem and its fix show in the chooser,
+                    // where the mic can be connected again.
+                    if state.mic.webusb_problem().get_untracked().is_some() {
+                        state.mic.pending_action().set(Some(action));
+                        state
+                            .mic
+                            .acquisition_state()
+                            .set(MicAcquisitionState::AwaitingChoice);
+                        state.mic.show_chooser().set(true);
+                        return None;
+                    }
                     state.mic.acquisition_state().set(MicAcquisitionState::Idle);
                     if state.status.message().get_untracked().is_none() {
                         state
@@ -813,6 +824,7 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
                 mic,
                 preroll_frames: rec.preroll_frames,
             }),
+        webusb: None,
     }
 }
 
@@ -826,6 +838,7 @@ fn handle_stop_result(result: StopResult, state: &AppState) {
             samples,
             interleaved,
             sample_rate,
+            webusb,
         } => {
             finalize_recording(
                 FinalizeParams {
@@ -837,6 +850,7 @@ fn handle_stop_result(result: StopResult, state: &AppState) {
                     saved_path: String::new(),
                     file_size: None,
                     native: None,
+                    webusb,
                 },
                 *state,
             );
@@ -1347,6 +1361,8 @@ pub fn stop_all(state: &AppState) {
             Some(MicBackend::RawUsb)
         } else if MicBackend::Cpal.is_open() {
             Some(MicBackend::Cpal)
+        } else if MicBackend::WebUsb.is_open() {
+            Some(MicBackend::WebUsb)
         } else {
             None
         }

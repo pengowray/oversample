@@ -22,14 +22,18 @@ pub(super) const OVERSAMPLE_FIELDS: &[(&str, &str)] = &[
     ("Oversample|Device|Make", "Phone make"),
     ("Oversample|Device|Model", "Phone model"),
     // How the app reads the mic: "ALSA", "WASAPI", "Oboe", "USB (UAC2)",
-    // "Web Audio API".
+    // "Web Audio API", "USB (WebUSB)".
     ("Oversample|Mic|Interface", "Audio API"),
     // A USB mic's name, or "Internal".
     ("Oversample|Mic|Name", "Mic name"),
     // The browser's name for the input device (web recordings only).
     ("Oversample|Mic|Audio Device", "Mic name (web)"),
+    // "Removed sound below 10 kHz": the Batchi Bat Mic in its Chrome USB mode.
+    ("Oversample|Mic|Filter", "Mic filter"),
     // Seconds of audio from before Record was pressed.
     ("Oversample|Audio|Preroll", "Pre-roll (s)"),
+    // Sound lost between a USB mic and the app. Those parts are silent.
+    ("Oversample|Audio|Lost over USB", "Sound lost over USB (s)"),
 ];
 
 /// One GUANO field as the panel shows it.
@@ -261,6 +265,8 @@ mod tests {
             device_make: Some("samsung".into()),
             device_model: Some("SM-A556E".into()),
             preroll_secs: Some(1.5),
+            mic_highpass_hz: Some(10_000),
+            lost_secs: Some(0.16),
         };
         for (tauri, mobile) in [(true, true), (true, false), (false, false)] {
             let g = build_recording_guano(
