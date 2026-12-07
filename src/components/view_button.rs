@@ -4,6 +4,7 @@
 // The spectrogram kinds (Spectrogram, Flow, Chromagram, Resonators) share the
 // first button and are tabs at the top of its menu.
 
+use crate::components::freq_range_button::{is_range, range_option_text, FREQ_RANGES};
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::state::store_fields::*;
 use crate::state::{
@@ -623,20 +624,6 @@ pub fn MainViewButton() -> impl IntoView {
                         .map(|f| f.spectrogram.max_freq)
                         .unwrap_or(96_000.0)
                 };
-                let is_range = move |lo: Option<f64>, hi: Option<f64>| -> bool {
-                    let cur_min = state.view.min_display_freq().get();
-                    let cur_max = state.view.max_display_freq().get();
-                    match (lo, hi) {
-                        (None, None) => {
-                            let fm = file_max();
-                            (cur_min.is_none() || cur_min == Some(0.0))
-                                && (cur_max.is_none() || cur_max.is_some_and(|m| (m - fm).abs() < 100.0))
-                        }
-                        (_, Some(h)) => cur_max.is_some_and(|m| (m - h).abs() < 100.0)
-                            && (lo.is_none() || cur_min.is_none() || cur_min == lo),
-                        _ => false,
-                    }
-                };
                 view! {
                     <hr />
                     <div class="layer-panel-title">"Freq Range"</div>
@@ -647,45 +634,30 @@ pub fn MainViewButton() -> impl IntoView {
                             let target = ev.target().unwrap();
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
                             let val = select.value();
-                            match val.as_str() {
-                                "full" => {
-                                    state.view.min_display_freq().set(None);
-                                    state.view.max_display_freq().set(None);
-                                }
-                                "20k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(crate::dsp::ultrasonic::HEARING_LIMIT_HZ));
-                                }
-                                "50k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(50_000.0));
-                                }
-                                "100k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(100_000.0));
-                                }
-                                "192k" => {
-                                    state.view.min_display_freq().set(Some(0.0));
-                                    state.view.max_display_freq().set(Some(192_000.0));
-                                }
-                                _ => {}
-                            }
+                            let top = FREQ_RANGES.iter().find(|(v, _)| *v == val).map(|r| r.1);
+                            state.view.min_display_freq().set(top.map(|_| 0.0));
+                            state.view.max_display_freq().set(top);
                         }
                     >
                         {move || {
-                            let options: [(&str, &str, Option<f64>, Option<f64>); 5] = [
-                                ("full", "Full", None, None),
-                                ("20k", "0 \u{2013} 20 kHz", Some(0.0), Some(crate::dsp::ultrasonic::HEARING_LIMIT_HZ)),
-                                ("50k", "0 \u{2013} 50 kHz", Some(0.0), Some(50_000.0)),
-                                ("100k", "0 \u{2013} 100 kHz", Some(0.0), Some(100_000.0)),
-                                ("192k", "0 \u{2013} 192 kHz", Some(0.0), Some(192_000.0)),
-                            ];
-                            options.into_iter().map(|(value, label, lo, hi)| {
-                                let selected = is_range(lo, hi);
-                                let v = value.to_string();
-                                let l = label.to_string();
-                                view! { <option value={v} selected=move || selected>{l}</option> }
-                            }).collect::<Vec<_>>()
+                            let (lo, hi) = (
+                                state.view.min_display_freq().get(),
+                                state.view.max_display_freq().get(),
+                            );
+                            let full = lo.unwrap_or(0.0) == 0.0
+                                && hi.is_none_or(|m| (m - file_max()).abs() < 100.0);
+                            let preset = |top| !full && is_range(lo, hi, top);
+                            // In the list only while the range is none of the others.
+                            let custom = !full && !FREQ_RANGES.iter().any(|r| preset(r.1));
+                            std::iter::once(("full", "Full".to_string(), full))
+                                .chain(FREQ_RANGES.map(|(value, top)| {
+                                    (value, range_option_text(top), preset(top))
+                                }))
+                                .chain(custom.then(|| ("custom", "Custom".to_string(), true)))
+                                .map(|(value, label, selected)| {
+                                    view! { <option value=value selected=selected>{label}</option> }
+                                })
+                                .collect::<Vec<_>>()
                         }}
                     </select>
                 }

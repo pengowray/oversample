@@ -475,7 +475,7 @@ pub fn compose(
                 certainty: CertaintyLevel::Suggestive,
                 statement: format!(
                     "The low-bit test gave no result: the quietest stretch is too loud \
-                     (its samples spread over {:.0} steps; the test needs 16 or fewer).",
+                     (its samples spread over {:.0} steps; the test needs 16 or less).",
                     lsb.quietest_window_stdev,
                 ),
                 how: LOW_BIT_HOW.into(),
@@ -618,7 +618,7 @@ fn low_bit_base_numbers(lsb: &LsbAutocorrResult) -> Vec<(String, String)> {
             (
                 "Spread of the quietest stretch".to_string(),
                 format!(
-                    "{:.1} steps (standard deviation; 1 step is the smallest change the file can store; the test needs 16 or fewer)",
+                    "{:.1} steps (standard deviation; 1 step is the smallest change the file can store; the test needs 16 or less)",
                     lsb.quietest_window_stdev
                 ),
             ),

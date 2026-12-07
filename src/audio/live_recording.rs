@@ -2498,8 +2498,8 @@ pub(crate) fn spawn_spectrogram_computation(
         JsFuture::from(yield_promise).await.ok();
 
         // Match the active baseline FFT used by the regular file-load path and
-        // the tile scheduler. A hard-coded 2048 here diverged from the default
-        // AdaptiveM baseline (1024): the provisional store tiles rendered at
+        // the tile scheduler. A hard-coded 2048 here diverged from AdaptiveM's
+        // baseline (1024; it was the default): the provisional store tiles rendered at
         // 1025 bins, then `schedule_all_tiles` re-rendered them on-demand at
         // 513 bins (because spectrogram_fft != baseline), so mid-finalize the
         // view showed tiles at two different resolutions (+ a brightness step).

@@ -3383,7 +3383,7 @@ impl AppState {
                 debug_tiles: false,
                 fft_mode: crate::settings::get_raw(crate::settings::keys::FFT_MODE)
                     .and_then(|k| FftMode::from_key(&k))
-                    .unwrap_or(FftMode::AdaptiveM),
+                    .unwrap_or(FftMode::TwoSize),
                 loudest_freq_line: false,
                 view_3d: crate::settings::get_bool(crate::settings::keys::VIEW_3D, false),
                 tilt_3d: crate::settings::get_f64(

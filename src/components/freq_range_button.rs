@@ -4,16 +4,36 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel};
 use leptos::prelude::*;
 
+/// The ranges that both frequency range lists offer besides "Full": this
+/// button's menu and the View menu. Each is 0 Hz up to the number of Hz, with
+/// the short label this button shows for it.
+pub(crate) const FREQ_RANGES: [(&str, f64); 5] = [
+    ("8k", 8_000.0),
+    ("20k", crate::dsp::ultrasonic::HEARING_LIMIT_HZ),
+    ("50k", 50_000.0),
+    ("100k", 100_000.0),
+    ("192k", 192_000.0),
+];
+
+/// "0 – 8 kHz"
+pub(crate) fn range_option_text(top_hz: f64) -> String {
+    format!("0 \u{2013} {:.0} kHz", top_hz / 1000.0)
+}
+
+/// Whether the view shows 0 Hz to `top_hz`.
+pub(crate) fn is_range(min_f: Option<f64>, max_f: Option<f64>, top_hz: f64) -> bool {
+    min_f.unwrap_or(0.0) == 0.0 && max_f.is_some_and(|m| (m - top_hz).abs() < 100.0)
+}
+
 /// Short label for the current freq range display.
 fn range_label(min_f: Option<f64>, max_f: Option<f64>, file_max: f64) -> &'static str {
-    match (min_f, max_f) {
-        (None, None) | (Some(0.0), None) => "Full",
-        (_, Some(m)) if (m - crate::dsp::ultrasonic::HEARING_LIMIT_HZ).abs() < 100.0 => "20k",
-        (_, Some(m)) if (m - 50_000.0).abs() < 100.0 => "50k",
-        (_, Some(m)) if (m - 100_000.0).abs() < 100.0 => "100k",
-        (_, Some(m)) if (m - file_max).abs() < 100.0 => "Full",
-        _ => "Custom",
+    if min_f.unwrap_or(0.0) == 0.0 && max_f.is_none_or(|m| (m - file_max).abs() < 100.0) {
+        return "Full";
     }
+    FREQ_RANGES
+        .iter()
+        .find(|(_, top)| is_range(min_f, max_f, *top))
+        .map_or("Custom", |(label, _)| label)
 }
 
 #[component]
@@ -97,24 +117,15 @@ pub fn FreqRangeButton() -> impl IntoView {
                     }
                         on:click=set_range(None, None)
                     >"Full"</button>
-                    <button class=move || {
-                        let is_audible = state.view.max_display_freq().get().is_some_and(|m| (m - crate::dsp::ultrasonic::HEARING_LIMIT_HZ).abs() < 100.0);
-                        layer_opt_class(is_audible)
-                    }
-                        on:click=set_range(Some(0.0), Some(crate::dsp::ultrasonic::HEARING_LIMIT_HZ))
-                    >"0 – 20 kHz"</button>
-                    <button class=move || {
-                        let is_50k = state.view.max_display_freq().get().is_some_and(|m| (m - 50_000.0).abs() < 100.0);
-                        layer_opt_class(is_50k)
-                    }
-                        on:click=set_range(Some(0.0), Some(50_000.0))
-                    >"0 – 50 kHz"</button>
-                    <button class=move || {
-                        let is_100k = state.view.max_display_freq().get().is_some_and(|m| (m - 100_000.0).abs() < 100.0);
-                        layer_opt_class(is_100k)
-                    }
-                        on:click=set_range(Some(0.0), Some(100_000.0))
-                    >"0 – 100 kHz"</button>
+                    {FREQ_RANGES.map(|(_, top)| view! {
+                        <button class=move || layer_opt_class(is_range(
+                            state.view.min_display_freq().get(),
+                            state.view.max_display_freq().get(),
+                            top,
+                        ))
+                            on:click=set_range(Some(0.0), Some(top))
+                        >{range_option_text(top)}</button>
+                    }).collect_view()}
                 </PopupPanel>
             </div>
         </div>
