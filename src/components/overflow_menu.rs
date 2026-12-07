@@ -767,8 +767,10 @@ fn AnnotationOverflowMenu() -> impl IntoView {
         .map(|corner| on_picture(state, corner, canvas_w, canvas_h))
     });
 
-    // Get annotation info for display
-    let ann_info = Signal::derive(move || {
+    // What the menu shows of the annotation. A Memo, because the annotations
+    // are also written to when they are saved: the menu would be built again,
+    // and the text being typed into its "Play with" field would be lost.
+    let ann_info = Memo::new(move |_| {
         let ids = state.annotations.selected_ids().get();
         if ids.len() != 1 {
             return None;
@@ -819,7 +821,7 @@ fn AnnotationOverflowMenu() -> impl IntoView {
         }
     });
 
-    let delay_region = Signal::derive(move || {
+    let delay_region = Memo::new(move |_| {
         let ids = state.annotations.selected_ids().get();
         if ids.len() != 1 {
             return None;

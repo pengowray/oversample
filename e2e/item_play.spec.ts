@@ -174,6 +174,9 @@ test.describe("Play button on selections and annotations", () => {
     const centre = (region.freqLow! + region.freqHigh!) / 2000;
     expect(Number(await value.inputValue())).toBeCloseTo(centre, 0);
     await value.fill("40");
+    // The text stays while the annotation is saved (2 s after it changed).
+    await page.waitForTimeout(4000);
+    await expect(value).toHaveValue("40");
     await value.press("Enter");
     await expect(playButton(page)).toHaveText("HET 40 kHz");
     await closeMenu(page);
