@@ -758,6 +758,7 @@ pub enum RightSidebarTab {
     Harmonics,
     CallDetection,
     LiveExplorer,
+    BatBook,
     DebugLog,
 }
 
@@ -774,6 +775,7 @@ impl RightSidebarTab {
             Self::Harmonics => "Harmonics (beta)",
             Self::CallDetection => "Call detection",
             Self::LiveExplorer => "Live explorer (beta)",
+            Self::BatBook => "Bat book",
             Self::DebugLog => "Debug Log",
         }
     }
@@ -789,6 +791,7 @@ impl RightSidebarTab {
         Self::Analysis,
         Self::Harmonics,
         Self::LiveExplorer,
+        Self::BatBook,
         Self::Export,
         Self::DebugLog,
     ];
@@ -1463,6 +1466,8 @@ pub enum LayerPanel {
     Xform,
     /// The 3D switch's tilt and height, in the View bar.
     View3d,
+    /// The Bat book's species menu, in the View bar.
+    BatBook,
     PlayMode,
     RecordMode,
     Channel,
@@ -1494,9 +1499,11 @@ impl LayerPanel {
             | LayerPanel::Noise
             | LayerPanel::Gain
             | LayerPanel::ListenMode => Bar::Hearing,
-            LayerPanel::MainView | LayerPanel::Tool | LayerPanel::Xform | LayerPanel::View3d => {
-                Bar::View
-            }
+            LayerPanel::MainView
+            | LayerPanel::Tool
+            | LayerPanel::Xform
+            | LayerPanel::View3d
+            | LayerPanel::BatBook => Bar::View,
             LayerPanel::PlayMode
             | LayerPanel::RecordMode
             | LayerPanel::Channel
@@ -2528,6 +2535,10 @@ pub struct SpectSize {
 /// Bat Book reference subsystem state.
 #[derive(Clone, Debug, Store)]
 pub struct BatBookState {
+    /// The drawn typical calls are shown: the lane between the kHz scale and
+    /// the spectrogram, or the floating drawing on phones. The View bar's
+    /// "Bat book" switch, the B key and the lane's close button set it. Also
+    /// gates the once-per-file auto-select of the recording's species.
     pub open: bool,
     /// Auto or Manual(region). Drives `region` via an Effect.
     pub mode: crate::bat_book::types::BatBookMode,
@@ -2537,9 +2548,11 @@ pub struct BatBookState {
     pub auto_resolved: Option<crate::bat_book::types::AutoResolved>,
     /// User's starred/favourite bat book regions.
     pub favourites: Vec<crate::bat_book::types::BatBookRegion>,
-    /// Currently selected bat book entry IDs (multi-select via shift-click).
+    /// Currently selected bat book entry IDs (several with Ctrl or Cmd).
     pub selected_ids: Vec<String>,
-    /// The species panel (facts and drawn calls of the shown species) is open.
+    /// A species is chosen to show: its calls in the lane and its text in
+    /// the Bat book tab or the species card. Set when a species is
+    /// selected, cleared when the last one is removed.
     pub ref_open: bool,
     /// Which kind of call the species panel shows and draws (search,
     /// approach, buzz or a social call). Falls back to search calls for a
@@ -2548,23 +2561,33 @@ pub struct BatBookState {
     /// With several species selected, the one the panel shows. None (or an
     /// id no longer selected) means the last selected.
     pub shown_id: Option<String>,
-    /// The spectrogram's size, measured by the species panel's drawing.
-    /// Decides whether the species text fits in a column over the drawn
-    /// calls or goes in the species card (`species_panel::text_below`).
+    /// The width the lane and the spectrogram share, and the spectrogram's
+    /// height, CSS px. All zero while no spectrogram is shown. Decides
+    /// whether there is a lane at all (`species_panel::text_below`).
     pub spect_size: SpectSize,
+    /// Width of the lane of drawn calls, CSS px; 0 when there is no lane.
+    /// The spectrogram's container passes it to CSS (`--bat-lane-w`), so
+    /// the rows over and under the spectrogram keep lining up with it.
+    pub lane_px: f64,
+    /// On phones, the floating drawing's left edge in the spectrogram, CSS
+    /// px, once the user has dragged it. None: at the right of the view.
+    pub float_left: Option<f64>,
     /// The species card (the shown species' facts, description and a large
-    /// drawing of its calls) is open. Opened from the bat book's More info
-    /// button when the text has no column over the spectrogram.
+    /// drawing of its calls) is open: the species text on phones and in
+    /// small windows (`species_panel::text_in_card`).
     pub info_open: bool,
     /// Why the drawn calls can't be seen at this zoom, if they can't. Set
-    /// by the drawing, shown by whichever panel holds the text.
+    /// by the drawing, shown by the View bar control and the species text.
     pub panel_warning: Option<String>,
-    /// Width in CSS px of the call-sketch strip while it sits at the left edge
-    /// of the spectrogram, covering it. 0 when the strip is hidden or placed
-    /// after the end of the recording. Canvas overlays use it as the left edge
-    /// of the visible spectrogram.
-    pub sketch_cover_px: f64,
-    /// Last-clicked bat book entry ID, used for shift-click range selection.
+    /// Species the user added to the species menu's "Chosen species" list,
+    /// kept in localStorage (`settings::keys::BAT_BOOK_CHOSEN`).
+    pub chosen_ids: Vec<String>,
+    /// Id (`LoadedFile::id`) of the file open when the user last chose a
+    /// species from the species menu. The recording's own species is then
+    /// not selected for that file, so turning the Bat book on doesn't
+    /// replace the choice.
+    pub picked_for_file: Option<u64>,
+    /// Last-clicked bat book entry ID.
     pub last_clicked_id: Option<String>,
     /// When true, selecting bat book entries pushes their frequency focus override.
     pub auto_focus: bool,
@@ -3881,7 +3904,18 @@ impl AppState {
                 spect_size: SpectSize::default(),
                 panel_warning: None,
                 info_open: false,
-                sketch_cover_px: 0.0,
+                lane_px: 0.0,
+                float_left: None,
+                picked_for_file: None,
+                chosen_ids: crate::settings::get_raw(crate::settings::keys::BAT_BOOK_CHOSEN)
+                    .map(|v| {
+                        v.split(',')
+                            .map(str::trim)
+                            .filter(|k| !k.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 last_clicked_id: None,
                 auto_focus: true,
             }),

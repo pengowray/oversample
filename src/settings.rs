@@ -30,6 +30,8 @@ pub mod keys {
     pub const BAT_BOOK_MODE: &str = "oversample_bat_book_mode";
     pub const BAT_BOOK_REGION: &str = "oversample_bat_book_region";
     pub const BAT_BOOK_FAVOURITES: &str = "oversample_bat_book_favourites";
+    /// Species ids in the Bat book menu's "Chosen species" list, comma-separated.
+    pub const BAT_BOOK_CHOSEN: &str = "oversample_bat_book_chosen";
     pub const SHIELD_STYLE: &str = "oversample_shield_style";
     pub const SHOW_STATUS_BAR: &str = "oversample_show_status_bar";
     /// "Lowest bat frequency" in Hz: where bat calls start for call

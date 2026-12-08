@@ -326,11 +326,13 @@ test.describe("Band presets on a file below the species' range", () => {
       "choosing HET finishes",
     ).toBe(true);
 
-    // Opening the bat book selects the recording's species on its current page.
-    await page.getByText("Bat book", { exact: true }).first().click();
-    await expect(page.locator(".bat-book-chip.selected")).toContainText("Fringed Long-footed");
+    // Turning the Bat book on selects the recording's species.
+    await page.locator(".bat-book-switch .switch-btn-top").click();
+    await expect(page.locator(".bat-book-switch .switch-btn-value")).toContainText(
+      "Fringed Long-footed",
+    );
     await page.locator(".hearing-bar .hfr-switch .switch-btn-value").filter({ visible: true }).click();
-    const preset = page.locator(".layer-panel button", { hasText: "Bat book: current page" });
+    const preset = page.locator(".layer-panel button", { hasText: "Bat book: chosen species" });
     await expect(preset).toContainText("(35–80 kHz)");
     await preset.click();
     expect(await answers(page), "page answers after the preset").toBe(true);

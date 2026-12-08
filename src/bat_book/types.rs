@@ -129,7 +129,7 @@ pub struct BatBookEntry {
 
 /// Format Hz as kHz, showing one decimal only when it carries information
 /// (45000 -> "45", 45500 -> "45.5") so sub-kHz precision isn't truncated away.
-fn fmt_khz(hz: f64) -> String {
+pub fn fmt_khz(hz: f64) -> String {
     let khz = hz / 1000.0;
     if (khz - khz.round()).abs() < 0.05 {
         format!("{}", khz.round() as i64)

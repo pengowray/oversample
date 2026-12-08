@@ -15,10 +15,10 @@ use crate::components::view_button::MainViewButton;
 use crate::components::xform_button::XformButton;
 use crate::state::{ActiveFocus, AppState, Bar, CanvasTool, LayerPanel};
 
-/// Stacked overlay toggles — "Annotations" over "Bat book" — rendered as two
-/// compact checkboxes so they read as simple "show this overlay" switches
-/// rather than intimidating mode buttons. Annotations require a loaded file;
-/// the bat book is a reference and is always available.
+/// The "Annotations" overlay toggle, a compact checkbox so it reads as a
+/// simple "show this overlay" switch rather than a mode button. Annotations
+/// require a loaded file. (The Bat book has its own switch control,
+/// `bat_book_menu::BatBookButton`.)
 #[component]
 fn OverlayToggles() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -43,16 +43,6 @@ fn OverlayToggles() -> impl IntoView {
         }
     };
 
-    let book_on = move || state.bat_book.open().get() || state.bat_book.ref_open().get();
-    let toggle_book = move |_: web_sys::Event| {
-        let on = book_on();
-        state.bat_book.open().set(!on);
-        // Turning the book on opens the species panel only when a species is
-        // already selected; an empty panel says nothing.
-        let has_selection = !state.bat_book.selected_ids().get_untracked().is_empty();
-        state.bat_book.ref_open().set(!on && has_selection);
-    };
-
     view! {
         <div class="overlay-toggles">
             <label
@@ -67,17 +57,6 @@ fn OverlayToggles() -> impl IntoView {
                     on:change=toggle_anno
                 />
                 <span>"Annotations"</span>
-            </label>
-            <label
-                class="overlay-check"
-                title=move || if book_on() { "Hide bat book" } else { "Show bat book" }
-            >
-                <input
-                    type="checkbox"
-                    prop:checked=move || book_on()
-                    on:change=toggle_book
-                />
-                <span>"Bat book"</span>
             </label>
         </div>
     }
@@ -165,6 +144,7 @@ pub fn ViewBar() -> impl IntoView {
                 <MainViewButton />
                 <crate::components::view_3d_button::View3dButton />
                 <XformButton />
+                <crate::components::bat_book_menu::BatBookButton />
                 <OverlayToggles />
                 <div class="bar-spacer"></div>
                 // Always shown (no longer hidden on mobile or when the window

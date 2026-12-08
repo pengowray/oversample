@@ -223,6 +223,10 @@ for (const [name, fraction] of [["Left", 0.1], ["Centre", 0.5], ["Right", 0.9]] 
 }
 
 test("VIEW and HEAR share a line when both fit", async ({ page }) => {
+  // With the Files sidebar open the two bars need about 1550 px of window
+  // (VIEW 664 px and HEAR 668 px of controls, sidebar 220 px), so 1440 px
+  // is too narrow since the Bat book became a switch control.
+  await page.setViewportSize({ width: 1600, height: 900 });
   await open(page);
   const tops = async () => {
     const view = (await page.locator(".view-bar").boundingBox())!;

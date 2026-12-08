@@ -2,7 +2,7 @@ use crate::audio::microphone;
 use crate::audio::playback;
 use crate::components::analysis_panel::AnalysisPanel;
 use crate::components::annotation_label_editor::AnnotationLabelEditor;
-use crate::components::bat_book_strip::BatBookStrip;
+use crate::components::bat_book_menu::BatBookEffects;
 use crate::components::bottom_toolbar::BottomToolbar;
 use crate::components::chromagram_view::ChromagramView;
 use crate::components::file_sidebar::FileSidebar;
@@ -1420,10 +1420,6 @@ pub fn App() -> impl IntoView {
                     state_kb.bat_book.info_open().set(false);
                     return;
                 }
-                if state_kb.bat_book.ref_open().get_untracked() {
-                    state_kb.bat_book.ref_open().set(false);
-                    return;
-                }
                 if state_kb.dialogs.find_recordings_open().get_untracked() {
                     state_kb.dialogs.find_recordings_open().set(false);
                     return;
@@ -2071,9 +2067,6 @@ fn MainArea() -> impl IntoView {
 
                         </div>
 
-                        // Bat book strip (between main view and bottom toolbar)
-                        {move || state.bat_book.open().get().then(|| view! { <BatBookStrip /> })}
-
                         {move || state.panels.show_status_bar().get().then(|| view! { <AnalysisPanel /> })}
                     }.into_any()
                 } else {
@@ -2092,16 +2085,18 @@ fn MainArea() -> impl IntoView {
                         }
                     };
                     view! {
+                        // The View bar: its Bat book control works without a recording.
+                        <div class="bars-row"><ViewBar /></div>
                         <div class="empty-state">
                             {empty_msg}
                         </div>
-                        {move || state.bat_book.open().get().then(|| view! { <BatBookStrip /> })}
                     }.into_any()
                 }
             }}
             <BottomToolbar />
-            // Species card: the bat book's More info sheet.
+            // Species card: the species text on phones and in small windows.
             <SpeciesInfoCard />
+            <BatBookEffects />
 
             // Zoom-out button — appears when mobile viewport is pinch-zoomed in.
             // Uses absolute positioning relative to the visual viewport (not

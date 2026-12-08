@@ -2092,60 +2092,23 @@ pub fn Spectrogram() -> impl IntoView {
         spectrogram_events::on_wheel(ev, state);
     };
 
+    let cursor_style = move || container_cursor_style(state, ix);
+    // The Bat book's drawn calls: in a lane beside the spectrogram, or
+    // floating over it on phones.
+    let body_ref = NodeRef::<leptos::html::Div>::new();
+    let sketch = crate::components::species_panel::sketch_model(state, canvas_ref, body_ref);
+
     view! {
         <div class="spectrogram-container"
-            style=move || {
-                // When viewport is pinch-zoomed, allow native pinch so user can zoom back out
-                let ta = if state.status.viewport_zoomed().get() { "pinch-zoom" } else { "none" };
-                // `cell` cursor while dragging the band gutter (axis_drag_*).
-                // (The left-axis freq-pan zone was retired, so hovering the left
-                // edge no longer shows a special cursor — it pans like the rest.)
-                if state.interaction.axis_drag_start_freq().get().is_some() {
-                    return format!("cursor: cell; touch-action: {ta};");
-                }
-                if state.interaction.spec_drag_handle().get().is_some() || ix.tilt_drag.get().is_some() {
-                    return format!("cursor: ns-resize; touch-action: {ta};");
-                }
-                if let Some(handle) = state.interaction.spec_hover_handle().get() {
-                    if !handle.is_band_ff() || crate::canvas::hit_test::is_in_band_ff_drag_zone(
-                        state.interaction.mouse_canvas_x().get(),
-                        state.viewmode.spectrogram_canvas_width().get(),
-                    ) {
-                        return format!("cursor: ns-resize; touch-action: {ta};");
-                    }
-                }
-                // Annotation resize handle cursor
-                if let Some((_, pos)) = state.annotations.hover_handle().get() {
-                    use crate::state::ResizeHandlePosition::*;
-                    let cursor = match pos {
-                        TopLeft | BottomRight => "nwse-resize",
-                        TopRight | BottomLeft => "nesw-resize",
-                        Top | Bottom => "ns-resize",
-                        Left | Right => "ew-resize",
-                    };
-                    return format!("cursor: {cursor}; touch-action: {ta};");
-                }
-                // Annotation drag in progress
-                if state.annotations.drag_handle().get().is_some() {
-                    return format!("cursor: move; touch-action: {ta};");
-                }
-                match state.interaction.canvas_tool().get() {
-                    // A label on the BirdNET / BattyBirdNET strip: a click selects its window.
-                    CanvasTool::Hand if ix.strip_hover.get() && !state.interaction.is_dragging().get() => {
-                        format!("cursor: pointer; touch-action: {ta};")
-                    }
-                    CanvasTool::Hand => if state.interaction.is_dragging().get() {
-                        format!("cursor: grabbing; touch-action: {ta};")
-                    } else {
-                        format!("cursor: grab; touch-action: {ta};")
-                    },
-                    CanvasTool::Selection => format!("cursor: crosshair; touch-action: {ta};"),
-                }
-            }
+            // The Bat book lane's width, for the rows over and under the
+            // spectrogram (score strips, pitch strip, time axis) to line up.
+            style=move || format!("{} --bat-lane-w: {}px;", cursor_style(), state.bat_book.lane_px().get())
         >
             <crate::components::score_strips::ScoreStripsRow/>
             <div class="chart-row">
             <BandGutter/>
+            <div class="chart-body" node_ref=body_ref>
+            <crate::components::species_panel::SpeciesLane model=sketch/>
             <div class="chart-stage">
             <canvas
                 node_ref=canvas_ref
@@ -2166,9 +2129,10 @@ pub fn Spectrogram() -> impl IntoView {
                 <crate::view_3d::View3dCanvas redraw=canvas_size_tick/>
             })}
             <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
-            <crate::components::species_panel::SpeciesCalls canvas_ref=canvas_ref/>
+            <crate::components::species_panel::SpeciesFloat model=sketch/>
             <crate::components::timeline_rows::TimelineRowLabels/>
             <Playhead/>
+            </div>
             </div>
             </div>
             // The Voice tab's pitch, on the spectrogram's time scale. Takes
@@ -2179,5 +2143,64 @@ pub fn Spectrogram() -> impl IntoView {
                 <TimeGutter/>
             </div>
         </div>
+    }
+}
+
+/// The spectrogram container's cursor and touch-action, from the drag or
+/// hover in progress and the canvas tool.
+fn container_cursor_style(state: AppState, ix: SpectInteraction) -> String {
+    // When viewport is pinch-zoomed, allow native pinch so user can zoom back out
+    let ta = if state.status.viewport_zoomed().get() {
+        "pinch-zoom"
+    } else {
+        "none"
+    };
+    // `cell` cursor while dragging the band gutter (axis_drag_*).
+    // (The left-axis freq-pan zone was retired, so hovering the left
+    // edge no longer shows a special cursor — it pans like the rest.)
+    if state.interaction.axis_drag_start_freq().get().is_some() {
+        return format!("cursor: cell; touch-action: {ta};");
+    }
+    if state.interaction.spec_drag_handle().get().is_some() || ix.tilt_drag.get().is_some() {
+        return format!("cursor: ns-resize; touch-action: {ta};");
+    }
+    if let Some(handle) = state.interaction.spec_hover_handle().get() {
+        if !handle.is_band_ff()
+            || crate::canvas::hit_test::is_in_band_ff_drag_zone(
+                state.interaction.mouse_canvas_x().get(),
+                state.viewmode.spectrogram_canvas_width().get(),
+            )
+        {
+            return format!("cursor: ns-resize; touch-action: {ta};");
+        }
+    }
+    // Annotation resize handle cursor
+    if let Some((_, pos)) = state.annotations.hover_handle().get() {
+        use crate::state::ResizeHandlePosition::*;
+        let cursor = match pos {
+            TopLeft | BottomRight => "nwse-resize",
+            TopRight | BottomLeft => "nesw-resize",
+            Top | Bottom => "ns-resize",
+            Left | Right => "ew-resize",
+        };
+        return format!("cursor: {cursor}; touch-action: {ta};");
+    }
+    // Annotation drag in progress
+    if state.annotations.drag_handle().get().is_some() {
+        return format!("cursor: move; touch-action: {ta};");
+    }
+    match state.interaction.canvas_tool().get() {
+        // A label on the BirdNET / BattyBirdNET strip: a click selects its window.
+        CanvasTool::Hand if ix.strip_hover.get() && !state.interaction.is_dragging().get() => {
+            format!("cursor: pointer; touch-action: {ta};")
+        }
+        CanvasTool::Hand => {
+            if state.interaction.is_dragging().get() {
+                format!("cursor: grabbing; touch-action: {ta};")
+            } else {
+                format!("cursor: grab; touch-action: {ta};")
+            }
+        }
+        CanvasTool::Selection => format!("cursor: crosshair; touch-action: {ta};"),
     }
 }

@@ -261,9 +261,15 @@ export async function detectCalls(d) {
 export async function batBook(d) {
     const { page } = d;
     await d.caption(TEXT.book);
-    await d.click(page.locator('label.overlay-check', { hasText: 'Bat book' }), { ms: 800, after: 2000 });
-    const other = page.locator('.bat-book-chip', { hasText: 'Common Pipistrelle' }).first();
-    await d.click(other, { ms: 800, after: 2200 });
+    await d.click('.bat-book-switch .switch-btn-top', { ms: 800, after: 2000 });
+    // Ctrl+press adds a species to the one shown and leaves the menu open.
+    await d.click('.bat-book-switch .switch-btn-value', { ms: 700, after: 900 });
+    const other = page.locator('.bb-row', { hasText: 'Common Pipistrelle' }).first();
+    await page.keyboard.down('Control');
+    await d.click(other, { ms: 800, after: 300 });
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Escape');
+    await d.hold(2200);
 }
 
 /** Selection round a few calls, then "..." > Open in 3D window, then drag to turn it. */

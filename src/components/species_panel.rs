@@ -1,16 +1,20 @@
-//! Species panel: the selected bat book species' facts, and its typical calls
-//! drawn on the spectrogram at the recording's own time scale (px per second)
-//! and frequency scale, so call lengths, spacing and frequencies can be
-//! compared directly.
+//! Species panel: the chosen bat book species' typical calls, drawn at the
+//! recording's own time scale (px per second) and frequency scale so call
+//! lengths, spacing and frequencies can be compared directly, and the
+//! species' text.
 //!
-//! The calls are drawn at the left edge of the spectrogram (or just after the
-//! end of the recording when there's room). When the spectrogram is big
-//! enough, the species text sits in a column over the drawing, with a clear
-//! window over the drawn calls: the drawing stays put and the text scrolls
-//! over it, so scrolling the text covers the calls and scrolling back to the
-//! top shows them again. On a small spectrogram (phones) the drawing is
-//! narrower and has no text; the text is in the species card, a sheet opened
-//! from the bat book's More info button, with the calls drawn large.
+//! - Desktop: the calls are drawn in a lane between the kHz scale and the
+//!   spectrogram (`SpeciesLane`). The lane takes its width from the
+//!   spectrogram, so it covers none of the recording. The species' name is
+//!   written in the lane above or below the calls, never on them. Pressing
+//!   the lane opens the text in the right sidebar's Bat book tab
+//!   (`BatBookPanel`).
+//! - Phones and small windows: no lane. The calls float over the
+//!   spectrogram, see-through, and can be dragged sideways onto a real call
+//!   (`SpeciesFloat`). The text is in the species card, a bottom sheet
+//!   (`SpeciesInfoCard`).
+//!
+//! The text is one component (`SpeciesText`) in both places.
 //!
 //! The drawing uses a different colour scheme from the recording (greyscale,
 //! or cividis when the recording itself is greyscale) so it is never read as
@@ -29,28 +33,54 @@ use crate::bat_book::types::BatBookEntry;
 use crate::canvas::spectrogram_renderer::{freq_to_y, Colormap};
 use crate::heard_axis::HeardAxis;
 use crate::state::store_fields::*;
-use crate::state::{AppState, SpectSize};
+use crate::state::{AppState, LayerPanel, RightSidebarTab, SpectSize};
 
-/// Widest the drawing may get, as a fraction of the spectrogram's width.
-const MAX_WIDTH_FRACTION: f64 = 0.35;
-/// Width of the text column over the drawing, CSS px.
-const COLUMN_WIDTH: f64 = 270.0;
-/// Height of the column's top block (navigation, name, scientific name)
-/// until it has been measured, CSS px.
-const TOP_BLOCK_GUESS_PX: f64 = 70.0;
-/// Clear space above and below the drawn calls in the window, CSS px.
-const WINDOW_MARGIN: f64 = 12.0;
-/// Below this spectrogram size the text goes in the species card: the
-/// column would cover too much of the recording.
-const COLUMN_MIN_VIEW_W: f64 = 2.0 * COLUMN_WIDTH;
-const COLUMN_MIN_VIEW_H: f64 = 230.0;
-/// Without the column (phones), the drawing is at least this wide, CSS px:
-/// one short call and the padding either side of it. Wider (75 px) was
-/// mostly an empty black strip over the recording.
-const NARROW_MIN_WIDTH: f64 = 36.0;
-/// Without the column, more calls of the train are drawn only while they fit
-/// in this fraction of the spectrogram's width (or `NARROW_MIN_WIDTH`).
-const NARROW_FIT_FRACTION: f64 = 0.2;
+/// Narrowest lane, CSS px: room for the close button, for the name written
+/// vertically, and for one short call with the padding either side of it.
+const LANE_MIN_W: f64 = 44.0;
+/// Widest lane, as a fraction of the width the lane and the spectrogram
+/// share: past this the lane takes too much of the recording's width.
+const LANE_MAX_FRACTION: f64 = 0.25;
+/// More calls of the train go in the lane only while they fit in this
+/// fraction of that width. The first call is always drawn, and a long one
+/// widens the lane up to `LANE_MAX_FRACTION`.
+const LANE_FIT_FRACTION: f64 = 0.12;
+/// The lane's width is rounded up to a multiple of this, CSS px, so that
+/// zooming changes the spectrogram's width in steps, not at every zoom step.
+const LANE_STEP: f64 = 8.0;
+/// Below this size (phones, small windows) there is no lane: the calls float
+/// over the spectrogram and the text goes in the species card. The width is
+/// the lane's and the spectrogram's together.
+const LANE_MIN_VIEW_W: f64 = 540.0;
+const LANE_MIN_VIEW_H: f64 = 230.0;
+/// The floating drawing (no lane) is at least this wide, CSS px: one short
+/// call and the padding either side of it.
+const FLOAT_MIN_W: f64 = 36.0;
+/// The floating drawing has more calls of the train only while they fit in
+/// this fraction of the spectrogram's width, and is at most `FLOAT_MAX_FRACTION`.
+const FLOAT_FIT_FRACTION: f64 = 0.2;
+const FLOAT_MAX_FRACTION: f64 = 0.35;
+/// Gap between the floating drawing and the right edge of the view where it
+/// starts, CSS px.
+const FLOAT_START_GAP: f64 = 8.0;
+/// A press on the floating drawing that moves less than this is a tap (it
+/// opens the species card), CSS px.
+const TAP_SLOP: f64 = 6.0;
+/// Clear space above and below the drawn calls, CSS px: the glow drawn
+/// round the lines (6 px blur) and a little room.
+const BAND_MARGIN: f64 = 12.0;
+/// Room the close button needs at the top or bottom of the lane, CSS px: the
+/// 24 px button (`.species-lane-close`, the smallest easy press target) and
+/// a gap round it.
+const CLOSE_ROOM: f64 = 30.0;
+/// Room the floating drawing's close button needs above the drawing, CSS px:
+/// the 32 px button (`.species-float-close`, pressed with a finger) and a gap.
+const FLOAT_CLOSE_ROOM: f64 = 38.0;
+/// The name in the lane: font, its line height and the gap kept from the
+/// lane's edges and from the calls, CSS px.
+const LABEL_FONT: &str = "11px sans-serif";
+const LABEL_LINE: f64 = 14.0;
+const LABEL_PAD: f64 = 4.0;
 /// The card's drawing: height, the left margin for kHz labels, and the
 /// bottom margin for the time scale, CSS px.
 const CARD_SKETCH_H: f64 = 150.0;
@@ -120,7 +150,7 @@ struct Shown {
 
 /// The id of the species the panel shows: the chosen one of several
 /// selected, else the last selected.
-fn shown_id(state: AppState) -> Option<String> {
+pub fn shown_id(state: AppState) -> Option<String> {
     let ids = state.bat_book.selected_ids().get();
     let chosen = state.bat_book.shown_id().get();
     match chosen {
@@ -129,32 +159,44 @@ fn shown_id(state: AppState) -> Option<String> {
     }
 }
 
-/// The species panel is open over the spectrogram (not hidden by clean view).
+/// The drawn calls are shown (the lane or the floating drawing): the Bat
+/// book switch is on, a species is chosen, and clean view is off.
 fn panel_open(state: AppState) -> bool {
     state.bat_book.open().get()
         && state.bat_book.ref_open().get()
         && !state.viewmode.clean_view().get()
 }
 
-/// The species text goes in the species card instead of a column over the
-/// drawn calls: the column would cover too much of the recording.
-pub fn text_below(state: AppState) -> bool {
+/// The spectrogram is too small for a lane (phones, small windows).
+fn small_view(state: AppState) -> bool {
     let v = state.bat_book.spect_size().get();
-    panel_open(state) && v.w > 0.0 && (v.w < COLUMN_MIN_VIEW_W || v.h < COLUMN_MIN_VIEW_H)
+    v.w > 0.0 && (v.w < LANE_MIN_VIEW_W || v.h < LANE_MIN_VIEW_H)
 }
 
-/// The bat book shows its More info button: a species is shown and its text
-/// has no column over the spectrogram (a small spectrogram, another view, or
-/// no recording open).
-pub fn info_button_shown(state: AppState) -> bool {
-    let column =
-        panel_open(state) && state.bat_book.spect_size().get().w > 0.0 && !text_below(state);
-    state.bat_book.ref_open().get()
-        && !state.bat_book.selected_ids().with(|ids| ids.is_empty())
-        && !column
+/// The drawn calls float over the spectrogram instead of having a lane.
+pub fn text_below(state: AppState) -> bool {
+    panel_open(state) && small_view(state)
 }
 
-fn entry_for(state: AppState, id: &str) -> Option<BatBookEntry> {
+/// The species text goes in the species card (a bottom sheet) rather than
+/// the right sidebar's Bat book tab: on phones and in small windows.
+pub fn text_in_card(state: AppState) -> bool {
+    state.status.is_mobile().get() || small_view(state)
+}
+
+/// Shows the chosen species' text: the species card on phones and in small
+/// windows, else the right sidebar on its Bat book tab.
+pub fn open_species_text(state: AppState) {
+    let card = untrack(|| text_in_card(state));
+    if card {
+        state.bat_book.info_open().set(true);
+    } else {
+        state.panels.right_collapsed().set(false);
+        state.panels.right_tab().set(RightSidebarTab::BatBook);
+    }
+}
+
+pub(crate) fn entry_for(state: AppState, id: &str) -> Option<BatBookEntry> {
     let region = state.bat_book.region().get();
     get_manifest(region)
         .entries
@@ -444,9 +486,9 @@ fn step(state: AppState, delta: i32) {
     }
 }
 
-/// "‹ Europe 12 / 38 › ×": where the shown species is, the step buttons and
-/// the close button, which calls `close`.
-fn nav_row(state: AppState, close: impl Fn() + 'static) -> impl IntoView {
+/// "‹ Europe 12 / 38 › ×": where the shown species is, the step buttons and,
+/// with `close`, the close button, which calls it.
+fn nav_row(state: AppState, close: Option<Callback<()>>) -> impl IntoView {
     let position = move || {
         let ids = state.bat_book.selected_ids().get();
         if ids.len() > 1 {
@@ -480,10 +522,12 @@ fn nav_row(state: AppState, close: impl Fn() + 'static) -> impl IntoView {
             <span class="species-pos">{position}</span>
             <button class="species-step" title="Next species" aria-label="Next species"
                 on:click=move |ev| { ev.stop_propagation(); step(state, 1); }>"\u{203a}"</button>
-            <button class="species-close" title="Close (Esc)" aria-label="Close"
-                on:click=move |ev| { ev.stop_propagation(); close(); }>
-                "\u{00d7}"
-            </button>
+            {close.map(|close| view! {
+                <button class="species-close" title="Close (Esc)" aria-label="Close"
+                    on:click=move |ev| { ev.stop_propagation(); close.run(()); }>
+                    "\u{00d7}"
+                </button>
+            })}
         </div>
     }
 }
@@ -719,350 +763,6 @@ fn sized_context(
     Some(ctx)
 }
 
-/// Drawn calls at the spectrogram's left edge, with the species text in a
-/// column over them when the spectrogram is big enough.
-#[component]
-pub fn SpeciesCalls(canvas_ref: NodeRef<leptos::html::Canvas>) -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let draw_ref = NodeRef::<leptos::html::Canvas>::new();
-    let scroll_ref = NodeRef::<leptos::html::Div>::new();
-
-    let open = Memo::new(move |_| panel_open(state));
-    let shown = Memo::new(move |_| {
-        if !open.get() {
-            return None;
-        }
-        let id = shown_id(state)?;
-        let entry = entry_for(state, &id)?;
-        Some(Shown {
-            entry,
-            sketch: call_sketch::for_species(&id),
-        })
-    });
-    let form = Memo::new(move |_| shown.get()?.sketch.map(|s| chosen_form(s, state)));
-
-    // The spectrogram's size, CSS px. Its height changes without any signal
-    // (the bat book strip opening shrinks it), so watch it.
-    let view_size = state.bat_book.spect_size();
-    Effect::new(move |_| {
-        let Some(el) = canvas_ref.get() else { return };
-        let canvas: &web_sys::HtmlCanvasElement = el.as_ref();
-        let read = {
-            let canvas = canvas.clone();
-            move || SpectSize {
-                w: canvas.client_width() as f64,
-                h: canvas.client_height() as f64,
-            }
-        };
-        view_size.set(read());
-        let cb = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(
-            move |_e: js_sys::Array| {
-                let now = read();
-                // try_*: the observer may fire after this component is gone.
-                if view_size.try_get_untracked().is_some_and(|old| old != now) {
-                    view_size.try_set(now);
-                }
-            },
-        );
-        if let Ok(obs) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            obs.observe(canvas);
-            on_cleanup(move || obs.disconnect());
-        }
-        cb.forget();
-    });
-
-    // None until the main canvas has a size.
-    let scale = Memo::new(move |_| {
-        let SpectSize {
-            w: css_w, h: css_h, ..
-        } = view_size.get();
-        let zoom = state.view.zoom_level().get();
-        let idx = state.library.current_index().get()?;
-        let (time_res, file_max) = state.library.files().with(|files| {
-            files
-                .get(idx)
-                .map(|f| (f.spectrogram.time_resolution, f.spectrogram.max_freq))
-        })?;
-        let max_f = state.view.max_display_freq().get().unwrap_or(file_max);
-        let min_f = state.view.min_display_freq().get().unwrap_or(0.0);
-        let _ = state.viewmode.spectrogram_canvas_width().get();
-        let canvas = canvas_ref.get()?;
-        let el: &web_sys::HtmlCanvasElement = canvas.as_ref();
-        let backing_w = el.width() as f64;
-        if css_w <= 0.0 || css_h <= 0.0 || backing_w <= 0.0 || time_res <= 0.0 {
-            return None;
-        }
-        // zoom is backing px per spectrogram column.
-        let px_per_s = zoom / time_res * (css_w / backing_w);
-        Some(ViewScale {
-            px_per_s,
-            min_hz: min_f,
-            max_hz: max_f,
-            file_max_hz: file_max,
-            css_w,
-            css_h,
-            heard: crate::heard_axis::heard_axis(&state),
-            floor: crate::view_3d::floor(state, css_w, css_h),
-        })
-    });
-
-    let below = Memo::new(move |_| text_below(state));
-
-    let layout = Memo::new(move |_| {
-        let f = form.get()?;
-        if !f.drawable() {
-            return None;
-        }
-        let sc = scale.get()?;
-        let cap = sc.css_w * MAX_WIDTH_FRACTION;
-        let size = if below.get() {
-            StripWidth {
-                fit: (sc.css_w * NARROW_FIT_FRACTION).max(NARROW_MIN_WIDTH),
-                min: NARROW_MIN_WIDTH,
-                cap: cap.max(NARROW_MIN_WIDTH),
-            }
-        } else {
-            StripWidth::up_to(cap.max(COLUMN_WIDTH))
-        };
-        Some(call_sketch::layout_in(f, sc.px_per_s, size))
-    });
-
-    // Width of the whole thing: the drawing alone, or the text column (which
-    // grows to hold a wider drawing).
-    let width = Memo::new(move |_| {
-        if shown.get().is_none() || scale.get().is_none() {
-            return None;
-        }
-        let draw_w = layout.get().map(|l| l.width);
-        if below.get() {
-            draw_w
-        } else {
-            Some(draw_w.unwrap_or(0.0).max(COLUMN_WIDTH))
-        }
-    });
-
-    let out_of_view = Memo::new(move |_| {
-        let f = form.get()?;
-        let (lo, hi) = f.khz_extent()?;
-        // A harmonic in view counts as the calls being in view.
-        let (drawn_lo, drawn_hi) = drawn_khz_extent(f)?;
-        layout.get()?;
-        let sc = scale.get()?;
-        let lo_hz = lo * 1000.0;
-        if lo_hz > sc.file_max_hz {
-            Some(OutOfView::AboveRecording {
-                lo_khz: lo,
-                hi_khz: hi,
-                top_khz: sc.file_max_hz / 1000.0,
-            })
-        } else if sc.picture_hz(drawn_lo) > sc.max_hz {
-            Some(OutOfView::Above)
-        } else if sc.picture_hz(drawn_hi) < sc.min_hz {
-            Some(OutOfView::Below)
-        } else {
-            None
-        }
-    });
-
-    // One warning at a time: when the calls are outside the frequency range,
-    // their width doesn't matter.
-    let warning = Signal::derive(move || {
-        if let Some(o) = out_of_view.get() {
-            return Some(out_of_view_text(o, state.status.is_mobile().get()));
-        }
-        let lay = layout.get()?;
-        if lay.too_small {
-            Some("Calls are under 2 pixels wide at this zoom. Zoom in on time to see them.".into())
-        } else if lay.cut_off {
-            let len = form.get().and_then(|f| f.length_s()).map(duration_text);
-            Some(match len {
-                Some(l) => {
-                    format!("Only the start fits at this zoom; the whole sequence lasts {l}.")
-                }
-                None => "Only the start fits at this zoom.".into(),
-            })
-        } else {
-            None
-        }
-    });
-    state.bat_book.panel_warning().set(None);
-    Effect::new(move |_| {
-        let w = warning.get();
-        if state.bat_book.panel_warning().get_untracked() != w {
-            state.bat_book.panel_warning().set(w);
-        }
-    });
-
-    // Left edge, CSS px. At the left of the view, unless the recording ends
-    // inside the view with room after it: then it goes there, so it covers
-    // none of the recording. Only this memo follows scrolling, and it only
-    // moves the element.
-    let left_px = Memo::new(move |_| {
-        let w = width.get()?;
-        let sc = scale.get()?;
-        let idx = state.library.current_index().get()?;
-        let duration = state
-            .library
-            .files()
-            .with(|files| files.get(idx).map(|f| f.audio.duration_secs))?;
-        let scroll = state.view.scroll_offset().get();
-        let end_px = (duration - scroll) * sc.px_per_s;
-        const GAP: f64 = 8.0;
-        if end_px >= 0.0 && sc.css_w - end_px >= w + 2.0 * GAP {
-            Some(end_px + GAP)
-        } else {
-            Some(0.0)
-        }
-    });
-
-    // Tell canvas overlays (the "..." menus) how much of the spectrogram's
-    // left edge is covered.
-    let cover = state.bat_book.sketch_cover_px();
-    Effect::new(move |_| {
-        let px = match (width.get(), left_px.get()) {
-            (Some(w), Some(left)) if left <= 0.0 => w,
-            _ => 0.0,
-        };
-        if cover.get_untracked() != px {
-            cover.set(px);
-        }
-    });
-    on_cleanup(move || {
-        cover.set(0.0);
-        // No spectrogram, no measurement: the panel below closes with it.
-        view_size.try_set(SpectSize::default());
-    });
-
-    // The clear window over the drawn calls and their harmonics: top and
-    // height, CSS px.
-    let window = Memo::new(move |_| {
-        let sc = scale.get()?;
-        let f = form.get()?;
-        layout.get()?;
-        let (lo, hi) = drawn_khz_extent(f)?;
-        let y = |khz: f64| sc.y_of(khz);
-        let top = (y(hi) - WINDOW_MARGIN).clamp(0.0, sc.css_h);
-        let bottom = (y(lo) + WINDOW_MARGIN).clamp(0.0, sc.css_h);
-        Some((top, (bottom - top).max(0.0)))
-    });
-
-    // Back to the top (window over the calls) for each species and kind.
-    Effect::new(move |_| {
-        let _ = shown.get();
-        let _ = form.get();
-        if let Some(el) = scroll_ref.get() {
-            el.set_scroll_top(0);
-        }
-    });
-
-    Effect::new(move |_| {
-        let (Some(w), Some(sc)) = (width.get(), scale.get()) else {
-            return;
-        };
-        let lay = layout.get();
-        let css_h = sc.css_h;
-        let cmap = sketch_colormap(state);
-        let Some(canvas) = draw_ref.get() else {
-            return;
-        };
-        let el: &web_sys::HtmlCanvasElement = canvas.as_ref();
-        let Some(ctx) = sized_context(el, w, css_h) else {
-            return;
-        };
-        ctx.set_fill_style_str(&rgba(cmap.apply(16), 1.0));
-        ctx.fill_rect(0.0, 0.0, w, css_h);
-        let Some(lay) = lay else { return };
-        draw_calls(&ctx, &lay, |khz| sc.y_of(khz), cmap.apply(240));
-    });
-
-    // The name block's height, measured: it grows with a long name that
-    // wraps and with the kinds-of-call row. Where the block goes (above or
-    // under the window) depends on it, and it doesn't depend on where the
-    // block goes, so measuring can't loop.
-    let top_ref = NodeRef::<leptos::html::Div>::new();
-    let top_block_h = RwSignal::new(TOP_BLOCK_GUESS_PX);
-    Effect::new(move |_| {
-        let Some(el) = top_ref.get() else { return };
-        let el: web_sys::HtmlElement = el.into();
-        let read = {
-            let el = el.clone();
-            move || {
-                let h = el.offset_height() as f64;
-                // try_*: the observer may fire after this component is gone.
-                if h > 0.0 && top_block_h.try_get_untracked().is_some_and(|old| old != h) {
-                    top_block_h.try_set(h);
-                }
-            }
-        };
-        read();
-        let cb = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(
-            move |_e: js_sys::Array| read(),
-        );
-        if let Ok(obs) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            obs.observe(&el);
-            on_cleanup(move || obs.disconnect());
-        }
-        cb.forget();
-    });
-
-    // The column's scrolled content: the name block sits at the top of the
-    // column when it fits above the window, else just below the window; the
-    // rest follows.
-    let column = move || {
-        let (top, h) = window.get().unwrap_or((0.0, 0.0));
-        let top_h = top_block_h.get();
-        let name_first = top_h <= top;
-        // Under the window, the name block must still be in view: when the
-        // calls reach the bottom of the spectrogram, the window ends early.
-        let h = if name_first {
-            h
-        } else {
-            let view_h = scale.get().map_or(0.0, |sc| sc.css_h);
-            h.min((view_h - top - top_h).max(0.0))
-        };
-        let spacer = if name_first { top - top_h } else { top };
-        let spacer_div =
-            view! { <div class="species-spacer" style:height=format!("{spacer}px")></div> };
-        let top_block = view! {
-            <div class="species-top species-text" node_ref=top_ref>
-                {nav_row(state, move || state.bat_book.ref_open().set(false))}
-                {name_block(shown)}
-                {forms_row(state, shown, form)}
-            </div>
-        };
-        let window_div = view! { <div class="species-window" style:height=format!("{h}px")></div> };
-        view! {
-            {if name_first {
-                view! { {top_block} {spacer_div} {window_div} }.into_any()
-            } else {
-                view! { {spacer_div} {window_div} {top_block} }.into_any()
-            }}
-            <div class="species-bottom species-text">
-                {body(shown, form, warning)}
-            </div>
-        }
-    };
-
-    move || {
-        let w = width.get()?;
-        let is_below = below.get();
-        Some(view! {
-            <div
-                class="species-calls"
-                class=("species-calls-floating", move || left_px.get().unwrap_or(0.0) > 0.0)
-                class=("species-calls-drawing-only", is_below)
-                style:width=format!("{w}px")
-                style:left=move || format!("{}px", left_px.get().unwrap_or(0.0))
-            >
-                <canvas node_ref=draw_ref class="species-calls-canvas"/>
-                {(!is_below).then(|| view! {
-                    <div class="species-scroll" node_ref=scroll_ref>{column}</div>
-                })}
-            </div>
-        })
-    }
-}
-
 /// The calls of `form` stretched in time to fill `w` CSS px, and the scale
 /// that takes, CSS px per second. A train whose calls would be under
 /// `CARD_MIN_CALL_PX` wide shows fewer calls instead.
@@ -1180,15 +880,23 @@ fn draw_card_sketch(el: &web_sys::HtmlCanvasElement, form: Form<'static>, w: f64
     let _ = ctx.fill_text(&duration_text(bar_ms / 1000.0), x1 - bar_px - 6.0, y);
 }
 
-/// The species card: a sheet with the shown species' facts, description,
-/// sources and its calls drawn large. Opened from the bat book's More info
-/// button when the spectrogram has no room for the text column (phones).
-#[component]
-pub fn SpeciesInfoCard() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let open = state.bat_book.info_open();
-    let shown = Memo::new(move |_| {
-        if !state.bat_book.ref_open().get() {
+/// The text with its first letter in lower case: "Search calls" written
+/// inside a line, after the species' name.
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The species `gate` allows to be shown: the chosen one, with its sketch.
+fn shown_memo(
+    state: AppState,
+    gate: impl Fn() -> bool + Send + Sync + 'static,
+) -> Memo<Option<Shown>> {
+    Memo::new(move |_| {
+        if !gate() {
             return None;
         }
         let id = shown_id(state)?;
@@ -1197,22 +905,551 @@ pub fn SpeciesInfoCard() -> impl IntoView {
             entry,
             sketch: call_sketch::for_species(&id),
         })
+    })
+}
+
+/// Widest lane for `shared` CSS px of lane and spectrogram together, a
+/// multiple of `LANE_STEP`.
+fn lane_cap(shared: f64) -> f64 {
+    ((shared * LANE_MAX_FRACTION / LANE_STEP).floor() * LANE_STEP).max(LANE_MIN_W)
+}
+
+/// What the lane and the floating drawing draw, and where. Made once per
+/// spectrogram by [`sketch_model`].
+#[derive(Clone, Copy)]
+pub struct SketchModel {
+    shown: Memo<Option<Shown>>,
+    form: Memo<Option<Form<'static>>>,
+    scale: Memo<Option<ViewScale>>,
+    /// No lane: the drawing floats over the spectrogram.
+    below: Memo<bool>,
+    layout: Memo<Option<StripLayout<'static>>>,
+    /// Top and bottom of the drawn calls with their harmonics and glow, CSS
+    /// px, when they are in the visible frequency range.
+    band: Memo<Option<(f64, f64)>>,
+    /// The lane's width, CSS px, while there is a lane.
+    lane_w: Memo<Option<f64>>,
+}
+
+/// The drawing's model for the spectrogram whose canvas is `canvas_ref`.
+/// `body_ref` is the row that holds the lane and the spectrogram: its width
+/// is theirs together, which the lane doesn't change.
+pub fn sketch_model(
+    state: AppState,
+    canvas_ref: NodeRef<leptos::html::Canvas>,
+    body_ref: NodeRef<leptos::html::Div>,
+) -> SketchModel {
+    let open = Memo::new(move |_| panel_open(state));
+    let shown = shown_memo(state, move || open.get());
+    let form = Memo::new(move |_| shown.get()?.sketch.map(|s| chosen_form(s, state)));
+
+    let view_size = state.bat_book.spect_size();
+    Effect::new(move |_| {
+        let Some(el) = body_ref.get() else { return };
+        let el: web_sys::HtmlElement = el.into();
+        let read = {
+            let el = el.clone();
+            move || SpectSize {
+                w: el.client_width() as f64,
+                h: el.client_height() as f64,
+            }
+        };
+        view_size.set(read());
+        let cb = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(
+            move |_e: js_sys::Array| {
+                let now = read();
+                // try_*: the observer may fire after this component is gone.
+                if view_size.try_get_untracked().is_some_and(|old| old != now) {
+                    view_size.try_set(now);
+                }
+            },
+        );
+        if let Ok(obs) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
+            obs.observe(&el);
+            on_cleanup(move || obs.disconnect());
+        }
+        cb.forget();
     });
+
+    // None until the main canvas has a size.
+    let scale = Memo::new(move |_| {
+        let _ = view_size.get();
+        let _ = state.viewmode.spectrogram_canvas_width().get();
+        let zoom = state.view.zoom_level().get();
+        let idx = state.library.current_index().get()?;
+        let (time_res, file_max) = state.library.files().with(|files| {
+            files
+                .get(idx)
+                .map(|f| (f.spectrogram.time_resolution, f.spectrogram.max_freq))
+        })?;
+        let max_f = state.view.max_display_freq().get().unwrap_or(file_max);
+        let min_f = state.view.min_display_freq().get().unwrap_or(0.0);
+        let canvas = canvas_ref.get()?;
+        let el: &web_sys::HtmlCanvasElement = canvas.as_ref();
+        let (css_w, css_h) = (el.client_width() as f64, el.client_height() as f64);
+        if css_w <= 0.0 || css_h <= 0.0 || time_res <= 0.0 {
+            return None;
+        }
+        // zoom is CSS px per spectrogram column (the canvas has one backing
+        // px per CSS px). Not taken from the canvas's width, which changes
+        // with the lane's.
+        Some(ViewScale {
+            px_per_s: zoom / time_res,
+            min_hz: min_f,
+            max_hz: max_f,
+            file_max_hz: file_max,
+            css_w,
+            css_h,
+            heard: crate::heard_axis::heard_axis(&state),
+            floor: crate::view_3d::floor(state, css_w, css_h),
+        })
+    });
+
+    let below = Memo::new(move |_| text_below(state));
+
+    let layout = Memo::new(move |_| {
+        let f = form.get()?;
+        if !f.drawable() {
+            return None;
+        }
+        let sc = scale.get()?;
+        let size = if below.get() {
+            StripWidth {
+                fit: (sc.css_w * FLOAT_FIT_FRACTION).max(FLOAT_MIN_W),
+                min: FLOAT_MIN_W,
+                cap: (sc.css_w * FLOAT_MAX_FRACTION).max(FLOAT_MIN_W),
+            }
+        } else {
+            let shared = view_size.get().w;
+            StripWidth {
+                fit: (shared * LANE_FIT_FRACTION).max(LANE_MIN_W),
+                min: LANE_MIN_W,
+                cap: lane_cap(shared),
+            }
+        };
+        Some(call_sketch::layout_in(f, sc.px_per_s, size))
+    });
+
+    let lane_w = Memo::new(move |_| {
+        if below.get() || shown.get().is_none() || scale.get().is_none() {
+            return None;
+        }
+        let cap = lane_cap(view_size.get().w);
+        let w = layout
+            .get()
+            .map_or(LANE_MIN_W, |l| (l.width / LANE_STEP).ceil() * LANE_STEP);
+        Some(w.clamp(LANE_MIN_W, cap))
+    });
+    Effect::new(move |_| {
+        let w = lane_w.get().unwrap_or(0.0);
+        if state.bat_book.lane_px().get_untracked() != w {
+            state.bat_book.lane_px().set(w);
+        }
+    });
+
+    let out_of_view = Memo::new(move |_| {
+        let f = form.get()?;
+        let (lo, hi) = f.khz_extent()?;
+        // A harmonic in view counts as the calls being in view.
+        let (drawn_lo, drawn_hi) = drawn_khz_extent(f)?;
+        layout.get()?;
+        let sc = scale.get()?;
+        let lo_hz = lo * 1000.0;
+        if lo_hz > sc.file_max_hz {
+            Some(OutOfView::AboveRecording {
+                lo_khz: lo,
+                hi_khz: hi,
+                top_khz: sc.file_max_hz / 1000.0,
+            })
+        } else if sc.picture_hz(drawn_lo) > sc.max_hz {
+            Some(OutOfView::Above)
+        } else if sc.picture_hz(drawn_hi) < sc.min_hz {
+            Some(OutOfView::Below)
+        } else {
+            None
+        }
+    });
+
+    let band = Memo::new(move |_| {
+        if out_of_view.get().is_some() {
+            return None;
+        }
+        let sc = scale.get()?;
+        let f = form.get()?;
+        layout.get()?;
+        let (lo, hi) = drawn_khz_extent(f)?;
+        let top = (sc.y_of(hi) - BAND_MARGIN).clamp(0.0, sc.css_h);
+        let bottom = (sc.y_of(lo) + BAND_MARGIN).clamp(0.0, sc.css_h);
+        (bottom > top).then_some((top, bottom))
+    });
+
+    // One warning at a time: when the calls are outside the frequency range,
+    // their width doesn't matter.
+    let warning = Memo::new(move |_| {
+        if let Some(o) = out_of_view.get() {
+            return Some(out_of_view_text(o, state.status.is_mobile().get()));
+        }
+        let lay = layout.get()?;
+        if lay.too_small {
+            Some("Calls are under 2 pixels wide at this zoom. Zoom in on time to see them.".into())
+        } else if lay.cut_off {
+            let len = form.get().and_then(|f| f.length_s()).map(duration_text);
+            Some(match len {
+                Some(l) => {
+                    format!("Only the start fits at this zoom; the whole sequence lasts {l}.")
+                }
+                None => "Only the start fits at this zoom.".into(),
+            })
+        } else {
+            None
+        }
+    });
+    Effect::new(move |_| {
+        let w = warning.get();
+        if state.bat_book.panel_warning().get_untracked() != w {
+            state.bat_book.panel_warning().set(w);
+        }
+    });
+
+    on_cleanup(move || {
+        // No spectrogram: no lane, nothing to measure, nothing to warn of.
+        state.bat_book.spect_size().try_set(SpectSize::default());
+        state.bat_book.lane_px().try_set(0.0);
+        state.bat_book.panel_warning().try_set(None);
+    });
+
+    SketchModel {
+        shown,
+        form,
+        scale,
+        below,
+        layout,
+        band,
+        lane_w,
+    }
+}
+
+/// Writes the species' name in the lane, `w` by `h` CSS px, in the larger
+/// free part above or below the calls (`band`) and clear of the close
+/// button: across the lane when it fits, else written upwards. Tries the
+/// name with the kind of call, then the name alone. Returns the top and
+/// bottom of the text, CSS px, or None when neither fits.
+fn draw_lane_label(
+    ctx: &web_sys::CanvasRenderingContext2d,
+    w: f64,
+    h: f64,
+    band: Option<(f64, f64)>,
+    close_at_top: bool,
+    name: &str,
+    kind: Option<&str>,
+) -> Option<(f64, f64)> {
+    let parts = match band {
+        Some((top, bottom)) => vec![(0.0, top), (bottom, h)],
+        None => vec![(0.0, h)],
+    };
+    let mut parts: Vec<(f64, f64)> = parts
+        .into_iter()
+        .map(|(a, b)| {
+            let a = if close_at_top { a.max(CLOSE_ROOM) } else { a };
+            let b = if close_at_top {
+                b
+            } else {
+                b.min(h - CLOSE_ROOM)
+            };
+            (a + LABEL_PAD, b - LABEL_PAD)
+        })
+        .filter(|(a, b)| b > a)
+        .collect();
+    parts.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
+    let mut texts = Vec::new();
+    if let Some(k) = kind {
+        texts.push(format!("{name} \u{b7} {k}"));
+    }
+    texts.push(name.to_string());
+
+    ctx.set_font(LABEL_FONT);
+    ctx.set_text_align("center");
+    ctx.set_text_baseline("middle");
+    ctx.set_fill_style_str("#cfcfcf");
+    let room_w = w - 2.0 * LABEL_PAD;
+    for t in &texts {
+        let tw = ctx.measure_text(t).ok()?.width();
+        for &(a, b) in &parts {
+            let mid = (a + b) / 2.0;
+            if tw <= room_w && b - a >= LABEL_LINE {
+                let _ = ctx.fill_text(t, w / 2.0, mid);
+                return Some((mid - LABEL_LINE / 2.0, mid + LABEL_LINE / 2.0));
+            }
+            if tw <= b - a && room_w >= LABEL_LINE {
+                ctx.save();
+                let _ = ctx.translate(w / 2.0, mid);
+                let _ = ctx.rotate(-std::f64::consts::FRAC_PI_2);
+                let _ = ctx.fill_text(t, 0.0, 0.0);
+                ctx.restore();
+                return Some((mid - tw / 2.0, mid + tw / 2.0));
+            }
+        }
+    }
+    None
+}
+
+/// The lane between the kHz scale and the spectrogram: the chosen species'
+/// typical calls at the recording's scale, its name, and a close button.
+/// Pressing it opens the species text.
+#[component]
+pub fn SpeciesLane(model: SketchModel) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let draw_ref = NodeRef::<leptos::html::Canvas>::new();
+    // Top and bottom of the name as drawn, CSS px; read by the tests.
+    let label_box = RwSignal::new(None::<(f64, f64)>);
+
+    // The close button goes at the top, unless the calls reach it there and
+    // there is room under them.
+    let close_at_top = Memo::new(move |_| {
+        let Some(sc) = model.scale.get() else {
+            return true;
+        };
+        match model.band.get() {
+            Some((top, bottom)) => top >= CLOSE_ROOM || sc.css_h - bottom < CLOSE_ROOM,
+            None => true,
+        }
+    });
+
+    // The name, and the kind of call drawn.
+    let label = Memo::new(move |_| {
+        let s = model.shown.get()?;
+        let kind = model
+            .form
+            .get()
+            .filter(|f| f.drawable())
+            .map(|f| lower_first(f.name()));
+        Some((s.entry.name.to_string(), kind))
+    });
+
+    Effect::new(move |_| {
+        let (Some(w), Some(sc)) = (model.lane_w.get(), model.scale.get()) else {
+            return;
+        };
+        let lay = model.layout.get();
+        let band = model.band.get();
+        let at_top = close_at_top.get();
+        let text = label.get();
+        let cmap = sketch_colormap(state);
+        let Some(canvas) = draw_ref.get() else {
+            return;
+        };
+        let el: &web_sys::HtmlCanvasElement = canvas.as_ref();
+        let h = sc.css_h;
+        let Some(ctx) = sized_context(el, w, h) else {
+            return;
+        };
+        ctx.set_fill_style_str(&rgba(cmap.apply(16), 1.0));
+        ctx.fill_rect(0.0, 0.0, w, h);
+        if let Some(lay) = &lay {
+            draw_calls(&ctx, lay, |khz| sc.y_of(khz), cmap.apply(240));
+        }
+        let placed = text.and_then(|(name, kind)| {
+            draw_lane_label(&ctx, w, h, band, at_top, &name, kind.as_deref())
+        });
+        label_box.set(placed);
+    });
+
+    let name = move || label.get().map(|(n, _)| n).unwrap_or_default();
+    let described = move || match label.get() {
+        Some((n, Some(k))) => format!("Typical {k} of {n}"),
+        Some((n, None)) => n,
+        None => String::new(),
+    };
+    let fmt_box = |b: Option<(f64, f64)>| b.map(|(t, b)| format!("{t:.1},{b:.1}"));
+
+    view! {
+        <Show when=move || model.lane_w.get().is_some()>
+            <div
+                class="species-lane"
+                style:width=move || format!("{}px", model.lane_w.get().unwrap_or(0.0))
+                role="button"
+                tabindex="0"
+                title=move || format!("Open {} in the Bat book tab", name())
+                aria-label=described
+                data-band=move || fmt_box(model.band.get())
+                data-label=move || fmt_box(label_box.get())
+                data-close=move || if close_at_top.get() { "top" } else { "bottom" }
+                on:click=move |_| open_species_text(state)
+                // Scrolling and zooming over the lane act on the spectrogram:
+                // the lane's width changes with the zoom, so a pointer near
+                // the spectrogram's left edge can end up over the lane.
+                on:wheel=move |ev: web_sys::WheelEvent| {
+                    crate::components::spectrogram_events::on_wheel(ev, state)
+                }
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Enter" || ev.key() == " " {
+                        ev.prevent_default();
+                        open_species_text(state);
+                    }
+                }
+            >
+                <canvas node_ref=draw_ref class="species-lane-canvas"/>
+                <button
+                    class="species-lane-close"
+                    class:at-bottom=move || !close_at_top.get()
+                    title="Hide typical calls (B)"
+                    aria-label="Hide typical calls"
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        state.bat_book.open().set(false);
+                    }
+                >"\u{00d7}"</button>
+            </div>
+        </Show>
+    }
+}
+
+/// Phones and small windows: the chosen species' typical calls float over
+/// the spectrogram, see-through, at the recording's kHz scale. Dragging
+/// moves them sideways; a tap opens the species card.
+#[component]
+pub fn SpeciesFloat(model: SketchModel) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let draw_ref = NodeRef::<leptos::html::Canvas>::new();
+
+    // Top, width and height, CSS px. Moving the drawing doesn't change it,
+    // so moving doesn't redraw.
+    let size = Memo::new(move |_| {
+        if !model.below.get() {
+            return None;
+        }
+        let sc = model.scale.get()?;
+        let lay = model.layout.get()?;
+        let (top, bottom) = model.band.get()?;
+        Some((top, lay.width.min(sc.css_w), bottom - top))
+    });
+    let max_left = Memo::new(move |_| {
+        let sc = model.scale.get()?;
+        let (_, w, _) = size.get()?;
+        Some((sc.css_w - w).max(0.0))
+    });
+    // Starts at the right of the view; stays where it was dragged to.
+    let left = Memo::new(move |_| {
+        let max = max_left.get()?;
+        let left = state
+            .bat_book
+            .float_left()
+            .get()
+            .unwrap_or(max - FLOAT_START_GAP);
+        Some(left.clamp(0.0, max))
+    });
+
+    Effect::new(move |_| {
+        let (Some((top, w, h)), Some(sc), Some(lay)) =
+            (size.get(), model.scale.get(), model.layout.get())
+        else {
+            return;
+        };
+        let cmap = sketch_colormap(state);
+        let Some(canvas) = draw_ref.get() else {
+            return;
+        };
+        let Some(ctx) = sized_context(canvas.as_ref(), w, h) else {
+            return;
+        };
+        ctx.clear_rect(0.0, 0.0, w, h);
+        draw_calls(&ctx, &lay, |khz| sc.y_of(khz) - top, cmap.apply(240));
+    });
+
+    // (pointer x at the press, left edge at the press, moved past TAP_SLOP)
+    let drag = StoredValue::new(None::<(f64, f64, bool)>);
+    let on_down = move |ev: web_sys::PointerEvent| {
+        ev.stop_propagation();
+        let Some(l) = left.get_untracked() else {
+            return;
+        };
+        drag.set_value(Some((ev.client_x() as f64, l, false)));
+        if let Some(el) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        {
+            let _ = el.set_pointer_capture(ev.pointer_id());
+        }
+    };
+    let on_move = move |ev: web_sys::PointerEvent| {
+        let Some((x0, l0, moved)) = drag.get_value() else {
+            return;
+        };
+        let dx = ev.client_x() as f64 - x0;
+        if !moved && dx.abs() < TAP_SLOP {
+            return;
+        }
+        drag.set_value(Some((x0, l0, true)));
+        let max = max_left.get_untracked().unwrap_or(0.0);
+        state
+            .bat_book
+            .float_left()
+            .set(Some((l0 + dx).clamp(0.0, max)));
+    };
+    let on_up = move |_: web_sys::PointerEvent| {
+        if let Some((_, _, moved)) = drag.get_value() {
+            drag.set_value(None);
+            if !moved {
+                open_species_text(state);
+            }
+        }
+    };
+    let close_below = move || size.get().is_some_and(|(top, _, _)| top < FLOAT_CLOSE_ROOM);
+    let described = move || {
+        let name = model.shown.get().map(|s| s.entry.name).unwrap_or_default();
+        let kind = model
+            .form
+            .get()
+            .map(|f| lower_first(f.name()))
+            .unwrap_or_default();
+        format!("Typical {kind} of {name}. Tap to open its description, drag to move sideways")
+    };
+
+    view! {
+        <Show when=move || size.get().is_some()>
+            <div
+                class="species-float"
+                role="button"
+                aria-label=described
+                style:left=move || format!("{}px", left.get().unwrap_or(0.0))
+                style:top=move || format!("{}px", size.get().map_or(0.0, |s| s.0))
+                style:width=move || format!("{}px", size.get().map_or(0.0, |s| s.1))
+                style:height=move || format!("{}px", size.get().map_or(0.0, |s| s.2))
+                on:pointerdown=on_down
+                on:pointermove=on_move
+                on:pointerup=on_up
+                on:pointercancel=move |_| drag.set_value(None)
+            >
+                <canvas node_ref=draw_ref class="species-float-canvas"/>
+                <button
+                    class="species-float-close"
+                    class:below=close_below
+                    title="Hide typical calls"
+                    aria-label="Hide typical calls"
+                    on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        state.bat_book.open().set(false);
+                    }
+                >"\u{00d7}"</button>
+            </div>
+        </Show>
+    }
+}
+
+/// The chosen species' text: step buttons, names, kinds of call, the calls
+/// drawn large, facts, description and sources. In the species card and the
+/// Bat book tab. `close` adds a close button to the step row.
+#[component]
+pub fn SpeciesText(#[prop(optional)] close: Option<Callback<()>>) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let shown = shown_memo(state, move || state.bat_book.ref_open().get());
     let form = Memo::new(move |_| shown.get()?.sketch.map(|s| chosen_form(s, state)));
     let warning = Signal::derive(move || state.bat_book.panel_warning().get());
     let has_species = Memo::new(move |_| shown.get().is_some());
     let drawable = Memo::new(move |_| form.get().is_some_and(|f| f.drawable()));
 
-    // Close when there's nothing to show, or the text column has room again.
-    Effect::new(move |_| {
-        if open.get() && !info_button_shown(state) {
-            open.set(false);
-        }
-    });
-
-    let close = move || open.set(false);
-
-    // The drawing fills the card's width; follow it.
+    // The drawing fills the text's width; follow it.
     let sketch_ref = NodeRef::<leptos::html::Canvas>::new();
     let sketch_w = RwSignal::new(0.0);
     Effect::new(move |_| {
@@ -1248,18 +1485,9 @@ pub fn SpeciesInfoCard() -> impl IntoView {
         }
     });
 
-    view! {
-        <div
-            class=move || if open.get() { "species-card-backdrop open" } else { "species-card-backdrop" }
-            on:click=move |_| close()
-        ></div>
-        <div
-            class=move || if open.get() { "species-card species-text open" } else { "species-card species-text" }
-            role="dialog"
-            aria-label="Species"
-            inert=move || !open.get()
-        >
-            {move || has_species.get().then(|| view! {
+    move || {
+        has_species.get().then(|| {
+            view! {
                 <div class="species-card-head">
                     {nav_row(state, close)}
                     {name_block(shown)}
@@ -1269,7 +1497,72 @@ pub fn SpeciesInfoCard() -> impl IntoView {
                     <canvas class="species-card-sketch" node_ref=sketch_ref></canvas>
                 })}
                 {body(shown, form, warning)}
-            })}
+            }
+        })
+    }
+}
+
+/// The species card: a bottom sheet with the species text. The species
+/// text on phones and in small windows (`text_in_card`).
+#[component]
+pub fn SpeciesInfoCard() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let open = state.bat_book.info_open();
+
+    // Close when there's nothing to show, or the window is big enough for
+    // the Bat book tab.
+    Effect::new(move |_| {
+        let nothing = !state.bat_book.ref_open().get()
+            || state.bat_book.selected_ids().with(|ids| ids.is_empty());
+        if open.get() && (nothing || !text_in_card(state)) {
+            open.set(false);
+        }
+    });
+
+    let close = Callback::new(move |()| open.set(false));
+
+    view! {
+        <div
+            class=move || if open.get() { "species-card-backdrop open" } else { "species-card-backdrop" }
+            on:click=move |_| close.run(())
+        ></div>
+        <div
+            class=move || if open.get() { "species-card species-text open" } else { "species-card species-text" }
+            role="dialog"
+            aria-label="Species"
+            inert=move || !open.get()
+        >
+            <SpeciesText close=close/>
+        </div>
+    }
+}
+
+/// The right sidebar's Bat book tab: the chosen species' text.
+#[component]
+pub fn BatBookPanel() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let has_species = move || {
+        state.bat_book.ref_open().get() && !state.bat_book.selected_ids().with(|ids| ids.is_empty())
+    };
+    view! {
+        <div class="sidebar-panel bat-book-panel species-text">
+            <Show
+                when=has_species
+                fallback=move || view! {
+                    <div class="bat-book-empty">
+                        <div>"No species chosen."</div>
+                        <button
+                            class="bat-book-empty-btn"
+                            on:click=move |ev: web_sys::MouseEvent| {
+                                ev.stop_propagation();
+                                state.panels.layer_panel_open().set(Some(LayerPanel::BatBook));
+                            }
+                        >"Choose species"</button>
+                    </div>
+                }
+            >
+                <SpeciesText/>
+            </Show>
         </div>
     }
 }

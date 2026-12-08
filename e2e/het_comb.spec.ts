@@ -247,7 +247,9 @@ test("the comb's lines can be dragged at the right edge of the spectrogram", asy
   await drag(16_500, 19_500);
   expect((await tuning(page)).width).toBe(now.width);
   const moved = await tuning(page);
-  expect(Math.abs((((19_500 - moved.edge) % now.width) + now.width) % now.width)).toBeLessThan(400);
+  // Distance from 19.5 kHz to the nearest edge, above or below it.
+  const off = (((19_500 - moved.edge) % now.width) + now.width) % now.width;
+  expect(Math.min(off, now.width - off)).toBeLessThan(400);
   // Elsewhere a drag moves the recording, as it does without the comb.
   await drag(16_500 + 2 * now.width, 60_000, canvas.x + canvas.width / 3);
   expect(await tuning(page)).toEqual(moved);

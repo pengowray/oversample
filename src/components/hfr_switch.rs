@@ -352,7 +352,7 @@ pub fn HfrSwitch() -> impl IntoView {
                     let (main, sub) = match &info {
                         Some((name, lo, hi)) => (
                             format!("{} ({}\u{2013}{} kHz)", name, fmt_khz(*lo), fmt_khz(*hi)),
-                            Some("Bat book: current page".to_string()),
+                            Some("Bat book: chosen species".to_string()),
                         ),
                         None => ("Bat book: selected species".to_string(), None),
                     };

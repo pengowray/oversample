@@ -51,6 +51,10 @@ pub fn SwitchButton(
     /// The bottom row still opens the menu.
     #[prop(optional, into)]
     switch_locked: Option<Signal<bool>>,
+    /// A problem with the setting in use: marks the bottom row with an
+    /// amber "!" and becomes its tooltip (the Bat book's calls out of view).
+    #[prop(optional, into)]
+    alert: Option<Signal<Option<String>>>,
     /// Extra class on the control, for a control that tests, the tutorial or
     /// its own CSS need to find (the HFR switch).
     #[prop(default = "")]
@@ -122,7 +126,12 @@ pub fn SwitchButton(
                 aria-expanded=move || has_menu.then(|| is_open.get().to_string())
                 aria-hidden=(!has_menu).then_some("true")
                 tabindex=(!has_menu).then_some("-1")
-                title=move || if has_menu { menu_title } else { switch_title.get() }
+                title=move || {
+                    if let Some(a) = alert.and_then(|a| a.get()) {
+                        return a;
+                    }
+                    if has_menu { menu_title.to_string() } else { switch_title.get().to_string() }
+                }
                 on:click=move |_: web_sys::MouseEvent| {
                     if disabled.get_untracked() {
                         return;
@@ -134,6 +143,9 @@ pub fn SwitchButton(
                     }
                 }
             >
+                {move || alert.and_then(|a| a.get()).map(|_| view! {
+                    <span class="switch-btn-alert" aria-hidden="true">"!"</span>
+                })}
                 <span class="switch-btn-value-text fit-text" data-fit-max="11" data-fit-min="8">
                     {move || value.get()}
                 </span>
