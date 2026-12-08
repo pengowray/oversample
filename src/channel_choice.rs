@@ -71,9 +71,9 @@ fn measured_now(files: &[LoadedFile], view: ChannelView) -> Vec<MeasuredChannels
         .collect()
 }
 
-/// The channels of file `file` that call detection and the classifiers read
-/// with the present choice. Reactive. Do not call it inside an update of
-/// `library`.
+/// The channels of file `file` that call detection, the classifiers and the
+/// Harmonics tab read with the present choice. Reactive. Do not call it inside
+/// an update of `library`.
 pub fn measured(state: AppState, file: u64) -> MeasuredChannels {
     let find = |all: &Vec<MeasuredChannels>| all.iter().find(|c| c.file == file).copied();
     let found = match MEASURED.get() {

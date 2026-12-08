@@ -58,7 +58,13 @@ impl PartialEq for HarmonicsAnalysis {
 
 /// Compute the harmonics analysis summary for sidebar display.
 /// Does not return 2-D per-frame coherence (call `compute_coherence_frames` for the heatmap).
-pub fn analyze_harmonics(audio: &AudioData, spectrogram: &SpectrogramData) -> HarmonicsAnalysis {
+///
+/// `view` is the channels the phase coherence is measured in.
+pub fn analyze_harmonics(
+    audio: &AudioData,
+    spectrogram: &SpectrogramData,
+    view: ChannelView,
+) -> HarmonicsAnalysis {
     let fft_size = derive_fft_size(audio.sample_rate, spectrogram.freq_resolution);
     let hop_size = derive_hop_size(audio.sample_rate, spectrogram.time_resolution);
 
@@ -88,7 +94,7 @@ pub fn analyze_harmonics(audio: &AudioData, spectrogram: &SpectrogramData) -> Ha
 
     // Phase coherence (requires a new STFT pass to keep complex output).
     let (phase_coherence, _) = if audio.source.total_samples() as usize >= fft_size {
-        let frames = compute_complex_stft(audio, fft_size, hop_size);
+        let frames = compute_complex_stft(audio, view, fft_size, hop_size);
         compute_phase_coherence_summary(&frames, fft_size, hop_size)
     } else {
         let n = fft_size / 2 + 1;
@@ -159,13 +165,17 @@ pub fn analyze_harmonics(audio: &AudioData, spectrogram: &SpectrogramData) -> Ha
 
 /// Compute per-frame, per-bin phase coherence for the heatmap visualisation.
 /// Returns shape `[num_frame_transitions][num_bins]`, values in [0, 1].
-pub fn compute_coherence_frames(audio: &AudioData, spectrogram: &SpectrogramData) -> Vec<Vec<f32>> {
+pub fn compute_coherence_frames(
+    audio: &AudioData,
+    spectrogram: &SpectrogramData,
+    view: ChannelView,
+) -> Vec<Vec<f32>> {
     let fft_size = derive_fft_size(audio.sample_rate, spectrogram.freq_resolution);
     let hop_size = derive_hop_size(audio.sample_rate, spectrogram.time_resolution);
     if (audio.source.total_samples() as usize) < fft_size {
         return Vec::new();
     }
-    let frames = compute_complex_stft(audio, fft_size, hop_size);
+    let frames = compute_complex_stft(audio, view, fft_size, hop_size);
     let (_, coherence_frames) = compute_phase_coherence_summary(&frames, fft_size, hop_size);
     coherence_frames
 }
@@ -186,11 +196,12 @@ fn derive_hop_size(sample_rate: u32, time_resolution: f64) -> usize {
 
 fn compute_complex_stft(
     audio: &AudioData,
+    view: ChannelView,
     fft_size: usize,
     hop_size: usize,
 ) -> Vec<Vec<Complex32>> {
     let total = audio.source.total_samples() as usize;
-    let samples = audio.source.read_region(ChannelView::MonoMix, 0, total);
+    let samples = audio.source.read_region(view, 0, total);
     let fft = plan_fft_forward(fft_size);
     let window = hann_window(fft_size);
     let mut frames = Vec::new();
@@ -824,5 +835,54 @@ mod tests {
         let flux = vec![0.0, 0.2, 0.25, 1.0, 0.0, 0.0];
         // Frames 1 and 2 are in the preflux band, followed by frame 3's onset.
         assert_eq!(count_preringing(&flux, peak), 2);
+    }
+
+    /// 3 channels: silence, a steady tone and noise.
+    fn three_channels() -> AudioData {
+        use crate::audio::source::MultichannelSource;
+        use std::sync::Arc;
+        let rate = 48_000u32;
+        let mut seed = 1u32;
+        let raw: Vec<f32> = (0..rate / 2)
+            .flat_map(|i| {
+                // Bin 64 of a 1024-point FFT.
+                let tone = (2.0 * PI * 3000.0 * i as f32 / rate as f32).sin() * 0.5;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                [0.0, tone, noise]
+            })
+            .collect();
+        let mix = raw.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0).collect();
+        let mix: Arc<Vec<f32>> = Arc::new(mix);
+        AudioData {
+            samples: mix.clone(),
+            source: Arc::new(MultichannelSource::new(mix, Arc::new(raw), rate, 3, None)),
+            sample_rate: rate,
+            channels: 3,
+            duration_secs: 0.5,
+            metadata: Default::default(),
+        }
+    }
+
+    #[test]
+    fn phase_coherence_is_measured_in_the_chosen_channels() {
+        let audio = three_channels();
+        let spectrogram = SpectrogramData {
+            columns: Default::default(),
+            total_columns: 0,
+            freq_resolution: 48_000.0 / 1024.0,
+            time_resolution: 256.0 / 48_000.0,
+            max_freq: 24_000.0,
+            sample_rate: 48_000,
+        };
+        let coherence = |view| analyze_harmonics(&audio, &spectrogram, view).phase_coherence;
+        let at_tone = |channel| coherence(ChannelView::Channel(channel))[64];
+        assert!(at_tone(1) > 0.99, "tone {}", at_tone(1));
+        assert!(at_tone(2) < 0.9, "noise {}", at_tone(2));
+        assert!(at_tone(0) < 0.9, "silence {}", at_tone(0));
+        assert_ne!(
+            coherence(ChannelView::MonoMix),
+            coherence(ChannelView::Channel(1))
+        );
     }
 }

@@ -12,8 +12,10 @@ pub(crate) fn HarmonicsPanel() -> impl IntoView {
     let harmonics = Memo::new(move |_| {
         let files = state.library.files().get();
         let idx = state.library.current_index().get();
-        idx.and_then(|i| files.get(i).cloned())
-            .map(|file| harmonics::analyze_harmonics(&file.audio, &file.spectrogram))
+        idx.and_then(|i| files.get(i)).map(|file| {
+            let view = crate::channel_choice::measured(state, file.id).view;
+            harmonics::analyze_harmonics(&file.audio, &file.spectrogram, view)
+        })
     });
 
     view! {
