@@ -394,7 +394,32 @@ title.
 | Lottie (`.json`, `.lottie`) | Glaxnimate, Synfig, After Effects | `lottie-web` light build (MIT), or `dotlottie-rs` (MIT) | some files contain expressions, which are JavaScript. `lottie-web`'s full build runs them with `eval`, and `dotlottie-rs` runs them by default. The app must use a build with expressions off. |
 | Rive (`.riv`) | Rive's own editor | Rive's MIT runtimes | files can carry scripts; no formal open specification |
 
-**P** Animated SVG first. Lottie only if SVG proves too limited. Not Rive.
+**P** Animated SVG first. Lottie only if SVG proves too limited.
+
+**N** Rive as a layer for the look of an exported page or video (title cards,
+caption styles, buttons that animate between states). Checked 2026-12-08:
+
+- A Rive file has artboards, timeline animations and state machines, and the
+  host app can set its text, numbers, colours and pictures while it plays
+  (the picture is passed as encoded image bytes). The host can advance it by
+  its own clock, so it can follow the audio.
+- Rive cannot draw a spectrogram. Oversample would draw it and pass it in as
+  a picture, or draw it underneath.
+- Rive now has a text source form, RML, which its command-line tool compiles
+  to `.riv`. The headless build needs a Rive sign-in, is limited to 50 a
+  month on the free plan, and adds a Rive splash screen on the free plan. So
+  Oversample cannot write `.riv` files by itself in a browser.
+- Web runtime: MIT, 0.8 to 1.1 MB compressed. The only build without
+  scripting also has no text, layouts or audio.
+- Editor: proprietary, needs an account. Paid plans from $9 a seat a month.
+  Files exported on the free plan show a Rive splash screen.
+- The fitting use: a few templates made once in Rive and shipped with the
+  app. A recordist picks one and never opens Rive.
+
+MLT XML (the project format of Kdenlive and Shotcut) was also checked as an
+export target: both editors open a plain MLT file only as a single clip. An
+editable project needs each editor's own extra properties, and MLT does not
+run in a browser. OpenTimelineIO (13.4) is the better hand-off.
 
 ### 13.4 More than shots can do: export to an editor
 
