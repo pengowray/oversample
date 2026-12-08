@@ -50,6 +50,7 @@ fn build(boxes: &[FoundBox], now: &str) -> Vec<Annotation> {
             tags: vec![tag.clone()],
             label_default: None,
             play: None,
+            unknown: Default::default(),
         })
         .collect()
 }

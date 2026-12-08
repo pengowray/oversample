@@ -79,6 +79,7 @@ pub fn annotate_selection(state: &AppState) {
                     tags: Vec::new(),
                     label_default: Some(true),
                     play: None,
+                    unknown: Default::default(),
                 });
             }
         });
@@ -155,6 +156,7 @@ pub fn add_marker_at_time(state: &AppState, time: f64) {
                 tags: Vec::new(),
                 label_default: Some(true),
                 play: None,
+                unknown: Default::default(),
             });
         }
     });

@@ -1,5 +1,6 @@
+use crate::unknown_fields::{keep_unknown_fields, KeyUse, KnownFields, UnknownFields};
 use oversample_core::erased_sort::SortErased;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Multi-layered file identity for matching annotations to audio files across sessions.
 /// Layers are computed progressively — Layer 1 is instant, higher layers are lazy.
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 /// - Layer 4 (full): BLAKE3 root hash of entire file (= bao root hash)
 /// - Layer 4-alt: SHA-256 of entire file (optional, for compatibility)
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct FileIdentity {
     /// Layer 1: filename (basename only).
     pub filename: String,
@@ -53,7 +55,13 @@ pub struct FileIdentity {
     /// Original file path (Tauri only). Used for sidecar file placement and re-finding.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub file_path: Option<String>,
+
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(FileIdentity);
 
 /// Confidence level when matching a FileIdentity against another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -261,7 +269,11 @@ pub enum AnnotationKind {
 }
 
 /// A single annotation with metadata.
+///
+/// Its `Serialize` and `Deserialize` impls are below: they keep the keys this
+/// version does not know in `unknown`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Annotation {
     pub id: AnnotationId,
     #[serde(flatten)]
@@ -288,6 +300,110 @@ pub struct Annotation {
     /// playback settings at the time.
     #[serde(skip_serializing_if = "play_setting_is_unset", default)]
     pub play: Option<PlaySetting>,
+    /// Keys this version of the app does not know, written back on save:
+    /// keys a later version added, keys of another kind of annotation, and
+    /// a `play` value with a mode this version does not have (written only
+    /// while `play` is still [`PlaySetting::Unknown`]).
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
+}
+
+/// The keys of an annotation other than its kind's ([`kind_keys`]) and
+/// [`KIND_TAG`].
+const ANNOTATION_KEYS: [&str; 9] = [
+    "id",
+    "created_at",
+    "modified_at",
+    "notes",
+    "parent_id",
+    "sort_order",
+    "tags",
+    "label_default",
+    "play",
+];
+
+/// The key that names an annotation's kind.
+const KIND_TAG: &str = "type";
+
+/// The keys of one kind of annotation, as its struct declares them.
+fn kind_keys(kind: &AnnotationKind) -> &'static [&'static str] {
+    use crate::unknown_fields::struct_fields;
+    match kind {
+        AnnotationKind::Region(_) => struct_fields::<Region>(),
+        AnnotationKind::Marker(_) => struct_fields::<Marker>(),
+        AnnotationKind::Measurement(_) => struct_fields::<Measurement>(),
+        AnnotationKind::Group(_) => struct_fields::<Group>(),
+    }
+}
+
+/// What reading an annotation does with each key. The kind is not known
+/// until its fields are read, so the fields of every kind are given to the
+/// derived code and also kept; those of the annotation's own kind are taken
+/// out of `unknown` afterwards. `play` is kept too, for a mode this version
+/// does not have.
+fn annotation_key_use(name: &str) -> KeyUse {
+    use crate::unknown_fields::struct_fields;
+    if name == "play" {
+        KeyUse::ReadAndKeep
+    } else if name == KIND_TAG || ANNOTATION_KEYS.contains(&name) {
+        KeyUse::Read
+    } else if [
+        struct_fields::<Region>(),
+        struct_fields::<Marker>(),
+        struct_fields::<Measurement>(),
+        struct_fields::<Group>(),
+    ]
+    .iter()
+    .any(|keys| keys.contains(&name))
+    {
+        KeyUse::ReadAndKeep
+    } else {
+        KeyUse::Keep
+    }
+}
+
+impl<'de> Deserialize<'de> for Annotation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut unknown = UnknownFields::default();
+        let mut a = Annotation::deserialize(KnownFields::by_name(
+            deserializer,
+            &mut unknown,
+            annotation_key_use,
+        ))?;
+        let own_kind = kind_keys(&a.kind);
+        let unknown_play = a.play == Some(PlaySetting::Unknown);
+        unknown.retain(|key, _| match key.as_str() {
+            Some("play") => unknown_play,
+            Some(name) => !own_kind.contains(&name),
+            None => true,
+        });
+        a.unknown = unknown;
+        Ok(a)
+    }
+}
+
+impl Serialize for Annotation {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // An unknown key with the name of a key the annotation writes itself
+        // is left out, so no key is written twice (the kind can change after
+        // loading, and `play` can be set).
+        let written_by_fields = |key: &yaml_serde::Value| match key.as_str() {
+            Some("play") => self.play != Some(PlaySetting::Unknown),
+            Some(name) => {
+                name == KIND_TAG
+                    || ANNOTATION_KEYS.contains(&name)
+                    || kind_keys(&self.kind).contains(&name)
+            }
+            None => false,
+        };
+        if self.unknown.iter().any(|(key, _)| written_by_fields(key)) {
+            let mut copy = self.clone();
+            copy.unknown.retain(|key, _| !written_by_fields(key));
+            Annotation::serialize(&copy, serializer)
+        } else {
+            Annotation::serialize(self, serializer)
+        }
+    }
 }
 
 /// The playback mode, and its main setting, that an annotation's own play
@@ -301,14 +417,23 @@ pub enum PlaySetting {
     Direct,
     /// One carrier at `freq_hz`, which also holds for an annotation with a
     /// frequency range (playing a selection otherwise tunes to its centre).
-    Heterodyne { freq_hz: f64 },
+    Heterodyne {
+        freq_hz: f64,
+    },
     /// Above 1 is slower, and below -1 is faster (`crate::factor`).
-    TimeExpansion { factor: f64 },
+    TimeExpansion {
+        factor: f64,
+    },
     /// Signed as [`crate::dsp::pitch_shift::PitchFactor`]: positive lowers.
-    PitchShift { factor: f64 },
-    ZeroCrossing { factor: f64 },
+    PitchShift {
+        factor: f64,
+    },
+    ZeroCrossing {
+        factor: f64,
+    },
     /// A mode saved by a later version of the app. Plays with the app's
-    /// settings, and is left out when the annotation is saved again.
+    /// settings. The saved value is in [`Annotation::unknown`], which writes
+    /// it back unchanged.
     #[serde(other)]
     Unknown,
 }
@@ -337,7 +462,10 @@ impl PlaySetting {
         match self {
             Self::Direct => "1:1".to_string(),
             Self::Heterodyne { freq_hz } => {
-                format!("HET {}", crate::format_units::khz(freq_hz.round() as i64, 1))
+                format!(
+                    "HET {}",
+                    crate::format_units::khz(freq_hz.round() as i64, 1)
+                )
             }
             Self::TimeExpansion { factor } => {
                 format!("TE \u{00D7}{}", crate::factor::text(factor))
@@ -451,6 +579,7 @@ pub fn generate_default_label(
 
 /// Basic audio file metadata stored in the sidecar for reference.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct AudioFileMetadata {
     pub sample_rate: u32,
     pub total_samples: u64,
@@ -473,7 +602,12 @@ pub struct AudioFileMetadata {
     /// Peak level (dBFS) of entire unmodified audio file.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub peak_db_full: Option<f64>,
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(AudioFileMetadata);
 
 impl AudioFileMetadata {
     /// The sidecar record of a loaded file's audio format and peak levels.
@@ -493,6 +627,7 @@ impl AudioFileMetadata {
             data_size: audio.metadata.data_size,
             peak_db_30s,
             peak_db_full,
+            unknown: UnknownFields::default(),
         }
     }
 }
@@ -546,16 +681,25 @@ pub struct FileEdit {
 }
 
 /// Current `.batm` sidecar on-disk format version. A file whose `version`
-/// exceeds this was written by a newer app: still loaded best-effort (serde fills
-/// defaults), but unknown fields may be dropped or misread.
+/// exceeds this was written by a newer app: still loaded best-effort (serde
+/// fills defaults). Keys this version does not know are kept
+/// ([`AnnotationSet::unknown`]), and saving it writes its own higher version.
 pub const ANNOTATION_FORMAT_VERSION: u32 = 3;
+
+/// Writes a set's format version: the version it was read with, or
+/// [`ANNOTATION_FORMAT_VERSION`] when that is higher.
+fn write_set_version<S: Serializer>(version: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u32((*version).max(ANNOTATION_FORMAT_VERSION))
+}
 
 /// Per-file annotation collection — serialized to .batm sidecar files (YAML).
 /// Field order matters: serde serializes in declaration order, and we want
 /// noise_profile (with its large bin_magnitudes) at the end for readability.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct AnnotationSet {
     /// Sidecar format version. See [`ANNOTATION_FORMAT_VERSION`].
+    #[serde(serialize_with = "write_set_version")]
     pub version: u32,
     /// Unique ID for this sidecar file (UUID v4).
     #[serde(default = "generate_uuid")]
@@ -598,15 +742,23 @@ pub struct AnnotationSet {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub source: Option<crate::source_site::RecordingSource>,
 
+    /// Keys this version of the app does not know (sections added by a
+    /// later version), written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
+
     /// Noise reduction profile (notch bands + spectral floor). Kept near the end
     /// because noise_floor.bin_magnitudes can be very long.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub noise_profile: Option<crate::dsp::notch::NoiseProfile>,
 }
 
+keep_unknown_fields!(AnnotationSet);
+
 impl AnnotationSet {
     /// Warn (don't fail) if this sidecar was written by a newer app whose format
-    /// version exceeds what we support — fields may be dropped or misread.
+    /// version exceeds what we support: keys this version knows may be
+    /// misread. Keys it does not know are kept.
     pub fn warn_if_future_version(&self) {
         if self.version > ANNOTATION_FORMAT_VERSION {
             log::warn!(
@@ -634,6 +786,7 @@ impl AnnotationSet {
             time_expansion: None,
             file_edits: Vec::new(),
             source: None,
+            unknown: UnknownFields::default(),
             noise_profile: None,
         }
     }
@@ -882,11 +1035,30 @@ mod play_setting_tests {
     }
 
     #[test]
-    fn a_mode_from_a_later_version_loads_and_is_left_out_when_saved() {
+    fn a_mode_from_a_later_version_is_written_back_unchanged() {
         let text = format!("{REGION}play:\n  mode: spectral_warp\n  amount: 3\n");
         let a: Annotation = yaml_serde::from_str(&text).unwrap();
         assert_eq!(a.play, Some(PlaySetting::Unknown));
-        assert!(!yaml_serde::to_string(&a).unwrap().contains("play"));
+        // It plays with the app's settings.
+        assert_eq!(a.play.and_then(PlaySetting::mode), None);
+        assert_eq!(yaml_serde::to_string(&a).unwrap(), text);
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(
+            json.contains(r#""play":{"mode":"spectral_warp","amount":3}"#),
+            "{json}"
+        );
+        let back: Annotation = serde_json::from_str(&json).unwrap();
+        assert_eq!(yaml_serde::to_string(&back).unwrap(), text);
+
+        // A mode set in this version replaces it; so does clearing it.
+        let mut set = a.clone();
+        set.play = Some(PlaySetting::Heterodyne { freq_hz: 45_000.0 });
+        let yaml = yaml_serde::to_string(&set).unwrap();
+        assert_eq!(yaml.matches("play:").count(), 1, "{yaml}");
+        assert!(yaml.contains("mode: heterodyne") && !yaml.contains("spectral_warp"));
+        let mut cleared = a;
+        cleared.play = None;
+        assert!(!yaml_serde::to_string(&cleared).unwrap().contains("play"));
     }
 
     #[test]
@@ -905,10 +1077,155 @@ mod play_setting_tests {
         // 0.5 is twice as fast.
         let fast = te.with_value(0.5).unwrap();
         assert_eq!(fast, PlaySetting::TimeExpansion { factor: -2.0 });
-        assert_eq!((fast.value(), fast.short_label()), (Some(0.5), "TE \u{d7}0.5".into()));
-        assert_eq!(PlaySetting::PitchShift { factor: 2.5 }.short_label(), "PS \u{f7}2.5");
-        assert_eq!(PlaySetting::PitchShift { factor: -4.0 }.short_label(), "PS \u{d7}4");
-        assert_eq!(PlaySetting::ZeroCrossing { factor: 8.0 }.short_label(), "ZC \u{f7}8");
+        assert_eq!(
+            (fast.value(), fast.short_label()),
+            (Some(0.5), "TE \u{d7}0.5".into())
+        );
+        assert_eq!(
+            PlaySetting::PitchShift { factor: 2.5 }.short_label(),
+            "PS \u{f7}2.5"
+        );
+        assert_eq!(
+            PlaySetting::PitchShift { factor: -4.0 }.short_label(),
+            "PS \u{d7}4"
+        );
+        assert_eq!(
+            PlaySetting::ZeroCrossing { factor: 8.0 }.short_label(),
+            "ZC \u{f7}8"
+        );
+    }
+}
+
+#[cfg(test)]
+mod unknown_key_tests {
+    use super::*;
+
+    /// One annotation of each kind, with every field set.
+    const KINDS: [&str; 4] = [
+        "type: Region\ntime_start: 1.0\ntime_end: 1.5\nfreq_low: 20000.0\nfreq_high: 40000.0\n\
+         label: R\ncolor: '#ff0000'\nlocked: true\n",
+        "type: Marker\ntime: 2.0\nlabel: M\ncolor: '#00ff00'\n",
+        "type: Measurement\nstart_time: 1.0\nstart_freq: 40000.0\nend_time: 1.1\n\
+         end_freq: 20000.0\nlabel: Sweep\n",
+        "type: Group\nlabel: G\ncolor: '#0000ff'\ncollapsed: true\n",
+    ];
+
+    const OWN: &str = "created_at: x\nmodified_at: y\nnotes: n\nparent_id: p\nsort_order: 1.0\n\
+        tags:\n- call\nlabel_default: true\nplay:\n  mode: direct\n";
+
+    const UNKNOWN: &str = "future_scalar: 3\nfuture_list:\n- 1\n- two\n- null\n\
+        future_map:\n  nested:\n    deeper:\n    - 1\n    - 2.5\n    flag: true\n  empty: {}\n";
+
+    fn top_level_keys(yaml: &str) -> Vec<&str> {
+        yaml.lines()
+            .filter(|l| !l.starts_with(' ') && !l.starts_with('-'))
+            .filter_map(|l| l.split(':').next())
+            .collect()
+    }
+
+    fn assert_each_key_once(yaml: &str) {
+        let keys = top_level_keys(yaml);
+        for k in &keys {
+            assert_eq!(
+                keys.iter().filter(|x| x == &k).count(),
+                1,
+                "{k} twice in\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_keys_of_each_kind_survive_saving_and_loading() {
+        for kind in KINDS {
+            let text = format!("id: a1\n{kind}{OWN}{UNKNOWN}");
+            let a: Annotation = yaml_serde::from_str(&text).unwrap();
+            assert_eq!(a.unknown.len(), 3, "{text}");
+            let yaml = yaml_serde::to_string(&a).unwrap();
+            assert_eq!(yaml, text);
+            assert_each_key_once(&yaml);
+            // JSON (the merge's hashes, and tests) keeps them too.
+            let json = serde_json::to_string(&a).unwrap();
+            let back: Annotation = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.unknown, a.unknown);
+            assert_eq!(yaml_serde::to_string(&back).unwrap(), text);
+        }
+    }
+
+    /// Every key a fully set annotation writes is one this version reads:
+    /// none ends up in `unknown`. Fails when a field is added to
+    /// `Annotation` without adding it to `ANNOTATION_KEYS`.
+    #[test]
+    fn every_key_this_version_writes_is_a_known_key() {
+        for kind in KINDS {
+            let text = format!("id: a1\n{kind}{OWN}");
+            let a: Annotation = yaml_serde::from_str(&text).unwrap();
+            assert!(a.unknown.is_empty(), "{:?}", a.unknown);
+            let yaml = yaml_serde::to_string(&a).unwrap();
+            assert_eq!(yaml, text);
+            let own_kind = kind_keys(&a.kind);
+            for key in top_level_keys(&yaml) {
+                assert!(
+                    key == KIND_TAG || ANNOTATION_KEYS.contains(&key) || own_kind.contains(&key),
+                    "{key}"
+                );
+            }
+        }
+        // And every name in the list is one the struct writes.
+        let a: Annotation = yaml_serde::from_str(&format!("id: a1\n{}{OWN}", KINDS[0])).unwrap();
+        let json = serde_json::to_value(&a).unwrap();
+        for key in ANNOTATION_KEYS {
+            assert!(json.get(key).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_key_of_another_kind_is_kept_and_never_written_twice() {
+        let text = "id: a1\ntype: Marker\ntime: 2.0\ncreated_at: x\nmodified_at: x\n\
+            freq_low: 5000.0\n";
+        let a: Annotation = yaml_serde::from_str(text).unwrap();
+        assert_eq!(a.unknown.len(), 1);
+        assert_eq!(yaml_serde::to_string(&a).unwrap(), text);
+        // The annotation becomes a region with its own low frequency: that
+        // one is written, the kept one is not.
+        let mut b = a.clone();
+        b.kind = AnnotationKind::Region(Region {
+            time_start: 1.0,
+            time_end: 2.0,
+            freq_low: Some(30_000.0),
+            freq_high: Some(40_000.0),
+            label: None,
+            color: None,
+            locked: None,
+        });
+        let yaml = yaml_serde::to_string(&b).unwrap();
+        assert_each_key_once(&yaml);
+        assert!(yaml.contains("freq_low: 30000.0"), "{yaml}");
+        // A null in a key of its own kind is not kept: a colour set later is
+        // written once.
+        let text = "id: a1\ntype: Region\ntime_start: 1.0\ntime_end: 2.0\ncolor: null\n\
+            created_at: x\nmodified_at: x\n";
+        let mut c: Annotation = yaml_serde::from_str(text).unwrap();
+        assert!(c.unknown.is_empty());
+        if let AnnotationKind::Region(r) = &mut c.kind {
+            r.color = Some("#123456".into());
+        }
+        assert_each_key_once(&yaml_serde::to_string(&c).unwrap());
+    }
+
+    /// Values this version reads as text still load when written without
+    /// quotes, as before; an unknown value with a YAML tag, which failed to
+    /// load before, is kept.
+    #[test]
+    fn values_that_loaded_before_still_load() {
+        let text = "id: 12\ntype: Region\ntime_start: 1\ntime_end: 2\ncreated_at: x\n\
+            modified_at: x\nnotes: 2024\ntags:\n- 5\n";
+        let a: Annotation = yaml_serde::from_str(text).unwrap();
+        assert_eq!(a.id.as_str(), "12");
+        assert_eq!(a.notes.as_deref(), Some("2024"));
+        assert_eq!(a.tags, vec!["5".to_string()]);
+        let text = "id: a1\ntype: Group\ncreated_at: x\nmodified_at: x\nfuture: !Thing\n  a: 1\n";
+        let a: Annotation = yaml_serde::from_str(text).unwrap();
+        assert_eq!(yaml_serde::to_string(&a).unwrap(), text);
     }
 }
 
@@ -966,6 +1283,7 @@ mod tests {
             time_expansion: None,
             file_edits: Vec::new(),
             source: None,
+            unknown: UnknownFields::default(),
             noise_profile: None,
         };
         let yaml = yaml_serde::to_string(&set).unwrap();

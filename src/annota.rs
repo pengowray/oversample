@@ -175,6 +175,7 @@ pub fn import_set(
                     tags: vec![Tag::namespaced(tags::XC_NS, tags::XC_SET, key.clone()).to_stored()],
                     label_default: None,
                     play: None,
+                    unknown: Default::default(),
                 });
                 order += 1.0;
                 groups.insert(key.clone(), id.clone());
@@ -264,6 +265,7 @@ pub fn import_set(
             tags: t,
             label_default: None,
             play: None,
+            unknown: Default::default(),
         });
         order += 1.0;
     }
@@ -754,6 +756,7 @@ mod tests {
             tags: tags_in.iter().map(|s| s.to_string()).collect(),
             label_default: None,
             play: None,
+            unknown: Default::default(),
         }
     }
 

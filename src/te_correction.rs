@@ -1037,6 +1037,7 @@ mod tests {
             tags: Vec::new(),
             label_default: None,
             play: None,
+            unknown: Default::default(),
         }
     }
 
@@ -1072,6 +1073,7 @@ mod tests {
             time_expansion: None,
             file_edits: Vec::new(),
             source: None,
+            unknown: Default::default(),
             noise_profile: None,
         }
     }
@@ -1362,6 +1364,7 @@ mod tests {
             data_size: None,
             peak_db_30s: None,
             peak_db_full: None,
+            unknown: Default::default(),
         }
     }
 

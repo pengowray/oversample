@@ -1,20 +1,31 @@
 use crate::annotations::{generate_uuid, now_iso8601, Annotation, AudioFileMetadata, FileIdentity};
 use crate::dsp::notch::NoiseProfile;
-use serde::{Deserialize, Serialize};
+use crate::unknown_fields::{keep_unknown_fields, UnknownFields};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// Current `.batproj` on-disk format version. Bump when the schema changes in a
 /// way older apps can't safely read. A file whose `version` exceeds this was
 /// written by a newer app: we still load best-effort (serde fills defaults) but
-/// warn, since unknown fields may be dropped or misinterpreted.
+/// warn, since keys this version knows may be misinterpreted. Keys it does
+/// not know are kept (`unknown` in `BatProject` and the structs in it), and
+/// saving it writes its own higher version.
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
+
+/// Writes a project's format version: the version it was read with, or
+/// [`PROJECT_FORMAT_VERSION`] when that is higher.
+fn write_project_version<S: Serializer>(version: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u32((*version).max(PROJECT_FORMAT_VERSION))
+}
 
 /// An Oversample project file (.batproj) — groups multiple audio files with their
 /// annotations, sequence/multitrack definitions, and shared settings.
 ///
 /// Serialized as YAML. Stored in OPFS on web, filesystem on Tauri.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct BatProject {
     /// Format version. See [`PROJECT_FORMAT_VERSION`].
+    #[serde(serialize_with = "write_project_version")]
     pub version: u32,
     /// Unique project ID (UUID v4).
     pub id: String,
@@ -58,10 +69,18 @@ pub struct BatProject {
     /// Log of .batm sidecar files that were merged into this project.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub merge_history: Vec<MergeRecord>,
+
+    /// Keys this version of the app does not know (sections added by a
+    /// later version), written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(BatProject);
 
 /// A single audio file within a project.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct ProjectFile {
     /// Multi-layer file identity for matching.
     pub identity: FileIdentity,
@@ -111,10 +130,17 @@ pub struct ProjectFile {
     /// clips are not open can fetch them again.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub origin_clip: Option<crate::a2o::ClipRef>,
+
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(ProjectFile);
 
 /// Explicit sequence definition — groups files into a continuous recording sequence.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct SequenceDefinition {
     pub id: String,
     /// Ordered list of file indices into `BatProject::files`.
@@ -124,10 +150,16 @@ pub struct SequenceDefinition {
     pub gap_threshold_secs: f64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub label: Option<String>,
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(SequenceDefinition);
 
 /// Explicit multitrack group — groups files that are simultaneous multi-channel recordings.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct MultitrackGroup {
     pub id: String,
     /// File indices into `BatProject::files`.
@@ -136,7 +168,12 @@ pub struct MultitrackGroup {
     pub group_key: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub label: Option<String>,
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(MultitrackGroup);
 
 /// How the files of a timeline are placed on it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -156,6 +193,7 @@ pub enum Arrangement {
 
 /// A timeline positions multiple files on a shared time axis.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct TimelineDefinition {
     pub id: String,
     /// The files on the timeline. Placed one after another, they play in
@@ -167,10 +205,16 @@ pub struct TimelineDefinition {
     pub arrangement: Option<Arrangement>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub label: Option<String>,
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(TimelineDefinition);
 
 /// A single file's placement within a timeline.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct TimelineEntry {
     /// Index into `BatProject::files`.
     pub file_index: usize,
@@ -183,16 +227,28 @@ pub struct TimelineEntry {
     /// Which multitrack group this belongs to (if any).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub multitrack_group_id: Option<String>,
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(TimelineEntry);
 
 /// Shared project-level settings. Expanded over time.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct ProjectConfig {
     // Future: playback mode, export settings, display preferences, etc.
+    /// Settings this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(ProjectConfig);
 
 /// Record of a .batm sidecar that was merged into this project.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct MergeRecord {
     /// When the merge happened.
     pub merged_at: String,
@@ -209,7 +265,12 @@ pub struct MergeRecord {
     /// Whether the original .batm was deleted after merging.
     #[serde(default)]
     pub deleted: bool,
+    /// Keys this version of the app does not know, written back on save.
+    #[serde(flatten, skip_deserializing)]
+    pub unknown: UnknownFields,
 }
+
+keep_unknown_fields!(MergeRecord);
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -241,12 +302,18 @@ impl BatProject {
             timelines: Vec::new(),
             config: None,
             merge_history: Vec::new(),
+            unknown: UnknownFields::default(),
         }
     }
 
     /// Touch the modified_at timestamp and app_version.
     pub fn touch(&mut self) {
-        self.modified_at = Some(now_iso8601());
+        self.touch_at(now_iso8601());
+    }
+
+    /// [`BatProject::touch`] with the time given (ISO 8601).
+    fn touch_at(&mut self, now: String) {
+        self.modified_at = Some(now);
         self.app_version = env!("CARGO_PKG_VERSION").to_string();
     }
 
@@ -276,7 +343,23 @@ impl BatProject {
 
     /// Merge a .batm AnnotationSet into the corresponding project file entry.
     /// Returns true if annotations were merged, false if no matching file found.
+    ///
+    /// Each annotation is copied whole, with the keys this version does not
+    /// know (`Annotation::unknown`). The keys the .batm itself has that this
+    /// version does not know (`AnnotationSet::unknown`) are not copied: a
+    /// project file entry has sections of its own, and a section of a .batm
+    /// is not one of them.
     pub fn merge_batm(&mut self, set: &crate::annotations::AnnotationSet, batm_key: &str) -> bool {
+        self.merge_batm_at(set, batm_key, now_iso8601())
+    }
+
+    /// [`BatProject::merge_batm`] with the time of the merge given (ISO 8601).
+    fn merge_batm_at(
+        &mut self,
+        set: &crate::annotations::AnnotationSet,
+        batm_key: &str,
+        now: String,
+    ) -> bool {
         let Some(idx) = self.find_file(&set.file_identity) else {
             return false;
         };
@@ -307,14 +390,15 @@ impl BatProject {
 
         // Record the merge
         self.merge_history.push(MergeRecord {
-            merged_at: now_iso8601(),
+            merged_at: now.clone(),
             batm_key: batm_key.to_string(),
             filename: set.file_identity.filename.clone(),
             file_size: set.file_identity.file_size,
             deleted: false,
+            unknown: UnknownFields::default(),
         });
 
-        self.touch();
+        self.touch_at(now);
         true
     }
 
@@ -351,6 +435,7 @@ impl BatProject {
             metadata_from_tauri: false,
             creation_time_ms: None,
             origin_clip: None,
+            unknown: UnknownFields::default(),
         });
         self.touch();
         idx
@@ -369,9 +454,11 @@ mod tests {
                 start_epoch_ms: 0.0,
                 duration_secs: 2.0,
                 multitrack_group_id: None,
+                unknown: UnknownFields::default(),
             }],
             arrangement,
             label: None,
+            unknown: UnknownFields::default(),
         }
     }
 
@@ -396,6 +483,7 @@ mod tests {
             metadata_from_tauri: false,
             creation_time_ms: None,
             origin_clip,
+            unknown: UnknownFields::default(),
         };
         let files = vec![
             file("clip.flac", Some(clip.clone())),
@@ -407,6 +495,27 @@ mod tests {
         assert_eq!(loaded[1].origin_clip, None);
         // A file that is not an A2O clip writes no key for it.
         assert_eq!(yaml.matches("origin_clip").count(), 1, "{yaml}");
+    }
+
+    /// `merge_batm` copies an annotation with its unknown keys, and leaves
+    /// out the unknown keys of the .batm itself.
+    #[test]
+    fn merging_a_batm_copies_unknown_annotation_keys_only() {
+        let set: crate::annotations::AnnotationSet = yaml_serde::from_str(
+            "version: 3\nid: s\nfile_identity:\n  filename: a.wav\n  file_size: 10\n\
+             annotations:\n- id: a1\n  type: Region\n  time_start: 1.0\n  time_end: 2.0\n  \
+             created_at: x\n  modified_at: x\n  future_note: kept\nfuture_section:\n- 1\n",
+        )
+        .unwrap();
+        assert_eq!(set.unknown.len(), 1);
+        let mut project: BatProject = yaml_serde::from_str(
+            "version: 1\nid: p\nfiles:\n- identity:\n    filename: a.wav\n    file_size: 10\n",
+        )
+        .unwrap();
+        assert!(project.merge_batm_at(&set, "b3_a.batm", "2026-12-08T00:00:00.000Z".into()));
+        let yaml = yaml_serde::to_string(&project).unwrap();
+        assert!(yaml.contains("    future_note: kept\n"), "{yaml}");
+        assert!(!yaml.contains("future_section"), "{yaml}");
     }
 
     #[test]

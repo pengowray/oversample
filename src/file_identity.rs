@@ -26,6 +26,7 @@ pub fn identity_layer1(filename: &str, file_size: u64) -> FileIdentity {
         data_size: None,
         last_modified: None,
         file_path: None,
+        unknown: Default::default(),
     }
 }
 

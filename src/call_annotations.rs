@@ -240,6 +240,7 @@ pub fn build_call_annotations(
             tags: detector_tags(tag),
             label_default: None,
             play: None,
+            unknown: Default::default(),
         });
     }
     out

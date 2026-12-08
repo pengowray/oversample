@@ -886,6 +886,7 @@ fn add_open_timeline_to_project(state: &AppState) {
                 entries: Vec::new(),
                 arrangement: None,
                 label: None,
+                unknown: Default::default(),
             });
             added = true;
         }
@@ -948,6 +949,7 @@ fn save_active_to_project(state: &AppState) {
                     start_epoch_ms: tv.origin_epoch_ms + offset * 1000.0,
                     duration_secs: loaded.audio.duration_secs,
                     multitrack_group_id: None,
+                    unknown: Default::default(),
                 })
             })
             .collect();
@@ -960,6 +962,13 @@ fn save_active_to_project(state: &AppState) {
             return;
         }
         let def = &mut proj.timelines[pos];
+        // A file already on the timeline keeps the keys of its entry that
+        // this version does not know.
+        for e in &mut entries {
+            if let Some(old) = def.entries.iter().find(|o| o.file_index == e.file_index) {
+                e.unknown = old.unknown.clone();
+            }
+        }
         let kept: Vec<_> = def
             .entries
             .iter()

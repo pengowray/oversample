@@ -158,6 +158,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                 tags: Vec::new(),
                 label_default: None,
                 play: None,
+                unknown: Default::default(),
             }];
 
             // Add selection bounds as the first child annotation
@@ -186,6 +187,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                         tags: Vec::new(),
                         label_default: None,
                         play: None,
+                        unknown: Default::default(),
                     });
                 }
             }
@@ -220,6 +222,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                     tags: Vec::new(),
                     label_default: None,
                     play: None,
+                    unknown: Default::default(),
                 });
 
                 if let Some((lo, hi)) = peak.bw_6db {
@@ -242,6 +245,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                         tags: Vec::new(),
                         label_default: None,
                         play: None,
+                        unknown: Default::default(),
                     });
                 }
 
@@ -269,6 +273,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                         tags: Vec::new(),
                         label_default: None,
                         play: None,
+                        unknown: Default::default(),
                     });
                 }
             }

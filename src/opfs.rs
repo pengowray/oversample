@@ -417,6 +417,18 @@ pub async fn load_batm_by_key(
     }
 }
 
+/// `id`, the open file's identity, with the keys of the saved identity of the
+/// same file (`saved`) that this version does not know.
+fn with_unknown_of(
+    mut id: crate::annotations::FileIdentity,
+    saved: &mut crate::annotations::FileIdentity,
+) -> crate::annotations::FileIdentity {
+    if id.unknown.is_empty() {
+        id.unknown = std::mem::take(&mut saved.unknown);
+    }
+    id
+}
+
 /// Build a NoiseProfile from current app state, or None if there's nothing to save.
 fn sync_noise_profile_from_state(
     state: crate::state::AppState,
@@ -575,7 +587,7 @@ pub fn save_annotations(state: crate::state::AppState, file_idx: usize) {
                     .get(file_idx)
                     .and_then(crate::file_identity::identity_to_save)
             }) {
-                set.file_identity = id;
+                set.file_identity = with_unknown_of(id, &mut set.file_identity);
             }
             sync_source_from_file(state, file_idx, set);
             sync_peaks_from_file(state, file_idx, set);
@@ -903,7 +915,7 @@ pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
                     .get(file_idx)
                     .and_then(crate::file_identity::identity_to_save)
             }) {
-                set.file_identity = id;
+                set.file_identity = with_unknown_of(id, &mut set.file_identity);
             }
             sync_source_from_file(state, file_idx, set);
             sync_peaks_from_file(state, file_idx, set);

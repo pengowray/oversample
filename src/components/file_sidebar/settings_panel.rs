@@ -986,6 +986,7 @@ fn group_selected(state: AppState) {
                 tags: Vec::new(),
                 label_default: Some(true),
                 play: None,
+                unknown: Default::default(),
             };
             set.annotations.push(group);
 

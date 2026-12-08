@@ -32,16 +32,27 @@
 //! frequency and the noise profile follow the same rules as an annotation;
 //! when both changed, the copy with the later `modified_at` wins.
 //!
+//! Keys this version of the app does not know (written by a later version):
+//! - In an annotation (`Annotation::unknown`): they are part of its content,
+//!   so they go with the version of the annotation the merge keeps.
+//! - At the top of the set (`AnnotationSet::unknown`): key by key, the copy
+//!   that changed the key since the base gives it (a deleted key stays
+//!   deleted); when both changed it differently, the copy with the later
+//!   `modified_at`. This version cannot show such a key, so a conflict over
+//!   one is not reported.
+//!
 //! The two copies are equals (`a` and `b`): the result does not depend on
 //! which is which, so two devices that merge the same copies upload the same
 //! content and stop there. Ties are broken by comparing content.
 
-use oversample_core::erased_sort::SortErased;
 use crate::annotations::{Annotation, AnnotationSet};
 use crate::source_site::RecordingSource;
+use crate::unknown_fields::{key_text, UnknownFields};
 use oversample_core::annotation_tags::{self as tags, AUTO, XC_NS, XC_SET};
+use oversample_core::erased_sort::SortErased;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use yaml_serde::Value;
 
 /// What the merge needs of the common base. Kept per file key beside what
 /// was last seen of its Drive copy.
@@ -60,6 +71,10 @@ pub struct MergeBase {
     pub lowest_bat_hz: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<String>,
+    /// Per top-level key this version does not know (`key_text`): a hash
+    /// of its value.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unknown: BTreeMap<String, String>,
 }
 
 impl MergeBase {
@@ -84,6 +99,11 @@ impl MergeBase {
             generated,
             lowest_bat_hz: set.lowest_bat_hz,
             noise: noise_fp(set),
+            unknown: set
+                .unknown
+                .iter()
+                .map(|(k, v)| (key_text(k), value_hash(v)))
+                .collect(),
         }
     }
 }
@@ -358,8 +378,95 @@ pub fn merge3(
     if let Some(kept) = noise_conflict {
         report.conflicts.push(Conflict::NoiseProfile { kept });
     }
+    out.unknown = merge_unknown(&base.unknown, &a.unknown, &b.unknown, time(a), time(b));
     report.conflicts.sort_erased_by_key(conflict_order);
     (out, report)
+}
+
+/// The top-level keys this version does not know, merged key by key with
+/// [`scalar3`] on hashes of their values, in order by [`in_order`].
+fn merge_unknown(
+    base: &BTreeMap<String, String>,
+    a: &UnknownFields,
+    b: &UnknownFields,
+    ta: Option<String>,
+    tb: Option<String>,
+) -> UnknownFields {
+    let (ma, mb) = (by_key_text(a), by_key_text(b));
+    let keys: BTreeSet<&String> = ma.keys().chain(mb.keys()).collect();
+    let mut merged: BTreeMap<String, (Value, Value)> = BTreeMap::new();
+    for k in keys {
+        let (xa, xb) = (ma.get(k), mb.get(k));
+        let ha = xa.map(|e| value_hash(&e.1));
+        let hb = xb.map(|e| value_hash(&e.1));
+        let (kept, _) = scalar3(base.get(k).cloned(), ha.clone(), hb, ta.clone(), tb.clone());
+        let from = if kept.is_some() && kept == ha { xa } else { xb };
+        if let (Some(_), Some(entry)) = (kept, from) {
+            merged.insert(k.clone(), entry.clone());
+        }
+    }
+    in_order(merged, a, b)
+}
+
+/// The unknown keys of two copies of the recording's identity or metadata,
+/// which have no base: a key either copy has is kept; when both have
+/// different values, the larger as YAML text, as [`merge_json`] does for
+/// the known keys. They are merged apart from the known keys because JSON
+/// would change some YAML values (a tag, a number as a key).
+fn union_unknown(a: &UnknownFields, b: &UnknownFields) -> UnknownFields {
+    let (ma, mb) = (by_key_text(a), by_key_text(b));
+    let yaml = |v: &Value| yaml_serde::to_string(v).unwrap_or_default();
+    let mut merged: BTreeMap<String, (Value, Value)> = BTreeMap::new();
+    for k in ma.keys().chain(mb.keys()) {
+        let entry = match (ma.get(k), mb.get(k)) {
+            (Some(x), Some(y)) if yaml(&y.1) > yaml(&x.1) => y,
+            (Some(x), _) | (None, Some(x)) => x,
+            (None, None) => continue,
+        };
+        merged.insert(k.clone(), entry.clone());
+    }
+    in_order(merged, a, b)
+}
+
+/// Unknown keys by [`key_text`]: the key and its value.
+fn by_key_text(u: &UnknownFields) -> BTreeMap<String, (Value, Value)> {
+    u.iter()
+        .map(|(k, v)| (key_text(k), (k.clone(), v.clone())))
+        .collect()
+}
+
+/// The merged unknown keys in order, as [`ordered`] orders annotations: one
+/// copy's order when the result holds exactly that copy's keys, otherwise
+/// sorted by key.
+fn in_order(
+    mut merged: BTreeMap<String, (Value, Value)>,
+    a: &UnknownFields,
+    b: &UnknownFields,
+) -> UnknownFields {
+    let order_of = |u: &UnknownFields| u.iter().map(|(k, _)| key_text(k)).collect::<Vec<_>>();
+    let (oa, ob) = (order_of(a), order_of(b));
+    let same_keys = |order: &[String]| {
+        order.len() == merged.len() && order.iter().all(|k| merged.contains_key(k))
+    };
+    let order = match (same_keys(&oa), same_keys(&ob)) {
+        (true, true) if oa == ob => oa,
+        (true, false) => oa,
+        (false, true) => ob,
+        _ => merged.keys().cloned().collect(),
+    };
+    let mut out = UnknownFields::default();
+    for k in order {
+        if let Some((key, value)) = merged.remove(&k) {
+            out.insert(key, value);
+        }
+    }
+    out
+}
+
+/// Hash of a value this version does not know, as YAML: any value can be
+/// written as YAML, not every one as JSON.
+fn value_hash(v: &Value) -> String {
+    short_hash(&yaml_serde::to_string(v).unwrap_or_default())
 }
 
 fn conflict_order(c: &Conflict) -> (u8, String) {
@@ -479,10 +586,26 @@ fn set_fields(a: &AnnotationSet, b: &AnnotationSet) -> AnnotationSet {
         }
         (x, y) => x.clone().or_else(|| y.clone()),
     };
-    out.file_identity =
-        merge_json(&a.file_identity, &b.file_identity).unwrap_or_else(|| a.file_identity.clone());
+    // The keys this version does not know are merged apart (`union_unknown`).
+    let known = |id: &crate::annotations::FileIdentity| crate::annotations::FileIdentity {
+        unknown: UnknownFields::default(),
+        ..id.clone()
+    };
+    out.file_identity = merge_json(&known(&a.file_identity), &known(&b.file_identity))
+        .unwrap_or_else(|| a.file_identity.clone());
+    out.file_identity.unknown = union_unknown(&a.file_identity.unknown, &b.file_identity.unknown);
     out.audio_metadata = match (&a.audio_metadata, &b.audio_metadata) {
-        (Some(x), Some(y)) => merge_json(x, y),
+        (Some(x), Some(y)) => {
+            let known =
+                |m: &crate::annotations::AudioFileMetadata| crate::annotations::AudioFileMetadata {
+                    unknown: UnknownFields::default(),
+                    ..m.clone()
+                };
+            merge_json(&known(x), &known(y)).map(|mut m| {
+                m.unknown = union_unknown(&x.unknown, &y.unknown);
+                m
+            })
+        }
         (x, y) => x.clone().or_else(|| y.clone()),
     };
     out.source = later_source(a.source.as_ref(), b.source.as_ref()).cloned();
@@ -617,7 +740,12 @@ fn rounded_json(value: &impl Serialize) -> String {
             _ => {}
         }
     }
-    let mut v = serde_json::to_value(value).unwrap_or_default();
+    // A value JSON cannot hold (a key this version does not know, with a map
+    // keyed by lists or nulls inside) is hashed as YAML, unrounded, so that
+    // different values still hash differently.
+    let Ok(mut v) = serde_json::to_value(value) else {
+        return yaml_serde::to_string(value).unwrap_or_default();
+    };
     walk(&mut v);
     v.to_string()
 }
@@ -1011,6 +1139,105 @@ mod tests {
         assert!(r.conflicts.is_empty());
     }
 
+    /// `s` with the unknown top-level keys in `yaml` (a map) instead of its own.
+    fn with_unknown(mut s: AnnotationSet, yaml: &str) -> AnnotationSet {
+        s.unknown = UnknownFields::default();
+        if let Value::Mapping(m) = yaml_serde::from_str(yaml).unwrap() {
+            for (k, v) in m {
+                s.unknown.insert(k, v);
+            }
+        }
+        s
+    }
+
+    fn unknown_yaml(s: &AnnotationSet) -> String {
+        yaml_serde::to_string(&s.unknown).unwrap()
+    }
+
+    #[test]
+    fn unknown_annotation_keys_go_with_the_version_kept() {
+        let (_, base) = base_of(vec![region("r1", 1.0, "base", T0)]);
+        let mut with_key = region("r1", 1.0, "base", T1);
+        with_key
+            .unknown
+            .insert(Value::from("future"), Value::from(1));
+
+        // Changed on one side only (a key added): that side's version.
+        let a = set(vec![region("r1", 1.0, "base", T0)], T0);
+        let b = set(vec![with_key.clone()], T1);
+        let (m, r) = merge3(&base, &a, &b);
+        assert_eq!(get(&m, "r1").unknown.get("future"), Some(&Value::from(1)));
+        assert!(r.conflicts.is_empty());
+
+        // Changed on both sides: the later version, with its keys or without.
+        let a = set(vec![region("r1", 1.0, "edited", T2)], T2);
+        let (m, _) = merge3(&base, &a, &b);
+        assert_eq!(label_in(&m, "r1"), "edited");
+        assert!(get(&m, "r1").unknown.is_empty());
+        let a = set(vec![region("r1", 1.0, "edited", T0)], T0);
+        let (m, _) = merge3(&base, &a, &b);
+        assert_eq!(label_in(&m, "r1"), "base");
+        assert_eq!(get(&m, "r1").unknown.get("future"), Some(&Value::from(1)));
+    }
+
+    #[test]
+    fn unknown_top_level_keys_follow_the_side_that_changed_them() {
+        let b0 = with_unknown(set(vec![], T0), "k1: 0\nk2: 0\n");
+        let base = MergeBase::of(&b0);
+        // One side changes k1; the other deletes k2 and adds k3.
+        let a = with_unknown(set(vec![], T1), "k1: 1\nk2: 0\n");
+        let b = with_unknown(set(vec![], T0), "k1: 0\nk3: [x]\n");
+        let (m, r) = merge3(&base, &a, &b);
+        assert_eq!(unknown_yaml(&m), "k1: 1\nk3:\n- x\n");
+        assert!(r.conflicts.is_empty());
+        let (m2, _) = merge3(&base, &b, &a);
+        assert_eq!(
+            super::super::content_fingerprint(&m2),
+            super::super::content_fingerprint(&m)
+        );
+
+        // Both change k1: the copy changed later.
+        let b = with_unknown(set(vec![], T2), "k1: 2\nk2: 0\n");
+        let (m, _) = merge3(&base, &a, &b);
+        assert_eq!(unknown_yaml(&m), "k1: 2\nk2: 0\n");
+        let b = with_unknown(set(vec![], T0), "k1: 2\nk2: 0\n");
+        let (m, _) = merge3(&base, &a, &b);
+        assert_eq!(unknown_yaml(&m), "k1: 1\nk2: 0\n");
+
+        // A base saved before unknown keys were kept has none: a key on one
+        // side counts as added there.
+        let old_base: MergeBase = serde_json::from_str(r#"{"fp":"x","annotations":{}}"#).unwrap();
+        let (m, _) = merge3(&old_base, &a, &set(vec![], T0));
+        assert_eq!(unknown_yaml(&m), "k1: 1\nk2: 0\n");
+    }
+
+    /// Unknown keys of the recording's identity and metadata come through a
+    /// merge as they were: a YAML tag and a number as a key are kept.
+    #[test]
+    fn unknown_identity_and_metadata_keys_are_kept_as_written() {
+        let text = "version: 3\nid: set\nmodified_at: 2026-01-01T00:00:00.000Z\n\
+            file_identity:\n  filename: bat.wav\n  file_size: 1000\n  future: !Hash\n    \
+            algo: x\n  7: seven\naudio_metadata:\n  sample_rate: 1\n  total_samples: 1\n  \
+            channels: 1\n  duration_secs: 1.0\n  format: WAV\n  future: !Level 3\n";
+        let a: AnnotationSet = yaml_serde::from_str(text).unwrap();
+        let mut b = a.clone();
+        b.modified_at = Some(T2.into());
+        b.file_identity.spot_hash_b3 = Some("abc".into());
+        let (m, _) = merge3(&MergeBase::of(&a), &a, &b);
+        assert_eq!(m.file_identity.spot_hash_b3.as_deref(), Some("abc"));
+        assert_eq!(m.file_identity.unknown, a.file_identity.unknown);
+        assert_eq!(
+            m.audio_metadata.as_ref().unwrap().unknown,
+            a.audio_metadata.as_ref().unwrap().unknown
+        );
+        let yaml = yaml_serde::to_string(&m).unwrap();
+        assert!(
+            yaml.contains("  future: !Hash\n    algo: x\n  7: seven\n"),
+            "{yaml}"
+        );
+        assert!(yaml.contains("  future: !Level 3\n"), "{yaml}");
+    }
+
     #[test]
     fn times_with_and_without_milliseconds_compare_in_time_order() {
         assert!(norm_time("2026-01-01T00:00:01Z") > norm_time("2026-01-01T00:00:00.500Z"));
@@ -1080,6 +1307,24 @@ mod tests {
         if rng.below(3) == 0 {
             s.source = Some(source(TIMES[rng.below(4) as usize], rng.below(2)));
         }
+        // Keys this version does not know: changed, added or deleted, at
+        // the top and in an annotation.
+        for key in ["k1", "k2", "k3"] {
+            match rng.below(6) {
+                0 => s
+                    .unknown
+                    .insert(Value::from(key), Value::from(rng.below(3))),
+                1 => {
+                    s.unknown.remove(key);
+                }
+                _ => {}
+            }
+        }
+        if let Some(x) = s.annotations.first_mut() {
+            if rng.below(4) == 0 {
+                x.unknown.insert(Value::from("future"), Value::from(side));
+            }
+        }
         s.modified_at = Some(TIMES[rng.below(4) as usize].into());
         s
     }
@@ -1092,7 +1337,11 @@ mod tests {
         if rng.below(2) == 0 {
             v.push(tagged("auto-old", "auto=calls-2", T0));
         }
-        set(v, T0)
+        match rng.below(3) {
+            0 => with_unknown(set(v, T0), "k2: 0\nk1: 0\n"),
+            1 => with_unknown(set(v, T0), "k3: base\n"),
+            _ => set(v, T0),
+        }
     }
 
     fn fp(s: &AnnotationSet) -> String {

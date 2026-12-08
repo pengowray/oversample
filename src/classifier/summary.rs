@@ -363,6 +363,7 @@ pub fn build_annotations(
                 tags,
                 label_default: None,
                 play: None,
+                unknown: Default::default(),
             }
         })
         .collect()

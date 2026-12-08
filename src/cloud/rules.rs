@@ -180,13 +180,21 @@ pub fn newest<T>(files: &[T], modified_time: impl Fn(&T) -> &str) -> Option<&T> 
 /// Drive copy may hold them under other ids. The file's own lowest bat
 /// frequency and noise profile come from the Drive copy, or from the local
 /// copy when the Drive copy has none. The recording's source is the one
-/// fetched later (`merge::later_source`).
+/// fetched later (`merge::later_source`). The keys this version does not know
+/// are the Drive copy's, with those only the local copy has added; the
+/// format version is the higher of the two.
 ///
 /// An annotation deleted on one device and still present on the other comes
 /// back. This is the price of not losing any annotation when there is no
 /// common base to tell a deletion from an addition.
 pub fn merge_annotation_sets(drive: AnnotationSet, local: &AnnotationSet) -> AnnotationSet {
     let mut merged = drive;
+    merged.version = merged.version.max(local.version);
+    for (key, value) in local.unknown.iter() {
+        if !merged.unknown.iter().any(|(k, _)| k == key) {
+            merged.unknown.insert(key.clone(), value.clone());
+        }
+    }
     crate::annota::carry_over_unsaved(&mut merged.annotations, local.annotations.clone());
     if merged.lowest_bat_hz.is_none() {
         merged.lowest_bat_hz = local.lowest_bat_hz;
@@ -341,7 +349,12 @@ pub fn with_local_paths(mut from_drive: BatProject, local: Option<&BatProject>) 
 }
 
 fn hash_json(value: &impl Serialize) -> String {
-    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    // A value JSON cannot hold (a key this version does not know, with a map
+    // keyed by lists or nulls inside) is hashed as YAML, so that different
+    // values still hash differently.
+    let bytes = serde_json::to_vec(value)
+        .or_else(|_| yaml_serde::to_string(value).map(String::into_bytes))
+        .unwrap_or_default();
     let hex = blake3::hash(&bytes).to_hex();
     hex[..32].to_string()
 }
@@ -596,6 +609,30 @@ mod tests {
         let merged = merge_annotation_sets(drive, &local);
         let ids: Vec<&str> = merged.annotations.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["a", "new"]);
+    }
+
+    /// A first comparison keeps the unknown keys of both sides (the Drive
+    /// copy's when both have one) and the higher format version.
+    #[test]
+    fn first_comparison_keeps_unknown_keys_and_the_later_version() {
+        let with = |modified_at: &str, version: u32, extra: &str| -> AnnotationSet {
+            let text = set_yaml(modified_at, &[("a", 1.0)]).replacen(
+                "version: 3",
+                &format!("version: {version}"),
+                1,
+            );
+            yaml_serde::from_str(&format!("{text}{extra}")).unwrap()
+        };
+        let drive = with(T1, 3, "shared: drive\n");
+        let local = with(T2, 5, "shared: local\nscenes:\n- name: Dusk\n");
+        let merged = merge_annotation_sets(drive, &local);
+        assert_eq!(merged.version, 5);
+        let yaml = yaml_serde::to_string(&merged).unwrap();
+        assert!(yaml.starts_with("version: 5\n"), "{yaml}");
+        assert!(
+            yaml.contains("shared: drive\nscenes:\n- name: Dusk\n"),
+            "{yaml}"
+        );
     }
 
     #[test]
