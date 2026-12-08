@@ -246,8 +246,17 @@ shot can show two things side by side.
 
 ## 6. File name templates
 
+Two candidates. The examples in section 4 use the first; section 13
+recommends the second.
+
+**A. Braces with a format** (written for this app, about 100 lines of code).
 Borrowed from Python's and Rust's format strings: a name in braces, and an
 optional format after a colon.
+
+**B. Jinja expressions** (the `minijinja` library):
+`{{ file }}-{{ n | pad(3) }}-{{ species | default("unknown") | snake }}.wav`.
+The fields are the same as in the table below. Only `{{ }}` expressions are
+accepted; `{% %}` blocks (loops, conditions, includes) are refused.
 
 | Field | Meaning |
 |---|---|
@@ -339,3 +348,89 @@ shots third.
 3. Should a shared file open on a scene (`open_with`), or always on the plain
    view with the scenes listed?
 4. The **N** items in sections 5 and 9.
+5. File name templates: A (braces, home-made) or B (Jinja expressions)?
+6. Section 13: which outside formats are worth building an export for first?
+
+## 13. Outside formats and libraries
+
+Facts checked against each project's own repository and licence on
+2026-12-08.
+
+### 13.1 Text and conditions: Jinja expressions, no scripting language
+
+**P** Use `minijinja` (Rust, Apache-2.0, no dependencies, builds to
+WebAssembly) for file name templates, and later for annotation picks that
+hashtags cannot say ("either tag", "without this tag", "longer than 0.5 s").
+
+- The app accepts only the text inside `{{ }}` and evaluates each one with
+  `compile_expression`. An expression has no loops, no assignment and no file
+  or network access, so a template cannot become a program. minijinja has no
+  switch that refuses `{% %}` blocks, so the app must split the template
+  itself and never pass the whole text to the template renderer.
+- `fuel` limits how much work and memory one expression may use.
+- Size: at most about 800 KB of WebAssembly before compression (the figure
+  for a build with more features than this needs).
+- Alternative: CEL (crate `cel`, MIT), which is not Turing-complete by
+  specification. It is stronger on conditions and weaker on shaping text.
+- Not Lua, not JavaScript, not Faust: each is a full language.
+- Naming syntaxes audio people know (beets, MusicBrainz Picard, foobar2000,
+  REAPER render wildcards) were considered. None has a maintained Rust
+  library except foobar2000's, and each is tied to one program.
+
+### 13.2 The picture moving between shots: no library
+
+**P** Moving from one shot to the next is the app changing its own view
+numbers (time range, frequency range, tilt) over time. The keys borrow CSS's
+names and values: `move: {duration_secs: 1.5, easing: ease-in-out}`.
+
+### 13.3 Animated pictures in a shot: animated SVG first, Lottie second
+
+A project could place an animation in a shot: a device diagram, an arrow, a
+title.
+
+| Format | Made with | Played by | Risk in a file from someone else |
+|---|---|---|---|
+| Animated SVG (SMIL) | Glaxnimate, Friction, Synfig (all GPL-3.0, all released in 2026) | the browser, no library | none when shown as an image: scripts in an SVG do not run there |
+| Lottie (`.json`, `.lottie`) | Glaxnimate, Synfig, After Effects | `lottie-web` light build (MIT), or `dotlottie-rs` (MIT) | some files contain expressions, which are JavaScript. `lottie-web`'s full build runs them with `eval`, and `dotlottie-rs` runs them by default. The app must use a build with expressions off. |
+| Rive (`.riv`) | Rive's own editor | Rive's MIT runtimes | files can carry scripts; no formal open specification |
+
+**P** Animated SVG first. Lottie only if SVG proves too limited. Not Rive.
+
+### 13.4 More than shots can do: export to an editor
+
+**P** Shots stay simple, and a scene exports to formats that video editors and
+DAWs open. This is how the app avoids becoming a DAW. Shots are shaped so the
+conversion is direct: a shot becomes a clip with a source range, time
+expansion becomes a time warp, annotations become markers, captions go in
+metadata.
+
+| Format | Opens in | Notes |
+|---|---|---|
+| OpenTimelineIO (`.otio`, Apache-2.0) | DaVinci Resolve 18 and later, Kdenlive 25.04 and later, Premiere | JSON. Has clips with a source range, markers, transitions, a time-warp effect and free metadata on every object. No usable Rust library; the app writes the JSON. `.otioz` is the same with the media included. |
+| DAWproject (MIT) | Bitwig, Studio One, Cubase, Cubasis, n-Track | XML in a zip. Has markers and time-stretch warps. Rust crate `dawproject` (2026). REAPER only through a converter. |
+| REAPER `.rpp` | REAPER | Plain text, no official specification. |
+
+**P** These are export only. None is the app's own format, because none can
+say what a spectrogram shows.
+
+### 13.5 A chain of processors
+
+**N** `hear` is a fixed set of keys today. If the order of processing ever
+needs to be the user's choice, `hear.chain` would be an ordered list of the
+app's own processors.
+
+Plugin formats: CLAP (MIT), LV2 (ISC) and VST3 (MIT since October 2025) can
+only be hosted by the desktop app. In a browser, WebCLAP is active but has no
+licence file, and Web Audio Modules 2 has been at an alpha release since
+2023. Faust compiles DSP text to WebAssembly in the browser (LGPL-2.1,
+about 7 MB to download): possible, and a large thing to take on.
+
+### 13.6 Tables other bioacoustics tools read
+
+**P** Two more `export` kinds for annotations:
+
+- Raven selection table: tab-separated text with the columns Selection, View,
+  Channel, Begin Time (s), End Time (s), Low Freq (Hz), High Freq (Hz), and
+  any further columns to the right.
+- Audacity labels: `start<TAB>end<TAB>label`, then an optional line
+  `\<TAB>low<TAB>high` in Hz.
