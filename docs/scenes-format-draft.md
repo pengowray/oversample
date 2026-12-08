@@ -651,12 +651,29 @@ opens OpenTimelineIO directly since 25.04.
 
 In the order each one blocks the next.
 
-1. **The list of settings.** Which of the app's settings a scene can hold,
-   with each one's name, type, range, default and unit. `show` and `hear`
-   are generated from it, and so are viewer controls, the marks on controls a
-   scene has set, and the check of a file from someone else. Most display and
-   playback settings are not saved anywhere today, so this is also the first
-   time they get names outside the code.
+1. **The list of settings.** The inventory is written:
+   `docs/settings-inventory.md` (153 rows, with each setting's name on
+   screen, allowed values, default, where it is kept today, and a proposed
+   scene key). What it changes here:
+   - **Seven keys in sections 5.1 and 5.2 do not match the app** and need
+     rewriting from the inventory: the overview has no on/off, 3D height is
+     5 to 80 %, FFT has no `auto`, the band-pass is one band with two edges,
+     noise reduction is 0 to 2, gain has four modes, and each mode has its
+     own value and its own Auto.
+   - **Applying by writing the app's state is fragile.** The mode and HFR
+     are one choice in two fields, nine kinds of Auto value are recomputed by
+     Effects, and a correct apply is a 14-step order (inventory, 5.1).
+   - **The app already has the safer model for `hear`.** An annotation's
+     "Play with" setting is laid over the app's settings at the moment
+     playback parameters are made, and writes no state, so nothing has to be
+     restored. A Play action should work the same way. `show` has no such
+     place yet: nothing lists what the picture is drawn from.
+   - **Per-file and app-wide settings are mixed.** A value a scene writes
+     becomes the open file's own, and its linked files', at the next file
+     switch. Another reason not to write state when applying.
+   - Still to do: turn the inventory into a list in code that the app reads
+     its settings through, starting with what playback already lists
+     (`track_replay_params`, `FileSettings`).
 2. **Applying and leaving a scene on screen** (5.7). Mockups first.
 3. **The Scenes menu**: save the current view as a scene, apply, play,
    rename, duplicate, delete, update.
