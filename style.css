@@ -7123,6 +7123,11 @@ a.open-link-btn {
 .typed-number.has-sign .factor-input {
     padding-left: 15px;
 }
+/* The number is beside its sign, or beside its unit. */
+.typed-number.has-sign:not(.has-unit) .factor-input {
+    padding-left: 17px;
+    text-align: left;
+}
 .typed-number.has-unit .factor-input {
     padding-right: 27px;
 }
@@ -13583,6 +13588,13 @@ body.hfr-nudge-on .hfr-switch {
     }
     .typed-number.has-sign .factor-input {
         padding-left: 16px;
+    }
+    .typed-number.has-sign:not(.has-unit) .factor-input {
+        padding-left: 20px;
+    }
+    /* Space between Reset and the Auto button below it. */
+    .mode-title-row {
+        margin-bottom: 4px;
     }
     .typed-number.has-unit .factor-input {
         padding-right: 32px;
