@@ -416,6 +416,9 @@ caption styles, buttons that animate between states). Checked 2026-12-08:
 - The fitting use: a few templates made once in Rive and shipped with the
   app. A recordist picks one and never opens Rive.
 
+**D** (2026-12-08) Rive is a design to learn from, not an output format.
+Section 13.7 lists what to take from it.
+
 MLT XML (the project format of Kdenlive and Shotcut) was also checked as an
 export target: both editors open a plain MLT file only as a single clip. An
 editable project needs each editor's own extra properties, and MLT does not
@@ -459,3 +462,27 @@ about 7 MB to download): possible, and a large thing to take on.
   any further columns to the right.
 - Audacity labels: `start<TAB>end<TAB>label`, then an optional line
   `\<TAB>low<TAB>high` in Hz.
+
+### 13.7 Ideas taken from Rive
+
+| Rive has | Scenes could have | Mark |
+|---|---|---|
+| Named properties (text, number, colour, picture, switch) that the host sets while the file plays | **Controls**: a scene lists the settings a viewer of the exported page may change, each tied to one `show` or `hear` key. Example: a switch "Noise filter" tied to `hear.noise.filter`, a choice "Speed" tied to `hear.factor` with the values 1 and 10. Everything not listed is fixed. | **P** |
+| The same properties feeding text in the design | **Fields in captions**: a caption can use the recording's own values, such as `{{ species }}` or `{{ recordist }}`, with the same expressions as file names (13.1). | **P** |
+| State machines: states, and transitions fired by a press or a value | Shots are the states and play in order. A caption or an annotation can carry a link to another shot ("Hear the bat"). No general state diagram. | **N** |
+| Keyframes with easing between them | Already the plan: a shot is a keyframe of the view, with `move` between shots (13.2). | **P** |
+| Events on the timeline that the host answers | A shot can start a sound that is not its own range, such as a short clip under a still picture. | **N** |
+| Assets that are either inside the file or referred to and loaded by the host | Project pictures and recordings are referred to by relative path and content hash, as recordings are now. Never embedded in the YAML. | **P** |
+| RML: the source is a folder of text files with a small manifest | A project on disk as a folder: one small text file per scene beside the recordings and pictures, so that two people's changes rarely touch the same file. | **N** |
+| Components: an artboard nested in another, with its own properties | Not taken. It is the reuse-by-reference that rule 2 leaves out, and Rive needs a "this is used in N places" notion to support it. | **P** |
+
+A controls example:
+
+```yaml
+scenes:
+  - id: fb01
+    name: Frog and bat
+    controls:
+      - {id: nf, name: Noise filter, sets: hear.noise.filter, type: switch}
+      - {id: sp, name: Speed, sets: hear.factor, choices: [1, 10]}
+```
