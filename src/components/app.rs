@@ -1147,6 +1147,24 @@ pub fn App() -> impl IntoView {
         crate::opfs::save_annotations(state, idx);
     });
 
+    // Whether the element with the focus got it from the keyboard (Tab) and not
+    // from a click. Read when it gets the focus, because :focus-visible is also
+    // true for a clicked element once a key is pressed.
+    let focused_by_key = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let focused_by_key = focused_by_key.clone();
+        let on_focus =
+            Closure::<dyn Fn(web_sys::FocusEvent)>::new(move |ev: web_sys::FocusEvent| {
+                let el = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+                let by_key = el.is_some_and(|el| el.matches(":focus-visible").unwrap_or(true));
+                focused_by_key.set(by_key);
+            });
+        let _ = web_sys::window()
+            .unwrap()
+            .add_event_listener_with_callback("focusin", on_focus.as_ref().unchecked_ref());
+        on_focus.forget();
+    }
+
     // Global keyboard shortcut: Space = play/stop
     let state_kb = state;
     let handler =
@@ -1165,11 +1183,17 @@ pub fn App() -> impl IntoView {
             if let Some(target) = ev.target() {
                 if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
                     let tag = el.tag_name();
-                    // A slider has no use for Space and Escape, so they still
-                    // play and close the menu after a slider is dragged.
-                    let slider = el.get_attribute("type").as_deref() == Some("range");
-                    let passes_slider = matches!(ev.key().as_str(), " " | "Escape");
-                    if (tag == "INPUT" && !(slider && passes_slider))
+                    let key = ev.key();
+                    let input_uses_key = match el.get_attribute("type").as_deref() {
+                        // A slider has no use for Space and Escape, so they still
+                        // play and close the menu after a slider is dragged.
+                        Some("range") => !matches!(key.as_str(), " " | "Escape"),
+                        // Space ticks a checkbox reached with Tab. After a
+                        // click on a checkbox, Space plays.
+                        Some("checkbox") => key == " " && focused_by_key.get(),
+                        _ => true,
+                    };
+                    if (tag == "INPUT" && input_uses_key)
                         || tag == "SELECT"
                         || tag == "TEXTAREA"
                     {

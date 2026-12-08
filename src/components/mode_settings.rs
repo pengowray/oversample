@@ -303,7 +303,6 @@ fn CombRows() -> impl IntoView {
             tuning.with_width(hz, lowest.map_or(tuning.edge_hz, |(lo, _)| lo))
         });
     };
-    let choice = move |on: bool| if on { "factor-preset sel" } else { "factor-preset" };
     view! {
         <KhzRow id="het-band-width" label="Band width"
             title="The HFR band is split into bands of this width. With wider bands, a sweeping call jumps in pitch less often and is heard up to a higher pitch."
@@ -315,23 +314,34 @@ fn CombRows() -> impl IntoView {
         />
         <div class="layer-panel-slider-row">
             <label>"Separate bands"</label>
-            <div class="het-separate">
-                <button class=move || choice(tuning().left_to_right)
-                    aria-pressed=move || tuning().left_to_right.to_string()
+            <div class="het-separate" role="group" aria-label="Separate bands">
+                <label class="overlay-check"
                     title="Plays the lowest band on the left, the highest band on the right and the others in between. Needs headphones or stereo speakers."
-                    on:click=move |_| change(&|tuning| CombTuning {
-                        left_to_right: !tuning.left_to_right,
-                        ..tuning
-                    })
-                >"Low\u{00A0}left, high\u{00A0}right"</button>
-                <button class=move || choice(by_pitch.get())
-                    aria-pressed=move || by_pitch.get().to_string()
+                >
+                    <input type="checkbox"
+                        prop:checked=move || tuning().left_to_right
+                        on:change=move |ev| {
+                            let left_to_right = event_target_checked(&ev);
+                            change(&|tuning| CombTuning { left_to_right, ..tuning });
+                        }
+                    />
+                    <span>"Low\u{00A0}left, high\u{00A0}right"</span>
+                </label>
+                <label class="overlay-check"
                     title="Plays each band a bit higher than the band below it, then lowers the pitch of all the bands so that they are easy to hear."
-                    on:click=move |_| change(&|tuning| CombTuning {
-                        step_hz: if tuning.step_hz > 0.0 { 0.0 } else { tuning.width_hz / 4.0 },
-                        ..tuning
-                    })
-                >"By pitch"</button>
+                >
+                    <input type="checkbox"
+                        prop:checked=move || by_pitch.get()
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            change(&|tuning| CombTuning {
+                                step_hz: if on { tuning.width_hz / 4.0 } else { 0.0 },
+                                ..tuning
+                            });
+                        }
+                    />
+                    <span>"By pitch"</span>
+                </label>
             </div>
         </div>
         <Show when=move || by_pitch.get()>

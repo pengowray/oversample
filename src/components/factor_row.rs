@@ -23,7 +23,7 @@ pub(crate) const PITCH_STOPS: &[f64] = &[
 /// What a factor changes. Everywhere in the app a time expansion factor is
 /// written "×10" and a pitch shift factor "÷10".
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum FactorKind {
+pub enum FactorKind {
     Time,
     Pitch,
 }

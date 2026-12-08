@@ -141,7 +141,7 @@ test("Low left, high right plays low bands on the left and high bands on the rig
   await openTone(page, 20_500);
   expect(await heardChannels(page)).toHaveLength(1);
   await openSettings(page, "HET");
-  await page.getByRole("button", { name: "Low left, high right" }).click();
+  await page.getByRole("checkbox", { name: "Low left, high right" }).click();
   const [left, right] = await heardChannels(page);
   expect(Math.abs(left.hz - 5_500)).toBeLessThan(100);
   expect(left.peak).toBeGreaterThan(0.1);
@@ -151,7 +151,7 @@ test("Low left, high right plays low bands on the left and high bands on the rig
 test("By pitch plays each band higher than the one below it, lowered to fit", async ({ page }) => {
   await openTone(page, 61_000);
   await expect(page.locator("#het-band-step")).toHaveCount(0);
-  await page.getByRole("button", { name: "By pitch" }).click();
+  await page.getByRole("checkbox", { name: "By pitch" }).click();
   await expect(page.locator("#het-band-step")).toHaveValue("2");
   // 10 bands: up to 1.5 + 9 × 2 + 8 = 27.5 kHz, so Auto divides by 3.
   await expect(page.locator("#after-pitch")).toHaveValue("3");
@@ -159,12 +159,31 @@ test("By pitch plays each band higher than the one below it, lowered to fit", as
   expect(Math.abs((await heard(page)).hz - 16_000 / 3)).toBeLessThan(100);
 
   await openSettings(page, "HET");
-  await page.getByRole("button", { name: "By pitch" }).click();
+  await page.getByRole("checkbox", { name: "By pitch" }).click();
   await expect(page.locator("#after-pitch")).toHaveValue("1");
   // A pitch shift set by hand stays.
   await typeInto(page, "#after-pitch", "1.5");
-  await page.getByRole("button", { name: "By pitch" }).click();
+  await page.getByRole("checkbox", { name: "By pitch" }).click();
   await expect(page.locator("#after-pitch")).toHaveValue("1.5");
+});
+
+test("Space plays after a click on a checkbox, and ticks one reached with Tab", async ({ page }) => {
+  await openTone(page, 61_000);
+  const playing = () => page.evaluate(() => (window as any).__oversample_test().isPlaying as boolean);
+  const sides = page.getByRole("checkbox", { name: "Low left, high right" });
+  const pitch = page.getByRole("checkbox", { name: "By pitch" });
+  await sides.click();
+  for (const on of [true, false]) {
+    await page.keyboard.press("Space");
+    await expect.poll(playing).toBe(on);
+    await expect(sides).toBeChecked();
+  }
+  await page.keyboard.press("Tab");
+  await expect(pitch).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(pitch).toBeChecked();
+  await expect(sides).toBeChecked();
+  expect(await playing()).toBe(false);
 });
 
 test("the popup says when bands are too high to hear, and which side they are on", async ({ page }) => {
@@ -179,13 +198,13 @@ test("the popup says when bands are too high to hear, and which side they are on
   await page.mouse.down();
   await page.mouse.move(knob.x + knob.width / 2, knob.y - 10, { steps: 4 });
   await page.mouse.up();
-  await page.getByRole("button", { name: "By pitch" }).click();
+  await page.getByRole("checkbox", { name: "By pitch" }).click();
   await expect(page.locator("#after-pitch")).not.toHaveValue("1");
   await expect(page.locator(".fine-out-inaudible")).toHaveCount(0);
   await typeInto(page, "#after-pitch", "1");
   await expect(page.locator(".fine-out-inaudible")).toHaveCount(1);
   await expect(page.locator(".fine-out-side")).toHaveCount(0);
-  await page.getByRole("button", { name: "Low left, high right" }).click();
+  await page.getByRole("checkbox", { name: "Low left, high right" }).click();
   await expect(page.locator(".fine-out-side")).toHaveText(["heard left", "heard right"]);
   await head.click();
   await expect(summary).toContainText(/Above 20\skHz is too high to hear\./);

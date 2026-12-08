@@ -7103,10 +7103,25 @@ a.open-link-btn {
     flex: 1;
     gap: 4px;
 }
+/* Two checkboxes, as both can be on. They are below each other on a phone,
+   where they don't fit on one line. */
 .het-separate {
     display: flex;
     flex: 1;
-    gap: 4px;
+    flex-wrap: wrap;
+    column-gap: 14px;
+}
+.mode-settings .het-separate .overlay-check {
+    flex: none;
+    min-width: 0;
+    min-height: 24px;
+    color: #c8c8c8;
+}
+.het-separate .overlay-check span {
+    min-width: 0;
+    font-size: inherit;
+    color: inherit;
+    text-align: left;
 }
 .het-carriers .factor-preset {
     min-width: 14px; /* 24px with the padding */
@@ -13366,6 +13381,14 @@ body.hfr-nudge-on .hfr-switch {
     }
     .het-carriers-row .auto-toggle {
         margin-left: 0;
+    }
+    .mode-settings .het-separate .overlay-check {
+        min-height: 40px;
+        font-size: 13px;
+    }
+    .het-separate .overlay-check input {
+        width: 18px;
+        height: 18px;
     }
     .factor-presets {
         gap: 6px;
