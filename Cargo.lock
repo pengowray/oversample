@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "oversample"
-version = "0.5.497"
+version = "0.5.498"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -3873,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "oversample-desktop"
-version = "0.5.497"
+version = "0.5.498"
 dependencies = [
  "base64 0.22.1",
  "blake3",

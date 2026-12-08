@@ -8,7 +8,7 @@ use wasm_bindgen::JsCast;
 
 use crate::components::debug_panel::DebugPanel;
 use crate::components::file_sidebar::{
-    CallDetectionPanel, ExportPanel, HarmonicsPanel, MetadataPanel, PsdPanel, SelectionPanel,
+    CallDetectionPanel, ExportPanel, MetadataPanel, PsdPanel, SelectionPanel,
     SidebarAnalysisPanel, StereoImagePanel, VoicePanel,
 };
 
@@ -187,7 +187,6 @@ pub fn RightSidebar() -> impl IntoView {
                 RightSidebarTab::StereoImage => view! { <StereoImagePanel /> }.into_any(),
                 RightSidebarTab::Voice => view! { <VoicePanel /> }.into_any(),
                 RightSidebarTab::Analysis => view! { <SidebarAnalysisPanel /> }.into_any(),
-                RightSidebarTab::Harmonics => view! { <HarmonicsPanel /> }.into_any(),
                 RightSidebarTab::CallDetection => view! { <CallDetectionPanel /> }.into_any(),
                 RightSidebarTab::LiveExplorer => view! { <crate::components::live_explorer::LiveExplorerPanel /> }.into_any(),
                 RightSidebarTab::BatBook => view! { <crate::components::species_panel::BatBookPanel /> }.into_any(),

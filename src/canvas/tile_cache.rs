@@ -2074,7 +2074,7 @@ pub fn schedule_flow_tile(
 
         let rendered = match algo {
             FlowAlgo::Phase | FlowAlgo::PhaseCoherence => {
-                use crate::dsp::harmonics;
+                use crate::dsp::phase_tiles;
 
                 let sample_start = col_start * config_hop;
                 let extra = if algo == FlowAlgo::PhaseCoherence {
@@ -2127,11 +2127,11 @@ pub fn schedule_flow_tile(
                 }
 
                 if algo == FlowAlgo::Phase {
-                    harmonics::compute_tile_phase_angle_data(
+                    phase_tiles::compute_tile_phase_angle_data(
                         samples, TILE_COLS, actual_fft, config_hop,
                     )
                 } else {
-                    harmonics::compute_tile_phase_data(samples, TILE_COLS, actual_fft, config_hop)
+                    phase_tiles::compute_tile_phase_data(samples, TILE_COLS, actual_fft, config_hop)
                 }
             }
             // "Dual FFT" for the algorithms that use magnitudes only. The

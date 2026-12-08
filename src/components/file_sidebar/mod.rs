@@ -9,7 +9,6 @@ pub(crate) use project_panel::{
 };
 pub mod analysis;
 pub mod call_detection_panel;
-pub mod harmonics;
 mod loading;
 pub mod metadata_panel;
 mod open_files;
@@ -35,7 +34,6 @@ pub(crate) use analysis::AnalysisPanel as SidebarAnalysisPanel;
 pub(crate) use call_detection_panel::CallDetectionPanel;
 pub(crate) use export_section::ExportPanel;
 use files_panel::FilesPanel;
-pub(crate) use harmonics::HarmonicsPanel;
 pub(crate) use loading::{
     fetch_bytes, fetch_demo_index, fetch_text, load_named_bytes, load_named_bytes_id,
     load_native_file, load_native_wav, load_single_demo, read_and_load_file, read_file_bytes,
