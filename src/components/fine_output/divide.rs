@@ -27,7 +27,7 @@ enum Anchor {
 /// setting's nearest factor in that range. A whole number from 2 to 32 for ZC.
 fn usable_factor(raw: f64, mode: PlaybackMode, snap: OutputSnap) -> f64 {
     if mode == PlaybackMode::ZeroCrossing {
-        return raw.round().clamp(2.0, 32.0);
+        return crate::factor::zc_division(raw);
     }
     let max = if mode == PlaybackMode::TimeExpansion {
         crate::audio::streaming_playback::TE_MAX_FACTOR
@@ -252,7 +252,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
     };
     const FACTOR_SNAPS: &[(OutputSnap, &str)] = &[
         (OutputSnap::Free, "Free"),
-        (OutputSnap::Standard, "Standard factors"),
+        (OutputSnap::Standard, "Standard"),
         (OutputSnap::EqualChroma, "Powers of 2"),
     ];
 
@@ -272,7 +272,6 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
                             >"Factor and offset"</button>
                         </div>
                     })}
-                    <span class="fine-out-gap"></span>
                     {snap_select(state, FACTOR_SNAPS)}
                 </div>
             })}

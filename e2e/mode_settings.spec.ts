@@ -162,3 +162,65 @@ test("Enter in a typed field sets it, and Escape leaves it as it was", async ({ 
   await page.keyboard.press("Escape");
   await expect(page.locator(".mode-settings")).toHaveCount(0);
 });
+
+test("the sliders and the typed fields of a mode line up", async ({ page }) => {
+  await openTone(page, 40_000, "HET");
+  const columns = () =>
+    page.locator(".mode-settings").evaluate((el) =>
+      ['input[type="range"]', ".typed-number", ".auto-toggle"].map((part) => {
+        const boxes = [...el.querySelectorAll(part)].map((e) => e.getBoundingClientRect());
+        return [...new Set(boxes.map((b) => `${Math.round(b.left)}-${Math.round(b.right)}`))];
+      }),
+    );
+  const one = async (mode: string, autos = 1) => {
+    const [sliders, fields, auto] = await columns();
+    expect(sliders, `${mode} sliders`).toHaveLength(1);
+    expect(fields, `${mode} fields`).toHaveLength(1);
+    expect(auto, `${mode} Auto`).toHaveLength(autos);
+  };
+  await openSettings(page, "HET");
+  await page.getByRole("button", { name: "Comb", exact: true }).click();
+  await page.getByRole("checkbox", { name: "By pitch" }).click();
+  await one("HET comb");
+  await page.locator(".het-carriers").getByRole("button", { name: "3", exact: true }).click();
+  await one("HET with 3 carriers");
+  await openSettings(page, "TE");
+  await one("TE");
+  await openSettings(page, "PS");
+  await one("PS");
+  await openSettings(page, "ZC");
+  await one("ZC", 0);
+});
+
+for (const [width, height] of [[1440, 900], [375, 812]]) {
+  test(`long numbers fit in the typed fields, ${width} px wide`, async ({ page }) => {
+    await openTone(page, 40_000, "HET");
+    await openSettings(page, "HET");
+    await page.locator(".het-carriers").getByRole("button", { name: "3", exact: true }).click();
+    await page.setViewportSize({ width, height });
+    for (const [id, text] of [
+      ["het-carrier", "62.25"],
+      ["het-cutoff", "12.25"],
+      ["after-pitch", "0.0312"],
+    ]) {
+      const field = page.locator(`#${id}`);
+      await field.evaluate((el, text) => ((el as HTMLInputElement).value = text), text);
+      const [needs, has] = await field.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      expect(needs, `${id} "${text}"`).toBeLessThanOrEqual(has);
+    }
+  });
+}
+
+test("ZC: the division can be typed, as a whole number from 2 to 32", async ({ page }) => {
+  await openTone(page, 40_000, "ZC");
+  await openSettings(page, "ZC");
+  const field = page.locator("#zc-division");
+  for (const [typed, used] of [["20", "20"], ["7.4", "7"], ["100", "32"], ["1", "2"], ["fast", "2"]]) {
+    await field.fill(typed);
+    await field.press("Enter");
+    await expect(field).toHaveValue(used);
+  }
+  await field.fill("10");
+  await field.press("Enter");
+  await near(page, 4_000);
+});

@@ -32,7 +32,7 @@ pub(crate) fn KhzRow<F>(
     /// Id of the typed field, which the label belongs to.
     id: &'static str,
     #[prop(into)] label: Signal<&'static str>,
-    /// Shown before the typed field: "±" for a distance either way.
+    /// Shown before the number: "±" for a distance either way.
     #[prop(optional)]
     sign: &'static str,
     /// What the setting does, in the tooltips.
@@ -97,11 +97,10 @@ where
                 on:input=on_slide
                 on:dblclick=move |_| if let Some(reset) = reset { reset.run(()) }
             />
-            {(!sign.is_empty()).then(|| view! {
-                <span class="typed-sign" aria-hidden="true">{sign}</span>
-            })}
-            <TypedNumber id=id title=title text=Signal::derive(move || khz_text(value.get())) set=on_type />
-            <span class="khz-row-unit">"kHz"</span>
+            <TypedNumber id=id title=title sign=sign unit="kHz"
+                text=Signal::derive(move || khz_text(value.get()))
+                set=on_type
+            />
             {children.map(|c| c())}
         </div>
     }

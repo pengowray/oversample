@@ -185,7 +185,6 @@ pub(super) fn HetDiagram() -> impl IntoView {
     view! {
         <div class="fine-out-body">
             <div class="fine-out-row">
-                <span class="fine-out-gap"></span>
                 {snap_select(state, CARRIER_SNAPS)}
             </div>
             <div class="fine-out-diagram" node_ref=wrap>

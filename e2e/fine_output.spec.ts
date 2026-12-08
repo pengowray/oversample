@@ -205,11 +205,10 @@ test("TE and ZC: the handle changes the factor", async ({ page }) => {
   await page.keyboard.press("Escape");
 
   await openSection(page, "ZC");
-  const division = page.locator(".layer-panel .layer-panel-slider-row span").first();
-  const zcBefore = await division.textContent();
+  await expect(factorField(page)).toHaveValue("8");
   await (await dragHandle(page, 0, 40)).release();
-  await expect(division).not.toHaveText(zcBefore!);
-  await expect(division).toHaveText(/^÷\d+$/);
+  await expect(factorField(page)).not.toHaveValue("8");
+  await expect(factorField(page)).toHaveValue(/^\d+$/);
 });
 
 test("under XForm, the old picture stays up until the redrawn one arrives", async ({ page }) => {

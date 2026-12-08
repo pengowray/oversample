@@ -166,7 +166,8 @@ test("ZC: Reset returns the division to 8", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "ZC");
   await expect(footer(page, "Reset")).toBeDisabled();
-  await page.locator(".layer-panel .layer-panel-slider-row input[type=range]").first().fill("20");
+  await factorField(page).fill("20");
+  await factorField(page).press("Enter");
   await expect(page.locator(".fine-out-factor")).toHaveText("÷20");
   await footer(page, "Reset").click();
   await expect(page.locator(".fine-out-factor")).toHaveText("÷8");

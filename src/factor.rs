@@ -29,6 +29,11 @@ pub(crate) fn stored(shown: f64) -> Option<f64> {
     }
 }
 
+/// The division nearest to `shown` that ZC can use: a whole number from 2 to 32.
+pub(crate) fn zc_division(shown: f64) -> f64 {
+    shown.round().clamp(2.0, 32.0)
+}
+
 /// A number from 1 up to two decimals, and one below 1 to three significant
 /// digits, without trailing zeros: "10", "7.5", "0.125", "0.0312".
 pub(crate) fn number(value: f64) -> String {

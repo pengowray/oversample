@@ -8,6 +8,12 @@ use leptos::prelude::*;
 pub(crate) fn TypedNumber<F>(
     id: &'static str,
     #[prop(into)] title: Signal<&'static str>,
+    /// Shown in the field before the number: "×", "÷" or "±".
+    #[prop(optional)]
+    sign: &'static str,
+    /// Shown in the field after the number: "kHz".
+    #[prop(optional)]
+    unit: &'static str,
     /// The setting, as the field shows it.
     #[prop(into)]
     text: Signal<String>,
@@ -38,17 +44,26 @@ where
         }
     };
     view! {
-        <input type="text" id=id class="factor-input"
-            node_ref=input
-            title=title
-            inputmode="decimal"
-            prop:value=text
-            on:change=move |ev: web_sys::Event| {
-                set(&event_target_value(&ev));
-                show_setting();
-            }
-            on:keydown=on_key
-            on:focus=move |_| if let Some(el) = input.get_untracked() { el.select() }
-        />
+        <span class="typed-number"
+            class:has-sign=!sign.is_empty()
+            class:has-unit=!unit.is_empty()
+        >
+            <input type="text" id=id class="factor-input"
+                node_ref=input
+                title=title
+                inputmode="decimal"
+                prop:value=text
+                on:change=move |ev: web_sys::Event| {
+                    set(&event_target_value(&ev));
+                    show_setting();
+                }
+                on:keydown=on_key
+                on:focus=move |_| if let Some(el) = input.get_untracked() { el.select() }
+            />
+            {(!sign.is_empty()).then(|| view! {
+                <span class="typed-number-sign" aria-hidden="true">{sign}</span>
+            })}
+            {(!unit.is_empty()).then(|| view! { <span class="typed-number-unit">{unit}</span> })}
+        </span>
     }
 }

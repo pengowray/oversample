@@ -6967,18 +6967,44 @@ a.open-link-btn {
     cursor: pointer;
 }
 
-/* "kHz" after a typed field (khz_row.rs). */
-.layer-panel-slider-row .khz-row-unit {
+/* A typed field (typed_number.rs) with the sign "×", "÷" or "±" and the unit
+   "kHz" inside its box, so that all the fields have one width. The sign and
+   the unit let clicks through to the field. */
+.layer-panel-slider-row .typed-number {
+    position: relative;
+    display: block;
     min-width: 0;
-    flex-shrink: 0;
 }
-/* "×", "÷" or "±" before a typed field (factor_row.rs, khz_row.rs). */
-.layer-panel-slider-row .typed-sign {
+.typed-number .factor-input {
+    box-sizing: border-box;
+    width: 100%;
     min-width: 0;
-    flex-shrink: 0;
-    margin-right: -3px;
-    font-size: 14px;
-    color: #bbb;
+    height: 24px;
+    padding: 0 6px;
+}
+.typed-number.has-sign .factor-input {
+    padding-left: 15px;
+}
+.typed-number.has-unit .factor-input {
+    padding-right: 27px;
+}
+.typed-number .typed-number-sign,
+.typed-number .typed-number-unit {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    pointer-events: none;
+    color: #999;
+}
+.typed-number .typed-number-sign {
+    left: 6px;
+    font-size: 13px;
+}
+.typed-number .typed-number-unit {
+    right: 6px;
 }
 
 /* The settings popup of the HET, TE, PS and ZC buttons (mode_settings.rs). One
@@ -6987,11 +7013,28 @@ a.open-link-btn {
 .mode-settings {
     width: min(344px, calc(100vw - 32px));
 }
+/* Label, slider, typed field, Auto. The columns are the same in every row, so
+   that the sliders and fields line up. */
+.mode-settings .layer-panel-slider-row {
+    display: grid;
+    /* As wide as "Separate bands" and "±12.25 kHz". */
+    grid-template-columns: 84px minmax(0, 1fr) 74px 38px;
+    column-gap: 8px;
+}
+/* ZC has no Auto. */
+.mode-settings:not(:has(.auto-toggle)) .layer-panel-slider-row {
+    grid-template-columns: 84px minmax(0, 1fr) 74px;
+}
 .mode-settings .layer-panel-slider-row label {
-    flex: 0 0 84px; /* "Separate bands" */
+    min-width: 0;
 }
 .mode-settings .layer-panel-slider-row input[type="range"] {
-    width: 0;
+    width: 100%;
+}
+.mode-settings .layer-panel-slider-row .auto-toggle {
+    grid-column: 4;
+    padding: 0;
+    margin-left: 0;
 }
 
 /* The mode's name and its Reset button (mode_reset.rs). */
@@ -7099,21 +7142,19 @@ a.open-link-btn {
 
 /* Carriers 1 to 5 and Comb, in the HET panel. */
 .het-carriers {
+    grid-column: 2 / 4;
     display: flex;
-    flex: 1;
     gap: 4px;
 }
 /* Two checkboxes, as both can be on. They are below each other on a phone,
    where they don't fit on one line. */
 .het-separate {
+    grid-column: 2 / -1;
     display: flex;
-    flex: 1;
     flex-wrap: wrap;
     column-gap: 14px;
 }
 .mode-settings .het-separate .overlay-check {
-    flex: none;
-    min-width: 0;
     min-height: 24px;
     color: #c8c8c8;
 }
@@ -11064,7 +11105,6 @@ button.canvas-overflow-action-btn.disabled {
     font-size: 11px;
     color: #aaa;
 }
-.fine-out-gap { flex: 1; }
 .fine-out-seg {
     display: inline-flex;
     flex-shrink: 0;
@@ -11084,19 +11124,24 @@ button.canvas-overflow-action-btn.disabled {
 .fine-out-seg button.sel { color: #0cf; background: rgba(0, 200, 255, 0.15); }
 .fine-out-seg button:focus-visible { outline: 1px solid rgba(0, 200, 255, 0.6); outline-offset: -1px; }
 .fine-out-snap {
+    margin-left: auto;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     color: #808080;
 }
+/* background-color, as `background` would remove the arrow, which
+   `select:not([multiple])` draws as a background picture. As wide as the space
+   beside "Factor only" and "Factor and offset" in PS. */
 .fine-out-snap select {
     font: inherit;
     color: #ddd;
-    background: #1c1c1c;
+    background-color: #1c1c1c;
     border: 1px solid #444;
     border-radius: 3px;
-    padding: 2px 4px;
-    width: 86px;
+    background-position-x: right 5px;
+    padding: 2px 17px 2px 5px;
+    width: 88px;
     min-height: 24px;
 }
 /* "Play test tones" and "Reset" under the diagram: grey boxes, as buttons
@@ -13327,8 +13372,12 @@ body.hfr-nudge-on .hfr-switch {
         font-size: 13px;
         min-width: 70px;
     }
-    .mode-settings .layer-panel-slider-row label {
-        flex-basis: 100px;
+    .mode-settings .layer-panel-slider-row {
+        grid-template-columns: 98px minmax(0, 1fr) 86px 46px;
+        column-gap: 6px;
+    }
+    .mode-settings:not(:has(.auto-toggle)) .layer-panel-slider-row {
+        grid-template-columns: 98px minmax(0, 1fr) 86px;
     }
     .layer-panel-slider-row span {
         font-size: 13px;
@@ -13350,12 +13399,9 @@ body.hfr-nudge-on .hfr-switch {
     }
     /* The Carriers buttons and Auto don't fit beside the label on a phone, so
        the buttons have their own line below. */
-    .het-carriers-row {
-        flex-wrap: wrap;
-    }
     .het-carriers {
-        order: 1;
-        flex-basis: 100%;
+        grid-column: 1 / -1;
+        grid-row: 2;
         gap: 6px;
         margin-bottom: 6px;
     }
@@ -13364,9 +13410,6 @@ body.hfr-nudge-on .hfr-switch {
     }
     .het-carriers .factor-preset:last-child {
         flex-grow: 1.4;
-    }
-    .het-carriers-row .auto-toggle {
-        margin-left: 0;
     }
     .mode-settings .het-separate .overlay-check {
         min-height: 40px;
@@ -13393,6 +13436,21 @@ body.hfr-nudge-on .hfr-switch {
         box-sizing: border-box;
         width: 48px;
         min-width: 48px;
+    }
+    .typed-number .factor-input {
+        width: 100%;
+        min-width: 0;
+        height: 40px;
+        padding: 0 6px;
+    }
+    .typed-number.has-sign .factor-input {
+        padding-left: 16px;
+    }
+    .typed-number.has-unit .factor-input {
+        padding-right: 32px;
+    }
+    .typed-number .typed-number-sign {
+        font-size: 16px;
     }
     /* "Fine output adjustment": its heading, buttons and Snap list. */
     .fine-out-head {

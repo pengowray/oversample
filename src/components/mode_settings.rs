@@ -25,6 +25,8 @@ const TE_FACTOR_TITLE: &str =
     "How many times slower the recording plays. Below 1 is faster: 0.5 plays twice as fast.";
 const PS_FACTOR_TITLE: &str =
     "What every frequency is divided by. Below 1 raises the pitch: 0.5 doubles every frequency.";
+const ZC_DIVISION_TITLE: &str =
+    "What every frequency is divided by: a whole number from 2 to 32.";
 const AFTER_PITCH_TITLE: &str = "Changes the pitch but not the speed. 2 halves every frequency you hear, 0.5 doubles every frequency.";
 const AFTER_TE_TITLE: &str = "Changes the speed and the pitch together. 2 plays at half speed and halves every frequency you hear.";
 
@@ -167,7 +169,7 @@ fn HetSettings() -> impl IntoView {
     view! {
         // First, so that the buttons stay in place when the rows below come
         // and go.
-        <div class="layer-panel-slider-row het-carriers-row">
+        <div class="layer-panel-slider-row">
             <label title="Carriers: the frequencies the heterodyne is tuned to. More carriers cover more of the HFR band.">"Carriers"</label>
             <div class="het-carriers">
                 {(1u32..=5).map(|n| view! {
@@ -424,21 +426,14 @@ fn PsSettings() -> impl IntoView {
 fn ZcSettings() -> impl IntoView {
     let state = expect_context::<AppState>();
     let t = state.transform;
-    let on_slide = move |ev: web_sys::Event| {
-        if let Ok(factor) = event_target_value(&ev).parse::<f64>() {
-            freeze_spectrogram(&state);
-            t.zc_factor().set(factor);
-        }
-    };
     view! {
-        <div class="layer-panel-slider-row">
-            <label for="zc-division">"Division"</label>
-            <input type="range" id="zc-division" min="2" max="32" step="1"
-                prop:value=move || (t.zc_factor().get() as u32).to_string()
-                on:input=on_slide
-            />
-            <span>{move || format!("\u{00f7}{}", t.zc_factor().get() as u32)}</span>
-        </div>
+        <FactorRow id="zc-division" label="Division" kind=FactorKind::Division title=ZC_DIVISION_TITLE
+            value=Signal::derive(move || t.zc_factor().get())
+            set=move |factor| {
+                freeze_spectrogram(&state);
+                t.zc_factor().set(factor);
+            }
+        />
     }
 }
 
