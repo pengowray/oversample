@@ -6963,8 +6963,12 @@ a.open-link-btn {
     margin-right: 2px;
 }
 
+/* The rows of "Capture format" in the mic menu. */
 .het-text-row {
     cursor: pointer;
+}
+.layer-panel-slider-row.het-text-row label {
+    min-width: 88px; /* "Max sample rate" */
 }
 
 /* A typed field (typed_number.rs) with the sign "×", "÷" or "±" and the unit
@@ -13510,6 +13514,21 @@ body.hfr-nudge-on .hfr-switch {
     text-align: left;
     cursor: pointer;
 }
+/* The lists of the mic menu (bottom_toolbar.rs) look like that button.
+   `select:not([multiple])` adds the arrow and the space for it. */
+.mic-menu-select {
+    min-height: 24px;
+    padding: 2px 5px;
+    background: #333;
+    color: #ccc;
+    border: 1px solid #555;
+    border-radius: 2px;
+    font-family: inherit;
+    font-size: 11px;
+}
+.mic-menu-select:disabled {
+    opacity: 0.6;
+}
 /* Space above "Mono", so it reads as the heading of the rows under it. */
 .channel-menu [role="listbox"] + .layer-panel-title {
     margin-top: 8px;
@@ -13582,6 +13601,11 @@ body.hfr-nudge-on .hfr-switch {
         min-height: 32px;
         padding: 4px 8px;
         align-items: center;
+    }
+    .mic-menu-select {
+        font-size: 13px;
+        min-height: 32px;
+        padding: 4px 8px;
     }
     .channel-opt-source,
     .channel-opt-usb {

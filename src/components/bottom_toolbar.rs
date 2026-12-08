@@ -1026,7 +1026,7 @@ pub fn BottomToolbar() -> impl IntoView {
                                         </div>
                                         <div class="layer-panel-slider-row het-text-row">
                                             <label style="font-size: 11px;">"Max bit depth"</label>
-                                            <select style="font-size: 11px; background: #333; color: #ccc; border: 1px solid #555; padding: 1px 2px;"
+                                            <select class="mic-menu-select"
                                                 on:change=move |ev| {
                                                     if let Ok(val) = leptos::prelude::event_target_value(&ev).parse::<u16>() {
                                                         state.mic.max_bit_depth().set(val);
@@ -1054,7 +1054,7 @@ pub fn BottomToolbar() -> impl IntoView {
                                             } else {
                                                 "Mono averages left and right into one channel. Stereo keeps them separate. A one-channel mic is mono either way. On a 2-channel interface with one mic plugged in, use Mono. The live spectrogram shows left and right averaged."
                                             }>"Channels"</label>
-                                            <select style="font-size: 11px; background: #333; color: #ccc; border: 1px solid #555; padding: 1px 2px;"
+                                            <select class="mic-menu-select"
                                                 on:change=move |ev| {
                                                     let val = leptos::prelude::event_target_value(&ev);
                                                     let mode = ChannelMode::from_key(&val);
@@ -1071,7 +1071,7 @@ pub fn BottomToolbar() -> impl IntoView {
                                         }}
                                         <div class="layer-panel-slider-row het-text-row">
                                             <label style="font-size: 11px;">"Pre-roll buffer"</label>
-                                            <select style="font-size: 11px; background: #333; color: #ccc; border: 1px solid #555; padding: 1px 2px;"
+                                            <select class="mic-menu-select"
                                                 on:change=move |ev| {
                                                     if let Ok(val) = leptos::prelude::event_target_value(&ev).parse::<u32>() {
                                                         state.mic.preroll_buffer_secs().set(val);
@@ -1213,8 +1213,6 @@ fn MaxSampleRateSelect() -> impl IntoView {
             state.mic.max_sample_rate().set(val);
         }
     };
-    let style =
-        "font-size: 11px; background: #333; color: #ccc; border: 1px solid #555; padding: 1px 2px;";
     move || {
         let saved = state.mic.max_sample_rate().get();
         let (rates, shown) = match known_mic_rates(&state) {
@@ -1228,7 +1226,7 @@ fn MaxSampleRateSelect() -> impl IntoView {
                         "This microphone has only one sample rate: {}",
                         crate::format_units::sample_rate_khz(rate)
                     )>
-                        <select style=format!("{style} opacity: 0.6;") disabled=true>
+                        <select class="mic-menu-select" disabled=true>
                             <option value=rate.to_string() selected=true>
                                 {crate::format_units::sample_rate_short(rate)}
                             </option>
@@ -1253,7 +1251,7 @@ fn MaxSampleRateSelect() -> impl IntoView {
             }
         };
         view! {
-            <select style=style on:change=on_change>
+            <select class="mic-menu-select" on:change=on_change>
                 <option value="0" selected=shown == 0>"Auto"</option>
                 {rates
                     .into_iter()
