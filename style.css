@@ -5250,7 +5250,10 @@ a.open-link-btn {
    with the 82 px Bat book control it keeps the View and Hear bars on one
    line at 1440 px with the Files sidebar open (e2e/view_3d.spec.ts). The
    word "Overlays" shows only on phones, where the bar scrolls sideways and
-   there are no tooltips. */
+   there are no tooltips. On desktop it doesn't fit: measured 2026-12-08 at
+   1440 px with the Files sidebar open, the line has 3 px spare and the word
+   needs 50 px (48 px of text and the gap). A count of the overlays that are
+   on (6 px and the gap) doesn't fit either. */
 .overlays-control {
     position: relative;
     display: flex;
@@ -5333,13 +5336,13 @@ a.open-link-btn {
 .overlay-row.on .overlay-row-name {
     color: #6da;
 }
-/* #999 on the panel's #101010 is 6.6:1. */
+/* #999 on the panel's #101010 is 6.6:1. Notes wrap like the names: the
+   call detection note ("7 bat calls, 1 call train, 3 other detections ·
+   In-built bat call detection") is longer than one line of the menu. */
 .overlay-row-note {
     font-size: 11px;
     color: #999;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
 }
 .overlay-row.on .switch-mark {
     background: #3a8;
@@ -10310,7 +10313,29 @@ button.find-fav-toggle:hover {
 
 /* The View bar's Bat book control and its species menu
    (src/components/bat_book_menu.rs). The menu is a .layer-panel (popup.rs
-   places it); the search and the region choices are views inside it. */
+   places it) set to a column that doesn't scroll as a whole; the region
+   choices are a second view inside it. */
+
+/* The menu's content: the search box at the top and the region row at the
+   bottom stay in view, and the lists between them scroll, so the region
+   row is reachable however long the region's list is. */
+.bb-menu {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+.bb-lists {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+.bb-menu > .bb-search,
+.bb-menu > .bb-divider,
+.bb-menu > .bb-row,
+.bb-menu > .bb-menu-nav {
+    flex: 0 0 auto;
+}
 
 /* A species row: common name over scientific name, a muted note at the
    right. 36 px tall at least, for a finger. */

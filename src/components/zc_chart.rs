@@ -1151,6 +1151,9 @@ pub fn ZcDotChart() -> impl IntoView {
             state.interaction.mouse_freq().set(Some(freq));
             state.interaction.mouse_canvas_x().set(px_x);
             let in_label_area = px_x < LABEL_AREA_WIDTH;
+            if in_label_area && !state.interaction.mouse_in_label_area().get_untracked() {
+                crate::components::spectrogram_events::note_label_area(ev.current_target());
+            }
             state.interaction.mouse_in_label_area().set(in_label_area);
             state
                 .interaction

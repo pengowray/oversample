@@ -192,15 +192,21 @@ impl Overlay {
             Overlay::Detections => {
                 let method = state.call_detection.method().get();
                 let name = method_name(method);
-                if method == DetectionMethod::Inbuilt {
-                    let n = state.call_detection.detected().with(|d| d.len());
-                    Some(format!(
-                        "{} \u{00B7} {name}",
-                        count(n, "detection", "detections")
-                    ))
-                } else {
-                    Some(name.to_string())
-                }
+                // The in-built detector's counts in the Call detection
+                // tab's own words, so the two agree: its heading, and the
+                // other detections, which are drawn too.
+                use crate::components::file_sidebar::call_detection_panel as panel;
+                let found = (method == DetectionMethod::Inbuilt)
+                    .then(|| panel::found_summary(state))
+                    .flatten()
+                    .map(|f| match panel::others_summary(state) {
+                        Some(o) => format!("{f}, {o}"),
+                        None => f,
+                    });
+                Some(match found {
+                    Some(f) => format!("{f} \u{00B7} {name}"),
+                    None => name.to_string(),
+                })
             }
             Overlay::LowGain => {
                 let n = crate::classifier::noise_scan::low_gain_boxes(state).len();

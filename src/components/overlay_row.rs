@@ -5,7 +5,7 @@
 //!
 //!   ┌──────────────────────────────────────┐
 //!   │ Call detection results       ◖●   ⚙ │  the switch and its text are one
-//!   │ 12 detections · In-built bat c…     │  button; the gear opens the place
+//!   │ 7 bat calls, 1 call train · In-b…   │  button; the gear opens the place
 //!   └──────────────────────────────────────┘  the overlay's settings are
 
 use crate::components::icons::Icon;

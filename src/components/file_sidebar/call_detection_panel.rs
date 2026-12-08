@@ -71,6 +71,51 @@ fn khz(hz: f32) -> String {
     format!("{:.0}", hz / 1000.0)
 }
 
+/// What the in-built detector found in the current file: all detections,
+/// bat calls and call trains. None while it searches, and when it has no
+/// results for this file. Reactive.
+fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
+    let scanned = state.detected_on();
+    let has_results = state.call_detection.scanning().with(|s| s.is_none())
+        && scanned.is_some()
+        && scanned == state.current_file_id_tracked();
+    if !has_results || state.call_detection.band_hz().get().is_none() {
+        return None;
+    }
+    let (total, bats) = state.call_detection.detected().with(|d| {
+        (
+            d.len(),
+            d.iter().filter(|c| c.kind == CallKind::Bat).count(),
+        )
+    });
+    let trains = state.call_detection.trains().with(|t| t.len());
+    Some((total, bats, trains))
+}
+
+/// The tab's "In this recording" heading: "7 bat calls, 1 call train", or
+/// "Nothing detected". None with no results ([`found_counts`]). Reactive.
+/// The Overlays menu's note shows it too, so the two agree.
+pub fn found_summary(state: AppState) -> Option<String> {
+    let (total, bats, trains) = found_counts(state)?;
+    if total == 0 {
+        return Some("Nothing detected".to_string());
+    }
+    Some(format!(
+        "{}, {}",
+        count(bats, "bat call", "bat calls"),
+        count(trains, "call train", "call trains")
+    ))
+}
+
+/// The tab's line under the heading: "3 other detections", when the
+/// detector found anything other than bat calls. Reactive. The Overlays
+/// menu's note shows it too.
+pub fn others_summary(state: AppState) -> Option<String> {
+    let (total, bats, _) = found_counts(state)?;
+    let others = total - bats;
+    (others > 0).then(|| count(others, "other detection", "other detections"))
+}
+
 /// The undo shortcut on this platform.
 pub(super) fn undo_keys() -> &'static str {
     let is_mac = web_sys::window()
@@ -177,16 +222,13 @@ fn drop_search(state: AppState, file_id: u64) {
 fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanParams) {
     let key = (channels, search_key(&params));
     let file = state.library.files().with_untracked(|files| {
-        files
-            .iter()
-            .find(|f| f.id == channels.file)
-            .map(|f| {
-                (
-                    f.audio.source.clone(),
-                    f.audio.sample_rate,
-                    f.audio.metadata.pcm_bits().is_none(),
-                )
-            })
+        files.iter().find(|f| f.id == channels.file).map(|f| {
+            (
+                f.audio.source.clone(),
+                f.audio.sample_rate,
+                f.audio.metadata.pcm_bits().is_none(),
+            )
+        })
     });
     let Some((source, rate, lossy)) = file else {
         return;
@@ -665,22 +707,7 @@ fn InbuiltDetection() -> impl IntoView {
     };
 
     // The heading's right side: what was found.
-    let head_fact = move || {
-        if !has_results.get() || state.call_detection.band_hz().get().is_none() {
-            return String::new();
-        }
-        if total_count.get() == 0 {
-            return "Nothing detected".to_string();
-        }
-        format!(
-            "{}, {}",
-            count(bat_count.get(), "bat call", "bat calls"),
-            state
-                .call_detection
-                .trains()
-                .with(|t| count(t.len(), "call train", "call trains"))
-        )
-    };
+    let head_fact = move || found_summary(state).unwrap_or_default();
     let notes = move || {
         if !has_results.get() {
             return None;
@@ -698,11 +725,10 @@ fn InbuiltDetection() -> impl IntoView {
                 .into_any(),
             );
         }
-        let others = total - bat_count.get();
-        (others > 0).then(|| {
+        others_summary(state).map(|others| {
             view! {
                 <div class="cd-notes">
-                    <div class="detection-status-note">{count(others, "other detection", "other detections")}</div>
+                    <div class="detection-status-note">{others}</div>
                 </div>
             }
             .into_any()

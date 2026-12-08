@@ -95,6 +95,57 @@ function span(v: string | null): [number, number] | null {
   return [a, b];
 }
 
+/** The main view's scale, CSS px per second. */
+async function pxPerSecond(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const s = (window as any).__oversample_test();
+    return s.zoom / s.timeRes;
+  });
+}
+
+/** One Ctrl+wheel step over the middle of the spectrogram: zooms time by 10%. */
+async function ctrlWheel(page: Page, zoomIn: boolean) {
+  await page.evaluate((dy) => {
+    const c = document.querySelector(".main-view .chart-stage > canvas")!;
+    const r = c.getBoundingClientRect();
+    c.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY: dy,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+      }),
+    );
+  }, zoomIn ? -100 : 100);
+}
+
+/** Zooms in or out in Ctrl+wheel steps until the view is about `pps` px per second. */
+async function zoomTo(page: Page, pps: number) {
+  for (let i = 0; i < 200; i++) {
+    const now = await pxPerSecond(page);
+    if (Math.abs(Math.log(now / pps)) < Math.log(1.1) / 2) return;
+    await ctrlWheel(page, now < pps);
+  }
+}
+
+/** Myotis myotis' search call, ms (call_sketches.json). */
+const CALL_MS = 6;
+/** Narrowest lane, and the space either side of the drawn call, CSS px. */
+const LANE_MIN = 48;
+const PAD = 12;
+
+/** The lane's width, and what it should be at the view's scale now. */
+async function laneWidths(page: Page) {
+  const lane = (await page.locator(".species-lane").boundingBox())!;
+  const canvas = (await page.locator(".spectrogram-container .chart-stage > canvas").first().boundingBox())!;
+  const pps = await pxPerSecond(page);
+  const cap = Math.floor(((lane.width + canvas.width) * 0.25) / 8) * 8;
+  const needed = Math.ceil(((CALL_MS / 1000) * pps + 2 * PAD) / 8) * 8;
+  return { width: lane.width, expected: Math.max(LANE_MIN, Math.min(needed, cap)), canvasX: canvas.x };
+}
+
 test.describe("Bat book on a desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -119,7 +170,7 @@ test.describe("Bat book on a desktop", () => {
     expect(canvas.x).toBeCloseTo(laneBox.x + laneBox.width, 0);
     // The time axis lines up with the spectrogram, not with the lane.
     expect(time.x).toBeCloseTo(canvas.x, 0);
-    expect(laneBox.width).toBeGreaterThanOrEqual(44);
+    expect(laneBox.width).toBeGreaterThanOrEqual(LANE_MIN);
     expect(laneBox.width).toBeLessThanOrEqual((laneBox.width + canvas.width) * 0.25 + 1);
 
     // The name is never on the drawn calls.
@@ -183,39 +234,78 @@ test.describe("Bat book on a desktop", () => {
     await expect(page.locator(".bb-menu")).toHaveCount(0);
   });
 
-  test("species found in the search are added to Chosen species and kept", async ({ page }) => {
+  test("the search box at the top of the menu finds any species and adds it to Chosen species", async ({
+    page,
+  }) => {
     await openGreaterMyotis(page);
     await switchValue(page).click();
-    await menu(page).locator(".bb-row", { hasText: "Choose species to list" }).click();
     const search = page.locator(".bb-search");
+    // On a desktop the box has the focus as the menu opens.
     await expect(search).toBeFocused();
+    await expect(menu(page).locator(".bb-heading").first()).toHaveText("Species in this audio");
+
     // Typing "b" in the search box doesn't toggle the Bat book (the B key).
     const on = await switchTop(page).getAttribute("aria-checked");
-    await search.fill("");
     await search.pressSequentially("hoary b");
     expect(await switchTop(page).getAttribute("aria-checked")).toBe(on);
-    await page.locator(".bb-row", { hasText: "Hoary Bat" }).first().click();
+    // The matches take the lists' place.
+    await expect(menu(page).locator(".bb-heading")).toHaveCount(0);
+    await expect(menu(page).locator(".bb-row", { hasText: "Hoary Bat" }).first()).toBeVisible();
+
+    // Escape clears the text first and brings the lists back; the next
+    // Escape closes the menu.
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(menu(page).locator(".bb-heading").first()).toHaveText("Species in this audio");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".bb-menu")).toHaveCount(0);
+
+    // Picking a match chooses it and adds it to Chosen species.
+    await switchValue(page).click();
+    await page.locator(".bb-search").fill("hoary");
+    await menu(page).locator(".bb-row", { hasText: "Hoary Bat" }).first().click();
+    await expect(page.locator(".bb-menu")).toHaveCount(0);
     await expect(switchValue(page)).toContainText("Hoary Bat");
     expect(await page.evaluate(() => localStorage.getItem("oversample_bat_book_chosen"))).toBe(
       "aeorestes_cinereus",
     );
+    await switchValue(page).click();
+    await expect(menu(page).locator(".bb-heading", { hasText: "Chosen species" })).toBeVisible();
+    await expect(menu(page).locator(".bb-row-wrap", { hasText: "Hoary Bat" })).toBeVisible();
 
-    // The list is read back after a reload.
+    // The arrow keys move between the box and the rows, and Enter picks a row.
+    await expect(page.locator(".bb-search")).toBeFocused();
+    const rows = menu(page).locator("button.bb-row");
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await expect(page.locator(".bb-search")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".bb-menu")).toHaveCount(0);
+    await expect(switchValue(page)).toContainText("Greater Mouse-eared Bat");
+
+    // Enter in the box picks the first match.
+    await switchValue(page).click();
+    await page.keyboard.type("serotine");
+    await page.keyboard.press("Enter");
+    await expect(switchValue(page)).toContainText("Serotine");
+
+    // The Chosen species list is read back after a reload.
     await page.reload();
     await expect(switchValue(page)).toBeVisible({ timeout: 30_000 });
     await switchValue(page).click();
     await expect(menu(page).locator(".bb-heading", { hasText: "Chosen species" })).toBeVisible();
     const row = menu(page).locator(".bb-row-wrap", { hasText: "Hoary Bat" });
     await row.locator(".bb-row-remove").click();
-    await expect(menu(page).locator(".bb-heading", { hasText: "Chosen species" })).toHaveCount(0);
+    await expect(menu(page).locator(".bb-row-wrap", { hasText: "Hoary Bat" })).toHaveCount(0);
 
     // A search with no match says so.
-    await menu(page).locator(".bb-row", { hasText: "Choose species to list" }).click();
     await page.locator(".bb-search").fill("zzzz");
     await expect(page.locator(".bb-empty")).toHaveText("No species match “zzzz”");
-    // Escape in the search box closes the menu.
-    await page.keyboard.press("Escape");
-    await expect(page.locator(".bb-menu")).toHaveCount(0);
   });
 
   test("with no recording open the control still chooses a species and shows its text", async ({
@@ -224,10 +314,108 @@ test.describe("Bat book on a desktop", () => {
     await page.goto("/");
     await expect(page.locator(".bat-book-switch")).toBeVisible({ timeout: 30_000 });
     await switchValue(page).click();
-    await menu(page).locator(".bb-row", { hasText: "Choose species to list" }).click();
     await page.locator(".bb-search").fill("myotis myotis");
     await page.locator(".bb-row", { hasText: "Greater Mouse-eared Bat" }).first().click();
     await expect(page.locator(".bat-book-panel .species-name")).toHaveText("Greater Mouse-eared Bat");
+  });
+
+  test("with a long list the region row stays in view and the lists scroll", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".bat-book-switch")).toBeVisible({ timeout: 30_000 });
+    await switchValue(page).click();
+    await menu(page).locator(".bb-row.bb-action", { hasText: "Region:" }).click();
+    await page.locator(".bat-book-region-opt", { hasText: "South America" }).first().click();
+    const m = menu(page);
+    await expect(m.locator(".bb-heading", { hasText: "Common bats in South America" })).toBeVisible();
+    await m.locator(".bb-more").click();
+    const lists = m.locator(".bb-lists");
+    expect(await lists.evaluate((el) => el.scrollHeight > el.clientHeight + 100)).toBe(true);
+    // The search box and the region row are inside the menu and on top.
+    for (const sel of [".bb-search", ".bb-row.bb-action"]) {
+      const onTop = await m.locator(sel).last().evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.bottom <= window.innerHeight && !!hit && el.contains(hit);
+      });
+      expect(onTop, sel).toBe(true);
+    }
+    await m.locator(".bb-row.bb-action", { hasText: "Region: South America" }).click();
+    await expect(page.locator(".bat-book-region-opt").first()).toBeVisible();
+  });
+
+  test("the lane is 48 px wide until one call needs more, at four zoom levels", async ({ page }) => {
+    await openGreaterMyotis(page);
+    await switchTop(page).click();
+    const lane = page.locator(".species-lane");
+    await expect(lane).toBeVisible();
+    const canvasW = (await page.locator(".spectrogram-container .chart-stage > canvas").first().boundingBox())!.width;
+
+    // The whole file (3 s) in view, as it opens.
+    await expect.poll(async () => (await laneWidths(page)).width).toBe(LANE_MIN);
+    // Zoomed all the way out.
+    for (let i = 0; i < 60; i++) await ctrlWheel(page, false);
+    await expect.poll(async () => (await laneWidths(page)).width).toBe(LANE_MIN);
+    // Half a second in view.
+    await zoomTo(page, canvasW / 0.5);
+    await expect.poll(async () => (await laneWidths(page)).width).toBe(LANE_MIN);
+    // One call fills a quarter of the view: the lane grows with the call, up
+    // to a quarter of the width.
+    await zoomTo(page, canvasW / 4 / (CALL_MS / 1000));
+    await expect
+      .poll(async () => {
+        const w = await laneWidths(page);
+        return w.width - w.expected;
+      })
+      .toBe(0);
+    expect((await laneWidths(page)).width).toBeGreaterThan(LANE_MIN);
+
+    // The name stays off the drawn call.
+    const band = span(await lane.getAttribute("data-band"));
+    const label = span(await lane.getAttribute("data-label"));
+    if (label && band) {
+      expect(label[1] <= band[0] || label[0] >= band[1], `${label} clear of ${band}`).toBe(true);
+    }
+  });
+
+  test("the lane keeps its width during a wheel zoom and changes once it stops", async ({ page }) => {
+    await openGreaterMyotis(page);
+    await switchTop(page).click();
+    await expect(page.locator(".species-lane")).toBeVisible();
+    const canvasW = (await page.locator(".spectrogram-container .chart-stage > canvas").first().boundingBox())!.width;
+    await zoomTo(page, canvasW / 0.5);
+    await expect.poll(async () => (await laneWidths(page)).width).toBe(LANE_MIN);
+    const before = await laneWidths(page);
+
+    // 25 steps, 50 ms apart: about 11 times closer, where one call needs
+    // more than 48 px. Neither the lane nor the spectrogram's left edge moves
+    // until the zoom has been still for 250 ms.
+    for (let i = 0; i < 25; i++) {
+      await ctrlWheel(page, true);
+      await page.waitForTimeout(50);
+      const now = await laneWidths(page);
+      expect(now.width, `step ${i}`).toBe(LANE_MIN);
+      expect(now.canvasX, `step ${i}`).toBe(before.canvasX);
+    }
+    await page.waitForTimeout(100);
+    expect((await laneWidths(page)).width).toBe(LANE_MIN);
+    await expect
+      .poll(async () => {
+        const w = await laneWidths(page);
+        return w.width > LANE_MIN && w.width === w.expected;
+      })
+      .toBe(true);
+  });
+
+  test("the View bar stays clickable while the pointer rests on the spectrogram's left edge", async ({
+    page,
+  }) => {
+    await openGreaterMyotis(page);
+    const canvas = (await page.locator(".spectrogram-container .chart-stage > canvas").first().boundingBox())!;
+    // The frequency label strip at the spectrogram's left edge.
+    await page.mouse.move(canvas.x + 10, canvas.y + canvas.height / 2);
+    const before = await switchTop(page).getAttribute("aria-checked");
+    await switchTop(page).click({ timeout: 5_000 });
+    await expect(switchTop(page)).not.toHaveAttribute("aria-checked", before!);
   });
 });
 
@@ -286,5 +474,35 @@ test.describe("Bat book on a phone", () => {
     // The View bar's switch brings it back.
     await switchTop(page).tap();
     await expect(float).toBeVisible();
+  });
+
+  test("the floating drawing has one call", async ({ page }) => {
+    await openGreaterMyotis(page);
+    await switchTop(page).tap();
+    const float = page.locator(".species-float");
+    await expect(float).toBeVisible();
+    // One 6 ms call and 12 px either side, at least 36 px.
+    const pps = await pxPerSecond(page);
+    const expected = Math.max(36, (CALL_MS / 1000) * pps + 2 * PAD);
+    expect((await float.boundingBox())!.width).toBeCloseTo(expected, 0);
+  });
+
+  test("the species menu opens without the on-screen keyboard and fits the screen", async ({ page }) => {
+    await openGreaterMyotis(page);
+    await switchValue(page).tap();
+    const m = menu(page);
+    await expect(m).toBeVisible();
+    await page.waitForTimeout(300);
+    // The search box doesn't take the focus on a touch screen.
+    await expect(page.locator(".bb-search")).not.toBeFocused();
+    const box = (await page.locator(".layer-panel:has(.bb-menu)").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(box.y + box.height).toBeLessThanOrEqual(812);
+    // Typing still searches.
+    await page.locator(".bb-search").tap();
+    await page.keyboard.type("noctule");
+    await expect(m.locator(".bb-heading")).toHaveCount(0);
+    await expect(m.locator(".bb-row", { hasText: "Noctule" }).first()).toBeVisible();
   });
 });

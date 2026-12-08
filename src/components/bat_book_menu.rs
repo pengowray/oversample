@@ -6,11 +6,13 @@
 //!   │ ! Greater Mouse-ea… ▾ │  the chosen species; opens the species menu
 //!   └───────────────────────┘
 //!
-//! The menu lists the species in this audio (from its metadata, and from
+//! The menu has a search box over every species in the bat book at the top.
+//! Under it are the species in this audio (from its metadata, and from
 //! classifier scans of it), the region's common bats (all of the region's
-//! bats where the data doesn't mark which are common), the species the user
-//! added from the search ("Chosen species"), and the region. The search and
-//! the region choices are views inside the same menu.
+//! bats where the data doesn't mark which are common) and the species the
+//! user picked from the search ("Chosen species"); while the box has text,
+//! the species that match it instead. The region row is at the bottom, and
+//! the region choices are a second view inside the same menu.
 //!
 //! Also here: `BatBookEffects`, which picks the region from the open
 //! recording and selects the recording's species once per file.
@@ -102,27 +104,29 @@ pub fn BatBookEffects() -> impl IntoView {
     });
 
     // Select the recording's species once per file, while the Bat book is
-    // on. Tracks (file_index, species_id) so it happens once per file.
-    let auto_selected_for: RwSignal<Option<(usize, String)>> = RwSignal::new(None);
+    // on. Tracks (file id, species_id) so it happens once per file, as
+    // `picked_for_file` does: a file's index changes when an earlier file is
+    // closed.
+    let auto_selected_for: RwSignal<Option<(u64, String)>> = RwSignal::new(None);
     Effect::new(move |_| {
         let is_open = state.bat_book.open().get();
         let resolved = state.bat_book.auto_resolved().get();
-        let file_idx = state.library.current_index().get();
+        let file_id = state.current_file_id_tracked();
 
-        let Some(idx) = file_idx else { return };
+        let Some(id) = file_id else { return };
         let Some(ref res) = resolved else { return };
         let Some(ref species_id) = res.matched_species_id else {
             return;
         };
         // `auto_resolved` is set only in Auto mode or when the region comes
         // from the recording's place.
-        if !is_open || state.bat_book.picked_for_file().get_untracked() == state.current_file_id() {
+        if !is_open || state.bat_book.picked_for_file().get_untracked() == Some(id) {
             return;
         }
-        if auto_selected_for.get_untracked() == Some((idx, species_id.clone())) {
+        if auto_selected_for.get_untracked() == Some((id, species_id.clone())) {
             return;
         }
-        auto_selected_for.set(Some((idx, species_id.clone())));
+        auto_selected_for.set(Some((id, species_id.clone())));
 
         state.bat_book.selected_ids().set(vec![species_id.clone()]);
         state
@@ -355,7 +359,9 @@ pub fn BatBookButton() -> impl IntoView {
                     "Choose species or region".to_string()
                 }
             })
-            panel_style="width: min(320px, calc(100vw - 16px));"
+            // A column that doesn't scroll as a whole: the lists scroll
+            // between the search box and the region row (.bb-lists).
+            panel_style="width: min(320px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden;"
         >
             <SpeciesMenu/>
         </SwitchButton>
@@ -366,7 +372,6 @@ pub fn BatBookButton() -> impl IntoView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum MenuView {
     Main,
-    Search,
     Region,
 }
 
@@ -451,22 +456,198 @@ fn SpeciesMenu() -> impl IntoView {
     move || {
         match menu_view.get() {
         MenuView::Main => view! { <MainList menu_view=menu_view pick=pick/> }.into_any(),
-        MenuView::Search => view! { <SearchList menu_view=menu_view pick=pick/> }.into_any(),
         MenuView::Region => view! {
-            <div class="bb-menu-nav">
-                <button class="bb-back" on:click=move |_| menu_view.set(MenuView::Main)>"\u{2039} Back"</button>
-                <span class="bb-menu-title">"Region"</span>
+            <div class="bb-menu">
+                <div class="bb-menu-nav">
+                    <button class="bb-back" on:click=move |_| menu_view.set(MenuView::Main)>"\u{2039} Back"</button>
+                    <span class="bb-menu-title">"Region"</span>
+                </div>
+                <div class="bb-lists">
+                    <RegionMenu done=Callback::new(move |()| menu_view.set(MenuView::Main))/>
+                </div>
             </div>
-            <RegionMenu done=Callback::new(move |()| menu_view.set(MenuView::Main))/>
         }
         .into_any(),
     }
     }
 }
 
+/// True on a phone or tablet, where focusing a text box brings up the
+/// on-screen keyboard.
+fn touch_device(state: AppState) -> bool {
+    use wasm_bindgen::JsCast;
+    // `window.matchMedia("(pointer: coarse)").matches`, through Reflect:
+    // web-sys's MediaQueryList feature is not turned on.
+    let coarse = || -> Option<bool> {
+        let win = web_sys::window()?;
+        let f = js_sys::Reflect::get(&win, &"matchMedia".into())
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        let list = f.call1(&win, &"(pointer: coarse)".into()).ok()?;
+        js_sys::Reflect::get(&list, &"matches".into())
+            .ok()?
+            .as_bool()
+    };
+    state.status.is_mobile().get_untracked() || coarse().unwrap_or(false)
+}
+
+/// Moves the keyboard focus to the search box or the species row before
+/// (`down` false) or after the one that has it, inside `frame`. Returns
+/// false when there is nowhere to move to.
+fn move_focus(frame: &web_sys::HtmlElement, down: bool) -> bool {
+    use wasm_bindgen::JsCast;
+    let Ok(list) = frame.query_selector_all("input.bb-search, button.bb-row") else {
+        return false;
+    };
+    let items: Vec<web_sys::HtmlElement> = (0..list.length())
+        .filter_map(|i| list.item(i)?.dyn_into().ok())
+        .collect();
+    let active = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element());
+    let pos = items.iter().position(|e| {
+        active
+            .as_ref()
+            .is_some_and(|a| a == AsRef::<web_sys::Element>::as_ref(e))
+    });
+    let next = match (down, pos) {
+        (true, None) => 0,
+        (true, Some(p)) if p + 1 < items.len() => p + 1,
+        (false, Some(p)) if p > 0 => p - 1,
+        _ => return false,
+    };
+    items.get(next).is_some_and(|e| e.focus().is_ok())
+}
+
+/// Every species in the bat book whose common, scientific or older
+/// scientific name contains `query`, by common name.
+fn search_matches(query: &str) -> Vec<&'static crate::bat_book::types::BatSpecies> {
+    let q = query.trim().to_lowercase();
+    let mut matches: Vec<_> = all_species()
+        .iter()
+        .filter(|s| {
+            s.name.to_lowercase().contains(&q)
+                || s.scientific_name.to_lowercase().contains(&q)
+                || s.synonyms.iter().any(|n| n.to_lowercase().contains(&q))
+        })
+        .collect();
+    matches.sort_by(|a, b| a.name.cmp(&b.name));
+    matches
+}
+
+/// The species menu: a search box over every species in the bat book, then
+/// the lists (or, while there is text in the box, the species that match
+/// it), then the region row. The lists scroll between the box and the
+/// region row.
 #[component]
 fn MainList(menu_view: RwSignal<MenuView>, pick: Callback<(String, bool)>) -> impl IntoView {
     let state = expect_context::<AppState>();
+    let query = RwSignal::new(String::new());
+    let searching = Memo::new(move |_| query.with(|q| !q.trim().is_empty()));
+    let input_ref = NodeRef::<leptos::html::Input>::new();
+    let frame_ref = NodeRef::<leptos::html::Div>::new();
+
+    // The search box takes the focus on desktop, so typing searches. Not on
+    // a touch device: the on-screen keyboard would cover the menu. The menu
+    // is hidden for its first frame or two while it is placed, and a hidden
+    // box can't take the focus, so this tries once a frame until it does.
+    if !touch_device(state) {
+        fn try_focus(input: NodeRef<leptos::html::Input>, frames_left: u32) {
+            let Some(Some(el)) = input.try_get_untracked() else {
+                return;
+            };
+            let _ = el.focus();
+            let focused = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.active_element())
+                .is_some_and(|a| a == *AsRef::<web_sys::Element>::as_ref(&el));
+            if !focused && frames_left > 0 {
+                request_animation_frame(move || try_focus(input, frames_left - 1));
+            }
+        }
+        request_animation_frame(move || try_focus(input_ref, 10));
+    }
+
+    // A species picked from the search is also added to "Chosen species".
+    let pick_and_keep = Callback::new(move |(id, add): (String, bool)| {
+        state.bat_book.chosen_ids().update(|ids| {
+            if !ids.contains(&id) {
+                ids.push(id.clone());
+            }
+        });
+        persist_chosen(&state.bat_book.chosen_ids().get_untracked());
+        pick.run((id, add));
+    });
+
+    let matches_view = move || {
+        let q = query.get();
+        let matches = search_matches(&q);
+        if matches.is_empty() {
+            return view! {
+                <div class="bb-empty">{format!("No species match \u{201c}{}\u{201d}", q.trim())}</div>
+            }
+            .into_any();
+        }
+        matches
+            .into_iter()
+            .map(|s| {
+                species_row(
+                    state,
+                    s.id.clone(),
+                    s.name.clone(),
+                    s.scientific_name.clone(),
+                    freq_note(s.freq_lo_hz, s.freq_hi_hz, &s.call_type, s.echolocates),
+                    pick_and_keep,
+                    None,
+                )
+            })
+            .collect_view()
+            .into_any()
+    };
+
+    let on_keydown = move |ev: web_sys::KeyboardEvent| {
+        let key = ev.key();
+        match key.as_str() {
+            "ArrowDown" | "ArrowUp" => {
+                let Some(frame) = frame_ref.get_untracked() else {
+                    return;
+                };
+                // Stops the arrow keys scrolling the spectrogram too.
+                ev.prevent_default();
+                ev.stop_propagation();
+                move_focus(&frame, key == "ArrowDown");
+            }
+            // The app's key handler skips text boxes, and here Escape first
+            // clears the search: so the menu handles it.
+            "Escape" => {
+                ev.prevent_default();
+                ev.stop_propagation();
+                if searching.get_untracked() {
+                    query.set(String::new());
+                    if let Some(el) = input_ref.get_untracked() {
+                        let _ = el.focus();
+                    }
+                } else {
+                    state.panels.layer_panel_open().set(None);
+                }
+            }
+            _ => {}
+        }
+    };
+    // Enter in the search box picks the first match.
+    let on_input_keydown = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() != "Enter" || !searching.get_untracked() {
+            return;
+        }
+        ev.prevent_default();
+        let first = search_matches(&query.get_untracked())
+            .first()
+            .map(|s| s.id.clone());
+        if let Some(id) = first {
+            pick_and_keep.run((id, ev.ctrl_key() || ev.meta_key()));
+        }
+    };
 
     // Species in this audio: from its metadata, then from classifier scans.
     let in_audio = Memo::new(move |_| {
@@ -592,97 +773,27 @@ fn MainList(menu_view: RwSignal<MenuView>, pick: Callback<(String, bool)>) -> im
     };
 
     view! {
-        <div class="bb-menu">
-            {audio_section}
-            {region_section}
-            {chosen_section}
-            <div class="bb-divider"></div>
-            <button class="bb-row bb-action" on:click=move |_| menu_view.set(MenuView::Search)>
-                "Choose species to list\u{2026}"
-            </button>
+        <div class="bb-menu" node_ref=frame_ref on:keydown=on_keydown>
+            <input
+                node_ref=input_ref
+                class="bb-search"
+                type="search"
+                placeholder="Search all species in the Bat book"
+                aria-label="Search all species in the Bat book by common or scientific name"
+                prop:value=move || query.get()
+                on:input=move |ev| query.set(event_target_value(&ev))
+                on:keydown=on_input_keydown
+            />
+            <div class="bb-lists">
+                <Show when=move || !searching.get() fallback=matches_view>
+                    {audio_section}
+                    {region_section}
+                    {chosen_section}
+                </Show>
+            </div>
             <div class="bb-divider"></div>
             {region_row}
         </div>
-    }
-}
-
-/// Every species in the bat book, searchable by common and scientific name
-/// (synonyms too). A species picked here is added to "Chosen species".
-#[component]
-fn SearchList(menu_view: RwSignal<MenuView>, pick: Callback<(String, bool)>) -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let query = RwSignal::new(String::new());
-    let input_ref = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(el) = input_ref.get() {
-            let _ = el.focus();
-        }
-    });
-    let pick_and_keep = Callback::new(move |(id, add): (String, bool)| {
-        state.bat_book.chosen_ids().update(|ids| {
-            if !ids.contains(&id) {
-                ids.push(id.clone());
-            }
-        });
-        persist_chosen(&state.bat_book.chosen_ids().get_untracked());
-        pick.run((id, add));
-    });
-    let list = move || {
-        let q = query.get().trim().to_lowercase();
-        let mut matches: Vec<_> = all_species()
-            .iter()
-            .filter(|s| {
-                q.is_empty()
-                    || s.name.to_lowercase().contains(&q)
-                    || s.scientific_name.to_lowercase().contains(&q)
-                    || s.synonyms.iter().any(|n| n.to_lowercase().contains(&q))
-            })
-            .collect();
-        matches.sort_by(|a, b| a.name.cmp(&b.name));
-        if matches.is_empty() {
-            return view! {
-                <div class="bb-empty">{format!("No species match \u{201c}{}\u{201d}", query.get().trim())}</div>
-            }
-            .into_any();
-        }
-        matches
-            .into_iter()
-            .map(|s| {
-                species_row(
-                    state,
-                    s.id.clone(),
-                    s.name.clone(),
-                    s.scientific_name.clone(),
-                    freq_note(s.freq_lo_hz, s.freq_hi_hz, &s.call_type, s.echolocates),
-                    pick_and_keep,
-                    None,
-                )
-            })
-            .collect_view()
-            .into_any()
-    };
-    view! {
-        <div class="bb-menu-nav">
-            <button class="bb-back" on:click=move |_| menu_view.set(MenuView::Main)>"\u{2039} Back"</button>
-        </div>
-        <input
-            node_ref=input_ref
-            class="bb-search"
-            type="search"
-            placeholder="Common or scientific name"
-            aria-label="Common or scientific name"
-            prop:value=move || query.get()
-            on:input=move |ev| query.set(event_target_value(&ev))
-            // The app's key handler skips text fields, so Escape is handled
-            // here: it closes the menu as it does elsewhere.
-            on:keydown=move |ev: web_sys::KeyboardEvent| {
-                if ev.key() == "Escape" {
-                    ev.prevent_default();
-                    state.panels.layer_panel_open().set(None);
-                }
-            }
-        />
-        <div class="bb-menu bb-search-list">{list}</div>
     }
 }
 

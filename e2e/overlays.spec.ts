@@ -249,6 +249,55 @@ test("detector results: the switch in the menu and in the Call detection tab agr
   await expect(row(page.locator(".other-overlays"), "Detections")).toBeVisible();
 });
 
+/** 384 kHz mono, 3 s: 5 ms sweeps from 60 to 30 kHz every 100 ms (bat calls), and
+ * from 1.5 s a 5 ms burst at 18 kHz every 200 ms between them. */
+function batWav(): Buffer {
+  const rate = 384_000;
+  const n = rate * 3;
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    // A sweep from 60 to 30 kHz over 5 ms, as a bat's FM call.
+    const u = t % 0.1;
+    let v = u < 0.005 ? Math.sin(2 * Math.PI * (60_000 * u - (30_000 / 0.01) * u * u)) : 0;
+    if (t > 1.5 && (t + 0.05) % 0.2 < 0.005) v += Math.sin(2 * Math.PI * 18_000 * t);
+    data.writeInt16LE(Math.round(v * 8000), i * 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVEfmt ", 8);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+test("the menu's note for detector results has the Call detection tab's counts, in its words", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, "bats.wav", batWav());
+  await openTab(page, "Call detection");
+  await page.locator(".cd-method-btn").click();
+  await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
+  await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
+  const fact = page.locator(".cd-head", { hasText: "In this recording" }).locator(".cd-head-fact");
+  await expect(fact).toHaveText(/^[1-9]\d* bat calls?, \d+ call trains?$/);
+  const found = (await fact.textContent())!.trim();
+  const others = page.locator(".cd-notes .detection-status-note", { hasText: "other detection" });
+  const parts = [found];
+  if ((await others.count()) > 0) parts.push((await others.textContent())!.trim());
+  await openMenu(page);
+  await expect(row(menu(page), "Detections").locator(".overlay-row-note")).toHaveText(
+    `${parts.join(", ")} · In-built bat call detection`,
+  );
+});
+
 test("notch filter bands switch on and off from the menu, and the Noise menu has the same switch", async ({ page }) => {
   // A steady 10 kHz tone for the notch filter to find.
   await open(page, "tone.wav", wav(4, [], (i) => 0.3 * Math.sin((2 * Math.PI * 10_000 * i) / RATE)));

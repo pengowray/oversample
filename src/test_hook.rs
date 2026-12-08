@@ -197,6 +197,8 @@ pub fn install(state: AppState) {
                 JsValue::from_f64(crate::viewport::visible_time(canvas_w, zoom, time_res)),
             );
             set(&o, "fileMaxFreq", JsValue::from_f64(max_freq));
+            // Seconds per spectrogram column: px per second is zoom / timeRes.
+            set(&o, "timeRes", JsValue::from_f64(time_res));
             set(&o, "overviewReady", JsValue::from_bool(overview_ready));
             // The current file's saved peaks (mono mix, dBFS): the first 30 s
             // and the whole file. null until measured.

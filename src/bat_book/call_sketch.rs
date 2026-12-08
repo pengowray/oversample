@@ -235,6 +235,30 @@ impl<'a> Form<'a> {
         self.train.is_some_and(SketchTrain::is_ramp)
     }
 
+    /// True for a kind of call that is a sequence by nature, which one call
+    /// cannot show: an approach, a feeding buzz, a social trill (one element
+    /// repeated over a known length) or a phrase of different elements.
+    /// Search calls are not, even when they alternate.
+    pub fn is_sequence(&self) -> bool {
+        let repeats = self.interval_s().is_some_and(|s| s > 0.0);
+        match self.kind {
+            FormKind::Search => false,
+            FormKind::Approach | FormKind::Buzz => self.is_ramp() || repeats,
+            FormKind::Social => repeats && (self.length_s().is_some() || self.sequence().len() > 1),
+        }
+    }
+
+    /// How many calls a drawing beside the recording always has: one, or
+    /// for a sequence ([`Self::is_sequence`]) its first [`SEQUENCE_CALLS`]
+    /// calls, or every element of its phrase when it has more.
+    pub fn core_calls(&self) -> usize {
+        if self.is_sequence() {
+            SEQUENCE_CALLS.max(self.sequence().len())
+        } else {
+            1
+        }
+    }
+
     /// The sources that support a number of this form.
     pub fn sources<'s>(&self, all: &'s [Source]) -> Vec<&'s Source> {
         let prefix = match (self.kind.field_prefix(), self.label) {
@@ -430,6 +454,9 @@ pub struct StripWidth {
     /// Widest the strip gets. The first call is always drawn, and a first
     /// call wider than `fit` widens the strip up to this.
     pub cap: f64,
+    /// The first this many calls are drawn whatever `fit` is, while they
+    /// fit in `cap`.
+    pub always: usize,
 }
 
 impl StripWidth {
@@ -439,6 +466,7 @@ impl StripWidth {
             fit: max,
             min: STRIP_MIN_WIDTH,
             cap: max.max(STRIP_MIN_WIDTH),
+            always: 1,
         }
     }
 }
@@ -446,6 +474,9 @@ impl StripWidth {
 const MAX_REPEATS: usize = 4;
 /// Approach and buzz: every call of the sequence, up to this many.
 const MAX_SEQUENCE_CALLS: usize = 400;
+/// Calls of a sequence that a drawing beside the recording always has: 3
+/// calls show the spacing, and in an approach that the spacing shrinks.
+pub const SEQUENCE_CALLS: usize = 3;
 
 fn ms_s(r: Option<&Range>) -> Option<f64> {
     r.and_then(Range::value).map(|ms| ms / 1000.0)
@@ -460,6 +491,16 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
     let seq = form.sequence();
     let dur = |c: &SketchCall| ms_s(c.duration_ms.as_ref()).unwrap_or(0.0);
     let inner_max = (max_width - 2.0 * STRIP_PAD).max(0.0);
+    let inner_cap = (size.cap - 2.0 * STRIP_PAD).max(0.0);
+    // Room for the next call when `drawn` are placed: the first `always`
+    // calls may use all of `cap`, the others only `fit`.
+    let room = |drawn: usize| {
+        if drawn < size.always {
+            inner_cap
+        } else {
+            inner_max
+        }
+    };
     let mut calls = Vec::new();
     let mut x = STRIP_PAD;
     let mut cut_off = false;
@@ -485,7 +526,7 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
                 1.0
             };
             let w = (dur(first) + (dur(last) - dur(first)) * f) * px_per_s;
-            if !calls.is_empty() && x + w - STRIP_PAD > inner_max {
+            if !calls.is_empty() && x + w - STRIP_PAD > room(calls.len()) {
                 cut_off = true;
                 break;
             }
@@ -518,7 +559,7 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
         for k in 0..limit {
             let call = seq[k % seq.len()];
             let w = dur(call) * px_per_s;
-            if k > 0 && x + w - STRIP_PAD > inner_max {
+            if k > 0 && x + w - STRIP_PAD > room(k) {
                 cut_off = limit > MAX_REPEATS;
                 break;
             }
@@ -544,6 +585,31 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
         too_small,
         cut_off,
     }
+}
+
+/// Width a drawing of `form` at `px_per_s` needs: its first call, or the
+/// first calls of a sequence ([`Form::core_calls`]), with [`STRIP_PAD`] either
+/// side; at least `min` and at most `cap`, CSS px.
+pub fn needed_width(form: Form<'_>, px_per_s: f64, min: f64, cap: f64) -> f64 {
+    let size = StripWidth {
+        fit: 0.0,
+        min,
+        cap,
+        always: form.core_calls(),
+    };
+    layout_in(form, px_per_s, size).width
+}
+
+/// The calls in a drawing `width` CSS px wide beside the recording: one call,
+/// or for a sequence its first calls and as many more as fit in `width`.
+pub fn layout_one(form: Form<'_>, px_per_s: f64, width: f64) -> StripLayout<'_> {
+    let size = StripWidth {
+        fit: if form.is_sequence() { width } else { 0.0 },
+        min: width,
+        cap: width,
+        always: form.core_calls(),
+    };
+    layout_in(form, px_per_s, size)
 }
 
 #[cfg(test)]
@@ -729,6 +795,45 @@ mod tests {
         assert!(!l.cut_off);
         let l = layout(s.forms()[2], 10_000.0, 500.0);
         assert!(l.cut_off && l.calls.len() < 55);
+    }
+
+    #[test]
+    fn search_calls_draw_one_call_whatever_the_width() {
+        let s = sketch(Some(100.0), 6.0);
+        assert!(!s.search().is_sequence());
+        let l = layout_one(s.search(), 1000.0, 400.0);
+        assert_eq!(l.calls.len(), 1);
+        assert_eq!(l.width, 400.0);
+        assert!(!l.cut_off);
+        // 6 ms at 1000 px per second is 6 px, with 12 px either side.
+        assert_eq!(needed_width(s.search(), 1000.0, 48.0, 300.0), 48.0);
+        assert_eq!(needed_width(s.search(), 10_000.0, 48.0, 300.0), 84.0);
+        assert_eq!(needed_width(s.search(), 100_000.0, 48.0, 300.0), 300.0);
+    }
+
+    #[test]
+    fn sequences_keep_their_first_calls_and_fill_the_width() {
+        let s: CallSketch = serde_json::from_str(FORMS).unwrap();
+        let (approach, buzz, song) = (s.forms()[1], s.forms()[2], s.forms()[3]);
+        assert!(approach.is_sequence() && buzz.is_sequence());
+        assert!(!song.is_sequence(), "one call with no interval");
+        assert_eq!(buzz.core_calls(), SEQUENCE_CALLS);
+        // 10 000 px/s: buzz calls 6 px wide, 55 px apart. Three calls need
+        // 2 * 55 + 6 px and the padding, whatever the minimum width.
+        let three = 2.0 * 55.0 + 6.0 + 2.0 * STRIP_PAD;
+        assert!((needed_width(buzz, 10_000.0, 48.0, 1000.0) - three).abs() < 1e-6);
+        // A wider drawing gets more of the buzz, and says it is cut off.
+        let l = layout_one(buzz, 10_000.0, 400.0);
+        assert_eq!(l.calls.len(), 7);
+        assert!(l.cut_off);
+        // A narrow drawing keeps what fits of the first three.
+        let l = layout_one(buzz, 10_000.0, 100.0);
+        assert_eq!(l.calls.len(), 2);
+        assert!(l.cut_off);
+        // At 1000 px/s the whole buzz (300 ms) is 300 px: 48 px shows more
+        // of its start than the first three calls.
+        let l = layout_one(buzz, 1000.0, 48.0);
+        assert!(l.calls.len() > SEQUENCE_CALLS);
     }
 
     #[test]

@@ -100,10 +100,16 @@ pub fn SwitchButton(
             class:on=move || on.get()
             class:open=move || is_open.get()
             class:disabled=move || disabled.get()
+            // Click-through while the pointer is in the spectrogram's label
+            // strip, only if this control is over that strip.
             style=move || format!(
                 "width: {}; pointer-events: {};",
                 width,
-                if state.interaction.mouse_in_label_area().get() { "none" } else { "auto" }
+                if state.interaction.mouse_in_label_area().get()
+                    && row_ref.get_untracked().is_some_and(|el| {
+                        crate::components::spectrogram_events::covers_label_area(&el)
+                    })
+                { "none" } else { "auto" }
             )
             on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()
             on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()

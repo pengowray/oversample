@@ -14,6 +14,39 @@ use web_sys::{HtmlCanvasElement, MouseEvent, PointerEvent};
 
 pub const LABEL_AREA_WIDTH: f64 = 60.0;
 
+thread_local! {
+    /// The label strip the pointer was last in: left, top, right and bottom
+    /// in viewport px.
+    static LABEL_AREA: std::cell::Cell<Option<[f64; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Notes where the label strip is: the left `LABEL_AREA_WIDTH` px of
+/// `canvas`, the element the pointer is over. Call it before setting
+/// `mouse_in_label_area`, which makes controls read it.
+pub fn note_label_area(canvas: Option<web_sys::EventTarget>) {
+    let rect = canvas
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .map(|el| {
+            let r = el.get_bounding_client_rect();
+            [r.left(), r.top(), r.left() + LABEL_AREA_WIDTH, r.bottom()]
+        });
+    LABEL_AREA.with(|a| a.set(rect));
+}
+
+/// True when `el` overlaps the label strip the pointer is in.
+///
+/// Controls that float over the spectrogram's left edge are made
+/// click-through while the pointer is in its label strip, so a drag there
+/// (which sets a frequency band) can pass under them. Only those: a control
+/// elsewhere, such as in the View bar, stays clickable.
+pub fn covers_label_area(el: &web_sys::Element) -> bool {
+    let Some([left, top, right, bottom]) = LABEL_AREA.with(|a| a.get()) else {
+        return false;
+    };
+    let r = el.get_bounding_client_rect();
+    r.left() < right && r.right() > left && r.top() < bottom && r.bottom() > top
+}
+
 /// Auto-scroll the viewport to follow the playhead during playback, with
 /// manual-scroll suspension support (resume once the playhead is back on-screen
 /// and the user has stopped scrolling for 200ms). Call from a single reactive
@@ -74,11 +107,7 @@ pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canva
         return;
     }
 
-    let fraction = state
-        .view
-        .playhead_position()
-        .get_untracked()
-        .fraction();
+    let fraction = state.view.playhead_position().get_untracked().fraction();
     if let Some(target) = viewport::follow_scroll(fraction, playhead, scroll, visible_time) {
         state
             .view
@@ -701,7 +730,8 @@ pub fn on_pointerdown(
                         // Check BandFF body click
                         if let Some(canvas_el) = canvas_ref.get() {
                             let canvas: &HtmlCanvasElement = canvas_el.as_ref();
-                            let ch = crate::canvas::coord::row_height(&state, canvas.height() as f64);
+                            let ch =
+                                crate::canvas::coord::row_height(&state, canvas.height() as f64);
                             let band_ff_lo = state.filter.band_ff_freq_lo().get_untracked();
                             let band_ff_hi = state.filter.band_ff_freq_hi().get_untracked();
                             if hit_test_band_ff_body(
@@ -823,6 +853,9 @@ pub fn on_pointermove(
         // Update label hover target + in-label-area state. (Time-axis
         // interactions live on the sibling <TimeGutter/> now.)
         let in_label_area = px_x < LABEL_AREA_WIDTH;
+        if in_label_area && !state.interaction.mouse_in_label_area().get_untracked() {
+            note_label_area(ev.current_target());
+        }
         state.interaction.mouse_in_label_area().set(in_label_area);
         let current_target = ix.label_hover_target.get_untracked();
         let new_target = if in_label_area { 1.0 } else { 0.0 };
@@ -1856,8 +1889,7 @@ pub fn on_touchend(
                                 .map(|f| f.audio.duration_secs)
                                 .unwrap_or(f64::MAX)
                         };
-                        let here_fraction =
-                            state.here_fraction_untracked();
+                        let here_fraction = state.here_fraction_untracked();
                         crate::components::inertia::start_inertia(
                             state,
                             velocity,

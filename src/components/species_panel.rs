@@ -35,19 +35,21 @@ use crate::heard_axis::HeardAxis;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel, RightSidebarTab, SpectSize};
 
-/// Narrowest lane, CSS px: room for the close button, for the name written
-/// vertically, and for one short call with the padding either side of it.
-const LANE_MIN_W: f64 = 44.0;
+/// Narrowest lane, CSS px: room for the 24 px close button with a gap either
+/// side, for the name written vertically, and for one short call with
+/// `STRIP_PAD` either side of it. The lane stays this wide until one call
+/// needs more, so at most zoom levels the spectrogram's left edge stays put.
+const LANE_MIN_W: f64 = 48.0;
 /// Widest lane, as a fraction of the width the lane and the spectrogram
 /// share: past this the lane takes too much of the recording's width.
 const LANE_MAX_FRACTION: f64 = 0.25;
-/// More calls of the train go in the lane only while they fit in this
-/// fraction of that width. The first call is always drawn, and a long one
-/// widens the lane up to `LANE_MAX_FRACTION`.
-const LANE_FIT_FRACTION: f64 = 0.12;
 /// The lane's width is rounded up to a multiple of this, CSS px, so that
 /// zooming changes the spectrogram's width in steps, not at every zoom step.
 const LANE_STEP: f64 = 8.0;
+/// A new lane width waits until the zoom has been still this long, ms. A
+/// new width moves the spectrogram's left edge, and during a zoom gesture
+/// that would move the point under the pointer.
+const LANE_SETTLE_MS: f64 = 250.0;
 /// Below this size (phones, small windows) there is no lane: the calls float
 /// over the spectrogram and the text goes in the species card. The width is
 /// the lane's and the spectrogram's together.
@@ -56,9 +58,7 @@ const LANE_MIN_VIEW_H: f64 = 230.0;
 /// The floating drawing (no lane) is at least this wide, CSS px: one short
 /// call and the padding either side of it.
 const FLOAT_MIN_W: f64 = 36.0;
-/// The floating drawing has more calls of the train only while they fit in
-/// this fraction of the spectrogram's width, and is at most `FLOAT_MAX_FRACTION`.
-const FLOAT_FIT_FRACTION: f64 = 0.2;
+/// The floating drawing is at most this fraction of the spectrogram's width.
 const FLOAT_MAX_FRACTION: f64 = 0.35;
 /// Gap between the floating drawing and the right edge of the view where it
 /// starts, CSS px.
@@ -771,6 +771,7 @@ fn card_layout(form: Form<'static>, w: f64) -> Option<(StripLayout<'static>, f64
         fit: f64::INFINITY,
         min: 0.0,
         cap: f64::INFINITY,
+        always: 1,
     };
     // At 1000 px per second, 1 px is 1 ms.
     let probe = call_sketch::layout_in(form, 1000.0, unbounded);
@@ -794,6 +795,7 @@ fn card_layout(form: Form<'static>, w: f64) -> Option<(StripLayout<'static>, f64
         fit: w + 0.5,
         min: 0.0,
         cap: w,
+        always: 1,
     };
     Some((call_sketch::layout_in(form, px_per_s, size), px_per_s))
 }
@@ -927,8 +929,8 @@ pub struct SketchModel {
     /// Top and bottom of the drawn calls with their harmonics and glow, CSS
     /// px, when they are in the visible frequency range.
     band: Memo<Option<(f64, f64)>>,
-    /// The lane's width, CSS px, while there is a lane.
-    lane_w: Memo<Option<f64>>,
+    /// The lane's width as shown, CSS px, while there is a lane.
+    lane_w: RwSignal<Option<f64>>,
 }
 
 /// The drawing's model for the spectrogram whose canvas is `canvas_ref`.
@@ -1007,38 +1009,71 @@ pub fn sketch_model(
 
     let below = Memo::new(move |_| text_below(state));
 
+    // The width the lane needs at this zoom: one call of the chosen kind (the
+    // first calls of a sequence) with its padding, at least `LANE_MIN_W`.
+    let lane_target = Memo::new(move |_| {
+        if below.get() || shown.get().is_none() {
+            return None;
+        }
+        let sc = scale.get()?;
+        let cap = lane_cap(view_size.get().w);
+        let w = form.get().filter(|f| f.drawable()).map_or(LANE_MIN_W, |f| {
+            call_sketch::needed_width(f, sc.px_per_s, LANE_MIN_W, cap)
+        });
+        Some(((w / LANE_STEP).ceil() * LANE_STEP).clamp(LANE_MIN_W, cap))
+    });
+
+    // The lane's width as shown. It follows `lane_target` straight away,
+    // except during a zoom: then it waits until the zoom has been still for
+    // `LANE_SETTLE_MS`, so the spectrogram's left edge doesn't move while the
+    // user is zooming.
+    let lane_w = RwSignal::new(None::<f64>);
+    let settle = StoredValue::new(None::<TimeoutHandle>);
+    let zoomed_at = StoredValue::new(f64::NEG_INFINITY);
+    Effect::new(move |prev_zoom: Option<f64>| {
+        let zoom = state.view.zoom_level().get();
+        let target = lane_target.get();
+        let now = js_sys::Date::now();
+        if prev_zoom.is_some_and(|z| z != zoom) {
+            zoomed_at.set_value(now);
+        }
+        if let Some(h) = settle.get_value() {
+            h.clear();
+            settle.set_value(None);
+        }
+        let shown_w = lane_w.get_untracked();
+        if shown_w == target {
+            return zoom;
+        }
+        let wait = zoomed_at.get_value() + LANE_SETTLE_MS - now;
+        if shown_w.is_some() && target.is_some() && wait > 0.0 {
+            let apply = move || {
+                // try_*: the lane may be gone by then.
+                if let Some(t) = lane_target.try_get_untracked() {
+                    lane_w.try_set(t);
+                }
+            };
+            let delay = std::time::Duration::from_millis(wait.ceil() as u64);
+            settle.set_value(set_timeout_with_handle(apply, delay).ok());
+        } else {
+            lane_w.set(target);
+        }
+        zoom
+    });
+
     let layout = Memo::new(move |_| {
         let f = form.get()?;
         if !f.drawable() {
             return None;
         }
         let sc = scale.get()?;
-        let size = if below.get() {
-            StripWidth {
-                fit: (sc.css_w * FLOAT_FIT_FRACTION).max(FLOAT_MIN_W),
-                min: FLOAT_MIN_W,
-                cap: (sc.css_w * FLOAT_MAX_FRACTION).max(FLOAT_MIN_W),
-            }
+        let w = if below.get() {
+            let cap = (sc.css_w * FLOAT_MAX_FRACTION).max(FLOAT_MIN_W);
+            call_sketch::needed_width(f, sc.px_per_s, FLOAT_MIN_W, cap)
         } else {
-            let shared = view_size.get().w;
-            StripWidth {
-                fit: (shared * LANE_FIT_FRACTION).max(LANE_MIN_W),
-                min: LANE_MIN_W,
-                cap: lane_cap(shared),
-            }
+            lane_w.get()?
         };
-        Some(call_sketch::layout_in(f, sc.px_per_s, size))
-    });
-
-    let lane_w = Memo::new(move |_| {
-        if below.get() || shown.get().is_none() || scale.get().is_none() {
-            return None;
-        }
-        let cap = lane_cap(view_size.get().w);
-        let w = layout
-            .get()
-            .map_or(LANE_MIN_W, |l| (l.width / LANE_STEP).ceil() * LANE_STEP);
-        Some(w.clamp(LANE_MIN_W, cap))
+        Some(call_sketch::layout_one(f, sc.px_per_s, w))
     });
     Effect::new(move |_| {
         let w = lane_w.get().unwrap_or(0.0);
@@ -1089,20 +1124,13 @@ pub fn sketch_model(
         if let Some(o) = out_of_view.get() {
             return Some(out_of_view_text(o, state.status.is_mobile().get()));
         }
+        // A sequence (a buzz, a trill) cut off at the lane's edge is not
+        // warned of: the lane draws the start of a sequence by design, and
+        // the species text gives its length ("Lasts 300 ms").
         let lay = layout.get()?;
-        if lay.too_small {
-            Some("Calls are under 2 pixels wide at this zoom. Zoom in on time to see them.".into())
-        } else if lay.cut_off {
-            let len = form.get().and_then(|f| f.length_s()).map(duration_text);
-            Some(match len {
-                Some(l) => {
-                    format!("Only the start fits at this zoom; the whole sequence lasts {l}.")
-                }
-                None => "Only the start fits at this zoom.".into(),
-            })
-        } else {
-            None
-        }
+        lay.too_small.then(|| {
+            "Calls are under 2 pixels wide at this zoom. Zoom in on time to see them.".to_string()
+        })
     });
     Effect::new(move |_| {
         let w = warning.get();
@@ -1112,6 +1140,9 @@ pub fn sketch_model(
     });
 
     on_cleanup(move || {
+        if let Some(Some(h)) = settle.try_get_value() {
+            h.clear();
+        }
         // No spectrogram: no lane, nothing to measure, nothing to warn of.
         state.bat_book.spect_size().try_set(SpectSize::default());
         state.bat_book.lane_px().try_set(0.0);
