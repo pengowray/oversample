@@ -491,7 +491,7 @@ pub fn choice_name(view: ChannelView, channels: u32, layout: Option<&ChannelLayo
     }
 }
 
-/// [`choice_name`] short enough for the button that opens the menu: "Stereo",
+/// [`choice_name`] short enough for the button that opens the menu: "St mix",
 /// "SL, SR", "3, 4", "Mono", "C", "3".
 pub fn choice_short_name(
     view: ChannelView,
@@ -507,7 +507,7 @@ pub fn choice_short_name(
         ChannelView::MonoMix => "Mono".to_string(),
         ChannelView::Channel(c) => one(c),
         ChannelView::Pair(a, b) => format!("{}, {}", one(a), one(b)),
-        _ => "Stereo".to_string(),
+        _ => "St mix".to_string(),
     }
 }
 
@@ -711,8 +711,8 @@ mod tests {
             ]
         );
         let short = |v| choice_short_name(v, 6, Some(&layout));
-        assert_eq!(short(ChannelView::Stereo), "Stereo");
-        assert_eq!(short(ChannelView::StereoMix), "Stereo");
+        assert_eq!(short(ChannelView::Stereo), "St mix");
+        assert_eq!(short(ChannelView::StereoMix), "St mix");
         assert_eq!(short(ChannelView::Pair(0, 1)), "L, R");
         assert_eq!(short(ChannelView::Pair(2, 3)), "C, LFE");
         assert_eq!(short(ChannelView::Pair(4, 5)), "SL, SR");
@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(mono[8], "Channel 8");
         let short = |v| choice_short_name(v, 8, None);
         assert_eq!(short(ChannelView::Stereo), "1, 2");
-        assert_eq!(short(ChannelView::StereoMix), "Stereo");
+        assert_eq!(short(ChannelView::StereoMix), "St mix");
         assert_eq!(short(ChannelView::Pair(6, 7)), "7, 8");
         assert_eq!(short(ChannelView::Channel(7)), "8");
     }

@@ -164,7 +164,7 @@ const CHOICES = [
   ["Surround left and right", "SL, SR", "SL / SR", "SL"],
   ["Mono mix", "Mono", "FL FR C LFE SL SR / FL FR C LFE SL SR", "LFE"],
   ["Surround right", "SR", "SR / SR", "SR"],
-  ["Stereo mix", "Stereo", "FL C SL / FR C SR", "C"],
+  ["Stereo mix", "St mix", "FL C SL / FR C SR", "C"],
 ];
 
 for (const [what, file, threshold] of [
@@ -175,7 +175,7 @@ for (const [what, file, threshold] of [
   test(`${what}: the sound, the spectrogram and the overview follow the choice`, async ({ page }) => {
     test.setTimeout(180_000);
     await open(page, file, threshold);
-    await expect(value(page)).toHaveText("Stereo");
+    await expect(value(page)).toHaveText("St mix");
     await expectShown(page, "C");
     for (const [name, short, sound, loudest] of CHOICES) {
       await choose(page, name);
@@ -437,7 +437,7 @@ test("an AAC 5.1 file has its channels by name", async ({ page }) => {
   // AAC leaves out most of a high LFE tone, so only the other five are checked.
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", at("six.wav"), "-c:a", "aac", "-b:a", "512k", at("six.m4a")]);
   await open(page, "six.m4a");
-  await expect(value(page)).toHaveText("Stereo");
+  await expect(value(page)).toHaveText("St mix");
   for (const [name, sound] of [
     ["Front left and right", "FL / FR"],
     ["Centre", "C / C"],
