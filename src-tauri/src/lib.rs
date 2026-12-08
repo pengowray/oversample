@@ -8,14 +8,12 @@ mod cmd_google;
 mod cmd_mic;
 mod cmd_models;
 mod cmd_noise_presets;
-mod cmd_playback;
 mod cmd_recording_folder;
 mod cmd_save;
 mod cmd_usb;
 #[cfg(desktop)]
 mod google_auth;
 mod ipc_bytes;
-mod native_playback;
 mod recording;
 mod recovery;
 mod save_folder;
@@ -27,14 +25,12 @@ mod xc;
 #[cfg(test)]
 mod plugin_commands;
 
-use native_playback::PlaybackState;
 use recording::MicState;
 use std::sync::Mutex;
 use tauri::Manager;
 use usb_audio::UsbStreamState;
 
 pub(crate) type MicMutex = Mutex<Option<MicState>>;
-pub(crate) type PlaybackMutex = Mutex<Option<PlaybackState>>;
 pub(crate) type UsbStreamMutex = Mutex<Option<UsbStreamState>>;
 /// To-memory recording samples stashed by `mic_stop_recording` /
 /// `usb_stop_recording` for the frontend to fetch as raw bytes via
@@ -67,7 +63,6 @@ pub fn run() {
         .plugin(tauri::plugin::Builder::<_, ()>::new("audio-service").build())
         .plugin(tauri::plugin::Builder::<_, ()>::new("google-auth").build())
         .manage(Mutex::new(None::<MicState>))
-        .manage(Mutex::new(None::<PlaybackState>))
         .manage(Mutex::new(None::<UsbStreamState>))
         .manage(Mutex::new(Vec::<f32>::new()))
         .manage(cmd_save::SaveFiles::default())
@@ -130,8 +125,6 @@ pub fn run() {
             cmd_save::save_write,
             cmd_save::save_close,
             cmd_save::save_discard,
-            cmd_playback::native_play,
-            cmd_playback::native_stop,
             xc::xc_set_api_key,
             xc::xc_get_api_key,
             xc::xc_delete_api_key,

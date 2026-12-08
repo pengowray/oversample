@@ -1,6 +1,5 @@
-//! File-byte IPC commands. Audio *decoding* lives entirely in `oversample-core`
-//! and runs in the WASM frontend (and in `native_playback` for the cpal path);
-//! these commands only ferry raw bytes across the boundary.
+//! Commands that read the bytes of a file. The WASM frontend decodes the audio,
+//! with `oversample-core`.
 
 /// Read raw file bytes — returns binary data via efficient IPC (no JSON serialization).
 #[tauri::command]

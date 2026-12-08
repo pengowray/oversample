@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "oversample"
-version = "0.5.495"
+version = "0.5.496"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -3873,16 +3873,14 @@ dependencies = [
 
 [[package]]
 name = "oversample-desktop"
-version = "0.5.495"
+version = "0.5.496"
 dependencies = [
  "base64 0.22.1",
  "blake3",
  "chrono",
- "claxon",
  "cpal",
  "jni 0.22.4",
  "keyring",
- "lewton",
  "libc",
  "ndk-context",
  "oauth2",
@@ -3895,7 +3893,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "symphonia",
  "tauri",
  "tauri-build",
  "tokio",
