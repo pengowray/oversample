@@ -519,6 +519,16 @@ fn NotchSettings(sensitivity: RwSignal<f64>) -> impl IntoView {
                             }
                         >"Clear"</button>
                     </div>
+                    // Whether the bands are marked on the spectrogram. The
+                    // overlay's own name, "Notch filter bands", reads here as
+                    // a second switch for the filter; the bands are listed
+                    // just above, so no note.
+                    <crate::components::overlay_row::OverlayRow
+                        overlay=crate::overlays::Overlay::NotchBands
+                        no_settings=true
+                        no_note=true
+                        label="Show bands on the spectrogram"
+                    />
                 }
             })
         }}

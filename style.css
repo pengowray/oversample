@@ -986,10 +986,6 @@ details.da-row > summary:focus-visible {
     display: none;
 }
 
-.voice-check-row {
-    cursor: pointer;
-}
-
 /* "Formants up to" sits above its select: the option labels are long. */
 .voice-setting {
     padding: 4px 16px 2px;
@@ -5250,13 +5246,144 @@ a.open-link-btn {
     font-size: 15px;
 }
 
-/* Stacked overlay checkboxes (Annotations / Bat book) in the View Bar. */
-.overlay-toggles {
+/* The View bar's Overlays control (overlay_row.rs). 32 px wide on desktop:
+   with the 82 px Bat book control it keeps the View and Hear bars on one
+   line at 1440 px with the Files sidebar open (e2e/view_3d.spec.ts). The
+   word "Overlays" shows only on phones, where the bar scrolls sideways and
+   there are no tooltips. */
+.overlays-control {
+    position: relative;
+    display: flex;
+}
+.overlays-btn {
+    flex-direction: row;
+    gap: 2px;
+    width: 32px;
+    min-width: 32px;
+    padding: 4px 3px;
+}
+.overlays-btn .icon {
+    font-size: 15px;
+}
+.overlays-btn-label {
+    display: none;
+    font-size: 11px;
+}
+.overlays-btn-caret {
+    font-size: 8px;
+    color: #aaa;
+}
+@media (max-width: 640px), (pointer: coarse) {
+    .overlays-btn {
+        width: auto;
+        padding: 4px 8px;
+        gap: 4px;
+    }
+    .overlays-btn-label {
+        display: inline;
+    }
+}
+
+/* One overlay's row (overlay_row.rs): the switch, name and note are one
+   button; the gear opens the overlay's settings. At least 36 px tall so a
+   finger can hit it. */
+.overlay-list {
     display: flex;
     flex-direction: column;
+    gap: 1px;
+}
+.overlay-row {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    min-height: 36px;
+}
+.overlay-row-switch {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 4px 8px;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: #ccc;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.overlay-row-switch:hover {
+    background: #202020;
+}
+.overlay-row-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+}
+/* Names wrap rather than end in an ellipsis: the narrow sidebar has room
+   for "Call detection results" only on two lines. */
+.overlay-row-name {
+    font-size: 12px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.overlay-row.on .overlay-row-name {
+    color: #6da;
+}
+/* #999 on the panel's #101010 is 6.6:1. */
+.overlay-row-note {
+    font-size: 11px;
+    color: #999;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.overlay-row.on .switch-mark {
+    background: #3a8;
+}
+.overlay-row.on .switch-mark::after {
+    left: 12px;
+    background: #eafff5;
+}
+.overlay-row-settings {
+    flex: none;
+    width: 32px;
+    display: flex;
+    align-items: center;
     justify-content: center;
-    gap: 3px;
-    padding: 0 6px;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: #999;
+    font-size: 14px;
+    cursor: pointer;
+}
+.overlay-row-settings:hover {
+    background: #202020;
+    color: #ddd;
+}
+.overlay-row-settings-gap {
+    flex: none;
+    width: 32px;
+}
+/* In the sidebar the rows line up with the 16 px text of the other rows. */
+.sidebar-panel .overlay-row {
+    padding: 0 8px;
+}
+/* A program's name under "Automatic annotations": quieter than the group
+   heading, in the list's own text size. */
+.annotation-subgroup-title {
+    padding: 4px 16px 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #aaa;
+}
+.annotation-group-actions {
+    justify-content: flex-end;
+    padding: 2px 8px;
 }
 .overlay-check {
     display: flex;
@@ -5340,6 +5467,13 @@ a.open-link-btn {
 }
 .switch-btn-top:hover {
     background: rgba(255, 255, 255, 0.05);
+}
+/* The Bat book control is 82 px (see bat_book_menu.rs): "Bat book" and its
+   switch fit only with less space around them. */
+.bat-book-switch .switch-btn-top {
+    gap: 4px;
+    padding: 2px 5px;
+    letter-spacing: 0;
 }
 /* On: the same fill and text colour as a selected mode or view button. */
 .switch-btn.on .switch-btn-top {
@@ -13943,7 +14077,10 @@ body.hfr-nudge-on .hfr-switch {
 
 /* Source layers (beta) in the View menu: the switch, then one row per layer
    with its colour on the spectrogram, then what is being computed. */
-.source-layers-switch,
+/* The switch is an overlay row, as is the Loudest-frequency line's above it. */
+.source-layers-switch {
+    display: block;
+}
 .source-layers-layer {
     display: flex;
     align-items: center;

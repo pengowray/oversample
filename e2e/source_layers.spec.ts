@@ -89,7 +89,7 @@ async function open(page: Page) {
   await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(silentWav(12));
   await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
   await specButton(page).click();
-  await page.locator(".source-layers-switch input").check();
+  await page.locator(".source-layers-switch [role=switch]").check();
   const colour = (name: string) =>
     layerRow(page, name)
       .locator(".source-layers-swatch")
@@ -231,7 +231,7 @@ test("in 3D, ticking a layer and turning Source layers off take effect at once",
   await expect.poll(() => off(colours)).toBeLessThan(2);
 
   await specButton(page).click();
-  await page.locator(".source-layers-switch input").uncheck();
+  await page.locator(".source-layers-switch [role=switch]").uncheck();
   await closeMenu(page);
   await expect.poll(() => off({ lines })).toBe(Infinity);
   expect(await off({ transients })).toBe(Infinity);

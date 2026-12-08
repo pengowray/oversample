@@ -1104,6 +1104,17 @@ fn AnnotationOverflowMenu() -> impl IntoView {
                                                     "Open in 3D window"
                                                 </button>
                                             })}
+                                            // The Annotations overlay's switch, off; the
+                                            // Overlays menu turns it on again.
+                                            <button
+                                                class="canvas-overflow-item hide-overlay-item"
+                                                on:click=move |_| {
+                                                    is_open.set(false);
+                                                    crate::overlays::Overlay::Annotations.set_shown(state, false);
+                                                }
+                                            >
+                                                "Hide annotations"
+                                            </button>
                                             <div class="canvas-overflow-separator"></div>
                                             <button
                                                 class="canvas-overflow-item danger"

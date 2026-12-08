@@ -572,8 +572,8 @@ fn InbuiltDetection() -> impl IntoView {
         if list_filter.get() == ListFilter::BatCalls {
             f.push("Listed: bat calls".to_string());
         }
-        if !state.call_detection.overlay_enabled().get() {
-            f.push("Boxes off".to_string());
+        if !state.boxes_on() {
+            f.push("Boxes hidden".to_string());
         }
         f
     };
@@ -1050,16 +1050,10 @@ fn InbuiltDetection() -> impl IntoView {
                             {filter_button(ListFilter::All, "All detections")}
                         </div>
                     </div>
-                    <div class="setting-row detection-annotate-row">
-                        <label class="setting-label">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || state.call_detection.overlay_enabled().get()
-                                on:change=move |ev| state.call_detection.overlay_enabled().set(event_target_checked(&ev))
-                            />
-                            " Boxes on the spectrogram"
-                        </label>
-                    </div>
+                    <crate::components::overlay_row::OverlayRow
+                        overlay=crate::overlays::Overlay::Detections
+                        no_settings=true
+                    />
                 </div>
             }
         })
@@ -1104,11 +1098,7 @@ const METHODS: [DetectionMethod; 6] = [
 /// The name the method drop-down shows. The classifiers' names are in
 /// `classifier::MethodInfo`.
 fn method_name(method: DetectionMethod) -> &'static str {
-    match method.classifier() {
-        None if method == DetectionMethod::Combined => "Birds and bats",
-        None => "In-built bat call detection",
-        Some(m) => m.info().name,
-    }
+    crate::overlays::method_name(method)
 }
 
 /// The line under the method's name in the drop-down.

@@ -83,7 +83,7 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(page.locator(".voice-message")).toHaveText("");
 
   // The pitch strip under the spectrogram, with its own Hz scale round the
-  // 120 Hz pitch, shown only while "Show on spectrogram" is on.
+  // 120 Hz pitch, shown only while "Pitch and formants" is on.
   const strip = page.locator(".pitch-strip-row");
   await expect(strip).toBeVisible();
   const ticks = (await strip.locator(".pitch-strip-tick").allTextContents()).map(Number);
@@ -93,13 +93,13 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   const spectrogramHeight = async () =>
     (await page.locator(".main-view .chart-stage > canvas").boundingBox())!.height;
   const withStrip = await spectrogramHeight();
-  await page.locator(".voice-check-row input").uncheck();
+  await page.getByRole("switch", { name: /^Pitch and formants/ }).uncheck();
   await expect(strip).toBeHidden();
   // The spectrogram takes the strip's height back.
   await expect.poll(spectrogramHeight).toBeGreaterThan(withStrip + 40);
   // Under XForm the picture is the transformed audio, and the strip (measured
-  // on the recording) is hidden even with "Show on spectrogram" on.
-  await page.locator(".voice-check-row input").check();
+  // on the recording) is hidden even with "Pitch and formants" on.
+  await page.getByRole("switch", { name: /^Pitch and formants/ }).check();
   await expect(strip).toBeVisible();
   await xformSwitch(page).click();
   await expect(strip).toBeHidden();

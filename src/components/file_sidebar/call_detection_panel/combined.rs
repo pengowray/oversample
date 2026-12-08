@@ -10,7 +10,7 @@
 use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, section_head, settings_button};
-use super::{count, event_target_checked, search_when_open};
+use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
 use crate::channel_choice::MeasuredChannels;
@@ -688,16 +688,10 @@ pub(super) fn CombinedSection() -> impl IntoView {
         settings_open.get().then(|| {
             view! {
                 <div class="cd-settings">
-                    <div class="setting-row detection-annotate-row">
-                        <label class="setting-label">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || state.call_detection.classifier_boxes().get()
-                                on:change=move |ev| state.call_detection.classifier_boxes().set(event_target_checked(&ev))
-                            />
-                            " Boxes on the spectrogram"
-                        </label>
-                    </div>
+                    <crate::components::overlay_row::OverlayRow
+                        overlay=crate::overlays::Overlay::Detections
+                        no_settings=true
+                    />
                 </div>
             }
         })

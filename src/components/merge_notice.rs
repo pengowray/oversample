@@ -63,15 +63,35 @@ fn summary(n: &MergeNotice) -> Option<String> {
     (!parts.is_empty()).then_some(out)
 }
 
-/// The name shown for a program's annotations (`auto=…`, `xc:set=…`).
-fn run_name(tag: &str) -> String {
+/// The name shown for a program's annotations (`auto=…`, `xc:set=…`): here
+/// and as the sub-headings of the Annotations tab's "Automatic annotations".
+pub(crate) fn run_name(tag: &str) -> String {
     match tag.split_once('=') {
-        Some(("auto", v)) if oversample_core::dsp::call_detect::is_detector_id(v) => {
-            "Call detection".to_string()
-        }
-        Some(("auto", v)) => format!("Automatic annotations ({v})"),
+        Some(("auto", v)) => auto_name(v),
         Some(("xc:set", _)) => "Xeno-canto annotations".to_string(),
         _ => tag.to_string(),
+    }
+}
+
+/// The program an `auto=<value>` tag names, as the Call detection tab's
+/// method menu names it (`classifier::summary::auto_tag_value` makes the
+/// classifiers' values).
+fn auto_name(v: &str) -> String {
+    use crate::classifier::{Method, MethodFacts};
+    if oversample_core::dsp::call_detect::is_detector_id(v) {
+        return "Call detection".to_string();
+    }
+    let method = match v {
+        "birdnet" => Some(Method::BirdNet),
+        "perch2" => Some(Method::Perch),
+        "birdnet-v3" => Some(Method::BirdNetV3),
+        _ if v == "battybirdnet" || v.starts_with("battybirdnet-") => Some(Method::Bats),
+        _ => None,
+    };
+    match method {
+        Some(m) => m.info().name.to_string(),
+        None if v == "birds-and-bats" => "Birds and bats".to_string(),
+        None => format!("Automatic annotations ({v})"),
     }
 }
 

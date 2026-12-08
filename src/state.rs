@@ -1465,6 +1465,8 @@ pub enum LayerPanel {
     View3d,
     /// The Bat book's species menu, in the View bar.
     BatBook,
+    /// The Overlays menu, in the View bar (`crate::overlays`).
+    Overlays,
     PlayMode,
     RecordMode,
     Channel,
@@ -1500,7 +1502,8 @@ impl LayerPanel {
             | LayerPanel::Tool
             | LayerPanel::Xform
             | LayerPanel::View3d
-            | LayerPanel::BatBook => Bar::View,
+            | LayerPanel::BatBook
+            | LayerPanel::Overlays => Bar::View,
             LayerPanel::PlayMode
             | LayerPanel::RecordMode
             | LayerPanel::Channel
@@ -2067,6 +2070,9 @@ pub struct NotchState {
     pub detecting: bool,
     pub profile_name: String,
     pub hovering_band: Option<usize>,
+    /// Whether the bands are marked on the spectrogram (the "Notch filter
+    /// bands" overlay). Session only.
+    pub shown: bool,
 }
 
 /// Spectral-subtraction noise reduction.
@@ -2161,11 +2167,11 @@ pub struct CallDetectionState {
     pub detected: Vec<crate::dsp::call_detect::DetectedCall>,
     /// Bat calls grouped into trains; indices point into `detected`.
     pub trains: Vec<crate::dsp::call_detect::CallTrain>,
-    /// "Boxes on the spectrogram" for the in-built detector.
-    pub overlay_enabled: bool,
-    /// "Boxes on the spectrogram" for the classifiers (BirdNET, Perch,
-    /// BattyBirdNET). On from the start; session only.
-    pub classifier_boxes: bool,
+    /// The "Call detection" overlay's switch (`crate::overlays`), once the
+    /// user has used it: one value for every method. `None` until then, when
+    /// each method has its own default (see [`AppState::boxes_on`]).
+    /// Session only.
+    pub boxes_shown: Option<bool>,
     /// Index into `detected`.
     pub selected_index: Option<usize>,
     /// Index into `detected` of the row under the pointer in the Call
@@ -2976,6 +2982,9 @@ pub struct AnnotationsState {
     pub is_new_edit: bool,
     /// Whether saved annotations are drawn on the spectrogram.
     pub visible: bool,
+    /// Whether the audio file's own cue points or chapters are drawn (the
+    /// "Cue points" overlay). Session only.
+    pub cues_shown: bool,
 }
 
 /// Display-DSP / spectrogram-processing settings: the XForm toggle + its
@@ -3219,6 +3228,9 @@ pub struct ViewModeState {
     pub focus_stack: crate::focus_stack::FocusStack,
     /// Hide all overlays while holding backtick.
     pub clean_view: bool,
+    /// Whether the low-gain ADC stretches are drawn on the spectrogram (the
+    /// "Low-gain ADC" overlay). Session only.
+    pub low_gain_shown: bool,
 }
 
 // ── AppState ─────────────────────────────────────────────────────────────────
@@ -3732,6 +3744,7 @@ impl AppState {
                 detecting: false,
                 profile_name: String::new(),
                 hovering_band: None,
+                shown: true,
             }),
 
             denoise: Store::new(DenoiseState {
@@ -3759,8 +3772,7 @@ impl AppState {
                 combined_asked: Default::default(),
                 detected: Vec::new(),
                 trains: Vec::new(),
-                overlay_enabled: false,
-                classifier_boxes: true,
+                boxes_shown: None,
                 selected_index: None,
                 hovered_index: None,
                 scanning: None,
@@ -3808,6 +3820,7 @@ impl AppState {
                 editing: false,
                 is_new_edit: false,
                 visible: true,
+                cues_shown: true,
             }),
 
             project: Store::new(ProjectState {
@@ -3968,6 +3981,7 @@ impl AppState {
                     .unwrap_or_default(),
                 focus_stack: crate::focus_stack::FocusStack::new(),
                 clean_view: false,
+                low_gain_shown: true,
             }),
             panels: Store::new(PanelsState {
                 right_tab: RightSidebarTab::Metadata,
@@ -4479,16 +4493,20 @@ impl AppState {
         (crate::channel_choice::measured(*self, channels.file) == channels).then_some(channels.file)
     }
 
-    /// True when "Boxes on the spectrogram" is on for the method picked in
-    /// the Call detection tab. The in-built detector and the classifiers
-    /// each have their own switch. Reactive.
+    /// True when the "Call detection" overlay is shown for the method picked
+    /// in the Call detection tab. Until the user uses its switch, the
+    /// in-built detector's boxes are off and the classifiers' (and Birds and
+    /// bats') are on, as they were when each had its own switch. Reactive.
     pub fn boxes_on(&self) -> bool {
-        let method = self.call_detection.method().get();
-        if method.classifier().is_some() || method == DetectionMethod::Combined {
-            self.call_detection.classifier_boxes().get()
-        } else {
-            self.call_detection.overlay_enabled().get()
-        }
+        self.call_detection
+            .boxes_shown()
+            .get()
+            .unwrap_or_else(|| self.call_detection.method().get() != DetectionMethod::Inbuilt)
+    }
+
+    /// [`Self::boxes_on`] without tracking.
+    pub fn boxes_on_untracked(&self) -> bool {
+        untrack(|| self.boxes_on())
     }
 
     /// Reactive variant of [`current_file_id`] — tracks `files` and

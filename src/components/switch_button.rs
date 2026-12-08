@@ -68,6 +68,10 @@ pub fn SwitchButton(
     /// `switch_title`.
     #[prop(default = "")]
     menu_title: &'static str,
+    /// Tooltip for the bottom row in place of `menu_title`, for a value that
+    /// can be cut by the control's width (the Bat book's species name).
+    #[prop(optional, into)]
+    value_title: Option<Signal<String>>,
     /// "left" or "right": the edge of the control the menu lines up with.
     #[prop(default = "left")]
     panel_align: &'static str,
@@ -130,7 +134,11 @@ pub fn SwitchButton(
                     if let Some(a) = alert.and_then(|a| a.get()) {
                         return a;
                     }
-                    if has_menu { menu_title.to_string() } else { switch_title.get().to_string() }
+                    match value_title {
+                        Some(t) if has_menu => t.get(),
+                        _ if has_menu => menu_title.to_string(),
+                        _ => switch_title.get().to_string(),
+                    }
                 }
                 on:click=move |_: web_sys::MouseEvent| {
                     if disabled.get_untracked() {

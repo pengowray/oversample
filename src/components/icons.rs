@@ -71,9 +71,13 @@ pub enum Icon {
     StarFilled,
     /// Speech bubble (a person talking in a recording).
     Speech,
+    /// Three stacked sheets (the Overlays menu: marks drawn over the
+    /// spectrogram).
+    Layers,
 }
 
-const STAR: &str = r#"<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/>"#;
+const STAR: &str =
+    r#"<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/>"#;
 const STAR_FILLED: &str = r#"<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z" fill="currentColor"/>"#;
 
 impl Icon {
@@ -96,12 +100,17 @@ impl Icon {
             }
             Icon::Play => r#"<path d="M7 4l13 8-13 8z" fill="currentColor"/>"#,
             Icon::Record => r#"<circle cx="12" cy="12" r="7" fill="currentColor"/>"#,
-            Icon::Stop => r#"<rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor"/>"#,
+            Icon::Stop => {
+                r#"<rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor"/>"#
+            }
             Icon::Pause => {
                 r#"<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/>"#
             }
             Icon::Star => STAR,
             Icon::StarFilled => STAR_FILLED,
+            Icon::Layers => {
+                r#"<path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5l9 4.5 9-4.5"/>"#
+            }
             Icon::Speech => {
                 r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#
             }

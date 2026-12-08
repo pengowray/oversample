@@ -85,14 +85,12 @@ pub fn SourceLayersOption() -> impl IntoView {
     move || {
         (sl.available().get() == Some(true)).then(|| {
             view! {
-                <label class="source-layers-switch">
-                    <input
-                        type="checkbox"
-                        prop:checked=move || sl.enabled().get()
-                        on:change=move |ev: web_sys::Event| sl.enabled().set(checked(&ev))
+                <div class="source-layers-switch">
+                    <crate::components::overlay_row::OverlayRow
+                        overlay=crate::overlays::Overlay::SourceLayers
+                        no_settings=true
                     />
-                    "Source layers (beta)"
-                </label>
+                </div>
                 // The model download: its size until it is on this device,
                 // then the progress while it downloads.
                 {move || match super::download_fraction(state) {

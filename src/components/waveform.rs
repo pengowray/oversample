@@ -1022,8 +1022,9 @@ pub fn Waveform() -> impl IntoView {
 
             // File-embedded time markers (WAV cue points, M4A chapters)
             // and user annotation markers.
+            // Each follows its overlay's switch, as on the spectrogram.
             if !clean_view {
-                if !file.wav_markers.is_empty() {
+                if state.annotations.cues_shown().get() && !file.wav_markers.is_empty() {
                     let sr = file.audio.sample_rate as f64;
                     let markers: Vec<(f64, Option<String>)> = file
                         .wav_markers
@@ -1041,7 +1042,11 @@ pub fn Waveform() -> impl IntoView {
                         display_h as f64,
                     );
                 }
-                if let Some(file_id_val) = state.current_file_id_tracked() {
+                let annotations_visible = state.annotations.visible().get();
+                if let Some(file_id_val) = state
+                    .current_file_id_tracked()
+                    .filter(|_| annotations_visible)
+                {
                     let store = state.annotations.store().get();
                     if let Some(set) = store.get(file_id_val) {
                         let ann_markers: Vec<(f64, Option<String>)> = set

@@ -500,17 +500,10 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 >
                     <div class="voice-progress-fill" style:width=progress_width></div>
                 </div>
-                <label class="setting-row voice-check-row">
-                    <span class="setting-label">"Show on spectrogram"</span>
-                    <input
-                        type="checkbox"
-                        class="setting-checkbox"
-                        prop:checked=move || state.voice.show_on_spectrogram().get()
-                        on:change=move |ev| {
-                            state.voice.show_on_spectrogram().set(event_target_checked(&ev));
-                        }
-                    />
-                </label>
+                <crate::components::overlay_row::OverlayRow
+                    overlay=crate::overlays::Overlay::Voice
+                    no_settings=true
+                />
                 <div class="voice-setting">
                     <label class="setting-label" for="voice-ceiling">"Formants up to"</label>
                     <select

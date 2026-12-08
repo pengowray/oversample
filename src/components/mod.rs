@@ -42,6 +42,7 @@ mod mode_settings;
 pub mod noise_button;
 pub mod fine_output;
 pub mod overflow_menu;
+pub mod overlay_row;
 pub mod item_play;
 pub mod overview;
 pub mod pinch;

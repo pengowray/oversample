@@ -75,6 +75,10 @@ pub(crate) fn run_resonator_bench(state: AppState) {
     });
 }
 
+/// The Annotations tab: the switch and storage line for annotations, then
+/// the annotations in groups by where they came from (yours, the audio
+/// file's cue points, imported from Xeno-canto, made by a detector or
+/// classifier), the annotation file buttons, and last the other overlays.
 #[component]
 pub(crate) fn SelectionPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -114,14 +118,75 @@ pub(crate) fn SelectionPanel() -> impl IntoView {
                     view! { <span></span> }.into_any()
                 }
             }}
-            <WavMarkersList />
             <AnnotationsList />
+            <crate::components::overlay_row::OtherOverlays />
         </div>
     }
 }
 
+/// Where an annotation came from, for the Annotations tab's groups.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    /// Made or edited by the user (and markers copied from cue points).
+    Yours,
+    /// Imported from a Xeno-canto annotation set (`xc:` tags).
+    Imported,
+    /// Made by a detector or classifier: the value of its `auto` tag.
+    Generated(String),
+}
+
+/// The origin of an annotation from its own tags. `auto` wins over `xc:`,
+/// as in `cloud::rules::merge`.
+fn own_origin(a: &Annotation) -> Option<Origin> {
+    use oversample_core::annotation_tags::{value_of, AUTO, XC_NS};
+    if let Some(v) = value_of(&a.tags, None, AUTO) {
+        return Some(Origin::Generated(v));
+    }
+    let xc = format!("{XC_NS}:");
+    a.tags
+        .iter()
+        .any(|t| t.starts_with(&xc))
+        .then_some(Origin::Imported)
+}
+
+/// The origin of a top-level node: its own, or for a group without one, the
+/// origin all its children share. Children stay with their top-level node.
+fn node_origin(node: &AnnotationNode) -> Origin {
+    if let Some(o) = own_origin(&node.annotation) {
+        return o;
+    }
+    let mut kids = node.children.iter().map(node_origin);
+    match kids.next() {
+        Some(first) if kids.all(|o| o == first) => first,
+        _ => Origin::Yours,
+    }
+}
+
+/// The current file's annotation tree split by origin: yours, imported, and
+/// one list per program in the order their tags sort.
+fn split_by_origin(
+    tree: Vec<AnnotationNode>,
+) -> (
+    Vec<AnnotationNode>,
+    Vec<AnnotationNode>,
+    Vec<(String, Vec<AnnotationNode>)>,
+) {
+    let mut yours = Vec::new();
+    let mut imported = Vec::new();
+    let mut generated: std::collections::BTreeMap<String, Vec<AnnotationNode>> = Default::default();
+    for node in tree {
+        match node_origin(&node) {
+            Origin::Yours => yours.push(node),
+            Origin::Imported => imported.push(node),
+            Origin::Generated(v) => generated.entry(v).or_default().push(node),
+        }
+    }
+    (yours, imported, generated.into_iter().collect())
+}
+
 /// Read-only list of file-embedded time markers — WAV cue points or
-/// M4A/M4B chapters — parsed from the current file.
+/// M4A/M4B chapters — parsed from the current file, with their overlay
+/// switch and a button that copies them into the annotations as markers.
 #[component]
 fn WavMarkersList() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -136,12 +201,19 @@ fn WavMarkersList() -> impl IntoView {
         let sr = file.audio.sample_rate;
         // Heading adapts to what kind of markers these are based on the
         // file format. Same underlying field, different source semantics.
-        let heading = match file.audio.metadata.format {
-            crate::types::AudioFormat::M4a => "Chapters",
-            _ => "Cue Points",
+        let (heading, tip) = match file.audio.metadata.format {
+            crate::types::AudioFormat::M4a => (
+                "Chapters in the audio file",
+                "Copy these chapters into your annotations as markers. Chapters already copied are skipped.",
+            ),
+            _ => (
+                "Cue points in the audio file",
+                "Copy these cue points into your annotations as markers. Cue points already copied are skipped.",
+            ),
         };
         Some((
             heading,
+            tip,
             file.wav_markers
                 .iter()
                 .map(|m| {
@@ -159,10 +231,14 @@ fn WavMarkersList() -> impl IntoView {
 
     view! {
         {move || {
-            if let Some((heading, items)) = markers() {
+            if let Some((heading, tip, items)) = markers() {
                 view! {
-                    <div class="setting-group">
+                    <div class="setting-group cue-points-group">
                         <div class="setting-group-title">{heading}</div>
+                        <crate::components::overlay_row::OverlayRow
+                            overlay=crate::overlays::Overlay::CuePoints
+                            no_settings=true
+                        />
                         <div class="annotation-tree">
                             {items.into_iter().map(|(pos, time_str, label)| {
                                 let state2 = state;
@@ -200,6 +276,12 @@ fn WavMarkersList() -> impl IntoView {
                                 }
                             }).collect::<Vec<_>>()}
                         </div>
+                        <div class="setting-row annotation-group-actions">
+                            <button class="sidebar-btn annotation-toolbar-btn cue-copy-btn"
+                                title=tip
+                                on:click=move |_| copy_cues_as_markers(state)
+                            >"Copy as markers"</button>
+                        </div>
                     </div>
                 }.into_any()
             } else {
@@ -207,6 +289,125 @@ fn WavMarkersList() -> impl IntoView {
             }
         }}
     }
+}
+
+/// Copy the current file's cue points or chapters into its annotations as
+/// markers, with their labels. A cue point that already has a marker at the
+/// same sample with the same label is skipped, so a second press adds only
+/// what is missing. Undo takes the whole copy back.
+fn copy_cues_as_markers(state: AppState) {
+    let Some(idx) = state.library.current_index().get_untracked() else {
+        return;
+    };
+    let Some(file_id) = state.file_id_at(idx) else {
+        return;
+    };
+    let found = state.library.files().with_untracked(|files| {
+        files.get(idx).map(|f| {
+            let sr = f.audio.sample_rate.max(1) as f64;
+            let cues: Vec<(f64, Option<String>)> = f
+                .wav_markers
+                .iter()
+                .map(|m| (m.position as f64 / sr, m.label.clone()))
+                .collect();
+            let id = f.identity.clone().unwrap_or_else(|| {
+                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
+            });
+            let set = AnnotationSet::new_with_metadata(
+                id,
+                &f.audio,
+                f.cached_peak_db,
+                f.cached_full_peak_db,
+            );
+            let chapters = f.audio.metadata.format == crate::types::AudioFormat::M4a;
+            (cues, sr, set, chapters)
+        })
+    });
+    let Some((cues, sr, new_set, chapters)) = found else {
+        return;
+    };
+    let half_sample = 0.5 / sr;
+    let existing: Vec<(f64, Option<String>)> = state.annotations.store().with_untracked(|s| {
+        s.get(file_id)
+            .map(|set| {
+                set.annotations
+                    .iter()
+                    .filter_map(|a| match &a.kind {
+                        AnnotationKind::Marker(m) => Some((m.time, m.label.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let missing: Vec<(f64, Option<String>)> = cues
+        .iter()
+        .filter(|(t, label)| {
+            !existing
+                .iter()
+                .any(|(et, el)| (et - t).abs() <= half_sample && el == label)
+        })
+        .cloned()
+        .collect();
+    let (one, many) = if chapters {
+        ("chapter", "chapters")
+    } else {
+        ("cue point", "cue points")
+    };
+    let skipped = cues.len() - missing.len();
+    if missing.is_empty() {
+        state.show_info_toast(if cues.len() == 1 {
+            format!("The {one} is already in your annotations")
+        } else {
+            format!("All {many} are already in your annotations")
+        });
+        return;
+    }
+    state.snapshot_annotations();
+    let added = missing.len();
+    state.annotations.store().update(|store| {
+        let set = store.entry_or_insert_with(file_id, || new_set);
+        for (time, label) in missing {
+            let mut kind = AnnotationKind::Marker(crate::annotations::Marker {
+                time,
+                label: label.clone(),
+                color: None,
+            });
+            let label_default = label.is_none();
+            if label_default {
+                let default_label =
+                    crate::annotations::generate_default_label(&set.annotations, &kind, None);
+                if let AnnotationKind::Marker(ref mut m) = kind {
+                    m.label = Some(default_label);
+                }
+            }
+            set.annotations.push(Annotation {
+                id: AnnotationId::new(),
+                kind,
+                created_at: now_iso8601(),
+                modified_at: now_iso8601(),
+                notes: None,
+                parent_id: None,
+                sort_order: None,
+                tags: Vec::new(),
+                label_default: Some(label_default),
+                play: None,
+                unknown: Default::default(),
+            });
+        }
+    });
+    state.annotations.dirty().set(true);
+    state.annotations.visible().set(true);
+    let copied = if added == 1 {
+        format!("Copied 1 {one} as a marker")
+    } else {
+        format!("Copied {added} {many} as markers")
+    };
+    state.show_info_toast(if skipped > 0 {
+        format!("{copied}. {skipped} were already in your annotations.")
+    } else {
+        copied
+    });
 }
 
 /// Get the display label for an annotation.
@@ -268,6 +469,41 @@ fn annotation_icon(kind: &AnnotationKind) -> &'static str {
     }
 }
 
+/// One group of the annotation list: its heading and its tree. Dropping on
+/// it moves the dragged annotation as anywhere else in the list.
+fn annotation_group(
+    state: AppState,
+    heading: String,
+    class: &'static str,
+    nodes: Vec<AnnotationNode>,
+    sub_groups: Vec<(String, Vec<AnnotationNode>)>,
+) -> impl IntoView {
+    let tree = move |nodes: Vec<AnnotationNode>| {
+        view! {
+            <div class="annotation-tree"
+                on:dragover=move |ev: web_sys::DragEvent| {
+                    ev.prevent_default();
+                }
+                on:drop=move |_ev: web_sys::DragEvent| {
+                    perform_drop(state);
+                }
+            >
+                {render_tree_nodes(nodes, state)}
+            </div>
+        }
+    };
+    view! {
+        <div class=format!("setting-group annotation-origin-group {class}")>
+            <div class="setting-group-title">{heading}</div>
+            {(!nodes.is_empty()).then(|| tree(nodes))}
+            {sub_groups.into_iter().map(|(name, nodes)| view! {
+                <div class="annotation-subgroup-title">{name}</div>
+                {tree(nodes)}
+            }).collect::<Vec<_>>()}
+        </div>
+    }
+}
+
 #[component]
 fn AnnotationsList() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -320,42 +556,65 @@ fn AnnotationsList() -> impl IntoView {
             .map(|_| true)
     };
 
-    view! {
-        {move || {
-            if let Some(tree) = annotation_tree() {
-                view! {
-                    <div class="setting-group">
-                        <div class="setting-group-title">"Annotations"</div>
-                        <crate::components::annotation_storage::AnnotationStorage />
-                        <crate::components::merge_notice::MergeNoticeView />
-                        <div class="annotation-tree"
-                            on:dragover=move |ev: web_sys::DragEvent| {
-                                ev.prevent_default();
-                            }
-                            on:drop=move |_ev: web_sys::DragEvent| {
-                                perform_drop(state);
-                            }
-                        >
-                            {render_tree_nodes(tree, state)}
-                        </div>
-                        <div class="setting-row" style="gap: 2px; padding: 2px 8px; justify-content: flex-end;">
-                            <button class="sidebar-btn annotation-toolbar-btn"
-                                title="Group selected"
-                                on:click=on_group
-                                disabled=move || state.annotations.selected_ids().get().is_empty()
-                            >"Group"</button>
-                            <button class="sidebar-btn annotation-toolbar-btn"
-                                title="Ungroup"
-                                on:click=on_ungroup
-                                disabled=move || selected_is_group().is_none()
-                            >"Ungroup"</button>
-                        </div>
-                    </div>
-                }.into_any()
-            } else {
-                view! { <div></div> }.into_any()
+    // The switch and where the annotations are saved, over every group: all
+    // of them are drawn by the one switch and saved in the same place.
+    let header = move || {
+        has_annotations().map(|_| {
+            view! {
+                <div class="setting-group annotations-head">
+                    <crate::components::overlay_row::OverlayRow
+                        overlay=crate::overlays::Overlay::Annotations
+                        no_settings=true
+                    />
+                    <crate::components::annotation_storage::AnnotationStorage />
+                    <crate::components::merge_notice::MergeNoticeView />
+                </div>
             }
+        })
+    };
+
+    let groups = move || annotation_tree().map(split_by_origin);
+
+    view! {
+        {header}
+        {move || {
+            groups().and_then(|(yours, _, _)| (!yours.is_empty()).then(|| {
+                annotation_group(state, "Your annotations".to_string(), "origin-yours", yours, Vec::new())
+            }))
         }}
+        {move || {
+            groups().and_then(|(_, imported, _)| (!imported.is_empty()).then(|| {
+                annotation_group(state, "Xeno-canto annotations".to_string(), "origin-imported", imported, Vec::new())
+            }))
+        }}
+        {move || {
+            groups().and_then(|(_, _, generated)| (!generated.is_empty()).then(|| {
+                let subs = generated
+                    .into_iter()
+                    .map(|(value, nodes)| {
+                        (crate::components::merge_notice::run_name(&format!("auto={value}")), nodes)
+                    })
+                    .collect();
+                annotation_group(state, "Automatic annotations".to_string(), "origin-generated", Vec::new(), subs)
+            }))
+        }}
+        {move || has_annotations().map(|_| view! {
+            <div class="setting-row" style="gap: 2px; padding: 2px 8px; justify-content: flex-end;">
+                <button class="sidebar-btn annotation-toolbar-btn"
+                    title="Group selected"
+                    on:click=on_group
+                    disabled=move || state.annotations.selected_ids().get().is_empty()
+                >"Group"</button>
+                <button class="sidebar-btn annotation-toolbar-btn"
+                    title="Ungroup"
+                    on:click=on_ungroup
+                    disabled=move || selected_is_group().is_none()
+                >"Ungroup"</button>
+            </div>
+        })}
+        // After Group and Ungroup, which act on the annotations above: cue
+        // points are not annotations until copied.
+        <WavMarkersList />
         <super::export_section::AnnotationFilesSection
             on_export_batm=Callback::new(move |()| export_annotations(state))
             on_save_sidecar=Callback::new(move |()| {

@@ -264,6 +264,42 @@ fn detected_species(state: AppState) -> Vec<String> {
     ids
 }
 
+/// Show or hide the Bat book's drawn calls: the Bat book control's switch and
+/// its row in the Overlays menu. Turning it on with no species chosen, and
+/// none in the recording's metadata for `BatBookEffects` to choose, opens the
+/// species menu: there is nothing to draw yet.
+pub fn set_open(state: AppState, now: bool) {
+    state.bat_book.open().set(now);
+    let file = state.current_file_id();
+    let from_recording = file.is_some()
+        && state.bat_book.picked_for_file().get_untracked() != file
+        && state
+            .bat_book
+            .auto_resolved()
+            .with_untracked(|r| r.as_ref().is_some_and(|r| r.matched_species_id.is_some()));
+    if now
+        && !from_recording
+        && state
+            .bat_book
+            .selected_ids()
+            .with_untracked(|ids| ids.is_empty())
+    {
+        state
+            .panels
+            .layer_panel_open()
+            .set(Some(LayerPanel::BatBook));
+    }
+}
+
+/// The name of the species whose calls are drawn, or "Choose species".
+/// Reactive.
+pub fn value_text(state: AppState) -> String {
+    shown_id(state)
+        .and_then(|id| entry_for(state, &id))
+        .map(|e| e.name.to_string())
+        .unwrap_or_else(|| "Choose species".to_string())
+}
+
 /// The View bar's Bat book control: the switch shows or hides the drawn
 /// calls, the value line names the chosen species and opens the menu.
 #[component]
@@ -272,37 +308,14 @@ pub fn BatBookButton() -> impl IntoView {
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::BatBook));
     let on = Signal::derive(move || state.bat_book.open().get());
-    // Turning it on with no species chosen, and none in the recording's
-    // metadata for `BatBookEffects` to choose, opens the menu: there is
-    // nothing to draw yet.
-    let toggle = Callback::new(move |()| {
-        let now = !state.bat_book.open().get_untracked();
-        state.bat_book.open().set(now);
-        let file = state.current_file_id();
-        let from_recording = file.is_some()
-            && state.bat_book.picked_for_file().get_untracked() != file
-            && state
-                .bat_book
-                .auto_resolved()
-                .with_untracked(|r| r.as_ref().is_some_and(|r| r.matched_species_id.is_some()));
-        if now
-            && !from_recording
-            && state
-                .bat_book
-                .selected_ids()
-                .with_untracked(|ids| ids.is_empty())
-        {
-            state
-                .panels
-                .layer_panel_open()
-                .set(Some(LayerPanel::BatBook));
-        }
-    });
+    let toggle = Callback::new(move |()| set_open(state, !state.bat_book.open().get_untracked()));
+    // "Choose species" doesn't fit the 82 px control; the caret and the
+    // tooltip say the rest.
     let value = Signal::derive(move || {
         shown_id(state)
             .and_then(|id| entry_for(state, &id))
             .map(|e| e.name.to_string())
-            .unwrap_or_else(|| "Choose species".to_string())
+            .unwrap_or_else(|| "Species".to_string())
     });
     let toggle_menu = Callback::new(move |()| toggle_panel(&state, LayerPanel::BatBook));
     // Only while the calls are shown: the warning is about the drawing.
@@ -325,11 +338,23 @@ pub fn BatBookButton() -> impl IntoView {
             toggle_menu=toggle_menu
             disabled=Signal::derive(|| false)
             alert=alert
-            // Wide enough for "Greater Horseshoe Bat" at the value line's
-            // smallest font size; longer names end in an ellipsis.
-            width="136px"
+            // As narrow as "Bat book" and its switch allow. 82 px, with the
+            // 32 px Overlays control beside it, keeps the View and Hear bars
+            // on one line at 1440 px with the Files sidebar open
+            // (e2e/view_3d.spec.ts; 84 px fits with nothing to spare). Species
+            // names end in an ellipsis; the full name is on the lane.
+            width="82px"
             switch_title="Show or hide the typical calls of the chosen species (B)"
             menu_title="Choose species or region"
+            // The full name on the first line: the control cuts long names.
+            value_title=Signal::derive(move || {
+                let name = value_text(state);
+                if shown_id(state).is_some() {
+                    format!("{name}\nChoose species or region")
+                } else {
+                    "Choose species or region".to_string()
+                }
+            })
             panel_style="width: min(320px, calc(100vw - 16px));"
         >
             <SpeciesMenu/>

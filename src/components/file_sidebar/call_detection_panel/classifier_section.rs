@@ -31,7 +31,7 @@ use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, settings_button, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
-use super::{count, event_target_checked, event_target_value};
+use super::{count, event_target_value};
 use crate::channel_choice::measured_untracked;
 use crate::classifier::summary;
 use crate::classifier::{
@@ -595,8 +595,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             ));
         }
         f.push(format!("Min confidence {:.2}", min_conf()));
-        if !state.call_detection.classifier_boxes().get() {
-            f.push("Boxes off".to_string());
+        if !state.boxes_on() {
+            f.push("Boxes hidden".to_string());
         }
         if let Some(p) = place_fact(state, method, current_file.get()) {
             f.push(p);
@@ -637,16 +637,10 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                     </div>
                     {move || place_rows(state, method, current_file, locating, has_results)}
                     {(method == Method::BirdNetV3).then(|| bird_boxes::settings_rows(state, current_file))}
-                    <div class="setting-row detection-annotate-row">
-                        <label class="setting-label">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || state.call_detection.classifier_boxes().get()
-                                on:change=move |ev| state.call_detection.classifier_boxes().set(event_target_checked(&ev))
-                            />
-                            " Boxes on the spectrogram"
-                        </label>
-                    </div>
+                    <crate::components::overlay_row::OverlayRow
+                        overlay=crate::overlays::Overlay::Detections
+                        no_settings=true
+                    />
                 </div>
             }
         })

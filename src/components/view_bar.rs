@@ -1,7 +1,7 @@
 // View Bar — sits below the Hearing Bar (above the main canvas) and owns
 // the visualization-layer controls: which view fills the canvas, which
-// overlays (annotations, bat book) are visible, and which canvas tool is
-// active for click/drag interactions.
+// overlays are visible (the Overlays menu, and the Bat book's own control),
+// and which canvas tool is active for click/drag interactions.
 //
 // Kept deliberately flexible — flex-wrap + a `.bar-spacer` separator lets
 // new toggles be added on either end without breaking narrow layouts.
@@ -13,54 +13,7 @@ use leptos::prelude::*;
 
 use crate::components::view_button::MainViewButton;
 use crate::components::xform_button::XformButton;
-use crate::state::{ActiveFocus, AppState, Bar, CanvasTool, LayerPanel};
-
-/// The "Annotations" overlay toggle, a compact checkbox so it reads as a
-/// simple "show this overlay" switch rather than a mode button. Annotations
-/// require a loaded file. (The Bat book has its own switch control,
-/// `bat_book_menu::BatBookButton`.)
-#[component]
-fn OverlayToggles() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let has_file = Signal::derive(move || !state.no_recording_open());
-
-    let anno_on = move || state.annotations.visible().get();
-    let toggle_anno = move |_: web_sys::Event| {
-        let new_visible = !state.annotations.visible().get_untracked();
-        state.annotations.visible().set(new_visible);
-        if !new_visible {
-            // Drop annotation focus/selection and clear interaction state.
-            if state.interaction.active_focus().get_untracked() == Some(ActiveFocus::Annotations) {
-                state.interaction.active_focus().set(None);
-            }
-            if !state.annotations.selected_ids().get_untracked().is_empty() {
-                state.annotations.selected_ids().set(Vec::new());
-            }
-            state.annotations.hover_handle().set(None);
-            state.annotations.drag_handle().set(None);
-            state.annotations.editing().set(false);
-            state.annotations.is_new_edit().set(false);
-        }
-    };
-
-    view! {
-        <div class="overlay-toggles">
-            <label
-                class="overlay-check"
-                class:disabled=move || !has_file.get()
-                title=move || if anno_on() { "Hide annotations" } else { "Show annotations" }
-            >
-                <input
-                    type="checkbox"
-                    prop:checked=move || anno_on()
-                    prop:disabled=move || !has_file.get()
-                    on:change=toggle_anno
-                />
-                <span>"Annotations"</span>
-            </label>
-        </div>
-    }
-}
+use crate::state::{AppState, Bar, CanvasTool, LayerPanel};
 
 /// Canvas tool selector (Hand / Selection). Dropdown opens downward since
 /// this lives in the top-positioned View Bar (not the bottom toolbar).
@@ -145,7 +98,7 @@ pub fn ViewBar() -> impl IntoView {
                 <crate::components::view_3d_button::View3dButton />
                 <XformButton />
                 <crate::components::bat_book_menu::BatBookButton />
-                <OverlayToggles />
+                <crate::components::overlay_row::OverlaysButton />
                 <div class="bar-spacer"></div>
                 // Always shown (no longer hidden on mobile or when the window
                 // is narrow) so the user can never get stranded without a way

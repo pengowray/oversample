@@ -120,7 +120,7 @@ test("the settings open beside Analyse, inside the sidebar", async ({ page }) =>
   const settings = page.locator(".cd-settings");
   await expect(settings).toBeVisible();
   await expect(settings).toContainText("Minimum confidence");
-  await expect(settings).toContainText("Boxes on the spectrogram");
+  await expect(settings).toContainText("Call detection results");
   // Not cut off: inside the sidebar and the window, and drawn on top.
   const fits = await page.evaluate(() => {
     const s = document.querySelector(".cd-settings")!.getBoundingClientRect();
@@ -134,10 +134,10 @@ test("the settings open beside Analyse, inside the sidebar", async ({ page }) =>
   expect(fits).toEqual({ inside: true, onTop: true });
   // With results, turning the boxes off shows in the line of settings in force.
   await seed(page);
-  await settings.getByLabel("Boxes on the spectrogram").check();
-  await expect(page.locator(".cd-in-force")).not.toContainText("Boxes off");
-  await settings.getByLabel("Boxes on the spectrogram").uncheck();
-  await expect(page.locator(".cd-in-force")).toContainText("Boxes off");
+  await settings.getByRole("switch", { name: /^Call detection results/ }).check();
+  await expect(page.locator(".cd-in-force")).not.toContainText("Boxes hidden");
+  await settings.getByRole("switch", { name: /^Call detection results/ }).uncheck();
+  await expect(page.locator(".cd-in-force")).toContainText("Boxes hidden");
   await page.locator(".cd-in-force").click();
   await expect(settings).toBeHidden();
 });
@@ -266,7 +266,7 @@ test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page })
   await page.locator(".cd-gear").click();
   const settings = page.locator(".cd-settings");
   await expect(settings.getByLabel("Draw a box round each bird sound")).toBeChecked();
-  await settings.getByLabel("Boxes on the spectrogram").check();
+  await settings.getByRole("switch", { name: /^Call detection results/ }).check();
   await expect(page.locator(".cd-in-force")).toContainText("One box per phrase");
   await expect(page.locator(".cd-in-force")).toContainText("Min box confidence 0.30");
   await expect(settings).toContainText("Minimum box confidence");
@@ -489,7 +489,7 @@ test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ pa
   await pickMethod(page, "In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });
   await page.locator(".cd-gear").click();
-  await page.locator(".cd-settings").getByLabel("Boxes on the spectrogram").check();
+  await page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ }).check();
   await page.locator(".cd-gear").click();
   await expect.poll(() => limePixels(page)).toBeGreaterThan(0);
   // Back under Birds and bats, its results are dropped, and Analyse does not search again.

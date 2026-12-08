@@ -416,10 +416,13 @@ pub fn Spectrogram() -> impl IntoView {
         if state.call_detection.method().get() != crate::state::DetectionMethod::Combined {
             return Vec::new();
         }
-        let mut b = crate::classifier::noise_scan::boxes(state);
+        let mut b = crate::classifier::noise_scan::noise_boxes(state);
         b.extend(crate::classifier::sound_boxes::boxes(state));
         b
     });
+    // The "Low-gain ADC" overlay: drawn whenever the low-gain scan has
+    // finished for the current file, whichever method is picked.
+    let low_gain_boxes = Memo::new(move |_| crate::classifier::noise_scan::low_gain_boxes(state));
     // Where the playback mode's sound is heard, for the frequency labels.
     let heard_map =
         Memo::new(move |_| crate::heard_map::heard_map(state, state.playback.mode().get()));
@@ -479,6 +482,10 @@ pub fn Spectrogram() -> impl IntoView {
             let notch_bands = state.notch.bands().get();
             let notch_enabled = state.notch.enabled().get();
             let notch_hovering = state.notch.hovering_band().get();
+            let notch_shown = state.notch.shown().get();
+            let cues_shown = state.annotations.cues_shown().get();
+            let low_gain_shown = state.viewmode.low_gain_shown().get();
+            low_gain_boxes.track();
             // Detected calls are drawn by reference below; only subscribe here.
             state.call_detection.detected().with(|_| ());
             state.call_detection.trains().with(|_| ());
@@ -1453,6 +1460,17 @@ pub fn Spectrogram() -> impl IntoView {
                     }
                 }
 
+                if low_gain_shown {
+                    low_gain_boxes.with_untracked(|boxes| {
+                        spectrogram_renderer::draw_labelled_boxes(
+                            &ctx,
+                            boxes,
+                            &box_view,
+                            &mut box_labels,
+                        );
+                    });
+                }
+
                 // Voice tab: pitch line and formant dots. Measured on the
                 // original audio, so left off when XForm or decimation
                 // changes the picture, as the Reassignment line is.
@@ -1481,7 +1499,7 @@ pub fn Spectrogram() -> impl IntoView {
                 }
 
                 // Notch filter band markers
-                if !notch_bands.is_empty() {
+                if notch_shown && !notch_bands.is_empty() {
                     spectrogram_renderer::draw_notch_bands(
                         &ctx,
                         min_freq,
@@ -1672,7 +1690,7 @@ pub fn Spectrogram() -> impl IntoView {
 
                 // File-embedded time markers (WAV cue points, M4A chapters).
                 // Rendered on top of annotations so a label on the line is visible.
-                if !xform_on && annotations_visible {
+                if !xform_on && cues_shown {
                     if let Some(file_idx_val) = idx {
                         if let Some(file) = files.get(file_idx_val) {
                             if !file.wav_markers.is_empty() {
@@ -1694,6 +1712,10 @@ pub fn Spectrogram() -> impl IntoView {
                                 );
                             }
                         }
+                    }
+                }
+                if !xform_on && annotations_visible {
+                    if let Some(file_idx_val) = idx {
                         // User annotation markers (AnnotationKind::Marker).
                         if let Some(set) = state
                             .file_id_at(file_idx_val)

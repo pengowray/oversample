@@ -88,8 +88,12 @@ pub fn digital(channels: MeasuredChannels, rate: u32) -> Option<Vec<DigitalEvent
 pub fn low_gain(channels: MeasuredChannels, rate: u32) -> Option<(u32, Vec<LowGainStretch>)> {
     events(channels, rate)?;
     let each = crate::low_gain_scan::result(channels.file, rate)?;
-    let stretches = each
-        .iter()
+    Some((each.len() as u32, stretches_of(&each)))
+}
+
+/// Every channel's low-gain stretches, in channel order.
+fn stretches_of(each: &[crate::low_gain_scan::LowGainChannel]) -> Vec<LowGainStretch> {
+    each.iter()
         .enumerate()
         .flat_map(|(c, ch)| {
             ch.stretches
@@ -101,8 +105,7 @@ pub fn low_gain(channels: MeasuredChannels, rate: u32) -> Option<(u32, Vec<LowGa
                     end_s,
                 })
         })
-        .collect();
-    Some((each.len() as u32, stretches))
+        .collect()
 }
 
 /// The name of the low-gain stretches of channel `channel` (from 0), on
@@ -153,8 +156,58 @@ pub fn digital_label(e: &DigitalEvent) -> String {
     }
 }
 
-/// The events of the current file as boxes. Reactive.
+/// The events of the current file as boxes, with its low-gain stretches,
+/// for Birds and bats' annotations. Reactive.
 pub fn boxes(state: AppState) -> Vec<LabelledBox> {
+    let Some(file) = state.current_file_id_tracked() else {
+        return Vec::new();
+    };
+    let Some(rate) = file_rate(state, file) else {
+        return Vec::new();
+    };
+    let read = measured(state, file);
+    let (channels, low) = low_gain(read, rate).unwrap_or_default();
+    let mut out = noise_boxes(state);
+    out.extend(low_gain_box_list(low, channels, rate));
+    out
+}
+
+/// A low-gain stretch raises the noise at every frequency the file holds,
+/// so its box is the spectrogram's full height.
+fn low_gain_box_list(
+    low: Vec<LowGainStretch>,
+    channels: u32,
+    rate: u32,
+) -> impl Iterator<Item = LabelledBox> {
+    low.into_iter().map(move |s| LabelledBox {
+        t0: s.start_s,
+        t1: s.end_s,
+        f0: 0.0,
+        f1: rate as f64 / 2.0,
+        label: low_gain_name(s.channel, channels),
+        class: crate::canvas::box_class::BoxClass::Noise,
+    })
+}
+
+/// The current file's low-gain stretches as boxes, once the low-gain scan
+/// has finished (from Data analysis or Birds and bats). Drawn as the
+/// "Low-gain ADC" overlay. Reactive.
+pub fn low_gain_boxes(state: AppState) -> Vec<LabelledBox> {
+    let Some(file) = state.current_file_id_tracked() else {
+        return Vec::new();
+    };
+    let Some(rate) = file_rate(state, file) else {
+        return Vec::new();
+    };
+    let Some(each) = crate::low_gain_scan::result(file, rate) else {
+        return Vec::new();
+    };
+    low_gain_box_list(stretches_of(&each), each.len() as u32, rate).collect()
+}
+
+/// The noise and digital-signal events of the current file as boxes, without
+/// the low-gain stretches (their own overlay). Reactive.
+pub fn noise_boxes(state: AppState) -> Vec<LabelledBox> {
     let Some(file) = state.current_file_id_tracked() else {
         return Vec::new();
     };
@@ -164,17 +217,6 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
     let read = measured(state, file);
     let noise = events(read, rate).unwrap_or_default();
     let digital = digital(read, rate).unwrap_or_default();
-    let (channels, low) = low_gain(read, rate).unwrap_or_default();
-    // A low-gain stretch raises the noise at every frequency the file holds,
-    // so its box is the spectrogram's full height.
-    let low_boxes = low.into_iter().map(move |s| LabelledBox {
-        t0: s.start_s,
-        t1: s.end_s,
-        f0: 0.0,
-        f1: rate as f64 / 2.0,
-        label: low_gain_name(s.channel, channels),
-        class: crate::canvas::box_class::BoxClass::Noise,
-    });
     noise
         .iter()
         .map(|e| LabelledBox {
@@ -193,7 +235,6 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
             label: digital_label(e),
             class: crate::canvas::box_class::BoxClass::Noise,
         }))
-        .chain(low_boxes)
         .collect()
 }
 

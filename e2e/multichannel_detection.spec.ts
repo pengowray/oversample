@@ -190,7 +190,7 @@ async function openBats(page: Page, file: string, threshold: number | null = nul
   await openTab(page, "Call detection");
   await pickMethod(page, "In-built bat call detection");
   await page.locator(".cd-gear").click();
-  await page.locator(".cd-settings").getByLabel("Boxes on the spectrogram").check();
+  await page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ }).check();
   await page.locator(".cd-in-force").click();
   await expect(page.locator(".cd-settings")).toBeHidden();
 }
