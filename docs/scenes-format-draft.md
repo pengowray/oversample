@@ -486,3 +486,48 @@ scenes:
       - {id: nf, name: Noise filter, sets: hear.noise.filter, type: switch}
       - {id: sp, name: Speed, sets: hear.factor, choices: [1, 10]}
 ```
+
+### 13.8 How a scene maps to OpenTimelineIO, and what MLT adds
+
+OpenTimelineIO describes an edit: which piece of which media file plays when.
+An editor that opens a timeline needs media it can play, and no editor plays
+a 384 kHz recording or draws a spectrogram. So the export renders one video
+file for each shot (the picture and the sound as Oversample plays them) and
+writes a timeline that puts those files in order. `.otioz` holds the timeline
+and the rendered files in one zip.
+
+| Scene | OpenTimelineIO | Survives in an editor |
+|---|---|---|
+| scene | `Timeline` with one video `Track` and one audio `Track` | yes |
+| shot | `Clip` whose `media_reference` is the shot's rendered file, with a `source_range` | yes |
+| `hold_secs` with `play: false` | a `Clip` of a still frame, or a `Gap` on the audio track | yes |
+| `move` between shots | `Transition` | as a cross-dissolve; the editor does not know about pan or zoom |
+| caption | `Marker` on the clip (name and comment), and a subtitle file beside the timeline | markers yes; subtitles depend on the editor |
+| annotation inside a shot | `Marker` with a `marked_range` | yes, without its frequency range |
+| time expansion | already in the rendered file; also written as `LinearTimeWarp` with `time_scalar` for reference | the rendered result yes |
+| `show`, `hear`, annotation ids, the recording's identity | `metadata: {oversample: {...}}` on each object | kept by editors that keep metadata; ignored otherwise |
+
+What this does and does not give:
+
+- **P** An export kind, `export: timeline`, writing `.otioz`. The user finishes
+  the piece in DaVinci Resolve, Kdenlive or Premiere: titles, music, a voice
+  track, cuts. That is the work Oversample should not grow into.
+- **P** Shots keep these shapes so the mapping stays direct: a shot is one
+  range of one source, shots do not overlap, and anything between two shots
+  is a transition with a duration.
+- **P** Not the app's own format. Every time in OpenTimelineIO is a
+  `RationalTime` object (a value and a rate), every object carries its schema
+  name, and what makes a shot a shot (the spectrogram view, the listening
+  mode) would sit in `metadata` where the format gives it no meaning. Case 3,
+  12 lines of YAML in section 4, is about 60 lines of `.otio`.
+- **N** Reading a timeline back. An edit made in an editor cannot be turned
+  into shots again, except for the order and length of the clips.
+
+MLT (Kdenlive's and Shotcut's engine) is a design to learn from for one
+thing OpenTimelineIO leaves blank: processing. In MLT a filter is a named
+service with properties, attached to a clip or a track with an in and out
+point, and a property can change over time with keyframes written as text
+(`0=1.0; 25=0.5`). That is the shape `hear.chain` (13.5) should take if it is
+ever built, and the keyframe text is a ready-made way to write a setting that
+changes during a shot. MLT itself stays out: it is native only, and Kdenlive
+opens OpenTimelineIO directly since 25.04.
