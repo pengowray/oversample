@@ -1,0 +1,341 @@
+# Scenes in `.batm` and `.batproj` (draft for markup)
+
+Status: draft, 2026-12-08. No code reads or writes any of this yet.
+
+Working names: **scene** (a saved way to show, play and export a recording),
+**shot** (one step of a scene), **action** (a saved export). The names are not
+final.
+
+Each rule is marked **D** (the owner decided it), **P** (proposed here) or
+**N** (needs design).
+
+## 1. What a scene is for
+
+The rest of a `.batm` marks up a recording: annotations, corrections, noise
+profile. A scene takes that mark-up and presents it: what is on screen, what is
+heard, in what order, and what gets exported. A scene never changes the
+recording or the annotations.
+
+A user who only draws a box and labels it never meets a scene. (**D**)
+
+## 2. Sections of the file
+
+```yaml
+version: 4
+file_identity: {...}        # as now
+annotations: [...]          # as now. Every annotation exists once, here.
+noise_profile: {...}        # as now
+settings: {...}             # P. This recording's own show/hear settings. Optional.
+overlays: [...]             # P. Generated marks the user kept: what made them, with which settings.
+scenes: [...]               # P. Each scene: show, hear, range, shots, actions.
+open_with: <scene id>       # P. The scene a shared file opens on. Optional.
+```
+
+`settings`, `overlays`, `scenes` and `open_with` are all optional. A file
+without them behaves as it does today.
+
+## 3. Rules
+
+1. **P** Settings apply in one fixed order, and each level states only the keys
+   it changes:
+
+   ```
+   the format's defaults  →  settings  →  scene  →  shot or action
+   ```
+
+   The format's defaults are listed in this spec and belong to the `version`
+   number, so a scene gives the same result on every computer.
+
+2. **P** A scene never refers to another scene, and a shot never refers to
+   another shot. There is no inheritance to define and no cycle can exist. To
+   reuse a scene, the user duplicates it.
+
+3. **P** A scene never contains annotations. It picks them from `annotations`
+   by tag or by id (section 5.4). Editing an annotation changes it in every
+   scene that picks it. Because no copies exist, the app never has to ask
+   "this is used in 5 places, make a copy?".
+
+4. **P** `show` and `hear` have the same keys wherever they appear: in
+   `settings`, a scene, a shot, an action, and in an annotation's existing
+   `play` key. An annotation's `play: {mode: heterodyne, freq_hz: 45000}`
+   stays valid as written.
+
+5. **P** Seconds and Hz are in the recording's own units, as annotations are
+   (after a time-expansion correction that came from the file, before one the
+   user set). When the user corrects for time expansion, the app converts the
+   numbers in scenes together with the annotations.
+
+6. **P** Opening a file applies a scene's `show` and `hear` at most. Actions
+   run only when the user presses them (section 7).
+
+7. **P** A program that does not know a key keeps it and ignores it. (This
+   needs the "keep unknown fields" change, which is being built now.)
+
+8. **P** Every scene, shot and action has a short `id` that never changes and a
+   `name` the user can change. Other parts of the file refer to the `id`.
+
+## 4. The three cases
+
+### Case 3: "play my 3D view"
+
+```yaml
+scenes:
+  - id: k3v9
+    name: My 3D view
+    range: whole
+    show:
+      view: spectrogram
+      freq_hz: [200, 8000]
+      three_d: {on: true, tilt_deg: 45, height: 1.2}
+      overview: false
+    hear:
+      mode: time_expansion
+      factor: 1.4
+      channels: stereo
+      noise: {filter: false}
+```
+
+In the app: Scenes menu, "My 3D view", Play. Adding a video export later is one
+more key and changes nothing above:
+
+```yaml
+    actions:
+      - id: yt4k
+        name: YouTube 4K
+        export: video
+        format: {width: 3840, height: 2160, codec: h264}
+        to: "{file}-3d.mp4"
+```
+
+### Case 2: export every frog annotation
+
+```yaml
+scenes:
+  - id: fr0g
+    name: Frogs
+    show:
+      annotations: "#frog"
+    actions:
+      - id: fx01
+        name: frog export
+        export: audio
+        each: "#frog"                 # one file per annotation that has the tag
+        hear:
+          mode: direct
+          channels: mono
+          high_pass_hz: 100
+        format: {type: wav, depth: same_as_file}
+        to: "exported/frog-samples/{file}-{n:03}-{species:snake}.wav"
+```
+
+`{species}` is the value of the annotation's `#species=` tag. The 50 boxes are
+written once, in `annotations`. Five export formats are five actions of about
+eight lines each.
+
+### Case 1: a frog and a bat in the same two seconds
+
+```yaml
+scenes:
+  - id: fb01
+    name: Frog and bat
+    show:
+      view: spectrogram
+      overlays: {calls: false}
+    hear:
+      mode: direct
+    shots:
+      - id: s1
+        range: {annotation: 558fd75f}          # the box around the frog call
+        caption: "A frog calling, at normal speed."
+      - id: s2
+        range: {annotation: 558fd75f}
+        show: {freq_hz: [0, 90000]}
+        caption: "The same 2 seconds. The faint marks at the top are a bat."
+        play: false                            # hold the picture, no sound
+        hold_secs: 4
+      - id: s3
+        range: {annotation: 9c1e02aa}          # the box around the bat pass
+        hear: {mode: time_expansion, factor: 10}
+        caption: "The bat, slowed down 10 times."
+      - id: s4
+        range: {annotation: 558fd75f}
+        hear: {mode: heterodyne, freq_hz: 45000, with_direct: true}
+        caption: "Both together: the frog as recorded, the bat through a heterodyne detector."
+    actions:
+      - {id: v1, name: Video, export: video, to: "{file}-frog-and-bat.mp4"}
+      - {id: w1, name: Web page, export: page, to: "{file}-frog-and-bat/"}
+```
+
+A shot's range points at an annotation, so moving the box moves the shot. The
+device diagram, map and photos need other files, so that version of the scene
+lives in a project (section 9).
+
+## 5. Keys
+
+### 5.1 `show`
+
+| Key | Values | Notes |
+|---|---|---|
+| `view` | `spectrogram`, `waveform`, `dots`, `flow`, `chromagram`, `resonators` | the main view |
+| `freq_hz` | `[low, high]` | vertical range |
+| `three_d` | `{on, tilt_deg, height}` | |
+| `overview` | `true`, `false` | the overview strip |
+| `colors` | a colour map name | |
+| `fft` | `auto`, `dual`, or a size | |
+| `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
+| `overlays` | `{<overlay id>: true or false}` | overlays not named keep their own setting |
+| `playhead` | `left`, `centre`, `right` | |
+
+### 5.2 `hear`
+
+| Key | Values | Notes |
+|---|---|---|
+| `mode` | `direct`, `heterodyne`, `time_expansion`, `pitch_shift`, `zero_crossing` | as `play` today |
+| `freq_hz`, `factor` | number | the mode's main value, as `play` today |
+| `then` | `{pitch_shift: n, time_expansion: n}` | the shift and stretch added after a mode |
+| `band_hz` | `[low, high]` | band-pass |
+| `high_pass_hz`, `low_pass_hz` | number | |
+| `channels` | `mono`, `stereo`, `left`, `right`, or a list of channel numbers | |
+| `gain` | `{mode: auto or manual, db: n}` | |
+| `noise` | `{filter: bool, notch: bool, denoise: 0 to 1}` | uses the file's `noise_profile` |
+| `with_direct` | `true` | **N**: also play the 1:1 sound, averaged with the mode's output |
+
+### 5.3 `range`
+
+`whole`, or `[start_secs, end_secs]`, or `{annotation: <id>}`.
+
+### 5.4 Picking annotations
+
+A pick is a string of hashtags in the syntax the app already uses for tags.
+An annotation matches when it has all of them:
+
+```yaml
+annotations: "#frog"
+each: "#call #species=Litoria_ewingii"
+```
+
+A list of ids also works: `annotations: {ids: [558fd75f, 9c1e02aa]}`.
+
+**N**: "either of these tags" and "without this tag" are not in this draft.
+
+**N**: boxes that belong to one scene only, such as an arrow drawn for a
+presentation. Proposal: an ordinary annotation with the tag `#scene=<scene id>`
+is drawn only in that scene.
+
+### 5.5 Shots
+
+A shot has `id`, an optional `name`, `range`, optional `show` and `hear` (which
+change only the keys they state, for that shot), `caption`, `play`
+(default `true`) and `hold_secs`. The caption is Markdown, limited to what the
+app's Remarks field already accepts (no HTML).
+
+A scene with no shots is one shot covering the scene's `range`.
+
+**N**: how the picture moves between two shots (cut, pan, zoom), and whether a
+shot can show two things side by side.
+
+### 5.6 Actions
+
+| Key | Values |
+|---|---|
+| `export` | `audio`, `video`, `page` (a web page with the shots and a player), `annotations` (Annota-JSON), `upload_pack` (**N**: file plus metadata for iNaturalist, xeno-canto, Wikimedia Commons) |
+| `each` | a pick: one output per matching annotation. Without it, one output for the scene. |
+| `show`, `hear` | changes for this export only |
+| `format` | depends on `export`: for audio `{type, depth, normalize_dbfs}`; for video `{width, height, codec}` |
+| `to` | a file name template (section 6) |
+
+## 6. File name templates
+
+Borrowed from Python's and Rust's format strings: a name in braces, and an
+optional format after a colon.
+
+| Field | Meaning |
+|---|---|
+| `{file}` | the recording's file name without its extension |
+| `{n}`, `{n:03}` | the output's number, starting at 1; `03` pads with zeros to 3 digits |
+| `{label}` | the annotation's label |
+| `{species}`, `{xc:sound_type}`, any tag name | the value of that tag on the annotation |
+| `{scene}`, `{action}` | their names |
+| `{start}`, `{end}` | the range in seconds |
+
+Formats: `snake` (`Litoria ewingii` becomes `litoria_ewingii`), `kebab`,
+`lower`, and zero padding for numbers. A tag the annotation does not have gives
+`unknown`. Characters that a file system does not allow are replaced with `_`.
+
+## 7. Files from other people
+
+- A scene holds values and nothing that is run: no scripts, no expressions,
+  no formulas.
+- Nothing is fetched when a file opens. Pictures are files in the project
+  folder, never web addresses.
+- Actions never run by themselves. The first time an action from a file runs,
+  the app shows the folder it will write to and the list of files.
+- A template is a relative path with `/` between folders. A template that
+  starts with `/`, contains `..`, a drive letter or `~` is refused. The folder
+  it is relative to is chosen by the user when the action runs.
+- Limits, so that a bad file cannot hang the app: 200 scenes, 500 shots a
+  scene, 50 actions a scene, 10,000 characters a caption. Numbers outside a
+  setting's range are moved to the nearest allowed value. A scene or shot with
+  a value of the wrong type is skipped and reported, and the rest of the file
+  loads.
+
+## 8. Git and merging
+
+- Scenes, shots and actions are lists in the user's order, each item with its
+  own `id`, like annotations. Keys are always written in the same order, and
+  defaults are left out, so a small change is a small diff.
+- Google Drive merge: scene by scene, by `id`. If both sides changed the same
+  scene, the later one is kept whole. **N**: merging key by key.
+
+## 9. Recording or project
+
+- **P** A scene in a `.batm` uses one recording and nothing else.
+- **P** A project file has the same `scenes` list. In a project a shot can also
+  name which recording or timeline it shows (`file:`, `timeline:`), or be a
+  still picture (`image:`) from the project folder.
+- **P** Shots do not replace timelines. A timeline says when each recording
+  plays. A shot says which part of a recording or timeline is shown and how.
+- **P** The app offers to make a project at the moment a scene needs a second
+  recording or a picture.
+- **N** A project keeps its own copy of each recording's annotations today, so
+  the same box can exist in the `.batm` and in the project. Scenes make this
+  worse. Should a project refer to the `.batm` instead of copying it?
+- **N** A project folder on disk (recordings, pictures, the project file) does
+  not exist yet; projects are stored inside the app.
+- **N** A new extension for project files. `.oversample` is taken (the
+  per-folder settings file). Old `.batproj` files would always still open.
+
+## 10. The smallest first version
+
+"Save this view as a scene" in a Scenes menu, a list of scenes, press one to
+apply it, rename, delete, "Update from the current view". That is case 3, and
+it needs `scenes` with `show`, `hear` and `range` only. Actions come second,
+shots third.
+
+## 11. How this answers the list of concerns
+
+| Concern | Answer |
+|---|---|
+| Reuse | Annotations, the noise profile and overlay records are written once and picked by scenes. `show` and `hear` are one structure everywhere. |
+| Not repeating 50 boxes | Rule 3. An export format is one action. |
+| Cycles | Rule 2: nothing refers sideways. |
+| Copy-on-write questions | None, because nothing is copied (rule 3). |
+| Future uses | Unknown keys are kept (rule 7); new `export` kinds and `show`/`hear` keys can be added without a new structure. |
+| Git and merge conflicts | Section 8. |
+| Simple start | No scene is needed for anything the app does today. |
+| Redundant data | Scenes store settings, never results. Defaults are left out. |
+| Existing formats | YAML, the app's hashtags, Markdown captions, Python/Rust format strings, unit suffixes in key names. |
+| Boilerplate | Case 3 is 12 lines. |
+| Ambiguity | One fixed order (rule 1); every number has its unit in the key name. |
+| Sharing and safety | Section 7. |
+| UI to build | Section 10 for the first version. |
+
+## 12. Questions for markup
+
+1. The names: scene, shot, action.
+2. Rule 1: should a scene start from the format's defaults plus `settings`
+   (the same result everywhere), or from whatever the app is showing when it is
+   applied (fewer keys, different results)?
+3. Should a shared file open on a scene (`open_with`), or always on the plain
+   view with the scenes listed?
+4. The **N** items in sections 5 and 9.
