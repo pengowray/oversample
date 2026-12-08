@@ -5263,6 +5263,9 @@ a.open-link-btn {
     gap: 2px;
     width: 32px;
     min-width: 32px;
+    /* The height of the Spec, Wave and Dots buttons beside it. With no label
+       under the icon it was 21 px, under the 24 px a button needs. */
+    min-height: 30px;
     padding: 4px 3px;
 }
 .overlays-btn .icon {
@@ -5279,6 +5282,7 @@ a.open-link-btn {
 @media (max-width: 640px), (pointer: coarse) {
     .overlays-btn {
         width: auto;
+        min-height: 38px;
         padding: 4px 8px;
         gap: 4px;
     }
