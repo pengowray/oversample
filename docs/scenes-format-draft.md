@@ -1,9 +1,12 @@
 # Scenes in `.batm` and `.batproj` (draft for markup)
 
-Status: draft, 2026-12-08. No code reads or writes any of this yet.
+Status: draft, 2026-12-08. No code reads or writes any of this yet. The owner
+read it on 2026-12-08: the direction is right, the rules are good guidelines
+for now, and a lot is still to design (section 14).
 
 Working names: **scene** (a saved way to show, play and export a recording),
-**shot** (one step of a scene), **action** (a saved export). The names are not
+**shot** (one step of a scene), **action** (something a scene can do when
+pressed: apply, play, or an export). The names are not
 final.
 
 Each rule is marked **D** (the owner decided it), **P** (proposed here) or
@@ -74,7 +77,54 @@ without them behaves as it does today.
 8. **P** Every scene, shot and action has a short `id` that never changes and a
    `name` the user can change. Other parts of the file refer to the `id`.
 
+### 3.1 Room to bend the rules later
+
+**D** The rules above keep the first version simple. A later version may need
+more reuse, so the format reserves the space for it now. Nothing below is
+built; it only stops today's files from getting in the way.
+
+1. **Three kinds of key.**
+   - A plain key (`show`, `range`) belongs to the format, now or in a later
+     version.
+   - A key that starts with `$` is an instruction to the reader, not data.
+     None is defined yet. This version keeps such a key and does not act on
+     it.
+   - A key that starts with `x-` belongs to another program or to the user.
+     The format will never define one. (The convention is OpenAPI's.)
+2. **Reserved for reuse: `$defs` and `$ref`**, with the meaning they have in
+   JSON Schema. `$defs` at the top of the file would hold named `show` or
+   `hear` blocks, and `{$ref: "#/$defs/quiet"}` would stand for one. The bend
+   that keeps rule 2's guarantee: a `$ref` may point only into `$defs`, and
+   nothing inside `$defs` may contain a `$ref`. One level of reuse, and a
+   cycle still cannot be written.
+3. **Reserved for more than one file: `$include`**, a relative path to another
+   file of the project (section 9).
+4. **YAML's own anchors and aliases (`&name`, `*name`, `<<`)** are not used.
+   A file that has them loads, because the YAML reader expands them, and is
+   saved without them. They are the wrong tool here: they depend on the order
+   of the file, cannot cross files, and a merge in git can separate an alias
+   from its anchor.
+5. **Reserved in text values: `{{ }}`.** Today only captions and file name
+   templates read it (section 6). In any other text value it is kept as
+   written and not evaluated, and literal braces are written `{{ "{{" }}`.
+6. **`needs:`**, a list of feature names at the top of the file. A file that
+   uses a feature older versions would show wrongly names it here, and a
+   version that does not know the name says so before showing the scene. This
+   is how glTF (`extensionsRequired`) and PNG (critical chunks) let a format
+   grow.
+7. **Where each rule could bend, and what must stay true:**
+
+   | Rule | Possible bend | Must stay true |
+   |---|---|---|
+   | 1. Fixed order of settings | a scene that starts from what is on screen instead of from the defaults (`based_on: current`) | the order is written in the scene, never guessed |
+   | 2. No scene refers to another | `$defs` and `$ref`, one level | no cycle can be written |
+   | 3. Annotations are never copied | a scene restyles an annotation it picks (colour, label shown or hidden) | geometry and text exist once |
+   | 4. One `show` and `hear` shape | `hear.chain`, an ordered list (13.5) | a file using the flat keys keeps its meaning |
+   | 6. Actions run only when pressed | a batch run from the command line | never on open, never from a file alone |
+
 ## 4. The three cases
+
+The cases are illustrations. Section 4.1 says what they have in common.
 
 ### Case 3: "play my 3D view"
 
@@ -95,14 +145,16 @@ scenes:
       noise: {filter: false}
 ```
 
-In the app: Scenes menu, "My 3D view", Play. Adding a video export later is one
-more key and changes nothing above:
+Every scene can be applied and played without writing an action for it
+(section 5.6). Adding a video export later is one more key and changes
+nothing above:
 
 ```yaml
     actions:
       - id: yt4k
         name: YouTube 4K
-        export: video
+        do: export
+        as: video
         format: {width: 3840, height: 2160, codec: h264}
         to: "{file}-3d.mp4"
 ```
@@ -118,7 +170,8 @@ scenes:
     actions:
       - id: fx01
         name: frog export
-        export: audio
+        do: export
+        as: audio
         each: "#frog"                 # one file per annotation that has the tag
         hear:
           mode: direct
@@ -162,13 +215,37 @@ scenes:
         hear: {mode: heterodyne, freq_hz: 45000, with_direct: true}
         caption: "Both together: the frog as recorded, the bat through a heterodyne detector."
     actions:
-      - {id: v1, name: Video, export: video, to: "{file}-frog-and-bat.mp4"}
-      - {id: w1, name: Web page, export: page, to: "{file}-frog-and-bat/"}
+      - {id: v1, name: Video, do: export, as: video, to: "{file}-frog-and-bat.mp4"}
+      - {id: w1, name: Web page, do: export, as: page, to: "{file}-frog-and-bat/"}
 ```
 
 A shot's range points at an annotation, so moving the box moves the shot. The
 device diagram, map and photos need other files, so that version of the scene
 lives in a project (section 9).
+
+### 4.1 What the cases have in common
+
+A scene answers four questions, and an action is a verb applied to the
+answers:
+
+| Question | Key | Left out means |
+|---|---|---|
+| What is on screen? | `show` | the file's `settings`, then the defaults |
+| What is heard? | `hear` | the same |
+| Which part of the recording? | `range` | the whole recording |
+| In what order, with what words? | `shots` | one shot covering `range` |
+
+| Verb | What it does |
+|---|---|
+| apply | puts the scene on screen and keeps it there until the user leaves it |
+| play | applies the scene, plays its range or shots, then puts back what was there |
+| export | writes files from the scene: audio, video, a web page, tables, a timeline |
+
+**P** Anything the app can put on screen or play should be savable as a
+scene. So the keys of `show` and `hear` must come from one list of the app's
+settings (name, type, range, default, unit) that the app itself is built on,
+not from a table kept by hand in this document. That list does not exist yet
+(section 14, item 1).
 
 ## 5. Keys
 
@@ -238,11 +315,49 @@ shot can show two things side by side.
 
 | Key | Values |
 |---|---|
-| `export` | `audio`, `video`, `page` (a web page with the shots and a player), `annotations` (Annota-JSON), `upload_pack` (**N**: file plus metadata for iNaturalist, xeno-canto, Wikimedia Commons) |
+| `do` | `apply`, `play` or `export` |
+| `as` | for an export: `audio`, `video`, `page` (a web page with the shots and a player), `annotations` (Annota-JSON), `labels` (13.6), `timeline` (13.8), `upload_pack` (**N**: file plus metadata for iNaturalist, xeno-canto, Wikimedia Commons) |
 | `each` | a pick: one output per matching annotation. Without it, one output for the scene. |
-| `show`, `hear` | changes for this export only |
-| `format` | depends on `export`: for audio `{type, depth, normalize_dbfs}`; for video `{width, height, codec}` |
+| `show`, `hear` | changes for this action only |
+| `format` | depends on `as`: for audio `{type, depth, normalize_dbfs}`; for video `{width, height, codec}` |
 | `to` | a file name template (section 6) |
+
+**D** Every scene has the actions Apply and Play without writing them. A
+written action with `do: apply` or `do: play` is a variant with its own name
+and changes, such as "Play slowed down" with a different `hear`.
+
+### 5.7 Applying a scene, and getting back
+
+**D** Applying a scene is temporary. What the user had before comes back when
+they leave the scene, and a Play action puts it back by itself when playback
+ends or is stopped. None of this is in the file: it is how the app behaves.
+
+**P** The model:
+
+- The app has the user's own settings. An applied scene sits over them. The
+  user's own settings are not changed while it is there.
+- At most one scene is applied. Applying another replaces it. There is no
+  stack of scenes.
+- An applied scene ends in one of three ways: **Leave** (the user's own
+  settings come back), **Keep** (what is on screen becomes the user's own
+  settings), or **Update scene** (changes made while it was applied are saved
+  into the scene).
+- Applying and leaving are each one step of Undo.
+- The app already does a small version of this: an annotation's "Play with"
+  setting changes how that one annotation plays and nothing else.
+
+**N** The hard part is the screen, not the file: the user must be able to see,
+without reading anything, that a scene is applied, which controls it has set,
+and how to get back. This needs mockups before code. Questions for them:
+
+- How does the app look different while a scene is applied, and different
+  again while a Play action is running, compared with the ordinary Play
+  button?
+- How is a control that the scene has set told apart from one it has left
+  alone?
+- What happens when the user changes a control while a scene is applied: is
+  that an edit to the scene, or a change that is lost on leaving?
+- Where do Leave, Keep and Update scene live?
 
 ## 6. File name templates
 
@@ -329,7 +444,7 @@ shots third.
 | Not repeating 50 boxes | Rule 3. An export format is one action. |
 | Cycles | Rule 2: nothing refers sideways. |
 | Copy-on-write questions | None, because nothing is copied (rule 3). |
-| Future uses | Unknown keys are kept (rule 7); new `export` kinds and `show`/`hear` keys can be added without a new structure. |
+| Future uses | Unknown keys are kept (rule 7); new kinds of export and new `show`/`hear` keys can be added without a new structure; section 3.1 reserves the syntax for reuse. |
 | Git and merge conflicts | Section 8. |
 | Simple start | No scene is needed for anything the app does today. |
 | Redundant data | Scenes store settings, never results. Defaults are left out. |
@@ -455,7 +570,7 @@ about 7 MB to download): possible, and a large thing to take on.
 
 ### 13.6 Tables other bioacoustics tools read
 
-**P** Two more `export` kinds for annotations:
+**P** Two tables for `do: export, as: labels`:
 
 - Raven selection table: tab-separated text with the columns Selection, View,
   Channel, Begin Time (s), End Time (s), Low Freq (Hz), High Freq (Hz), and
@@ -509,7 +624,7 @@ and the rendered files in one zip.
 
 What this does and does not give:
 
-- **P** An export kind, `export: timeline`, writing `.otioz`. The user finishes
+- **P** An export, `do: export, as: timeline`, writing `.otioz`. The user finishes
   the piece in DaVinci Resolve, Kdenlive or Premiere: titles, music, a voice
   track, cuts. That is the work Oversample should not grow into.
 - **P** Shots keep these shapes so the mapping stays direct: a shot is one
@@ -531,3 +646,29 @@ point, and a property can change over time with keyframes written as text
 ever built, and the keyframe text is a ready-made way to write a setting that
 changes during a shot. MLT itself stays out: it is native only, and Kdenlive
 opens OpenTimelineIO directly since 25.04.
+
+## 14. Still to design
+
+In the order each one blocks the next.
+
+1. **The list of settings.** Which of the app's settings a scene can hold,
+   with each one's name, type, range, default and unit. `show` and `hear`
+   are generated from it, and so are viewer controls, the marks on controls a
+   scene has set, and the check of a file from someone else. Most display and
+   playback settings are not saved anywhere today, so this is also the first
+   time they get names outside the code.
+2. **Applying and leaving a scene on screen** (5.7). Mockups first.
+3. **The Scenes menu**: save the current view as a scene, apply, play,
+   rename, duplicate, delete, update.
+4. **Actions on screen**: where they are pressed, where an export writes on
+   the web and on the desktop, and what is shown before a file from someone
+   else writes anything.
+5. **Shots**: how they are made and reordered, captions, the move between two
+   shots.
+6. **Annotations that belong to one scene**, and restyling a picked
+   annotation (3.1, rule 3).
+7. **Projects**: a folder on disk, a project that refers to each recording's
+   `.batm` instead of copying it, pictures, the new extension.
+8. **The exported web page**: its player, viewer controls, how it looks.
+9. **File name templates**: A or B (section 6).
+10. **Reuse** (`$defs`), only if real files show the need.
