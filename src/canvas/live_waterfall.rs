@@ -8,6 +8,7 @@ use crate::canvas::colors::{db_to_greyscale, magnitude_to_db};
 use crate::canvas::spectrogram_renderer::{ColormapMode, SpectDisplaySettings};
 use crate::types::SpectrogramColumn;
 use oversample_core::canvas::column_ring::ColumnRing;
+use oversample_core::canvas::row_average::PixelRows;
 use oversample_core::dsp::spectrum_level::full_scale_db;
 use std::cell::{Cell, RefCell};
 use web_sys::CanvasRenderingContext2d;
@@ -65,10 +66,10 @@ thread_local! {
     /// Reusable RGBA pixel buffer for `render_viewport` (avoids a ~1 MB alloc +
     /// full alpha-fill every frame — WASM has no cheap GC for this churn).
     static RENDER_PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    /// Cached row→bin map: (map, key) where key = (img_h, total_bins, crop_lo,
-    /// crop_hi). Recomputed only when the viewport height / crop changes.
-    static RENDER_BIN_MAP: RefCell<(Vec<usize>, (u32, usize, u64, u64))> =
-        const { RefCell::new((Vec::new(), (0, 0, 0, 0))) };
+    /// The rows each pixel shows, with what they were made for: (img_h,
+    /// total_bins, crop_lo, crop_hi). Made again only when one of those changes.
+    static RENDER_ROWS: RefCell<(PixelRows, (u32, usize, u64, u64))> =
+        RefCell::new((PixelRows::default(), (0, 0, 0, 0)));
     /// Magnitude→grey LUT, indexed by the top 16 bits of the magnitude's f32 bit
     /// pattern (monotonic in value for mag ≥ 0). Replaces a per-pixel software
     /// `log10` + normalize + `powf` with one array lookup. Rebuilt only when the
@@ -324,13 +325,13 @@ pub fn render_overview(
         let ow = out_w as usize;
         let oh = out_h as usize;
         let mut pixels = vec![0u8; ow * oh * 4];
+        let rows = PixelRows::new(oh, 0.0, 1.0, freq_bins);
+        let mut magnitudes = Vec::new();
         for x in 0..ow {
             let col = (oldest + (x * retained) / ow).min(total - 1);
-            let column = wf.ring.column(col);
-            for y in 0..oh {
-                // y=0 = top = high freq; y=h-1 = bottom = low freq.
-                let bin = freq_bins - 1 - ((y * freq_bins) / oh).min(freq_bins - 1);
-                let dbfs = magnitude_to_db(column[bin]) - full_scale;
+            rows.magnitudes(std::iter::once(wf.ring.column(col)), &mut magnitudes);
+            for (y, &magnitude) in magnitudes.iter().enumerate() {
+                let dbfs = magnitude_to_db(magnitude) - full_scale;
                 let grey = dbfs_to_greyscale(dbfs, range_db);
                 let idx = (y * ow + x) * 4;
                 pixels[idx] = grey;
@@ -432,26 +433,18 @@ pub fn render_viewport(
         let ih = img_h as usize;
         let pixel_count = iw * ih;
 
-        // Refresh the cached row→bin map only when height / crop changes.
-        let bin_key = (
+        // Work out the rows of each pixel again only when the height or the
+        // frequency range changes.
+        let rows_key = (
             img_h,
             total_bins,
             freq_crop_lo.to_bits(),
             freq_crop_hi.to_bits(),
         );
-        RENDER_BIN_MAP.with(|cell| {
-            let mut bm = cell.borrow_mut();
-            if bm.1 != bin_key {
-                bm.0.clear();
-                bm.0.extend((0..ih).map(|py| {
-                    let frac = py as f64 / viewport_h; // 0 at top, 1 at bottom
-                                                       // freq_crop_hi = top, freq_crop_lo = bottom
-                    let freq_frac = freq_crop_hi - frac * (freq_crop_hi - freq_crop_lo);
-                    (freq_frac * total_bins as f64)
-                        .floor()
-                        .clamp(0.0, (total_bins - 1) as f64) as usize
-                }));
-                bm.1 = bin_key;
+        RENDER_ROWS.with(|cell| {
+            let mut rows = cell.borrow_mut();
+            if rows.1 != rows_key {
+                *rows = (PixelRows::new(ih, freq_crop_lo, freq_crop_hi, total_bins), rows_key);
             }
         });
 
@@ -485,9 +478,9 @@ pub fn render_viewport(
                 }
             }
 
-            RENDER_BIN_MAP.with(|bm_cell| {
-                let bm = bm_cell.borrow();
-                let bin_map = &bm.0;
+            RENDER_ROWS.with(|rows_cell| {
+                let rows = &rows_cell.borrow().0;
+                let mut magnitudes = Vec::with_capacity(ih);
                 GREY_LUT.with(|lut_cell| {
                     let lc = lut_cell.borrow();
                     let lut = &lc.0;
@@ -510,18 +503,9 @@ pub fn render_viewport(
                             continue;
                         }
 
-                        let n_cols = col_hi - col_lo;
-                        let first_col = wf.ring.column(col_lo);
-                        for (py, &bin) in bin_map.iter().enumerate() {
-                            let mag = if n_cols == 1 {
-                                first_col[bin]
-                            } else {
-                                let mut sum = 0.0f32;
-                                for c in col_lo..col_hi {
-                                    sum += wf.ring.column(c)[bin];
-                                }
-                                sum / n_cols as f32
-                            };
+                        let columns = (col_lo..col_hi).map(|c| wf.ring.column(c));
+                        rows.magnitudes(columns, &mut magnitudes);
+                        for (py, &mag) in magnitudes.iter().enumerate() {
                             // LUT replaces a per-pixel software log10 + powf.
                             let grey = grey_from_lut(lut, mag);
                             let [r, g, b] = apply_colormap_mode(colormap, grey, py, ih, total_bins);

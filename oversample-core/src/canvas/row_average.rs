@@ -1,7 +1,10 @@
-//! Averages the frequency rows of a spectrogram tile for a view that has fewer
-//! pixels than the tile has rows. The canvas draws one row for each pixel and
-//! skips the others, so a steady tone, which is bright in about 3 rows, can be
-//! missing from the picture.
+//! Averages the frequency rows of a spectrogram for a view that has fewer
+//! pixels than the spectrogram has rows. Drawing one row for each pixel and
+//! skipping the others can leave out a steady tone, which is bright in about 3
+//! rows. Tiles are averaged in dB ([`average_rows`]), the columns of the live
+//! view as magnitudes ([`PixelRows`]).
+
+use std::ops::Range;
 
 /// How many rows to average when each pixel of the view has `rows_per_px` rows
 /// of the tile. 1 means draw the rows as they are: below 2 rows for a pixel, at
@@ -102,6 +105,65 @@ pub fn average_rows(dbs: &[f32], width: usize, gains: &[f32], rows: usize) -> Ve
     out
 }
 
+/// The rows of a spectrogram column that each pixel of a live view shows, from
+/// the top pixel to the bottom one. Row 0 is 0 Hz.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PixelRows(Vec<Range<usize>>);
+
+impl PixelRows {
+    /// `pixels` pixels that show the frequencies from `lo` (bottom) to `hi`
+    /// (top), as shares of the highest frequency, of columns with `rows` rows.
+    /// With fewer than 2 rows for a pixel each pixel shows 1 row
+    /// ([`rows_to_average`]).
+    pub fn new(pixels: usize, lo: f64, hi: f64, rows: usize) -> Self {
+        let Some(last) = rows.checked_sub(1) else {
+            return PixelRows::default();
+        };
+        let average = rows_to_average((hi - lo) * rows as f64 / pixels as f64);
+        // The row at `at` pixels from the top.
+        let row = |at: f64| {
+            let share = hi - at / pixels as f64 * (hi - lo);
+            (share * rows as f64).floor().clamp(0.0, last as f64) as usize
+        };
+        PixelRows(
+            (0..pixels)
+                .map(|y| {
+                    if average == 1 {
+                        let only = row(y as f64);
+                        return only..only + 1;
+                    }
+                    let middle = row(y as f64 + 0.5);
+                    middle.saturating_sub((average - 1) / 2)..(middle + average / 2 + 1).min(rows)
+                })
+                .collect(),
+        )
+    }
+
+    /// The magnitude each pixel shows of `columns`, which are drawn in the same
+    /// column of pixels: the mean over the columns of the mean power of the
+    /// pixel's rows. `out` is cleared first.
+    pub fn magnitudes<'a>(&self, columns: impl Iterator<Item = &'a [f32]>, out: &mut Vec<f32>) {
+        out.clear();
+        out.resize(self.0.len(), 0.0);
+        let mut count = 0usize;
+        for column in columns {
+            count += 1;
+            for (sum, rows) in out.iter_mut().zip(&self.0) {
+                let shown = &column[rows.clone()];
+                *sum += match shown {
+                    [only] => *only,
+                    _ => (shown.iter().map(|m| m * m).sum::<f32>() / shown.len() as f32).sqrt(),
+                };
+            }
+        }
+        if count > 1 {
+            for sum in out {
+                *sum /= count as f32;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,5 +249,66 @@ mod tests {
                 .fold(f32::MIN, f32::max);
             assert!(drawn > -9.0, "tone in row {tone}: {drawn} dB");
         }
+    }
+
+    fn magnitudes(pixels: &PixelRows, columns: &[&[f32]]) -> Vec<f32> {
+        let mut out = vec![9.0; 3];
+        pixels.magnitudes(columns.iter().copied(), &mut out);
+        out
+    }
+
+    #[test]
+    fn a_live_tone_is_in_the_picture_wherever_it_is() {
+        // 1025 rows drawn 71 pixels high, as in the live overview.
+        let pixels = PixelRows::new(71, 0.0, 1.0, 1025);
+        for tone in 400..430 {
+            let mut column = vec![0.001f32; 1025];
+            column[tone] = 1.0;
+            column[tone - 1] = 0.5;
+            column[tone + 1] = 0.5;
+            let drawn = magnitudes(&pixels, &[&column]).into_iter().fold(0.0, f32::max);
+            // The tone's power is spread over at most 16 rows, of which at
+            // least two thirds is in one pixel.
+            assert!(drawn > 0.24, "tone in row {tone}: {drawn}");
+        }
+    }
+
+    #[test]
+    fn every_row_is_in_some_pixel() {
+        for (pixels, lo, hi, rows) in [(71, 0.0, 1.0, 1025), (223, 0.0, 1.0, 1025), (100, 0.2, 0.7, 4097)] {
+            let mut seen = vec![false; rows];
+            for r in PixelRows::new(pixels, lo, hi, rows).0 {
+                assert!(r.start < r.end && r.end <= rows, "{r:?}");
+                seen[r].fill(true);
+            }
+            let shown = (lo * rows as f64).ceil() as usize..(hi * rows as f64) as usize;
+            assert!(seen[shown].iter().all(|s| *s), "{pixels} pixels of {rows} rows");
+        }
+    }
+
+    #[test]
+    fn with_less_than_two_rows_a_pixel_shows_one_row() {
+        // 1025 rows drawn 590 pixels high.
+        let pixels = PixelRows::new(590, 0.0, 1.0, 1025);
+        let a: Vec<f32> = (0..1025).map(|i| i as f32 * 0.37).collect();
+        let b: Vec<f32> = (0..1025).map(|i| (i as f32).sin().abs()).collect();
+        let got = magnitudes(&pixels, &[&a, &b]);
+        assert_eq!(got.len(), 590);
+        for (y, m) in got.into_iter().enumerate() {
+            let row = (((1.0 - y as f64 / 590.0) * 1025.0).floor() as usize).min(1024);
+            assert_eq!(m, (a[row] + b[row]) / 2.0, "pixel {y}");
+        }
+        assert_eq!(magnitudes(&pixels, &[&a])[589], a[1]);
+    }
+
+    #[test]
+    fn an_even_live_level_stays_the_same() {
+        let column = vec![0.25f32; 1025];
+        for pixels in [40, 71, 223, 349] {
+            for m in magnitudes(&PixelRows::new(pixels, 0.0, 1.0, 1025), &[&column, &column]) {
+                assert!((m - 0.25).abs() < 1e-5, "{pixels} pixels: {m}");
+            }
+        }
+        assert!(magnitudes(&PixelRows::new(10, 0.0, 1.0, 0), &[]).is_empty());
     }
 }
