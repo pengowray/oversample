@@ -8,7 +8,7 @@ use realfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
 /// A learned noise floor spectrum for spectral subtraction.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NoiseFloor {
     /// Per-bin noise magnitude (linear scale). Length = fft_size / 2 + 1.
     /// The median across frames, scaled so that steady noise gives the same

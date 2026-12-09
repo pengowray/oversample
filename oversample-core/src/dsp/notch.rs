@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A single detected or manually defined noise band.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NoiseBand {
     pub center_hz: f64,
     pub bandwidth_hz: f64,

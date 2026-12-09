@@ -45,6 +45,7 @@ pub mod recording_folder;
 pub mod recording_place;
 pub mod scope;
 pub mod search_client;
+pub mod setting_table;
 pub mod settings;
 pub mod source_layers;
 pub mod source_site;

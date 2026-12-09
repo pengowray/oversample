@@ -401,7 +401,8 @@ sets `gain.live_db` instead (`src/components/hearing_bar.rs:200`).
   (`src/components/mode_button.rs:113`). A scene in recording units (draft rule 5) needs its
   carrier converted, as the annotation play setting already is.
 - In Hz of the recording but not converted: `het_comb_spacing`, the comb's `width_hz` and
-  `edge_hz`, `voice.ceiling`, and the per-file lowest bat frequency.
+  `edge_hz`, `voice.ceiling`, `resonator.bandwidth_hz` while its Auto is off, and the lowest bat
+  frequency (the app-wide one and the per-file one).
 - In Hz of the sound heard, so a correction should leave them: `het_cutoff` (the range either side
   of a carrier), the comb's `heard_lo_hz` and `step_hz`, `ps_offset_hz`.
 - In screen units: `view.zoom_level` is pixels per spectrogram column, and a column's length in

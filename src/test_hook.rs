@@ -17,7 +17,11 @@
 //! as for a USB device with more than 2 channels. That one does change mic
 //! state; nothing in the app calls it. And it installs
 //! `window.__oversample_stream_gain` ([`install_stream_gain`]), which reads
-//! the playing stream's gain node.
+//! the playing stream's gain node. And it installs
+//! `window.__oversample_setting_table` ([`install_setting_table`]), which runs
+//! the checks of `crate::setting_table`: they write every setting in the
+//! table and put the values back, so they change what the app shows and
+//! plays while they run. Nothing in the app calls it.
 
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -47,6 +51,7 @@ pub fn install(state: AppState) {
     install_fake_wide_mic(state, &window);
     install_stream_gain(&window);
     install_streaming_hooks(state, &window);
+    install_setting_table(state, &window);
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
@@ -965,4 +970,30 @@ fn install_fake_wide_mic(state: AppState, window: &web_sys::Window) {
         cb.as_ref(),
     );
     cb.forget();
+}
+
+/// Install `window.__oversample_setting_table(step)`: a Promise of
+/// `{ failures, notes }` (arrays of strings) from the check `step` of
+/// [`crate::setting_table::checks::run`]. For `e2e/setting_table.spec.ts`.
+fn install_setting_table(state: AppState, window: &web_sys::Window) {
+    let cb = Closure::wrap(Box::new(move |step: String| -> js_sys::Promise {
+        wasm_bindgen_futures::future_to_promise(async move {
+            let report = crate::setting_table::checks::run(state, &step).await;
+            let strings = |list: Vec<String>| {
+                list.into_iter()
+                    .map(|s| JsValue::from_str(&s))
+                    .collect::<js_sys::Array>()
+            };
+            let o = js_sys::Object::new();
+            set(&o, "failures", strings(report.failures).into());
+            set(&o, "notes", strings(report.notes).into());
+            Ok(o.into())
+        })
+    }) as Box<dyn Fn(String) -> js_sys::Promise>);
+    let _ = js_sys::Reflect::set(
+        window,
+        &JsValue::from_str("__oversample_setting_table"),
+        cb.as_ref().unchecked_ref(),
+    );
+    cb.forget(); // keep the closure alive for the page lifetime
 }
