@@ -9,7 +9,7 @@
 //!   channels: [1, 2]
 //!   channel_mix: average
 //!   kept: {what: trains_with_calls, bat_calls_only: true}
-//!   settings: {min_bat_hz: 16000.0, threshold_db: 12.0, ...}
+//!   settings: {lowest_bat_hz: 16000.0, threshold_db: 12.0, ...}
 //! ```
 //!
 //! `id` is the value of the `auto` tag on the set's annotations. A record

@@ -53,8 +53,10 @@ const SPARE_COLUMNS: usize = 16;
 /// Settings for [`CallScanner`].
 ///
 /// The field names are also the keys of a kept set's record in `.batm`
-/// files (the app's `kept` module): renaming one changes the file format.
-/// Reading fills a missing key with its default.
+/// files (the app's `kept` module), except the four with a `rename`:
+/// renaming a field or changing a `rename` changes the file format. The
+/// `alias` is the key v0.5.509 wrote. Reading fills a missing key with its
+/// default.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CallScanParams {
@@ -68,6 +70,7 @@ pub struct CallScanParams {
     /// and its own sound in the audible band would mark it as an audible
     /// sound. Set it near 9 kHz to find free-tailed bats calling near 11 kHz;
     /// expect more false detections from birds and insects.
+    #[serde(rename = "lowest_bat_hz", alias = "min_bat_hz")]
     pub min_bat_hz: f32,
     /// Top of the detection band, in Hz. `None`: 1 kHz below Nyquist.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,14 +78,17 @@ pub struct CallScanParams {
     /// dB above the floor that starts a call.
     pub threshold_db: f32,
     /// dB above the floor that keeps a call going.
+    #[serde(rename = "end_threshold_db", alias = "release_db")]
     pub release_db: f32,
     /// Calls shorter than this are dropped.
     pub min_call_ms: f32,
     /// Quiet gaps shorter than this join the calls on either side.
+    #[serde(rename = "min_gap_ms", alias = "merge_gap_ms")]
     pub merge_gap_ms: f32,
     /// Sounds longer than this are background, not calls.
     pub max_call_ms: f32,
     /// How far below the peak a call's frequency range reaches, in dB.
+    #[serde(rename = "freq_range_db", alias = "range_db")]
     pub range_db: f32,
     /// How far beyond the call's range the contour is searched, each side,
     /// in Hz.

@@ -1,10 +1,16 @@
 //! The app's side of the BirdNET worker: starting it, sending models and audio,
 //! and turning its answers into state.
 //!
-//! One worker at a time, kept in a thread-local (a `Worker` handle is not
+//! One worker per [`Lane`], kept in a thread-local (a `Worker` handle is not
 //! `Send`, so it can't live in the store). Requests that expect an answer
 //! register a waiter; dropping the waiters (a new run, a cancel, a worker crash)
 //! wakes every waiting task with an error, so nothing hangs.
+//!
+//! The Call detection tab's runs use [`Lane::Tab`], whose windows go into the
+//! store as they come. A kept set's Regenerate uses [`Lane::Apart`]: a worker
+//! of its own, whose windows stay in the client until
+//! [`take_windows`] collects them, so the tab's runs and results never see
+//! them. The functions without a lane are the tab's.
 
 use super::{ClassifierError, RunKey};
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -56,7 +62,16 @@ pub enum Reply {
 pub type Waiter = oneshot::Receiver<Result<Reply, ClassifierError>>;
 
 /// One window from the worker, not yet in the store: start, end, scores.
-type Pending = (f64, f64, Vec<Score>);
+pub type Pending = (f64, f64, Vec<Score>);
+
+/// Which worker a request goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// The Call detection tab's.
+    Tab,
+    /// A kept set's Regenerate: its windows never go into the store.
+    Apart,
+}
 
 /// Where the windows of the run in progress go.
 struct Active {
@@ -75,6 +90,7 @@ struct Active {
 
 struct Client {
     state: AppState,
+    lane: Lane,
     worker: Worker,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
     _on_error: Closure<dyn FnMut(web_sys::Event)>,
@@ -92,6 +108,14 @@ struct Client {
 
 thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+    static APART: RefCell<Option<Client>> = const { RefCell::new(None) };
+}
+
+fn slot(lane: Lane) -> &'static std::thread::LocalKey<RefCell<Option<Client>>> {
+    match lane {
+        Lane::Tab => &CLIENT,
+        Lane::Apart => &APART,
+    }
 }
 
 pub(super) fn now_ms() -> f64 {
@@ -108,7 +132,12 @@ fn worker_err(message: impl Into<String>) -> ClassifierError {
 
 /// Start the worker if it isn't running, and wait until it takes messages.
 pub async fn ensure_started(state: AppState) -> Result<(), Stopped> {
-    let waiter = CLIENT.with(|c| -> Result<Option<Waiter>, ClassifierError> {
+    ensure_started_in(Lane::Tab, state).await
+}
+
+/// [`ensure_started`] for `lane`'s worker.
+pub async fn ensure_started_in(lane: Lane, state: AppState) -> Result<(), Stopped> {
+    let waiter = slot(lane).with(|c| -> Result<Option<Waiter>, ClassifierError> {
         let mut c = c.borrow_mut();
         if let Some(client) = c.as_mut() {
             if client.ready {
@@ -118,12 +147,14 @@ pub async fn ensure_started(state: AppState) -> Result<(), Stopped> {
         }
         let worker =
             Worker::new(WORKER_URL).map_err(|e| worker_err(format!("could not start: {e:?}")))?;
-        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(on_message);
-        let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(on_error);
+        let on_message =
+            Closure::<dyn FnMut(MessageEvent)>::new(move |ev| on_message(lane, ev));
+        let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev| on_error(lane, ev));
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let mut client = Client {
             state,
+            lane,
             worker,
             _on_message: on_message,
             _on_error: on_error,
@@ -215,6 +246,10 @@ impl Client {
 
     /// Move pending windows and boxes into the store.
     fn take_flush(&mut self) -> Option<Flush> {
+        if self.lane == Lane::Apart {
+            // Collected by `take_windows`, never put in the store.
+            return None;
+        }
         let a = self.active.as_mut()?;
         if a.windows.is_empty() && a.box_windows == 0 && a.boxes_done.is_none() {
             return None;
@@ -288,7 +323,7 @@ fn flush_into_state(state: AppState, flush: Option<Flush>) {
     });
 }
 
-fn on_message(ev: MessageEvent) {
+fn on_message(lane: Lane, ev: MessageEvent) {
     let data = ev.data();
     let inner = js_sys::Reflect::get(&data, &attach::MSG.into()).unwrap_or(JsValue::UNDEFINED);
     let msg: FromWorker = match serde_wasm_bindgen::from_value(inner) {
@@ -300,7 +335,7 @@ fn on_message(ev: MessageEvent) {
     };
     // Decide under the borrow; touch the store after it, so a store update can
     // never re-enter the client.
-    let (state, flush) = CLIENT.with(|c| {
+    let (state, flush) = slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let Some(client) = c.as_mut() else {
             return (None, None);
@@ -404,7 +439,7 @@ fn on_message(ev: MessageEvent) {
     }
 }
 
-fn on_error(ev: web_sys::Event) {
+fn on_error(lane: Lane, ev: web_sys::Event) {
     let message = ev
         .dyn_ref::<web_sys::ErrorEvent>()
         .map(|e| e.message())
@@ -412,7 +447,7 @@ fn on_error(ev: web_sys::Event) {
         .unwrap_or_else(|| "the worker could not load or crashed".into());
     log::error!("birdnet worker: {message}");
     // Drop the client: the next request starts a fresh worker.
-    let waiters = CLIENT.with(|c| {
+    let waiters = slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.take()?;
         client.worker.terminate();
@@ -440,6 +475,14 @@ pub fn ensure_family(family: ModelFamily) {
 /// Make sure the worker holds model `file` in its slot, reading and sending it
 /// if not.
 pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<(), Stopped> {
+    ensure_model_in(Lane::Tab, file).await
+}
+
+/// [`ensure_model`] for `lane`'s worker.
+pub async fn ensure_model_in(
+    lane: Lane,
+    file: &'static super::catalog::ModelFile,
+) -> Result<(), Stopped> {
     let part = file
         .part()
         .ok_or_else(|| worker_err(format!("{} is not a model", file.id)))?;
@@ -448,7 +491,7 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
         // The denoiser has a worker of its own (`crate::denoise`).
         return Err(worker_err(format!("{} is not a classifier model", file.id)).into());
     }
-    let loaded = CLIENT.with(|c| {
+    let loaded = slot(lane).with(|c| {
         c.borrow().as_ref().is_some_and(|cl| match part.slot() {
             ModelSlot::Audio => cl.audio.as_deref() == Some(&key),
             ModelSlot::Head => cl.head.as_deref() == Some(&key),
@@ -460,7 +503,7 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
         return Ok(());
     }
     let bytes = super::store::read_js(file).await?;
-    let waiter = CLIENT.with(|c| {
+    let waiter = slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut()?;
         match part.slot() {
@@ -485,7 +528,7 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
         return Err(Stopped::Superseded);
     };
     wait(waiter).await?;
-    CLIENT.with(|c| {
+    slot(lane).with(|c| {
         if let Some(cl) = c.borrow_mut().as_mut() {
             match part.slot() {
                 ModelSlot::Audio => cl.audio = Some(key),
@@ -498,14 +541,15 @@ pub async fn ensure_model(file: &'static super::catalog::ModelFile) -> Result<()
     Ok(())
 }
 
-/// Make sure the worker's head slot holds the regional heads `files` scored as
-/// one (`merged` has the class of each head's outputs), under the name `key`.
-pub async fn ensure_bat_heads(
+/// Make sure the head slot of `lane`'s worker holds the regional heads `files`
+/// scored as one (`merged` has the class of each head's outputs), under the name `key`.
+pub async fn ensure_bat_heads_in(
+    lane: Lane,
     key: &'static str,
     files: &[&'static super::catalog::ModelFile],
     merged: &oversample_ipc::classifier::MergedBatLabels,
 ) -> Result<(), Stopped> {
-    let loaded = CLIENT.with(|c| {
+    let loaded = slot(lane).with(|c| {
         c.borrow()
             .as_ref()
             .is_some_and(|cl| cl.head.as_deref() == Some(key))
@@ -530,7 +574,7 @@ pub async fn ensure_bat_heads(
         all.set(bytes, at);
         at += head.len;
     }
-    let waiter = CLIENT.with(|c| {
+    let waiter = slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut()?;
         client.head = None;
@@ -552,7 +596,7 @@ pub async fn ensure_bat_heads(
         return Err(Stopped::Superseded);
     };
     wait(waiter).await?;
-    CLIENT.with(|c| {
+    slot(lane).with(|c| {
         if let Some(cl) = c.borrow_mut().as_mut() {
             cl.head = Some(key.to_string());
         }
@@ -581,7 +625,20 @@ pub fn start(
     filter: Option<WindowFilter>,
     boxes: BoxPass,
 ) -> Result<(), Stopped> {
-    CLIENT.with(|c| {
+    start_in(Lane::Tab, run, key, source_rate, offsets, filter, boxes)
+}
+
+/// [`start`] in `lane`'s worker.
+pub fn start_in(
+    lane: Lane,
+    run: u32,
+    key: RunKey,
+    source_rate: u32,
+    offsets: Vec<u32>,
+    filter: Option<WindowFilter>,
+    boxes: BoxPass,
+) -> Result<(), Stopped> {
+    slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut().ok_or(Stopped::Superseded)?;
         client.active = Some(Active {
@@ -611,9 +668,10 @@ pub fn start(
     })
 }
 
-/// Send a piece of audio; the waiter resolves when the worker has used it.
-pub fn send_chunk(run: u32, seq: u32, samples: &[f32]) -> Result<Waiter, Stopped> {
-    CLIENT.with(|c| {
+/// Send a piece of audio to `lane`'s worker; the waiter resolves when the
+/// worker has used it.
+pub fn send_chunk_in(lane: Lane, run: u32, seq: u32, samples: &[f32]) -> Result<Waiter, Stopped> {
+    slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut().ok_or(Stopped::Superseded)?;
         let arr = js_sys::Float32Array::from(samples);
@@ -627,9 +685,10 @@ pub fn send_chunk(run: u32, seq: u32, samples: &[f32]) -> Result<Waiter, Stopped
     })
 }
 
-/// No more audio; the waiter resolves when the last window is out.
-pub fn finish(run: u32) -> Result<Waiter, Stopped> {
-    CLIENT.with(|c| {
+/// No more audio for `lane`'s worker; the waiter resolves when the last
+/// window is out.
+pub fn finish_in(lane: Lane, run: u32) -> Result<Waiter, Stopped> {
+    slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut().ok_or(Stopped::Superseded)?;
         client.post(&ToWorker::Finish { run }, None, None);
@@ -703,7 +762,12 @@ pub fn cancel_active() {
 
 /// Stop the worker and free its memory (about 300 MB with the model loaded).
 pub fn terminate() {
-    let client = CLIENT.with(|c| c.borrow_mut().take());
+    terminate_in(Lane::Tab);
+}
+
+/// [`terminate`] `lane`'s worker.
+pub fn terminate_in(lane: Lane) {
+    let client = slot(lane).with(|c| c.borrow_mut().take());
     if let Some(client) = client {
         client.worker.terminate();
         // Dropping `client` drops its waiters, waking their tasks.
@@ -713,4 +777,17 @@ pub fn terminate() {
 /// True while a worker exists.
 pub fn is_running() -> bool {
     CLIENT.with(|c| c.borrow().is_some())
+}
+
+/// The windows and embeddings `lane`'s run has sent since the last call, in
+/// the order they came. For [`Lane::Apart`], whose windows never go into the
+/// store.
+pub fn take_windows(lane: Lane) -> (Vec<Pending>, Vec<f32>) {
+    slot(lane).with(|c| {
+        c.borrow_mut()
+            .as_mut()
+            .and_then(|cl| cl.active.as_mut())
+            .map(|a| (std::mem::take(&mut a.windows), std::mem::take(&mut a.embeddings)))
+            .unwrap_or_default()
+    })
 }

@@ -40,7 +40,7 @@ pub(super) fn annotate_fold(state: AppState, current_file: Memo<Option<u64>>) ->
                 }
                 let (e, made_at) =
                     crate::kept::existing(state, |a| has_auto_tag(a, BIRDS_AND_BATS_ID));
-                crate::kept::replaces_note(e, made_at.as_deref(), &format!("#auto={BIRDS_AND_BATS_ID}"))
+                crate::kept::replaces_note(state, e, made_at.as_deref(), &format!("#auto={BIRDS_AND_BATS_ID}"))
                     .map(|text| view! {
                         <div class="detection-status-note detection-annotate-row">{text}</div>
                     })
@@ -50,7 +50,7 @@ pub(super) fn annotate_fold(state: AppState, current_file: Memo<Option<u64>>) ->
                 disabled=move || to_add.get() == 0
                 on:click=move |_| {
                     if let Some(kept) = keep_combined(state) {
-                        state.show_info_toast(kept.toast("kept"));
+                        state.show_info_toast(kept.toast(state, "kept"));
                     }
                 }
             >{move || match to_add.get() {

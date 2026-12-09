@@ -54,7 +54,7 @@ generated:
     channel_mix: average       # average, stereo_mix or separate; left out for 1 channel
     kept: {what: calls, bat_calls_only: true}    # the options of Keep
     settings:                  # the program's own settings
-      min_bat_hz: 16000.0
+      lowest_bat_hz: 16000.0
       threshold_db: 12.0
       # ...
 ```
@@ -63,8 +63,16 @@ generated:
   version), `low-gain-1`, `birdnet`, `perch2`, `birdnet-v3`,
   `battybirdnet-<region>`, `birds-and-bats`.
 - A classifier's `settings` are `method` (the same name as its tag),
-  `model_urls` (each holds a pinned revision) and `step_s`. Birds and bats
-  has one block per stage. The low-gain scan has no `kept` or `settings`.
+  `model_urls` (each holds a pinned revision), `step_s` and, for
+  BattyBirdNET, `region`. Its `kept` are `min_confidence`,
+  `merge_neighbours` and, only when on, `mark_unlikely_here: true`. Birds
+  and bats has one block per stage. The low-gain scan has no `kept` or
+  `settings`.
+- Regenerate is built for the in-built detector, the low-gain scan and the
+  four classifiers, not for Birds and bats. A classifier's Regenerate uses
+  the model the app has now: when a `model_urls` entry differs, the
+  Annotations tab says the results may differ, and the new record has the
+  new URL.
 - A record belongs to the annotations whose `created_at` equals its
   `made_at`. A record with no such annotations is dropped on save.
 - Unknown keys in a record are kept. A record the app cannot read is kept

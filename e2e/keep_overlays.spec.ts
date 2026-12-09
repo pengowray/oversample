@@ -1,6 +1,21 @@
 import { test, expect, type Page } from "@playwright/test";
 import fs from "fs";
+import os from "os";
 import path from "path";
+import {
+  LEFT,
+  RIGHT,
+  V3_FILE,
+  annotations,
+  chButton,
+  choose,
+  expectSpecies,
+  openV3,
+  starts,
+  status,
+  wav,
+  type Hook,
+} from "./fake_classifier";
 
 /**
  * Keep (src/kept/): a program's results kept as annotations, with a record of
@@ -132,7 +147,7 @@ test("Keep on the Call detection results row keeps the results with a record, wh
   await openTab(page, "Annotations");
   const set = keptSet(page);
   await expect(set.locator(".kept-set-count")).toHaveText("7 annotations");
-  await expect(set.locator(".kept-set-made")).toHaveText(/^Made \d{1,2} [A-Z][a-z]{2} \d{4}$/);
+  await expect(set.locator(".kept-set-made")).toHaveText(/^Made \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d$/);
   await expect(set.locator(".kept-set-summary")).toHaveText(
     `Lowest bat frequency 16${NBSP}kHz · Threshold 12${NBSP}dB`,
   );
@@ -181,7 +196,7 @@ test("Keep in the Call detection tab uses its options, says what it replaces, an
   await fold.getByLabel("Trains", { exact: true }).check();
   await expect(button).toHaveText("Keep as 1 annotation");
   await expect(fold.locator(".detection-status-note", { hasText: "Replaces" })).toHaveText(
-    /^Replaces the 7 annotations kept on \d{1,2} [A-Z][a-z]{2} \d{4}, including any you edited\. Undo with (Ctrl|Cmd)\+Z\.$/,
+    /^Replaces the 7 annotations kept on \d{1,2} [A-Z][a-z]{2} \d{4} at \d\d:\d\d, including any you edited\. Undo with (Ctrl|Cmd)\+Z\.$/,
   );
   await button.click();
   await expect(page.getByText(/^1 annotation kept\. 7 earlier annotations removed\. Undo with (Ctrl|Cmd)\+Z\.$/)).toBeVisible();
@@ -226,6 +241,9 @@ test("a changed setting shows, and Regenerate gives the recorded result while th
   await set.locator(".kept-set-all").click();
   await expect(set.locator(".kept-set-settings tr.differs")).toHaveCount(1);
   await expect(set.locator(".kept-set-settings tr.differs")).toContainText("Lowest bat frequency");
+  // The two Regenerate buttons say which value each uses.
+  await expect(set.locator(".kept-set-regenerate")).toHaveText(`Regenerate with 16${NBSP}kHz`);
+  await expect(set.locator(".kept-set-regenerate-tab")).toHaveText(`Regenerate with 20${NBSP}kHz`);
 
   await set.locator(".kept-set-regenerate").click();
   await expect(page.getByText(/^7 annotations regenerated\. 7 earlier annotations removed\./)).toBeVisible({
@@ -238,6 +256,52 @@ test("a changed setting shows, and Regenerate gives the recorded result while th
   await openTab(page, "Call detection");
   await expect(page.locator(".cd-in-force")).toContainText("20 kHz");
   await expect(page.locator(".cd-head", { hasText: "In this recording" })).toContainText("0 bat calls");
+});
+
+test("Regenerate with the tab's setting makes the set with it, and the buttons go back to one", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openBursts(page);
+  await keepFromMenu(page);
+  await expect(page.getByText("7 annotations kept.")).toBeVisible();
+  await page.locator(".cd-in-force").click();
+  const threshold = page.locator('.cd-settings input[aria-label="Threshold"]');
+  await threshold.fill("13");
+  await threshold.dispatchEvent("change");
+
+  await openTab(page, "Annotations");
+  const set = keptSet(page);
+  await expect(set.locator(".kept-set-differs")).toHaveText(`Threshold is now 13${NBSP}dB in the Call detection tab`);
+  const tab = set.locator(".kept-set-regenerate-tab");
+  await expect(tab).toHaveText(`Regenerate with 13${NBSP}dB`);
+  await expect(set.locator(".kept-set-regenerate")).toHaveText(`Regenerate with 12${NBSP}dB`);
+  await tab.click();
+  await expect(page.getByText(/^7 annotations regenerated\. 7 earlier annotations removed\./)).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(set.locator(".kept-set-summary")).toContainText(`Threshold 13${NBSP}dB`);
+  await expect(set.locator(".kept-set-differs")).toHaveCount(0);
+  await expect(set.locator(".kept-set-regenerate-tab")).toHaveCount(0);
+  await expect(set.locator(".kept-set-regenerate")).toHaveText("Regenerate");
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("the undo hint names the menu, not a keyboard shortcut", async ({ page }) => {
+    test.setTimeout(90_000);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await openBursts(page);
+    await keepFromMenu(page);
+    await openTab(page, "Annotations");
+    await keptSet(page).locator(".kept-set-remove").click();
+    await expect(page.getByText("7 annotations removed. Undo is in the … menu.")).toBeVisible();
+    // The … menu is the toolbar's, and its Undo puts the set back.
+    await page.locator(".toolbar-overflow-btn").tap();
+    const undo = page.locator(".toolbar-overflow-item", { hasText: "Undo" });
+    await expect(undo).toBeEnabled();
+    await undo.tap();
+    await expect(keptSet(page).locator(".kept-set-count")).toHaveText("7 annotations");
+  });
 });
 
 test("Remove takes the set and its record out, and undo puts them back", async ({ page }) => {
@@ -273,13 +337,7 @@ test("after a ×10 time expansion correction, Regenerate is not offered and says
   await openTab(page, "Info");
   const field = page.locator(".te-factor-input");
   await expect(field).toHaveValue("1");
-  // In about 1 run in 6 the field's text was written again just after the
-  // Info tab opened, in the middle of typing, and the factor read 110. The
-  // cause was not looked for. Type until the field reads 10.
-  await expect(async () => {
-    await field.fill("10");
-    await expect(field).toHaveValue("10", { timeout: 500 });
-  }).toPass();
+  await field.fill("10");
   await field.press("Enter");
   await expect(page.locator(".right-sidebar")).toContainText("Corrected for ×10 time expansion.");
   await openTab(page, "Annotations");
@@ -292,6 +350,30 @@ test("after a ×10 time expansion correction, Regenerate is not offered and says
   await set.locator(".kept-set-remove").click();
   await expect(page.locator(".origin-generated")).toHaveCount(0);
   await expect(keptSet(page)).toHaveCount(0);
+});
+
+test("what is typed in the Time expansion field is kept when the Info panel is built again", async ({ page }) => {
+  test.setTimeout(90_000);
+  // The Info panel is built again when the file list changes: here when the
+  // overview finishes, about 2 s after the file opens. That set the field's
+  // value again and moved the caret after the selected text.
+  let overviewDone = false;
+  page.on("console", (m) => {
+    if (m.text().startsWith("Background overview complete")) overviewDone = true;
+  });
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, "bursts.wav", burstWav());
+  await openTab(page, "Info");
+  const field = page.locator(".te-factor-input");
+  await expect(field).toHaveValue("1");
+  await field.focus();
+  await field.selectText();
+  expect(overviewDone).toBe(false);
+  await expect.poll(() => overviewDone, { timeout: 30_000 }).toBe(true);
+  await page.waitForTimeout(300);
+  await page.keyboard.type("10");
+  await expect(field).toHaveValue("10");
 });
 
 test("an exported .batm keeps the record, and importing it brings the record back", async ({ page }) => {
@@ -399,4 +481,163 @@ test("Keep on the Low-gain ADC row keeps one annotation per stretch, and Regener
     timeout: 120_000,
   });
   await expect(set.locator(".kept-set-count")).toHaveText("3 annotations");
+});
+
+// ── Classifiers ─────────────────────────────────────────────────────────
+
+/** The six-channel recording of fake_classifier.ts. */
+let classifierDir = "";
+const sixWav = () => path.join(classifierDir, "six.wav");
+
+test.describe("a classifier set", () => {
+  test.beforeAll(() => {
+    classifierDir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-keep-classifier-"));
+    fs.writeFileSync(sixWav(), wav([null, null, null, null, LEFT, RIGHT], 0x3f));
+  });
+  test.afterAll(() => fs.rmSync(classifierDir, { recursive: true, force: true }));
+
+  /** The labels of the set tagged `auto=<id>`, in order. */
+  const setAnnotations = async (page: Page, id: string) =>
+    (await annotations(page)).filter(([, tags]) => tags.includes(`auto=${id}`)).map(([label]) => label);
+
+  const chosenComplete = async (page: Page) =>
+    (await status(page)).results.filter((r) => r.chosen).map((r) => r.complete);
+
+  /** Open the recording with the stand-in worker, analyse surround left with
+   * BirdNET+ V3.0 and keep its results. Returns what the worker was asked. */
+  async function keepLeft(page: Page, waitMs = 0): Promise<string[]> {
+    const asked = await openV3(page, sixWav(), true, waitMs);
+    await choose(page, "Surround left");
+    await openTab(page, "Call detection");
+    await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
+    await expectSpecies(page, "left");
+    await expect.poll(() => chosenComplete(page), { timeout: 60_000 }).toEqual([true]);
+    await keepFromMenu(page);
+    await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+    return asked;
+  }
+
+  test("Regenerate runs on the set's channels and leaves the tab's results and run alone", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await keepLeft(page);
+    const kept = await setAnnotations(page, "birdnet-v3");
+    expect(kept.length).toBeGreaterThan(0);
+    // The tab now shows surround right.
+    await choose(page, "Surround right");
+    await expectSpecies(page, "right");
+    await expect.poll(() => chosenComplete(page), { timeout: 60_000 }).toEqual([true]);
+    // And a Step of 1 s for its next Analyse.
+    await page.locator(".cd-gear").click();
+    await page.getByRole("button", { name: "Step 1 s", exact: true }).click();
+    await page.locator(".cd-gear").click();
+    const before = await status(page);
+    const askedBefore = asked.length;
+
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birdnet-v3");
+    await expect(set.locator(".kept-set-summary")).toContainText("Step 3 s");
+    await set.locator(".kept-set-regenerate").click();
+    await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 60_000 });
+    // Surround left's species again, at the set's step, not the tab's.
+    expect(await setAnnotations(page, "birdnet-v3")).toEqual(kept);
+    await expect(set.locator(".kept-set-summary")).toContainText("Step 3 s");
+    // A worker of its own ran it; the tab's run was not cancelled.
+    expect(asked.slice(askedBefore)).toContain("start");
+    expect(asked.slice(askedBefore)).not.toContain("cancel");
+    expect(await status(page)).toEqual(before);
+    // The tab's settings are as they were.
+    await expect(chButton(page)).toHaveAttribute("title", "Channels: Surround right");
+    await openTab(page, "Call detection");
+    await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
+    await expectSpecies(page, "right");
+    await page.locator(".cd-gear").click();
+    await expect(page.getByRole("button", { name: "Step 1 s", exact: true })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  /** Start a Regenerate of the kept surround-left set, and while it runs,
+   * choose surround right in the Call detection tab, which starts the tab's
+   * own run. Ends with the Annotations tab open. */
+  async function regenerateWhileTabRuns(page: Page, asked: string[]) {
+    const n = starts(asked);
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birdnet-v3");
+    await set.locator(".kept-set-regenerate").click();
+    await expect(set.locator(".kept-set-progress")).toContainText("Regenerating");
+    await expect.poll(() => starts(asked)).toBe(n + 1);
+    await openTab(page, "Call detection");
+    await choose(page, "Surround right");
+    await expect.poll(() => starts(asked)).toBe(n + 2);
+    await openTab(page, "Annotations");
+    await expect(set.locator(".kept-set-progress")).toBeVisible();
+    return set;
+  }
+
+  test("a Regenerate and the tab's run at the same time both finish", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await keepLeft(page, 1000);
+    const kept = await setAnnotations(page, "birdnet-v3");
+    await regenerateWhileTabRuns(page, asked);
+    await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 90_000 });
+    expect(await setAnnotations(page, "birdnet-v3")).toEqual(kept);
+    // (The tab's worker is sent a Cancel when its new run starts, for its
+    // run before; that is not counted here.)
+    await expect.poll(() => chosenComplete(page), { timeout: 90_000 }).toEqual([true]);
+    await openTab(page, "Call detection");
+    await expectSpecies(page, "right");
+  });
+
+  test("cancelling a Regenerate leaves the tab's run going", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await keepLeft(page, 1000);
+    const kept = await setAnnotations(page, "birdnet-v3");
+    const set = await regenerateWhileTabRuns(page, asked);
+    await set.locator(".kept-set-progress").getByRole("button", { name: "Cancel" }).click();
+    await expect(set.locator(".kept-set-progress")).toHaveCount(0);
+    await expect.poll(() => chosenComplete(page), { timeout: 90_000 }).toEqual([true]);
+    expect(await setAnnotations(page, "birdnet-v3")).toEqual(kept);
+    await openTab(page, "Call detection");
+    await expectSpecies(page, "right");
+  });
+
+  test("a model not on this device is named, and nothing is started", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await keepLeft(page);
+    await page.evaluate(async (name) => {
+      const root = await navigator.storage.getDirectory();
+      const models = await root.getDirectoryHandle("oversample-models");
+      await models.removeEntry(name);
+      (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.refresh();
+    }, V3_FILE);
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birdnet-v3");
+    await expect(set.locator(".kept-set-cannot")).toHaveText(
+      "Can't regenerate: the BirdNET+ V3.0 model is not on this device. Download it in the Call detection tab.",
+    );
+    await expect(set.locator(".kept-set-regenerate")).toHaveCount(0);
+    const n = starts(asked);
+    await page.waitForTimeout(500);
+    expect(starts(asked)).toBe(n);
+    expect((await status(page)).downloads.join(" ")).not.toContain("Downloading");
+  });
+
+  test("Cancel stops a Regenerate and the set stays as it was", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await keepLeft(page, 3000);
+    const kept = await setAnnotations(page, "birdnet-v3");
+    const before = await status(page);
+    const n = starts(asked);
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birdnet-v3");
+    await set.locator(".kept-set-regenerate").click();
+    const progress = set.locator(".kept-set-progress");
+    await expect(progress).toContainText("Regenerating");
+    await expect.poll(() => starts(asked)).toBe(n + 1);
+    await progress.getByRole("button", { name: "Cancel" }).click();
+    await expect(progress).toHaveCount(0);
+    await expect(set.locator(".kept-set-regenerate")).toBeVisible();
+    await page.waitForTimeout(4000);
+    expect(await setAnnotations(page, "birdnet-v3")).toEqual(kept);
+    await expect(page.getByText(/regenerated\./)).toHaveCount(0);
+    expect(await status(page)).toEqual(before);
+  });
 });

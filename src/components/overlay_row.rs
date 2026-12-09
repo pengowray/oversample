@@ -106,6 +106,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
                 format!("Keep the {n} low-gain ADC stretches as annotations.")
             };
             let tip = match crate::kept::replaces_note(
+                state,
                 existing,
                 made.as_deref(),
                 &format!("#auto={}", crate::kept::makers::LOW_GAIN_ID),
@@ -126,7 +127,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
             return (0, None, "No results to keep");
         }
         let (existing, made) = crate::kept::existing(state, current::replaced_by(maker, &tag));
-        let tip = match crate::kept::replaces_note(existing, made.as_deref(), &format!("#auto={tag}")) {
+        let tip = match crate::kept::replaces_note(state, existing, made.as_deref(), &format!("#auto={tag}")) {
             Some(note) => format!("Keep the call detection results as annotations. {note}"),
             None => format!(
                 "Keep the call detection results as {}.",
@@ -153,7 +154,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
                     current::keep_maker(state, current::detections_maker(state))
                 };
                 if let Some(kept) = kept {
-                    state.show_info_toast(kept.toast("kept"));
+                    state.show_info_toast(kept.toast(state, "kept"));
                 }
             }
         >"Keep"</button>

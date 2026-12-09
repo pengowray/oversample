@@ -274,7 +274,7 @@ fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanPar
 /// ones this detector made before.
 fn keep_annotations(state: AppState) {
     if let Some(kept) = crate::kept::current::keep_calls(state) {
-        state.show_info_toast(kept.toast("kept"));
+        state.show_info_toast(kept.toast(state, "kept"));
     }
 }
 
@@ -658,7 +658,7 @@ fn InbuiltDetection() -> impl IntoView {
             if n_to_add() == 0 {
                 return None;
             }
-            crate::kept::replaces_note(existing, made_at.as_deref(), &existing_tags.join(" or "))
+            crate::kept::replaces_note(state, existing, made_at.as_deref(), &existing_tags.join(" or "))
                 .map(|text| view! {
                     <div
                         class="detection-status-note detection-annotate-row"

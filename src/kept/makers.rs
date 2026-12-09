@@ -114,6 +114,11 @@ pub struct ClassifierKeep {
     pub min_confidence: f32,
     /// Neighbouring windows of one species merged into one annotation.
     pub merge_neighbours: bool,
+    /// Birds the location list says are unlikely at the recording's place
+    /// were tagged `#unlikely-here` ("Mark birds unlikely here"). Written
+    /// only when on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mark_unlikely_here: bool,
 }
 
 /// What a classifier run used: from its `ClassifierRun`.
@@ -176,6 +181,27 @@ pub fn read<T: for<'de> Deserialize<'de>>(value: &Value) -> Option<T> {
     yaml_serde::from_value(value.clone()).ok()
 }
 
+/// The classifier `record`'s settings name, with the settings and Keep
+/// options. `None` when they can't be read, and for BattyBirdNET without a
+/// region this version knows.
+pub fn classifier_parts(
+    record: &KeptRecord,
+) -> Option<(crate::classifier::ModelChoice, ClassifierSettings, ClassifierKeep)> {
+    use crate::classifier::ModelChoice;
+    let Maker::Classifier(method) = maker_of(&record.id) else {
+        return None;
+    };
+    let s: ClassifierSettings = read(&record.settings)?;
+    let k: ClassifierKeep = read(&record.kept)?;
+    let choice = match s.method.unwrap_or(method) {
+        Method::BirdNet => ModelChoice::BirdNet,
+        Method::Perch => ModelChoice::Perch,
+        Method::BirdNetV3 => ModelChoice::BirdNetV3,
+        Method::Bats => ModelChoice::Bats(scope_of(s.region.as_deref()?)?),
+    };
+    Some((choice, s, k))
+}
+
 /// The in-built detector's settings and Keep options in a record.
 pub fn call_parts(record: &KeptRecord) -> Option<(CallScanParams, CallKeep)> {
     Some((read(&record.settings)?, read(&record.kept)?))
@@ -232,28 +258,73 @@ pub fn call_rows(p: &CallScanParams) -> Vec<Row> {
             "Min gap between calls",
             with_unit(p.merge_gap_ms.into(), 2, "ms"),
         ),
+        // Each label and its value fit one line of the sidebar at its
+        // default width (about 27 characters), so the shorter names.
         (
-            "Frequency range level below peak",
-            with_unit(p.range_db.into(), 1, "dB"),
+            FREQ_RANGE,
+            format!("\u{2212}{}", with_unit(p.range_db.into(), 1, "dB")),
         ),
         (
-            "Contour search margin",
-            format!("{} each side", khz(p.contour_margin_hz.into())),
+            CONTOUR_MARGIN,
+            format!("\u{b1}{}", khz(p.contour_margin_hz.into())),
         ),
         (
             "Contour dynamic range",
             with_unit(p.contour_range_db.into(), 1, "dB"),
         ),
-        (
-            "Max frequency step in a train",
-            khz(p.trains.max_freq_step_hz.into()),
-        ),
+        (MAX_FREQ_STEP, khz(p.trains.max_freq_step_hz.into())),
         ("Min calls in a train", p.trains.min_calls.to_string()),
     ];
     if let Some(hi) = p.band_hi_hz {
         rows.push(("Highest frequency", khz(hi.into())));
     }
     rows
+}
+
+const FREQ_RANGE: &str = "Frequency range at";
+const CONTOUR_MARGIN: &str = "Contour margin";
+const MAX_FREQ_STEP: &str = "Max freq step in a train";
+
+/// The hover text of the detector's settings whose labels need more than
+/// their name, by label.
+pub fn call_tips(p: &CallScanParams) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "End threshold",
+            format!(
+                "A call continues while its level is at least {} above the noise floor.",
+                with_unit(p.release_db.into(), 1, "dB")
+            ),
+        ),
+        (
+            "Min gap between calls",
+            format!(
+                "Quiet gaps shorter than {} join the calls on either side into one call.",
+                with_unit(p.merge_gap_ms.into(), 2, "ms")
+            ),
+        ),
+        (
+            FREQ_RANGE,
+            format!(
+                "A call's lowest and highest frequency are measured where its level is {} below its peak.",
+                with_unit(p.range_db.into(), 1, "dB")
+            ),
+        ),
+        (
+            CONTOUR_MARGIN,
+            format!(
+                "The contour is searched in the call's frequency range plus {} above and below.",
+                khz(p.contour_margin_hz.into())
+            ),
+        ),
+        (
+            MAX_FREQ_STEP,
+            format!(
+                "Largest change in peak frequency from one call to the next that still counts as the same train: {}.",
+                khz(p.trains.max_freq_step_hz.into())
+            ),
+        ),
+    ]
 }
 
 /// The rows of the settings the Call detection tab shows that differ
@@ -323,6 +394,9 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
             let k: ClassifierKeep = read(&record.kept)?;
             let mut rows = classifier_rows(&s);
             rows.push(("Minimum confidence", format!("{:.2}", k.min_confidence)));
+            if k.mark_unlikely_here {
+                rows.push(("Mark birds unlikely here", on_off(true)));
+            }
             rows.push((
                 "Kept",
                 if k.merge_neighbours {
@@ -449,6 +523,17 @@ pub fn date_text(iso: &str) -> String {
         (Ok(y), Ok(m @ 1..=12), Ok(d)) => format!("{d} {} {y}", MONTHS[m - 1]),
         _ => iso.to_string(),
     }
+}
+
+/// A record's time of day as "14:32", from its ISO 8601 time (as written, in
+/// UTC). `None` when it has none.
+pub fn time_text(iso: &str) -> Option<String> {
+    let t = iso.get(11..16)?;
+    let ok = matches!(iso.as_bytes().get(10), Some(b'T') | Some(b' '))
+        && t.as_bytes()[2] == b':'
+        && t[..2].parse::<u32>().is_ok()
+        && t[3..].parse::<u32>().is_ok();
+    ok.then(|| t.to_string())
 }
 
 /// True when the record was made by an earlier version of the in-built

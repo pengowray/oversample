@@ -251,8 +251,14 @@ pub fn unlikely_in(scores: &[f32], label: &SpeciesLabel) -> Option<bool> {
 /// True when "Mark birds unlikely here" is on and the location list says
 /// `label` is a bird unlikely at file `file`'s place and month. Reactive.
 pub fn unlikely_here(state: AppState, file: u64, method: Method, label: &SpeciesLabel) -> bool {
+    state.call_detection.mark_unexpected().get() && unlikely_at(state, file, method, label)
+}
+
+/// True when the location list says `label` is a bird unlikely at file
+/// `file`'s place and month, whatever "Mark birds unlikely here" is set to.
+/// False while the list is not worked out. Reactive.
+pub fn unlikely_at(state: AppState, file: u64, method: Method, label: &SpeciesLabel) -> bool {
     applies_to(method)
-        && state.call_detection.mark_unexpected().get()
         && state.classifier.occurrence().with(|m| {
             m.get(&file)
                 .and_then(|o| unlikely(o, label))

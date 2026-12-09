@@ -1,19 +1,31 @@
 //! Regenerate: run a kept set's program again with the settings and
 //! channels in its record, and keep the result in place of the set. Built
-//! for the in-built call detector and the low-gain ADC scan. The Call
-//! detection tab's own settings and results stay as they are.
+//! for the in-built call detector, the low-gain ADC scan and the four
+//! classifiers. The Call detection tab's own settings and results stay as
+//! they are.
 //!
-//! The classifiers and Birds and bats are not regenerated: their run
-//! (`classifier::run`) cancels the tab's run, reads the channels chosen now
-//! and writes its results in place of the tab's, under the same key.
+//! A classifier runs apart from the tab's runs ([`crate::classifier::apart`]):
+//! a worker of its own, its results returned instead of stored. It never
+//! downloads a model.
+//!
+//! Birds and bats is not regenerated: the boxes it keeps
+//! (`classifier::combined::found_boxes`) are read from the tab's own results
+//! (the detector's calls and trains, BirdNET+ V3.0's bird boxes and
+//! results, BattyBirdNET's results, the noise scan and the sound boxes),
+//! and its stages are started by the tab's Analyse.
 
 use super::current::keep_low_gain_of;
-use super::makers::{self, call_parts, maker_of, Maker};
+use super::current::{classifier_annotations, classifier_settings, tagged};
+use super::makers::{self, call_parts, classifier_parts, maker_of, Maker};
 use super::record::{to_file_value, KeptRecord};
 use super::{keep, Kept};
 use crate::annotations::{now_iso8601, AnnotationId};
 use crate::call_annotations::{build_call_annotations, is_from_detector};
 use crate::dsp::call_detect::{group_trains, DETECTOR_ID};
+use crate::channel_choice::MeasuredChannels;
+use crate::classifier::apart::{self, Stopped};
+use crate::classifier::method_info::MethodFacts;
+use crate::classifier::{self, DownloadStatus};
 use crate::low_gain_scan::{self, Status};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -45,6 +57,7 @@ pub fn running() -> Option<Running> {
 pub fn cancel() {
     GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
     RUNNING.with(|r| r.set(None));
+    apart::stop();
 }
 
 fn set_done(generation: u32, done: f64) {
@@ -67,10 +80,11 @@ fn finish(generation: u32) {
 
 /// Why `record` cannot be regenerated on file `file` now, as the line the
 /// Annotations tab shows; `Ok` when it can. `Err(None)`: the program has no
-/// Regenerate, and nothing is shown.
+/// Regenerate, and nothing is shown. Reactive.
 pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(), Option<String>> {
     let maker = maker_of(&record.id);
-    if !matches!(maker, Maker::Calls | Maker::LowGain) {
+    let classifier = matches!(maker, Maker::Classifier(_));
+    if !matches!(maker, Maker::Calls | Maker::LowGain) && !classifier {
         return Err(None);
     }
     let facts = state.library.files().with(|files| {
@@ -87,24 +101,28 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
         return Err(None);
     };
     let cannot = |why: String| Err(Some(format!("Can't regenerate: {why}")));
-    if maker == Maker::Calls && call_parts(record).is_none() {
+    if (maker == Maker::Calls && call_parts(record).is_none())
+        || (classifier && classifier_parts(record).is_none())
+    {
         return cannot(unreadable(record));
     }
     if !applies {
         return cannot("this recording is not a 32-bit float file".to_string());
     }
+    // Made from the recording's channels at a rate it no longer has.
+    let from_channels = maker == Maker::Calls || classifier;
     match record.sample_rate_hz {
-        Some(made) if maker == Maker::Calls && made != rate => {
+        Some(made) if from_channels && made != rate => {
             return cannot(format!(
                 "sample rate was {}, now {}",
                 crate::format_units::sample_rate_khz(made),
                 crate::format_units::sample_rate_khz(rate)
             ));
         }
-        None if maker == Maker::Calls => return cannot("sample rate not recorded".to_string()),
+        None if from_channels => return cannot("sample rate not recorded".to_string()),
         _ => {}
     }
-    if maker == Maker::Calls {
+    if from_channels {
         let Some(read) = record.channels_read() else {
             return cannot(unreadable(record));
         };
@@ -124,7 +142,61 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
             });
         }
     }
+    if let Some((choice, _, _)) = classifier_parts(record) {
+        let files = choice.files();
+        let status: Vec<DownloadStatus> = state.classifier.downloads().with(|m| {
+            files
+                .iter()
+                .map(|f| m.get(f.id).cloned().unwrap_or_default())
+                .collect()
+        });
+        if status.contains(&DownloadStatus::Unknown) {
+            // Not checked yet: the tab checks when it opens.
+            refresh_downloads_once(state);
+            return Err(None);
+        }
+        if status.iter().any(|s| *s != DownloadStatus::Downloaded) {
+            return cannot(format!(
+                "the {} model is not on this device. Download it in the Call detection tab.",
+                choice.method().info().name
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Check which models are on this device, once per session, for a
+/// classifier set shown before the Call detection tab checked.
+fn refresh_downloads_once(state: AppState) {
+    thread_local! {
+        static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !DONE.with(|d| d.replace(true)) {
+        classifier::refresh_downloads(state);
+    }
+}
+
+/// The line for a set whose results Regenerate may not give again: made by
+/// an earlier version of the detector, or with another version of the
+/// classifier's model than the one Regenerate uses.
+pub fn may_differ(record: &KeptRecord) -> Option<String> {
+    if makers::older_detector(&record.id) {
+        return Some(format!(
+            "Made with detector {}. Regenerate uses {}, so the results may differ.",
+            record.id, DETECTOR_ID
+        ));
+    }
+    let (choice, s, _) = classifier_parts(record)?;
+    let (backbone, head) = classifier::model_files(choice);
+    let now: Vec<&str> = std::iter::once(backbone.url)
+        .chain(head.map(|h| h.url))
+        .collect();
+    (s.model_urls.iter().map(String::as_str).collect::<Vec<_>>() != now).then(|| {
+        format!(
+            "Made with a different {} model file than this version of Oversample uses. Regenerate may give different results.",
+            choice.method().info().name
+        )
+    })
 }
 
 /// The reason for settings this version cannot read.
@@ -143,7 +215,7 @@ fn unreadable(record: &KeptRecord) -> String {
 /// The toast after a Regenerate.
 fn toast(state: AppState, kept: Option<Kept>, previous: usize) {
     match kept {
-        Some(k) => state.show_info_toast(k.toast("regenerated")),
+        Some(k) => state.show_info_toast(k.toast(state, "regenerated")),
         None => state.show_info_toast(format!(
             "Regenerate found nothing. The {} stay as they were.",
             super::annotations_text(previous)
@@ -151,8 +223,23 @@ fn toast(state: AppState, kept: Option<Kept>, previous: usize) {
     }
 }
 
-/// Regenerate the set tagged `auto=<id>` in the current file.
-pub fn regenerate(state: AppState, id: String) {
+/// Which detector settings a Regenerate of an in-built detector set uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Using {
+    /// The set's own, from its record.
+    Saved,
+    /// The Call detection tab's settings now. The channels and Keep options
+    /// are still the record's.
+    Tab,
+}
+
+/// Regenerate the set tagged `auto=<id>` in the current file. Nothing
+/// happens while another Regenerate runs: the Annotations tab disables the
+/// buttons then.
+pub fn regenerate(state: AppState, id: String, using: Using) {
+    if untrack(running).is_some() {
+        return;
+    }
     let Some(file) = state.current_file_id() else {
         return;
     };
@@ -175,7 +262,6 @@ pub fn regenerate(state: AppState, id: String) {
     if untrack(|| availability(state, file, &record)).is_err() {
         return;
     }
-    cancel();
     let generation = GENERATION.with(|g| g.get());
     RUNNING.with(|r| {
         r.set(Some(Running {
@@ -189,7 +275,16 @@ pub fn regenerate(state: AppState, id: String) {
         move || GENERATION.with(|g| g.get()) == generation && state.current_file_id() == Some(file);
     match maker_of(&id) {
         Maker::Calls => spawn_local(async move {
-            let kept = regenerate_calls(state, file, &record, generation, alive).await;
+            let kept = regenerate_calls(state, file, &record, using, generation, alive).await;
+            if alive() {
+                if let Some(kept) = kept {
+                    toast(state, kept, previous);
+                }
+            }
+            finish(generation);
+        }),
+        Maker::Classifier(_) => spawn_local(async move {
+            let kept = regenerate_classifier(state, file, &record, generation, alive).await;
             if alive() {
                 if let Some(kept) = kept {
                     toast(state, kept, previous);
@@ -216,10 +311,15 @@ async fn regenerate_calls(
     state: AppState,
     file: u64,
     record: &KeptRecord,
+    using: Using,
     generation: u32,
     alive: impl Fn() -> bool + Copy,
 ) -> Option<Option<Kept>> {
-    let (params, kept) = call_parts(record)?;
+    let (saved, kept) = call_parts(record)?;
+    let params = match using {
+        Using::Saved => saved,
+        Using::Tab => untrack(|| state.call_detection_params()),
+    };
     let read = record.channels_read()?;
     let (source, rate, view, lossy) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
@@ -273,6 +373,63 @@ async fn regenerate_calls(
     ))
 }
 
+/// `None` when stopped or failed (a failure is shown as a toast);
+/// `Some(None)` when it found nothing.
+async fn regenerate_classifier(
+    state: AppState,
+    file: u64,
+    record: &KeptRecord,
+    generation: u32,
+    alive: impl Fn() -> bool + Copy,
+) -> Option<Option<Kept>> {
+    let (choice, saved, kept) = classifier_parts(record)?;
+    let read = record.channels_read()?;
+    let view = state.library.files().with_untracked(|files| {
+        files.iter().find(|f| f.id == file).and_then(|f| {
+            let layout = f.audio.source.channel_layout();
+            read.view(f.audio.channels, layout.as_ref())
+        })
+    })?;
+    let channels = MeasuredChannels { file, view };
+    let run = match apart::run(
+        state,
+        channels,
+        choice,
+        saved.step_s,
+        |done| set_done(generation, done),
+        alive,
+    )
+    .await
+    {
+        Ok(run) => run,
+        Err(Stopped::Superseded) => return None,
+        Err(Stopped::Failed(e)) => {
+            if alive() {
+                state.show_info_toast(format!(
+                    "Couldn't regenerate the {} set: {e}. The set is unchanged.",
+                    choice.method().info().name
+                ));
+            }
+            return None;
+        }
+    };
+    if !alive() {
+        return None;
+    }
+    let now = now_iso8601();
+    let annotations = classifier_annotations(state, file, &run, &kept, &now, AnnotationId::new);
+    let tag = classifier::summary::auto_tag_value(&run);
+    let new_record = KeptRecord::new(
+        &tag,
+        &now,
+        run.source_rate,
+        &read,
+        to_file_value(&kept),
+        to_file_value(&classifier_settings(&run)),
+    );
+    Some(keep(state, file, annotations, tagged(&tag), Some(new_record)))
+}
+
 async fn regenerate_low_gain(
     state: AppState,
     file: u64,
@@ -304,8 +461,3 @@ async fn regenerate_low_gain(
     Some(keep_low_gain_of(state, file, &each, rate))
 }
 
-/// True when the record was made by an earlier version of the detector, so
-/// Regenerate may give a different result.
-pub fn older_detector(record: &KeptRecord) -> bool {
-    makers::older_detector(&record.id)
-}

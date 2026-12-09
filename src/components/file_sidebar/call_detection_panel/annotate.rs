@@ -11,7 +11,7 @@ use leptos::prelude::*;
 /// made before.
 fn keep_annotations(state: AppState, method: Method) {
     if let Some(kept) = crate::kept::current::keep_classifier(state, method) {
-        state.show_info_toast(kept.toast("kept"));
+        state.show_info_toast(kept.toast(state, "kept"));
     }
 }
 
@@ -32,7 +32,7 @@ pub(super) fn annotate_body(
         }
         let (existing, made_at) =
             crate::kept::existing(state, |a| summary::has_auto_tag(a, &tag));
-        crate::kept::replaces_note(existing, made_at.as_deref(), &format!("#auto={tag}")).map(
+        crate::kept::replaces_note(state, existing, made_at.as_deref(), &format!("#auto={tag}")).map(
             |text| view! { <div class="detection-status-note detection-annotate-row">{text}</div> },
         )
     };

@@ -41,6 +41,17 @@ pub fn undo_keys() -> &'static str {
     }
 }
 
+/// The sentence that says how to undo: "Undo with Ctrl+Z." On a phone or
+/// tablet, which has no keyboard, it names the menu that has Undo (the
+/// toolbar's "…" button) instead.
+pub fn undo_hint(state: AppState) -> String {
+    if crate::web_util::touch_device(state) {
+        "Undo is in the \u{2026} menu.".to_string()
+    } else {
+        format!("Undo with {}.", undo_keys())
+    }
+}
+
 /// "1 annotation", "8 annotations".
 pub fn annotations_text(n: usize) -> String {
     if n == 1 {
@@ -98,8 +109,8 @@ pub struct Kept {
 
 impl Kept {
     /// The toast after a Keep: "9 annotations kept. 8 earlier annotations
-    /// removed. Undo with Ctrl+Z."
-    pub fn toast(self, verb: &str) -> String {
+    /// removed. Undo with Ctrl+Z." ([`undo_hint`]).
+    pub fn toast(self, state: AppState, verb: &str) -> String {
         let mut t = format!("{} {verb}.", annotations_text(self.added));
         if self.removed > 0 {
             let earlier = if self.removed == 1 {
@@ -107,7 +118,7 @@ impl Kept {
             } else {
                 format!("{} earlier annotations", self.removed)
             };
-            t.push_str(&format!(" {earlier} removed. Undo with {}.", undo_keys()));
+            t.push_str(&format!(" {earlier} removed. {}", undo_hint(state)));
         }
         t
     }
@@ -199,9 +210,9 @@ pub fn remove_set(state: AppState, id: &str) {
         .update(|ids| ids.retain(|i| left.contains(i)));
     state.annotations.dirty().set(true);
     state.show_info_toast(format!(
-        "{} removed. Undo with {}.",
+        "{} removed. {}",
         annotations_text(removed),
-        undo_keys()
+        undo_hint(state)
     ));
 }
 
@@ -228,10 +239,15 @@ pub fn existing(state: AppState, picks: impl Fn(&Annotation) -> bool) -> (usize,
 }
 
 /// The note before a Keep that replaces annotations: "Replaces the 8
-/// annotations kept on 9 Dec 2026, including any you edited. Undo with
-/// Ctrl+Z." `tag` names them when they have no record. `None` when there are
-/// none.
-pub fn replaces_note(existing: usize, made_at: Option<&str>, tag: &str) -> Option<String> {
+/// annotations kept on 9 Dec 2026 at 14:32, including any you edited. Undo
+/// with Ctrl+Z." ([`undo_hint`]). `tag` names them when they have no record.
+/// `None` when there are none.
+pub fn replaces_note(
+    state: AppState,
+    existing: usize,
+    made_at: Option<&str>,
+    tag: &str,
+) -> Option<String> {
     if existing == 0 {
         return None;
     }
@@ -241,17 +257,19 @@ pub fn replaces_note(existing: usize, made_at: Option<&str>, tag: &str) -> Optio
         format!("the {existing} annotations")
     };
     let which = match made_at {
-        Some(t) => format!("kept on {}", local_date(t)),
+        Some(t) => format!("kept on {}", local_date_time(t, " at ")),
         None => format!("tagged {tag}"),
     };
     Some(format!(
-        "Replaces {what} {which}, including any you edited. Undo with {}.",
-        undo_keys()
+        "Replaces {what} {which}, including any you edited. {}",
+        undo_hint(state)
     ))
 }
 
-/// A record's date in the browser's time zone, as "9 Dec 2026".
-pub fn local_date(iso: &str) -> String {
+/// A record's date and time in the browser's time zone, 24-hour, with
+/// `between` between them: "9 Dec 2026, 14:32" or "9 Dec 2026 at 14:32".
+/// Outside the browser (tests) the time is the record's own, in UTC.
+pub fn local_date_time(iso: &str, between: &str) -> String {
     #[cfg(target_arch = "wasm32")]
     {
         let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(iso));
@@ -260,12 +278,17 @@ pub fn local_date(iso: &str) -> String {
                 "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
             ];
             return format!(
-                "{} {} {}",
+                "{} {} {}{between}{:02}:{:02}",
                 d.get_date(),
                 MONTHS[(d.get_month() as usize).min(11)],
-                d.get_full_year()
+                d.get_full_year(),
+                d.get_hours(),
+                d.get_minutes()
             );
         }
     }
-    makers::date_text(iso)
+    match makers::time_text(iso) {
+        Some(t) => format!("{}{between}{t}", makers::date_text(iso)),
+        None => makers::date_text(iso),
+    }
 }

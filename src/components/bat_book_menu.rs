@@ -472,26 +472,6 @@ fn SpeciesMenu() -> impl IntoView {
     }
 }
 
-/// True on a phone or tablet, where focusing a text box brings up the
-/// on-screen keyboard.
-fn touch_device(state: AppState) -> bool {
-    use wasm_bindgen::JsCast;
-    // `window.matchMedia("(pointer: coarse)").matches`, through Reflect:
-    // web-sys's MediaQueryList feature is not turned on.
-    let coarse = || -> Option<bool> {
-        let win = web_sys::window()?;
-        let f = js_sys::Reflect::get(&win, &"matchMedia".into())
-            .ok()?
-            .dyn_into::<js_sys::Function>()
-            .ok()?;
-        let list = f.call1(&win, &"(pointer: coarse)".into()).ok()?;
-        js_sys::Reflect::get(&list, &"matches".into())
-            .ok()?
-            .as_bool()
-    };
-    state.status.is_mobile().get_untracked() || coarse().unwrap_or(false)
-}
-
 /// Moves the keyboard focus to the search box or the species row before
 /// (`down` false) or after the one that has it, inside `frame`. Returns
 /// false when there is nowhere to move to.
@@ -552,7 +532,7 @@ fn MainList(menu_view: RwSignal<MenuView>, pick: Callback<(String, bool)>) -> im
     // a touch device: the on-screen keyboard would cover the menu. The menu
     // is hidden for its first frame or two while it is placed, and a hidden
     // box can't take the focus, so this tries once a frame until it does.
-    if !touch_device(state) {
+    if !crate::web_util::touch_device(state) {
         fn try_focus(input: NodeRef<leptos::html::Input>, frames_left: u32) {
             let Some(Some(el)) = input.try_get_untracked() else {
                 return;

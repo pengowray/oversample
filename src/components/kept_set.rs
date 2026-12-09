@@ -3,7 +3,7 @@
 //! ```text
 //! Call detection
 //!   8 annotations
-//!   Made 9 Dec 2026 · Channels 1 + 2 mixed
+//!   Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed
 //!   Lowest bat frequency 16 kHz · Threshold 12 dB
 //!   Threshold is now 9 dB in the Call detection tab        (amber)
 //!   [Regenerate] [Settings] [Remove]
@@ -12,8 +12,10 @@
 //! A set kept before records were written shows "Settings not recorded" and
 //! only Remove.
 
+use crate::classifier::method_info::MethodFacts;
 use crate::kept::makers::{self, call_parts, maker_of, Maker};
 use crate::kept::record::auto_value;
+use crate::kept::regenerate::Using;
 use crate::kept::{self, regenerate, GeneratedEntry, KeptRecord};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -53,9 +55,9 @@ fn facts(state: AppState, id: &str) -> Option<SetFacts> {
     })
 }
 
-/// The "Made" line: "Made 9 Dec 2026 · Channels 1 + 2 mixed".
+/// The "Made" line: "Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed".
 fn made_line(entry: &GeneratedEntry, file_channels: u32) -> Option<String> {
-    let date = kept::local_date(entry.made_at()?);
+    let date = kept::local_date_time(entry.made_at()?, ", ");
     let channels = match entry {
         GeneratedEntry::Record(r) => r
             .channels_read()
@@ -69,18 +71,19 @@ fn made_line(entry: &GeneratedEntry, file_channels: u32) -> Option<String> {
     })
 }
 
+/// The hover text of a Regenerate button while another set is being
+/// regenerated.
+const OTHER_RUNNING: &str = "Another set is being regenerated. Wait for it to finish, or cancel it.";
+
+/// The line over the disabled Regenerate button while another set is being
+/// regenerated.
+const OTHER_RUNNING_LINE: &str = "Another set is being regenerated.";
+
 /// The labels on the settings line, whose old values it already shows.
 const ON_SUMMARY: [&str; 2] = ["Lowest bat frequency", "Threshold"];
 
 /// The line naming the settings now different in the Call detection tab.
 fn differs_line(differences: &[(&'static str, String, String)]) -> Option<String> {
-    let one = |(label, old, now): &(&'static str, String, String)| {
-        if ON_SUMMARY.contains(label) {
-            format!("{label} {now}")
-        } else {
-            format!("{label} {now} (was {old})")
-        }
-    };
     match differences {
         [] => None,
         [(label, old, now)] => Some(if ON_SUMMARY.contains(label) {
@@ -88,15 +91,31 @@ fn differs_line(differences: &[(&'static str, String, String)]) -> Option<String
         } else {
             format!("{label} is now {now} in the Call detection tab (was {old})")
         }),
-        [a, b] => Some(format!(
-            "Now different in the Call detection tab: {}, {}",
-            one(a),
-            one(b)
+        [(a, _, a_now), (b, _, b_now)] => Some(format!(
+            "{a} is now {a_now} and {b} {b_now} in the Call detection tab"
         )),
         more => Some(format!(
-            "{} settings are different in the Call detection tab",
+            "{} settings are now different in the Call detection tab",
             more.len()
         )),
+    }
+}
+
+/// The labels of the two Regenerate buttons of a detector set whose
+/// settings differ from the Call detection tab's: with this set's settings,
+/// and with the tab's. One differing setting is named by its two values
+/// ("Regenerate with 16 kHz", "Regenerate with 20 kHz"); more than one by
+/// where the settings come from.
+fn regenerate_labels(differences: &[(&'static str, String, String)]) -> (String, String) {
+    match differences {
+        [(_, old, now)] => (
+            format!("Regenerate with {old}"),
+            format!("Regenerate with {now}"),
+        ),
+        _ => (
+            "Regenerate with saved settings".to_string(),
+            "Regenerate with tab settings".to_string(),
+        ),
     }
 }
 
@@ -202,15 +221,12 @@ pub fn KeptSet(id: String) -> impl IntoView {
         move || availability().and_then(|a| a.err().flatten())
     };
     let older = {
-        let record = record.clone();
+        let (record, availability) = (record.clone(), availability.clone());
         move || {
-            record().filter(regenerate::older_detector).map(|r| {
-                format!(
-                    "Made with detector {}. Regenerate uses {}, so the results may differ.",
-                    r.id,
-                    crate::dsp::call_detect::DETECTOR_ID
-                )
-            })
+            // Only beside a Regenerate that can be pressed.
+            matches!(availability(), Some(Ok(())))
+                .then(|| record().and_then(|r| regenerate::may_differ(&r)))
+                .flatten()
         }
     };
     let can_regenerate = {
@@ -220,14 +236,58 @@ pub fn KeptSet(id: String) -> impl IntoView {
     let regenerate_title = {
         let (n, id) = (n.clone(), id.clone());
         move || {
-            let replaces = format!("Replaces the {}.", kept::annotations_text(n()));
-            if maker_of(&id) == Maker::LowGain {
-                format!("Run the low-gain ADC scan again. {replaces}")
-            } else {
+            let these = kept::annotations_text(n());
+            match maker_of(&id) {
+                Maker::LowGain => {
+                    return format!("Run the low-gain ADC scan again, and replace the {these}.")
+                }
+                Maker::Classifier(m) => {
+                    return format!(
+                        "Run {} again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
+                        m.info().name
+                    )
+                }
+                _ => {}
+            }
+            {
                 format!(
-                    "Run call detection again with the recorded settings and channels. {replaces} Settings in the Call detection tab stay as they are."
+                    "Run call detection again with this set's settings and channels, and replace the {these}. The Call detection tab's settings stay as they are."
                 )
             }
+        }
+    };
+    let tab_title = {
+        let n = n.clone();
+        move || {
+            format!(
+                "Run call detection again with the Call detection tab's settings and this set's channels, and replace the {}.",
+                kept::annotations_text(n())
+            )
+        }
+    };
+    // Another set of this file, or of another file, is being regenerated:
+    // one at a time.
+    let other_running = {
+        let (facts, id) = (facts.clone(), id.clone());
+        move || {
+            let file = facts().map(|f| f.file);
+            regenerate::running().is_some_and(|r| !(Some(r.file) == file && *r.id == *id))
+        }
+    };
+    let tips = {
+        let record = record.clone();
+        move || -> Vec<(&'static str, String)> {
+            let Some(r) = record() else {
+                return Vec::new();
+            };
+            match maker_of(&r.id) {
+                Maker::Calls => call_parts(&r).map(|(p, _)| makers::call_tips(&p)),
+                Maker::BirdsAndBats => makers::read::<makers::CombinedSettings>(&r.settings)
+                    .and_then(|s| s.calls)
+                    .map(|p| makers::call_tips(&p)),
+                _ => None,
+            }
+            .unwrap_or_default()
         }
     };
     let remove_title = {
@@ -252,20 +312,32 @@ pub fn KeptSet(id: String) -> impl IntoView {
             }
             let groups = rows()?;
             let differing: Vec<&'static str> = differences().iter().map(|x| x.0).collect();
+            let tips = tips();
+            // Rows without a heading after a group with one are the whole
+            // set's (Birds and bats' Include noise, the sample rate): a rule
+            // keeps them apart from that group.
+            let mut after_heading = false;
             Some(view! {
                 <table class="kept-set-settings">
                     {groups.into_iter().map(|(heading, rows)| {
                         let differing = differing.clone();
+                        let tips = tips.clone();
+                        let ruled = heading.is_none() && after_heading;
+                        after_heading = heading.is_some();
                         view! {
                             {heading.map(|h| view! { <tr><th colspan="2">{h}</th></tr> })}
-                            {rows.into_iter().map(|(label, value)| {
+                            {rows.into_iter().enumerate().map(|(i, (label, value))| {
+                                let ruled = ruled && i == 0;
                                 // Rows of the Call detection tab's settings,
                                 // marked when the tab now has another value.
                                 let marked = heading.is_none() && differing.contains(&label);
+                                let tip = tips.iter().find(|t| t.0 == label).map(|t| t.1.clone());
+                                // All of a value cut short with "…".
+                                let whole = value.clone();
                                 view! {
-                                    <tr class:differs=marked>
-                                        <td>{label}</td>
-                                        <td>{value}</td>
+                                    <tr class:differs=marked class:kept-set-ruled=ruled>
+                                        <td title=tip>{label}</td>
+                                        <td title=whole>{value}</td>
                                     </tr>
                                 }
                             }).collect::<Vec<_>>()}
@@ -278,6 +350,13 @@ pub fn KeptSet(id: String) -> impl IntoView {
 
     let actions = {
         let id = id.clone();
+        let (differences, can_regenerate, running, other_running, regenerate_title) = (
+            differences.clone(),
+            can_regenerate.clone(),
+            running.clone(),
+            other_running.clone(),
+            regenerate_title.clone(),
+        );
         move || {
             if let Some(r) = running() {
                 return view! {
@@ -291,13 +370,23 @@ pub fn KeptSet(id: String) -> impl IntoView {
             let has_rows = rows().is_some_and(|g| g.iter().any(|(_, rows)| !rows.is_empty()));
             let (regen_id, toggle_id, remove_id) = (id.clone(), id.clone(), id.clone());
             let open = is_shown();
+            // With settings that differ, the two Regenerate buttons are
+            // under the line that names them instead.
+            let regenerate_here = can_regenerate() && differences().is_empty();
+            let busy = other_running();
+            let title = if busy {
+                OTHER_RUNNING.to_string()
+            } else {
+                regenerate_title()
+            };
             view! {
                 <div class="kept-set-actions">
-                    {can_regenerate().then(|| view! {
+                    {regenerate_here.then(|| view! {
                         <button
                             class="psd-btn kept-set-regenerate"
-                            title=regenerate_title.clone()
-                            on:click=move |_| regenerate::regenerate(state, regen_id.to_string())
+                            title=title
+                            disabled=busy
+                            on:click=move |_| regenerate::regenerate(state, regen_id.to_string(), Using::Saved)
                         >"Regenerate"</button>
                     })}
                     {has_rows.then(|| view! {
@@ -323,6 +412,48 @@ pub fn KeptSet(id: String) -> impl IntoView {
         }
     };
 
+    // Regenerate with this set's settings or with the tab's, under the line
+    // that names the difference; only when the settings differ.
+    let choice = {
+        let (id, differences, can_regenerate, regenerate_title, other_running) = (
+            id.clone(),
+            differences.clone(),
+            can_regenerate.clone(),
+            regenerate_title.clone(),
+            other_running.clone(),
+        );
+        move || {
+            let d = differences();
+            if d.is_empty() || !can_regenerate() || running().is_some() {
+                return None;
+            }
+            let (saved_label, tab_label) = regenerate_labels(&d);
+            let (saved_id, tab_id) = (id.clone(), id.clone());
+            let busy = other_running();
+            let (saved_title, tab_title) = if busy {
+                (OTHER_RUNNING.to_string(), OTHER_RUNNING.to_string())
+            } else {
+                (regenerate_title(), tab_title())
+            };
+            Some(view! {
+                <div class="kept-set-actions kept-set-choice">
+                    <button
+                        class="psd-btn kept-set-regenerate"
+                        title=saved_title
+                        disabled=busy
+                        on:click=move |_| regenerate::regenerate(state, saved_id.to_string(), Using::Saved)
+                    >{saved_label}</button>
+                    <button
+                        class="psd-btn kept-set-regenerate-tab"
+                        title=tab_title
+                        disabled=busy
+                        on:click=move |_| regenerate::regenerate(state, tab_id.to_string(), Using::Tab)
+                    >{tab_label}</button>
+                </div>
+            })
+        }
+    };
+
     let data_kept = id.to_string();
     move || {
         facts().is_some().then(|| {
@@ -332,12 +463,79 @@ pub fn KeptSet(id: String) -> impl IntoView {
                     <div class="kept-set-line kept-set-made">{made.clone()}</div>
                     {let summary = summary.clone(); move || summary().map(|s| view! { <div class="kept-set-line kept-set-summary">{s}</div> })}
                     {let differs = differs.clone(); move || differs().map(|s| view! { <div class="kept-set-line kept-set-differs">{s}</div> })}
+                    {choice.clone()}
                     {let older = older.clone(); move || older().map(|s| view! { <div class="kept-set-line">{s}</div> })}
                     {let cannot = cannot.clone(); move || cannot().map(|s| view! { <div class="kept-set-line kept-set-cannot">{s}</div> })}
+                    {let (other_running, can_regenerate) = (other_running.clone(), can_regenerate.clone());
+                        move || (other_running() && can_regenerate()).then(|| view! {
+                            <div class="kept-set-line kept-set-waiting">{OTHER_RUNNING_LINE}</div>
+                        })}
                     {actions.clone()}
                     {settings_table.clone()}
                 </div>
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{differs_line, regenerate_labels};
+
+    fn d(label: &'static str, old: &str, now: &str) -> (&'static str, String, String) {
+        (label, old.to_string(), now.to_string())
+    }
+
+    #[test]
+    fn one_difference_is_named_with_its_values() {
+        let one = [d("Lowest bat frequency", "16\u{a0}kHz", "20\u{a0}kHz")];
+        assert_eq!(
+            differs_line(&one).unwrap(),
+            "Lowest bat frequency is now 20\u{a0}kHz in the Call detection tab"
+        );
+        assert_eq!(
+            regenerate_labels(&one),
+            (
+                "Regenerate with 16\u{a0}kHz".to_string(),
+                "Regenerate with 20\u{a0}kHz".to_string()
+            )
+        );
+        // A setting the line above does not show keeps its old value.
+        let gap = [d("Min duration", "1\u{a0}ms", "2\u{a0}ms")];
+        assert_eq!(
+            differs_line(&gap).unwrap(),
+            "Min duration is now 2\u{a0}ms in the Call detection tab (was 1\u{a0}ms)"
+        );
+    }
+
+    #[test]
+    fn more_differences_name_where_the_settings_are() {
+        let two = [
+            d("Lowest bat frequency", "16\u{a0}kHz", "20\u{a0}kHz"),
+            d("Threshold", "12\u{a0}dB", "13\u{a0}dB"),
+        ];
+        assert_eq!(
+            differs_line(&two).unwrap(),
+            "Lowest bat frequency is now 20\u{a0}kHz and Threshold 13\u{a0}dB in the Call detection tab"
+        );
+        let three = [
+            two[0].clone(),
+            two[1].clone(),
+            d("Min duration", "1\u{a0}ms", "2\u{a0}ms"),
+        ];
+        assert_eq!(
+            differs_line(&three).unwrap(),
+            "3 settings are now different in the Call detection tab"
+        );
+        for many in [&two[..], &three[..]] {
+            assert_eq!(
+                regenerate_labels(many),
+                (
+                    "Regenerate with saved settings".to_string(),
+                    "Regenerate with tab settings".to_string()
+                )
+            );
+        }
+        assert_eq!(differs_line(&[]), None);
     }
 }

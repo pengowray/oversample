@@ -87,13 +87,13 @@ fn the_detector_settings_are_written_under_these_names() {
     assert_eq!(
         keys,
         [
-            "min_bat_hz",
+            "lowest_bat_hz",
             "threshold_db",
-            "release_db",
+            "end_threshold_db",
             "min_call_ms",
-            "merge_gap_ms",
+            "min_gap_ms",
             "max_call_ms",
-            "range_db",
+            "freq_range_db",
             "contour_margin_hz",
             "contour_range_db",
             "trains",
@@ -105,6 +105,28 @@ fn the_detector_settings_are_written_under_these_names() {
     };
     let keys: Vec<&str> = t.keys().filter_map(|k| k.as_str()).collect();
     assert_eq!(keys, ["max_gap_s", "max_freq_step_hz", "min_calls"]);
+}
+
+#[test]
+fn the_names_v0_5_509_wrote_are_still_read() {
+    let annotations = [tagged("a", &auto(DETECTOR_ID), T1)];
+    let generated = format!(
+        "generated:\n- id: {DETECTOR_ID}\n  made_at: {T1}\n  sample_rate_hz: 384000\n  channels: [1]\n  kept: {{what: calls, bat_calls_only: true}}\n  settings:\n    min_bat_hz: 9000.0\n    release_db: 4.5\n    merge_gap_ms: 3.0\n    range_db: 18.0\n"
+    );
+    let set = set_yaml(&generated, &annotations);
+    let Some(GeneratedEntry::Record(r)) = set.generated.record_for(DETECTOR_ID, &annotations)
+    else {
+        panic!("no record");
+    };
+    let (params, _) = call_parts(r).unwrap();
+    assert_eq!(params.min_bat_hz, 9000.0);
+    assert_eq!(params.release_db, 4.5);
+    assert_eq!(params.merge_gap_ms, 3.0);
+    assert_eq!(params.range_db, 18.0);
+    // Written back under the new names.
+    let text = yaml_serde::to_string(&to_file_value(&params)).unwrap();
+    assert!(text.contains("lowest_bat_hz: 9000"), "{text}");
+    assert!(!text.contains("min_bat_hz"), "{text}");
 }
 
 #[test]
@@ -188,6 +210,91 @@ fn a_classifier_is_written_with_the_name_of_its_tag() {
     assert_eq!(back.step_s, 1.5);
     let back: makers::ClassifierSettings = yaml_serde::from_str("step_s: 1.5\n").unwrap();
     assert_eq!(back.method, None);
+}
+
+fn classifier_record(id: &str, settings: &str, kept: &str) -> KeptRecord {
+    let mut r = KeptRecord::new(
+        id,
+        T1,
+        48_000,
+        &ChannelsRead {
+            channels: vec![1],
+            mix: None,
+        },
+        yaml_serde::from_str(kept).unwrap(),
+        yaml_serde::from_str(settings).unwrap(),
+    );
+    r.app_version = "0.5.509".into();
+    r
+}
+
+#[test]
+fn a_classifier_record_names_the_run_to_make_again() {
+    use crate::classifier::{BatRegion, BatScope, ModelChoice};
+    let r = classifier_record(
+        "battybirdnet-USA-EAST",
+        "{method: battybirdnet, model_urls: [a, b], step_s: 3.0, region: USA-EAST}",
+        "{min_confidence: 0.25, merge_neighbours: true}",
+    );
+    let (choice, s, k) = makers::classifier_parts(&r).unwrap();
+    assert_eq!(choice, ModelChoice::Bats(BatScope::Region(BatRegion::UsaEast)));
+    assert_eq!(s.step_s, 3.0);
+    assert_eq!(k.min_confidence, 0.25);
+    assert!(k.merge_neighbours && !k.mark_unlikely_here);
+    // A region this version does not know, and BattyBirdNET without one.
+    for settings in [
+        "{method: battybirdnet, step_s: 3.0, region: Atlantis}",
+        "{method: battybirdnet, step_s: 3.0}",
+    ] {
+        let r = classifier_record("battybirdnet", settings, "{min_confidence: 0.25}");
+        assert!(makers::classifier_parts(&r).is_none(), "{settings}");
+    }
+    let r = classifier_record(
+        "birdnet-v3",
+        "{method: birdnet-v3, step_s: 1.5}",
+        "{min_confidence: 0.5}",
+    );
+    assert_eq!(
+        makers::classifier_parts(&r).unwrap().0,
+        ModelChoice::BirdNetV3
+    );
+    // Not a classifier.
+    assert!(makers::classifier_parts(&call_record(T1)).is_none());
+}
+
+#[test]
+fn mark_birds_unlikely_here_is_written_only_when_on() {
+    let on = makers::ClassifierKeep {
+        min_confidence: 0.5,
+        merge_neighbours: false,
+        mark_unlikely_here: true,
+    };
+    let text = yaml_serde::to_string(&on).unwrap();
+    assert!(text.contains("mark_unlikely_here: true"), "{text}");
+    let off = makers::ClassifierKeep {
+        mark_unlikely_here: false,
+        ..on
+    };
+    let text = yaml_serde::to_string(&off).unwrap();
+    assert!(!text.contains("mark_unlikely_here"), "{text}");
+    let back: makers::ClassifierKeep = yaml_serde::from_str(&text).unwrap();
+    assert_eq!(back, off);
+}
+
+#[test]
+fn a_set_made_with_another_model_version_may_differ() {
+    use crate::classifier::catalog::BIRDNET_V3;
+    let now = format!("{{method: birdnet-v3, model_urls: ['{}'], step_s: 3.0}}", BIRDNET_V3.url);
+    let r = classifier_record("birdnet-v3", &now, "{min_confidence: 0.5}");
+    assert_eq!(super::regenerate::may_differ(&r), None);
+    let old = now.replace("034628824d8f0762c2b37c14825654693f83dbde", "0000");
+    assert_ne!(old, now);
+    let r = classifier_record("birdnet-v3", &old, "{min_confidence: 0.5}");
+    assert_eq!(
+        super::regenerate::may_differ(&r).as_deref(),
+        Some("Made with a different BirdNET+ V3.0 model file than this version of Oversample uses. Regenerate may give different results.")
+    );
+    assert_eq!(super::regenerate::may_differ(&call_record(T1)), None);
 }
 
 #[test]
@@ -312,6 +419,9 @@ fn the_summary_and_differences_use_units() {
         )]
     );
     assert_eq!(makers::date_text(T1), "9 Dec 2026");
+    assert_eq!(makers::time_text(T1).as_deref(), Some("08:10"));
+    assert_eq!(makers::time_text("2026-12-09"), None);
+    assert_eq!(super::local_date_time(T1, ", "), "9 Dec 2026, 08:10");
     assert!(makers::older_detector("calls-1"));
     assert!(!makers::older_detector(DETECTOR_ID));
 }

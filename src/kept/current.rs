@@ -131,7 +131,8 @@ pub fn keep_calls(state: AppState) -> Option<Kept> {
 
 // ── Classifiers ──────────────────────────────────────────────────────────
 
-fn classifier_settings(run: &ClassifierRun) -> ClassifierSettings {
+/// What `run` used, as its record writes it.
+pub(super) fn classifier_settings(run: &ClassifierRun) -> ClassifierSettings {
     let mut model_urls = vec![run.backbone.url.to_string()];
     if let Some(head) = run.head {
         model_urls.push(head.url.to_string());
@@ -164,13 +165,12 @@ fn classifier_built(
     let keep_opts = ClassifierKeep {
         min_confidence: classifier::min_confidence(state, method),
         merge_neighbours: options::merge(method).get(),
+        mark_unlikely_here: location::applies_to(method)
+            && state.call_detection.mark_unexpected().get(),
     };
     state.classifier.results().with(|m| {
         let run = m.get(&key)?;
-        let spans = summary::spans(run, keep_opts.min_confidence, keep_opts.merge_neighbours);
-        let annotations = summary::build_annotations(run, &spans, now, new_id, |l| {
-            location::unlikely_here(state, file, method, l)
-        });
+        let annotations = classifier_annotations(state, file, run, &keep_opts, now, new_id);
         Some((
             annotations,
             summary::auto_tag_value(run),
@@ -178,6 +178,22 @@ fn classifier_built(
             keep_opts,
             classifier_settings(run),
         ))
+    })
+}
+
+/// The annotations Keep makes from `run`, a run on file `file`, with Keep
+/// options `keep`. Reactive.
+pub(super) fn classifier_annotations(
+    state: AppState,
+    file: u64,
+    run: &ClassifierRun,
+    keep: &ClassifierKeep,
+    now: &str,
+    new_id: impl FnMut() -> AnnotationId,
+) -> Vec<Annotation> {
+    let spans = summary::spans(run, keep.min_confidence, keep.merge_neighbours);
+    summary::build_annotations(run, &spans, now, new_id, |l| {
+        keep.mark_unlikely_here && location::unlikely_at(state, file, run.method, l)
     })
 }
 

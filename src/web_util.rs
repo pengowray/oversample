@@ -58,6 +58,30 @@ pub fn encode_component(s: &str) -> String {
     out
 }
 
+/// True on a phone or tablet: a narrow window or a phone's browser
+/// (`status.is_mobile`), or a touch screen as the main pointer. Such a
+/// device has an on-screen keyboard, so keyboard shortcuts are not shown and
+/// focusing a text box brings up the keyboard.
+pub fn touch_device(state: crate::state::AppState) -> bool {
+    use crate::state::store_fields::*;
+    use leptos::prelude::GetUntracked;
+    use wasm_bindgen::JsCast;
+    // `window.matchMedia("(pointer: coarse)").matches`, through Reflect:
+    // web-sys's MediaQueryList feature is not turned on.
+    let coarse = || -> Option<bool> {
+        let win = web_sys::window()?;
+        let f = js_sys::Reflect::get(&win, &"matchMedia".into())
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        let list = f.call1(&win, &"(pointer: coarse)".into()).ok()?;
+        js_sys::Reflect::get(&list, &"matches".into())
+            .ok()?
+            .as_bool()
+    };
+    state.status.is_mobile().get_untracked() || coarse().unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::encode_component;

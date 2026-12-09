@@ -79,6 +79,7 @@ pub mod strips;
 pub mod summary;
 pub mod test_hook;
 pub mod types;
+pub mod apart;
 mod worker;
 
 pub use bat_pick::BatPick;
@@ -453,15 +454,25 @@ async fn load_bat_heads(
     state: AppState,
     scope: BatScope,
 ) -> Result<Arc<Vec<SpeciesLabel>>, Stopped> {
+    load_bat_heads_in(worker::Lane::Tab, state, scope).await
+}
+
+/// [`load_bat_heads`] in `lane`'s worker.
+async fn load_bat_heads_in(
+    lane: worker::Lane,
+    state: AppState,
+    scope: BatScope,
+) -> Result<Arc<Vec<SpeciesLabel>>, Stopped> {
     match scope {
         BatScope::Region(r) => {
             let labels = labels(state, catalog::bat_labels(r)).await?;
-            worker::ensure_model(catalog::bat_head(r)).await?;
+            worker::ensure_model_in(lane, catalog::bat_head(r)).await?;
             Ok(labels)
         }
         BatScope::All => {
             let (labels, merged) = all_regions().await?;
-            worker::ensure_bat_heads(
+            worker::ensure_bat_heads_in(
+                lane,
                 catalog::ALL_BAT_HEADS_KEY,
                 &catalog::bat_heads(scope),
                 &merged,
@@ -1120,6 +1131,37 @@ async fn stream_pass(
     piece: u64,
     progress: impl Fn(f64),
 ) -> Result<(), Stopped> {
+    let still_wanted = || is_latest(state, generation) && is_current(state, channels);
+    let res = stream_in(
+        worker::Lane::Tab,
+        source,
+        channels.view,
+        run_id,
+        piece,
+        progress,
+        still_wanted,
+    )
+    .await;
+    if res.is_err() && !still_wanted() && is_latest(state, generation) {
+        cancel(state);
+    }
+    res
+}
+
+/// Send the whole recording, read as `view`, to `lane`'s worker for one pass
+/// that [`worker::start_in`] began, `piece` samples at a time, and wait until
+/// the worker has scored its last window. `progress` gets the share of the
+/// recording done. Stops, as [`Stopped::Superseded`], once `still_wanted` is
+/// false.
+async fn stream_in(
+    lane: worker::Lane,
+    source: &dyn oversample_core::audio::source::AudioSource,
+    view: crate::audio::source::ChannelView,
+    run_id: u32,
+    piece: u64,
+    progress: impl Fn(f64),
+    still_wanted: impl Fn() -> bool,
+) -> Result<(), Stopped> {
     let total = source.total_samples();
     let mut acks: std::collections::VecDeque<(worker::Waiter, u64)> = Default::default();
     let mut at = 0u64;
@@ -1131,20 +1173,11 @@ async fn stream_pass(
             1.0
         })
     };
-    let still_wanted = || is_latest(state, generation) && is_current(state, channels);
     while at < total {
         let len = piece.min(total - at) as usize;
-        let read = crate::audio::streaming_source::read_region_ready(
-            source,
-            channels.view,
-            at,
-            len,
-        )
-        .await;
+        let read =
+            crate::audio::streaming_source::read_region_ready(source, view, at, len).await;
         if !still_wanted() {
-            if is_latest(state, generation) {
-                cancel(state);
-            }
             return Err(Stopped::Superseded);
         }
         // A piece that could not be read becomes silence, so later windows keep
@@ -1155,14 +1188,17 @@ async fn stream_pass(
                 // The end of a file whose length was a guess.
                 if !samples.is_empty() {
                     let done = at + samples.len() as u64;
-                    acks.push_back((worker::send_chunk(run_id, seq, &samples)?, done));
+                    acks.push_back((worker::send_chunk_in(lane, run_id, seq, &samples)?, done));
                 }
                 break;
             }
             // A piece that could not be read: silence, so later times hold.
             samples.resize(len, 0.0);
         }
-        acks.push_back((worker::send_chunk(run_id, seq, &samples)?, at + len as u64));
+        acks.push_back((
+            worker::send_chunk_in(lane, run_id, seq, &samples)?,
+            at + len as u64,
+        ));
         seq += 1;
         at += len as u64;
         while acks.len() >= IN_FLIGHT {
@@ -1176,12 +1212,9 @@ async fn stream_pass(
         set_progress(done);
     }
     if !still_wanted() {
-        if is_latest(state, generation) {
-            cancel(state);
-        }
         return Err(Stopped::Superseded);
     }
-    worker::wait(worker::finish(run_id)?).await?;
+    worker::wait(worker::finish_in(lane, run_id)?).await?;
     Ok(())
 }
 

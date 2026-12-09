@@ -101,6 +101,24 @@ pub(crate) fn TimeExpansionRow(
             Err(why) => error.set(Some(why)),
         }
     };
+    // The Info panel is built again whenever the file list changes (a hash
+    // or the level pass finishing, for example), and the rebuild set
+    // `prop:value` again, which moved the caret to the end of what the user
+    // was typing. The value is set here instead, and is left alone while the
+    // field has focus unless the factor itself changed.
+    let input_ref = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        let Some(el) = input_ref.get() else { return };
+        let focused = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|a| a == **el);
+        let changed = el.get_attribute("data-shown").as_deref() != Some(shown.as_str());
+        if (changed || !focused) && el.value() != shown {
+            el.set_value(&shown);
+        }
+        let _ = el.set_attribute("data-shown", &shown);
+    });
     let tip = crate::rate_notes::factor_tooltip(saved);
     view! {
         <div class="setting-row metadata-row metadata-row-inline te-factor-row">
@@ -113,7 +131,7 @@ pub(crate) fn TimeExpansionRow(
                     inputmode="decimal"
                     autocomplete="off"
                     aria-label=crate::rate_notes::FACTOR_ARIA
-                    prop:value=shown
+                    node_ref=input_ref
                     disabled=loading
                     on:change=on_change
                 />

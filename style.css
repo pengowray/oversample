@@ -5442,14 +5442,20 @@ a.open-link-btn {
     padding: 2px 6px;
     font-size: 10.5px;
 }
+/* Regenerate with this set's settings, then with the tab's, one above the
+   other: in the order of the two lines above them. */
+.kept-set-choice {
+    flex-direction: column;
+    align-items: flex-start;
+}
 .kept-set-progress {
     display: flex;
     align-items: center;
     gap: 8px;
     margin: 4px 0 2px;
 }
-/* One row per setting: the value stays on the label's line when both fit,
-   and goes under it otherwise, so labels are not squeezed into a column. */
+/* One row per setting, on one line: a value too long for the row (a model's
+   file name) ends in "…", and its tooltip has all of it. */
 .kept-set-settings {
     display: block;
     margin: 4px 0;
@@ -5459,8 +5465,6 @@ a.open-link-btn {
 }
 .kept-set-settings tr {
     display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
     column-gap: 8px;
 }
 .kept-set-settings th {
@@ -5470,16 +5474,25 @@ a.open-link-btn {
     color: #aaa;
 }
 .kept-set-settings td {
-    padding: 1px 8px 1px 0;
-    vertical-align: top;
+    padding: 1px 0;
+    white-space: nowrap;
 }
 .kept-set-settings td:first-child {
+    flex: none;
     color: #999;
 }
 .kept-set-settings td:last-child {
+    min-width: 0;
     margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: #ccc;
     text-align: right;
+}
+.kept-set-settings tr.kept-set-ruled {
+    margin-top: 4px;
+    padding-top: 3px;
+    border-top: 1px solid #333;
 }
 .kept-set-settings tr.differs td {
     color: #fc8;
