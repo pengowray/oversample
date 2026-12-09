@@ -189,6 +189,15 @@ fn low_gain_box_list(
     })
 }
 
+/// The low-gain stretches of a finished scan, as boxes, for a file at
+/// sample rate `rate`.
+pub fn low_gain_boxes_of(
+    each: &[crate::low_gain_scan::LowGainChannel],
+    rate: u32,
+) -> Vec<LabelledBox> {
+    low_gain_box_list(stretches_of(each), each.len() as u32, rate).collect()
+}
+
 /// The current file's low-gain stretches as boxes, once the low-gain scan
 /// has finished (from Data analysis or Birds and bats). Drawn as the
 /// "Low-gain ADC" overlay. Reactive.

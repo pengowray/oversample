@@ -594,6 +594,7 @@ pub fn save_annotations(state: crate::state::AppState, file_idx: usize) {
             crate::te_correction::sync_saved_from_file(state, file_idx, set);
             // Capture current NR state into the sidecar
             set.noise_profile = sync_noise_profile_from_state(state);
+            set.generated.prune(&set.annotations);
         }
     });
 
@@ -921,6 +922,7 @@ pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
             sync_peaks_from_file(state, file_idx, set);
             crate::te_correction::sync_saved_from_file(state, file_idx, set);
             set.noise_profile = sync_noise_profile_from_state(state);
+            set.generated.prune(&set.annotations);
             set.touch();
         }
     });

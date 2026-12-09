@@ -3,10 +3,12 @@
 //! tab's "Other overlays" section. Panels that make an overlay show the same
 //! row, so every copy of a switch reads and writes the same state.
 //!
-//!   ┌──────────────────────────────────────┐
-//!   │ Call detection results       ◖●   ⚙ │  the switch and its text are one
-//!   │ 7 bat calls, 1 call train · In-b…   │  button; the gear opens the place
-//!   └──────────────────────────────────────┘  the overlay's settings are
+//!   ┌───────────────────────────────────────────┐
+//!   │ Call detection results     ◖●  [Keep]  ⚙ │  the switch and its text are
+//!   │ 7 bat calls, 1 call train · In-b…        │  one button; the gear opens
+//!   └───────────────────────────────────────────┘  the overlay's settings
+//!
+//! Keep is only on the rows whose marks are regions (`keep_button`).
 
 use crate::components::icons::Icon;
 use crate::components::layer_panel::toggle_panel;
@@ -30,6 +32,9 @@ pub fn OverlayRow(
     /// Leave out the note: the place already shows what it says.
     #[prop(optional)]
     no_note: bool,
+    /// Leave out Keep: the place has its own.
+    #[prop(optional)]
+    no_keep: bool,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let on = move || overlay.shown(state);
@@ -59,6 +64,7 @@ pub fn OverlayRow(
                 </span>
                 <span class="switch-mark"></span>
             </button>
+            {(!no_keep).then(|| keep_button(state, overlay))}
             {settings.map(|place| view! {
                 <button
                     class="overlay-row-settings"
@@ -75,6 +81,83 @@ pub fn OverlayRow(
             {gap.then(|| view! { <span class="overlay-row-settings-gap"></span> })}
         </div>
     }
+}
+
+/// Keep, on the rows whose marks are regions: the call detection results of
+/// the method chosen in the Call detection tab, and the low-gain ADC
+/// stretches. It keeps them as annotations, in place of the ones kept from
+/// the same program before (`crate::kept`).
+fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
+    use crate::kept::current::{self, DetectionsMaker};
+    if !matches!(overlay, Overlay::Detections | Overlay::LowGain) {
+        return None;
+    }
+    // How many annotations Keep makes, which it replaces, and why it is off.
+    let facts = move || -> (usize, Option<String>, &'static str) {
+        if overlay == Overlay::LowGain {
+            let n = current::low_gain_count(state);
+            let (existing, made) = crate::kept::existing(
+                state,
+                current::tagged(crate::kept::makers::LOW_GAIN_ID),
+            );
+            let what = if n == 1 {
+                "Keep the low-gain ADC stretch as an annotation.".to_string()
+            } else {
+                format!("Keep the {n} low-gain ADC stretches as annotations.")
+            };
+            let tip = match crate::kept::replaces_note(
+                existing,
+                made.as_deref(),
+                &format!("#auto={}", crate::kept::makers::LOW_GAIN_ID),
+            ) {
+                Some(note) => format!("{what} {note}"),
+                None => what,
+            };
+            return (n, Some(tip), "No low-gain ADC stretches in this recording");
+        }
+        let maker = current::detections_maker(state);
+        if maker == DetectionsMaker::Calls
+            && state.call_detection.scanning().with(Option::is_some)
+        {
+            return (0, None, "Call detection is still running");
+        }
+        let (n, tag) = current::count_and_tag(state, maker);
+        if n == 0 {
+            return (0, None, "No results to keep");
+        }
+        let (existing, made) = crate::kept::existing(state, current::replaced_by(maker, &tag));
+        let tip = match crate::kept::replaces_note(existing, made.as_deref(), &format!("#auto={tag}")) {
+            Some(note) => format!("Keep the call detection results as annotations. {note}"),
+            None => format!(
+                "Keep the call detection results as {}.",
+                crate::kept::annotations_text(n)
+            ),
+        };
+        (n, Some(tip), "")
+    };
+    let off = move || facts().0 == 0;
+    let title = move || {
+        let (_, tip, why) = facts();
+        tip.unwrap_or_else(|| why.to_string())
+    };
+    Some(view! {
+        <button
+            class="overlay-row-keep"
+            disabled=off
+            title=title
+            on:click=move |ev: web_sys::MouseEvent| {
+                ev.stop_propagation();
+                let kept = if overlay == Overlay::LowGain {
+                    current::keep_low_gain(state)
+                } else {
+                    current::keep_maker(state, current::detections_maker(state))
+                };
+                if let Some(kept) = kept {
+                    state.show_info_toast(kept.toast("kept"));
+                }
+            }
+        >"Keep"</button>
+    })
 }
 
 /// The View bar's Overlays control: an icon button that opens a menu with a

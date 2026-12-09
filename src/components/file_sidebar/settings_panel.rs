@@ -476,7 +476,7 @@ fn annotation_group(
     heading: String,
     class: &'static str,
     nodes: Vec<AnnotationNode>,
-    sub_groups: Vec<(String, Vec<AnnotationNode>)>,
+    sub_groups: Vec<(String, String, Vec<AnnotationNode>)>,
 ) -> impl IntoView {
     let tree = move |nodes: Vec<AnnotationNode>| {
         view! {
@@ -496,8 +496,11 @@ fn annotation_group(
         <div class=format!("setting-group annotation-origin-group {class}")>
             <div class="setting-group-title">{heading}</div>
             {(!nodes.is_empty()).then(|| tree(nodes))}
-            {sub_groups.into_iter().map(|(name, nodes)| view! {
+            // A program's annotations: its name, the record of how they were
+            // made, then the list.
+            {sub_groups.into_iter().map(|(name, id, nodes)| view! {
                 <div class="annotation-subgroup-title">{name}</div>
+                <crate::components::kept_set::KeptSet id=id />
                 {tree(nodes)}
             }).collect::<Vec<_>>()}
         </div>
@@ -592,7 +595,7 @@ fn AnnotationsList() -> impl IntoView {
                 let subs = generated
                     .into_iter()
                     .map(|(value, nodes)| {
-                        (crate::components::merge_notice::run_name(&format!("auto={value}")), nodes)
+                        (crate::components::merge_notice::run_name(&format!("auto={value}")), value, nodes)
                     })
                     .collect();
                 annotation_group(state, "Automatic annotations".to_string(), "origin-generated", Vec::new(), subs)
@@ -1412,6 +1415,8 @@ fn export_annotations(state: AppState) {
         }
         None => set,
     };
+    let mut set = set;
+    set.generated.prune(&set.annotations);
 
     let yaml = match yaml_serde::to_string(&set) {
         Ok(y) => y,
@@ -1621,6 +1626,12 @@ fn import_annotations(state: AppState) {
                             state.annotations.store().update(|store| {
                                 if let Some(existing) = store.get_mut(id) {
                                     existing.annotations.extend(imported.annotations);
+                                    // The records of the imported kept sets come too,
+                                    // unless this recording has its own of that set.
+                                    existing.generated.add_missing(
+                                        imported.generated,
+                                        &existing.annotations,
+                                    );
                                 } else {
                                     store.insert(id, imported);
                                 }

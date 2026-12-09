@@ -148,6 +148,19 @@ fn run_detect(state: AppState, sensitivity: RwSignal<f64>, from: DetectFrom) {
             keep_band_switches(&state.notch.bands().get_untracked(), &mut bands);
         }
         state.notch.bands().set(bands);
+        // Save the bands with the recording's annotations, when it has a
+        // saved set. A recording with none gets no new file for them.
+        if !is_live {
+            let has_set = state.current_file_id().is_some_and(|f| {
+                state
+                    .annotations
+                    .store()
+                    .with_untracked(|s| s.get(f).is_some())
+            });
+            if has_set {
+                state.annotations.dirty().set(true);
+            }
+        }
         if !quiet {
             if count > 0 {
                 state.notch.enabled().set(true);

@@ -691,6 +691,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     <crate::components::overlay_row::OverlayRow
                         overlay=crate::overlays::Overlay::Detections
                         no_settings=true
+                        no_keep=true
                     />
                 </div>
             }

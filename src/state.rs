@@ -4538,6 +4538,7 @@ impl AppState {
                 if let Some(set) = store.get_mut(file_id) {
                     set.annotations.clear();
                     set.lowest_bat_hz = None;
+                    set.generated = Default::default();
                 }
             }
         });

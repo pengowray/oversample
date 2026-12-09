@@ -31,8 +31,10 @@ use super::scan::DetectedCall;
 pub const DEFAULT_MAX_GAP_S: f64 = 0.5;
 pub const DEFAULT_MIN_TRAIN_CALLS: usize = 2;
 
-/// Settings for [`group_trains`].
-#[derive(Clone, Debug, PartialEq)]
+/// Settings for [`group_trains`]. The field names are also file keys, as
+/// for [`super::CallScanParams`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TrainParams {
     /// Longest silence, in seconds, from the end of a train's latest call to
     /// the start of the next call in the train.

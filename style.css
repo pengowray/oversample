@@ -5376,6 +5376,114 @@ a.open-link-btn {
     flex: none;
     width: 32px;
 }
+/* Keep: a secondary button in the app's grey box style, centred in the
+   row like the gear. */
+.overlay-row-keep {
+    flex: none;
+    align-self: center;
+    min-height: 24px;
+    padding: 2px 9px;
+    background: #1a1a1a;
+    border: 1px solid #444;
+    border-radius: 3px;
+    color: #ccc;
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+.overlay-row-keep:hover:not(:disabled) {
+    background: #252525;
+    color: #fff;
+}
+.overlay-row-keep:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+/* Keep goes on a line of its own under the row's text, so the name keeps
+   its width and the switches of all rows stay in one column. */
+.overlay-row {
+    flex-wrap: wrap;
+}
+.overlay-row-switch {
+    flex-basis: calc(100% - 34px);
+}
+.overlay-row-keep {
+    order: 3;
+    margin: 0 0 6px 8px;
+}
+
+/* A kept set's record, under its name in the Annotations tab. */
+
+.kept-set {
+    /* The right edge of the annotation rows under it. */
+    padding: 0 8px 4px 16px;
+    font-size: 11px;
+    color: #999;
+}
+.kept-set-line {
+    margin: 1px 0;
+    overflow-wrap: anywhere;
+}
+.kept-set-count {
+    color: #ccc;
+}
+/* The warning colour of .bit-warning. */
+.kept-set-differs {
+    color: #fc8;
+}
+.kept-set-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 4px 0 2px;
+}
+.kept-set-actions .psd-btn {
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 10.5px;
+}
+.kept-set-progress {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 2px;
+}
+/* One row per setting: the value stays on the label's line when both fit,
+   and goes under it otherwise, so labels are not squeezed into a column. */
+.kept-set-settings {
+    display: block;
+    margin: 4px 0;
+}
+.kept-set-settings tbody {
+    display: block;
+}
+.kept-set-settings tr {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    column-gap: 8px;
+}
+.kept-set-settings th {
+    padding: 4px 8px 1px 0;
+    text-align: left;
+    font-weight: 600;
+    color: #aaa;
+}
+.kept-set-settings td {
+    padding: 1px 8px 1px 0;
+    vertical-align: top;
+}
+.kept-set-settings td:first-child {
+    color: #999;
+}
+.kept-set-settings td:last-child {
+    margin-left: auto;
+    color: #ccc;
+    text-align: right;
+}
+.kept-set-settings tr.differs td {
+    color: #fc8;
+}
 /* In the sidebar the rows line up with the 16 px text of the other rows. */
 .sidebar-panel .overlay-row {
     padding: 0 8px;

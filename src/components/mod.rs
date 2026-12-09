@@ -1,6 +1,7 @@
 pub mod a2o_add;
 pub mod analysis_panel;
 pub mod annotation_storage;
+pub mod kept_set;
 pub mod merge_notice;
 pub mod annotation_label_editor;
 pub mod app;

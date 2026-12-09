@@ -51,7 +51,12 @@ pub const DEFAULT_CONTOUR_RANGE_DB: f32 = 20.0;
 const SPARE_COLUMNS: usize = 16;
 
 /// Settings for [`CallScanner`].
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The field names are also the keys of a kept set's record in `.batm`
+/// files (the app's `kept` module): renaming one changes the file format.
+/// Reading fills a missing key with its default.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CallScanParams {
     /// Lowest peak frequency a bat call can have, in Hz (default 16 kHz,
     /// which keeps most free-tailed bats).
@@ -65,6 +70,7 @@ pub struct CallScanParams {
     /// expect more false detections from birds and insects.
     pub min_bat_hz: f32,
     /// Top of the detection band, in Hz. `None`: 1 kHz below Nyquist.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub band_hi_hz: Option<f32>,
     /// dB above the floor that starts a call.
     pub threshold_db: f32,

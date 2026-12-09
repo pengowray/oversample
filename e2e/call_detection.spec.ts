@@ -197,7 +197,7 @@ test("folds stay open across a reload", async ({ page }) => {
   await expect(fold.locator(".cd-fold-body")).toBeVisible();
   await expect(fold.locator(".cd-fold-body tr", { hasText: "European Robin" })).toBeVisible();
   const annotate = page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head');
-  await expect(annotate).toHaveText(/Add 4 annotations/);
+  await expect(annotate).toHaveText(/Keep as annotations/);
   await openFile(page);
   await pickMethod(page, "BirdNET V2.4");
   await seed(page);
@@ -352,10 +352,11 @@ test("Birds and bats lists bird boxes by species, whatever Find bird boxes is se
   await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
   // The boxes become annotations.
   const fold = page.locator('.cd-fold[data-fold="combined-annotate"] .cd-fold-head');
-  await expect(fold).toHaveText(/Add 2 annotations/);
+  await expect(fold).toHaveText(/Keep as annotations/);
   await fold.click();
+  await expect(page.locator(".cd-add-btn")).toHaveText("Keep as 2 annotations");
   await page.locator(".cd-add-btn").click();
-  await expect(page.getByText("2 annotations added")).toBeVisible();
+  await expect(page.getByText("2 annotations kept.")).toBeVisible();
   // The same results in full under BirdNET+ V3.0.
   await pickMethod(page, "BirdNET+ V3.0");
   await expect(page.locator(".cd-list tr", { hasText: "European Robin" })).toBeVisible();
@@ -419,10 +420,11 @@ test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ 
   await expect(list.locator("tr", { hasText: "Field Cricket" })).toContainText("2 windows");
   // The box is measured from the audio, then offered as an annotation.
   const fold = page.locator('.cd-fold[data-fold="combined-annotate"] .cd-fold-head');
-  await expect(fold).toHaveText(/Add 1 annotation/, { timeout: 15_000 });
+  await expect(fold).toHaveText(/Keep as annotations/, { timeout: 15_000 });
   await fold.click();
+  await expect(page.locator(".cd-add-btn")).toHaveText("Keep as 1 annotation");
   await page.locator(".cd-add-btn").click();
-  await expect(page.getByText("1 annotation added")).toBeVisible();
+  await expect(page.getByText("1 annotation kept.")).toBeVisible();
 });
 
 /** Noise with ten 5 ms bursts of a tone (18 kHz by default), which the call detector finds. */
@@ -548,10 +550,11 @@ test("boxes found before Analyse are listed as Sound, not birds, and Analyse is 
   ]);
   // The annotations made from them are labelled the same, tagged only with the method.
   const fold = page.locator('.cd-fold[data-fold="combined-annotate"] .cd-fold-head');
-  await expect(fold).toHaveText(/Add 2 annotations/);
+  await expect(fold).toHaveText(/Keep as annotations/);
   await fold.click();
+  await expect(page.locator(".cd-add-btn")).toHaveText("Keep as 2 annotations");
   await page.locator(".cd-add-btn").click();
-  await expect(page.getByText("2 annotations added")).toBeVisible();
+  await expect(page.getByText("2 annotations kept.")).toBeVisible();
   expect(
     await page.evaluate(() => JSON.parse((window as unknown as { __oversample_classifier: { annotations: () => string } }).__oversample_classifier.annotations())),
   ).toEqual([

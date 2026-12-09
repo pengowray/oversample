@@ -10,7 +10,8 @@
 //!    stretches (`float_grid::LowGainScanner`).
 //!
 //! A scan stops when its file is no longer the current file, or when neither
-//! the Data analysis tab nor Birds and bats wants it; it starts again from the
+//! the Data analysis tab, Birds and bats nor Regenerate of kept low-gain
+//! stretches ([`ensure_asked`]) wants it; it starts again from the
 //! beginning the next time [`ensure`] is called.
 
 use crate::state::store_fields::*;
@@ -53,6 +54,9 @@ thread_local! {
     static VERSION: ArcRwSignal<u32> = ArcRwSignal::new(0);
     /// The file, rate and percent of the scan done.
     static PROGRESS: ArcRwSignal<Option<(Key, u32)>> = ArcRwSignal::new(None);
+    /// Files whose scan Regenerate asked for: wanted while they are the
+    /// current file, whichever tab is open.
+    static ASKED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
 }
 
 fn bump() {
@@ -97,6 +101,9 @@ pub fn status(file: u64, rate: u32) -> Status {
 fn wanted(state: AppState, file: u64) -> bool {
     if state.current_file_id() != Some(file) {
         return false;
+    }
+    if ASKED.with(|a| a.borrow().contains(&file)) {
+        return true;
     }
     match state.panels.right_tab().get_untracked() {
         RightSidebarTab::Analysis => true,
@@ -150,6 +157,19 @@ pub fn ensure(state: AppState, file: u64) {
         }
         bump();
     });
+}
+
+/// Start the scan of file `file` (the current file) as [`ensure`] does, and
+/// keep it going while the file is the current file, whichever tab is open.
+/// For Regenerate of kept low-gain stretches.
+pub fn ensure_asked(state: AppState, file: u64) {
+    ASKED.with(|a| a.borrow_mut().insert(file));
+    ensure(state, file);
+}
+
+/// Let the scan of file `file` stop again when no tab wants it.
+pub fn stop_asking(file: u64) {
+    ASKED.with(|a| a.borrow_mut().remove(&file));
 }
 
 /// `None` when the scan stopped part-way.

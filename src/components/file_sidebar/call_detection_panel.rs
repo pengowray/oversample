@@ -26,16 +26,13 @@ mod settings;
 mod species_map;
 mod species_search;
 
-use crate::annotations::{now_iso8601, AnnotationId, AnnotationSet};
 use crate::call_annotations::{
-    build_call_annotations, count_call_annotations, count_detector_annotations, detector_tags_in,
-    kind_label, remove_detector_annotations, AnnotateWhat,
+    count_call_annotations, count_detector_annotations, detector_tags_in, kind_label, AnnotateWhat,
 };
 use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
-use crate::dsp::call_detect::content_top::{self, ContentTopEstimator};
 use crate::dsp::call_detect::{
-    group_trains, CallKind, CallScanParams, CallScanner, DetectedCall, TrainParams,
+    group_trains, CallKind, CallScanParams, DetectedCall, TrainParams,
 };
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, RightSidebarTab};
@@ -43,9 +40,6 @@ use classifier_section::ClassifierSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use parts::{in_force_line, section_head, settings_button, Fold};
-
-/// Seconds of audio searched between yields to the browser.
-const PIECE_SECS: f64 = 0.25;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListFilter {
@@ -116,17 +110,6 @@ pub fn others_summary(state: AppState) -> Option<String> {
     (others > 0).then(|| count(others, "other detection", "other detections"))
 }
 
-/// The undo shortcut on this platform.
-pub(super) fn undo_keys() -> &'static str {
-    let is_mac = web_sys::window()
-        .and_then(|w| w.navigator().user_agent().ok())
-        .is_some_and(|ua| ua.contains("Mac"));
-    if is_mac {
-        "Cmd+Z"
-    } else {
-        "Ctrl+Z"
-    }
-}
 
 fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
     match kind {
@@ -256,85 +239,29 @@ fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanPar
         state.call_detection.progress().set(0.0);
         let is_latest =
             move || state.call_detection.scan_generation().get_untracked() == generation;
-
-        // A lossy file holds nothing above its encoder's cutoff, and the few
-        // frames that do get through read as calls: search below it only.
-        let mut params = params;
-        let mut content_top = None;
-        if lossy && params.band_hz(rate as f32).is_some() {
-            let mut estimator = ContentTopEstimator::new(rate);
-            for (start, len) in content_top::sample_plan(source.total_samples(), rate) {
-                let read = crate::audio::streaming_source::read_region_ready(
-                    &*source,
-                    channels.view,
-                    start,
-                    len,
-                )
-                .await;
-                if !is_latest() {
-                    return;
-                }
-                if let Some(samples) = read {
-                    estimator.push_piece(&samples);
-                }
-            }
-            content_top = estimator.finish();
-            if let Some(top) = content_top {
-                params.band_hi_hz = Some(params.band_hi_hz.map_or(top, |hi| hi.min(top)));
-            }
-        }
-        state.call_detection.content_top_hz().set(content_top);
-
-        let mut scanner = CallScanner::new(rate, &params);
-        if scanner.band_hz().is_some() {
-            let total = source.total_samples();
-            let piece = ((PIECE_SECS * rate as f64) as u64).max(4096);
-            let mut at = 0u64;
-            while at < total {
-                let len = piece.min(total - at) as usize;
-                let read = crate::audio::streaming_source::read_region_ready(
-                    &*source,
-                    channels.view,
-                    at,
-                    len,
-                )
-                .await;
-                if !is_latest() {
-                    return;
-                }
-                match read {
-                    // A piece that could not be read: later calls keep their times.
-                    None => scanner.gap(len as u64),
-                    Some(samples) => {
-                        scanner.push(&samples);
-                        if samples.len() < len {
-                            if source.length_is_estimated() {
-                                // The end of a file whose length was a guess.
-                                break;
-                            }
-                            scanner.gap((len - samples.len()) as u64);
-                        }
-                    }
-                }
-                at += len as u64;
-                state
-                    .call_detection
-                    .progress()
-                    .set(at as f64 / total as f64);
-                crate::web_util::yield_now().await;
-                if !is_latest() {
-                    return;
-                }
-            }
-        }
-        let band = scanner.band_hz();
-        let result = scanner.finish();
+        let Some(result) = crate::call_scan::scan(
+            &*source,
+            channels.view,
+            rate,
+            lossy,
+            &params,
+            |done| state.call_detection.progress().set(done),
+            is_latest,
+        )
+        .await
+        else {
+            return;
+        };
+        state
+            .call_detection
+            .content_top_hz()
+            .set(result.content_top_hz);
         let train_params = state
             .call_detection
             .params()
             .with_untracked(|p| p.trains.clone());
         let trains = group_trains(&result.calls, &train_params);
-        state.call_detection.band_hz().set(band);
+        state.call_detection.band_hz().set(result.band_hz);
         state.call_detection.detected().set(result.calls);
         state.call_detection.trains().set(trains);
         state.call_detection.scanned().set(Some(key));
@@ -343,75 +270,12 @@ fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanPar
     });
 }
 
-/// Add the detections as annotations to the current file, replacing the ones
-/// this detector added before.
-fn add_annotations(state: AppState, what: AnnotateWhat, bat_calls_only: bool) {
-    let Some(idx) = state.library.current_index().get_untracked() else {
-        return;
-    };
-    let Some(file_id) = state.file_id_at(idx) else {
-        return;
-    };
-    if untrack(|| state.detected_on()) != Some(file_id) {
-        return;
+/// Keep the detections as annotations in the current file, in place of the
+/// ones this detector made before.
+fn keep_annotations(state: AppState) {
+    if let Some(kept) = crate::kept::current::keep_calls(state) {
+        state.show_info_toast(kept.toast("kept"));
     }
-    let now = now_iso8601();
-    let built = state.call_detection.detected().with_untracked(|calls| {
-        state.call_detection.trains().with_untracked(|trains| {
-            build_call_annotations(calls, trains, what, bat_calls_only, &now, AnnotationId::new)
-        })
-    });
-    if built.annotations.is_empty() {
-        return;
-    }
-    let new_set = state.library.files().with_untracked(|files| {
-        files.get(idx).map(|f| {
-            let id = f.identity.clone().unwrap_or_else(|| {
-                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
-            });
-            AnnotationSet::new_with_metadata(id, &f.audio, f.cached_peak_db, f.cached_full_peak_db)
-        })
-    });
-    let Some(new_set) = new_set else {
-        return;
-    };
-    state.snapshot_annotations();
-    let mut removed = 0;
-    let mut remaining_ids: Vec<AnnotationId> = Vec::new();
-    state.annotations.store().update(|store| {
-        let set = store.entry_or_insert_with(file_id, || new_set);
-        removed = remove_detector_annotations(&mut set.annotations);
-        set.annotations.extend(built.annotations);
-        remaining_ids = set.annotations.iter().map(|a| a.id.clone()).collect();
-    });
-    if removed > 0 {
-        state
-            .annotations
-            .selected_ids()
-            .update(|ids| ids.retain(|id| remaining_ids.contains(id)));
-    }
-    state.annotations.dirty().set(true);
-    state.annotations.visible().set(true);
-
-    let calls_text = if bat_calls_only {
-        count(built.calls, "call", "calls")
-    } else {
-        count(built.calls, "detection", "detections")
-    };
-    let trains_text = count(built.trains, "call train", "call trains");
-    let mut toast = match what {
-        AnnotateWhat::Calls => format!("{calls_text} annotated"),
-        AnnotateWhat::Trains => format!("{trains_text} annotated"),
-        AnnotateWhat::TrainsWithCalls if built.calls == 0 => format!("{trains_text} annotated"),
-        AnnotateWhat::TrainsWithCalls => format!("{trains_text} and {calls_text} annotated"),
-    };
-    if removed > 0 {
-        toast.push_str(&format!(
-            ". {} removed.",
-            count(removed, "previous annotation", "previous annotations")
-        ));
-    }
-    state.show_info_toast(toast);
 }
 
 /// Run the call detector on the current file while the Call detection tab is
@@ -475,8 +339,9 @@ fn InbuiltDetection() -> impl IntoView {
     // Settings as shown while a slider is dragged; copied to the detector's
     // settings when it is released.
     let draft = RwSignal::new(state.call_detection.params().get_untracked());
-    let annotate_what = RwSignal::new(AnnotateWhat::Calls);
-    let bat_calls_only = RwSignal::new(true);
+    // Shared with the Keep button of the Call detection results overlay row.
+    let annotate_what = RwSignal::from(crate::kept::options::call_what());
+    let bat_calls_only = RwSignal::from(crate::kept::options::call_bat_only());
     let list_filter = RwSignal::new(ListFilter::All);
 
     search_when_open(state, false);
@@ -766,7 +631,7 @@ fn InbuiltDetection() -> impl IntoView {
         let (calls, trains) = to_add.get();
         calls + trains
     };
-    // The inside of the "Add N annotations" fold.
+    // The inside of the "Keep as annotations" fold.
     let annotate_body = move || {
         let reason = move || {
             (n_to_add() == 0).then(|| {
@@ -774,7 +639,7 @@ fn InbuiltDetection() -> impl IntoView {
                 let text = if annotate_what.get() == AnnotateWhat::Calls {
                     if bat_calls_only.get() && others > 0 {
                         format!(
-                            "No bat calls found. Turn off \u{201C}Bat calls only\u{201D} to add the {}.",
+                            "No bat calls found. Turn off \u{201C}Bat calls only\u{201D} to keep the {}.",
                             count(others, "other detection", "other detections")
                         )
                     } else {
@@ -787,27 +652,19 @@ fn InbuiltDetection() -> impl IntoView {
             })
         };
         let note = move || {
-            let (existing, existing_tags) = existing_auto.get();
-            (existing > 0 && n_to_add() > 0).then(|| {
-                let tags = existing_tags.join(" or ");
-                let text = if existing == 1 {
-                    format!(
-                        "Replaces 1 annotation tagged {tags}, even if you edited it. Undo with {}.",
-                        undo_keys()
-                    )
-                } else {
-                    format!(
-                        "Replaces {existing} annotations tagged {tags}, including any you edited. Undo with {}.",
-                        undo_keys()
-                    )
-                };
-                view! {
+            let (_, existing_tags) = existing_auto.get();
+            let (existing, made_at) =
+                crate::kept::existing(state, crate::call_annotations::is_from_detector);
+            if n_to_add() == 0 {
+                return None;
+            }
+            crate::kept::replaces_note(existing, made_at.as_deref(), &existing_tags.join(" or "))
+                .map(|text| view! {
                     <div
                         class="detection-status-note detection-annotate-row"
                         title="Annotations without this tag are kept. Any that were inside a removed train move to the top level of the Annotations tab."
                     >{text}</div>
-                }
-            })
+                })
         };
         // Radio buttons in a column: the sidebar is too narrow for the three
         // options side by side.
@@ -857,13 +714,13 @@ fn InbuiltDetection() -> impl IntoView {
                 {option(AnnotateWhat::Trains, "Trains")}
                 {option(AnnotateWhat::TrainsWithCalls, "Trains with nested calls")}
                 {move || (annotate_what.get() == AnnotateWhat::TrainsWithCalls).then(|| view! {
-                    <div class="detection-status-note detection-radio-note">"Calls not in a train are added at the top level"</div>
+                    <div class="detection-status-note detection-radio-note">"Calls not in a train are kept at the top level"</div>
                 })}
             </div>
             <div class="setting-row">
                 <label
                     class="setting-label"
-                    title="Turn off to add every detection as a call annotation, with its kind in the label. Trains contain only bat calls."
+                    title="Turn off to keep every detection as a call annotation, with its kind in the label. Trains contain only bat calls."
                 >
                     <input
                         type="checkbox"
@@ -878,10 +735,10 @@ fn InbuiltDetection() -> impl IntoView {
             <button
                 class="psd-btn cd-add-btn"
                 disabled=move || n_to_add() == 0
-                on:click=move |_| add_annotations(state, annotate_what.get_untracked(), bat_calls_only.get_untracked())
+                on:click=move |_| keep_annotations(state)
             >{move || match n_to_add() {
-                0 => "Add annotations".to_string(),
-                n => format!("Add {}", count(n, "annotation", "annotations")),
+                0 => "Keep as annotations".to_string(),
+                n => format!("Keep as {}", count(n, "annotation", "annotations")),
             }}</button>
         }
     };
@@ -891,10 +748,7 @@ fn InbuiltDetection() -> impl IntoView {
         if !has_results.get() || total_count.get() == 0 {
             return None;
         }
-        let title = Signal::derive(move || match n_to_add() {
-            0 => "Add annotations".to_string(),
-            n => format!("Add {}", count(n, "annotation", "annotations")),
-        });
+        let title = Signal::derive(|| "Keep as annotations".to_string());
         Some(view! {
             <div class="cd-folds">
                 <Fold name="annotate" title=title>{annotate_body()}</Fold>
@@ -1079,6 +933,7 @@ fn InbuiltDetection() -> impl IntoView {
                     <crate::components::overlay_row::OverlayRow
                         overlay=crate::overlays::Overlay::Detections
                         no_settings=true
+                        no_keep=true
                     />
                 </div>
             }

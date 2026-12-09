@@ -212,8 +212,10 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // Which model files are on this device; checked once per opening.
     classifier::refresh_downloads(state);
 
-    // Merging neighbouring windows suits bats: one pass is many 0.56 s windows.
-    let merge = RwSignal::new(bats);
+    // Merging neighbouring windows suits bats: one pass is many 0.56 s
+    // windows. Shared with the Keep button of the Call detection results
+    // overlay row.
+    let merge = RwSignal::from(crate::kept::options::merge(method));
     let show_credits = RwSignal::new(false);
     let map_open = RwSignal::new(false);
     let settings_open = RwSignal::new(false);
@@ -640,6 +642,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                     <crate::components::overlay_row::OverlayRow
                         overlay=crate::overlays::Overlay::Detections
                         no_settings=true
+                        no_keep=true
                     />
                 </div>
             }
@@ -696,7 +699,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             }
         })
     };
-    // "Add N annotations": what Analyse found, as annotations.
+    // "Keep as annotations": what Analyse found, as annotations.
     let to_add = Memo::new(move |_| {
         let Some(file_id) = current_file.get() else {
             return (0, String::new());
@@ -722,10 +725,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         if !can_annotate.get() || busy_here() {
             return None;
         }
-        let title = Signal::derive(move || match to_add.get().0 {
-            0 => "Add annotations".to_string(),
-            n => format!("Add {}", count(n, "annotation", "annotations")),
-        });
+        let title = Signal::derive(|| "Keep as annotations".to_string());
         Some(view! {
             <Fold name="annotate" title=title>
                 {annotate_body(state, method, current_file, merge, to_add)}

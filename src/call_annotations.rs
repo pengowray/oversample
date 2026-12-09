@@ -13,10 +13,13 @@ use oversample_core::dsp::call_detect::{
     is_detector_id, CallKind, CallTrain, DetectedCall, DETECTOR_ID,
 };
 
-/// What to add as annotations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What to add as annotations. Saved in a kept set's record as `calls`,
+/// `trains` or `trains_with_calls`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnnotateWhat {
     /// One region per call.
+    #[default]
     Calls,
     /// One region per train.
     Trains,

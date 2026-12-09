@@ -1104,6 +1104,7 @@ mod tests {
             file_edits: Vec::new(),
             source: None,
             unknown: Default::default(),
+            generated: Default::default(),
             noise_profile: None,
         }
     }

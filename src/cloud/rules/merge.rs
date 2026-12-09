@@ -321,6 +321,9 @@ pub fn merge3(
 
     let mut out = set_fields(a, b);
     out.annotations = ordered(merged, a, b);
+    // Each kept set's record goes with the copy whose annotations were kept.
+    out.generated =
+        crate::kept::KeptRecords::merged(&a.generated, &b.generated, &out.annotations);
 
     // The file's own lowest bat frequency and noise profile.
     let time = |s: &AnnotationSet| s.modified_at.as_deref().map(norm_time);
@@ -1045,6 +1048,58 @@ mod tests {
             kept: Side::B,
             dropped: 2
         }));
+    }
+
+    /// A kept set's record, made at `made_at`, with threshold `db`.
+    fn record(made_at: &str, db: f64) -> crate::kept::KeptRecord {
+        serde_json::from_value(json!({
+            "id": "calls-2", "made_at": made_at, "sample_rate_hz": 384000,
+            "channels": [1], "settings": { "threshold_db": db },
+        }))
+        .unwrap()
+    }
+
+    fn records(s: &AnnotationSet) -> Vec<crate::kept::KeptRecord> {
+        s.generated
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                crate::kept::GeneratedEntry::Record(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kept_set_on_both_sides_keeps_the_record_of_the_run_kept() {
+        let (b, base) = base_of(vec![region("mine", 2.0, "mine", T0)]);
+        let mut a = b.clone();
+        a.annotations.push(tagged("a1", "auto=calls-2", T1));
+        a.generated.put(record(T1, 12.0));
+        let mut c = b.clone();
+        c.annotations.push(tagged("b1", "auto=calls-2", T2));
+        c.generated.put(record(T2, 9.0));
+        // B's run is later: its annotations and its record are kept, either
+        // way round.
+        for (m, _) in [merge3(&base, &a, &c), merge3(&base, &c, &a)] {
+            assert!(ids(&m).contains(&"b1"));
+            assert_eq!(records(&m), vec![record(T2, 9.0)]);
+        }
+        assert_eq!(merge3(&base, &a, &c).0.generated, merge3(&base, &c, &a).0.generated);
+    }
+
+    #[test]
+    fn kept_set_on_one_side_keeps_its_record() {
+        let (b, base) = base_of(vec![region("mine", 2.0, "mine", T0)]);
+        let mut a = b.clone();
+        a.annotations.push(tagged("a1", "auto=calls-2", T1));
+        a.generated.put(record(T1, 12.0));
+        let mut c = b.clone();
+        c.annotations.push(region("rb", 3.0, "theirs", T1));
+        let (m, _) = merge3(&base, &a, &c);
+        assert_eq!(records(&m), vec![record(T1, 12.0)]);
+        let (m, _) = merge3(&base, &c, &a);
+        assert_eq!(records(&m), vec![record(T1, 12.0)]);
     }
 
     #[test]

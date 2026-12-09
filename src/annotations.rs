@@ -742,6 +742,12 @@ pub struct AnnotationSet {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub source: Option<crate::source_site::RecordingSource>,
 
+    /// A record of each set of annotations kept from a program's results:
+    /// what made it, when, from which channels and with which settings
+    /// ([`crate::kept`]).
+    #[serde(skip_serializing_if = "crate::kept::KeptRecords::is_empty", default)]
+    pub generated: crate::kept::KeptRecords,
+
     /// Keys this version of the app does not know (sections added by a
     /// later version), written back on save.
     #[serde(flatten, skip_deserializing)]
@@ -786,6 +792,7 @@ impl AnnotationSet {
             time_expansion: None,
             file_edits: Vec::new(),
             source: None,
+            generated: Default::default(),
             unknown: UnknownFields::default(),
             noise_profile: None,
         }
@@ -1283,6 +1290,7 @@ mod tests {
             time_expansion: None,
             file_edits: Vec::new(),
             source: None,
+            generated: Default::default(),
             unknown: UnknownFields::default(),
             noise_profile: None,
         };
