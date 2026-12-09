@@ -22,7 +22,7 @@ pub use oversample_ipc::SidecarHashes;
 /// user's manual bandpass), part of the per-file denoise bucket. `bandpass_mode`
 /// is the USER's bandpass; HFR's transient bandpass lives on the live
 /// `filter.bandpass_mode` while HFR is on, so the orientation is handled in
-/// `from_state`/`apply_to_state` (like the gain off/hfr orientation).
+/// `setting_table::file_fields` (like the gain off/hfr orientation).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterSettings {
     pub enabled: bool,
@@ -37,7 +37,7 @@ pub struct FilterSettings {
     pub bandpass_range: BandpassRange,
     /// The user's MANUAL bandpass (the HFR-off value). When HFR is on, the live
     /// `filter.bandpass_mode` holds HFR's transient bandpass and this is sourced
-    /// from the focus_stack's stashed value — see `from_state`/`apply_to_state`.
+    /// from the focus_stack's stashed value — see `setting_table::file_fields`.
     pub bandpass_mode: BandpassMode,
 }
 
@@ -68,7 +68,8 @@ impl Default for FilterSettings {
 #[derive(Clone, Debug)]
 pub struct FileSettings {
     pub gain_mode: GainMode,
-    /// FIXED orientation: the HFR-OFF gain (always). See `from_state`.
+    /// FIXED orientation: the HFR-OFF gain (always), read and written through
+    /// the table entry `hear.gain.db_hfr_off`.
     pub gain_db: f64,
     /// FIXED orientation: the HFR-ON gain (always). The live signals
     /// `gain.db`/`gain.db_stash` hold active/inactive; these store off/hfr.
@@ -84,114 +85,20 @@ pub struct FileSettings {
 }
 
 impl FileSettings {
-    /// Snapshot the current global gain / notch / noise-reduce signals into the
-    /// per-file persisted form. This is the SINGLE place that lists "which
-    /// signals are per-file" on the SAVE side — adding a per-file setting means
-    /// adding it here AND in `apply_to_state` (and to the struct), nowhere else.
+    /// The app's per-file gain, noise and band-pass settings, read through
+    /// the setting table: `setting_table::file_fields` lists each field and
+    /// the table entry that reads it. The two gains are read as the gain with
+    /// HFR off and the gain with HFR on, whichever HFR state is in force.
+    /// With HFR on, the file's own PASS is the PASS that HFR returns to.
     pub fn from_state(state: &AppState) -> Self {
-        // Gain is stored in a FIXED orientation: `gain_db` is ALWAYS the HFR-off
-        // gain and `gain_db_stash` ALWAYS the HFR-on gain (regardless of which is
-        // currently active). That makes restore correct — and EAR-SAFE — under
-        // any global HFR state. The live `gain.db`/`db_stash` hold active/inactive.
-        let hfr_on = state.viewmode.focus_stack().get_untracked().hfr_enabled();
-        let g_active = state.gain.db().get_untracked();
-        let g_stash = state.gain.db_stash().get_untracked();
-        let (gain_db, gain_db_stash) = if hfr_on {
-            (g_stash, g_active)
-        } else {
-            (g_active, g_stash)
-        };
-        // The user's MANUAL bandpass (per-file): when HFR is on, the live
-        // bandpass_mode is HFR's transient one, so the user's is the focus_stack's
-        // stashed value; when HFR is off, the live one IS the user's.
-        let user_bandpass = if hfr_on {
-            state
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_bandpass_mode()
-                .unwrap_or(BandpassMode::Off)
-        } else {
-            state.filter.bandpass_mode().get_untracked()
-        };
-        FileSettings {
-            gain_mode: state.gain.mode().get_untracked(),
-            gain_db,
-            gain_db_stash,
-            notch_enabled: state.notch.enabled().get_untracked(),
-            notch_bands: state.notch.bands().get_untracked(),
-            notch_profile_name: state.notch.profile_name().get_untracked(),
-            noise_reduce_enabled: state.noise_reduce.enabled().get_untracked(),
-            noise_reduce_strength: state.noise_reduce.strength().get_untracked(),
-            noise_reduce_floor: state.noise_reduce.floor().get_untracked(),
-            filter: FilterSettings {
-                enabled: state.filter.enabled().get_untracked(),
-                band_mode: state.filter.band_mode().get_untracked(),
-                freq_low: state.filter.freq_low().get_untracked(),
-                freq_high: state.filter.freq_high().get_untracked(),
-                db_below: state.filter.db_below().get_untracked(),
-                db_selected: state.filter.db_selected().get_untracked(),
-                db_harmonics: state.filter.db_harmonics().get_untracked(),
-                db_above: state.filter.db_above().get_untracked(),
-                quality: state.filter.quality().get_untracked(),
-                bandpass_range: state.filter.bandpass_range().get_untracked(),
-                bandpass_mode: user_bandpass,
-            },
-        }
+        crate::setting_table::file_fields::read_all(*state)
     }
 
-    /// Apply a file's persisted settings back onto the global signals (the
-    /// RESTORE side of the per-file sync boundary — keep in sync with `from_state`).
+    /// Writes every field to the app through the setting table
+    /// (`setting_table::file_fields`), also the fields whose value the app
+    /// already holds.
     pub fn apply_to_state(&self, state: &AppState) {
-        state.gain.mode().set(self.gain_mode);
-        state.gain.auto().set(self.gain_mode.is_auto());
-        // Gain is stored fixed (gain_db = HFR-off, gain_db_stash = HFR-on);
-        // orient the live active/inactive signals to the CURRENT global HFR state.
-        let hfr_on = state.viewmode.focus_stack().get_untracked().hfr_enabled();
-        let (g_active, g_stash) = if hfr_on {
-            (self.gain_db_stash, self.gain_db)
-        } else {
-            (self.gain_db, self.gain_db_stash)
-        };
-        state.gain.db().set(g_active);
-        state.gain.db_stash().set(g_stash);
-        state.notch.enabled().set(self.notch_enabled);
-        state.notch.bands().set(self.notch_bands.clone());
-        state
-            .notch
-            .profile_name()
-            .set(self.notch_profile_name.clone());
-        state.noise_reduce.enabled().set(self.noise_reduce_enabled);
-        state
-            .noise_reduce
-            .strength()
-            .set(self.noise_reduce_strength);
-        state
-            .noise_reduce
-            .floor()
-            .set(self.noise_reduce_floor.clone());
-        let f = &self.filter;
-        state.filter.enabled().set(f.enabled);
-        state.filter.band_mode().set(f.band_mode);
-        state.filter.freq_low().set(f.freq_low);
-        state.filter.freq_high().set(f.freq_high);
-        state.filter.db_below().set(f.db_below);
-        state.filter.db_selected().set(f.db_selected);
-        state.filter.db_harmonics().set(f.db_harmonics);
-        state.filter.db_above().set(f.db_above);
-        state.filter.quality().set(f.quality);
-        state.filter.bandpass_range().set(f.bandpass_range);
-        // User's manual bandpass: when HFR is off it's the live value; when HFR
-        // is on, HFR's transient bandpass stays active on `filter.bandpass_mode`
-        // and we stash this file's user bandpass so toggling HFR off restores it.
-        if hfr_on {
-            state
-                .viewmode
-                .focus_stack()
-                .update(|s| s.set_saved_bandpass_mode(Some(f.bandpass_mode)));
-        } else {
-            state.filter.bandpass_mode().set(f.bandpass_mode);
-        }
+        crate::setting_table::file_fields::write_all(self, *state)
     }
 }
 

@@ -712,8 +712,8 @@ In the order each one blocks the next.
    - **Built in v0.5.508: `src/setting_table`**, 149 settings, each with
      how to read and write it, its start value, per file or app-wide, its
      unit and its place in the apply order, and `snapshot` and `apply` on
-     top. Nothing in the app calls it yet. Its keys are working names, not
-     this format's keys. What running it showed:
+     top. Its keys are working names, not this format's keys. What running
+     it showed:
      - Applying a snapshot taken earlier puts back every setting it writes,
        and matches `FileSettings` exactly with HFR off and on.
      - Only two parts of the 14-step order matter in practice: HFR before
@@ -723,8 +723,11 @@ In the order each one blocks the next.
        after a round trip the TE and PS factors were 8 where they had been
        10. A scene has to store such a value with its Auto off (inventory
        4.2, way B), or apply has to write the value after the Auto.
-   - Still to do: decide which of the app's own lists the table replaces
-     (`FileSettings`, the file-switch Effect, the Reset buttons).
+   - `FileSettings` (the per-file gain, noise and band-pass settings)
+     reads and writes through the table's entries
+     (`src/setting_table/file_fields.rs`).
+   - Still to do: decide which other lists of the app the table replaces
+     (the file-switch Effect, the Reset buttons).
 2. **Applying and leaving a scene on screen** (5.7). Mockups first.
 3. **The Scenes menu**: save the current view as a scene, apply, play,
    rename, duplicate, delete, update.

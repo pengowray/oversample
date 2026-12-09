@@ -15,7 +15,10 @@
 //! - `reference`: the per-file hear entries against `FileSettings`.
 //! - `te_prepare`, then the spec presses "Correct for ×10 time expansion",
 //!   then `te_report`: which recording-unit entries the correction converted.
+//! - `writes`: `FileSettings::apply_to_state` notifies every signal it
+//!   writes, also when the value is the same ([`writes`]).
 
+use super::file_fields::{differences as differences_in_fields, file_fields};
 use super::{
     apply, apply_entries, apply_order, differences, entry, snapshot, table, Entry, Snapshot, Unit,
     Value,
@@ -28,6 +31,8 @@ use crate::state::{AppState, BandpassMode, FileSettings, FilterSettings, Selecti
 use crate::te_correction::RateChange;
 use leptos::prelude::*;
 use std::collections::HashSet;
+
+mod writes;
 
 /// Recording-unit entries whose value has no conversion: the choices are
 /// fixed frequencies.
@@ -105,6 +110,7 @@ pub async fn run(state: AppState, step: &str) -> Report {
         "reference" => check_reference(state).await,
         "te_prepare" => te_prepare(state).await,
         "te_report" => te_report(state).await,
+        "writes" => writes::check(state).await,
         _ => Report {
             failures: vec![format!("no step {step}")],
             notes: Vec::new(),
@@ -297,7 +303,7 @@ async fn check_round_trip(state: AppState) -> Report {
     set_all_samples(state, &mut r).await;
     let diffs = apply_and_compare(state, &first, &mut r, "apply").await;
     note_governed_values(state, &first, &mut r);
-    let file_diffs = file_settings_differences(&first_file, &FileSettings::from_state(&state));
+    let file_diffs = differences_in_fields(&first_file, &FileSettings::from_state(&state));
     r.failures.extend(
         file_diffs
             .iter()
@@ -376,28 +382,11 @@ async fn order_probe(state: AppState) -> Report {
     r
 }
 
-/// The keys of the entries that `FileSettings` holds, by field.
-const FILE_SETTINGS_KEYS: &[&str] = &[
-    "hear.gain.mode",
-    "hear.gain.db_hfr_off",
-    "hear.gain.db_hfr_on",
-    "hear.noise.notch",
-    "hear.noise.notch_bands",
-    "hear.noise.profile_name",
-    "hear.noise.reduction",
-    "hear.noise.reduction_strength",
-    "hear.noise.floor",
-    "hear.eq.bands",
-    "hear.band_hz",
-    "hear.eq.below_db",
-    "hear.eq.band_db",
-    "hear.eq.harmonics_db",
-    "hear.eq.above_db",
-    "hear.band_pass_quality",
-    "hear.band_pass_follows",
-    "hear.band_pass",
-    "hear.band_pass_saved",
-];
+/// True for the entries that `FileSettings` holds: those its fields are
+/// read and written through.
+fn in_file_settings(e: &Entry) -> bool {
+    file_fields().iter().any(|f| f.keys.contains(&e.key))
+}
 
 fn value<T: Clone + 'static>(snap: &Snapshot, key: &str) -> Option<T> {
     snap.get(key).and_then(|v| v.get::<T>()).cloned()
@@ -488,43 +477,6 @@ pub fn snapshot_from_file_settings(fs: &FileSettings, hfr_on: bool) -> Snapshot 
     s
 }
 
-/// The fields in which `a` and `b` differ, one line each.
-fn file_settings_differences(a: &FileSettings, b: &FileSettings) -> Vec<String> {
-    let mut out = Vec::new();
-    macro_rules! field {
-        ($($path:ident).+) => {
-            if a.$($path).+ != b.$($path).+ {
-                out.push(format!(
-                    "{}: {:?} and {:?}",
-                    stringify!($($path).+),
-                    a.$($path).+,
-                    b.$($path).+
-                ));
-            }
-        };
-    }
-    field!(gain_mode);
-    field!(gain_db);
-    field!(gain_db_stash);
-    field!(notch_enabled);
-    field!(notch_bands);
-    field!(notch_profile_name);
-    field!(noise_reduce_enabled);
-    field!(noise_reduce_strength);
-    field!(noise_reduce_floor);
-    field!(filter.enabled);
-    field!(filter.band_mode);
-    field!(filter.freq_low);
-    field!(filter.freq_high);
-    field!(filter.db_below);
-    field!(filter.db_selected);
-    field!(filter.db_harmonics);
-    field!(filter.db_above);
-    field!(filter.quality);
-    field!(filter.bandpass_range);
-    field!(filter.bandpass_mode);
-    out
-}
 
 async fn set_hfr(state: AppState, on: bool) {
     if let Some(e) = entry("hear.hfr") {
@@ -537,7 +489,7 @@ async fn set_hfr(state: AppState, on: bool) {
 async fn set_file_settings_samples(state: AppState, r: &mut Report) {
     for e in apply_order()
         .into_iter()
-        .filter(|e| FILE_SETTINGS_KEYS.contains(&e.key))
+        .filter(|e| in_file_settings(e))
     {
         set_sample(state, e, r).await;
     }
@@ -559,11 +511,11 @@ async fn check_reference(state: AppState) -> Report {
         // 4a: the table reads what `FileSettings::from_state` reads.
         set_file_settings_samples(state, &mut r).await;
         let reference = FileSettings::from_state(&state);
-        let snap = snapshot(state, |e| FILE_SETTINGS_KEYS.contains(&e.key));
+        let snap = snapshot(state, in_file_settings);
         let enabled = state.filter.enabled().get_untracked();
         match file_settings_from_snapshot(&snap, hfr, enabled) {
             Some(from_table) => {
-                let diffs = file_settings_differences(&reference, &from_table);
+                let diffs = differences_in_fields(&reference, &from_table);
                 r.notes.push(format!(
                     "{label}: FileSettings::from_state and the table differ in {} fields",
                     diffs.len()
@@ -605,7 +557,7 @@ async fn check_reference(state: AppState) -> Report {
         // `differences` leaves out the values the app works out now (with
         // HFR on, PASS is Auto and Effect D sets the band and the EQ), so
         // the two paths are also compared as `FileSettings`, every field.
-        let fs_diffs = file_settings_differences(&fs_by_reference, &fs_by_table);
+        let fs_diffs = differences_in_fields(&fs_by_reference, &fs_by_table);
         r.notes.push(format!(
             "{label}: FileSettings after apply_to_state and after the table's apply differ in {} fields",
             fs_diffs.len()

@@ -18,14 +18,17 @@
 //! `Clone + PartialEq + Debug`. The table does not serialize anything, so the
 //! names of enum values stay out of it until the file format is decided.
 //!
-//! Nothing in the app calls this module yet except the end-to-end test hook
-//! (`crate::test_hook`). `FileSettings`, the file-switch Effect, the
-//! time-expansion correction, `track_replay_params` and the Reset buttons keep
-//! their own lists; [`checks`] compares the table with them.
+//! `FileSettings::from_state` and `apply_to_state` read and write the
+//! per-file gain, noise and band-pass settings through the entries
+//! ([`file_fields`]); they do not use [`apply`], which leaves out equal
+//! values and values whose Auto is on. The file-switch Effect, the
+//! time-expansion correction, `track_replay_params` and the Reset buttons
+//! keep their own lists; [`checks`] compares the table with them.
 
 pub mod checks;
 mod corrections;
 mod export;
+pub mod file_fields;
 mod hear_band;
 mod hear_gain;
 mod hear_mode;

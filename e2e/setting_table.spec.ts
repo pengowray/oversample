@@ -115,6 +115,11 @@ test.describe("setting table", () => {
       test.setTimeout(120_000);
       expect((await step(page, "reference")).failures).toEqual([]);
     });
+
+    test("applying a file's own settings writes every field, also the values that are the same", async ({ page }) => {
+      test.setTimeout(60_000);
+      expect((await step(page, "writes")).failures).toEqual([]);
+    });
   });
 
   test("Correct for ×10 time expansion converts the recording's Hz and seconds", async ({ page }) => {

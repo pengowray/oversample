@@ -17,7 +17,8 @@ pub(super) fn entries() -> Vec<Entry> {
             "Gain: Manual, Peak, AGC",
             Stage::GainMode,
             // Writes the mode and `gain.auto` (whether the mode is Peak or
-            // AGC), as `FileSettings::apply_to_state` does. `set_gain_mode`
+            // AGC). `FileSettings::apply_to_state` writes the gain mode
+            // through this entry. `set_gain_mode`
             // would also change the mode the Gain switch turns back on,
             // which is its own entry (`hear.gain.last_auto_mode`).
             Typed {
