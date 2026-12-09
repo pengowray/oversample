@@ -36,6 +36,17 @@ pub(super) const OVERSAMPLE_FIELDS: &[(&str, &str)] = &[
     ("Oversample|Audio|Lost over USB", "Sound lost over USB (s)"),
 ];
 
+/// Labels for another vendor's fields whose own name does not say enough.
+/// The vendor's heading stays the key's prefix. `X8Bat|*` is written by the
+/// bat firmware for the Tascam Portacapture X8.
+const VENDOR_FIELDS: &[(&str, &str)] = &[
+    // Seconds of audio from before REC was pressed (the X8's PRE REC).
+    ("X8Bat|Preroll", "Pre-roll (s)"),
+    // How many times the take was paused, and for how long in all.
+    ("X8Bat|Pauses", "Pauses"),
+    ("X8Bat|Paused", "Paused (s)"),
+];
+
 /// One GUANO field as the panel shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GuanoRow {
@@ -203,7 +214,11 @@ fn categorize_guano_key(key: &str) -> (Option<String>, String) {
         let short = &key[pos + 1..];
         // "GUANO|Version" is the format's own field.
         let vendor = (prefix != "GUANO").then(|| prefix.replace('|', " "));
-        (vendor, short.into())
+        let label = VENDOR_FIELDS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(short, |(_, label)| *label);
+        (vendor, label.into())
     } else {
         (None, key.into())
     }
@@ -294,6 +309,31 @@ mod tests {
         assert!(
             missing.is_empty(),
             "add these keys to OVERSAMPLE_FIELDS with a label: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn x8_bat_fields_keep_their_heading_and_get_units() {
+        let s = guano_sections(
+            &fields(&[
+                ("X8Bat|Preroll", "6.192"),
+                ("X8Bat|Pauses", "0"),
+                ("X8Bat|Paused", "0.000"),
+                ("X8Bat|Input Gain", "3:HIGH,4:HIGH"),
+            ]),
+            true,
+        );
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].vendor.as_deref(), Some("X8Bat"));
+        let rows: Vec<_> = s[0].rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Pre-roll (s)", "6.192"),
+                ("Pauses", "0"),
+                ("Paused (s)", "0.000"),
+                ("Input Gain", "3:HIGH,4:HIGH"),
+            ]
         );
     }
 
