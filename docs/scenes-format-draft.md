@@ -29,13 +29,51 @@ file_identity: {...}        # as now
 annotations: [...]          # as now. Every annotation exists once, here.
 noise_profile: {...}        # as now
 settings: {...}             # P. This recording's own show/hear settings. Optional.
-overlays: [...]             # P. Generated marks the user kept: what made them, with which settings.
+generated: [...]            # D, built in v0.5.509. One record per kept set of generated annotations (2.1).
 scenes: [...]               # P. Each scene: show, hear, range, shots, actions.
 open_with: <scene id>       # P. The scene a shared file opens on. Optional.
 ```
 
-`settings`, `overlays`, `scenes` and `open_with` are all optional. A file
+`settings`, `generated`, `scenes` and `open_with` are all optional. A file
 without them behaves as it does today.
+
+### 2.1 `generated` (built, v0.5.509)
+
+Marks the app generates and the user keeps are ordinary annotations tagged
+`auto=<id>`. `generated` holds one record per kept set, saying how the set
+was made, so the Annotations tab can show it and Regenerate can run the same
+thing again. The marks themselves are stored once, in `annotations`.
+
+```yaml
+generated:
+  - id: calls-4                # the annotations' tag is auto=calls-4
+    made_at: 2026-12-09T10:14:47.942Z
+    app_version: 0.5.509
+    sample_rate_hz: 48000      # the rate the file was read at
+    channels: [1, 2]           # 1-based
+    channel_mix: average       # average, stereo_mix or separate; left out for 1 channel
+    kept: {what: calls, bat_calls_only: true}    # the options of Keep
+    settings:                  # the program's own settings
+      min_bat_hz: 16000.0
+      threshold_db: 12.0
+      # ...
+```
+
+- `id` values in use: `calls-<n>` (the in-built detector, `n` is its
+  version), `low-gain-1`, `birdnet`, `perch2`, `birdnet-v3`,
+  `battybirdnet-<region>`, `birds-and-bats`.
+- A classifier's `settings` are `method` (the same name as its tag),
+  `model_urls` (each holds a pinned revision) and `step_s`. Birds and bats
+  has one block per stage. The low-gain scan has no `kept` or `settings`.
+- A record belongs to the annotations whose `created_at` equals its
+  `made_at`. A record with no such annotations is dropped on save.
+- Unknown keys in a record are kept. A record the app cannot read is kept
+  and shown without Regenerate.
+- Values are in the units of the rate in `sample_rate_hz`. Regenerate is
+  not offered while the file is read at another rate.
+- The format version did not change for this: versions from 0.5.494 keep
+  the list, and older ones drop it.
+- Code: `src/kept/`.
 
 ## 3. Rules
 
@@ -671,9 +709,22 @@ In the order each one blocks the next.
    - **Per-file and app-wide settings are mixed.** A value a scene writes
      becomes the open file's own, and its linked files', at the next file
      switch. Another reason not to write state when applying.
-   - Still to do: turn the inventory into a list in code that the app reads
-     its settings through, starting with what playback already lists
-     (`track_replay_params`, `FileSettings`).
+   - **Built in v0.5.508: `src/setting_table`**, 149 settings, each with
+     how to read and write it, its start value, per file or app-wide, its
+     unit and its place in the apply order, and `snapshot` and `apply` on
+     top. Nothing in the app calls it yet. Its keys are working names, not
+     this format's keys. What running it showed:
+     - Applying a snapshot taken earlier puts back every setting it writes,
+       and matches `FileSettings` exactly with HFR off and on.
+     - Only two parts of the 14-step order matter in practice: HFR before
+       the mode and the values saved beside it, and each Auto switch before
+       its value.
+     - A value whose Auto is on is not written, so it does not come back:
+       after a round trip the TE and PS factors were 8 where they had been
+       10. A scene has to store such a value with its Auto off (inventory
+       4.2, way B), or apply has to write the value after the Auto.
+   - Still to do: decide which of the app's own lists the table replaces
+     (`FileSettings`, the file-switch Effect, the Reset buttons).
 2. **Applying and leaving a scene on screen** (5.7). Mockups first.
 3. **The Scenes menu**: save the current view as a scene, apply, play,
    rename, duplicate, delete, update.
