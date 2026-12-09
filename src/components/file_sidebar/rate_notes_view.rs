@@ -251,7 +251,12 @@ fn action_button(
         if ev.detail() > 1 {
             return;
         }
-        if crate::te_correction::set_time_expansion(state, file_id, action.target()) {
+        if crate::te_correction::set_time_expansion(
+            state,
+            file_id,
+            action.target(),
+            crate::te_correction::RateChangeBy::User,
+        ) {
             crate::te_correction::save_factor(state, file_id);
         }
     };

@@ -101,6 +101,12 @@ impl RateChange {
         hz.map(|f| self.freq(f))
     }
 
+    /// A heterodyne carrier in Hz, kept between 0 and the Nyquist frequency
+    /// of the new rate.
+    pub fn carrier(self, hz: f64) -> f64 {
+        self.freq(hz).clamp(0.0, f64::from(self.new_rate) / 2.0)
+    }
+
     /// A rate in Hz that may be the old rate: such a rate becomes the new one.
     /// Any other rate is left alone.
     fn rate(self, hz: u32) -> u32 {
@@ -406,6 +412,17 @@ pub fn annota_from_file_units_at(
     set
 }
 
+/// Where a call to [`set_time_expansion`] comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RateChangeBy {
+    /// The user changed the correction in the Info panel: a note's button
+    /// (Correct, Remove, Apply) or a factor typed in the Time expansion row.
+    User,
+    /// The file is opened and read at the factor saved with its annotations
+    /// ([`apply_saved`]).
+    SavedFactor,
+}
+
 /// Read file `file_id` at a time-expansion correction pressed in the Info
 /// panel, and convert everything the app holds for it. `te` is the factor
 /// and what gave it: the user's ×10, or the correction the file was opened
@@ -420,6 +437,14 @@ pub fn annota_from_file_units_at(
 /// samples. Call detection results for
 /// the file are dropped, since the detector ran at the old rate.
 ///
+/// The HET carrier (`transform.het_frequency`) is one setting for the whole
+/// app. It is converted only when `by` is [`RateChangeBy::User`], the file
+/// is the current file, and the carrier's Auto is off: the user tuned the
+/// carrier to this file's sounds. A file opened with a saved factor leaves
+/// the carrier alone, because the user may have tuned it on another file.
+/// With Auto on, the carrier follows the converted HFR band
+/// (`crate::components::mode_button`).
+///
 /// A correction remembers whether HFR was on. Removing it turns HFR off when
 /// HFR was off at the correction, is on now, and was turned on while this
 /// file was current: choosing PS or another mode that needs HFR on the
@@ -431,6 +456,7 @@ pub fn set_time_expansion(
     state: AppState,
     file_id: u64,
     te: Option<(f64, TimeExpansionOrigin)>,
+    by: RateChangeBy,
 ) -> bool {
     use crate::state::store_fields::*;
     use leptos::prelude::*;
@@ -551,6 +577,10 @@ pub fn set_time_expansion(
 
     if is_current {
         convert_current_file_signals(state, rc);
+        if by == RateChangeBy::User && !state.transform.het_freq_auto().get_untracked() {
+            let carrier = state.transform.het_frequency().get_untracked();
+            state.transform.het_frequency().set(rc.carrier(carrier));
+        }
     }
 
     crate::canvas::display_dc::reseed_mono(file_id, display_dc);
@@ -887,7 +917,7 @@ fn apply_saved_now(state: AppState, file_id: u64, saved: Option<SavedTimeExpansi
         Some(f) => Some((f, TimeExpansionOrigin::User)),
         None => opened.map(|te| (te.factor, te.origin)),
     };
-    set_time_expansion(state, file_id, target);
+    set_time_expansion(state, file_id, target, RateChangeBy::SavedFactor);
 }
 
 /// Read file `file_id` at `factor` times the rate in its header, as the
@@ -910,7 +940,7 @@ pub fn set_factor_by_user(state: AppState, file_id: u64, factor: Option<f64>) ->
             Some(te) if (te.factor - f).abs() < 1e-9 => (f, te.origin),
             _ => (f, TimeExpansionOrigin::User),
         });
-    let changed = set_time_expansion(state, file_id, target);
+    let changed = set_time_expansion(state, file_id, target, RateChangeBy::User);
     if changed {
         save_factor(state, file_id);
     }
@@ -1113,6 +1143,15 @@ mod tests {
         assert!(!TENFOLD_UP.focus_range(FocusRange::inactive()).is_active());
         let band = TENFOLD_UP.focus_range(FocusRange::new(2_000.0, 6_000.0));
         assert_eq!((band.lo, band.hi), (20_000.0, 60_000.0));
+    }
+
+    #[test]
+    fn a_carrier_follows_the_rate_and_stays_below_nyquist() {
+        assert_eq!(TENFOLD_UP.carrier(4_500.0), 45_000.0);
+        assert_eq!(TENFOLD_UP.inverse().carrier(45_000.0), 4_500.0);
+        // 256 kHz has its Nyquist frequency at 128 kHz.
+        assert_eq!(TENFOLD_UP.carrier(20_000.0), 128_000.0);
+        assert_eq!(TENFOLD_UP.carrier(-1.0), 0.0);
     }
 
     #[test]

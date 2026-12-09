@@ -2,6 +2,7 @@ import { test, expect, type Page, type Route } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { MockDrive, mockServer } from "./drive_mock";
+import { openSettings, typeInto } from "./tone";
 
 /**
  * The x10 time-expansion correction in the Info panel (src/te_correction.rs).
@@ -174,6 +175,8 @@ interface Snap {
   hfrBandLo: number;
   hfrBandHi: number;
   hfrNudge: boolean;
+  hetFreq: number;
+  hetCutoff: number;
 }
 
 async function snap(page: Page): Promise<Snap> {
@@ -195,6 +198,35 @@ const MARK = ".file-badge-corrected";
 async function choosePitchShift(page: Page) {
   await page.locator('button[title^="PS"]').first().click();
   await expect.poll(async () => (await snap(page)).hfrOn).toBe(true);
+}
+
+/** The Auto button of the Carrier row in the HET settings popup. */
+function carrierAuto(page: Page) {
+  return page
+    .locator(".mode-settings .layer-panel-slider-row")
+    .filter({ has: page.locator("#het-carrier") })
+    .getByRole("button", { name: "Auto" });
+}
+
+/** Picks HET with one carrier and closes its settings popup. With `khz`, also
+ * types that carrier in kHz, which turns the carrier's Auto off. */
+async function chooseHet(page: Page, khz?: string) {
+  await openSettings(page, "HET");
+  await page.locator(".het-carriers").getByRole("button", { name: "1", exact: true }).click();
+  if (khz !== undefined) {
+    await typeInto(page, "#het-carrier", khz);
+    await expect(carrierAuto(page)).not.toHaveClass(/on/);
+  } else {
+    await expect(carrierAuto(page)).toHaveClass(/on/);
+  }
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".mode-settings")).toHaveCount(0);
+}
+
+/** Whether the HET carrier is where its Auto puts it: the HFR band's low
+ * edge plus the cutoff (`apply_auto_values` in src/components/mode_button.rs). */
+function carrierOnAuto(s: Snap) {
+  return Math.abs(s.hetFreq - (s.hfrBandLo + s.hetCutoff)) < 1;
 }
 
 /** `r` with its times divided and its frequencies multiplied by `k`. */
@@ -776,6 +808,62 @@ test.describe("x10 correction on a probably time-expanded file", () => {
     // The band is converted there and back.
     expect(after.hfrBandLo).toBeCloseTo(before.hfrBandLo, 6);
     expect(after.hfrBandHi).toBeCloseTo(before.hfrBandHi, 6);
+  });
+
+  test("a HET carrier set by hand is multiplied by the correction, and Remove puts it back", async ({
+    page,
+  }) => {
+    await openCase(page, CASE_T);
+    await showInfo(page);
+    await chooseHet(page, "4.5");
+    expect((await snap(page)).hetFreq).toBeCloseTo(4_500, 6);
+    await page.locator(CORRECT).click();
+    await expect(row(page, "Sample rate")).toHaveText("256 kHz");
+    expect((await snap(page)).hetFreq).toBeCloseTo(45_000, 6);
+    await page.locator(REMOVE).click();
+    await expect(row(page, "Sample rate")).toHaveText("25.6 kHz");
+    expect((await snap(page)).hetFreq).toBeCloseTo(4_500, 6);
+    // The carrier's Auto stays off.
+    await openSettings(page, "HET");
+    await expect(carrierAuto(page)).not.toHaveClass(/on/);
+    await expect(page.locator("#het-carrier")).toHaveValue("4.5");
+  });
+
+  test("a HET carrier on Auto follows the HFR band through the correction", async ({ page }) => {
+    await openCase(page, CASE_T);
+    await showInfo(page);
+    await chooseHet(page);
+    await expect.poll(async () => carrierOnAuto(await snap(page))).toBe(true);
+    const before = await snap(page);
+    await page.locator(CORRECT).click();
+    await expect(row(page, "Sample rate")).toHaveText("256 kHz");
+    expect((await snap(page)).hfrBandLo).toBeCloseTo(before.hfrBandLo * 10, 6);
+    await expect.poll(async () => carrierOnAuto(await snap(page))).toBe(true);
+    await page.locator(REMOVE).click();
+    await expect(row(page, "Sample rate")).toHaveText("25.6 kHz");
+    await expect.poll(async () => carrierOnAuto(await snap(page))).toBe(true);
+    expect((await snap(page)).hetFreq).toBeCloseTo(before.hetFreq, 6);
+  });
+
+  test("opening a file with a saved correction leaves a HET carrier set by hand alone", async ({
+    page,
+  }) => {
+    await openCase(page, CASE_T);
+    await showInfo(page);
+    await page.locator(CORRECT).click();
+    await expect(row(page, "Sample rate")).toHaveText("256 kHz");
+    await expect(page.locator(TE_NOTE)).toContainText("saved in the recording's .batm file");
+    await chooseHet(page, "40");
+    expect((await snap(page)).hetFreq).toBeCloseTo(40_000, 6);
+    await page.locator(".file-item-close").first().click();
+    await expect(page.locator(".file-item")).toHaveCount(0);
+    // Opened again from Today's bats: the saved factor corrects the file
+    // again, and the carrier stays at 40 kHz.
+    await page.getByText("Test bat", { exact: true }).first().click();
+    await expect(page.locator(".file-item")).toHaveCount(1, { timeout: 30_000 });
+    await showInfo(page);
+    await expect(row(page, "Sample rate")).toHaveText("256 kHz", { timeout: 15_000 });
+    expect((await snap(page)).hetFreq).toBeCloseTo(40_000, 6);
   });
 });
 
