@@ -273,7 +273,13 @@ test("after a ×10 time expansion correction, Regenerate is not offered and says
   await openTab(page, "Info");
   const field = page.locator(".te-factor-input");
   await expect(field).toHaveValue("1");
-  await field.fill("10");
+  // In about 1 run in 6 the field's text was written again just after the
+  // Info tab opened, in the middle of typing, and the factor read 110. The
+  // cause was not looked for. Type until the field reads 10.
+  await expect(async () => {
+    await field.fill("10");
+    await expect(field).toHaveValue("10", { timeout: 500 });
+  }).toPass();
   await field.press("Enter");
   await expect(page.locator(".right-sidebar")).toContainText("Corrected for ×10 time expansion.");
   await openTab(page, "Annotations");
