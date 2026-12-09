@@ -11,10 +11,16 @@
 //! 3. Add the field to the `every_field!` list at the end of this file. The
 //!    build fails until it is there.
 //! 4. Add a line for it to [`file_fields`]. The host test
-//!    `every_field_is_written` fails until a line writes it.
-//! 5. Add it to `file_settings_from_snapshot` and `snapshot_from_file_settings`
-//!    in `checks.rs`, which check 4 uses to compare `FileSettings` with the
-//!    table's own `apply`. The build fails until the first has it.
+//!    `every_field_is_written` fails until a line writes it. A field read and
+//!    written by its own functions instead of one entry, as
+//!    `filter.bandpass_mode` is, also needs a case in `table_snapshot` in
+//!    `checks.rs`: check 4 fails until it has one.
+//!
+//! [`file_fields`] is the only list of which entry each field goes through.
+//! If two fields of the same type are swapped, each pointed at the other's
+//! entry, no check finds it, because saving and restoring both use the
+//! swapped entries. A field pointed at an entry that another field already
+//! uses fails the host test `no_two_fields_name_the_same_entry`.
 //!
 //! `apply_to_state` writes every field, also when the app already holds the
 //! same value, and also while an Auto switch has the app work the value out:
@@ -58,11 +64,19 @@ impl FileField {
     pub fn restore(&self, fs: &FileSettings, state: AppState) {
         self.access.restore(fs, state)
     }
+
+    /// The key of the field's entry and the field's value in `fs`, for a
+    /// field read and written through one entry. `None` for a field with its
+    /// own functions (`filter.enabled`, `filter.bandpass_mode`).
+    pub fn entry_value(&self, fs: &FileSettings) -> Option<(&'static str, Value)> {
+        self.access.entry_value(fs)
+    }
 }
 
 trait FieldAccess: Send + Sync {
     fn save(&self, state: AppState, fs: &mut FileSettings);
     fn restore(&self, fs: &FileSettings, state: AppState);
+    fn entry_value(&self, fs: &FileSettings) -> Option<(&'static str, Value)>;
     /// Writes a value other than the field's start value into `fs`. For the
     /// host tests.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -100,6 +114,10 @@ impl<T: SettingValue + Clone> FieldAccess for ByEntry<T> {
         }
     }
 
+    fn entry_value(&self, fs: &FileSettings) -> Option<(&'static str, Value)> {
+        Some((self.entry.key, Value::new((self.get)(fs))))
+    }
+
     fn put_sample(&self, fs: &mut FileSettings) {
         if let Some(v) = self.entry.sample_value().get::<T>() {
             (self.set)(fs, v.clone());
@@ -129,6 +147,10 @@ impl<T: Send + Sync + 'static> FieldAccess for Own<T> {
 
     fn restore(&self, fs: &FileSettings, state: AppState) {
         (self.write)(state, (self.get)(fs))
+    }
+
+    fn entry_value(&self, _: &FileSettings) -> Option<(&'static str, Value)> {
+        None
     }
 
     fn put_sample(&self, fs: &mut FileSettings) {
@@ -399,6 +421,21 @@ mod tests {
                 changed.contains(name),
                 "FileSettings.{name}: no line of file_fields writes it"
             );
+        }
+    }
+
+    /// A line pointed at the wrong entry of the same type usually names an
+    /// entry that another line already names.
+    #[test]
+    fn no_two_fields_name_the_same_entry() {
+        let mut named: Vec<(&str, &str)> = Vec::new();
+        for f in file_fields() {
+            for key in f.keys {
+                if let Some((other, _)) = named.iter().find(|(_, k)| k == key) {
+                    panic!("{} and {other} both name the entry {key}", f.field);
+                }
+                named.push((f.field, key));
+            }
         }
     }
 

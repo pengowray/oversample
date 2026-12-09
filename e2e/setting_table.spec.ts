@@ -111,7 +111,7 @@ test.describe("setting table", () => {
       expect((await step(page, "order_probe")).failures).toEqual([]);
     });
 
-    test("the per-file hear entries agree with FileSettings", async ({ page }) => {
+    test("restoring a file's settings leaves the same values as the table's apply", async ({ page }) => {
       test.setTimeout(120_000);
       expect((await step(page, "reference")).failures).toEqual([]);
     });

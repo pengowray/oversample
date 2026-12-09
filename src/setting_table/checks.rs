@@ -12,7 +12,9 @@
 //!   back; then the snapshot taken first is applied and read back.
 //! - `order_probe`: as `round_trip`, with the entries applied in other
 //!   orders; notes what each order leaves wrong.
-//! - `reference`: the per-file hear entries against `FileSettings`.
+//! - `reference`: restoring a file's settings with
+//!   `FileSettings::apply_to_state` leaves the same values as the table's
+//!   own `apply` of the same values, with HFR off and on.
 //! - `te_prepare`, then the spec presses "Correct for ×10 time expansion",
 //!   then `te_report`: which recording-unit entries the correction converted.
 //! - `writes`: `FileSettings::apply_to_state` notifies every signal it
@@ -27,7 +29,7 @@ use crate::dsp::notch::NoiseBand;
 use crate::dsp::spectral_sub::NoiseFloor;
 use crate::focus_stack::FocusRange;
 use crate::state::store_fields::*;
-use crate::state::{AppState, BandpassMode, FileSettings, FilterSettings, Selection};
+use crate::state::{AppState, FileSettings, Selection};
 use crate::te_correction::RateChange;
 use leptos::prelude::*;
 use std::collections::HashSet;
@@ -388,95 +390,35 @@ fn in_file_settings(e: &Entry) -> bool {
     file_fields().iter().any(|f| f.keys.contains(&e.key))
 }
 
-fn value<T: Clone + 'static>(snap: &Snapshot, key: &str) -> Option<T> {
-    snap.get(key).and_then(|v| v.get::<T>()).cloned()
-}
-
-/// The `FileSettings` that the table's values in `snap` stand for, as
-/// `FileSettings::from_state` would read them with HFR `hfr_on`. The table
-/// has no entry for `filter.enabled` (Effect D works it out), so it is given.
-pub fn file_settings_from_snapshot(
-    snap: &Snapshot,
-    hfr_on: bool,
-    filter_enabled: bool,
-) -> Option<FileSettings> {
-    let (freq_low, freq_high) = value::<(f64, f64)>(snap, "hear.band_hz")?;
-    let bandpass_mode = if hfr_on {
-        value::<Option<BandpassMode>>(snap, "hear.band_pass_saved")?.unwrap_or(BandpassMode::Off)
-    } else {
-        value(snap, "hear.band_pass")?
-    };
-    Some(FileSettings {
-        gain_mode: value(snap, "hear.gain.mode")?,
-        gain_db: value(snap, "hear.gain.db_hfr_off")?,
-        gain_db_stash: value(snap, "hear.gain.db_hfr_on")?,
-        notch_enabled: value(snap, "hear.noise.notch")?,
-        notch_bands: value(snap, "hear.noise.notch_bands")?,
-        notch_profile_name: value(snap, "hear.noise.profile_name")?,
-        noise_reduce_enabled: value(snap, "hear.noise.reduction")?,
-        noise_reduce_strength: value(snap, "hear.noise.reduction_strength")?,
-        noise_reduce_floor: value(snap, "hear.noise.floor")?,
-        filter: FilterSettings {
-            enabled: filter_enabled,
-            band_mode: value(snap, "hear.eq.bands")?,
-            freq_low,
-            freq_high,
-            db_below: value(snap, "hear.eq.below_db")?,
-            db_selected: value(snap, "hear.eq.band_db")?,
-            db_harmonics: value(snap, "hear.eq.harmonics_db")?,
-            db_above: value(snap, "hear.eq.above_db")?,
-            quality: value(snap, "hear.band_pass_quality")?,
-            bandpass_range: value(snap, "hear.band_pass_follows")?,
-            bandpass_mode,
-        },
-    })
-}
-
-/// The table's values that `FileSettings::apply_to_state` writes, with HFR
-/// `hfr_on`. With HFR on, the file's PASS goes to the focus stack's saved
-/// PASS, as `apply_to_state` does. `filter.enabled` is left out: Effect D
-/// works it out.
-pub fn snapshot_from_file_settings(fs: &FileSettings, hfr_on: bool) -> Snapshot {
-    let f = &fs.filter;
+/// The table's values that `FileSettings::apply_to_state` writes for `fs`,
+/// with HFR `hfr_on`, for the table's own `apply`. Each field read through
+/// one entry gives that entry its value. With HFR on, the file's PASS goes
+/// to the focus stack's saved PASS (`hear.band_pass_saved`), as
+/// `apply_to_state` does. `filter.enabled` is left out: Effect D works it
+/// out. Any other field with no entry is a failure.
+fn table_snapshot(fs: &FileSettings, hfr_on: bool, r: &mut Report) -> Snapshot {
     let mut s = Snapshot::default();
-    let mut put = |key: &'static str, v: Value| {
-        debug_assert!(entry(key).is_some(), "{key}");
-        s.insert(key, v)
-    };
-    put("hear.gain.mode", Value::new(fs.gain_mode));
-    put("hear.gain.db_hfr_off", Value::new(fs.gain_db));
-    put("hear.gain.db_hfr_on", Value::new(fs.gain_db_stash));
-    put("hear.noise.notch", Value::new(fs.notch_enabled));
-    put("hear.noise.notch_bands", Value::new(fs.notch_bands.clone()));
-    put(
-        "hear.noise.profile_name",
-        Value::new(fs.notch_profile_name.clone()),
-    );
-    put("hear.noise.reduction", Value::new(fs.noise_reduce_enabled));
-    put(
-        "hear.noise.reduction_strength",
-        Value::new(fs.noise_reduce_strength),
-    );
-    put(
-        "hear.noise.floor",
-        Value::new(fs.noise_reduce_floor.clone()),
-    );
-    put("hear.eq.bands", Value::new(f.band_mode));
-    put("hear.band_hz", Value::new((f.freq_low, f.freq_high)));
-    put("hear.eq.below_db", Value::new(f.db_below));
-    put("hear.eq.band_db", Value::new(f.db_selected));
-    put("hear.eq.harmonics_db", Value::new(f.db_harmonics));
-    put("hear.eq.above_db", Value::new(f.db_above));
-    put("hear.band_pass_quality", Value::new(f.quality));
-    put("hear.band_pass_follows", Value::new(f.bandpass_range));
-    if hfr_on {
-        put("hear.band_pass_saved", Value::new(Some(f.bandpass_mode)));
-    } else {
-        put("hear.band_pass", Value::new(f.bandpass_mode));
+    for f in file_fields() {
+        if let Some((key, v)) = f.entry_value(fs) {
+            s.insert(key, v);
+            continue;
+        }
+        match f.field {
+            "filter.enabled" => {}
+            "filter.bandpass_mode" if hfr_on => s.insert(
+                "hear.band_pass_saved",
+                Value::new(Some(fs.filter.bandpass_mode)),
+            ),
+            "filter.bandpass_mode" => {
+                s.insert("hear.band_pass", Value::new(fs.filter.bandpass_mode))
+            }
+            other => r.failures.push(format!(
+                "{other}: has no entry, and table_snapshot in checks.rs has no case for it"
+            )),
+        }
     }
     s
 }
-
 
 async fn set_hfr(state: AppState, on: bool) {
     if let Some(e) = entry("hear.hfr") {
@@ -487,15 +429,20 @@ async fn set_hfr(state: AppState, on: bool) {
 
 /// Sets every entry `FileSettings` holds to its sample.
 async fn set_file_settings_samples(state: AppState, r: &mut Report) {
-    for e in apply_order()
-        .into_iter()
-        .filter(|e| in_file_settings(e))
-    {
+    for e in apply_order().into_iter().filter(|e| in_file_settings(e)) {
         set_sample(state, e, r).await;
     }
 }
 
-/// Check 4.
+/// Check 4, with HFR off and on: restoring a file's settings with
+/// `FileSettings::apply_to_state` leaves the app in the same state as the
+/// table's own `apply` of the same values. The two write differently:
+/// `apply_to_state` writes every field in the order of `file_fields`,
+/// including values the app already holds and values whose Auto is on;
+/// `apply` writes in the apply order and skips both kinds. The check
+/// compares every entry and every field of `FileSettings` after each. Both
+/// take each field's entry from `file_fields`, so the check does not show
+/// whether a field goes through the right entry.
 async fn check_reference(state: AppState) -> Report {
     let mut r = Report::default();
     if !file_open(state) {
@@ -507,38 +454,15 @@ async fn check_reference(state: AppState) -> Report {
         let label = if hfr { "HFR on" } else { "HFR off" };
         set_hfr(state, hfr).await;
         let before = snapshot(state, |_| true);
-
-        // 4a: the table reads what `FileSettings::from_state` reads.
         set_file_settings_samples(state, &mut r).await;
         let reference = FileSettings::from_state(&state);
-        let snap = snapshot(state, in_file_settings);
-        let enabled = state.filter.enabled().get_untracked();
-        match file_settings_from_snapshot(&snap, hfr, enabled) {
-            Some(from_table) => {
-                let diffs = differences_in_fields(&reference, &from_table);
-                r.notes.push(format!(
-                    "{label}: FileSettings::from_state and the table differ in {} fields",
-                    diffs.len()
-                ));
-                r.failures.extend(
-                    diffs
-                        .into_iter()
-                        .map(|d| format!("{label}, from_state against the table: {d}")),
-                );
-            }
-            None => r.failures.push(format!(
-                "{label}: the table snapshot lacks a FileSettings entry"
-            )),
-        }
-
-        // 4b: `apply_to_state` and the table's apply leave the same values.
         let _ = apply_and_compare(state, &before, &mut r, &format!("{label}, back to start")).await;
         reference.apply_to_state(&state);
         settle().await;
         let by_reference = snapshot(state, |_| true);
         let fs_by_reference = FileSettings::from_state(&state);
         let _ = apply_and_compare(state, &before, &mut r, &format!("{label}, back to start")).await;
-        let applied = apply(state, &snapshot_from_file_settings(&reference, hfr));
+        let applied = apply(state, &table_snapshot(&reference, hfr, &mut r));
         settle().await;
         r.failures
             .extend(applied.errors.iter().map(|e| format!("{label}: {e}")));
