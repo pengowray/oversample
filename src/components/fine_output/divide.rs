@@ -5,7 +5,7 @@ use super::diagram::*;
 use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
 use crate::dsp::pitch_shift::PitchFactor;
-use crate::heard_map::{mode_map, scale_after, HeardMap};
+use crate::heard_map::{mode_map, scale_after, times, HeardMap};
 use crate::state::store_fields::*;
 use crate::state::{AppState, OutputSnap, PlaybackMode};
 use leptos::prelude::*;
@@ -140,6 +140,23 @@ fn write_rule(state: AppState, mode: PlaybackMode, rule: HeardMap) {
     }
 }
 
+/// The first line beside the heard range, with its "÷" or "×" in regular
+/// weight and 2 units from the number: in bold at 13 px, "÷16" was read as
+/// "+16".
+fn factor_line(text: String) -> impl IntoView {
+    match text.chars().next().filter(|c| matches!(c, '\u{00F7}' | '\u{00D7}')) {
+        Some(sign) => {
+            let number = text[sign.len_utf8()..].to_string();
+            view! {
+                <tspan class="fine-out-sign">{sign.to_string()}</tspan>
+                <tspan dx="2">{number}</tspan>
+            }
+            .into_any()
+        }
+        None => text.into_any(),
+    }
+}
+
 /// "+1.0 kHz" or "−1.5 kHz". None when nothing is added.
 fn offset_text(offset_hz: f64) -> Option<String> {
     let sign = if offset_hz < 0.0 { '\u{2212}' } else { '+' };
@@ -235,8 +252,15 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
         (y_of(lo, top), y_of(hi, top))
     };
     // "÷10", "+1.0 kHz", "then ÷2", without the ones that change nothing.
+    // TE says "16×" and "lower", as its Speed and Frequency rows do: its
+    // Factor is "× 16", and "÷16" under it looked like a second setting.
     let rule_text = Memo::new(move |_| {
         let rule = rule.get();
+        if mode == PlaybackMode::TimeExpansion {
+            return times(rule.scale * after.get(), "lower", "higher")
+                .map(|(n, word)| vec![n, word.to_string()])
+                .unwrap_or_default();
+        }
         std::iter::once(scale_text(rule.scale))
             .chain(offset_text(rule.offset_hz))
             .chain(after_text("then", after.get()))
@@ -344,7 +368,9 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
                         .map(|(line, (dy, class))| view! {
                             <text class=class x=OUT_X + OUT_W + 30.0
                                 y=move || (heard_y().0 + heard_y().1) / 2.0 + 4.0 + dy
-                            >{move || rule_text.get().get(line).cloned()}</text>
+                            >{move || rule_text.get().get(line).cloned().map(|text| {
+                                if line == 0 { factor_line(text).into_any() } else { text.into_any() }
+                            })}</text>
                         })
                         .collect_view()}
                 </svg>

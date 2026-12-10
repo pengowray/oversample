@@ -16,7 +16,7 @@ use crate::components::mode_reset::ModeTitle;
 use crate::dsp::heterodyne::{CombBands, CombTuning};
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
-use crate::heard_map::{heard_map, mode_map, scale_after, speed, speed_text};
+use crate::heard_map::{heard_map, mode_map, scale_after, speed, speed_text, times_text};
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, SpectrogramHandle};
 use leptos::prelude::*;
@@ -84,6 +84,7 @@ pub(crate) fn ModeSettingsBody() -> impl IntoView {
                         _ => view! { <ZcSettings/> }.into_any(),
                     }}
                     <AfterRows mode/>
+                    {(mode == PlaybackMode::TimeExpansion).then(|| view! { <TeResult/> })}
                     <HeardSummary mode/>
                     <FineOutputSection mode/>
                 }.into_any(),
@@ -490,6 +491,39 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
     }
 }
 
+/// What TE does, with the pitch shift added to it: "Speed 16× slower" and
+/// "Frequency 16× lower". The Factor says "× 16" and the diagram's kHz are
+/// divided by 16, and these rows say both in the same words. Live audio is
+/// played without the time expansion (`warn_if_te_for_live`), and with the
+/// pitch shift.
+#[component]
+fn TeResult() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let mode = PlaybackMode::TimeExpansion;
+    let live = move || state.mic.listening().get();
+    let speed_value = move || match speed_text(speed(state, mode)) {
+        Some(_) if live() => "unchanged for live audio".to_string(),
+        Some(text) => text,
+        None => "unchanged".to_string(),
+    };
+    let frequency_value = move || {
+        let scale = if live() {
+            scale_after(state, mode)
+        } else {
+            heard_map(state, mode).scale
+        };
+        times_text(scale, "lower", "higher").unwrap_or_else(|| "unchanged".to_string())
+    };
+    view! {
+        <dl class="mode-result">
+            <dt>"Speed"</dt>
+            <dd>{speed_value}</dd>
+            <dt>"Frequency"</dt>
+            <dd class="mode-result-heard">{frequency_value}</dd>
+        </dl>
+    }
+}
+
 /// The frequencies of the recording that are heard, and where: ((lowest,
 /// highest) of the recording, (lowest, highest) heard), in Hz. None when no
 /// HFR band is set, in the modes that need one. Tracks the settings.
@@ -531,7 +565,7 @@ fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64
 
 /// "40–60 kHz is heard at 4–6 kHz, 10× slower", or for HET's comb "Each 8 kHz
 /// band is heard at 1.5–9.5 kHz", and a warning when part of it is too high to
-/// hear. The diagram of "Fine output adjustment"
+/// hear. TE leaves out the speed, which its Speed row shows (`TeResult`). The diagram of "Fine output adjustment"
 /// shows the same, so it is hidden while that is open. With the pointer over
 /// it the heard range is marked on the spectrogram.
 #[component]
@@ -549,7 +583,7 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
     });
     // Live audio is never slowed down.
     let slower = Memo::new(move |_| {
-        (!state.mic.listening().get())
+        (mode != PlaybackMode::TimeExpansion && !state.mic.listening().get())
             .then(|| speed_text(speed(state, mode)))
             .flatten()
     });

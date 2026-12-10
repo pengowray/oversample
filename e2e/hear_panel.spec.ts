@@ -79,10 +79,39 @@ test("TE: a typed factor goes up to 256", async ({ page }) => {
   await factorField(page).fill("256");
   await factorField(page).press("Enter");
   await expect(factorField(page)).toHaveValue("256");
-  await expect(page.locator(".fine-out-factor")).toHaveText("÷256");
+  await expect(page.locator(".fine-out-factor")).toHaveText("256×");
   await factorField(page).fill("999");
   await factorField(page).press("Enter");
   await expect(factorField(page)).toHaveValue("256");
+});
+
+test("TE: Speed and Frequency say what the factor and the pitch shift do", async ({ page }) => {
+  await openSweep(page);
+  await openSection(page, "TE");
+  await factorField(page).fill("16");
+  await factorField(page).press("Enter");
+  const result = page.locator(".mode-result dd");
+  await expect(result).toHaveText(["16× slower", "16× lower"]);
+  // The diagram says the same as the Frequency row, not "÷16" under "× 16".
+  await expect(page.locator(".fine-out-factor")).toHaveText("16×");
+  await expect(page.locator(".fine-out-shift").first()).toHaveText("lower");
+
+  await page.locator("#after-pitch").fill("2");
+  await page.locator("#after-pitch").press("Enter");
+  await expect(result).toHaveText(["16× slower", "32× lower"]);
+  await expect(page.locator(".fine-out-factor")).toHaveText("32×");
+
+  // With the diagram closed, the line under the settings leaves the speed to
+  // the Speed row.
+  await page.locator(".fine-out-head").click();
+  await expect(page.locator(".freq-summary")).toContainText("is heard at");
+  await expect(page.locator(".freq-summary")).not.toContainText("slower");
+
+  // PS and ZC keep their "÷", drawn so that it is not read as "+".
+  await page.keyboard.press("Escape");
+  await openSection(page, "PS");
+  await expect(page.locator(".mode-result")).toHaveCount(0);
+  await expect(page.locator(".fine-out-factor .fine-out-sign")).toHaveText("÷");
 });
 
 /** Drags the slider's thumb with the mouse in small steps, and gives the
@@ -139,7 +168,9 @@ test("TE: 0.5 plays a 384 kHz recording in half its time", async ({ page }) => {
   await factorField(page).fill("0.5");
   await factorField(page).press("Enter");
   await expect(factorField(page)).toHaveValue("0.5");
-  await expect(page.locator(".fine-out-factor")).toHaveText("×2");
+  await expect(page.locator(".fine-out-factor")).toHaveText("2×");
+  await expect(page.locator(".fine-out-shift").first()).toHaveText("higher");
+  await expect(page.locator(".mode-result dd")).toHaveText(["2× faster", "2× higher"]);
   // Text that is not a factor gives way to the factor in use.
   await factorField(page).fill("fast");
   await factorField(page).press("Enter");

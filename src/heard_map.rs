@@ -101,13 +101,23 @@ pub(crate) fn speed(state: AppState, mode: PlaybackMode) -> f64 {
 
 /// "10× slower", "2× faster", or None at the recording's own speed.
 pub(crate) fn speed_text(speed: f64) -> Option<String> {
-    if (speed - 1.0).abs() < 0.005 || speed <= 0.0 {
+    times_text(speed, "slower", "faster")
+}
+
+/// ("10×", `less`) for a ratio of 0.1, ("2×", `more`) for 2, or None for 1.
+pub(crate) fn times(ratio: f64, less: &'static str, more: &'static str) -> Option<(String, &'static str)> {
+    if (ratio - 1.0).abs() < 0.005 || ratio <= 0.0 {
         None
-    } else if speed < 1.0 {
-        Some(format!("{}\u{00D7} slower", factor::number(1.0 / speed)))
+    } else if ratio < 1.0 {
+        Some((format!("{}\u{00D7}", factor::number(1.0 / ratio)), less))
     } else {
-        Some(format!("{}\u{00D7} faster", factor::number(speed)))
+        Some((format!("{}\u{00D7}", factor::number(ratio)), more))
     }
+}
+
+/// "10× lower", "2× higher" and so on, or None for a ratio of 1.
+pub(crate) fn times_text(ratio: f64, less: &'static str, more: &'static str) -> Option<String> {
+    times(ratio, less, more).map(|(n, word)| format!("{n} {word}"))
 }
 
 /// Where `mode` is heard, with the pitch shift and time expansion added to
@@ -127,6 +137,8 @@ mod tests {
         assert_eq!(speed_text(0.4).unwrap(), "2.5\u{00D7} slower");
         assert_eq!(speed_text(2.0).unwrap(), "2\u{00D7} faster");
         assert_eq!(speed_text(1.0), None);
+        assert_eq!(times_text(1.0 / 16.0, "lower", "higher").unwrap(), "16\u{00D7} lower");
+        assert_eq!(times(2.0, "lower", "higher").unwrap(), ("2\u{00D7}".to_string(), "higher"));
     }
 
     #[test]

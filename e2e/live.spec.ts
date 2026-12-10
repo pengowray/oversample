@@ -209,6 +209,16 @@ test.describe("live listening", () => {
   });
 });
 
+test("TE's Speed and Frequency say that live audio is not slowed down", async ({ page }) => {
+  await startListening(page);
+  const button = page.locator(".mode-radio-btn", { hasText: "TE" }).first();
+  await expect(async () => {
+    await button.click();
+    await expect(page.locator(".mode-settings")).toBeVisible({ timeout: 1_000 });
+  }).toPass();
+  await expect(page.locator(".mode-result dd")).toHaveText([/^unchanged/, "unchanged"]);
+});
+
 test("the live view keeps running when a recording stops while listening", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");

@@ -7444,6 +7444,28 @@ a.open-link-btn {
     min-width: max-content;
 }
 
+/* TE's Speed and Frequency (mode_settings.rs): results, so plain text with
+   no field box. The values start where the sliders do. */
+.mode-result {
+    display: grid;
+    grid-template-columns: 84px auto;
+    column-gap: 8px;
+    margin: 2px 0 0;
+    padding: 0 8px 2px 10px;
+    font-size: 12px;
+    line-height: 18px;
+}
+.mode-result dt {
+    color: #808080;
+}
+.mode-result dd {
+    margin: 0;
+    font-weight: 600;
+    color: #ddd;
+}
+.mode-result dd.mode-result-heard {
+    color: #8fc;
+}
 /* Frequency summary (Input/Output display) */
 .freq-summary {
     padding: 2px 10px 4px;
@@ -11484,6 +11506,8 @@ button.canvas-overflow-action-btn.disabled {
 .fine-out-svg text.fine-out-value { font-size: 11px; font-weight: 600; fill: #8fc; }
 /* 13px: at 11px the division sign reads as a plus. */
 .fine-out-svg text.fine-out-factor { font-size: 13px; font-weight: 600; fill: #8fc; }
+/* In bold at 13 px, "÷" looked like "+". */
+.fine-out-svg tspan.fine-out-sign { font-size: 15px; font-weight: 400; }
 .fine-out-svg text.fine-out-shift { fill: #8fc; }
 .fine-out-band {
     fill: rgba(136, 255, 204, 0.16);
@@ -13776,6 +13800,19 @@ body.hfr-nudge-on .hfr-switch {
     }
     .typed-number.has-sign:not(.has-unit) .factor-input {
         padding-left: 20px;
+    }
+    /* The names are above the sliders on a phone, so the values follow the
+       names. */
+    .mode-result {
+        grid-template-columns: max-content auto;
+        column-gap: 12px;
+        padding: 0 10px 2px 12px;
+        font-size: 13px;
+        line-height: 20px;
+    }
+    /* In line with the names of the rows above it. */
+    .freq-summary {
+        padding-left: 12px;
     }
     /* Space between Reset and the Auto button below it. */
     .mode-title-row {
