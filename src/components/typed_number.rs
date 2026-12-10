@@ -1,4 +1,5 @@
-//! The typed field after a slider (`FactorRow`, `KhzRow`).
+//! The typed field after a slider (`FactorRow`, `KhzRow`), and in an
+//! annotation's Play with row (`item_play.rs`).
 
 use leptos::prelude::*;
 
@@ -8,6 +9,9 @@ use leptos::prelude::*;
 pub(crate) fn TypedNumber<F>(
     id: &'static str,
     #[prop(into)] title: Signal<&'static str>,
+    /// The field's name for screen readers, where no `<label>` has `id`.
+    #[prop(optional)]
+    label: &'static str,
     /// Shown in the field before the number: "×", "÷" or "±".
     #[prop(optional)]
     sign: &'static str,
@@ -51,6 +55,7 @@ where
             <input type="text" id=id class="factor-input"
                 node_ref=input
                 title=title
+                aria-label=(!label.is_empty()).then_some(label)
                 inputmode="decimal"
                 prop:value=text
                 on:change=move |ev: web_sys::Event| {

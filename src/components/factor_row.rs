@@ -79,6 +79,39 @@ fn nearest_stop(stops: &[f64], stored: f64) -> usize {
         .map_or(0, |(i, _)| i)
 }
 
+/// The typed field of a factor: "× 10" or "÷ 0.25". It reads what is typed
+/// with `factor::parse` ("0.125", "1/8" or "÷8") and keeps it in the range
+/// `kind` can use. `FactorRow` and an annotation's Play with row use it.
+#[component]
+pub(crate) fn FactorField<F>(
+    id: &'static str,
+    #[prop(into)] title: Signal<&'static str>,
+    /// The field's name for screen readers, where no `<label>` has `id`.
+    #[prop(optional)]
+    label: &'static str,
+    kind: FactorKind,
+    /// The stored factor.
+    #[prop(into)]
+    value: Signal<f64>,
+    /// Called with the stored factor the user typed.
+    set: F,
+) -> impl IntoView
+where
+    F: Fn(f64) + Copy + 'static,
+{
+    let on_type = move |text: &str| {
+        if let Some(stored) = factor::parse(text) {
+            set(kind.in_range(stored));
+        }
+    };
+    view! {
+        <TypedNumber id=id title=title label=label sign=kind.sign()
+            text=Signal::derive(move || factor::text(value.get()))
+            set=on_type
+        />
+    }
+}
+
 #[component]
 pub(crate) fn FactorRow<F>(
     /// Id of the typed field, which the label belongs to.
@@ -109,11 +142,6 @@ where
             set(*stop);
         }
     };
-    let on_type = move |text: &str| {
-        if let Some(stored) = factor::parse(text) {
-            set(kind.in_range(stored));
-        }
-    };
     view! {
         <div class="layer-panel-slider-row">
             <label for=id title=title>{label}</label>
@@ -124,10 +152,7 @@ where
                 prop:value=move || nearest_stop(stops, value.get()).to_string()
                 on:input=on_slide
             />
-            <TypedNumber id=id title=title sign=kind.sign()
-                text=Signal::derive(move || factor::text(value.get()))
-                set=on_type
-            />
+            <FactorField id=id title=title kind=kind value=value set=set />
             {children.map(|c| c())}
         </div>
     }

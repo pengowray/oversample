@@ -251,6 +251,40 @@ test("Speed and Frequency say what live audio gets: no time expansion", async ({
   expect(Math.abs(Number(m![4]) - Number(m![2]) / 8)).toBeLessThan(0.11);
 });
 
+test("a diagram drag ends when live listening stops", async ({ page }) => {
+  await startListening(page);
+  const button = page.locator(".mode-radio-btn", { hasText: "ZC" }).first();
+  await expect(async () => {
+    await button.click();
+    await expect(page.locator(".mode-settings")).toBeVisible({ timeout: 1_000 });
+  }).toPass();
+  // With a time expansion of 2 added, live audio and a recording are heard
+  // at different frequencies, so the diagram's picture changes when
+  // listening stops.
+  await page.locator("#after-te").fill("2");
+  await page.locator("#after-te").press("Enter");
+  const head = page.locator(".fine-out-head");
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  const division = page.locator("#zc-division");
+  const knob = page.locator(".fine-out-handle .fine-out-knob").first();
+  await knob.scrollIntoViewIfNeeded();
+  const box = (await knob.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(x, y + 5 * i);
+  await expect(division).not.toHaveValue("8");
+  const during = await division.inputValue();
+  // Stop listening with its key, then keep moving: the drag has ended.
+  await page.keyboard.press("l");
+  await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
+  for (let i = 7; i <= 14; i++) await page.mouse.move(x, y + 5 * i);
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  await expect(division).toHaveValue(during);
+});
+
 test("the live view keeps running when a recording stops while listening", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");

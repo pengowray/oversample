@@ -25,11 +25,11 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, SpectrogramHandle};
 use leptos::prelude::*;
 
-const TE_FACTOR_TITLE: &str =
+pub(crate) const TE_FACTOR_TITLE: &str =
     "How many times slower the recording plays. Below 1 is faster: 0.5 plays twice as fast.";
-const PS_FACTOR_TITLE: &str =
+pub(crate) const PS_FACTOR_TITLE: &str =
     "What every frequency is divided by. Below 1 raises the pitch: 0.5 doubles every frequency.";
-const ZC_DIVISION_TITLE: &str =
+pub(crate) const ZC_DIVISION_TITLE: &str =
     "What every frequency is divided by: a whole number from 2 to 32.";
 const AFTER_PITCH_TITLE: &str = "Changes the pitch but not the speed. 2 halves every frequency you hear, 0.5 doubles every frequency.";
 const AFTER_TE_TITLE: &str = "Changes the speed and the pitch together. 2 plays at half speed and halves every frequency you hear.";

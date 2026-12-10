@@ -169,7 +169,7 @@ test.describe("Play button on selections and annotations", () => {
     const mode = page.locator("select.play-setting-mode");
     await expect(mode).toHaveValue("");
     await mode.selectOption("het");
-    const value = page.locator("input.play-setting-value");
+    const value = page.locator(".play-setting-row input.factor-input");
     // HET starts at the centre of the annotation's frequency range.
     const centre = (region.freqLow! + region.freqHigh!) / 2000;
     expect(Number(await value.inputValue())).toBeCloseTo(centre, 0);
@@ -211,7 +211,7 @@ test.describe("Play button on selections and annotations", () => {
     await value.press("Enter");
     await expect(playButton(page)).toHaveText("PS ÷0.25");
     await expect(value).toHaveValue("0.25");
-    await expect(page.locator(".play-setting-unit").first()).toHaveText("÷");
+    await expect(page.locator(".play-setting-row .typed-number-sign")).toHaveText("÷");
     // Typed as in the Division field: "1/8" is 0.125.
     await value.fill("1/8");
     await value.press("Enter");
@@ -226,7 +226,7 @@ test.describe("Play button on selections and annotations", () => {
     await page.locator('.canvas-overflow-btn[title="Annotation options"]').click();
     await page.locator("select.play-setting-mode").selectOption("");
     await expect(playButton(page)).toHaveText("");
-    await expect(page.locator("input.play-setting-value")).toHaveCount(0);
+    await expect(page.locator(".play-setting-row input.factor-input")).toHaveCount(0);
     await closeMenu(page);
     await playAndCheck(page, region, "Normal");
     await expect.poll(async () => (await savedTexts(page)).some((t) => /^\s*play:/m.test(t))).toBe(false);

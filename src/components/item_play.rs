@@ -4,7 +4,10 @@
 
 use crate::annotations::{now_iso8601, AnnotationId, AnnotationKind, PlaySetting};
 use crate::audio::playback;
+use crate::components::factor_row::{FactorField, FactorKind};
 use crate::components::icons::Icon;
+use crate::components::mode_settings::{PS_FACTOR_TITLE, TE_FACTOR_TITLE, ZC_DIVISION_TITLE};
+use crate::components::typed_number::TypedNumber;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, PlayingItem, Selection};
 use leptos::prelude::*;
@@ -245,76 +248,55 @@ pub(crate) fn PlaySettingRow(
             view! { <option value=key selected=key == selected_key>{*label}</option> }
         })
         .collect_view();
-    // The value of the chosen mode: kHz for HET, a factor for the others.
+    // The value of the chosen mode: kHz for HET, a factor for the others,
+    // in the same fields as the Hear settings have.
     let value_input = play.and_then(|p| {
-        let value = p.value()?;
-        let (before, after) = match p {
-            PlaySetting::Heterodyne { .. } => ("", "kHz"),
-            PlaySetting::TimeExpansion { .. } => ("\u{00D7}", ""),
-            _ => ("\u{00F7}", ""),
-        };
-        // TE and PS are written and typed as their Factor and Division fields
-        // are: "0.125", and "1/8" or "÷8" typed for it (`crate::factor`).
-        let factor_like = matches!(
-            p,
-            PlaySetting::TimeExpansion { .. } | PlaySetting::PitchShift { .. }
-        );
-        let text = move |v: f64| {
-            if factor_like {
-                crate::factor::number(v)
-            } else {
-                format_value(v)
+        let id = StoredValue::new(id.clone());
+        let save = move |new: PlaySetting| {
+            if new != p {
+                id.with_value(|id| set_annotation_play(state, id, Some(new)));
             }
         };
-        let id = id.clone();
-        let input_ref = NodeRef::<leptos::html::Input>::new();
-        let on_change = move |_| {
-            let Some(input) = input_ref.get_untracked() else {
-                return;
-            };
-            let typed = input.value();
-            let typed = if factor_like {
-                crate::factor::parse(&typed).map(crate::factor::shown)
-            } else {
-                typed.trim().parse::<f64>().ok()
-            };
-            match typed.and_then(|v| p.with_value(v)) {
-                Some(new) if new != p => {
-                    // "1/8" is written as "0.125" once it is saved.
-                    input.set_value(&text(new.value().unwrap_or(value)));
-                    set_annotation_play(state, &id, Some(new));
-                }
-                // Not a value the mode can use: show the saved one again.
-                _ => input.set_value(&text(value)),
-            }
-        };
-        let aria = match p {
-            PlaySetting::Heterodyne { .. } => "HET frequency in kHz",
-            PlaySetting::TimeExpansion { .. } => "Time expansion factor",
-            _ => "Division",
-        };
-        Some(view! {
-            {(!before.is_empty()).then(|| view! { <span class="play-setting-unit">{before}</span> })}
-            <input
-                class="play-setting-value"
-                type="text"
-                inputmode="decimal"
-                aria-label=aria
-                node_ref=input_ref
-                value=text(value)
-                on:change=on_change
-                on:keydown=move |ev: web_sys::KeyboardEvent| {
-                    // Keys typed here are not app shortcuts.
-                    ev.stop_propagation();
-                    if ev.key() == "Enter" {
-                        if let Some(input) = input_ref.get_untracked() {
-                            let _ = input.blur();
-                        }
+        let field = match p {
+            PlaySetting::Heterodyne { freq_hz } => {
+                let khz = RwSignal::new(freq_hz / 1000.0);
+                let set = move |text: &str| {
+                    let new = text.trim().parse::<f64>().ok().and_then(|v| p.with_value(v));
+                    if let Some(new) = new {
+                        khz.set(new.value().unwrap_or(khz.get_untracked()));
+                        save(new);
                     }
+                };
+                view! {
+                    <TypedNumber id="annotation-play-value" title="HET frequency" label="HET frequency in kHz" unit="kHz"
+                        text=Signal::derive(move || format_value(khz.get()))
+                        set=set
+                    />
                 }
-            />
-            {(!after.is_empty()).then(|| view! { <span class="play-setting-unit">{after}</span> })}
-        })
+                .into_any()
+            }
+            _ => {
+                let (kind, title, label) = match p {
+                    PlaySetting::TimeExpansion { .. } => {
+                        (FactorKind::Time, TE_FACTOR_TITLE, "Time expansion factor")
+                    }
+                    PlaySetting::PitchShift { .. } => (FactorKind::Pitch, PS_FACTOR_TITLE, "Division"),
+                    _ => (FactorKind::Division, ZC_DIVISION_TITLE, "Division"),
+                };
+                let stored = RwSignal::new(p.factor()?);
+                let set = move |factor: f64| {
+                    stored.set(factor);
+                    save(p.with_factor(factor));
+                };
+                view! {
+                    <FactorField id="annotation-play-value" title=title label=label kind=kind
+                        value=stored set=set
+                    />
+                }
+                .into_any()
+            }
+        };
+        Some(field)
     });
     view! {
         <div class="canvas-overflow-freq-row play-setting-row">
@@ -330,7 +312,7 @@ pub(crate) fn PlaySettingRow(
     }
 }
 
-/// A frequency in kHz or a ZC division, without a trailing ".0".
+/// A frequency in kHz, without a trailing ".0".
 fn format_value(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if (r - r.round()).abs() < 1e-9 {

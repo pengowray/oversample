@@ -477,6 +477,27 @@ impl PlaySetting {
         }
     }
 
+    /// The stored factor of TE, PS and ZC (`crate::factor`), or None.
+    pub fn factor(self) -> Option<f64> {
+        match self {
+            Self::TimeExpansion { factor }
+            | Self::PitchShift { factor }
+            | Self::ZeroCrossing { factor } => Some(factor),
+            _ => None,
+        }
+    }
+
+    /// The same mode with the stored factor `factor`. HET, 1:1 and unknown
+    /// settings stay as they are.
+    pub fn with_factor(self, factor: f64) -> Self {
+        match self {
+            Self::TimeExpansion { .. } => Self::TimeExpansion { factor },
+            Self::PitchShift { .. } => Self::PitchShift { factor },
+            Self::ZeroCrossing { .. } => Self::ZeroCrossing { factor },
+            other => other,
+        }
+    }
+
     /// The frequency or factor the mode is set to, as typed in the menu:
     /// kHz for HET, the factor for the others. None for 1:1.
     pub fn value(self) -> Option<f64> {

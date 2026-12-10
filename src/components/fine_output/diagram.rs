@@ -79,19 +79,16 @@ pub(super) fn ribbon_path(in_lo_y: f64, in_hi_y: f64, out_lo_y: f64, out_hi_y: f
 }
 
 /// Follow the pointer until it is released: `on_move` gets each clientY,
-/// `on_end` runs once at release or cancel.
-fn drag_on_window(on_move: impl Fn(f64) + 'static, on_end: impl Fn() + 'static) {
+/// `on_end` runs once at release or cancel, or when `on_move` returns false.
+fn drag_on_window(on_move: impl Fn(f64) -> bool + 'static, on_end: impl Fn() + 'static) {
     type Listener = Rc<RefCell<Option<Closure<dyn FnMut(web_sys::PointerEvent)>>>>;
     let Some(win) = web_sys::window() else {
         return;
     };
     let move_slot: Listener = Rc::new(RefCell::new(None));
     let end_slot: Listener = Rc::new(RefCell::new(None));
-    let move_cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
-        on_move(e.client_y() as f64);
-    });
     let (win2, move_slot2, end_slot2) = (win.clone(), move_slot.clone(), end_slot.clone());
-    let end_cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |_: web_sys::PointerEvent| {
+    let end = Rc::new(move || {
         if let Some(m) = move_slot2.borrow_mut().take() {
             let _ = win2.remove_event_listener_with_callback("pointermove", m.as_ref().unchecked_ref());
         }
@@ -102,6 +99,13 @@ fn drag_on_window(on_move: impl Fn(f64) + 'static, on_end: impl Fn() + 'static) 
             on_end();
         }
     });
+    let end_on_move = end.clone();
+    let move_cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
+        if !on_move(e.client_y() as f64) {
+            end_on_move();
+        }
+    });
+    let end_cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |_: web_sys::PointerEvent| end());
     let _ = win.add_event_listener_with_callback("pointermove", move_cb.as_ref().unchecked_ref());
     for name in ["pointerup", "pointercancel"] {
         let _ = win.add_event_listener_with_callback(name, end_cb.as_ref().unchecked_ref());
@@ -158,10 +162,18 @@ impl<T: Copy + PartialEq + Send + Sync + 'static> Draft<T> {
         begin_preview(&state);
         let moves = Rc::new(Cell::new(0u32));
         let moves_end = moves.clone();
+        // `to_value` maps the pointer with what was playing when the drag
+        // began: live audio or a recording (`heard_map::played_map`). When
+        // live listening starts or stops, the drag ends with the last value,
+        // the one under the pointer in the picture the user was looking at.
+        let listening = state.mic.listening().get_untracked();
         let on_move = move |client_y: f64| {
+            if state.mic.listening().try_get_untracked() != Some(listening) {
+                return false;
+            }
             let value = to_value(client_y);
             if self.value.try_set(Some(value)).is_some() {
-                return; // the panel closed
+                return false; // the panel closed
             }
             let n = moves.get().wrapping_add(1);
             moves.set(n);
@@ -172,6 +184,7 @@ impl<T: Copy + PartialEq + Send + Sync + 'static> Draft<T> {
                     commit(value);
                 }
             });
+            true
         };
         let on_end = move || {
             moves_end.set(moves_end.get().wrapping_add(1));
