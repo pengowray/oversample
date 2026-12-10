@@ -253,22 +253,33 @@ pub fn calls_in_modulated(state: AppState, file: u64) -> Vec<bool> {
     let bands = rate.map_or_else(Vec::new, |r| {
         super::noise_scan::modulated_bands(channels, r)
     });
-    state.call_detection.detected().with(|calls| {
-        calls
-            .iter()
-            .map(|c| {
-                if crate::canvas::box_class::call_class(c.kind)
-                    != crate::canvas::box_class::BoxClass::Animal
-                {
-                    return false;
-                }
-                let peak = c.event.peak_freq_hz as f64;
-                bands.iter().any(|&(t0, t1, lo, hi)| {
-                    c.end_s >= t0 && c.start_s <= t1 && peak >= lo && peak <= hi
-                })
-            })
-            .collect()
-    })
+    state
+        .call_detection
+        .detected()
+        .with(|calls| in_modulated(calls, &bands))
+}
+
+/// For each of `calls`, true when it is a bat call (single or not) whose
+/// peak frequency is inside one of the modulated carriers `bands` (start and
+/// end in seconds, lowest and highest frequency in Hz) while it is on.
+pub fn in_modulated(
+    calls: &[crate::dsp::call_detect::DetectedCall],
+    bands: &[(f64, f64, f64, f64)],
+) -> Vec<bool> {
+    calls
+        .iter()
+        .map(|c| {
+            if crate::canvas::box_class::call_class(c.kind)
+                != crate::canvas::box_class::BoxClass::Animal
+            {
+                return false;
+            }
+            let peak = c.event.peak_freq_hz as f64;
+            bands
+                .iter()
+                .any(|&(t0, t1, lo, hi)| c.end_s >= t0 && c.start_s <= t1 && peak >= lo && peak <= hi)
+        })
+        .collect()
 }
 
 /// The call detector's detections grouped for drawing as one box per group
@@ -324,18 +335,86 @@ pub struct FoundBox {
     pub class: crate::canvas::box_class::BoxClass,
 }
 
+/// Everything [`found_boxes_of`] reads: the results of each stage of the
+/// combined scan on one file and channels, and the settings that pick from
+/// them. The Call detection tab fills it from its own results
+/// ([`found_boxes`]); Regenerate of a kept set from runs of its own
+/// (`crate::kept::regenerate`).
+#[derive(Clone, Copy)]
+pub struct FoundInputs<'a> {
+    /// The bird boxes as drawn ([`super::boxes::drawn`], [`super::boxes::name_boxes`]).
+    pub bird_boxes: &'a [super::boxes::DrawnBox],
+    /// The call detector's detections and trains; `None` where the detector
+    /// does not run ([`detector_runs`]) or has no results for the file.
+    pub detector: Option<(
+        &'a [crate::dsp::call_detect::DetectedCall],
+        &'a [crate::dsp::call_detect::CallTrain],
+    )>,
+    /// BattyBirdNET's run, which names the trains, with the minimum
+    /// confidence for that.
+    pub bats: Option<(&'a super::ClassifierRun, f32)>,
+    /// The modulated carriers ([`super::noise_scan::modulated_bands`]): bat
+    /// calls inside one are noise.
+    pub modulated: &'a [(f64, f64, f64, f64)],
+    /// The noise scan's boxes and low-gain stretches ([`super::noise_scan::boxes`]).
+    pub noise: &'a [crate::canvas::overlays::LabelledBox],
+    /// The boxes round the sounds BirdNET+ V3.0 names that are not birds
+    /// ([`super::sound_boxes::boxes`]).
+    pub sounds: &'a [crate::canvas::overlays::LabelledBox],
+}
+
 /// The boxes the combined scan found on file `file`, in time order: the
 /// bird boxes (as drawn), the call detector's bat call trains (named after
 /// the BattyBirdNET species whose windows cover the train's middle) and bat
 /// calls in no train, and the detector's other detections (noise), where the
 /// detector runs ([`detector_runs`]). Reactive.
 pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
+    let bird_boxes = super::boxes::drawn(state);
+    let runs = state.detected_on() == Some(file) && detector_runs(state, file);
+    let modulated = if runs {
+        let rate = state.library.files().with(|fs| {
+            fs.iter()
+                .find(|f| f.id == file)
+                .map(|f| f.audio.sample_rate)
+        });
+        rate.map_or_else(Vec::new, |r| {
+            super::noise_scan::modulated_bands(measured(state, file), r)
+        })
+    } else {
+        Vec::new()
+    };
+    let min = super::min_confidence(state, Method::Bats);
+    let bats_key = run_key(state, file, Method::Bats);
+    let sounds = super::sound_boxes::boxes(state);
+    let noise = super::noise_scan::boxes(state);
+    state.classifier.results().with(|results| {
+        state.call_detection.detected().with(|calls| {
+            state.call_detection.trains().with(|trains| {
+                found_boxes_of(FoundInputs {
+                    bird_boxes: &bird_boxes,
+                    detector: runs.then_some((calls.as_slice(), trains.as_slice())),
+                    bats: if runs {
+                        results.get(&bats_key).map(|r| (r, min))
+                    } else {
+                        None
+                    },
+                    modulated: &modulated,
+                    noise: &noise,
+                    sounds: &sounds,
+                })
+            })
+        })
+    })
+}
+
+/// The boxes of [`found_boxes`], from `inputs`, in time order.
+pub fn found_boxes_of(inputs: FoundInputs) -> Vec<FoundBox> {
     use crate::canvas::box_class::{call_class, BoxClass};
     use crate::dsp::call_detect::{
         classify::DEFAULT_TRAIN_FREQ_HZ, group_runs, trains::DEFAULT_MAX_GAP_S,
     };
     let mut out = Vec::new();
-    for b in super::boxes::drawn(state).iter() {
+    for b in inputs.bird_boxes {
         let score = b
             .name
             .as_ref()
@@ -354,105 +433,203 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
             class: BoxClass::Animal,
         });
     }
-    if state.detected_on() == Some(file) && detector_runs(state, file) {
+    if let Some((calls, trains)) = inputs.detector {
         // BattyBirdNET's species stretches, to name the trains.
-        let min = super::min_confidence(state, Method::Bats);
-        let named: Vec<(f64, f64, String, Option<String>)> = state.classifier.results().with(|m| {
-            m.get(&run_key(state, file, Method::Bats))
-                .map(|run| {
-                    super::summary::spans(run, min, true)
-                        .iter()
-                        .filter_map(|s| {
-                            let l = run.labels.get(s.class as usize)?;
-                            Some((
-                                s.start_s,
-                                s.end_s,
-                                format!("{} {:.2}", super::strips::display_name(l), s.best),
-                                (l.scientific != l.common).then(|| l.scientific.clone()),
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
-        let digital = calls_in_modulated(state, file);
-        let is_digital = |i: usize| digital.get(i).copied().unwrap_or(false);
-        state.call_detection.detected().with(|calls| {
-            state.call_detection.trains().with(|trains| {
-                let mut in_train = vec![false; calls.len()];
-                for t in trains {
-                    // A train mostly inside a modulated carrier is left to
-                    // its calls, added one by one as noise below.
-                    let digital_calls = t.calls.iter().filter(|&&i| is_digital(i)).count();
-                    if digital_calls * 2 > t.calls.len() {
-                        continue;
-                    }
-                    for &i in &t.calls {
-                        if let Some(x) = in_train.get_mut(i) {
-                            *x = true;
-                        }
-                    }
-                    let mid = 0.5 * (t.start_s + t.end_s);
-                    let species = named.iter().find(|n| n.0 <= mid && mid < n.1);
-                    out.push(FoundBox {
-                        t0: t.start_s,
-                        t1: t.end_s,
-                        f0: t.min_freq_hz as f64,
-                        f1: t.max_freq_hz as f64,
-                        label: species.map_or_else(|| "Bat calls".to_string(), |s| s.2.clone()),
-                        scientific: species.and_then(|s| s.3.clone()),
-                        class: BoxClass::Animal,
-                    });
-                }
-                // The other detections: one box per run.
-                for r in group_runs(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ) {
-                    out.push(FoundBox {
-                        t0: r.start_s,
-                        t1: r.end_s,
-                        f0: r.min_freq_hz as f64,
-                        f1: r.max_freq_hz as f64,
-                        label: crate::call_annotations::kind_label(r.kind).to_string(),
-                        scientific: None,
-                        class: BoxClass::Noise,
-                    });
-                }
-                for (i, c) in calls.iter().enumerate() {
-                    if in_train[i] || call_class(c.kind) != BoxClass::Animal {
-                        continue;
-                    }
-                    let (label, class) = if is_digital(i) {
-                        (IN_MODULATED.to_string(), BoxClass::Noise)
-                    } else {
-                        (
-                            crate::call_annotations::kind_label(c.kind).to_string(),
-                            call_class(c.kind),
-                        )
-                    };
-                    out.push(FoundBox {
-                        t0: c.start_s,
-                        t1: c.end_s,
-                        f0: c.event.min_freq_hz as f64,
-                        f1: c.event.max_freq_hz as f64,
-                        label,
-                        scientific: None,
-                        class,
-                    });
-                }
+        let named: Vec<(f64, f64, String, Option<String>)> = inputs
+            .bats
+            .map(|(run, min)| {
+                super::summary::spans(run, min, true)
+                    .iter()
+                    .filter_map(|s| {
+                        let l = run.labels.get(s.class as usize)?;
+                        Some((
+                            s.start_s,
+                            s.end_s,
+                            format!("{} {:.2}", super::strips::display_name(l), s.best),
+                            (l.scientific != l.common).then(|| l.scientific.clone()),
+                        ))
+                    })
+                    .collect()
             })
-        });
+            .unwrap_or_default();
+        let digital = in_modulated(calls, inputs.modulated);
+        let is_digital = |i: usize| digital.get(i).copied().unwrap_or(false);
+        let mut in_train = vec![false; calls.len()];
+        for t in trains {
+            // A train mostly inside a modulated carrier is left to its
+            // calls, added one by one as noise below.
+            let digital_calls = t.calls.iter().filter(|&&i| is_digital(i)).count();
+            if digital_calls * 2 > t.calls.len() {
+                continue;
+            }
+            for &i in &t.calls {
+                if let Some(x) = in_train.get_mut(i) {
+                    *x = true;
+                }
+            }
+            let mid = 0.5 * (t.start_s + t.end_s);
+            let species = named.iter().find(|n| n.0 <= mid && mid < n.1);
+            out.push(FoundBox {
+                t0: t.start_s,
+                t1: t.end_s,
+                f0: t.min_freq_hz as f64,
+                f1: t.max_freq_hz as f64,
+                label: species.map_or_else(|| "Bat calls".to_string(), |s| s.2.clone()),
+                scientific: species.and_then(|s| s.3.clone()),
+                class: BoxClass::Animal,
+            });
+        }
+        // The other detections: one box per run.
+        for r in group_runs(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ) {
+            out.push(FoundBox {
+                t0: r.start_s,
+                t1: r.end_s,
+                f0: r.min_freq_hz as f64,
+                f1: r.max_freq_hz as f64,
+                label: crate::call_annotations::kind_label(r.kind).to_string(),
+                scientific: None,
+                class: BoxClass::Noise,
+            });
+        }
+        for (i, c) in calls.iter().enumerate() {
+            if in_train[i] || call_class(c.kind) != BoxClass::Animal {
+                continue;
+            }
+            let (label, class) = if is_digital(i) {
+                (IN_MODULATED.to_string(), BoxClass::Noise)
+            } else {
+                (
+                    crate::call_annotations::kind_label(c.kind).to_string(),
+                    call_class(c.kind),
+                )
+            };
+            out.push(FoundBox {
+                t0: c.start_s,
+                t1: c.end_s,
+                f0: c.event.min_freq_hz as f64,
+                f1: c.event.max_freq_hz as f64,
+                label,
+                scientific: None,
+                class,
+            });
+        }
     }
-    let sounds = super::sound_boxes::boxes(state);
-    for b in super::noise_scan::boxes(state).into_iter().chain(sounds) {
+    for b in inputs.noise.iter().chain(inputs.sounds) {
         out.push(FoundBox {
             t0: b.t0,
             t1: b.t1,
             f0: b.f0,
             f1: b.f1,
-            label: b.label,
+            label: b.label.clone(),
             scientific: None,
             class: b.class,
         });
     }
     out.sort_by(|a, b| a.t0.total_cmp(&b.t0));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::box_class::BoxClass;
+    use crate::canvas::overlays::LabelledBox;
+    use crate::dsp::call_detect::{CallEvent, CallKind, CallTrain, DetectedCall};
+
+    fn call(start_s: f64, peak_khz: f32, kind: CallKind) -> DetectedCall {
+        let rate = 192_000.0;
+        DetectedCall {
+            event: CallEvent {
+                start_sample: (start_s * rate) as u64,
+                end_sample: ((start_s + 0.005) * rate) as u64,
+                peak_freq_hz: peak_khz * 1000.0,
+                peak_db_above_floor: 30.0,
+                audible_db_above_floor: 0.0,
+                min_freq_hz: (peak_khz - 5.0) * 1000.0,
+                max_freq_hz: (peak_khz + 10.0) * 1000.0,
+            },
+            start_s,
+            end_s: start_s + 0.005,
+            kind,
+            contour: Vec::new(),
+            steady_s: 0.0,
+        }
+    }
+
+    fn labelled(t0: f64, label: &str, class: BoxClass) -> LabelledBox {
+        LabelledBox {
+            t0,
+            t1: t0 + 0.5,
+            f0: 1000.0,
+            f1: 5000.0,
+            label: label.to_string(),
+            class,
+        }
+    }
+
+    /// Every kind of box the combined scan keeps, from inputs given by hand,
+    /// as the tab's `found_boxes` and Regenerate both make them.
+    #[test]
+    fn found_boxes_of_makes_each_kind_of_box_in_time_order() {
+        let calls = vec![
+            call(1.00, 45.0, CallKind::Bat),
+            call(1.10, 45.0, CallKind::Bat),
+            call(1.20, 45.0, CallKind::Bat),
+            call(5.00, 55.0, CallKind::Bat),
+            call(8.00, 22.0, CallKind::Tone),
+        ];
+        let trains = vec![CallTrain {
+            start_s: 1.0,
+            end_s: 1.205,
+            min_freq_hz: 40_000.0,
+            max_freq_hz: 55_000.0,
+            calls: vec![0, 1, 2],
+        }];
+        let bird = super::super::boxes::DrawnBox {
+            t0: 0.5,
+            t1: 0.9,
+            f0: 2000.0,
+            f1: 6000.0,
+            confidence: 0.8,
+            name: Some("European Robin".to_string()),
+            species: vec![("European Robin".to_string(), 0.6)],
+            scored: true,
+        };
+        let noise = vec![labelled(3.0, "Low rumble", BoxClass::Noise)];
+        let sounds = vec![labelled(2.0, "House Cricket 0.40", BoxClass::Animal)];
+        let modulated = vec![(4.5, 6.0, 50_000.0, 60_000.0)];
+        let found = found_boxes_of(FoundInputs {
+            bird_boxes: std::slice::from_ref(&bird),
+            detector: Some((&calls, &trains)),
+            bats: None,
+            modulated: &modulated,
+            noise: &noise,
+            sounds: &sounds,
+        });
+        let got: Vec<(f64, &str, BoxClass)> =
+            found.iter().map(|b| (b.t0, b.label.as_str(), b.class)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0.5, "European Robin 0.60", BoxClass::Animal),
+                (1.0, "Bat calls", BoxClass::Animal),
+                (2.0, "House Cricket 0.40", BoxClass::Animal),
+                (3.0, "Low rumble", BoxClass::Noise),
+                (5.0, IN_MODULATED, BoxClass::Noise),
+                (8.0, crate::call_annotations::kind_label(CallKind::Tone), BoxClass::Noise),
+            ]
+        );
+
+        // Without the detector's results, only the other stages' boxes.
+        let found = found_boxes_of(FoundInputs {
+            bird_boxes: &[],
+            detector: None,
+            bats: None,
+            modulated: &modulated,
+            noise: &noise,
+            sounds: &[],
+        });
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Low rumble");
+    }
 }

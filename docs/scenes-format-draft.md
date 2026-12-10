@@ -65,14 +65,34 @@ generated:
 - A classifier's `settings` are `method` (the same name as its tag),
   `model_urls` (each holds a pinned revision), `step_s` and, for
   BattyBirdNET, `region`. Its `kept` are `min_confidence`,
-  `merge_neighbours` and, only when on, `mark_unlikely_here: true`. Birds
-  and bats has one block per stage. The low-gain scan has no `kept` or
-  `settings`.
-- Regenerate is built for the in-built detector, the low-gain scan and the
-  four classifiers, not for Birds and bats. A classifier's Regenerate uses
+  `merge_neighbours` and, only when on, `mark_unlikely_here: true`. The
+  low-gain scan has no `kept` or `settings`.
+- Birds and bats' `kept` is `include_noise`. Its `settings` have one block
+  per stage whose results were in the set; a stage that did not run on the
+  recording, or had not finished, is left out:
+  - `detector` (`calls-<n>`) and `calls` (the detector's settings, as for
+    `calls-<n>`).
+  - `noise_scan: {finished, low_gain}`: whether the noise scan's results,
+    and the low-gain ADC stretches, were in the set.
+  - `birdnet_v3`: as for the classifier, with `min_confidence` (the sounds
+    that are not birds get a box from that score).
+  - `bird_boxes: {model_urls, min_confidence, one_box_per: call|phrase}`:
+    only when bird boxes had been found.
+  - `battybirdnet`: as for the classifier, with `region` and
+    `min_confidence` (for naming call trains).
+  - `unfinished: true` when a stage was still running at Keep.
+
+  The keys from `detector` to `unfinished`, and the `min_confidence` of
+  `birdnet_v3`, were added after v0.5.511. A set kept before then loads and shows
+  its settings, and the Annotations tab names the settings it is missing
+  instead of offering Regenerate.
+- Regenerate is built for every program. A classifier's Regenerate uses
   the model the app has now: when a `model_urls` entry differs, the
   Annotations tab says the results may differ, and the new record has the
-  new URL.
+  new URL. Birds and bats' Regenerate runs each stage in its record, in
+  turn, apart from the Call detection tab's results, and makes the boxes
+  from them as the tab does. It is not offered for a set with
+  `unfinished: true`.
 - A record belongs to the annotations whose `created_at` equals its
   `made_at`. A record with no such annotations is dropped on save.
 - Unknown keys in a record are kept. A record the app cannot read is kept

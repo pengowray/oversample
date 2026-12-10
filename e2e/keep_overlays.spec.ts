@@ -1,20 +1,26 @@
 import { test, expect, type Page } from "@playwright/test";
+import { execSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import {
   LEFT,
   RIGHT,
+  V3_BYTES,
+  V3_CLASSES,
+  V3_CRICKET,
   V3_FILE,
   annotations,
   chButton,
   choose,
   expectSpecies,
   openV3,
+  openWithModels,
   starts,
   status,
   wav,
   type Hook,
+  type StoredFile,
 } from "./fake_classifier";
 
 /**
@@ -282,6 +288,109 @@ test("Regenerate with the tab's setting makes the set with it, and the buttons g
   await expect(set.locator(".kept-set-differs")).toHaveCount(0);
   await expect(set.locator(".kept-set-regenerate-tab")).toHaveCount(0);
   await expect(set.locator(".kept-set-regenerate")).toHaveText("Regenerate");
+});
+
+/** Where the screenshots for review go. */
+const SHOTS = path.join(__dirname, "..", "target", "keep-shots");
+
+test("with two settings changed, the buttons are Regenerate as before and with new settings", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openBursts(page);
+  await keepFromMenu(page);
+  await expect(page.getByText("7 annotations kept.")).toBeVisible();
+  await page.locator(".cd-in-force").click();
+  for (const [label, value] of [
+    ["Lowest bat frequency", "20"],
+    ["Threshold", "13"],
+    ["Min duration", "2"],
+  ]) {
+    const field = page.locator(`.cd-settings input[aria-label="${label}"]`);
+    await field.fill(value);
+    await field.dispatchEvent("change");
+  }
+  await openTab(page, "Annotations");
+  const set = keptSet(page);
+  await expect(set.locator(".kept-set-differs")).toHaveText("3 settings are now different in the Call detection tab");
+  await expect(set.locator(".kept-set-regenerate")).toHaveText("Regenerate as before");
+  await expect(set.locator(".kept-set-regenerate-tab")).toHaveText("Regenerate with new settings");
+  await expect(set.locator(".kept-set-regenerate-tab")).toHaveAttribute(
+    "title",
+    "Run call detection again with the Call detection tab's settings and this set's channels, and replace the 7 annotations.",
+  );
+  await set.locator(".kept-set-all").click();
+  await expect(set.locator(".kept-set-settings tr.differs")).toHaveCount(3);
+  await page.locator(".right-sidebar").screenshot({ path: path.join(SHOTS, "settings-differ-several.png") });
+  await set.locator(".kept-set-regenerate").click();
+  await expect(page.getByText(/^7 annotations regenerated\./)).toBeVisible({ timeout: 30_000 });
+  await expect(set.locator(".kept-set-summary")).toContainText(`Lowest bat frequency 16${NBSP}kHz`);
+});
+
+test("a BattyBirdNET set names each model file, and its region once", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, "bursts.wav", burstWav());
+  await openAnnotationFiles(page);
+  const made = "2026-12-10T01:02:03.000Z";
+  const hf = "https://huggingface.co/tphakala/BattyBirdNET-onnx/resolve/f685d7f7de1805ef83f71ffaad7440a8f40b4e10";
+  const batm = (region: string, urls: string[]) =>
+    [
+      "version: 4",
+      "id: batty",
+      "app_version: 0.5.511",
+      "file_identity:",
+      "  filename: bursts.wav",
+      "  file_size: 576044",
+      "annotations:",
+      "- id: b1",
+      "  type: Region",
+      "  time_start: 2.0",
+      "  time_end: 3.0",
+      "  label: Common Pipistrelle 0.80",
+      `  tags: [auto=battybirdnet-${region}]`,
+      `  created_at: ${made}`,
+      `  modified_at: ${made}`,
+      "generated:",
+      `- id: battybirdnet-${region}`,
+      `  made_at: ${made}`,
+      "  app_version: 0.5.511",
+      "  sample_rate_hz: 48000",
+      "  channels: [1]",
+      "  kept: {min_confidence: 0.25, merge_neighbours: true}",
+      "  settings:",
+      "    method: battybirdnet",
+      `    model_urls: [${urls.map((u) => `'${u}'`).join(", ")}]`,
+      "    step_s: 0.5625",
+      `    region: ${region}`,
+      "",
+    ].join("\n");
+  const importBatm = async (text: string) => {
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.locator(".export-section-body button", { hasText: "Import .batm/.json" }).click(),
+    ]);
+    await chooser.setFiles({ name: "bursts.wav.batm", mimeType: "text/yaml", buffer: Buffer.from(text) });
+  };
+  await importBatm(batm("UK", [`${hf}/birdnet-v2.4-embeddings-fp32.onnx`, `${hf}/fp32/BattyBirdNET-UK-256kHz_fp32.onnx`]));
+  const set = keptSet(page, "battybirdnet-UK");
+  await expect(set.locator(".kept-set-summary")).toHaveText("Minimum confidence 0.25 · Step 0.5625 s · Region UK");
+  await set.locator(".kept-set-all").click();
+  const row = (label: string) => set.locator(".kept-set-settings tr").filter({ has: page.getByRole("cell", { name: label, exact: true }) });
+  await expect(row("BirdNET V2.4 model")).toContainText("birdnet-v2.4-embeddings-fp32.onnx");
+  await expect(row("Bat classifier")).toContainText("BattyBirdNET-UK-256kHz_fp32.onnx");
+  await expect(row("Region")).toContainText("UK");
+  await expect(row("Model")).toHaveCount(0);
+  await page.locator(".right-sidebar").screenshot({ path: path.join(SHOTS, "battybirdnet-settings.png") });
+
+  // All regions: one model file, and the region is "All".
+  await set.locator(".kept-set-remove").click();
+  await importBatm(batm("all", [`${hf}/birdnet-v2.4-embeddings-fp32.onnx`]));
+  const all = keptSet(page, "battybirdnet-all");
+  await expect(all.locator(".kept-set-summary")).toHaveText("Minimum confidence 0.25 · Step 0.5625 s · All regions");
+  await all.locator(".kept-set-all").click();
+  const allRow = (label: string) => all.locator(".kept-set-settings tr").filter({ has: page.getByRole("cell", { name: label, exact: true }) });
+  await expect(allRow("Model")).toContainText("birdnet-v2.4-embeddings-fp32.onnx");
+  await expect(allRow("Region").locator("td").last()).toHaveText("All");
 });
 
 test.describe("on a touch screen", () => {
@@ -640,4 +749,515 @@ test.describe("a classifier set", () => {
     await expect(page.getByText(/regenerated\./)).toHaveCount(0);
     expect(await status(page)).toEqual(before);
   });
+});
+
+// ── Birds and bats ──────────────────────────────────────────────────────
+
+/** The model files Birds and bats uses on six.wav with the UK's bats, as
+ * the catalog has them (oversample-ipc/src/classifier/catalog.rs). Only
+ * their sizes are checked when they are read; the labels are read too. */
+const COMBINED_FILES: StoredFile[] = [
+  { name: V3_FILE, bytes: V3_BYTES },
+  { name: "birdbox-just-bird-v2.1.0-demo-fp16.onnx", bytes: 21_150_203 },
+  { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+  { name: "BattyBirdNET-UK-256kHz_fp32.onnx", bytes: 82_625 },
+  {
+    name: "BattyBirdNET-UK-256kHz_Labels.txt",
+    bytes: 649,
+    text: "Barbastella barbastellus_Western Barbastelle\nMyotis daubentonii_Daubenton's Bat\nPipistrellus pipistrellus_Common Pipistrelle\n",
+  },
+];
+
+test.describe("a Birds and bats set", () => {
+  let dir = "";
+  const six = () => path.join(dir, "six.wav");
+  test.beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-keep-combined-"));
+    fs.writeFileSync(six(), wav([null, null, null, null, LEFT, RIGHT], 0x3f));
+  });
+  test.afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const runIs = async (page: Page) => (await status(page)).run;
+
+  async function pickMethod(page: Page, name: string) {
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText(name, { exact: true }).click();
+    await expect(page.locator(".cd-method-name")).toHaveText(name);
+  }
+
+  /** The number on the Keep button, once it has stopped changing. */
+  async function settledCount(page: Page): Promise<string> {
+    const fold = page.locator('.cd-fold[data-fold="combined-annotate"]');
+    await expect(fold).toBeVisible({ timeout: 60_000 });
+    if (!(await page.locator(".cd-add-btn").isVisible())) await fold.locator(".cd-fold-head").click();
+    let last = "";
+    await expect
+      .poll(
+        async () => {
+          const now = (await page.locator(".cd-add-btn").textContent()) ?? "";
+          const same = now === last;
+          last = now;
+          return same;
+        },
+        { intervals: [1000], timeout: 30_000 },
+      )
+      .toBe(true);
+    return last;
+  }
+
+  /** Open six.wav with the stand-in worker and every model on this device,
+   * analyse surround left with Birds and bats and the UK's bats, and keep
+   * the results with the noise. Returns what the worker was asked. */
+  async function keepCombined(page: Page, waitMs = 0): Promise<string[]> {
+    const asked = await openWithModels(
+      page,
+      six(),
+      { analyse: true, waitMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, boxes: true, extra: V3_CRICKET },
+      COMBINED_FILES,
+    );
+    await choose(page, "Surround left");
+    await openTab(page, "Call detection");
+    await pickMethod(page, "Birds and bats");
+    const uk = await page.locator(".detection-region option", { hasText: /^UK:/ }).getAttribute("value");
+    await page.locator(".detection-region select").selectOption(uk!);
+    await page.locator(".detection-primary-btn", { hasText: "Analyse" }).click();
+    await expect.poll(() => runIs(page), { timeout: 90_000 }).toMatch(/^(Idle|Done \d+ Bats)$/);
+    await settledCount(page);
+    await page.locator('.cd-fold[data-fold="combined-annotate"] input[type="checkbox"]').check();
+    await settledCount(page);
+    await page.locator(".cd-add-btn").click();
+    await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+    return asked;
+  }
+
+  /** The saved Birds and bats annotations: label, times and band. */
+  async function savedSet(page: Page): Promise<string[]> {
+    const text = (await saved(page)).find((t) => t.includes("six.wav")) ?? "";
+    return text
+      .split("\ngenerated:")[0]
+      .split(/\n- id: /)
+      .slice(1)
+      .filter((a) => a.includes("auto=birds-and-bats"))
+      .map((a) => {
+        const v = (k: string) => a.match(new RegExp(`\\n {2}${k}: (.*)`))?.[1] ?? "";
+        return `${v("label")} ${v("time_start")}-${v("time_end")} ${v("freq_low")}-${v("freq_high")}`;
+      });
+  }
+
+  /** The saved record of the Birds and bats set, without when it was made. */
+  async function savedRecord(page: Page): Promise<string> {
+    const text = (await saved(page)).find((t) => t.includes("six.wav")) ?? "";
+    const records = text.split("\ngenerated:")[1] ?? "";
+    const mine = records.split(/\n- /).find((r) => r.includes("id: birds-and-bats")) ?? "";
+    return mine
+      .split("\n")
+      .filter((l) => !/made_at:|app_version:/.test(l))
+      .join("\n");
+  }
+
+  test("Regenerate gives the kept set again from the set's channels and settings, and the tab stays as it was", async ({ page }) => {
+    test.setTimeout(300_000);
+    const asked = await keepCombined(page);
+    await expect.poll(() => savedSet(page).then((s) => s.length)).toBeGreaterThan(0);
+    const kept = await savedSet(page);
+    const record = await savedRecord(page);
+    const labels = kept.join("\n");
+    // Each stage's boxes are in the set: bird boxes, the cricket's sound box
+    // and the detector's bat calls named by BattyBirdNET. (The noise scan
+    // finds nothing in this recording.)
+    expect(labels).toContain("Emerald-chinned Hummingbird");
+    expect(labels).toContain("Western Barbastelle");
+    expect(labels).toContain("House Cricket");
+    expect(record).toContain("detector: calls-");
+    expect(record).toContain("one_box_per:");
+    expect(record).toContain("finished: true");
+    expect(record).not.toContain("unfinished");
+
+    // The tab moves on: other channels, and other settings for BirdNET+ V3.0
+    // and its boxes.
+    await choose(page, "Surround right");
+    await pickMethod(page, "BirdNET+ V3.0");
+    await page.locator(".cd-gear").click();
+    await page.locator('input[aria-label="Minimum confidence"]').fill("0.9");
+    await page.getByText("Draw a box round each bird sound").click();
+    await page.locator('input[aria-label="Minimum box confidence"]').fill("0.9");
+    await page.locator('[aria-label="One box per"]').getByRole("button", { name: "Call" }).click();
+    await page.locator(".cd-gear").click();
+    await pickMethod(page, "Birds and bats");
+    await expect.poll(() => runIs(page), { timeout: 90_000 }).toMatch(/^(Idle|Done)/);
+    await page.waitForTimeout(2000);
+    const before = await status(page);
+    const n = starts(asked);
+
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birds-and-bats");
+    await expect(set.locator(".kept-set-regenerate")).toHaveAttribute("title", /^Run every step of Birds and bats again/);
+    await set.locator(".kept-set-regenerate").click();
+    await expect(set.locator(".kept-set-progress")).toContainText(/Regenerating step \d of \d/);
+    await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 120_000 });
+    expect(starts(asked)).toBeGreaterThan(n);
+    await expect.poll(() => savedRecord(page)).toBe(record);
+    expect(await savedSet(page)).toEqual(kept);
+    // The tab's results, run and settings are as they were.
+    expect(await status(page)).toEqual(before);
+    await expect(chButton(page)).toHaveAttribute("title", "Channels: Surround right");
+
+    // The new record holds everything a Regenerate needs: once more.
+    const made = async () => (await saved(page)).find((t) => t.includes("six.wav"))?.match(/made_at: (.*)/)?.[1];
+    const first = await made();
+    await set.locator(".kept-set-regenerate").click();
+    await expect(set.locator(".kept-set-progress")).toBeVisible();
+    await expect(set.locator(".kept-set-progress")).toHaveCount(0, { timeout: 120_000 });
+    await expect.poll(made).not.toBe(first);
+    expect(await savedSet(page)).toEqual(kept);
+    expect(await savedRecord(page)).toBe(record);
+
+    // The settings changed in the tab are still the tab's.
+    await openTab(page, "Call detection");
+    await pickMethod(page, "BirdNET+ V3.0");
+    await page.locator(".cd-gear").click();
+    await expect(page.locator('input[aria-label="Minimum confidence"]')).toHaveValue("0.9");
+    await expect(page.locator('input[aria-label="Minimum box confidence"]')).toHaveValue("0.9");
+    await expect(page.locator('[aria-label="One box per"]').getByRole("button", { name: "Call" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a set with bird boxes found before Analyse is regenerated with BirdBox alone", async ({ page }) => {
+    test.setTimeout(240_000);
+    await openWithModels(
+      page,
+      six(),
+      { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, boxes: true },
+      COMBINED_FILES.filter((f) => f.name.startsWith("birdbox")),
+    );
+    await choose(page, "Surround left");
+    await openTab(page, "Call detection");
+    // Opening Birds and bats runs BirdBox alone, as its model is stored.
+    await pickMethod(page, "Birds and bats");
+    await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect.poll(() => runIs(page), { timeout: 60_000 }).toBe("Idle");
+    await settledCount(page);
+    await page.locator(".cd-add-btn").click();
+    await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+    await expect.poll(() => savedSet(page).then((s) => s.length)).toBeGreaterThan(0);
+    const kept = await savedSet(page);
+    const record = await savedRecord(page);
+    expect(kept.join("\n")).toContain("Sound");
+    expect(record).toContain("bird_boxes:");
+    expect(record).not.toContain("birdnet_v3:");
+    expect(record).not.toContain("unfinished");
+
+    await choose(page, "Surround right");
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birds-and-bats");
+    await set.locator(".kept-set-regenerate").click();
+    await expect(set.locator(".kept-set-progress")).toContainText(/finding sounds with BirdBox|bat call detector|noise scan/);
+    await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 120_000 });
+    await expect.poll(() => savedRecord(page)).toBe(record);
+    expect(await savedSet(page)).toEqual(kept);
+  });
+
+  test("a model not on this device is named, and nothing is started", async ({ page }) => {
+    test.setTimeout(240_000);
+    const asked = await keepCombined(page);
+    await page.evaluate(async (name) => {
+      const root = await navigator.storage.getDirectory();
+      const models = await root.getDirectoryHandle("oversample-models");
+      await models.removeEntry(name);
+      (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.refresh();
+    }, "birdbox-just-bird-v2.1.0-demo-fp16.onnx");
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birds-and-bats");
+    await expect(set.locator(".kept-set-cannot")).toHaveText(
+      "Can't regenerate: the BirdBox model is not on this device. Download it in the Call detection tab.",
+    );
+    await expect(set.locator(".kept-set-regenerate")).toHaveCount(0);
+    const n = asked.length;
+    await page.waitForTimeout(500);
+    expect(asked.length).toBe(n);
+  });
+
+  test("Cancel stops a Regenerate partway and the set stays as it was", async ({ page }) => {
+    test.setTimeout(240_000);
+    const asked = await keepCombined(page, 1500);
+    await expect.poll(() => savedSet(page).then((s) => s.length)).toBeGreaterThan(0);
+    const kept = await savedSet(page);
+    const record = await savedRecord(page);
+    const before = await status(page);
+    const n = starts(asked);
+    await openTab(page, "Annotations");
+    const set = keptSet(page, "birds-and-bats");
+    await set.locator(".kept-set-regenerate").click();
+    const progress = set.locator(".kept-set-progress");
+    // Into BirdNET+ V3.0's step, after the detector and the noise scan.
+    await expect(progress).toContainText(/step \d of \d, BirdNET\+ V3\.0/, { timeout: 60_000 });
+    await page.locator(".right-sidebar").screenshot({ path: path.join(SHOTS, "birds-and-bats-progress.png") });
+    await expect.poll(() => starts(asked)).toBe(n + 1);
+    await progress.getByRole("button", { name: "Cancel" }).click();
+    await expect(progress).toHaveCount(0);
+    await expect(set.locator(".kept-set-regenerate")).toBeVisible();
+    await page.waitForTimeout(4000);
+    expect(await savedSet(page)).toEqual(kept);
+    expect(await savedRecord(page)).toBe(record);
+    await expect(page.getByText(/regenerated\./)).toHaveCount(0);
+    expect(await status(page)).toEqual(before);
+  });
+
+  test("a set kept by an earlier version names the settings it is missing", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await open(page, "bursts.wav", burstWav());
+    await openAnnotationFiles(page);
+    const MADE = "2026-12-10T01:02:03.000Z";
+    const hf = "https://huggingface.co/x";
+    const importBatm = async (text: string) => {
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.locator(".export-section-body button", { hasText: "Import .batm/.json" }).click(),
+      ]);
+      await chooser.setFiles({ name: "bursts.wav.batm", mimeType: "text/yaml", buffer: Buffer.from(text) });
+    };
+    const batm = (settings: string) =>
+      [
+        "version: 4",
+        "id: set",
+        "app_version: 0.5.511",
+        "file_identity:",
+        "  filename: bursts.wav",
+        "  file_size: 576044",
+        "annotations:",
+        "- id: a1",
+        "  type: Region",
+        "  time_start: 1.0",
+        "  time_end: 1.5",
+        "  label: Bat calls",
+        "  tags: [auto=birds-and-bats]",
+        `  created_at: ${MADE}`,
+        `  modified_at: ${MADE}`,
+        "generated:",
+        "- id: birds-and-bats",
+        `  made_at: ${MADE}`,
+        "  app_version: 0.5.511",
+        "  sample_rate_hz: 48000",
+        "  channels: [1]",
+        "  kept: {include_noise: false}",
+        `  settings: ${settings}`,
+        "",
+      ].join("\n");
+    await importBatm(batm(`{birdnet_v3: {method: birdnet-v3, model_urls: ['${hf}/v3.onnx'], step_s: 3.0}, bird_boxes: {model_urls: ['${hf}/jb.onnx']}}`));
+    const set = keptSet(page, "birds-and-bats");
+    await expect(set.locator(".kept-set-cannot")).toHaveText(
+      "Can't regenerate: settings missing (Noise scan, BirdNET+ V3.0 minimum confidence, Bird box settings). Analyse and Keep Birds and bats again in the Call detection tab to replace this set.",
+    );
+    await expect(set.locator(".kept-set-regenerate")).toHaveCount(0);
+  });
+});
+
+// ── The real BirdNET+ V3.0 model ────────────────────────────────────────
+
+/** The catalog's BirdNET+ V3.0 file (oversample-ipc/src/classifier/catalog.rs). */
+const V3_URL =
+  "https://huggingface.co/pengowray/birdnet-plus-v3.0-pruned/resolve/034628824d8f0762c2b37c14825654693f83dbde/birdnet-v3.0-global-12k-fp16-pruned.onnx";
+
+/** A recording with birds in it: 30 s of a Northern Screamer, 192 kHz stereo,
+ * from ../batchi-extras/no-bat-sounds, when it is there. */
+function birdFile(): string | null {
+  let dir = __dirname;
+  for (let i = 0; i < 8; i++) {
+    const p = path.join(dir, "batchi-extras", "no-bat-sounds", "sounds", "XC1078076 - Northern Screamer - Chauna chavaria.wav");
+    if (fs.existsSync(p)) return p;
+    dir = path.dirname(dir);
+  }
+  return null;
+}
+
+/** The regions of the saved annotation file of `name` tagged `auto=<id>`:
+ * label, start and end. */
+async function savedRegions(page: Page, name: string, id: string): Promise<string[]> {
+  const text = (await saved(page)).find((t) => t.includes(name)) ?? "";
+  const list = text.split("\ngenerated:")[0];
+  return list
+    .split(/\n- id: /)
+    .slice(1)
+    .filter((a) => a.includes(`auto=${id}`))
+    .map((a) => {
+      const v = (k: string) => a.match(new RegExp(`\\n {2}${k}: (.*)`))?.[1] ?? "";
+      return `${v("label")} ${v("time_start")}-${v("time_end")}`;
+    });
+}
+
+/** The resident memory of the test browser's largest renderer process, in
+ * MB: the page and its workers run in one. 0 where `ps` is missing. */
+function rendererMb(): number {
+  try {
+    const each = execSync("ps -eo rss,args", { encoding: "utf8" })
+      .split("\n")
+      .filter((l) => l.includes("--type=renderer") && l.includes("ms-playwright"))
+      .map((l) => Math.round(parseInt(l.trim(), 10) / 1024));
+    return Math.max(0, ...each);
+  } catch {
+    return 0;
+  }
+}
+
+/** Samples `rendererMb` every 100 ms until the function it returns is
+ * called, which gives the highest. */
+function peakMb(): () => number {
+  let peak = rendererMb();
+  const timer = setInterval(() => (peak = Math.max(peak, rendererMb())), 100);
+  return () => {
+    clearInterval(timer);
+    return peak;
+  };
+}
+
+/**
+ * BirdNET+ V3.0's real model, served from the file in BIRDNET_V3_MODEL (the
+ * catalog's file, whose SHA-256 the app checks). Every other request to
+ * another host is stopped and listed. Skipped without it.
+ */
+test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again", async ({ page, browser }) => {
+  const model = process.env.BIRDNET_V3_MODEL;
+  const audio = birdFile();
+  test.skip(!model || !fs.existsSync(model) || !audio, "BIRDNET_V3_MODEL not set, or the bird recording is not here");
+  test.setTimeout(900_000);
+  const bytes = fs.readFileSync(model!);
+  const wavBytes = fs.readFileSync(audio!);
+  const name = "screamer.wav";
+  const log = (what: string) => console.log(`[real model] ${what}`);
+  const stopped: string[] = [];
+  let modelRequests = 0;
+  const serve = async (p: Page) => {
+    await p.addInitScript(() => localStorage.setItem("oversample_bird_boxes", "false"));
+    await p.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => {
+      const url = r.request().url();
+      if (url === V3_URL) {
+        modelRequests++;
+        return r.fulfill({ body: bytes, headers: { "Access-Control-Allow-Origin": "*" }, contentType: "application/octet-stream" });
+      }
+      stopped.push(url);
+      return r.abort();
+    });
+    p.on("console", (m) => {
+      if (/birdnet worker|regenerat|classifier/i.test(m.text())) log(`console: ${m.text()}`);
+    });
+  };
+  const heap = (p: Page) =>
+    p.evaluate(() => {
+      const m = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+      return m ? Math.round(m.usedJSHeapSize / 1048576) : -1;
+    });
+  const memory = async (p: Page, when: string) => log(`memory ${when}: page's JS heap ${await heap(p)} MB, renderer ${rendererMb()} MB`);
+  const chosen = async (p: Page) => (await status(p)).results.filter((r) => r.chosen);
+  const complete = async (p: Page) => (await chosen(p)).map((r) => r.complete);
+
+  // 1. Download the model with the tab's button, run it and keep the results.
+  await serve(page);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, name, wavBytes);
+  await memory(page, "after opening the file");
+  await openTab(page, "Call detection");
+  await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
+  const download = page.locator(".detection-primary-btn");
+  await expect(download).toHaveText("Download model (72 MB)");
+  let t = Date.now();
+  await download.click();
+  await expect.poll(async () => (await status(page)).downloads.join(" "), { timeout: 120_000 }).toContain(`${V3_FILE}: Downloaded`);
+  log(`download and check: ${Date.now() - t} ms`);
+  t = Date.now();
+  let peak = peakMb();
+  if (await page.locator(".detection-primary-btn", { hasText: "Analyse" }).isVisible()) {
+    await page.locator(".detection-primary-btn", { hasText: "Analyse" }).click();
+  }
+  await expect.poll(() => complete(page), { timeout: 300_000 }).toEqual([true]);
+  log(`first run (model load and analyse): ${Date.now() - t} ms, highest renderer ${peak()} MB, ${JSON.stringify(await chosen(page))}`);
+  await memory(page, "after the tab's run");
+  await keepFromMenu(page);
+  await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+  await expect.poll(() => savedRegions(page, name, "birdnet-v3").then((r) => r.length)).toBeGreaterThan(0);
+  const kept = await savedRegions(page, name, "birdnet-v3");
+  log(`kept: ${kept.join(" | ")}`);
+
+  // 2. Regenerate gives the same species at the same times.
+  await openTab(page, "Annotations");
+  const set = keptSet(page, "birdnet-v3");
+  await expect(set.locator(".kept-set-regenerate")).toBeVisible();
+  t = Date.now();
+  peak = peakMb();
+  await set.locator(".kept-set-regenerate").click();
+  await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 300_000 });
+  log(`Regenerate: ${Date.now() - t} ms, highest renderer ${peak()} MB`);
+  await memory(page, "after Regenerate");
+  await expect.poll(() => savedRegions(page, name, "birdnet-v3")).toEqual(kept);
+
+  // 3. A Regenerate and the tab's own run at the same time.
+  t = Date.now();
+  peak = peakMb();
+  await set.locator(".kept-set-regenerate").click();
+  await expect(set.locator(".kept-set-progress")).toBeVisible();
+  await openTab(page, "Call detection");
+  await page.locator(".cd-again-btn").click();
+  await expect.poll(async () => (await status(page)).run).toContain("Running");
+  await memory(page, "with both running");
+  await expect.poll(() => complete(page), { timeout: 300_000 }).toEqual([true]);
+  log(`tab's run beside a Regenerate: ${Date.now() - t} ms`);
+  await openTab(page, "Annotations");
+  await expect(set.locator(".kept-set-progress")).toHaveCount(0, { timeout: 300_000 });
+  log(`both done: ${Date.now() - t} ms, highest renderer ${peak()} MB`);
+  await memory(page, "after both");
+  await expect.poll(() => savedRegions(page, name, "birdnet-v3")).toEqual(kept);
+
+  // 5. Cancel a Regenerate partway.
+  await set.locator(".kept-set-regenerate").click();
+  const progress = set.locator(".kept-set-progress");
+  await expect(progress).toContainText(/Regenerating… [1-9]\d?%/, { timeout: 120_000 });
+  log(`cancelled at: ${await progress.locator("span").textContent()}`);
+  await progress.getByRole("button", { name: "Cancel" }).click();
+  await expect(progress).toHaveCount(0);
+  await page.waitForTimeout(3000);
+  expect(await savedRegions(page, name, "birdnet-v3")).toEqual(kept);
+  await expect(set.locator(".kept-set-regenerate")).toBeVisible();
+
+  // The tab's own run stopped partway.
+  await openTab(page, "Call detection");
+  await page.locator(".cd-again-btn").click();
+  const busy = page.locator(".detection-busy-row");
+  await expect(busy).toContainText(/Analysing/, { timeout: 120_000 });
+  await busy.getByRole("button", { name: "Stop" }).click();
+  await expect(busy).toHaveCount(0);
+  expect((await status(page)).run).toBe("Idle");
+
+  // The .batm for step 4.
+  await openAnnotationFiles(page);
+  const [exported] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(".export-section-body button", { hasText: "Export .batm" }).click(),
+  ]);
+  const batm = fs.readFileSync((await exported.path())!, "utf8");
+  expect(modelRequests).toBe(1);
+
+  // 4. A fresh page, where the model was never downloaded: the set says so, and nothing is fetched.
+  const fresh = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  await serve(fresh);
+  await fresh.goto("/");
+  await expect(fresh.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(fresh, name, wavBytes);
+  await openAnnotationFiles(fresh);
+  const [chooser] = await Promise.all([
+    fresh.waitForEvent("filechooser"),
+    fresh.locator(".export-section-body button", { hasText: "Import .batm/.json" }).click(),
+  ]);
+  await chooser.setFiles({ name: `${name}.batm`, mimeType: "text/yaml", buffer: Buffer.from(batm) });
+  const freshSet = keptSet(fresh, "birdnet-v3");
+  await expect(freshSet.locator(".kept-set-cannot")).toHaveText(
+    "Can't regenerate: the BirdNET+ V3.0 model is not on this device. Download it in the Call detection tab.",
+  );
+  await expect(freshSet.locator(".kept-set-regenerate")).toHaveCount(0);
+  await fresh.waitForTimeout(1000);
+  expect(modelRequests).toBe(1);
+  await fresh.context().close();
+  log(`requests stopped: ${JSON.stringify(stopped)}`);
+  // No other model file or labels were asked for.
+  expect(stopped.filter((u) => /huggingface|githubusercontent|zenodo/.test(u))).toEqual([]);
 });

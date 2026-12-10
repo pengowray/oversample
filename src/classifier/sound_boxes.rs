@@ -62,35 +62,95 @@ fn stretches(state: AppState, file: u64) -> Vec<Stretch> {
         let Some(run) = m.get(&run_key).filter(|r| r.complete) else {
             return Vec::new();
         };
-        let is_bird = boxes::bird_test(&run.labels);
-        let mut out = Vec::new();
-        for s in summary::spans(run, min, true) {
-            let Some(l) = run.labels.get(s.class as usize) else {
-                continue;
-            };
-            if is_bird(s.class) {
-                continue;
-            }
-            let label = format!("{} {:.2}", super::strips::display_name(l), s.best);
-            let class = if l.is_sound {
-                BoxClass::Noise
-            } else {
-                BoxClass::Animal
-            };
-            let mut t = s.start_s;
-            while t < s.end_s - 1e-6 {
-                let end = (t + PIECE_S).min(s.end_s);
-                out.push(Stretch {
-                    key: (run_key.0, s.class, t.to_bits(), end.to_bits()),
-                    start_s: t,
-                    end_s: end,
-                    label: label.clone(),
-                    class,
-                });
-                t = end;
-            }
+        stretches_of(run, min, run_key.0)
+    })
+}
+
+/// The stretches BirdNET+ V3.0's run `run` (of `channels`) named, from a
+/// score of `min`, with a class that is not a bird, split into pieces of at
+/// most [`PIECE_S`].
+fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels) -> Vec<Stretch> {
+    let is_bird = boxes::bird_test(&run.labels);
+    let mut out = Vec::new();
+    for s in summary::spans(run, min, true) {
+        let Some(l) = run.labels.get(s.class as usize) else {
+            continue;
+        };
+        if is_bird(s.class) {
+            continue;
         }
-        out
+        let label = format!("{} {:.2}", super::strips::display_name(l), s.best);
+        let class = if l.is_sound {
+            BoxClass::Noise
+        } else {
+            BoxClass::Animal
+        };
+        let mut t = s.start_s;
+        while t < s.end_s - 1e-6 {
+            let end = (t + PIECE_S).min(s.end_s);
+            out.push(Stretch {
+                key: (channels, s.class, t.to_bits(), end.to_bits()),
+                start_s: t,
+                end_s: end,
+                label: label.clone(),
+                class,
+            });
+            t = end;
+        }
+    }
+    out
+}
+
+/// The sound boxes of BirdNET+ V3.0's finished run `run` of `channels` of
+/// `source` (at sample rate `rate`), from a score of `min`, measured one
+/// stretch at a time with the page drawing in between. `progress` gets the
+/// part done, 0 to 1. `None` once `alive` is false. Nothing is kept for the
+/// Call detection tab.
+pub async fn boxes_of_run(
+    source: &dyn oversample_core::audio::source::AudioSource,
+    channels: MeasuredChannels,
+    rate: u32,
+    run: &super::ClassifierRun,
+    min: f32,
+    progress: impl Fn(f64),
+    alive: impl Fn() -> bool,
+) -> Option<Vec<LabelledBox>> {
+    let todo = stretches_of(run, min, channels);
+    let n = todo.len().max(1) as f64;
+    let mut out = Vec::new();
+    for (i, s) in todo.iter().enumerate() {
+        crate::web_util::yield_now().await;
+        if !alive() {
+            return None;
+        }
+        if let Some(b) = measure_one(source, channels, rate, s).await {
+            out.push(b);
+        }
+        progress((i + 1) as f64 / n);
+    }
+    alive().then_some(out)
+}
+
+/// The box of stretch `s` of `channels`: the most prominent sound in it.
+async fn measure_one(
+    source: &dyn oversample_core::audio::source::AudioSource,
+    channels: MeasuredChannels,
+    rate: u32,
+    s: &Stretch,
+) -> Option<LabelledBox> {
+    let band = super::quiet::model_band(Method::BirdNetV3);
+    let at = (s.start_s * rate as f64).round() as u64;
+    let len = ((s.end_s - s.start_s) * rate as f64).round() as usize;
+    let read =
+        crate::audio::streaming_source::read_region_ready(source, channels.view, at, len).await;
+    let b = read.and_then(|samples| oversample_core::dsp::sound_box::estimate(&samples, rate, band))?;
+    Some(LabelledBox {
+        t0: s.start_s + b.start_s,
+        t1: s.start_s + b.end_s,
+        f0: b.lo_hz as f64,
+        f1: b.hi_hz as f64,
+        label: s.label.clone(),
+        class: s.class,
     })
 }
 
@@ -106,6 +166,17 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
         want.iter()
             .filter_map(|s| f.get(&s.key).cloned().flatten())
             .collect()
+    })
+}
+
+/// True when every stretch of file `file` has been measured (with a box or
+/// none). Reactive.
+pub fn all_measured(state: AppState, file: u64) -> bool {
+    version().track();
+    let want = stretches(state, file);
+    FOUND.with(|f| {
+        let f = f.borrow();
+        want.iter().all(|s| f.contains_key(&s.key))
     })
 }
 
@@ -160,7 +231,6 @@ fn measure(state: AppState, channels: MeasuredChannels, todo: Vec<Stretch>) {
     let Some((source, rate)) = found else {
         return;
     };
-    let band = super::quiet::model_band(Method::BirdNetV3);
     BUSY.with(|b| b.set(true));
     spawn_local(async move {
         for s in todo {
@@ -168,26 +238,7 @@ fn measure(state: AppState, channels: MeasuredChannels, todo: Vec<Stretch>) {
             if !is_current(state, channels) {
                 break;
             }
-            let at = (s.start_s * rate as f64).round() as u64;
-            let len = ((s.end_s - s.start_s) * rate as f64).round() as usize;
-            let read = crate::audio::streaming_source::read_region_ready(
-                &*source,
-                channels.view,
-                at,
-                len,
-            )
-            .await;
-            let b = read.and_then(|samples| {
-                oversample_core::dsp::sound_box::estimate(&samples, rate, band)
-            });
-            let labelled = b.map(|b| LabelledBox {
-                t0: s.start_s + b.start_s,
-                t1: s.start_s + b.end_s,
-                f0: b.lo_hz as f64,
-                f1: b.hi_hz as f64,
-                label: s.label.clone(),
-                class: s.class,
-            });
+            let labelled = measure_one(&*source, channels, rate, &s).await;
             FOUND.with(|f| f.borrow_mut().insert(s.key, labelled));
             version().update(|v| *v = v.wrapping_add(1));
         }

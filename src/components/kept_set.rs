@@ -104,8 +104,9 @@ fn differs_line(differences: &[(&'static str, String, String)]) -> Option<String
 /// The labels of the two Regenerate buttons of a detector set whose
 /// settings differ from the Call detection tab's: with this set's settings,
 /// and with the tab's. One differing setting is named by its two values
-/// ("Regenerate with 16 kHz", "Regenerate with 20 kHz"); more than one by
-/// where the settings come from.
+/// ("Regenerate with 16 kHz", "Regenerate with 20 kHz"); more than one
+/// gives "Regenerate as before" and "Regenerate with new settings" (the
+/// owner's wording, 2026-12-10).
 fn regenerate_labels(differences: &[(&'static str, String, String)]) -> (String, String) {
     match differences {
         [(_, old, now)] => (
@@ -113,8 +114,8 @@ fn regenerate_labels(differences: &[(&'static str, String, String)]) -> (String,
             format!("Regenerate with {now}"),
         ),
         _ => (
-            "Regenerate with saved settings".to_string(),
-            "Regenerate with tab settings".to_string(),
+            "Regenerate as before".to_string(),
+            "Regenerate with new settings".to_string(),
         ),
     }
 }
@@ -241,6 +242,11 @@ pub fn KeptSet(id: String) -> impl IntoView {
                 Maker::LowGain => {
                     return format!("Run the low-gain ADC scan again, and replace the {these}.")
                 }
+                Maker::BirdsAndBats => {
+                    return format!(
+                        "Run every step of Birds and bats again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."
+                    )
+                }
                 Maker::Classifier(m) => {
                     return format!(
                         "Run {} again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
@@ -361,7 +367,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
             if let Some(r) = running() {
                 return view! {
                     <div class="kept-set-progress">
-                        <span>{format!("Regenerating\u{2026} {:.0}%", r.done * 100.0)}</span>
+                        <span>{r.line()}</span>
                         <button class="psd-btn" on:click=move |_| regenerate::cancel()>"Cancel"</button>
                     </div>
                 }
@@ -531,8 +537,8 @@ mod tests {
             assert_eq!(
                 regenerate_labels(many),
                 (
-                    "Regenerate with saved settings".to_string(),
-                    "Regenerate with tab settings".to_string()
+                    "Regenerate as before".to_string(),
+                    "Regenerate with new settings".to_string()
                 )
             );
         }

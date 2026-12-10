@@ -1,22 +1,23 @@
 //! Regenerate: run a kept set's program again with the settings and
 //! channels in its record, and keep the result in place of the set. Built
-//! for the in-built call detector, the low-gain ADC scan and the four
-//! classifiers. The Call detection tab's own settings and results stay as
-//! they are.
+//! for the in-built call detector, the low-gain ADC scan, the four
+//! classifiers and Birds and bats. The Call detection tab's own settings
+//! and results stay as they are.
 //!
 //! A classifier runs apart from the tab's runs ([`crate::classifier::apart`]):
 //! a worker of its own, its results returned instead of stored. It never
 //! downloads a model.
 //!
-//! Birds and bats is not regenerated: the boxes it keeps
-//! (`classifier::combined::found_boxes`) are read from the tab's own results
-//! (the detector's calls and trains, BirdNET+ V3.0's bird boxes and
-//! results, BattyBirdNET's results, the noise scan and the sound boxes),
-//! and its stages are started by the tab's Analyse.
+//! Birds and bats runs each stage its record has in turn (the detector, the
+//! noise scan, the low-gain ADC scan, BirdNET+ V3.0 with its bird boxes, the
+//! sound boxes, BattyBirdNET), apart from the tab's results, and makes the
+//! boxes from them as the tab does (`classifier::combined::found_boxes_of`).
+//! The low-gain ADC scan's results are the app's shared ones: they cover
+//! every channel and have no settings.
 
 use super::current::keep_low_gain_of;
 use super::current::{classifier_annotations, classifier_settings, tagged};
-use super::makers::{self, call_parts, classifier_parts, maker_of, Maker};
+use super::makers::{self, call_parts, classifier_parts, maker_of, CombinedProblem, Maker};
 use super::record::{to_file_value, KeptRecord};
 use super::{keep, Kept};
 use crate::annotations::{now_iso8601, AnnotationId};
@@ -38,9 +39,36 @@ pub struct Running {
     pub file: u64,
     /// The `auto` value of the set being regenerated.
     pub id: String,
-    /// The part done, 0 to 1.
+    /// The part done, 0 to 1: of the step under way when there are steps.
     pub done: f64,
+    /// For Birds and bats: the step under way (from 0), the number of
+    /// steps, and the step's name.
+    pub stage: Option<(usize, usize, &'static str)>,
     generation: u32,
+}
+
+impl Running {
+    /// The progress line: "Regenerating… 45%", or for Birds and bats
+    /// "Regenerating step 2 of 4, BirdNET+ V3.0: 45%".
+    pub fn line(&self) -> String {
+        let pct = (self.done * 100.0).floor();
+        match self.stage {
+            Some((i, n, name)) => format!("Regenerating step {} of {n}, {name}: {pct:.0}%", i + 1),
+            None => format!("Regenerating\u{2026} {pct:.0}%"),
+        }
+    }
+}
+
+/// Start step `i` of `n`, named `name`, of the Regenerate `generation`.
+fn set_stage(generation: u32, i: usize, n: usize, name: &'static str) {
+    RUNNING.with(|r| {
+        r.update(|r| {
+            if let Some(r) = r.as_mut().filter(|r| r.generation == generation) {
+                r.stage = Some((i, n, name));
+                r.done = 0.0;
+            }
+        })
+    });
 }
 
 thread_local! {
@@ -84,23 +112,45 @@ fn finish(generation: u32) {
 pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(), Option<String>> {
     let maker = maker_of(&record.id);
     let classifier = matches!(maker, Maker::Classifier(_));
-    if !matches!(maker, Maker::Calls | Maker::LowGain) && !classifier {
+    let combined = maker == Maker::BirdsAndBats;
+    if !matches!(maker, Maker::Calls | Maker::LowGain) && !classifier && !combined {
         return Err(None);
     }
+    let cannot = |why: String| Err(Some(format!("Can't regenerate: {why}")));
+    let plan = if combined {
+        match makers::combined_parts(record) {
+            Ok(p) => Some(p),
+            Err(CombinedProblem::Unreadable) => return cannot(unreadable(record)),
+            Err(CombinedProblem::Missing(missing)) => {
+                return cannot(format!(
+                    "settings missing ({}). Analyse and Keep Birds and bats again in the Call detection tab to replace this set.",
+                    missing.join(", ")
+                ))
+            }
+            Err(CombinedProblem::Unfinished) => {
+                return cannot(
+                    "kept before Birds and bats had finished, so Regenerate would not give the same set.".to_string(),
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let needs_low_gain =
+        maker == Maker::LowGain || plan.as_ref().is_some_and(|p| p.noise.low_gain);
     let facts = state.library.files().with(|files| {
         files.iter().find(|f| f.id == file).map(|f| {
             (
                 f.audio.sample_rate,
                 f.audio.channels,
                 f.audio.source.channel_layout(),
-                maker != Maker::LowGain || low_gain_scan::applies(f),
+                !needs_low_gain || low_gain_scan::applies(f),
             )
         })
     });
     let Some((rate, count, layout, applies)) = facts else {
         return Err(None);
     };
-    let cannot = |why: String| Err(Some(format!("Can't regenerate: {why}")));
     if (maker == Maker::Calls && call_parts(record).is_none())
         || (classifier && classifier_parts(record).is_none())
     {
@@ -110,7 +160,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
         return cannot("this recording is not a 32-bit float file".to_string());
     }
     // Made from the recording's channels at a rate it no longer has.
-    let from_channels = maker == Maker::Calls || classifier;
+    let from_channels = maker == Maker::Calls || classifier || combined;
     match record.sample_rate_hz {
         Some(made) if from_channels && made != rate => {
             return cannot(format!(
@@ -142,8 +192,25 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
             });
         }
     }
+    // Each model the set needs, with the name the line gives it.
+    let mut models: Vec<(&'static str, Vec<&'static classifier::catalog::ModelFile>)> = Vec::new();
     if let Some((choice, _, _)) = classifier_parts(record) {
-        let files = choice.files();
+        models.push((choice.method().info().name, choice.files()));
+    }
+    if let Some(p) = &plan {
+        if p.birdnet_v3.is_some() {
+            let v3 = classifier::ModelChoice::BirdNetV3;
+            models.push((v3.method().info().name, v3.files()));
+        }
+        if p.bird_boxes.is_some() {
+            models.push(("BirdBox", vec![&classifier::catalog::JUST_BIRD]));
+        }
+        if let Some((scope, _, _)) = p.battybirdnet {
+            let bats = classifier::ModelChoice::Bats(scope);
+            models.push((bats.method().info().name, bats.files()));
+        }
+    }
+    for (name, files) in models {
         let status: Vec<DownloadStatus> = state.classifier.downloads().with(|m| {
             files
                 .iter()
@@ -157,8 +224,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
         }
         if status.iter().any(|s| *s != DownloadStatus::Downloaded) {
             return cannot(format!(
-                "the {} model is not on this device. Download it in the Call detection tab.",
-                choice.method().info().name
+                "the {name} model is not on this device. Download it in the Call detection tab."
             ));
         }
     }
@@ -180,23 +246,39 @@ fn refresh_downloads_once(state: AppState) {
 /// an earlier version of the detector, or with another version of the
 /// classifier's model than the one Regenerate uses.
 pub fn may_differ(record: &KeptRecord) -> Option<String> {
+    let older = |detector: &str| {
+        format!("Made with detector {detector}. Regenerate uses {DETECTOR_ID}, so the results may differ.")
+    };
     if makers::older_detector(&record.id) {
-        return Some(format!(
-            "Made with detector {}. Regenerate uses {}, so the results may differ.",
-            record.id, DETECTOR_ID
-        ));
+        return Some(older(&record.id));
+    }
+    let other_model = |choice: classifier::ModelChoice, s: &makers::ClassifierSettings| {
+        let (backbone, head) = classifier::model_files(choice);
+        let now: Vec<&str> = std::iter::once(backbone.url)
+            .chain(head.map(|h| h.url))
+            .collect();
+        (s.model_urls.iter().map(String::as_str).collect::<Vec<_>>() != now).then(|| {
+            format!(
+                "Made with a different {} model file than this version of Oversample uses. Regenerate may give different results.",
+                choice.method().info().name
+            )
+        })
+    };
+    if let Ok(plan) = makers::combined_parts(record) {
+        let s: makers::CombinedSettings = makers::read(&record.settings)?;
+        if let Some(d) = s.detector.filter(|d| d != DETECTOR_ID) {
+            return Some(older(&d));
+        }
+        return plan
+            .birdnet_v3
+            .and_then(|(s, _)| other_model(classifier::ModelChoice::BirdNetV3, &s))
+            .or_else(|| {
+                plan.battybirdnet
+                    .and_then(|(scope, s, _)| other_model(classifier::ModelChoice::Bats(scope), &s))
+            });
     }
     let (choice, s, _) = classifier_parts(record)?;
-    let (backbone, head) = classifier::model_files(choice);
-    let now: Vec<&str> = std::iter::once(backbone.url)
-        .chain(head.map(|h| h.url))
-        .collect();
-    (s.model_urls.iter().map(String::as_str).collect::<Vec<_>>() != now).then(|| {
-        format!(
-            "Made with a different {} model file than this version of Oversample uses. Regenerate may give different results.",
-            choice.method().info().name
-        )
-    })
+    other_model(choice, &s)
 }
 
 /// The reason for settings this version cannot read.
@@ -268,6 +350,7 @@ pub fn regenerate(state: AppState, id: String, using: Using) {
             file,
             id: id.clone(),
             done: 0.0,
+            stage: None,
             generation,
         }))
     });
@@ -285,6 +368,15 @@ pub fn regenerate(state: AppState, id: String, using: Using) {
         }),
         Maker::Classifier(_) => spawn_local(async move {
             let kept = regenerate_classifier(state, file, &record, generation, alive).await;
+            if alive() {
+                if let Some(kept) = kept {
+                    toast(state, kept, previous);
+                }
+            }
+            finish(generation);
+        }),
+        Maker::BirdsAndBats => spawn_local(async move {
+            let kept = regenerate_combined(state, file, &record, generation, alive).await;
             if alive() {
                 if let Some(kept) = kept {
                     toast(state, kept, previous);
@@ -442,6 +534,21 @@ async fn regenerate_low_gain(
             .find(|f| f.id == file)
             .map(|f| f.audio.sample_rate)
     })?;
+    let each = low_gain_result(state, file, rate, generation, alive).await?;
+    Some(keep_low_gain_of(state, file, &each, rate))
+}
+
+/// The low-gain scan's result for file `file` at sample rate `rate`, from
+/// the scan the app shares (started if it has not run). `None` when
+/// stopped or when the scan does not apply. The caller stops asking for
+/// it (`low_gain_scan::stop_asking`).
+async fn low_gain_result(
+    state: AppState,
+    file: u64,
+    rate: u32,
+    generation: u32,
+    alive: impl Fn() -> bool,
+) -> Option<std::rc::Rc<Vec<low_gain_scan::LowGainChannel>>> {
     low_gain_scan::ensure_asked(state, file);
     let each = loop {
         if !alive() {
@@ -455,9 +562,227 @@ async fn regenerate_low_gain(
         }
         crate::web_util::sleep_ms(100).await;
     };
+    alive().then_some(each)
+}
+
+/// Regenerate a Birds and bats set: each stage its record has, run apart
+/// from the Call detection tab with the record's settings and channels, then
+/// the boxes made from them as the tab makes them
+/// (`classifier::combined::found_boxes_of`). `None` when stopped or failed
+/// (a failure is shown as a toast); `Some(None)` when it found nothing.
+async fn regenerate_combined(
+    state: AppState,
+    file: u64,
+    record: &KeptRecord,
+    generation: u32,
+    alive: impl Fn() -> bool + Copy,
+) -> Option<Option<Kept>> {
+    use crate::classifier::{boxes, noise_scan, sound_boxes, ModelChoice};
+    use makers::{BoxPer, BoxSettings, CombinedSettings};
+    let plan = makers::combined_parts(record).ok()?;
+    let read = record.channels_read()?;
+    let (source, rate, view, lossy, duration) = state.library.files().with_untracked(|files| {
+        files.iter().find(|f| f.id == file).and_then(|f| {
+            let layout = f.audio.source.channel_layout();
+            Some((
+                f.audio.source.clone(),
+                f.audio.sample_rate,
+                read.view(f.audio.channels, layout.as_ref())?,
+                f.audio.metadata.pcm_bits().is_none(),
+                f.audio.duration_secs,
+            ))
+        })
+    })?;
+    let channels = MeasuredChannels { file, view };
+
+    const DETECTOR: &str = "bat call detector";
+    const NOISE: &str = "noise scan";
+    const LOW_GAIN: &str = "low-gain ADC scan";
+    const SOUNDS: &str = "measuring non-bird sounds";
+    const BOXES: &str = "finding sounds with BirdBox";
+    let v3_name = ModelChoice::BirdNetV3.method().info().name;
+    let mut steps: Vec<&'static str> = Vec::new();
+    if plan.calls.is_some() {
+        steps.push(DETECTOR);
+    }
+    if plan.noise.finished {
+        steps.push(NOISE);
+    }
+    if plan.noise.low_gain {
+        steps.push(LOW_GAIN);
+    }
+    if plan.birdnet_v3.is_some() {
+        steps.push(v3_name);
+        steps.push(SOUNDS);
+    } else if plan.bird_boxes.is_some() {
+        // Just-Bird alone, as the tab runs it when it opens.
+        steps.push(BOXES);
+    }
+    if let Some((scope, _, _)) = plan.battybirdnet {
+        steps.push(ModelChoice::Bats(scope).method().info().name);
+    }
+    let n = steps.len();
+    let step_of = |name: &'static str| steps.iter().position(|s| *s == name).unwrap_or(0);
+    let start = |name: &'static str| set_stage(generation, step_of(name), n, name);
+    let progress = move |done: f64| set_done(generation, done);
+    // A classifier that could not run: the toast names the step.
+    let failed = |name: &'static str, e: String| {
+        if alive() {
+            state.show_info_toast(format!(
+                "Couldn't regenerate the Birds and bats set. Step {} of {n}, {name}: {e}. The set is unchanged.",
+                step_of(name) + 1
+            ));
+        }
+    };
+    crate::web_util::yield_now().await;
+
+    let mut settings = CombinedSettings {
+        noise_scan: Some(plan.noise),
+        ..Default::default()
+    };
+    let detector = match &plan.calls {
+        Some(params) => {
+            start(DETECTOR);
+            let result =
+                crate::call_scan::scan(&*source, view, rate, lossy, params, progress, alive)
+                    .await?;
+            let trains = group_trains(&result.calls, &params.trains);
+            settings.calls = Some(params.clone());
+            settings.detector = Some(DETECTOR_ID.to_string());
+            Some((result.calls, trains))
+        }
+        None => None,
+    };
+    let (noise, digital) = if plan.noise.finished {
+        start(NOISE);
+        noise_scan::scan_view(&*source, view, rate, progress, alive).await?
+    } else {
+        Default::default()
+    };
+    let mut noise_boxes = noise_scan::noise_boxes_of(&noise, &digital);
+    if plan.noise.low_gain {
+        start(LOW_GAIN);
+        let each = low_gain_result(state, file, rate, generation, alive).await;
+        low_gain_scan::stop_asking(file);
+        let Some(each) = each else {
+            failed(LOW_GAIN, "the scan did not start".to_string());
+            return None;
+        };
+        noise_boxes.extend(noise_scan::low_gain_boxes_of(&each, rate));
+    }
+    let modulated = noise_scan::modulated_of(&digital);
+
+    let mut bird_boxes = Vec::new();
+    let mut sounds = Vec::new();
+    if let Some((saved, min)) = &plan.birdnet_v3 {
+        start(v3_name);
+        let found = apart::run_with_boxes(
+            state,
+            channels,
+            ModelChoice::BirdNetV3,
+            saved.step_s,
+            plan.bird_boxes.is_some(),
+            progress,
+            alive,
+        )
+        .await;
+        let (run, box_run) = match found {
+            Ok(found) => found,
+            Err(Stopped::Superseded) => return None,
+            Err(Stopped::Failed(e)) => {
+                failed(v3_name, e.to_string());
+                return None;
+            }
+        };
+        if let (Some(b), Some((box_min, per))) = (&box_run, plan.bird_boxes) {
+            let merged = b.merged(box_min, boxes::phrase_gap(per == BoxPer::Call));
+            let samples = b.samples.unwrap_or((duration * boxes::RATE).round() as u64);
+            bird_boxes = boxes::name_boxes(&merged, Some(&run), samples);
+            settings.bird_boxes = Some(BoxSettings {
+                model_urls: vec![classifier::catalog::JUST_BIRD.url.to_string()],
+                min_confidence: Some(box_min),
+                one_box_per: Some(per),
+            });
+        }
+        start(SOUNDS);
+        sounds =
+            sound_boxes::boxes_of_run(&*source, channels, rate, &run, *min, progress, alive)
+                .await?;
+        let mut s = classifier_settings(&run);
+        s.min_confidence = Some(*min);
+        settings.birdnet_v3 = Some(s);
+    } else if let Some((box_min, per)) = plan.bird_boxes {
+        start(BOXES);
+        let b = match apart::find_boxes(state, channels, progress, alive).await {
+            Ok(b) => b,
+            Err(Stopped::Superseded) => return None,
+            Err(Stopped::Failed(e)) => {
+                failed(BOXES, e.to_string());
+                return None;
+            }
+        };
+        let merged = b.merged(box_min, boxes::phrase_gap(per == BoxPer::Call));
+        let samples = b.samples.unwrap_or((duration * boxes::RATE).round() as u64);
+        bird_boxes = boxes::name_boxes(&merged, None, samples);
+        settings.bird_boxes = Some(BoxSettings {
+            model_urls: vec![classifier::catalog::JUST_BIRD.url.to_string()],
+            min_confidence: Some(box_min),
+            one_box_per: Some(per),
+        });
+    }
+    let mut bats = None;
+    if let Some((scope, saved, min)) = &plan.battybirdnet {
+        let choice = ModelChoice::Bats(*scope);
+        let name = choice.method().info().name;
+        start(name);
+        let run = match apart::run(state, channels, choice, saved.step_s, progress, alive).await
+        {
+            Ok(run) => run,
+            Err(Stopped::Superseded) => return None,
+            Err(Stopped::Failed(e)) => {
+                failed(name, e.to_string());
+                return None;
+            }
+        };
+        let mut s = classifier_settings(&run);
+        s.min_confidence = Some(*min);
+        settings.battybirdnet = Some(s);
+        bats = Some((run, *min));
+    }
     if !alive() {
         return None;
     }
-    Some(keep_low_gain_of(state, file, &each, rate))
+
+    let found = classifier::combined::found_boxes_of(classifier::combined::FoundInputs {
+        bird_boxes: &bird_boxes,
+        detector: detector
+            .as_ref()
+            .map(|(calls, trains)| (calls.as_slice(), trains.as_slice())),
+        bats: bats.as_ref().map(|(run, min)| (run, *min)),
+        modulated: &modulated,
+        noise: &noise_boxes,
+        sounds: &sounds,
+    });
+    let boxes: Vec<_> = found
+        .into_iter()
+        .filter(|b| plan.keep.include_noise || b.class == crate::canvas::box_class::BoxClass::Animal)
+        .collect();
+    let now = now_iso8601();
+    let annotations = super::current::combined_annotations(&boxes, &now);
+    let new_record = KeptRecord::new(
+        makers::BIRDS_AND_BATS_ID,
+        &now,
+        rate,
+        &read,
+        to_file_value(&plan.keep),
+        to_file_value(&settings),
+    );
+    Some(keep(
+        state,
+        file,
+        annotations,
+        tagged(makers::BIRDS_AND_BATS_ID),
+        Some(new_record),
+    ))
 }
 

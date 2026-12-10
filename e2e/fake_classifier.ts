@@ -97,7 +97,7 @@ export type Hook = {
   annotations: () => string;
 };
 export type Result = { method: string; chosen: boolean; windows: number; complete: boolean; best: string | null };
-export type Status = { run: string; results: Result[]; downloads: string[] };
+export type Status = { run: string; results: Result[]; downloads: string[]; boxes?: { samples: number }[] };
 
 export const status = (page: Page): Promise<Status> =>
   page.evaluate(() =>
@@ -120,7 +120,21 @@ export const HEARS = {
   both: "Black-faced Warbler",
 };
 
-export type WorkerOptions = { analyse: boolean; waitMs: number; tones: number[]; classes: number };
+/** House Cricket: a BirdNET+ V3.0 class that is not a bird. */
+export const V3_CRICKET = 63;
+
+export type WorkerOptions = {
+  analyse: boolean;
+  waitMs: number;
+  tones: number[];
+  classes: number;
+  /** Answer the bird box passes (`boxes_only`): a box round each tone in
+   * each 3 s clip, one clip every 1.5 s, as BirdBox's Just-Bird sends them. */
+  boxes?: boolean;
+  /** The class BirdNET+ V3.0 gives every second window with a tone (3 to
+   * 6 s, 9 to 12 s and so on) in place of the tone's, at 0.9. */
+  extra?: number;
+};
 
 /**
  * Stands in for `birdnet-worker_loader.js`. With `analyse` false it never
@@ -128,7 +142,17 @@ export type WorkerOptions = { analyse: boolean; waitMs: number; tones: number[];
  * piece, after sending its windows.
  */
 export function fakeWorker(options: WorkerOptions) {
-  type Msg = { cmd: string; key?: string; run?: number; seq?: number; req?: number; source_rate?: number; offsets?: number[] };
+  type Msg = {
+    cmd: string;
+    key?: string;
+    run?: number;
+    seq?: number;
+    req?: number;
+    source_rate?: number;
+    offsets?: number[];
+    method?: string;
+    boxes_only?: boolean;
+  };
   const scope = globalThis as unknown as {
     onmessage: (e: { data: { msg: Msg; samples?: Float32Array } }) => void;
     postMessage: (m: unknown) => void;
@@ -153,28 +177,68 @@ export function fakeWorker(options: WorkerOptions) {
   let endToEnd = false;
   let index = 0;
   let held = new Float32Array(0);
+  let v3 = false;
+  // A bird box pass: the audio so far, and the clips sent.
+  let boxesOnly = false;
+  let heard: Float32Array[] = [];
+  let heardLen = 0;
+  let clips = 0;
   const post = (msg: unknown, embedding?: Float32Array) => scope.postMessage({ msg, embedding });
+  const sendClips = (r: number, all: boolean) => {
+    const audio = new Float32Array(heardLen);
+    let at = 0;
+    for (const h of heard) {
+      audio.set(h, at);
+      at += h.length;
+    }
+    for (; ; clips++) {
+      const start = Math.round(clips * 1.5 * rate);
+      const end = start + 3 * rate;
+      if (all ? start >= heardLen : end > heardLen) break;
+      const clip = audio.subarray(start, Math.min(end, heardLen));
+      const boxes = options.tones
+        .filter((hz) => level(clip, rate, hz) > 0.002)
+        .map((hz) => ({ clip_start: clips * 1.5, t0: clips * 1.5 + 0.5, t1: clips * 1.5 + 1, f0: hz - 300, f1: hz + 300, conf: 0.8 }));
+      post({ type: "Boxes", run: r, index: clips, boxes });
+    }
+  };
   scope.onmessage = ({ data: { msg, samples } }) => {
     if (msg.cmd === "Load") {
       post({ type: "Loaded", key: msg.key, ms: 1 });
     } else if (msg.cmd === "Start") {
-      log("start");
+      log(msg.boxes_only ? "boxes" : "start");
       run = msg.run!;
       rate = msg.source_rate!;
+      v3 = msg.method === "BirdNetV3";
       // Only the windows end to end are answered, not those between them.
       endToEnd = !msg.offsets?.some((o) => o > 0);
       index = 0;
       held = new Float32Array(0);
+      boxesOnly = !!msg.boxes_only;
+      heard = [];
+      heardLen = 0;
+      clips = 0;
     } else if (msg.cmd === "Chunk") {
       if (!options.analyse) return;
+      if (boxesOnly) {
+        if (options.boxes) {
+          heard.push(samples!.slice());
+          heardLen += samples!.length;
+          sendClips(msg.run!, false);
+        }
+        setTimeout(() => run === msg.run && post({ type: "ChunkDone", run: msg.run, seq: msg.seq }), options.waitMs);
+        return;
+      }
       const all = new Float32Array(held.length + samples!.length);
       all.set(held);
       all.set(samples!, held.length);
       const len = rate * 3;
       let at = 0;
       for (; endToEnd && at + len <= all.length; at += len) {
+        let found = top(all.subarray(at, at + len), rate);
+        if (v3 && options.extra !== undefined && found.length && index % 2 === 1) found = [{ class: options.extra, confidence: 0.9 }];
         post(
-          { type: "Window", run: msg.run, index, start_s: index * 3, end_s: index * 3 + 3, top: top(all.subarray(at, at + len), rate) },
+          { type: "Window", run: msg.run, index, start_s: index * 3, end_s: index * 3 + 3, top: found },
           new Float32Array(1280).fill(0.1),
         );
         index++;
@@ -182,6 +246,10 @@ export function fakeWorker(options: WorkerOptions) {
       held = all.slice(at);
       setTimeout(() => run === msg.run && post({ type: "ChunkDone", run: msg.run, seq: msg.seq }), options.waitMs);
     } else if (msg.cmd === "Finish") {
+      if (boxesOnly && options.boxes) {
+        sendClips(msg.run!, true);
+        post({ type: "BoxesDone", run: msg.run, windows: clips, samples: Math.round((heardLen * 32_000) / rate) });
+      }
       post({ type: "Done", run: msg.run, windows: index });
     } else if (msg.cmd === "Cancel") {
       log("cancel");
@@ -200,8 +268,20 @@ export function fakeWorker(options: WorkerOptions) {
 /** Open the file at path `file` with the stand-in worker and BirdNET+ V3.0 on this device.
  * Returns what the worker was asked to do, in order. */
 export async function openV3(page: Page, file: string, analyse: boolean, waitMs = 0): Promise<string[]> {
+  return openWithModels(page, file, { analyse, waitMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES }, [
+    { name: V3_FILE, bytes: V3_BYTES },
+  ]);
+}
+
+/** A model file stored on this device before the app opens: its name and
+ * size, with `text` at its start (the rest is newlines). */
+export type StoredFile = { name: string; bytes: number; text?: string };
+
+/** Open the file at path `file` with the stand-in worker set up by
+ * `options` and the model files `files` on this device. Returns what the
+ * worker was asked to do, in order. */
+export async function openWithModels(page: Page, file: string, options: WorkerOptions, files: StoredFile[]): Promise<string[]> {
   const asked: string[] = [];
-  const options: WorkerOptions = { analyse, waitMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES };
   await stayLocal(page);
   await page.route("**/birdnet-worker_loader.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: `(${fakeWorker.toString()})(${JSON.stringify(options)});` }),
@@ -213,16 +293,16 @@ export async function openV3(page: Page, file: string, analyse: boolean, waitMs 
   await page.addInitScript(() => localStorage.setItem("oversample_bird_boxes", "false"));
   await page.goto("/");
   // Only the size of a stored model is checked when it is read.
-  await page.evaluate(
-    async ([name, bytes]) => {
-      const root = await navigator.storage.getDirectory();
-      const models = await root.getDirectoryHandle("oversample-models", { create: true });
+  await page.evaluate(async (files) => {
+    const root = await navigator.storage.getDirectory();
+    const models = await root.getDirectoryHandle("oversample-models", { create: true });
+    for (const { name, bytes, text } of files) {
       const w = await (await models.getFileHandle(name, { create: true })).createWritable();
+      if (text) await w.write(text.padEnd(bytes, "\n"));
       await w.truncate(bytes);
       await w.close();
-    },
-    [V3_FILE, V3_BYTES] as const,
-  );
+    }
+  }, files);
   await page.goto("/");
   await openIn(page, file, null);
   return asked;

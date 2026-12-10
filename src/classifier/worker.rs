@@ -791,3 +791,19 @@ pub fn take_windows(lane: Lane) -> (Vec<Pending>, Vec<f32>) {
             .unwrap_or_default()
     })
 }
+
+/// The bird boxes `lane`'s box pass has sent since the last call, and the
+/// 32 kHz samples it covered once it is done. For [`Lane::Apart`], whose
+/// boxes never go into the store.
+pub fn take_boxes(lane: Lane) -> (Vec<RawBox>, Option<u64>) {
+    slot(lane).with(|c| {
+        c.borrow_mut()
+            .as_mut()
+            .and_then(|cl| cl.active.as_mut())
+            .map(|a| {
+                a.box_windows = 0;
+                (std::mem::take(&mut a.boxes), a.boxes_done.take())
+            })
+            .unwrap_or_default()
+    })
+}

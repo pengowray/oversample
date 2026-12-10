@@ -263,6 +263,44 @@ fn a_classifier_record_names_the_run_to_make_again() {
 }
 
 #[test]
+fn battybirdnet_rows_name_each_model_file_and_the_region_once() {
+    use crate::classifier::{catalog, BatRegion};
+    let rows = |r: &KeptRecord| -> Vec<(&'static str, String)> {
+        makers::all_rows(r).unwrap().into_iter().flat_map(|(_, rows)| rows).collect()
+    };
+    let head = catalog::bat_head(BatRegion::Uk);
+    let r = classifier_record(
+        "battybirdnet-UK",
+        &format!(
+            "{{method: battybirdnet, model_urls: ['{}', '{}'], step_s: 0.5625, region: UK}}",
+            catalog::BACKBONE.url,
+            head.url
+        ),
+        "{min_confidence: 0.25, merge_neighbours: true}",
+    );
+    let rows = rows(&r);
+    assert!(rows.contains(&("BirdNET V2.4 model", catalog::BACKBONE.id.to_string())));
+    assert!(rows.contains(&("Bat classifier", head.id.to_string())));
+    assert!(rows.contains(&("Region", "UK".to_string())), "{rows:?}");
+    assert!(makers::summary(&r).unwrap().ends_with("Region UK"));
+
+    let all = classifier_record(
+        "battybirdnet-all",
+        &format!(
+            "{{method: battybirdnet, model_urls: ['{}'], step_s: 0.5625, region: all}}",
+            catalog::BACKBONE.url
+        ),
+        "{min_confidence: 0.25}",
+    );
+    let all_rows = makers::all_rows(&all).unwrap();
+    let flat: Vec<_> = all_rows.into_iter().flat_map(|(_, rows)| rows).collect();
+    // One file: the row is just "Model".
+    assert!(flat.contains(&("Model", catalog::BACKBONE.id.to_string())));
+    assert!(flat.contains(&("Region", "All".to_string())));
+    assert!(makers::summary(&all).unwrap().ends_with(" \u{00B7} All regions"));
+}
+
+#[test]
 fn mark_birds_unlikely_here_is_written_only_when_on() {
     let on = makers::ClassifierKeep {
         min_confidence: 0.5,
@@ -449,4 +487,69 @@ fn an_import_brings_records_of_sets_that_have_none_here() {
         .add_missing(theirs.generated, &mine.annotations);
     assert_eq!(mine.generated.entries.len(), 1);
     assert_eq!(mine.generated.entries[0].made_at(), Some(T1));
+}
+
+#[test]
+fn a_birds_and_bats_record_names_each_stage_to_run_again() {
+    let settings = "detector: calls-4
+calls: {}
+noise_scan: {finished: true, low_gain: false}
+birdnet_v3: {method: birdnet-v3, model_urls: [v3.onnx], step_s: 3.0, min_confidence: 0.25}
+bird_boxes: {model_urls: [just-bird.onnx], min_confidence: 0.3, one_box_per: phrase}
+battybirdnet: {method: battybirdnet, model_urls: [a, b], step_s: 3.0, region: UK, min_confidence: 0.5}
+";
+    let r = classifier_record(makers::BIRDS_AND_BATS_ID, settings, "include_noise: true");
+    let plan = makers::combined_parts(&r).expect("a full record");
+    assert!(plan.calls.is_some());
+    assert_eq!(
+        plan.noise,
+        makers::NoiseScanKept {
+            finished: true,
+            low_gain: false
+        }
+    );
+    assert_eq!(plan.birdnet_v3.as_ref().map(|v| v.1), Some(0.25));
+    assert_eq!(plan.bird_boxes, Some((0.3, makers::BoxPer::Phrase)));
+    assert_eq!(plan.battybirdnet.as_ref().map(|b| b.2), Some(0.5));
+    assert!(plan.keep.include_noise);
+    // Shown in the Settings list.
+    let flat: Vec<(&str, String)> = makers::all_rows(&r)
+        .unwrap()
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .collect();
+    assert!(flat.contains(&("Detector", "calls-4".to_string())));
+    assert!(flat.contains(&("Minimum box confidence", "0.30".to_string())));
+    assert!(flat.contains(&("One box per", "Phrase".to_string())));
+}
+
+#[test]
+fn an_older_birds_and_bats_record_says_what_it_is_missing() {
+    // As v0.5.511 wrote it: no detector, noise scan, V3 minimum or box settings.
+    let settings = "calls: {}
+birdnet_v3: {method: birdnet-v3, model_urls: [v3.onnx], step_s: 3.0}
+bird_boxes: {model_urls: [just-bird.onnx]}
+";
+    let r = classifier_record(makers::BIRDS_AND_BATS_ID, settings, "include_noise: false");
+    assert_eq!(
+        makers::combined_parts(&r),
+        Err(makers::CombinedProblem::Missing(vec![
+            "Detector",
+            "Noise scan",
+            "BirdNET+ V3.0 minimum confidence",
+            "Bird box settings"
+        ]))
+    );
+    // It still loads and lists what it has.
+    assert!(makers::all_rows(&r).is_some());
+    // Kept while a stage was still running.
+    let r = classifier_record(
+        makers::BIRDS_AND_BATS_ID,
+        "noise_scan: {finished: false}\nunfinished: true\n",
+        "include_noise: false",
+    );
+    assert_eq!(
+        makers::combined_parts(&r),
+        Err(makers::CombinedProblem::Unfinished)
+    );
 }

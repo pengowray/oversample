@@ -138,32 +138,153 @@ pub struct ClassifierSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     /// Birds and bats only: BattyBirdNET's minimum confidence for naming
-    /// call trains.
+    /// call trains, and BirdNET+ V3.0's for the sounds that are not birds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_confidence: Option<f32>,
 }
 
-/// Bird boxes: the model that found them.
+/// Bird boxes: the model that found them, and the Call detection tab's
+/// settings that picked and merged them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoxSettings {
     pub model_urls: Vec<String>,
+    /// "Minimum box confidence".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_confidence: Option<f32>,
+    /// "One box per": call or phrase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_box_per: Option<BoxPer>,
 }
 
-/// What each stage of Birds and bats used. A stage that did not run on the
-/// recording is left out.
+/// One bird box per call or per phrase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxPer {
+    Call,
+    Phrase,
+}
+
+/// Which of the noise scan's results were in a Birds and bats set: each is
+/// there only once its scan has finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoiseScanKept {
+    /// Low rumble, handling noise, square waves and modulated signals.
+    pub finished: bool,
+    /// The low-gain ADC stretches of a 32-bit float file.
+    pub low_gain: bool,
+}
+
+/// What each stage of Birds and bats used. A stage whose results were not
+/// in the set (it does not run on the recording, or had not finished) is
+/// left out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CombinedSettings {
+    /// The in-built detector's version (`calls-4`), with `calls`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calls: Option<CallScanParams>,
+    /// Written by every version with Regenerate for Birds and bats.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise_scan: Option<NoiseScanKept>,
+    /// With `min_confidence`, the minimum confidence of the sounds that
+    /// are not birds (sound boxes).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub birdnet_v3: Option<ClassifierSettings>,
+    /// Written only when the boxes had been found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bird_boxes: Option<BoxSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battybirdnet: Option<ClassifierSettings>,
+    /// True when the set was kept before every stage had finished: a run
+    /// stopped or still going, or sounds not measured yet. Regenerate would
+    /// not give the same set, so it is not offered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
 }
+
+/// What Regenerate of a Birds and bats set runs: every stage its record
+/// has, with the settings recorded for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CombinedPlan {
+    pub calls: Option<CallScanParams>,
+    pub noise: NoiseScanKept,
+    /// BirdNET+ V3.0's settings, with its minimum confidence.
+    pub birdnet_v3: Option<(ClassifierSettings, f32)>,
+    /// Bird boxes' minimum box confidence and box size.
+    pub bird_boxes: Option<(f32, BoxPer)>,
+    /// BattyBirdNET's region, settings and minimum confidence.
+    pub battybirdnet: Option<(crate::classifier::BatScope, ClassifierSettings, f32)>,
+    pub keep: CombinedKeep,
+}
+
+/// Why a Birds and bats set's record can't be regenerated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CombinedProblem {
+    /// Not a Birds and bats record, or settings this version can't read.
+    Unreadable,
+    /// Settings the record does not have (sets kept before Birds and bats
+    /// had Regenerate), by the names the Settings list uses.
+    Missing(Vec<&'static str>),
+    /// Kept before every stage had finished ([`CombinedSettings::unfinished`]).
+    Unfinished,
+}
+
+/// What Regenerate of the Birds and bats set of `record` runs.
+pub fn combined_parts(record: &KeptRecord) -> Result<CombinedPlan, CombinedProblem> {
+    use CombinedProblem::*;
+    if maker_of(&record.id) != Maker::BirdsAndBats {
+        return Err(Unreadable);
+    }
+    let s: CombinedSettings = read(&record.settings).ok_or(Unreadable)?;
+    let keep: CombinedKeep = read(&record.kept).ok_or(Unreadable)?;
+    let mut missing = Vec::new();
+    if s.calls.is_some() && s.detector.is_none() {
+        missing.push("Detector");
+    }
+    if s.noise_scan.is_none() {
+        missing.push("Noise scan");
+    }
+    let v3_min = s.birdnet_v3.as_ref().map(|c| c.min_confidence);
+    if v3_min == Some(None) {
+        missing.push("BirdNET+ V3.0 minimum confidence");
+    }
+    let boxes = s
+        .bird_boxes
+        .as_ref()
+        .map(|b| b.min_confidence.zip(b.one_box_per));
+    if boxes == Some(None) {
+        missing.push("Bird box settings");
+    }
+    if !missing.is_empty() {
+        return Err(Missing(missing));
+    }
+    if s.unfinished {
+        return Err(Unfinished);
+    }
+    let battybirdnet = match &s.battybirdnet {
+        Some(b) => Some((
+            scope_of(b.region.as_deref().ok_or(Unreadable)?).ok_or(Unreadable)?,
+            b.clone(),
+            b.min_confidence.ok_or(Unreadable)?,
+        )),
+        None => None,
+    };
+    Ok(CombinedPlan {
+        calls: s.calls,
+        noise: s.noise_scan.unwrap_or_default(),
+        birdnet_v3: s
+            .birdnet_v3
+            .and_then(|c| c.min_confidence.map(|m| (c, m))),
+        bird_boxes: boxes.flatten(),
+        battybirdnet,
+        keep,
+    })
+}
+
 
 /// Birds and bats' Keep options.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,14 +463,39 @@ pub fn call_differences(
         .collect()
 }
 
+/// The file name at the end of a model's URL.
+fn file_name(url: &str) -> String {
+    url.rsplit('/').next().unwrap_or(url).to_string()
+}
+
+/// The label of the row of the model file `url` in a list of `count` model
+/// files: "Model" for a method's only file; for a method with two, what the
+/// file is. BattyBirdNET's are named as the Call detection tab names them
+/// ("Model on this device, … used by BirdNET and BattyBirdNET"; the credits'
+/// "BattyBirdNET bat classifiers").
+fn model_label(url: &str, count: usize) -> &'static str {
+    use crate::classifier::catalog::{self, FileKind};
+    if count < 2 {
+        return "Model";
+    }
+    let name = file_name(url);
+    match catalog::all_files().find(|f| f.id == name).map(|f| f.kind) {
+        Some(FileKind::Backbone) => "BirdNET V2.4 model",
+        Some(FileKind::BatHead(_)) => "Bat classifier",
+        Some(FileKind::PerchEmbedding) => "Embedding model",
+        Some(FileKind::PerchClassifier) => "Classifier",
+        _ => "Model",
+    }
+}
+
 fn classifier_rows(s: &ClassifierSettings) -> Vec<Row> {
     let mut rows = Vec::new();
     for url in &s.model_urls {
-        rows.push(("Model", url.rsplit('/').next().unwrap_or(url).to_string()));
+        rows.push((model_label(url, s.model_urls.len()), file_name(url)));
     }
     rows.push(("Step", with_unit(s.step_s, 4, "s")));
     if let Some(r) = &s.region {
-        rows.push(("Region", region_label(r)));
+        rows.push(("Region", region_value(r)));
     }
     if let Some(m) = s.min_confidence {
         rows.push(("Minimum confidence", format!("{m:.2}")));
@@ -368,8 +514,24 @@ pub fn scope_of(stem: &str) -> Option<BatScope> {
         .find(|s| s.stem() == stem)
 }
 
-fn region_label(stem: &str) -> String {
-    scope_of(stem).map_or_else(|| stem.to_string(), |s| s.label().to_string())
+/// A region as the value of the Settings list's "Region" row: "All" for
+/// all regions, else the region's name as the Call detection tab's Region
+/// list has it ("UK", "USA East").
+fn region_value(stem: &str) -> String {
+    match scope_of(stem) {
+        Some(BatScope::All) => "All".to_string(),
+        Some(s) => s.label().to_string(),
+        None => stem.to_string(),
+    }
+}
+
+/// A region on the summary line: "All regions" as the tab's Region list has
+/// it, or "Region UK".
+fn region_summary(stem: &str) -> String {
+    match scope_of(stem) {
+        Some(BatScope::All) => BatScope::All.label().to_string(),
+        _ => format!("Region {}", region_value(stem)),
+    }
 }
 
 /// A group of rows under a heading (`None`: no heading).
@@ -412,23 +574,49 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
             let s: CombinedSettings = read(&record.settings)?;
             let k: CombinedKeep = read(&record.kept).unwrap_or_default();
             if let Some(p) = &s.calls {
-                groups.push((Some("In-built bat call detection"), call_rows(p)));
+                let mut rows = call_rows(p);
+                if let Some(d) = &s.detector {
+                    rows.push(("Detector", d.clone()));
+                }
+                groups.push((Some("In-built bat call detection"), rows));
             }
             if let Some(c) = &s.birdnet_v3 {
                 groups.push((Some("BirdNET+ V3.0"), classifier_rows(c)));
             }
             if let Some(b) = &s.bird_boxes {
-                let rows = b
+                let mut rows: Vec<Row> = b
                     .model_urls
                     .iter()
-                    .map(|u| ("Model", u.rsplit('/').next().unwrap_or(u).to_string()))
+                    .map(|u| ("Model", file_name(u)))
                     .collect();
+                if let Some(m) = b.min_confidence {
+                    rows.push(("Minimum box confidence", format!("{m:.2}")));
+                }
+                if let Some(per) = b.one_box_per {
+                    rows.push((
+                        "One box per",
+                        match per {
+                            BoxPer::Call => "Call",
+                            BoxPer::Phrase => "Phrase",
+                        }
+                        .to_string(),
+                    ));
+                }
                 groups.push((Some("Bird boxes"), rows));
             }
             if let Some(c) = &s.battybirdnet {
                 groups.push((Some("BattyBirdNET"), classifier_rows(c)));
             }
-            groups.push((None, vec![("Include noise", on_off(k.include_noise))]));
+            let mut rows = Vec::new();
+            if let Some(n) = s.noise_scan {
+                let done = |d: bool| if d { "Done" } else { "Not done" }.to_string();
+                rows.push(("Noise scan", done(n.finished)));
+                if n.low_gain {
+                    rows.push(("Low-gain ADC scan", done(true)));
+                }
+            }
+            rows.push(("Include noise", on_off(k.include_noise)));
+            groups.push((None, rows));
         }
         Maker::LowGain => groups.push((None, Vec::new())),
         Maker::Other => return None,
@@ -462,7 +650,7 @@ pub fn summary(record: &KeptRecord) -> Option<String> {
             let mut v = vec![format!("Minimum confidence {:.2}", k.min_confidence)];
             v.push(format!("Step {}", with_unit(s.step_s, 4, "s")));
             if let Some(r) = &s.region {
-                v.push(format!("Region {}", region_label(r)));
+                v.push(region_summary(r));
             }
             v
         }
@@ -473,7 +661,7 @@ pub fn summary(record: &KeptRecord) -> Option<String> {
                 v.push(format!("Lowest bat frequency {}", khz(p.min_bat_hz.into())));
             }
             if let Some(r) = s.battybirdnet.as_ref().and_then(|b| b.region.as_ref()) {
-                v.push(format!("Region {}", region_label(r)));
+                v.push(region_summary(r));
             }
             let k: CombinedKeep = read(&record.kept).unwrap_or_default();
             v.push(format!(

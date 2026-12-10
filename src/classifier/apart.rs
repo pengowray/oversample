@@ -7,8 +7,10 @@
 //! instead of putting them in the store, so it neither cancels the tab's run
 //! nor is cancelled by it, and the tab's results stay as they are. It never
 //! downloads: a model not on this device stops it with
-//! [`ClassifierError::NotDownloaded`]. It finds no bird boxes.
+//! [`ClassifierError::NotDownloaded`]. With [`run_with_boxes`], BirdNET+
+//! V3.0 also finds the bird boxes, returned with the results.
 
+use super::boxes::BoxRun;
 pub use super::worker::Stopped;
 use super::worker::{self, Lane};
 use super::{
@@ -57,37 +59,31 @@ pub async fn run(
     progress: impl Fn(f64),
     alive: impl Fn() -> bool + Copy,
 ) -> Result<ClassifierRun, Stopped> {
+    run_with_boxes(state, channels, choice, step_secs, false, progress, alive)
+        .await
+        .map(|(run, _)| run)
+}
+
+/// [`run`], and for BirdNET+ V3.0 with `boxes`, the bird boxes too, as a
+/// BirdNET+ V3.0 Analyse with them finds them (`super::run_task`): Just-Bird
+/// over the whole recording first, then the windows, with the windows on
+/// the 1.5 s grid that name the boxes added.
+pub async fn run_with_boxes(
+    state: AppState,
+    channels: MeasuredChannels,
+    choice: ModelChoice,
+    step_secs: f64,
+    boxes: bool,
+    progress: impl Fn(f64),
+    alive: impl Fn() -> bool + Copy,
+) -> Result<(ClassifierRun, Option<BoxRun>), Stopped> {
+    let boxes = boxes && choice == ModelChoice::BirdNetV3;
     let method = choice.method();
-    let file = state.library.files().with_untracked(|files| {
-        files
-            .iter()
-            .find(|f| f.id == channels.file)
-            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
-    });
-    let (source, rate) = file.ok_or(ClassifierError::FileNotFound)?;
-    if let Some(min) = method.min_source_rate() {
-        if rate < min {
-            return Err(ClassifierError::SampleRateTooLow { rate, min }.into());
-        }
+    let mut needed = choice.files();
+    if boxes {
+        needed.push(&catalog::JUST_BIRD);
     }
-    for f in choice.files() {
-        if !store::is_downloaded(f).await {
-            return Err(ClassifierError::NotDownloaded {
-                file: f.id.to_string(),
-            }
-            .into());
-        }
-    }
-    if !alive() {
-        return Err(Stopped::Superseded);
-    }
-    let _stop = Stop(OWNER.with(|o| {
-        o.set(o.get().wrapping_add(1));
-        o.get()
-    }));
-    // A worker left by a run stopped before its guard dropped.
-    worker::terminate_in(Lane::Apart);
-    worker::ensure_started_in(Lane::Apart, state).await?;
+    let (source, rate, _stop) = prepare(state, channels, method, &needed, alive).await?;
     let (region, labels) = match choice {
         ModelChoice::BirdNet => {
             let labels = labels(state, &catalog::BIRDNET_LABELS).await?;
@@ -110,6 +106,9 @@ pub async fn run(
         ModelChoice::BirdNetV3 => {
             let labels = birdnet_v3_labels().await?;
             worker::ensure_model_in(Lane::Apart, &catalog::BIRDNET_V3).await?;
+            if boxes {
+                worker::ensure_model_in(Lane::Apart, &catalog::JUST_BIRD).await?;
+            }
             (None, labels)
         }
     };
@@ -120,19 +119,38 @@ pub async fn run(
     let step_secs = step_for(method, step_secs);
     let model_rate = method.model_rate() as f64;
     let window = method.window_samples() as u32;
-    let passes = oversample_ipc::classifier::refine_passes(
+    let mut passes = oversample_ipc::classifier::refine_passes(
         window,
         method.step_samples(step_secs).unwrap_or(window),
     );
+    // As `super::run_task`: the windows on the 1.5 s grid name the boxes, in
+    // a pass of their own when the step does not give them. The step the
+    // results report stays as it was.
+    let grid = (oversample_ipc::classifier::boxes::CLIP_HOP_S * model_rate) as u32;
+    let naming_pass = boxes && !passes.iter().any(|p| p.offsets.contains(&grid));
+    if naming_pass {
+        passes.insert(
+            1.min(passes.len()),
+            oversample_ipc::classifier::Pass {
+                offsets: vec![grid],
+                spacing: window,
+            },
+        );
+    }
+    let key = (channels, method);
+    // The box pass counts as one more pass for the progress.
+    let n = (passes.len() + usize::from(boxes)).max(1) as f64;
+    let found = if boxes {
+        Some(box_pass(&*source, channels, rate, |done| progress(done / n), alive).await?)
+    } else {
+        None
+    };
+    let first = usize::from(boxes);
     let mut run = ClassifierRun::empty(method, region, backbone, head, rate, labels, step_secs);
     let mut embeddings = Vec::new();
-    let key = (channels, method);
-    let n = passes.len().max(1) as f64;
     for (i, pass) in passes.iter().enumerate() {
-        let run_id = RUN_ID.with(|r| {
-            r.set(r.get().wrapping_add(1));
-            r.get()
-        });
+        let naming = naming_pass && i == 1;
+        let run_id = next_run_id();
         let piece_secs = WINDOWS_PER_PIECE * method.window_secs() / pass.offsets.len() as f64;
         let piece = ((piece_secs * rate as f64) as u64).max(4096);
         worker::start_in(
@@ -150,7 +168,7 @@ pub async fn run(
             channels.view,
             run_id,
             piece,
-            |done| progress((i as f64 + done) / n),
+            |done| progress(((first + i) as f64 + done) / n),
             alive,
         )
         .await?;
@@ -161,8 +179,112 @@ pub async fn run(
             run.insert_reading(&mut embeddings, start_s, end_s, top, e);
         }
         run.whole_file = true;
-        run.spacing_secs = pass.spacing as f64 / model_rate;
+        // The pass for the bird boxes does not change the spacing.
+        if !naming {
+            run.spacing_secs = pass.spacing as f64 / model_rate;
+        }
     }
     run.complete = true;
-    Ok(run)
+    Ok((run, found))
+}
+
+/// The bird boxes of `channels` from Just-Bird alone, as the Call detection
+/// tab finds them before an Analyse (`super::find_boxes`).
+pub async fn find_boxes(
+    state: AppState,
+    channels: MeasuredChannels,
+    progress: impl Fn(f64),
+    alive: impl Fn() -> bool + Copy,
+) -> Result<BoxRun, Stopped> {
+    let method = super::Method::BirdNetV3;
+    let (source, rate, _stop) =
+        prepare(state, channels, method, &[&catalog::JUST_BIRD], alive).await?;
+    worker::ensure_model_in(Lane::Apart, &catalog::JUST_BIRD).await?;
+    if !alive() {
+        return Err(Stopped::Superseded);
+    }
+    box_pass(&*source, channels, rate, progress, alive).await
+}
+
+/// The file of `channels` and its sample rate, once `needed` are all on
+/// this device, with the apart worker started. The worker stops when the
+/// guard returned is dropped.
+async fn prepare(
+    state: AppState,
+    channels: MeasuredChannels,
+    method: super::Method,
+    needed: &[&'static catalog::ModelFile],
+    alive: impl Fn() -> bool,
+) -> Result<(std::sync::Arc<dyn oversample_core::audio::source::AudioSource>, u32, Stop), Stopped> {
+    let file = state.library.files().with_untracked(|files| {
+        files
+            .iter()
+            .find(|f| f.id == channels.file)
+            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
+    });
+    let (source, rate) = file.ok_or(ClassifierError::FileNotFound)?;
+    if let Some(min) = method.min_source_rate() {
+        if rate < min {
+            return Err(ClassifierError::SampleRateTooLow { rate, min }.into());
+        }
+    }
+    for f in needed {
+        if !store::is_downloaded(f).await {
+            return Err(ClassifierError::NotDownloaded {
+                file: f.id.to_string(),
+            }
+            .into());
+        }
+    }
+    if !alive() {
+        return Err(Stopped::Superseded);
+    }
+    let stop = Stop(OWNER.with(|o| {
+        o.set(o.get().wrapping_add(1));
+        o.get()
+    }));
+    // A worker left by a run stopped before its guard dropped.
+    worker::terminate_in(Lane::Apart);
+    worker::ensure_started_in(Lane::Apart, state).await?;
+    Ok((source, rate, stop))
+}
+
+/// Just-Bird over the whole of `channels` of `source` (at sample rate
+/// `rate`), as the tab's box pass (`super::box_pass`). Just-Bird must be
+/// loaded in the apart worker.
+async fn box_pass(
+    source: &dyn oversample_core::audio::source::AudioSource,
+    channels: MeasuredChannels,
+    rate: u32,
+    progress: impl Fn(f64),
+    alive: impl Fn() -> bool + Copy,
+) -> Result<BoxRun, Stopped> {
+    let method = super::Method::BirdNetV3;
+    let run_id = next_run_id();
+    let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
+    let piece = ((piece_secs * rate as f64) as u64).max(4096);
+    worker::start_in(
+        Lane::Apart,
+        run_id,
+        (channels, method),
+        rate,
+        vec![0],
+        None,
+        worker::BoxPass::Only,
+    )?;
+    stream_in(Lane::Apart, source, channels.view, run_id, piece, progress, alive).await?;
+    // `BoxesDone` comes before the pass's `Done`, which `stream_in` waits for.
+    let (raw, samples) = worker::take_boxes(Lane::Apart);
+    let mut b = BoxRun::new(rate);
+    b.raw = raw;
+    b.samples = samples;
+    Ok(b)
+}
+
+/// The number of the apart worker's next pass.
+fn next_run_id() -> u32 {
+    RUN_ID.with(|r| {
+        r.set(r.get().wrapping_add(1));
+        r.get()
+    })
 }

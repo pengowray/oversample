@@ -123,8 +123,12 @@ pub fn low_gain_name(channel: u32, channels: u32) -> String {
 /// start and end in seconds and lowest and highest frequency in Hz.
 /// Reactive.
 pub fn modulated_bands(channels: MeasuredChannels, rate: u32) -> Vec<(f64, f64, f64, f64)> {
-    digital(channels, rate)
-        .unwrap_or_default()
+    modulated_of(&digital(channels, rate).unwrap_or_default())
+}
+
+/// The modulated carriers among `digital`, as [`modulated_bands`] gives them.
+pub fn modulated_of(digital: &[DigitalEvent]) -> Vec<(f64, f64, f64, f64)> {
+    digital
         .iter()
         .filter(|e| e.kind == DigitalKind::Modulated)
         .map(|e| (e.start_s, e.end_s, e.lo_hz as f64, e.hi_hz as f64))
@@ -226,6 +230,11 @@ pub fn noise_boxes(state: AppState) -> Vec<LabelledBox> {
     let read = measured(state, file);
     let noise = events(read, rate).unwrap_or_default();
     let digital = digital(read, rate).unwrap_or_default();
+    noise_boxes_of(&noise, &digital)
+}
+
+/// The boxes of noise events `noise` and digital signals `digital`.
+pub fn noise_boxes_of(noise: &[NoiseEvent], digital: &[DigitalEvent]) -> Vec<LabelledBox> {
     noise
         .iter()
         .map(|e| LabelledBox {
@@ -305,54 +314,68 @@ fn scan(state: AppState, channels: MeasuredChannels) {
     SCANNING.with(|s| s.borrow_mut().insert(channels));
     spawn_local(async move {
         crate::web_util::yield_now().await;
-        let mut scanner = NoiseScanner::new(rate);
-        let mut digital = DigitalScanner::new(rate);
-        let total = source.total_samples();
-        let mut at = 0u64;
-        let mut left = false;
-        while at < total {
-            let len = PIECE.min(total - at) as usize;
-            let read = crate::audio::streaming_source::read_region_ready(
-                &*source,
-                channels.view,
-                at,
-                len,
-            )
-            .await;
-            if !is_current(state, channels) {
-                left = true;
-                break;
-            }
-            match read {
-                None => {
-                    scanner.gap(len as u64);
-                    digital.gap(len as u64);
-                }
-                Some(samples) => {
-                    scanner.push(&samples);
-                    digital.push(&samples);
-                    if samples.len() < len {
-                        if source.length_is_estimated() {
-                            break;
-                        }
-                        let rest = (len - samples.len()) as u64;
-                        scanner.gap(rest);
-                        digital.gap(rest);
-                    }
-                }
-            }
-            at += len as u64;
-            crate::web_util::yield_now().await;
-        }
+        let found = scan_view(
+            &*source,
+            channels.view,
+            rate,
+            |_| {},
+            || is_current(state, channels),
+        )
+        .await;
         SCANNING.with(|s| s.borrow_mut().remove(&channels));
         // A file or channels left part-way are scanned again when they are
         // shown again.
-        if left {
+        let Some((events, digital)) = found else {
             return;
-        }
-        let events = scanner.finish();
-        let digital = digital.finish();
+        };
         FOUND.with(|f| f.borrow_mut().insert(channels, (rate, events, digital)));
         version().update(|v| *v = v.wrapping_add(1));
     });
+}
+
+/// Scan `view` of `source` (at sample rate `rate`) for noise events and
+/// digital signals, a piece at a time with the page drawing in between.
+/// `progress` gets the part done, 0 to 1. Returns `None` once `alive` is
+/// false.
+pub async fn scan_view(
+    source: &dyn oversample_core::audio::source::AudioSource,
+    view: crate::audio::source::ChannelView,
+    rate: u32,
+    progress: impl Fn(f64),
+    alive: impl Fn() -> bool,
+) -> Option<(Vec<NoiseEvent>, Vec<DigitalEvent>)> {
+    let mut scanner = NoiseScanner::new(rate);
+    let mut digital = DigitalScanner::new(rate);
+    let total = source.total_samples();
+    let mut at = 0u64;
+    while at < total {
+        let len = PIECE.min(total - at) as usize;
+        let read =
+            crate::audio::streaming_source::read_region_ready(source, view, at, len).await;
+        if !alive() {
+            return None;
+        }
+        match read {
+            None => {
+                scanner.gap(len as u64);
+                digital.gap(len as u64);
+            }
+            Some(samples) => {
+                scanner.push(&samples);
+                digital.push(&samples);
+                if samples.len() < len {
+                    if source.length_is_estimated() {
+                        break;
+                    }
+                    let rest = (len - samples.len()) as u64;
+                    scanner.gap(rest);
+                    digital.gap(rest);
+                }
+            }
+        }
+        at += len as u64;
+        progress(at as f64 / total.max(1) as f64);
+        crate::web_util::yield_now().await;
+    }
+    Some((scanner.finish(), digital.finish()))
 }

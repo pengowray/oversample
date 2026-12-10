@@ -82,7 +82,7 @@ pub fn card_first(confidence: f32) -> String {
 }
 
 /// The rate Just-Bird hears.
-const RATE: f64 = 32_000.0;
+pub const RATE: f64 = 32_000.0;
 /// Samples in one window at [`RATE`].
 const CLIP_SAMPLES: u64 = 96_000;
 const HOP_SAMPLES: u64 = 48_000;

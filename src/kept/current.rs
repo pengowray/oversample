@@ -3,7 +3,7 @@
 //! them.
 
 use super::makers::{
-    BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep, CombinedSettings,
+    BoxPer, BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep, CombinedSettings, NoiseScanKept,
     BIRDS_AND_BATS_ID, LOW_GAIN_ID,
 };
 use super::record::{to_file_value, ChannelsRead, KeptRecord};
@@ -254,7 +254,7 @@ pub fn combined_count(state: AppState) -> usize {
         .map_or(0, |f| combined_boxes(state, f).len())
 }
 
-fn combined_annotations(boxes: &[FoundBox], now: &str) -> Vec<Annotation> {
+pub(super) fn combined_annotations(boxes: &[FoundBox], now: &str) -> Vec<Annotation> {
     let tag = Tag::with_value(AUTO, BIRDS_AND_BATS_ID).to_stored();
     boxes
         .iter()
@@ -288,20 +288,49 @@ fn combined_settings(state: AppState, file: u64) -> CombinedSettings {
     let mut out = CombinedSettings::default();
     if classifier::combined::detector_runs(state, file) {
         out.calls = call_run(state).map(|(_, p)| p);
+        out.detector = out.calls.as_ref().map(|_| DETECTOR_ID.to_string());
     }
+    // As `noise_scan::boxes` reads them: the low-gain stretches only after
+    // the noise scan of the channels read.
+    let channels = crate::channel_choice::measured(state, file);
+    let rate = file_facts(state, file).map_or(0, |(r, _, _)| r);
+    let finished = classifier::noise_scan::events(channels, rate).is_some();
+    out.noise_scan = Some(NoiseScanKept {
+        finished,
+        low_gain: finished && crate::low_gain_scan::result(file, rate).is_some(),
+    });
+    // Results still coming in when the set was kept: Regenerate runs each
+    // stage to its end, so it would not give the same set.
+    let mut unfinished = state.call_detection.scanning().with(Option::is_some);
     for stage in classifier::combined::stages(state, file) {
         let method = stage.choice.method();
         let key = classifier::run_key(state, file, method);
-        let run = state
-            .classifier
-            .results()
-            .with(|m| m.get(&key).map(classifier_settings));
+        let (run, complete) = state.classifier.results().with(|m| {
+            let r = m.get(&key);
+            (r.map(classifier_settings), r.is_some_and(|r| r.complete))
+        });
+        unfinished |= run.is_some() && !complete;
         match stage.choice {
             ModelChoice::BirdNetV3 => {
-                out.birdnet_v3 = run;
-                if stage.boxes {
+                if run.is_some() {
+                    unfinished |= !classifier::sound_boxes::all_measured(state, file);
+                }
+                out.birdnet_v3 = run.map(|mut s| {
+                    s.min_confidence =
+                        Some(classifier::min_confidence(state, Method::BirdNetV3));
+                    s
+                });
+                if stage.boxes && classifier::boxes::found_for(state, file) {
+                    unfinished |= !classifier::boxes::complete_for(state, channels);
+                    let cd = state.call_detection;
                     out.bird_boxes = Some(BoxSettings {
                         model_urls: vec![classifier::catalog::JUST_BIRD.url.to_string()],
+                        min_confidence: Some(cd.box_min_confidence().get()),
+                        one_box_per: Some(if cd.box_calls().get() {
+                            BoxPer::Call
+                        } else {
+                            BoxPer::Phrase
+                        }),
                     });
                 }
             }
@@ -314,6 +343,7 @@ fn combined_settings(state: AppState, file: u64) -> CombinedSettings {
             _ => {}
         }
     }
+    out.unfinished = unfinished;
     out
 }
 
