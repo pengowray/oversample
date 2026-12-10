@@ -179,7 +179,18 @@ pub fn OverlaysButton() -> impl IntoView {
                 aria-haspopup="true"
                 aria-expanded=move || is_open.get().to_string()
                 aria-label="Overlays"
-                title="Show or hide overlays on the spectrogram"
+                title=move || {
+                    let title = "Show or hide overlays on the spectrogram";
+                    if no_file() {
+                        crate::components::off_reason::with_reason(
+                            title,
+                            crate::components::off_reason::NO_RECORDING,
+                        )
+                    } else {
+                        title.to_string()
+                    }
+                }
+                aria-disabled=move || no_file().then_some("true")
                 on:click=move |_| {
                     if !no_file() {
                         toggle_panel(&state, LayerPanel::Overlays);

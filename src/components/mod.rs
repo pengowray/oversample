@@ -45,6 +45,7 @@ pub mod fine_output;
 pub mod overflow_menu;
 pub mod overlay_row;
 pub mod item_play;
+pub mod off_reason;
 pub mod overview;
 pub mod pinch;
 pub mod play_controls;

@@ -5023,7 +5023,7 @@ a.open-link-btn {
 .mode-radio-btn:last-child {
     border-right: none;
 }
-.mode-radio-btn:hover:not(.selected) {
+.mode-radio-btn:hover:not(.selected):where(:not(.disabled)) {
     background: rgba(255, 255, 255, 0.04);
     color: #ddd;
 }
@@ -5031,7 +5031,7 @@ a.open-link-btn {
     background: rgba(26, 60, 40, 0.92);
     color: #8fc;
 }
-.mode-radio-btn.selected:hover {
+.mode-radio-btn.selected:hover:where(:not(.disabled)) {
     background: rgba(32, 72, 50, 0.95);
 }
 .mode-radio-btn.open {
@@ -5040,7 +5040,7 @@ a.open-link-btn {
 .mode-radio-btn.disabled {
     opacity: 0.35;
     cursor: default;
-    pointer-events: none;
+    /* Keeps the pointer for its tooltip: see .layer-btn.disabled. */
 }
 /* Inaudible-band warning — amber wavy underline on the 1:1 label when
    the active band sits entirely above human hearing (so playing in
@@ -5069,7 +5069,7 @@ a.open-link-btn {
     background: rgba(26, 60, 40, 0.45);
     color: #9d9;
 }
-.mode-radio-btn.multi-selected:not(.active-mode):hover {
+.mode-radio-btn.multi-selected:not(.active-mode):hover:where(:not(.disabled)) {
     background: rgba(32, 72, 50, 0.6);
 }
 
@@ -5563,10 +5563,13 @@ a.open-link-btn {
     z-index: 60;
     border-color: #4a8;
 }
-/* !important: the inline style sets pointer-events for the label-area rule. */
+/* Keeps the pointer for its tooltip: see .layer-btn.disabled. */
 .switch-btn.disabled {
     opacity: 0.35;
-    pointer-events: none !important;
+}
+.switch-btn.disabled .switch-btn-top,
+.switch-btn.disabled .switch-btn-value {
+    cursor: default;
 }
 .switch-btn-top,
 .switch-btn-value {
@@ -5593,7 +5596,7 @@ a.open-link-btn {
     letter-spacing: 0.3px;
     color: #bbb;
 }
-.switch-btn-top:hover {
+:where(.switch-btn:not(.disabled)) .switch-btn-top:hover {
     background: rgba(255, 255, 255, 0.05);
 }
 /* The Bat book control is 82 px (see bat_book_menu.rs): "Bat book" and its
@@ -5608,7 +5611,7 @@ a.open-link-btn {
     background: rgba(26, 60, 40, 0.92);
     color: #8fc;
 }
-.switch-btn.on .switch-btn-top:hover {
+.switch-btn.on:where(:not(.disabled)) .switch-btn-top:hover {
     background: rgba(32, 72, 50, 0.95);
 }
 .switch-btn-top.locked {
@@ -5628,7 +5631,7 @@ a.open-link-btn {
 .switch-btn.on .switch-btn-value {
     color: #ddd;
 }
-.switch-btn-value:hover,
+:where(.switch-btn:not(.disabled)) .switch-btn-value:hover,
 .switch-btn.open .switch-btn-value {
     background: rgba(255, 255, 255, 0.07);
     color: #eee;
@@ -5764,7 +5767,7 @@ a.open-link-btn {
     line-height: 1;
 }
 
-.layer-btn:hover {
+.layer-btn:hover:where(:not(.disabled)) {
     background: rgba(45, 45, 45, 0.95);
     border-color: rgba(130, 130, 130, 0.6);
     color: #eee;
@@ -5824,14 +5827,9 @@ a.open-link-btn {
 .layer-btn.disabled {
     opacity: 0.35;
     cursor: default;
-    pointer-events: none;
-}
-
-/* Play while listening live: looks off, but keeps hover so its tooltip
-   ("Can't play while listening...") shows. The click does nothing. */
-.layer-btn.off-live {
-    opacity: 0.35;
-    cursor: default;
+    /* Off controls keep the pointer so their tooltip, which says why they
+       are off, shows on hover. Their handlers refuse the press, and the
+       hover rules skip them (":where(:not(.disabled))" adds no specificity). */
 }
 
 /* Mobile: slightly larger record dot */
@@ -6963,7 +6961,7 @@ a.open-link-btn {
     white-space: nowrap;
 }
 
-.layer-panel-opt:hover {
+.layer-panel-opt:hover:where(:not(.disabled)) {
     background: #202020;
     color: #ddd;
 }
@@ -6976,7 +6974,7 @@ a.open-link-btn {
 .layer-panel-opt.disabled {
     opacity: 0.35;
     cursor: default;
-    pointer-events: none;
+    /* Keeps the pointer for its tooltip: see .layer-btn.disabled. */
 }
 
 /* Two-line band-preset entries: species/range on top, the metadata source
@@ -7200,7 +7198,7 @@ a.open-link-btn {
 .peak-src-btn:last-of-type {
     border-radius: 0 3px 3px 0;
 }
-.peak-src-btn:hover {
+.peak-src-btn:hover:where(:not(.disabled)) {
     background: #252525;
     color: #ddd;
 }
@@ -7222,7 +7220,7 @@ a.open-link-btn {
 .peak-src-btn.disabled {
     opacity: 0.35;
     cursor: default;
-    pointer-events: none;
+    /* Keeps the pointer for its tooltip: see .layer-btn.disabled. */
 }
 
 /* Boost slider label */
@@ -10883,7 +10881,7 @@ button.find-fav-toggle:hover {
     color: #aaa;
 }
 
-.layer-panel-opt.opt-toggle:hover {
+.layer-panel-opt.opt-toggle:hover:where(:not(.disabled)) {
     background: #303030;
 }
 
@@ -11187,14 +11185,14 @@ button.canvas-item-play {
 }
 
 button.canvas-overflow-btn:hover,
-button.canvas-item-play:hover:not(:disabled) {
+button.canvas-item-play:hover:not(.disabled) {
     color: #ddd;
     background: rgba(50, 50, 50, 0.9);
     border-color: rgba(255, 255, 255, 0.3);
 }
 
 /* Off while listening live (item_play.rs); the tooltip says why. */
-button.canvas-item-play:disabled {
+button.canvas-item-play.disabled {
     opacity: 0.35;
     cursor: default;
 }

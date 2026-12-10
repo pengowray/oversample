@@ -423,10 +423,11 @@ pub fn Spectrogram() -> impl IntoView {
     // The "Low-gain ADC" overlay: drawn whenever the low-gain scan has
     // finished for the current file, whichever method is picked.
     let low_gain_boxes = Memo::new(move |_| crate::classifier::noise_scan::low_gain_boxes(state));
-    // Where the playback mode's sound is heard, for the frequency labels:
-    // live audio while listening (no time expansion), else a recording.
-    let heard_map =
-        Memo::new(move |_| crate::heard_map::played_map(state, state.playback.mode().get()));
+    // Where what is heard puts each frequency, for the frequency labels: live
+    // audio while listening (no time expansion), a play button's own setting
+    // while its sound plays, else the app's mode.
+    let heard = Memo::new(move |_| crate::heard_map::heard_now(state));
+    // The app's HET, for the labels while the pointer is on its carrier rows.
     let het_after =
         Memo::new(move |_| crate::heard_map::played_scale_after(state, PlaybackMode::Heterodyne));
     Effect::new({
@@ -452,7 +453,7 @@ pub fn Spectrogram() -> impl IntoView {
             let het_comb_spacing = state.transform.het_comb_spacing().get();
             let ssb_bands = crate::components::mode_button::ssb_bands(state);
             let playback_mode = state.playback.mode().get();
-            let heard_map = heard_map.get();
+            let heard = heard.get();
             let het_after = het_after.get();
             let min_display_freq = state.view.min_display_freq().get();
             let max_display_freq = state.view.max_display_freq().get();
@@ -1210,20 +1211,32 @@ pub fn Spectrogram() -> impl IntoView {
 
             // Step 2: Draw overlays on top of the base spectrogram
             if base_drawn && !clean_view {
+                // The HET overlay and its handles: the app's HET settings.
                 let show_het = het_interacting || playback_mode == PlaybackMode::Heterodyne;
-                let shift_mode = if show_het {
-                    let after = het_after;
-                    match ssb_bands {
-                        Some(bands) => FreqShiftMode::HetComb { bands, after },
-                        None => FreqShiftMode::Heterodyne {
-                            carrier_hz: het_freq,
-                            after,
+                // The labels: what is heard, or the app's HET while its rows
+                // are under the pointer.
+                let app_het = |after| match ssb_bands {
+                    Some(bands) => FreqShiftMode::HetComb { bands, after },
+                    None => FreqShiftMode::Heterodyne {
+                        carrier_hz: het_freq,
+                        after,
+                    },
+                };
+                let shift_mode = if het_interacting {
+                    app_het(het_after)
+                } else if heard.mode == PlaybackMode::Heterodyne {
+                    match heard.het_carrier_hz {
+                        // A play button's own HET: one carrier, nothing added.
+                        Some(carrier_hz) => FreqShiftMode::Heterodyne {
+                            carrier_hz,
+                            after: heard.map.scale,
                         },
+                        None => app_het(heard.map.scale),
                     }
-                } else if heard_map.is_none() {
+                } else if heard.map.is_none() {
                     FreqShiftMode::None
                 } else {
-                    FreqShiftMode::All(heard_map)
+                    FreqShiftMode::All(heard.map)
                 };
 
                 let (adl2, adh2) = match (axis_drag_start, axis_drag_current) {

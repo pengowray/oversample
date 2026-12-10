@@ -407,9 +407,10 @@ impl Serialize for Annotation {
 }
 
 /// The playback mode, and its main setting, that an annotation's own play
-/// button uses. Saved as `play: {mode: heterodyne, freq_hz: 45000}`. The other
-/// settings of the mode (HET's low-pass, PS's output shift, the filters and
-/// gain) are the app's.
+/// button uses. Saved as `play: {mode: heterodyne, freq_hz: 45000}`. Nothing
+/// is added to the mode (no added pitch shift or time expansion, no PS
+/// offset), and HET plays one carrier. HET's low-pass, the filters and gain
+/// are the app's (`playback::apply_play_setting`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PlaySetting {

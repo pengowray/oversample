@@ -185,7 +185,14 @@ test.describe("Play button on selections and annotations", () => {
     expect(het.hetFreq).toBe(40_000);
     // The app's own mode is unchanged.
     expect((await snap(page)).playbackMode).toBe("Normal");
+    // The frequency readouts describe what plays: one carrier at 40 kHz.
+    type Heard = { isPlaying: boolean; heardMode: string; heardCarrierHz: number | null };
+    const heard = async () => (await snap(page)) as unknown as Heard;
+    expect(await heard()).toMatchObject({ isPlaying: true, heardMode: "Heterodyne", heardCarrierHz: 40_000 });
     await playButton(page).click();
+    // Stopped: the app's mode again.
+    await expect.poll(async () => (await heard()).heardMode).toBe("Normal");
+    expect((await heard()).heardCarrierHz).toBeNull();
 
     // Saved with the annotation.
     await expect

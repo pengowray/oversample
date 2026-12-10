@@ -288,7 +288,7 @@ test("a diagram drag ends when live listening stops", async ({ page }) => {
 test.describe("one sound at a time", () => {
   test("while listening, Play is off and Space stops listening", async ({ page }) => {
     await startListening(page);
-    await expect(page.locator(".play-main-btn")).toHaveClass(/\boff-live\b/);
+    await expect(page.locator(".play-main-btn")).toHaveClass(/\bdisabled\b/);
     await expect(page.locator(".play-main-btn")).toHaveAttribute("title", /Can't play while listening/);
     // The tooltip shows on hover only if the button still takes the pointer.
     expect(await page.locator(".play-main-btn").evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe("none");

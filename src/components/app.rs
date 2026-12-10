@@ -22,8 +22,7 @@ use crate::components::xc_browser::XcBrowser;
 use crate::components::zc_chart::ZcDotChart;
 use crate::state::store_fields::*;
 use crate::state::{
-    AppState, DisplayFilterMode, FileSettings, GainMode, MainView, MicStrategy, PlayStartMode,
-    PlaybackMode,
+    AppState, DisplayFilterMode, FileSettings, GainMode, MainView, MicStrategy, PlaybackMode,
 };
 use crate::viewport;
 use crate::web_util::sleep_ms;
@@ -1224,40 +1223,7 @@ pub fn App() -> impl IntoView {
                 });
             } else if ev.key() == " " {
                 ev.prevent_default();
-                if state_kb.library.current_index().get_untracked().is_some()
-                    || state_kb.timeline.active().get_untracked().is_some()
-                {
-                    if state_kb.playback.is_playing().get_untracked() {
-                        playback::stop(&state_kb);
-                    } else {
-                        match state_kb.playback.start_mode().get_untracked() {
-                            PlayStartMode::All => playback::play_from_start(&state_kb),
-                            PlayStartMode::FromHere => playback::play_from_here(&state_kb),
-                            PlayStartMode::Selected => {
-                                if playback::effective_selection(&state_kb).is_some() {
-                                    playback::play(&state_kb);
-                                } else {
-                                    playback::play_from_start(&state_kb);
-                                }
-                            }
-                            PlayStartMode::Auto => {
-                                if let Some(sel) = playback::effective_selection(&state_kb) {
-                                    if playback::is_selection_in_viewport(&state_kb, &sel) {
-                                        playback::play(&state_kb);
-                                    } else if state_kb.view.scroll_offset().get_untracked() <= 0.0 {
-                                        playback::play_from_start(&state_kb);
-                                    } else {
-                                        playback::play_from_here(&state_kb);
-                                    }
-                                } else if state_kb.view.scroll_offset().get_untracked() <= 0.0 {
-                                    playback::play_from_start(&state_kb);
-                                } else {
-                                    playback::play_from_here(&state_kb);
-                                }
-                            }
-                        }
-                    }
-                }
+                playback::toggle_play(&state_kb);
             }
             if (ev.key() == "l" || ev.key() == "L")
                 && !ev.ctrl_key()

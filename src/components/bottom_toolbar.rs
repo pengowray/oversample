@@ -24,6 +24,7 @@ use crate::components::icons::Icon;
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::components::listen_button::ListenButton;
 use crate::components::mode_button::ModeBucket;
+use crate::components::off_reason;
 use crate::project::Arrangement;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -84,19 +85,21 @@ pub fn BottomToolbar() -> impl IntoView {
         hi > lo && lo >= crate::dsp::ultrasonic::HEARING_LIMIT_HZ
     });
 
+    // Playing first: a button whose sound plays can always stop it.
     let play_left_class = Signal::derive(move || {
-        let no_file = state.no_recording_open();
-        if no_file {
-            "layer-btn combo-btn-left play-main-btn disabled"
-        } else if state.playback.is_playing().get() {
+        if state.playback.is_playing().get() {
             "layer-btn combo-btn-left play-main-btn active"
-        } else if state.mic.listening().get() {
-            // Off while listening live (one sound at a time), with its
-            // tooltip saying why: `.off-live` keeps hover, `.disabled` not.
-            "layer-btn combo-btn-left play-main-btn off-live"
+        } else if playback::play_off(&state).is_some() {
+            "layer-btn combo-btn-left play-main-btn disabled"
         } else {
             "layer-btn combo-btn-left play-main-btn"
         }
+    });
+    let play_left_title = Signal::derive(move || {
+        let off = (!state.playback.is_playing().get())
+            .then(|| playback::play_off(&state))
+            .flatten();
+        off_reason::play_title(off, "Play / Stop")
     });
     let play_right_class = Signal::derive(move || {
         if is_file_disabled() {
@@ -184,46 +187,12 @@ pub fn BottomToolbar() -> impl IntoView {
         }
     });
 
-    // Decide which "start position" rule to apply (Auto / All / Here /
-    // Sel) and dispatch to the right playback helper. Used by both the
-    // primary Play button and the per-mode Play buttons in the
-    // multi-mode row.
-    let do_start_playback = move || match state.playback.start_mode().get_untracked() {
-        PlayStartMode::All => playback::play_from_start(&state),
-        PlayStartMode::FromHere => playback::play_from_here(&state),
-        PlayStartMode::Selected => {
-            if playback::effective_selection(&state).is_some() {
-                playback::play(&state);
-            } else {
-                playback::play_from_start(&state);
-            }
-        }
-        PlayStartMode::Auto => {
-            if let Some(sel) = playback::effective_selection(&state) {
-                if playback::is_selection_in_viewport(&state, &sel) {
-                    playback::play(&state);
-                } else if state.view.scroll_offset().get_untracked() <= 0.0 {
-                    playback::play_from_start(&state);
-                } else {
-                    playback::play_from_here(&state);
-                }
-            } else if state.view.scroll_offset().get_untracked() <= 0.0 {
-                playback::play_from_start(&state);
-            } else {
-                playback::play_from_here(&state);
-            }
-        }
-    };
-
     // "Play in this mode": stop any current playback (which triggers
     // the HFR-restore Effect if we'd previously paused HFR), then swap
     // playback_mode, handle the special "1:1 needs HFR off" case, and
     // start playback.
     let do_play_in_mode = move |mode: PlaybackMode| {
-        let no_file = state.library.current_index().get_untracked().is_none()
-            && state.timeline.active().get_untracked().is_none();
-        let listening = state.mic.listening().get_untracked();
-        if no_file || listening {
+        if !playback::can_play_untracked(&state) {
             return;
         }
         // Stop anything currently playing (lets the HFR-restore Effect
@@ -258,22 +227,11 @@ pub fn BottomToolbar() -> impl IntoView {
             state.playback.paused_hfr_for_normal().set(true);
             state.toggle_hfr();
         }
-        do_start_playback();
+        playback::play_from_start_setting(&state);
     };
 
     let play_left_click = Callback::new(move |_: web_sys::MouseEvent| {
-        let no_file = state.library.current_index().get_untracked().is_none()
-            && state.timeline.active().get_untracked().is_none();
-        let off = state.mic.listening().get_untracked()
-            && !state.playback.is_playing().get_untracked();
-        if no_file || off {
-            return;
-        }
-        if state.playback.is_playing().get_untracked() {
-            playback::stop(&state);
-        } else {
-            do_start_playback();
-        }
+        playback::toggle_play(&state);
     });
     let play_toggle_menu = Callback::new(move |()| {
         toggle_panel(&state, LayerPanel::PlayMode);
@@ -475,31 +433,44 @@ pub fn BottomToolbar() -> impl IntoView {
                         let hi = state.filter.band_ff_freq_hi().get_untracked();
                         hi > lo && lo >= crate::dsp::ultrasonic::HEARING_LIMIT_HZ
                     };
+                    // Playing in this mode: the app's, or a play button's own
+                    // setting while its sound plays.
+                    let playing_here = move || {
+                        state.playback.is_playing().get()
+                            && crate::heard_map::playing_setting(state)
+                                .and_then(|setting| setting.mode())
+                                .unwrap_or_else(|| state.playback.mode().get())
+                                == mode
+                    };
+                    let off = move || playback::play_off(&state);
                     let extra_btn_class = Signal::derive(move || {
                         let mut s = String::from("layer-btn play-mode-extra");
-                        if state.playback.is_playing().get() && state.playback.mode().get() == mode {
+                        if playing_here() {
                             s.push_str(" active");
                         }
                         if is_band_inaudible {
                             s.push_str(" inaudible-warning");
                         }
-                        if state.mic.listening().get() {
-                            s.push_str(" off-live");
+                        if off().is_some() {
+                            s.push_str(" disabled");
                         }
                         s
                     });
                     let play_title = format!("Play in {} mode", bucket.label());
-                    let title = move || {
-                        if state.mic.listening().get() {
-                            crate::components::item_play::OFF_WHILE_LISTENING.to_string()
-                        } else {
-                            play_title.clone()
-                        }
+                    let title = move || match off() {
+                        None => play_title.clone(),
+                        off => off_reason::play_title(off, "").to_string(),
                     };
                     view! {
                         <button class=move || extra_btn_class.get()
                             title=title
-                            on:click=move |_: web_sys::MouseEvent| do_play_in_mode(mode)
+                            on:click=move |_: web_sys::MouseEvent| {
+                                if untrack(playing_here) {
+                                    playback::stop(&state);
+                                } else {
+                                    do_play_in_mode(mode);
+                                }
+                            }
                         >
                             <span class="combo-btn-text">
                                 <span class="layer-btn-category">{label}</span>
@@ -534,14 +505,14 @@ pub fn BottomToolbar() -> impl IntoView {
                     right_label=play_pos_label
                     is_open=play_is_open
                     toggle_menu=play_toggle_menu
-                    left_title=Signal::derive(move || {
-                        if state.mic.listening().get() {
-                            crate::components::item_play::OFF_WHILE_LISTENING
+                    left_title=play_left_title
+                    right_title=Signal::derive(move || {
+                        if is_file_disabled() {
+                            off_reason::PLAY_START_NO_RECORDING
                         } else {
-                            "Play / Stop"
+                            "Play start position"
                         }
                     })
-                    right_title="Play start position"
                     menu_direction="above"
                     panel_style="min-width: 180px;"
                 >
@@ -638,6 +609,7 @@ pub fn BottomToolbar() -> impl IntoView {
                             if let Some(file) = wide.get() { return file.button_title(state); }
                             if timeline_tracks().is_some() { "Channel shown on the timeline" }
                             else if is_multi() { "Channel view" }
+                            else if is_file_disabled() { off_reason::NO_RECORDING }
                             else { "Mono file \u{2014} no channel options" }.to_string()
                         }
                     >
@@ -1122,7 +1094,17 @@ pub fn BottomToolbar() -> impl IntoView {
                     right_class=rec_right_class
                     is_open=rec_is_open
                     toggle_menu=rec_toggle_menu
-                    left_title="Record"
+                    left_title=Signal::derive(move || {
+                        if state.mic.recording().get() {
+                            "Record"
+                        } else if state.mic.strategy().get() == MicStrategy::None {
+                            off_reason::RECORD_MIC_OFF
+                        } else if state.playback.record_mode().get() == RecordMode::ListenOnly {
+                            off_reason::RECORD_LISTEN_ONLY
+                        } else {
+                            "Record"
+                        }
+                    })
                     right_title="Record settings"
                     menu_direction="above"
                     panel_style="min-width: 280px;"

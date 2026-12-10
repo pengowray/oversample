@@ -123,8 +123,7 @@ pub fn start(state: AppState, signal: SynthSignal, sample_rate: u32) {
 
     state.mic.sample_rate().set(sample_rate);
     with_live_samples_mut(state.is_tauri, |b| b.clear());
-    crate::audio::microphone::stop_playback_to_listen(&state);
-    state.mic.listening().set(true);
+    crate::audio::microphone::listening_on(&state);
 
     let file_idx = start_live_listening(&state, sample_rate);
     spawn_live_processing_loop(state, file_idx, sample_rate);

@@ -109,7 +109,13 @@ pub fn ListenButton() -> impl IntoView {
             right_class=listen_right_class
             is_open=listen_is_open
             toggle_menu=listen_toggle_menu
-            left_title="Toggle live listening (L)"
+            left_title=Signal::derive(move || {
+                if state.mic.strategy().get() == MicStrategy::None {
+                    crate::components::off_reason::LISTEN_MIC_OFF
+                } else {
+                    "Toggle live listening (L)"
+                }
+            })
             right_title="Listen settings"
             menu_direction="above"
             panel_align="right"

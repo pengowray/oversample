@@ -238,7 +238,7 @@ fn selection_of(set: &AnnotationSet, ids: &[AnnotationId]) -> Option<Selection> 
 
 /// Where the Play button would start in the current file, in seconds, by the
 /// same rules as the button and its start setting (Auto, All, Here, Sel):
-/// see `do_start_playback` in `bottom_toolbar.rs` and [`play`], which plays
+/// see [`play_from_start_setting`] and [`play`], which plays
 /// from "here" when the selection is off screen. `None` with no file, or
 /// while a timeline is open. Not reactive, and reads no whole file list, so
 /// it can be polled.
@@ -424,6 +424,80 @@ pub fn stop(state: &AppState) {
     state.playback.is_playing().set(false);
     state.playback.active_selection().set(None);
     state.playback.item().set(None);
+}
+
+/// Why Play can't start a recording or timeline now. A play control whose
+/// sound is playing can always stop it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayOff {
+    /// No recording or timeline is open.
+    NoRecording,
+    /// Listening live: one sound at a time.
+    Listening,
+}
+
+/// Why Play is off now, or None when it can start. Every play control and
+/// Space use this. Tracks which recording and timeline are open, and
+/// listening.
+pub fn play_off(state: &AppState) -> Option<PlayOff> {
+    if state.no_recording_open() {
+        Some(PlayOff::NoRecording)
+    } else if crate::heard_map::hearing_live(*state) {
+        Some(PlayOff::Listening)
+    } else {
+        None
+    }
+}
+
+/// Whether Play can start now, without tracking: `play_off` is None.
+pub fn can_play_untracked(state: &AppState) -> bool {
+    untrack(|| play_off(state)).is_none()
+}
+
+/// Start where the Play button's start setting says: All, Here, Sel, or Auto
+/// (the selection when it is in view, else the start or "here"). Does nothing
+/// while Play is off.
+pub fn play_from_start_setting(state: &AppState) {
+    use crate::state::PlayStartMode;
+    if !can_play_untracked(state) {
+        return;
+    }
+    match state.playback.start_mode().get_untracked() {
+        PlayStartMode::All => play_from_start(state),
+        PlayStartMode::FromHere => play_from_here(state),
+        PlayStartMode::Selected => {
+            if effective_selection(state).is_some() {
+                play(state);
+            } else {
+                play_from_start(state);
+            }
+        }
+        PlayStartMode::Auto => {
+            if let Some(sel) = effective_selection(state) {
+                if is_selection_in_viewport(state, &sel) {
+                    play(state);
+                } else if state.view.scroll_offset().get_untracked() <= 0.0 {
+                    play_from_start(state);
+                } else {
+                    play_from_here(state);
+                }
+            } else if state.view.scroll_offset().get_untracked() <= 0.0 {
+                play_from_start(state);
+            } else {
+                play_from_here(state);
+            }
+        }
+    }
+}
+
+/// Play / Stop, as the Play button and Space do: stop what is playing, else
+/// start by the start setting when Play is not off.
+pub fn toggle_play(state: &AppState) {
+    if state.playback.is_playing().get_untracked() {
+        stop(state);
+    } else {
+        play_from_start_setting(state);
+    }
 }
 
 /// Continue playback from the current playhead position with fresh parameters.
@@ -620,6 +694,9 @@ pub fn play_from_time(state: &AppState, start_secs: f64) {
 
 /// Inner implementation: play from `start_secs` to `sel_end` (or end of file).
 fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Selection>) {
+    if !can_play_untracked(state) {
+        return;
+    }
     state.playback.item().set(None);
     let Some(target) = playback_target(state) else {
         return;
@@ -725,6 +802,9 @@ fn start_range(
     selection: Option<Selection>,
     setting: Option<PlaySetting>,
 ) -> bool {
+    if !can_play_untracked(state) {
+        return false;
+    }
     let sr = target.sample_rate;
 
     let (start_sample, end_sample) =
@@ -846,70 +926,36 @@ fn snapshot_dsp_params_with(
     setting: Option<PlaySetting>,
 ) -> PlaybackParams {
     let t = state.transform;
-    let mode = setting
-        .and_then(PlaySetting::mode)
-        .unwrap_or_else(|| state.playback.mode().get_untracked());
-    let (mut het_freq, mut het_comb_count) = (
-        t.het_frequency().get_untracked(),
-        t.het_comb_count().get_untracked().max(1),
-    );
-    let mut ssb_comb_band = crate::audio::streaming_playback::ssb_comb_band(
-        t.het_ssb_comb().get_untracked(),
-        state.filter.band_ff_freq_lo().get_untracked(),
-        state.filter.band_ff_freq_hi().get_untracked(),
-    );
-    let mut te_factor = t.te_factor().get_untracked();
-    let mut ps_factor = t.ps_factor().get_untracked();
-    let mut zc_factor = t.zc_factor().get_untracked();
-    // A play setting is the whole of what is applied, so nothing is added.
-    let (after, ps_offset_hz) = if setting.and_then(PlaySetting::mode).is_some() {
-        (AfterMode::NONE, 0.0)
-    } else {
-        (
-            t.after().get_untracked().of(mode),
-            streaming_playback::effective_ps_offset(
-                t.ps_offset_hz().get_untracked(),
-                state.filter.band_ff_freq_lo().get_untracked(),
-                ps_factor,
-            ),
-        )
-    };
+    let mode = state.playback.mode().get_untracked();
+    let ps_factor = t.ps_factor().get_untracked();
     // The selection's band, which tunes HET to its centre.
-    let mut band = (
+    let band = (
         selection.and_then(|s| s.freq_low).unwrap_or(0.0),
         selection
             .and_then(|s| s.freq_high)
             .unwrap_or(sample_rate as f64 / 2.0),
     );
-    match setting {
-        Some(PlaySetting::Heterodyne { freq_hz }) => {
-            // One carrier at the saved frequency, as the setting says, so
-            // the band doesn't retune it.
-            het_freq = freq_hz;
-            het_comb_count = 1;
-            ssb_comb_band = None;
-            band = (0.0, sample_rate as f64 / 2.0);
-        }
-        Some(PlaySetting::TimeExpansion { factor }) => te_factor = factor,
-        Some(PlaySetting::PitchShift { factor }) => {
-            ps_factor = crate::dsp::pitch_shift::PitchFactor::from_signed(factor)
-        }
-        Some(PlaySetting::ZeroCrossing { factor }) => zc_factor = factor,
-        Some(PlaySetting::Direct | PlaySetting::Unknown) | None => {}
-    }
-    PlaybackParams {
+    let mut params = PlaybackParams {
         mode,
-        het_freq,
+        het_freq: t.het_frequency().get_untracked(),
         het_cutoff: t.het_cutoff().get_untracked(),
-        het_comb_count,
+        het_comb_count: t.het_comb_count().get_untracked().max(1),
         het_comb_spacing: t.het_comb_spacing().get_untracked(),
-        ssb_comb_band,
+        ssb_comb_band: crate::audio::streaming_playback::ssb_comb_band(
+            t.het_ssb_comb().get_untracked(),
+            state.filter.band_ff_freq_lo().get_untracked(),
+            state.filter.band_ff_freq_hi().get_untracked(),
+        ),
         het_comb: t.het_comb().get_untracked(),
-        te_factor,
+        te_factor: t.te_factor().get_untracked(),
         ps_factor,
-        ps_offset_hz,
-        zc_factor,
-        after,
+        ps_offset_hz: streaming_playback::effective_ps_offset(
+            t.ps_offset_hz().get_untracked(),
+            state.filter.band_ff_freq_lo().get_untracked(),
+            ps_factor,
+        ),
+        zc_factor: t.zc_factor().get_untracked(),
+        after: t.after().get_untracked().of(mode),
         zc_lowest_bat_hz: state.lowest_bat_hz_untracked(),
         zc_reference: state.zc_reference_untracked(),
         gain_db: 0.0,
@@ -933,6 +979,45 @@ fn snapshot_dsp_params_with(
         noise_reduce_enabled: state.noise_reduce.enabled().get_untracked(),
         noise_reduce_strength: state.noise_reduce.strength().get_untracked(),
         noise_reduce_floor: state.noise_reduce.floor().get_untracked(),
+    };
+    if let Some(setting) = setting {
+        apply_play_setting(&mut params, setting, sample_rate);
+    }
+    params
+}
+
+/// What a play button's own `setting` changes in `params`, which hold the
+/// app's settings: the mode and its value. Nothing is added to the mode (no
+/// pitch shift, time expansion or PS offset), and HET plays one carrier at the
+/// setting's frequency, which the selection's band does not retune. The other
+/// settings (HET's low-pass, the filters, gain) stay the app's. `Unknown`, a
+/// mode saved by a later version, changes nothing. The heard-frequency
+/// readouts use this too (`heard_map::setting_heard`).
+pub(crate) fn apply_play_setting(
+    params: &mut PlaybackParams,
+    setting: PlaySetting,
+    sample_rate: u32,
+) {
+    let Some(mode) = setting.mode() else {
+        return;
+    };
+    params.mode = mode;
+    params.after = AfterMode::NONE;
+    params.ps_offset_hz = 0.0;
+    match setting {
+        PlaySetting::Heterodyne { freq_hz } => {
+            params.het_freq = freq_hz;
+            params.het_comb_count = 1;
+            params.ssb_comb_band = None;
+            params.sel_freq_low = 0.0;
+            params.sel_freq_high = sample_rate as f64 / 2.0;
+        }
+        PlaySetting::TimeExpansion { factor } => params.te_factor = factor,
+        PlaySetting::PitchShift { factor } => {
+            params.ps_factor = crate::dsp::pitch_shift::PitchFactor::from_signed(factor)
+        }
+        PlaySetting::ZeroCrossing { factor } => params.zc_factor = factor,
+        PlaySetting::Direct | PlaySetting::Unknown => {}
     }
 }
 

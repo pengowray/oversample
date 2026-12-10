@@ -74,14 +74,17 @@ pub fn View3dButton() -> impl IntoView {
             is_open=is_open
             toggle_menu=toggle_menu
             disabled=disabled
-            width="72px"
-            switch_title=Signal::derive(move || if view_3d::available(state) {
-                "3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it."
-            } else if view_3d::view_has_3d(state) {
-                "3D isn't available while recordings are shown one above the other"
-            } else {
-                "3D is available in the Spectrogram and Resonators views"
+            off_reason=Signal::derive(move || {
+                if state.no_recording_open() {
+                    crate::components::off_reason::NO_RECORDING
+                } else if view_3d::view_has_3d(state) {
+                    "3D isn't available while recordings are shown one above the other."
+                } else {
+                    "3D is available in the Spectrogram and Resonators views."
+                }
             })
+            width="72px"
+            switch_title="3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it."
             menu_title="3D settings"
             panel_style="width: min(260px, calc(100vw - 16px));"
         >

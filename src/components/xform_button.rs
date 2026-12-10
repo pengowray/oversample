@@ -230,6 +230,15 @@ pub fn XformButton() -> impl IntoView {
             is_open=is_open
             toggle_menu=toggle_menu
             disabled=disabled
+            off_reason=Signal::derive(move || {
+                if no_file() {
+                    crate::components::off_reason::NO_RECORDING
+                } else {
+                    crate::components::off_reason::xform_needs_spectrogram(
+                        crate::components::view_button::first_view_kind(state),
+                    )
+                }
+            })
             width="92px"
             switch_title="XForm: show the spectrogram of the signal as transformed for playback"
             menu_title="XForm settings"

@@ -77,6 +77,22 @@ fn opt_toggle_class(on: bool) -> &'static str {
 
 /// Split-button: click cycles Spec/Wave, down-arrow opens a dropdown with all
 /// view modes + DSP settings. Rendered in the bottom toolbar.
+/// The spectrogram kind the View bar's first button names and switches to:
+/// the current view when it is a spectrogram kind, otherwise the kind shown
+/// most recently.
+pub(crate) fn first_view_kind(state: AppState) -> MainView {
+    let view = state.viewmode.main_view().get();
+    if view.is_spectrogram() {
+        return view;
+    }
+    let last = state.viewmode.last_spectrogram_kind().get();
+    if state.current_is_zc() && !last.is_sensible_for_zc() {
+        MainView::Spectrogram
+    } else {
+        last
+    }
+}
+
 #[component]
 pub fn MainViewButton() -> impl IntoView {
     use crate::components::popup::{Align, PopupPanel, Side};
@@ -113,18 +129,7 @@ pub fn MainViewButton() -> impl IntoView {
             state.viewmode.last_spectrogram_kind().set(view);
         }
     });
-    let spec_kind = Signal::derive(move || {
-        let view = state.viewmode.main_view().get();
-        if view.is_spectrogram() {
-            return view;
-        }
-        let last = state.viewmode.last_spectrogram_kind().get();
-        if state.current_is_zc() && !last.is_sensible_for_zc() {
-            MainView::Spectrogram
-        } else {
-            last
-        }
-    });
+    let spec_kind = Signal::derive(move || first_view_kind(state));
     let slot_selected = move |slot: MainView| {
         let cur = state.viewmode.main_view().get();
         if slot == MainView::Spectrogram {
@@ -186,7 +191,17 @@ pub fn MainViewButton() -> impl IntoView {
                 let shown = move || if slot == MainView::Spectrogram { spec_kind.get() } else { slot };
                 view! {
                     <button class=move || class_sig.get()
-                        title=move || shown().label()
+                        title=move || {
+                            let title = shown().label();
+                            if no_file() {
+                                crate::components::off_reason::with_reason(
+                                    title,
+                                    crate::components::off_reason::NO_RECORDING,
+                                )
+                            } else {
+                                title.to_string()
+                            }
+                        }
                         on:click=move |_: web_sys::MouseEvent| select_slot(slot)
                     >
                         <span class="mode-radio-label">{move || shown().short_label()}</span>

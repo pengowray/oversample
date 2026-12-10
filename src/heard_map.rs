@@ -160,6 +160,94 @@ pub(crate) fn played_het_band(state: AppState, nyquist: f64) -> Option<(f64, f64
     })
 }
 
+/// What is heard: a mode, and where it puts each frequency of the recording.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Heard {
+    pub mode: PlaybackMode,
+    /// heard = recording × scale + offset. For HET: what is done to the
+    /// difference from the carrier (the added pitch shift and time expansion).
+    pub map: HeardMap,
+    /// HET's one carrier while a play button's own setting plays (no comb, no
+    /// retune to the selection's band). None: the app's carriers or comb. The
+    /// low-pass is the app's either way.
+    pub het_carrier_hz: Option<f64>,
+}
+
+/// How a play button's own `setting` plays a file at `sample_rate`, by the
+/// same code as playback (`playback::apply_play_setting`). None for
+/// `Unknown`, which plays with the app's settings.
+pub(crate) fn setting_heard(
+    setting: crate::annotations::PlaySetting,
+    sample_rate: Option<u32>,
+) -> Option<Heard> {
+    use crate::audio::streaming_playback::PlaybackParams;
+    use crate::dsp::pitch_shift::PitchFactor;
+    let mode = setting.mode()?;
+    // Neutral values, which the setting replaces for its mode.
+    let mut params =
+        PlaybackParams::preview(PlaybackMode::Normal, 1.0, PitchFactor::NONE, None, 0.0);
+    crate::audio::playback::apply_play_setting(&mut params, setting, sample_rate.unwrap_or(0));
+    Some(Heard {
+        mode,
+        map: params.heard_map(sample_rate),
+        het_carrier_hz: (mode == PlaybackMode::Heterodyne).then_some(params.het_freq),
+    })
+}
+
+/// The own setting of the play button whose sound is playing, if it has one
+/// with a mode. Tracks listening, whether something plays, and the item.
+/// `item` stays set after playback ends by itself, so playing is checked
+/// first.
+pub(crate) fn playing_setting(state: AppState) -> Option<crate::annotations::PlaySetting> {
+    if hearing_live(state) || !state.playback.is_playing().get() {
+        return None;
+    }
+    state
+        .playback
+        .item()
+        .with(|item| item.as_ref().and_then(|item| item.setting))
+        .filter(|setting| setting.mode().is_some())
+}
+
+/// The open file's rate. Tracks which file is open, not the list of files: a
+/// rate changes only by a time expansion correction, which stops that file's
+/// playback.
+fn open_file_rate(state: AppState) -> Option<u32> {
+    let idx = state.library.current_index().get()?;
+    state
+        .library
+        .files()
+        .with_untracked(|files| files.get(idx).map(|f| f.audio.sample_rate))
+}
+
+fn playing_heard(state: AppState) -> Option<Heard> {
+    setting_heard(playing_setting(state)?, open_file_rate(state))
+}
+
+/// What is heard now, or when Play is pressed: live audio while listening, a
+/// play button's own setting while its sound plays, else the app's mode. For
+/// the readouts; the editors of the app's settings (the mode settings popup
+/// and its diagrams) keep `played_*`, which leave the play button out.
+pub(crate) fn heard_now(state: AppState) -> Heard {
+    playing_heard(state).unwrap_or_else(|| {
+        let mode = state.playback.mode().get();
+        Heard {
+            mode,
+            map: played_map(state, mode),
+            het_carrier_hz: None,
+        }
+    })
+}
+
+/// How `mode` is heard now: the playing play button's setting when it is in
+/// `mode`, else the app's settings for `mode`. The Dots view's ZC readout.
+pub(crate) fn heard_of(state: AppState, mode: PlaybackMode) -> HeardMap {
+    match playing_heard(state) {
+        Some(heard) if heard.mode == mode => heard.map,
+        _ => played_map(state, mode),
+    }
+}
+
 /// `mode_map` for what is playing now: live audio is played without TE's
 /// time expansion (`warn_if_te_for_live`). Tracks the settings.
 pub(crate) fn played_mode_map(state: AppState, mode: PlaybackMode) -> HeardMap {
@@ -193,7 +281,88 @@ pub(crate) fn played_map(state: AppState, mode: PlaybackMode) -> HeardMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annotations::PlaySetting;
     use crate::dsp::pitch_shift::PitchFactor;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_play_setting_is_heard_by_its_mode_and_value_alone() {
+        let rate = Some(384_000);
+        let het = setting_heard(PlaySetting::Heterodyne { freq_hz: 45_000.0 }, rate).unwrap();
+        assert_eq!(het.mode, PlaybackMode::Heterodyne);
+        assert_eq!(het.het_carrier_hz, Some(45_000.0));
+        assert!(het.map.is_none());
+
+        let te = setting_heard(PlaySetting::TimeExpansion { factor: 10.0 }, rate).unwrap();
+        assert!(close(te.map.heard(50_000.0), 5_000.0));
+        let te_fast = setting_heard(PlaySetting::TimeExpansion { factor: -2.0 }, rate).unwrap();
+        assert!(close(te_fast.map.scale, 2.0));
+
+        let ps = setting_heard(PlaySetting::PitchShift { factor: 10.0 }, rate).unwrap();
+        assert!(close(ps.map.scale, 0.1) && ps.map.offset_hz == 0.0);
+        let ps_up = setting_heard(PlaySetting::PitchShift { factor: -4.0 }, rate).unwrap();
+        assert!(close(ps_up.map.scale, 4.0));
+
+        // ZC divides by a whole number, as playback does.
+        let zc = setting_heard(PlaySetting::ZeroCrossing { factor: 8.0 }, rate).unwrap();
+        assert!(close(zc.map.scale, 0.125));
+        let zc_odd = setting_heard(PlaySetting::ZeroCrossing { factor: 2.5 }, rate).unwrap();
+        assert!(close(zc_odd.map.scale, 0.5));
+
+        let direct = setting_heard(PlaySetting::Direct, rate).unwrap();
+        assert_eq!(direct.mode, PlaybackMode::Normal);
+        assert!(direct.map.is_none());
+        assert_eq!(setting_heard(PlaySetting::Unknown, rate), None);
+    }
+
+    #[test]
+    fn a_play_setting_replaces_what_the_app_adds() {
+        use crate::audio::streaming_playback::PlaybackParams;
+        let rate = 384_000;
+        // The app's settings with a pitch shift, a time expansion and an
+        // offset added, and a 3-carrier comb.
+        let app = || {
+            let mut p = PlaybackParams::preview(
+                PlaybackMode::PitchShift,
+                1.0,
+                PitchFactor::down(3.0),
+                None,
+                0.0,
+            );
+            p.after = AfterMode {
+                pitch: PitchFactor::down(2.0),
+                te: 4.0,
+            };
+            p.ps_offset_hz = 1_000.0;
+            p.het_comb_count = 3;
+            p
+        };
+        for setting in [
+            PlaySetting::Heterodyne { freq_hz: 45_000.0 },
+            PlaySetting::TimeExpansion { factor: 10.0 },
+            PlaySetting::PitchShift { factor: -4.0 },
+            PlaySetting::ZeroCrossing { factor: 8.0 },
+            PlaySetting::Direct,
+        ] {
+            let mut p = app();
+            crate::audio::playback::apply_play_setting(&mut p, setting, rate);
+            let heard = setting_heard(setting, Some(rate)).unwrap();
+            assert_eq!(p.mode, heard.mode, "{setting:?}");
+            assert_eq!(p.heard_map(Some(rate)), heard.map, "{setting:?}");
+            if let PlaySetting::Heterodyne { .. } = setting {
+                assert_eq!(p.het_comb_count, 1);
+                assert_eq!((p.sel_freq_low, p.sel_freq_high), (0.0, rate as f64 / 2.0));
+            }
+        }
+        // Unknown leaves the app's settings, added parts included.
+        let mut p = app();
+        crate::audio::playback::apply_play_setting(&mut p, PlaySetting::Unknown, rate);
+        assert_eq!(p.mode, PlaybackMode::PitchShift);
+        assert_eq!(p.ps_offset_hz, 1_000.0);
+    }
 
     #[test]
     fn speeds_are_slower_or_faster_than_the_recording() {

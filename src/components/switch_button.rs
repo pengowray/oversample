@@ -64,6 +64,11 @@ pub fn SwitchButton(
     /// Tooltip for the top row.
     #[prop(into)]
     switch_title: Signal<&'static str>,
+    /// Why the control is off, shown on the second line of both rows'
+    /// tooltips while `disabled`. Empty: no reason given. The default is
+    /// `off_reason::NO_RECORDING`, the reason most switches are off.
+    #[prop(into, default = crate::components::off_reason::NO_RECORDING.into())]
+    off_reason: Signal<&'static str>,
     /// Tooltip for the bottom row. Without a menu the bottom row shows
     /// `switch_title`.
     #[prop(default = "")]
@@ -84,6 +89,15 @@ pub fn SwitchButton(
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let has_menu = toggle_menu.is_some();
+    // A row's tooltip, with the reason the control is off on a second line.
+    let with_off = move |title: String| {
+        let reason = off_reason.get();
+        if disabled.get() && !reason.is_empty() {
+            crate::components::off_reason::with_reason(&title, reason)
+        } else {
+            title
+        }
+    };
     let is_open = is_open.unwrap_or_else(|| Signal::derive(|| false));
     let locked = move || switch_locked.is_some_and(|s| s.get());
     let row_ref = NodeRef::<leptos::html::Div>::new();
@@ -119,7 +133,8 @@ pub fn SwitchButton(
                 class:locked=locked
                 role="switch"
                 aria-checked=move || on.get().to_string()
-                title=move || switch_title.get()
+                aria-disabled=move || disabled.get().then_some("true")
+                title=move || with_off(switch_title.get().to_string())
                 on:click=move |_: web_sys::MouseEvent| {
                     if !disabled.get_untracked() && !locked() {
                         toggle.run(());
@@ -136,15 +151,16 @@ pub fn SwitchButton(
                 aria-expanded=move || has_menu.then(|| is_open.get().to_string())
                 aria-hidden=(!has_menu).then_some("true")
                 tabindex=(!has_menu).then_some("-1")
+                aria-disabled=move || disabled.get().then_some("true")
                 title=move || {
                     if let Some(a) = alert.and_then(|a| a.get()) {
                         return a;
                     }
-                    match value_title {
+                    with_off(match value_title {
                         Some(t) if has_menu => t.get(),
                         _ if has_menu => menu_title.to_string(),
                         _ => switch_title.get().to_string(),
-                    }
+                    })
                 }
                 on:click=move |_: web_sys::MouseEvent| {
                     if disabled.get_untracked() {

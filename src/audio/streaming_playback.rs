@@ -512,6 +512,25 @@ impl PlaybackParams {
         }
     }
 
+    /// Where a frequency of the recording is heard, as `apply_dsp_mode` and
+    /// the time expansion play a file at `sample_rate` (None: no file, the
+    /// factor as it is): ZC's division, the pitch shift, PS's offset, then the
+    /// time expansion. For HET, what is done to the difference from the
+    /// carrier.
+    pub(crate) fn heard_map(&self, sample_rate: Option<u32>) -> crate::heard_map::HeardMap {
+        let divide = match self.mode {
+            PlaybackMode::ZeroCrossing => 1.0 / (self.zc_factor as u32).max(1) as f64,
+            _ => 1.0,
+        };
+        let te = self.time_factor();
+        let speed = te_speed_ratio(sample_rate.map_or(te, |rate| te_applied_factor(rate, te)));
+        crate::heard_map::HeardMap {
+            scale: divide * self.pitch().scale(),
+            offset_hz: self.offset_hz(),
+        }
+        .then(speed)
+    }
+
     /// Whether a piece of a recording has to be read past its end, so that
     /// its last samples come out right.
     pub(crate) fn needs_audio_after(&self) -> bool {

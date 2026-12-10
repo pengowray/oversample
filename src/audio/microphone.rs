@@ -910,10 +910,9 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
     backend.clear_buffer();
     backend.clear_dsp_state();
     crate::audio::mic_backend::stop_het_playback();
-    stop_playback_to_listen(state);
     // Set the frontend signal early so the chunk handler accepts data
     // as soon as the native side starts streaming.
-    state.mic.listening().set(true);
+    listening_on(state);
     backend.set_listening(state, true).await;
     let sr = state.mic.sample_rate().get_untracked();
     // Clear tile caches so previous file's spectrogram doesn't flash
@@ -972,16 +971,19 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
 
 // ── Public API ──────────────────────────────────────────────────────────
 
-/// Toggle live HET listening on/off.
-/// One sound at a time: a file that is playing stops when listening starts,
-/// and Play is off while listening (bottom_toolbar.rs). Call before setting
-/// `mic.listening` to true.
-pub(crate) fn stop_playback_to_listen(state: &AppState) {
+/// Turn live listening on in the app's state: the one place that sets
+/// `mic.listening` to true. One sound at a time: a recording or timeline that
+/// is playing stops first, and Play is off while listening
+/// (`playback::play_off`). The backend's own switch
+/// (`MicBackend::set_listening`) stays with the caller.
+pub(crate) fn listening_on(state: &AppState) {
     if state.playback.is_playing().get_untracked() {
         crate::audio::playback::stop(state);
     }
+    state.mic.listening().set(true);
 }
 
+/// Toggle live HET listening on/off.
 pub async fn toggle_listen(state: &AppState) {
     // If a recording is in progress, treat listen as a pure overlay: flip
     // mic_listening + reset HET DSP state, but leave the recording buffer,
@@ -1000,14 +1002,14 @@ pub async fn toggle_listen(state: &AppState) {
                 ),
             );
             if enabling {
-                stop_playback_to_listen(state);
                 // Reset HET state so we don't hear stale audio from a prior session
                 backend.clear_dsp_state();
+                listening_on(state);
             } else {
                 // Stop the listen overlay's scheduled playback immediately.
                 crate::audio::mic_backend::stop_het_playback();
+                state.mic.listening().set(false);
             }
-            state.mic.listening().set(enabling);
             backend.set_listening(state, enabling).await;
         }
         return;

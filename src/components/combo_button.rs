@@ -9,6 +9,10 @@ use crate::state::AppState;
 /// Reusable horizontal split button: left side performs an action (toggle),
 /// right side shows a reactive label + dropdown arrow and opens a menu.
 /// Press-and-hold on either side also opens the menu (mobile-friendly).
+///
+/// A side whose class includes `disabled` is off: a click, tap or hold on it
+/// does nothing, and it is `aria-disabled`. It still takes the pointer, so its
+/// tooltip (which should say why it is off) shows on hover.
 #[component]
 pub fn ComboButton(
     /// Category label on the left button (e.g. "View", "HF")
@@ -46,8 +50,8 @@ pub fn ComboButton(
     #[prop(into, default = "".into())]
     left_title: Signal<&'static str>,
     /// Tooltip for the right button
-    #[prop(default = "")]
-    right_title: &'static str,
+    #[prop(into, default = "".into())]
+    right_title: Signal<&'static str>,
     /// Optional reactive label for the right button's category text (small top text)
     #[prop(optional, into)]
     right_label: Option<Signal<String>>,
@@ -122,6 +126,10 @@ pub fn ComboButton(
         cancel_hold_inner(hold_timer);
     };
 
+    let is_off = |class: &str| class.split_whitespace().any(|c| c == "disabled");
+    let left_off = move || left_class.try_get_untracked().is_none_or(|c| is_off(c));
+    let right_off = move || right_class.try_get_untracked().is_none_or(|c| is_off(c));
+
     // Convert preference props to popup enums.
     let preferred_side = if menu_direction == "above" {
         Side::Above
@@ -158,15 +166,16 @@ pub fn ComboButton(
             // ── Left button ──
             <button
                 class=move || format!("{} lock-grow", left_class.get())
+                aria-disabled=move || is_off(left_class.get()).then_some("true")
                 title=move || left_title.get()
                 on:click=move |ev: web_sys::MouseEvent| {
                     cancel_hold();
                     // Don't fire click if long-press already fired
-                    if !hold_fired.get_untracked() {
+                    if !hold_fired.get_untracked() && !left_off() {
                         left_click.run(ev);
                     }
                 }
-                on:mousedown=move |_| start_hold()
+                on:mousedown=move |_| if !left_off() { start_hold() }
                 on:mouseup=move |_| cancel_hold()
                 on:touchstart=move |ev: web_sys::TouchEvent| {
                     // Do NOT preventDefault — that blocks the parent's
@@ -176,7 +185,9 @@ pub fn ComboButton(
                     if let Some(touch) = ev.touches().get(0) {
                         touch_start_xy.set((touch.client_x() as f64, touch.client_y() as f64));
                     }
-                    start_hold();
+                    if !left_off() {
+                        start_hold();
+                    }
                 }
                 on:touchend=move |ev: web_sys::TouchEvent| {
                     cancel_hold();
@@ -185,7 +196,7 @@ pub fn ComboButton(
                     // the synthetic mouse click that would otherwise
                     // double-fire on:click. For a drag we do neither, so
                     // the scroll the browser just performed stands.
-                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() {
+                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() && !left_off() {
                         let me = web_sys::MouseEvent::new("click").unwrap();
                         left_click.run(me);
                         ev.prevent_default();
@@ -239,12 +250,15 @@ pub fn ComboButton(
             // ── Right button ──
             <button
                 class=move || format!("{} lock-grow", right_class.get())
-                title=right_title
+                aria-disabled=move || is_off(right_class.get()).then_some("true")
+                title=move || right_title.get()
                 on:click=move |_: web_sys::MouseEvent| {
                     cancel_hold();
-                    toggle_menu.run(());
+                    if !right_off() {
+                        toggle_menu.run(());
+                    }
                 }
-                on:mousedown=move |_| start_hold()
+                on:mousedown=move |_| if !right_off() { start_hold() }
                 on:mouseup=move |_| cancel_hold()
                 on:touchstart=move |ev: web_sys::TouchEvent| {
                     // Do NOT preventDefault — preserves parent scroll.
@@ -252,13 +266,15 @@ pub fn ComboButton(
                     if let Some(touch) = ev.touches().get(0) {
                         touch_start_xy.set((touch.client_x() as f64, touch.client_y() as f64));
                     }
-                    start_hold();
+                    if !right_off() {
+                        start_hold();
+                    }
                 }
                 on:touchend=move |ev: web_sys::TouchEvent| {
                     cancel_hold();
                     // Genuine tap only: toggle the menu and suppress the
                     // synthetic click. A drag scrolls instead.
-                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() {
+                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() && !right_off() {
                         toggle_menu.run(());
                         ev.prevent_default();
                     }

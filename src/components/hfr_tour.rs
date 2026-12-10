@@ -399,13 +399,25 @@ pub fn HfrTour() -> impl IntoView {
 
 // ── The card ────────────────────────────────────────────────────────────
 
+/// The mode of a play button's own setting, while its sound plays.
+fn own_setting_mode(state: AppState) -> Option<PlaybackMode> {
+    untrack(|| crate::heard_map::playing_setting(state)).and_then(|setting| setting.mode())
+}
+
 /// True when the recording now playing can hold sound above hearing range
 /// and is being played unchanged, so the user hears little or nothing of it.
 pub(crate) fn playing_ultrasound_at_1_1(state: AppState) -> bool {
-    if state.viewmode.hfr_enabled().get_untracked()
-        || state.playback.mode().get_untracked() != PlaybackMode::Normal
-        // The app turned HFR off itself for a 1:1 play of a selection.
-        || state.playback.paused_hfr_for_normal().get_untracked()
+    let changed = match own_setting_mode(state) {
+        // A play button's own setting, which HFR doesn't change.
+        Some(mode) => mode != PlaybackMode::Normal,
+        None => {
+            state.viewmode.hfr_enabled().get_untracked()
+                || state.playback.mode().get_untracked() != PlaybackMode::Normal
+                // The app turned HFR off itself for a 1:1 play of a selection.
+                || state.playback.paused_hfr_for_normal().get_untracked()
+        }
+    };
+    if changed
         || state.timeline.active().get_untracked().is_some()
         || state.mic.listening().get_untracked()
         || state.mic.recording().get_untracked()
@@ -463,6 +475,9 @@ pub fn HfrNudge() -> impl IntoView {
             && was_playing == Some(false)
             && nudge_allowed(state)
             && playing_ultrasound_at_1_1(state)
+            // A play button with its own setting: its "Play with" menu sets
+            // what it plays, not the HFR switch the card offers.
+            && own_setting_mode(state).is_none()
         {
             show_nudge(state);
         }
