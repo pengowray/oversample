@@ -7467,7 +7467,7 @@ a.open-link-btn {
 .mode-result dd.mode-result-heard {
     color: #8fc;
 }
-/* "difference from carrier, then 1.5× lower" wraps before "then", not
+/* "difference from nearest carrier, then 1.5× lower" wraps before "then", not
    before "lower". */
 .mode-result-step {
     white-space: nowrap;
@@ -11445,6 +11445,15 @@ button.canvas-overflow-action-btn.disabled {
 .fine-out-seg button:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
 .fine-out-seg button.sel { color: #0cf; background: rgba(0, 200, 255, 0.15); }
 .fine-out-seg button:focus-visible { outline: 1px solid rgba(0, 200, 255, 0.6); outline-offset: -1px; }
+/* TE while listening live: its settings do not change live audio, so the
+   heard band cannot be dragged (divide.rs, `fixed`). */
+.fine-out-fixed .fine-out-handle,
+.fine-out-fixed .fine-out-grip {
+    display: none;
+}
+.fine-out-fixed .fine-out-band {
+    pointer-events: none;
+}
 .fine-out-snap {
     margin-left: auto;
     display: inline-flex;

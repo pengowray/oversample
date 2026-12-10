@@ -135,10 +135,10 @@ test("HET, PS and ZC have Speed and Frequency rows too", async ({ page }) => {
   await page.keyboard.press("Escape");
 
   await openSection(page, "HET");
-  await expect(result).toHaveText(["unchanged", "difference from carrier"]);
+  await expect(result).toHaveText(["unchanged", "difference from nearest carrier"]);
   await page.locator("#after-pitch").fill("2");
   await page.locator("#after-pitch").press("Enter");
-  await expect(result).toHaveText(["unchanged", "difference from carrier, then 2× lower"]);
+  await expect(result).toHaveText(["unchanged", "difference from nearest carrier, then 2× lower"]);
 });
 
 /** Drags the slider's thumb with the mouse in small steps, and gives the

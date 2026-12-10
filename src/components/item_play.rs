@@ -251,34 +251,46 @@ pub(crate) fn PlaySettingRow(
         let (before, after) = match p {
             PlaySetting::Heterodyne { .. } => ("", "kHz"),
             PlaySetting::TimeExpansion { .. } => ("\u{00D7}", ""),
-            PlaySetting::PitchShift { factor } if factor < 0.0 => ("\u{00D7}", ""),
             _ => ("\u{00F7}", ""),
         };
-        let sign = if value < 0.0 { -1.0 } else { 1.0 };
-        let shown = value.abs();
+        // TE and PS are written and typed as their Factor and Division fields
+        // are: "0.125", and "1/8" or "÷8" typed for it (`crate::factor`).
+        let factor_like = matches!(
+            p,
+            PlaySetting::TimeExpansion { .. } | PlaySetting::PitchShift { .. }
+        );
+        let text = move |v: f64| {
+            if factor_like {
+                crate::factor::number(v)
+            } else {
+                format_value(v)
+            }
+        };
         let id = id.clone();
         let input_ref = NodeRef::<leptos::html::Input>::new();
         let on_change = move |_| {
             let Some(input) = input_ref.get_untracked() else {
                 return;
             };
-            match input
-                .value()
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .and_then(|v| p.with_value(v * sign))
-            {
-                Some(new) if new != p => set_annotation_play(state, &id, Some(new)),
+            let typed = input.value();
+            let typed = if factor_like {
+                crate::factor::parse(&typed).map(crate::factor::shown)
+            } else {
+                typed.trim().parse::<f64>().ok()
+            };
+            match typed.and_then(|v| p.with_value(v)) {
+                Some(new) if new != p => {
+                    // "1/8" is written as "0.125" once it is saved.
+                    input.set_value(&text(new.value().unwrap_or(value)));
+                    set_annotation_play(state, &id, Some(new));
+                }
                 // Not a value the mode can use: show the saved one again.
-                _ => input.set_value(&format_value(shown)),
+                _ => input.set_value(&text(value)),
             }
         };
         let aria = match p {
             PlaySetting::Heterodyne { .. } => "HET frequency in kHz",
             PlaySetting::TimeExpansion { .. } => "Time expansion factor",
-            // Shown as "×4": the pitch is raised.
-            PlaySetting::PitchShift { factor } if factor < 0.0 => "Pitch shift",
             _ => "Division",
         };
         Some(view! {
@@ -289,7 +301,7 @@ pub(crate) fn PlaySettingRow(
                 inputmode="decimal"
                 aria-label=aria
                 node_ref=input_ref
-                value=format_value(shown)
+                value=text(value)
                 on:change=on_change
                 on:keydown=move |ev: web_sys::KeyboardEvent| {
                     // Keys typed here are not app shortcuts.
@@ -318,7 +330,7 @@ pub(crate) fn PlaySettingRow(
     }
 }
 
-/// A frequency in kHz or a factor, without a trailing ".0".
+/// A frequency in kHz or a ZC division, without a trailing ".0".
 fn format_value(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if (r - r.round()).abs() < 1e-9 {

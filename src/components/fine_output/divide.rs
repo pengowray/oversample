@@ -5,7 +5,7 @@ use super::diagram::*;
 use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
 use crate::dsp::pitch_shift::PitchFactor;
-use crate::heard_map::{mode_map, scale_after, times, HeardMap};
+use crate::heard_map::{played_mode_map, played_scale_after, times, HeardMap};
 use crate::state::store_fields::*;
 use crate::state::{AppState, OutputSnap, PlaybackMode};
 use leptos::prelude::*;
@@ -188,10 +188,16 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
             (0.0, nyquist.get())
         }
     });
-    // The rule of the mode by itself, and what is added to the mode.
+    // The rule of the mode by itself, and what is added to the mode, for
+    // what is playing: while listening live there is no time expansion.
     let draft = Draft::<HeardMap>::new();
-    let rule = Memo::new(move |_| draft.or(mode_map(state, mode)));
-    let after = Memo::new(move |_| scale_after(state, mode));
+    let rule = Memo::new(move |_| draft.or(played_mode_map(state, mode)));
+    let after = Memo::new(move |_| played_scale_after(state, mode));
+    // TE's own settings do not change live audio, so its handles are hidden
+    // while listening live.
+    let fixed = Memo::new(move |_| {
+        mode == PlaybackMode::TimeExpansion && state.mic.listening().get()
+    });
     let heard = Memo::new(move |_| {
         let (lo, hi) = band.get();
         let whole = rule.get().then(after.get());
@@ -200,6 +206,9 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
     let top = draft.heard_top(move || heard.get().1);
 
     let start_drag = move |ev: web_sys::PointerEvent, anchor: Anchor| {
+        if fixed.get_untracked() {
+            return;
+        }
         ev.prevent_default();
         ev.stop_propagation();
         let Some(el) = wrap.get_untracked() else {
@@ -299,7 +308,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
                     {snap_select(state, FACTOR_SNAPS)}
                 </div>
             })}
-            <div class="fine-out-diagram" node_ref=wrap>
+            <div class="fine-out-diagram" class:fine-out-fixed=fixed node_ref=wrap>
                 <svg viewBox=format!("0 0 {VB_W} {VB_H}") class="fine-out-svg">
                     {axes_view(nyquist.into(), top.into())}
                     <rect x=IN_X width=IN_W fill="#e0a030" opacity="0.85"

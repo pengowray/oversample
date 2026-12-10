@@ -204,6 +204,24 @@ test.describe("Play button on selections and annotations", () => {
     expect(again.hetFreq).toBe(40_000);
     await playButton(page).click();
 
+    // PS that raises the pitch is written ÷0.25, as the Division field shows it.
+    await page.locator('.canvas-overflow-btn[title="Annotation options"]').click();
+    await page.locator("select.play-setting-mode").selectOption("ps");
+    await value.fill("0.25");
+    await value.press("Enter");
+    await expect(playButton(page)).toHaveText("PS ÷0.25");
+    await expect(value).toHaveValue("0.25");
+    await expect(page.locator(".play-setting-unit").first()).toHaveText("÷");
+    // Typed as in the Division field: "1/8" is 0.125.
+    await value.fill("1/8");
+    await value.press("Enter");
+    await expect(playButton(page)).toHaveText("PS ÷0.125");
+    await expect(value).toHaveValue("0.125");
+    await expect
+      .poll(async () => (await savedTexts(page)).some((t) => /play:\s*\n\s*mode: pitch_shift\s*\n\s*factor: -8/.test(t)))
+      .toBe(true);
+    await closeMenu(page);
+
     // Cleared: back to the app's settings, and no longer saved.
     await page.locator('.canvas-overflow-btn[title="Annotation options"]').click();
     await page.locator("select.play-setting-mode").selectOption("");
@@ -211,6 +229,6 @@ test.describe("Play button on selections and annotations", () => {
     await expect(page.locator("input.play-setting-value")).toHaveCount(0);
     await closeMenu(page);
     await playAndCheck(page, region, "Normal");
-    await expect.poll(async () => (await savedTexts(page)).some((t) => t.includes("freq_hz"))).toBe(false);
+    await expect.poll(async () => (await savedTexts(page)).some((t) => /^\s*play:/m.test(t))).toBe(false);
   });
 });

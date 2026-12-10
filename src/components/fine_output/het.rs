@@ -6,7 +6,7 @@ use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
 use crate::audio::streaming_playback::{het_carriers_for, selection_freq_band};
 use crate::components::mode_button::LP_CUTOFF_RANGE_HZ;
-use crate::heard_map::scale_after;
+use crate::heard_map::played_scale_after;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OutputSnap, PlaybackMode};
 use leptos::prelude::*;
@@ -76,7 +76,8 @@ pub(super) fn HetDiagram() -> impl IntoView {
             selection_band.get(),
         )
     });
-    let after = Memo::new(move |_| scale_after(state, PlaybackMode::Heterodyne));
+    // While listening live: the added pitch shift only (no time expansion).
+    let after = Memo::new(move |_| played_scale_after(state, PlaybackMode::Heterodyne));
     // The highest frequency heard: the LP cutoff, after the pitch shift and
     // time expansion added to HET.
     let heard_hi = move || setting.get().1 * after.get();

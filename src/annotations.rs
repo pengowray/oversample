@@ -470,10 +470,8 @@ impl PlaySetting {
             Self::TimeExpansion { factor } => {
                 format!("TE \u{00D7}{}", crate::factor::text(factor))
             }
-            Self::PitchShift { factor } if factor < 0.0 => {
-                format!("PS \u{00D7}{}", fmt_factor(-factor))
-            }
-            Self::PitchShift { factor } => format!("PS \u{00F7}{}", fmt_factor(factor)),
+            // As the Division field shows it: ÷0.25 raises the pitch 4 times.
+            Self::PitchShift { factor } => format!("PS \u{00F7}{}", crate::factor::text(factor)),
             Self::ZeroCrossing { factor } => format!("ZC \u{00F7}{}", fmt_factor(factor)),
             Self::Unknown => "?".to_string(),
         }
@@ -484,16 +482,19 @@ impl PlaySetting {
     pub fn value(self) -> Option<f64> {
         match self {
             Self::Heterodyne { freq_hz } => Some(freq_hz / 1000.0),
-            // 0.5 for twice as fast.
-            Self::TimeExpansion { factor } => Some(crate::factor::shown(factor)),
-            Self::PitchShift { factor } | Self::ZeroCrossing { factor } => Some(factor),
+            // 0.5 for twice as fast, and for every frequency doubled.
+            Self::TimeExpansion { factor } | Self::PitchShift { factor } => {
+                Some(crate::factor::shown(factor))
+            }
+            Self::ZeroCrossing { factor } => Some(factor),
             Self::Direct | Self::Unknown => None,
         }
     }
 
     /// The same mode set to `value` (kHz for HET), or None when the value
-    /// can't be used: HET above 0 Hz, factors from 1 to 1000 (TE also 0.001 to
-    /// 1, which is faster, and PS -1000 to -1, a shift up).
+    /// can't be used: HET above 0 Hz, ZC from 1 to 1000, and TE and PS from
+    /// 0.001 to 1000 as their fields show them (0.25 is stored as -4: four
+    /// times faster, or every frequency four times higher).
     pub fn with_value(self, value: f64) -> Option<Self> {
         if !value.is_finite() {
             return None;
@@ -506,8 +507,8 @@ impl PlaySetting {
             Self::TimeExpansion { .. } if (0.001..=1000.0).contains(&value) => {
                 crate::factor::stored(value).map(|factor| Self::TimeExpansion { factor })
             }
-            Self::PitchShift { .. } if factor_ok || (1.0..=1000.0).contains(&-value) => {
-                Some(Self::PitchShift { factor: value })
+            Self::PitchShift { .. } if (0.001..=1000.0).contains(&value) => {
+                crate::factor::stored(value).map(|factor| Self::PitchShift { factor })
             }
             Self::ZeroCrossing { .. } if factor_ok => Some(Self::ZeroCrossing { factor: value }),
             _ => None,
@@ -1092,9 +1093,11 @@ mod play_setting_tests {
             PlaySetting::PitchShift { factor: 2.5 }.short_label(),
             "PS \u{f7}2.5"
         );
+        let raised = PlaySetting::PitchShift { factor: 2.0 }.with_value(0.25).unwrap();
+        assert_eq!(raised, PlaySetting::PitchShift { factor: -4.0 });
         assert_eq!(
-            PlaySetting::PitchShift { factor: -4.0 }.short_label(),
-            "PS \u{d7}4"
+            (raised.value(), raised.short_label()),
+            (Some(0.25), "PS \u{f7}0.25".into())
         );
         assert_eq!(
             PlaySetting::ZeroCrossing { factor: 8.0 }.short_label(),

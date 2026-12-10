@@ -543,7 +543,7 @@ fn ModeResult(mode: PlaybackMode) -> impl IntoView {
 const LIVE: &str = "for live listening";
 
 /// ["16× lower"], ["16× lower", "+1.0 kHz", "then 2× lower"],
-/// ["difference from carrier", "then 2× lower"] or ["unchanged"], for the
+/// ["difference from nearest carrier", "then 2× lower"] or ["unchanged"], for the
 /// mode's own rule `own` followed by `after`. Ratios are combined into one; a
 /// step that is not a ratio (HET's difference, PS's offset) keeps its place,
 /// so the offset is the one in the Offset row.
@@ -553,7 +553,7 @@ fn frequency_steps(own: HeardMap, after: f64, mode: PlaybackMode) -> Vec<String>
     let parts: Vec<String> = if mode == PlaybackMode::Heterodyne {
         // HET plays each frequency at its difference from the nearest
         // carrier.
-        std::iter::once("difference from carrier".to_string())
+        std::iter::once("difference from nearest carrier".to_string())
             .chain(then(after))
             .collect()
     } else if let Some(offset) = offset_text(own.offset_hz) {

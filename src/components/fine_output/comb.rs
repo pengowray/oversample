@@ -7,7 +7,7 @@ use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
 use crate::components::mode_button::ssb_bands;
 use crate::dsp::heterodyne::{CombBands, CombTuning};
-use crate::heard_map::scale_after;
+use crate::heard_map::played_scale_after;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode};
 use leptos::prelude::*;
@@ -44,7 +44,8 @@ pub(super) fn CombDiagram() -> impl IntoView {
     let nyquist = nyquist_memo(state);
     let selection_band = selection_band(state, nyquist);
     let draft = Draft::<CombTuning>::new();
-    let after = Memo::new(move |_| scale_after(state, PlaybackMode::Heterodyne));
+    // While listening live: the added pitch shift only (no time expansion).
+    let after = Memo::new(move |_| played_scale_after(state, PlaybackMode::Heterodyne));
     let bands = Memo::new(move |_| {
         let tuning = draft.or(t.het_comb().get());
         let rate = (nyquist.get() * 2.0).round() as u32;
