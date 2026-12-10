@@ -1206,7 +1206,23 @@ pub fn App() -> impl IntoView {
             if ev.key() == " " && state_kb.dialogs.find_recordings_open().get_untracked() {
                 return;
             }
-            if ev.key() == " " {
+            // While recording or listening live, Space stops the recording, or
+            // else the listening, and never starts playback (one sound at a
+            // time: Play is off while listening).
+            if ev.key() == " "
+                && (state_kb.mic.recording().get_untracked()
+                    || state_kb.mic.listening().get_untracked())
+            {
+                ev.prevent_default();
+                let st = state_kb;
+                wasm_bindgen_futures::spawn_local(async move {
+                    if st.mic.recording().get_untracked() {
+                        microphone::toggle_record(&st).await;
+                    } else {
+                        microphone::toggle_listen(&st).await;
+                    }
+                });
+            } else if ev.key() == " " {
                 ev.prevent_default();
                 if state_kb.library.current_index().get_untracked().is_some()
                     || state_kb.timeline.active().get_untracked().is_some()

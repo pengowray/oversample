@@ -78,6 +78,10 @@ pub(crate) fn selected_annotations_play(
     })
 }
 
+/// The tooltip of a Play button while listening live, when it is off.
+pub(crate) const OFF_WHILE_LISTENING: &str =
+    "Can't play while listening. Press L to stop listening.";
+
 /// Play button beside a "..." button: plays `range` with the annotation's own
 /// setting when it has one, then stops. Shows a stop button while it plays.
 #[component]
@@ -100,10 +104,13 @@ pub(crate) fn ItemPlayButton(
                 .with(|i| i.as_ref().is_some_and(|i| i.annotation == annotation_for_check))
     });
     let label = setting.map(|s| s.short_label());
+    // Off while listening live, as the main Play button is.
+    let listening = move || state.mic.listening().get();
     let title = {
         let label = label.clone();
         move || match (playing.get(), &label) {
             (true, _) => "Stop".to_string(),
+            (false, _) if listening() => OFF_WHILE_LISTENING.to_string(),
             (false, Some(l)) => format!("Play with {l}"),
             (false, None) => "Play".to_string(),
         }
@@ -112,7 +119,7 @@ pub(crate) fn ItemPlayButton(
         ev.stop_propagation();
         if playing.get_untracked() {
             playback::stop(&state);
-        } else {
+        } else if !state.mic.listening().get_untracked() {
             playback::play_item(
                 &state,
                 range,
@@ -127,6 +134,7 @@ pub(crate) fn ItemPlayButton(
         <button
             class="canvas-item-play"
             class:playing=move || playing.get()
+            disabled=move || listening() && !playing.get()
             title=title
             on:click=on_click
         >

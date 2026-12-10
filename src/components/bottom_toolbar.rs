@@ -86,11 +86,14 @@ pub fn BottomToolbar() -> impl IntoView {
 
     let play_left_class = Signal::derive(move || {
         let no_file = state.no_recording_open();
-        let recording_and_listening = state.mic.recording().get() && state.mic.listening().get();
-        if no_file || recording_and_listening {
+        if no_file {
             "layer-btn combo-btn-left play-main-btn disabled"
         } else if state.playback.is_playing().get() {
             "layer-btn combo-btn-left play-main-btn active"
+        } else if state.mic.listening().get() {
+            // Off while listening live (one sound at a time), with its
+            // tooltip saying why: `.off-live` keeps hover, `.disabled` not.
+            "layer-btn combo-btn-left play-main-btn off-live"
         } else {
             "layer-btn combo-btn-left play-main-btn"
         }
@@ -219,9 +222,8 @@ pub fn BottomToolbar() -> impl IntoView {
     let do_play_in_mode = move |mode: PlaybackMode| {
         let no_file = state.library.current_index().get_untracked().is_none()
             && state.timeline.active().get_untracked().is_none();
-        let recording_and_listening =
-            state.mic.recording().get_untracked() && state.mic.listening().get_untracked();
-        if no_file || recording_and_listening {
+        let listening = state.mic.listening().get_untracked();
+        if no_file || listening {
             return;
         }
         // Stop anything currently playing (lets the HFR-restore Effect
@@ -262,9 +264,9 @@ pub fn BottomToolbar() -> impl IntoView {
     let play_left_click = Callback::new(move |_: web_sys::MouseEvent| {
         let no_file = state.library.current_index().get_untracked().is_none()
             && state.timeline.active().get_untracked().is_none();
-        let recording_and_listening =
-            state.mic.recording().get_untracked() && state.mic.listening().get_untracked();
-        if no_file || recording_and_listening {
+        let off = state.mic.listening().get_untracked()
+            && !state.playback.is_playing().get_untracked();
+        if no_file || off {
             return;
         }
         if state.playback.is_playing().get_untracked() {
@@ -481,9 +483,19 @@ pub fn BottomToolbar() -> impl IntoView {
                         if is_band_inaudible {
                             s.push_str(" inaudible-warning");
                         }
+                        if state.mic.listening().get() {
+                            s.push_str(" off-live");
+                        }
                         s
                     });
-                    let title = format!("Play in {} mode", bucket.label());
+                    let play_title = format!("Play in {} mode", bucket.label());
+                    let title = move || {
+                        if state.mic.listening().get() {
+                            crate::components::item_play::OFF_WHILE_LISTENING.to_string()
+                        } else {
+                            play_title.clone()
+                        }
+                    };
                     view! {
                         <button class=move || extra_btn_class.get()
                             title=title
@@ -522,7 +534,13 @@ pub fn BottomToolbar() -> impl IntoView {
                     right_label=play_pos_label
                     is_open=play_is_open
                     toggle_menu=play_toggle_menu
-                    left_title="Play / Stop"
+                    left_title=Signal::derive(move || {
+                        if state.mic.listening().get() {
+                            crate::components::item_play::OFF_WHILE_LISTENING
+                        } else {
+                            "Play / Stop"
+                        }
+                    })
                     right_title="Play start position"
                     menu_direction="above"
                     panel_style="min-width: 180px;"

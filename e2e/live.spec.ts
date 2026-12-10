@@ -285,6 +285,68 @@ test("a diagram drag ends when live listening stops", async ({ page }) => {
   await expect(division).toHaveValue(during);
 });
 
+test.describe("one sound at a time", () => {
+  test("while listening, Play is off and Space stops listening", async ({ page }) => {
+    await startListening(page);
+    await expect(page.locator(".play-main-btn")).toHaveClass(/\boff-live\b/);
+    await expect(page.locator(".play-main-btn")).toHaveAttribute("title", /Can't play while listening/);
+    // The tooltip shows on hover only if the button still takes the pointer.
+    expect(await page.locator(".play-main-btn").evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe("none");
+    await page.keyboard.press(" ");
+    await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
+    expect((await snapshot(page) as Snap & { isPlaying: boolean }).isPlaying).toBe(false);
+  });
+
+  // Record while listening turns the listening session into the recording.
+  test("while recording, Space stops the recording and does not play it", async ({ page }) => {
+    await startListening(page);
+    await page.keyboard.press("r");
+    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+    await expect
+      .poll(async () => {
+        if (await confirm.isVisible()) await confirm.click().catch(() => {});
+        return (await snapshot(page)).recording;
+      })
+      .toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press(" ");
+    await expect.poll(async () => (await snapshot(page)).recording).toBe(false);
+    await page.waitForTimeout(300);
+    expect(((await snapshot(page)) as Snap & { isPlaying: boolean }).isPlaying).toBe(false);
+  });
+
+  test("starting to listen stops a recording that is playing", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator('input[type="file"]').first().setInputFiles(wavPath);
+    await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
+    const playing = async () => ((await snapshot(page)) as Snap & { isPlaying: boolean }).isPlaying;
+    await page.locator(".play-main-btn").click();
+    await expect.poll(playing).toBe(true);
+    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await expect.poll(async () => (await snapshot(page)).listening).toBe(true);
+    await expect.poll(playing).toBe(false);
+  });
+
+  test("the heard frequencies are live audio's while listening", async ({ page }) => {
+    await startListening(page);
+    const heard = async () =>
+      (await snapshot(page)) as Snap & { hearingLive: boolean; heardScale: number };
+    const button = page.locator(".mode-radio-btn", { hasText: "TE" }).first();
+    await expect(async () => {
+      await button.click();
+      await expect(page.locator(".mode-settings")).toBeVisible({ timeout: 1_000 });
+    }).toPass();
+    // Live TE plays at 1:1; a recording would be heard lower.
+    await expect.poll(async () => (await heard()).hearingLive).toBe(true);
+    expect((await heard()).heardScale).toBe(1);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("l");
+    await expect.poll(async () => (await heard()).hearingLive).toBe(false);
+    expect((await heard()).heardScale).toBeLessThan(1);
+  });
+});
+
 test("the live view keeps running when a recording stops while listening", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");

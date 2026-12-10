@@ -4,7 +4,7 @@
 use super::diagram::*;
 use super::preview::freeze_spectrogram;
 use super::test_sounds::footer_row;
-use crate::audio::streaming_playback::{het_carriers_for, selection_freq_band};
+use crate::audio::streaming_playback::het_carriers_for;
 use crate::components::mode_button::LP_CUTOFF_RANGE_HZ;
 use crate::heard_map::played_scale_after;
 use crate::state::store_fields::*;
@@ -31,22 +31,10 @@ fn snap_carrier(hz: f64, snap: OutputSnap) -> f64 {
     (hz.max(0.0) / step).round() * step
 }
 
-/// The selection's frequency band. HET retunes to it, in playback and in the
-/// XForm picture.
+/// The selection's frequency band. HET retunes to it when a recording plays,
+/// and in the XForm picture; live audio ignores it (`played_het_band`).
 pub(super) fn selection_band(state: AppState, nyquist: Memo<f64>) -> Memo<Option<(f64, f64)>> {
-    Memo::new(move |_| {
-        let _ = state.interaction.selection().get();
-        let _ = state.interaction.active_focus().get();
-        let nyq = nyquist.get();
-        crate::audio::playback::effective_selection(&state).and_then(|sel| {
-            selection_freq_band(
-                sel.freq_low.unwrap_or(0.0),
-                sel.freq_high.unwrap_or(nyq),
-                true,
-                nyq,
-            )
-        })
-    })
+    Memo::new(move |_| crate::heard_map::played_het_band(state, nyquist.get()))
 }
 
 /// (carrier setting, LP cutoff), both in Hz.

@@ -663,6 +663,16 @@ pub fn install(state: AppState) {
         set(&o, "listening", JsValue::from_bool(listening));
         set(&o, "recording", JsValue::from_bool(recording));
         set(&o, "liveActive", JsValue::from_bool(live_active));
+        // What the heard-frequency displays describe (`heard_map`): live
+        // audio or a recording, and the app mode's heard / recorded ratio.
+        let (hearing_live, heard_scale) = untrack(|| {
+            (
+                crate::heard_map::hearing_live(state),
+                crate::heard_map::played_map(state, state.playback.mode().get()).scale,
+            )
+        });
+        set(&o, "hearingLive", JsValue::from_bool(hearing_live));
+        set(&o, "heardScale", JsValue::from_f64(heard_scale));
         set(&o, "liveTotalTime", JsValue::from_f64(wf::total_time()));
         // Top of the live waterfall's frequency range, in Hz.
         set(&o, "liveMaxFreq", JsValue::from_f64(wf::max_freq()));

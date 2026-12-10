@@ -1,5 +1,5 @@
 use crate::after_mode::AfterMode;
-use crate::annotations::{AnnotationKind, PlaySetting};
+use crate::annotations::{AnnotationId, AnnotationKind, AnnotationSet, PlaySetting};
 use crate::audio::source::{AudioSource, TimelineAudioSource, TimelineClip};
 use crate::audio::streaming_playback::{self, PlaybackParams};
 use crate::state::store_fields::*;
@@ -188,9 +188,15 @@ pub fn effective_selection(state: &AppState) -> Option<Selection> {
         return None;
     }
     let id = state.current_file_id()?;
-    let store = state.annotations.store().get_untracked();
-    let set = store.get(id)?;
+    state
+        .annotations
+        .store()
+        .with_untracked(|store| selection_of(store.get(id)?, &ids))
+}
 
+/// The selection covering the selected annotations' regions in `set`: their
+/// time span, and their frequency band when every one of them has one.
+fn selection_of(set: &AnnotationSet, ids: &[AnnotationId]) -> Option<Selection> {
     let mut time_start = f64::MAX;
     let mut time_end = f64::MIN;
     let mut all_have_freq = true;

@@ -910,6 +910,7 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
     backend.clear_buffer();
     backend.clear_dsp_state();
     crate::audio::mic_backend::stop_het_playback();
+    stop_playback_to_listen(state);
     // Set the frontend signal early so the chunk handler accepts data
     // as soon as the native side starts streaming.
     state.mic.listening().set(true);
@@ -972,6 +973,15 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
 // ── Public API ──────────────────────────────────────────────────────────
 
 /// Toggle live HET listening on/off.
+/// One sound at a time: a file that is playing stops when listening starts,
+/// and Play is off while listening (bottom_toolbar.rs). Call before setting
+/// `mic.listening` to true.
+pub(crate) fn stop_playback_to_listen(state: &AppState) {
+    if state.playback.is_playing().get_untracked() {
+        crate::audio::playback::stop(state);
+    }
+}
+
 pub async fn toggle_listen(state: &AppState) {
     // If a recording is in progress, treat listen as a pure overlay: flip
     // mic_listening + reset HET DSP state, but leave the recording buffer,
@@ -990,6 +1000,7 @@ pub async fn toggle_listen(state: &AppState) {
                 ),
             );
             if enabling {
+                stop_playback_to_listen(state);
                 // Reset HET state so we don't hear stale audio from a prior session
                 backend.clear_dsp_state();
             } else {

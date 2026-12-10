@@ -423,11 +423,12 @@ pub fn Spectrogram() -> impl IntoView {
     // The "Low-gain ADC" overlay: drawn whenever the low-gain scan has
     // finished for the current file, whichever method is picked.
     let low_gain_boxes = Memo::new(move |_| crate::classifier::noise_scan::low_gain_boxes(state));
-    // Where the playback mode's sound is heard, for the frequency labels.
+    // Where the playback mode's sound is heard, for the frequency labels:
+    // live audio while listening (no time expansion), else a recording.
     let heard_map =
-        Memo::new(move |_| crate::heard_map::heard_map(state, state.playback.mode().get()));
+        Memo::new(move |_| crate::heard_map::played_map(state, state.playback.mode().get()));
     let het_after =
-        Memo::new(move |_| crate::heard_map::scale_after(state, PlaybackMode::Heterodyne));
+        Memo::new(move |_| crate::heard_map::played_scale_after(state, PlaybackMode::Heterodyne));
     Effect::new({
         let disposed = disposed.clone();
         move || {

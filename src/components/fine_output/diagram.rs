@@ -166,9 +166,9 @@ impl<T: Copy + PartialEq + Send + Sync + 'static> Draft<T> {
         // began: live audio or a recording (`heard_map::played_map`). When
         // live listening starts or stops, the drag ends with the last value,
         // the one under the pointer in the picture the user was looking at.
-        let listening = state.mic.listening().get_untracked();
+        let live = crate::heard_map::hearing_live_untracked(state);
         let on_move = move |client_y: f64| {
-            if state.mic.listening().try_get_untracked() != Some(listening) {
+            if state.mic.listening().try_get_untracked() != Some(live) {
                 return false;
             }
             let value = to_value(client_y);
@@ -204,6 +204,9 @@ pub(super) fn nyquist_memo(state: AppState) -> Memo<f64> {
     Memo::new(move |_| {
         let _ = state.library.current_index().get();
         state.library.files().track();
+        // While listening, the input's rate (`nyquist_for_current`).
+        state.mic.listening().track();
+        state.mic.sample_rate().track();
         nyquist_for_current(state).max(1_000.0)
     })
 }

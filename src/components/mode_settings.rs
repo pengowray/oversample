@@ -457,7 +457,7 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
             .update(|after| after.set(mode, change(after.of(mode))));
     };
     let is_het = mode == PlaybackMode::Heterodyne;
-    let no_effect = Memo::new(move |_| takes_te(mode) && state.mic.listening().get());
+    let no_effect = Memo::new(move |_| takes_te(mode) && crate::heard_map::hearing_live(state));
     view! {
         <div class="after-mode">
             {takes_pitch(mode).then(|| view! {
@@ -503,7 +503,7 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
 #[component]
 fn ModeResult(mode: PlaybackMode) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let live = move || state.mic.listening().get();
+    let live = move || crate::heard_map::hearing_live(state);
     let speed_value = move || match speed_text(speed(state, mode)) {
         Some(_) if live() => format!("unchanged {LIVE}"),
         Some(text) => text,
@@ -594,7 +594,13 @@ fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64
             };
             let cutoff = t.het_cutoff().get();
             let spacing = t.het_comb_spacing().get();
-            let carriers = het_carriers_for(t.het_frequency().get(), count, spacing, None);
+            // A recording retunes HET to the selection's band; live audio
+            // does not (`played_het_band`).
+            let band = crate::heard_map::played_het_band(
+                state,
+                crate::components::hfr_switch::nyquist_for_current(state),
+            );
+            let carriers = het_carriers_for(t.het_frequency().get(), count, spacing, band);
             let lowest = carriers.first()? - cutoff;
             let highest = carriers.last()? + cutoff;
             ((lowest, highest), (0.0, cutoff))

@@ -120,16 +120,50 @@ pub(crate) fn times_text(ratio: f64, less: &'static str, more: &'static str) -> 
     times(ratio, less, more).map(|(n, word)| format!("{n} {word}"))
 }
 
-/// Where `mode` is heard, with the pitch shift and time expansion added to
-/// it. Tracks the settings.
-pub(crate) fn heard_map(state: AppState, mode: PlaybackMode) -> HeardMap {
-    mode_map(state, mode).then(scale_after(state, mode))
+/// Whether what is heard is live audio: true while listening live. A
+/// recording cannot play then (Play is off and Space stops listening), so
+/// otherwise what is heard is a recording, playing now or the next time Play
+/// is pressed. Every display of heard frequencies, HET's carriers and the
+/// mode settings asks this. Tracks the listening state only.
+pub(crate) fn hearing_live(state: AppState) -> bool {
+    state.mic.listening().get()
+}
+
+/// `hearing_live` without tracking.
+pub(crate) fn hearing_live_untracked(state: AppState) -> bool {
+    state.mic.listening().get_untracked()
+}
+
+/// The selection's frequency band, which HET retunes to when a recording
+/// plays (`HetTuning::new`). None while hearing live audio, which HET mixes
+/// at its own carriers whatever is selected. Tracks the selection.
+pub(crate) fn played_het_band(state: AppState, nyquist: f64) -> Option<(f64, f64)> {
+    // What `effective_selection` reads, so the band follows an annotation
+    // that is undone, deleted or resized while it is selected.
+    state.interaction.selection().track();
+    state.timeline.active().track();
+    if state.interaction.active_focus().get() == Some(crate::state::ActiveFocus::Annotations) {
+        state.annotations.selected_ids().track();
+        state.annotations.store().track();
+        state.library.current_index().track();
+    }
+    if hearing_live(state) {
+        return None;
+    }
+    crate::audio::playback::effective_selection(&state).and_then(|sel| {
+        crate::audio::streaming_playback::selection_freq_band(
+            sel.freq_low.unwrap_or(0.0),
+            sel.freq_high.unwrap_or(nyquist),
+            true,
+            nyquist,
+        )
+    })
 }
 
 /// `mode_map` for what is playing now: live audio is played without TE's
 /// time expansion (`warn_if_te_for_live`). Tracks the settings.
 pub(crate) fn played_mode_map(state: AppState, mode: PlaybackMode) -> HeardMap {
-    if mode == PlaybackMode::TimeExpansion && state.mic.listening().get() {
+    if mode == PlaybackMode::TimeExpansion && hearing_live(state) {
         HeardMap {
             scale: 1.0,
             offset_hz: 0.0,
@@ -143,14 +177,15 @@ pub(crate) fn played_mode_map(state: AppState, mode: PlaybackMode) -> HeardMap {
 /// shift but not the added time expansion (`process_live_mode`,
 /// `finish_live_output`). Tracks the settings.
 pub(crate) fn played_scale_after(state: AppState, mode: PlaybackMode) -> f64 {
-    if state.mic.listening().get() {
+    if hearing_live(state) {
         state.transform.after().get().of(mode).pitch.scale()
     } else {
         scale_after(state, mode)
     }
 }
 
-/// `heard_map` for what is playing now. Tracks the settings.
+/// Where `mode` is heard now, with the pitch shift and time expansion added
+/// to it: live audio while listening, else a recording. Tracks the settings.
 pub(crate) fn played_map(state: AppState, mode: PlaybackMode) -> HeardMap {
     played_mode_map(state, mode).then(played_scale_after(state, mode))
 }

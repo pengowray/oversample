@@ -43,8 +43,8 @@ pub fn ComboButton(
     /// Called to toggle the dropdown
     toggle_menu: Callback<()>,
     /// Tooltip for the left button
-    #[prop(default = "")]
-    left_title: &'static str,
+    #[prop(into, default = "".into())]
+    left_title: Signal<&'static str>,
     /// Tooltip for the right button
     #[prop(default = "")]
     right_title: &'static str,
@@ -158,7 +158,7 @@ pub fn ComboButton(
             // ── Left button ──
             <button
                 class=move || format!("{} lock-grow", left_class.get())
-                title=left_title
+                title=move || left_title.get()
                 on:click=move |ev: web_sys::MouseEvent| {
                     cancel_hold();
                     // Don't fire click if long-press already fired

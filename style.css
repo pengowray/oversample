@@ -5827,6 +5827,13 @@ a.open-link-btn {
     pointer-events: none;
 }
 
+/* Play while listening live: looks off, but keeps hover so its tooltip
+   ("Can't play while listening...") shows. The click does nothing. */
+.layer-btn.off-live {
+    opacity: 0.35;
+    cursor: default;
+}
+
 /* Mobile: slightly larger record dot */
 .bottom-toolbar.mobile .rec-btn:not(.mic-recording) .layer-btn-value::before {
     width: 20px;
@@ -11180,10 +11187,16 @@ button.canvas-item-play {
 }
 
 button.canvas-overflow-btn:hover,
-button.canvas-item-play:hover {
+button.canvas-item-play:hover:not(:disabled) {
     color: #ddd;
     background: rgba(50, 50, 50, 0.9);
     border-color: rgba(255, 255, 255, 0.3);
+}
+
+/* Off while listening live (item_play.rs); the tooltip says why. */
+button.canvas-item-play:disabled {
+    opacity: 0.35;
+    cursor: default;
 }
 
 /* Play button beside the "..." button. Square, or wider with the annotation's

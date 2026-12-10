@@ -196,7 +196,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
     // TE's own settings do not change live audio, so its handles are hidden
     // while listening live.
     let fixed = Memo::new(move |_| {
-        mode == PlaybackMode::TimeExpansion && state.mic.listening().get()
+        mode == PlaybackMode::TimeExpansion && crate::heard_map::hearing_live(state)
     });
     let heard = Memo::new(move |_| {
         let (lo, hi) = band.get();
