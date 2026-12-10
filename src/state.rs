@@ -3308,7 +3308,7 @@ impl AppState {
     /// The time playback starts from at the "play here" mark. Tracked.
     ///
     /// Auto plays from the start of the recording while the view is at its
-    /// start (`playback::resolve_play_start`). With the mark at 10% of the
+    /// start (`playback::start_rule`). With the mark at 10% of the
     /// view the two are close, and the mark stays put. With the mark in the
     /// centre or at the right it goes to the recording's start, where
     /// playback will start.

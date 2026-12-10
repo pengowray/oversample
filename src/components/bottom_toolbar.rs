@@ -147,25 +147,10 @@ pub fn BottomToolbar() -> impl IntoView {
             PlayStartMode::All => "All".to_string(),
             PlayStartMode::FromHere => "Here".to_string(),
             PlayStartMode::Selected => "Sel".to_string(),
+            // Auto names where it starts now.
             PlayStartMode::Auto => {
-                // Subscribe to signals that affect auto-play mode for reactivity
-                let _sel = state.interaction.selection().get();
-                let _ann = state.annotations.selected_ids().get();
-                let _scroll = state.view.scroll_offset().get();
-                let _zoom = state.view.zoom_level().get();
-                if let Some(sel) = playback::effective_selection(&state) {
-                    if playback::is_selection_in_viewport(&state, &sel) {
-                        "Sel".to_string()
-                    } else if _scroll <= 0.0 {
-                        "All".to_string()
-                    } else {
-                        "Here".to_string()
-                    }
-                } else if _scroll <= 0.0 {
-                    "All".to_string()
-                } else {
-                    "Here".to_string()
-                }
+                playback::track_play_start(&state);
+                playback::play_start(&state).0.short_label().to_string()
             }
         };
         play_right_frozen.set_value(Some(val.clone()));

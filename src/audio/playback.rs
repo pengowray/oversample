@@ -236,122 +236,163 @@ fn selection_of(set: &AnnotationSet, ids: &[AnnotationId]) -> Option<Selection> 
     })
 }
 
-/// Where the Play button would start in the current file, in seconds, by the
-/// same rules as the button and its start setting (Auto, All, Here, Sel):
-/// see [`play_from_start_setting`] and [`play`], which plays
-/// from "here" when the selection is off screen. `None` with no file, or
-/// while a timeline is open. Not reactive, and reads no whole file list, so
-/// it can be polled.
-pub fn play_start_time(state: &AppState) -> Option<f64> {
+/// The part of the recording the main view shows: the open timeline, or the
+/// open file.
+#[derive(Clone, Copy, Debug)]
+struct ViewWindow {
+    /// Seconds at the left edge.
+    scroll: f64,
+    /// Seconds shown; 0 or less before the view has a size.
+    visible: f64,
+    /// Length of the file or timeline, in seconds.
+    duration: f64,
+}
+
+impl ViewWindow {
+    fn now(state: &AppState) -> Self {
+        let (time_res, duration) = state.view_time_scale_untracked();
+        Self {
+            scroll: state.view.scroll_offset().get_untracked(),
+            visible: viewport::visible_time(
+                state.viewmode.spectrogram_canvas_width().get_untracked(),
+                state.view.zoom_level().get_untracked(),
+                time_res,
+            ),
+            duration,
+        }
+    }
+
+    /// Whether any of `start..end` is shown. True before the view has a size.
+    fn shows(self, start: f64, end: f64) -> bool {
+        self.visible <= 0.0 || (start < self.scroll + self.visible && end > self.scroll)
+    }
+
+    /// The time of the "here" line, where "Here" starts playing.
+    fn here(self, state: &AppState) -> f64 {
+        if self.visible <= 0.0 {
+            state.playback.from_here_time().get_untracked()
+        } else {
+            untrack(|| state.play_mark_time(self.scroll, self.visible))
+                .clamp(0.0, self.duration.max(0.0))
+        }
+    }
+}
+
+/// Where Play starts by its start setting (Auto, All, Here, Sel).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayStart {
+    /// The start of the file or timeline.
+    FileStart,
+    /// The "here" line.
+    Here,
+    /// The selection, which is in view.
+    Selection,
+}
+
+impl PlayStart {
+    /// The Play button's start caption for Auto.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            PlayStart::FileStart => "All",
+            PlayStart::Here => "Here",
+            PlayStart::Selection => "Sel",
+        }
+    }
+}
+
+/// The start rule. `selection_in_view`: whether there is a selection and,
+/// if so, whether any of it is in view. A selection out of view plays from
+/// "here", and Auto plays the file from its start while the view is at it.
+pub fn start_rule(
+    mode: crate::state::PlayStartMode,
+    selection_in_view: Option<bool>,
+    scroll: f64,
+) -> PlayStart {
     use crate::state::PlayStartMode;
+    match (mode, selection_in_view) {
+        (PlayStartMode::All, _) => PlayStart::FileStart,
+        (PlayStartMode::FromHere, _) => PlayStart::Here,
+        (PlayStartMode::Selected | PlayStartMode::Auto, Some(true)) => PlayStart::Selection,
+        (PlayStartMode::Selected, Some(false)) => PlayStart::Here,
+        (PlayStartMode::Selected, None) => PlayStart::FileStart,
+        (PlayStartMode::Auto, _) if scroll <= 0.0 => PlayStart::FileStart,
+        (PlayStartMode::Auto, _) => PlayStart::Here,
+    }
+}
+
+/// Where Play starts now, with the selection it plays when that is where.
+/// The one place the start setting is read: Play, Space, the per-mode Play
+/// buttons, the start caption and [`play_start_time`] use it. Untracked: a
+/// reactive caller tracks [`track_play_start`] first.
+pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
+    use crate::state::PlayStartMode;
+    let mode = state.playback.start_mode().get_untracked();
+    let window = ViewWindow::now(state);
+    let selection = match mode {
+        PlayStartMode::Selected | PlayStartMode::Auto => effective_selection(state),
+        _ => None,
+    };
+    let in_view = selection.as_ref().map(|s| window.shows(s.time_start, s.time_end));
+    let start = start_rule(mode, in_view, window.scroll);
+    (start, selection.filter(|_| start == PlayStart::Selection))
+}
+
+/// Tracks what [`play_start`] reads, for a caption that follows it.
+pub fn track_play_start(state: &AppState) {
+    state.playback.start_mode().track();
+    state.interaction.selection().track();
+    state.interaction.active_focus().track();
+    state.annotations.selected_ids().track();
+    state.view.scroll_offset().track();
+    state.view.zoom_level().track();
+    state.viewmode.spectrogram_canvas_width().track();
+    state.library.current_index().track();
+    state.timeline.active().track();
+}
+
+/// Where the Play button would start in the current file, in seconds
+/// ([`play_start`]). `None` with no file, or while a timeline is open. Not
+/// reactive, and reads no whole file list, so it can be polled.
+pub fn play_start_time(state: &AppState) -> Option<f64> {
     if state.timeline.active().get_untracked().is_some() {
         return None;
     }
-    let idx = state.library.current_index().get_untracked()?;
-    let (duration, time_res) = state.library.files().with_untracked(|f| {
-        f.get(idx)
-            .map(|f| (f.audio.duration_secs, f.spectrogram.time_resolution))
-    })?;
-    let scroll = state.view.scroll_offset().get_untracked();
-    let visible = viewport::visible_time(
-        state.viewmode.spectrogram_canvas_width().get_untracked(),
-        state.view.zoom_level().get_untracked(),
-        time_res,
-    );
-    // As `current_play_from_here_time` and `is_selection_in_viewport`.
-    let here = || {
-        if visible <= 0.0 {
-            state.playback.from_here_time().get_untracked()
-        } else {
-            untrack(|| state.play_mark_time(scroll, visible))
-        }
+    state.library.current_index().get_untracked()?;
+    let window = ViewWindow::now(state);
+    let t = match play_start(state) {
+        (PlayStart::FileStart, _) => 0.0,
+        (PlayStart::Here, _) => window.here(state),
+        (PlayStart::Selection, selection) => selection.map_or(0.0, |s| s.time_start),
     };
-    let mode = state.playback.start_mode().get_untracked();
-    let selection = match mode {
-        PlayStartMode::Selected | PlayStartMode::Auto => effective_selection(state).map(|s| {
-            let on_screen =
-                visible <= 0.0 || (s.time_start < scroll + visible && s.time_end > scroll);
-            (s.time_start, on_screen)
-        }),
-        _ => None,
-    };
-    let t = resolve_play_start(mode, selection, scroll, here);
-    Some(t.clamp(0.0, duration.max(0.0)))
-}
-
-/// The rule behind [`play_start_time`]. `selection` is the selection's start
-/// and whether any of it is on screen; `here` is the "here" line's time.
-pub fn resolve_play_start(
-    mode: crate::state::PlayStartMode,
-    selection: Option<(f64, bool)>,
-    scroll: f64,
-    here: impl FnOnce() -> f64,
-) -> f64 {
-    use crate::state::PlayStartMode;
-    match (mode, selection) {
-        (PlayStartMode::All, _) => 0.0,
-        (PlayStartMode::FromHere, _) => here(),
-        (PlayStartMode::Selected | PlayStartMode::Auto, Some((start, true))) => start,
-        // `play` plays from "here" when the selection is off screen.
-        (PlayStartMode::Selected, Some((_, false))) => here(),
-        (PlayStartMode::Selected, None) => 0.0,
-        (PlayStartMode::Auto, _) if scroll <= 0.0 => 0.0,
-        (PlayStartMode::Auto, _) => here(),
-    }
+    Some(t.clamp(0.0, window.duration.max(0.0)))
 }
 
 #[cfg(test)]
 mod play_start_tests {
-    use super::resolve_play_start;
+    use super::{start_rule, PlayStart::*};
     use crate::state::PlayStartMode::*;
 
-    const HERE: f64 = 42.0;
-
     #[test]
-    fn all_starts_at_zero() {
-        assert_eq!(
-            resolve_play_start(All, Some((5.0, true)), 30.0, || HERE),
-            0.0
-        );
+    fn all_and_here_ignore_the_selection() {
+        assert_eq!(start_rule(All, Some(true), 30.0), FileStart);
+        assert_eq!(start_rule(FromHere, Some(true), 30.0), Here);
+        assert_eq!(start_rule(FromHere, None, 0.0), Here);
     }
 
     #[test]
-    fn here_ignores_the_selection() {
-        assert_eq!(
-            resolve_play_start(FromHere, Some((5.0, true)), 30.0, || HERE),
-            HERE
-        );
-    }
-
-    #[test]
-    fn selected_uses_the_selection_on_screen() {
-        assert_eq!(
-            resolve_play_start(Selected, Some((5.0, true)), 30.0, || HERE),
-            5.0
-        );
-        assert_eq!(
-            resolve_play_start(Selected, Some((5.0, false)), 30.0, || HERE),
-            HERE
-        );
-        assert_eq!(resolve_play_start(Selected, None, 30.0, || HERE), 0.0);
+    fn selected_uses_the_selection_in_view() {
+        assert_eq!(start_rule(Selected, Some(true), 30.0), Selection);
+        assert_eq!(start_rule(Selected, Some(false), 30.0), Here);
+        assert_eq!(start_rule(Selected, None, 30.0), FileStart);
     }
 
     #[test]
     fn auto_prefers_selection_then_start_then_here() {
-        assert_eq!(
-            resolve_play_start(Auto, Some((5.0, true)), 30.0, || HERE),
-            5.0
-        );
-        assert_eq!(
-            resolve_play_start(Auto, Some((5.0, false)), 0.0, || HERE),
-            0.0
-        );
-        assert_eq!(
-            resolve_play_start(Auto, Some((5.0, false)), 30.0, || HERE),
-            HERE
-        );
-        assert_eq!(resolve_play_start(Auto, None, 0.0, || HERE), 0.0);
-        assert_eq!(resolve_play_start(Auto, None, 30.0, || HERE), HERE);
+        assert_eq!(start_rule(Auto, Some(true), 30.0), Selection);
+        assert_eq!(start_rule(Auto, Some(false), 0.0), FileStart);
+        assert_eq!(start_rule(Auto, Some(false), 30.0), Here);
+        assert_eq!(start_rule(Auto, None, 0.0), FileStart);
+        assert_eq!(start_rule(Auto, None, 30.0), Here);
     }
 }
 
@@ -365,40 +406,9 @@ fn cancel_replay_timer() {
 
 /// Check whether the current playhead position is within the visible viewport.
 fn is_playhead_visible(state: &AppState) -> bool {
-    let playhead = state.playback.playhead_time().get_untracked();
-    let scroll = state.view.scroll_offset().get_untracked();
-    let zoom = state.view.zoom_level().get_untracked();
-    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let time_res = state
-        .library
-        .current_index()
-        .get_untracked()
-        .and_then(|i| state.library.files().get_untracked().get(i).cloned())
-        .map(|f| f.spectrogram.time_resolution)
-        .unwrap_or(1.0);
-    let visible = viewport::visible_time(canvas_w, zoom, time_res);
-    let rel = playhead - scroll;
-    rel >= 0.0 && rel <= visible
-}
-
-/// Check whether any part of a selection overlaps the visible viewport.
-pub fn is_selection_in_viewport(state: &AppState, sel: &Selection) -> bool {
-    let scroll = state.view.scroll_offset().get_untracked();
-    let zoom = state.view.zoom_level().get_untracked();
-    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let time_res = state
-        .library
-        .current_index()
-        .get_untracked()
-        .and_then(|i| state.library.files().get_untracked().get(i).cloned())
-        .map(|f| f.spectrogram.time_resolution)
-        .unwrap_or(1.0);
-    let visible = viewport::visible_time(canvas_w, zoom, time_res);
-    if visible <= 0.0 {
-        return true; // can't determine viewport, assume visible
-    }
-    let vp_end = scroll + visible;
-    sel.time_start < vp_end && sel.time_end > scroll
+    let window = ViewWindow::now(state);
+    let rel = state.playback.playhead_time().get_untracked() - window.scroll;
+    rel >= 0.0 && rel <= window.visible
 }
 
 pub fn stop(state: &AppState) {
@@ -454,39 +464,16 @@ pub fn can_play_untracked(state: &AppState) -> bool {
     untrack(|| play_off(state)).is_none()
 }
 
-/// Start where the Play button's start setting says: All, Here, Sel, or Auto
-/// (the selection when it is in view, else the start or "here"). Does nothing
-/// while Play is off.
+/// Start where the Play button's start setting says ([`play_start`]). Does
+/// nothing while Play is off.
 pub fn play_from_start_setting(state: &AppState) {
-    use crate::state::PlayStartMode;
     if !can_play_untracked(state) {
         return;
     }
-    match state.playback.start_mode().get_untracked() {
-        PlayStartMode::All => play_from_start(state),
-        PlayStartMode::FromHere => play_from_here(state),
-        PlayStartMode::Selected => {
-            if effective_selection(state).is_some() {
-                play(state);
-            } else {
-                play_from_start(state);
-            }
-        }
-        PlayStartMode::Auto => {
-            if let Some(sel) = effective_selection(state) {
-                if is_selection_in_viewport(state, &sel) {
-                    play(state);
-                } else if state.view.scroll_offset().get_untracked() <= 0.0 {
-                    play_from_start(state);
-                } else {
-                    play_from_here(state);
-                }
-            } else if state.view.scroll_offset().get_untracked() <= 0.0 {
-                play_from_start(state);
-            } else {
-                play_from_here(state);
-            }
-        }
+    match play_start(state) {
+        (PlayStart::FileStart, _) => play_from_start(state),
+        (PlayStart::Here, _) => play_from_here(state),
+        (PlayStart::Selection, selection) => play(state, selection),
     }
 }
 
@@ -656,33 +643,7 @@ pub fn play_from_here(state: &AppState) {
 }
 
 fn current_play_from_here_time(state: &AppState) -> f64 {
-    let Some(target) = playback_target(state) else {
-        return state.playback.from_here_time().get_untracked();
-    };
-
-    let canvas_width = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let zoom = state.view.zoom_level().get_untracked();
-    let scroll = state.view.scroll_offset().get_untracked();
-    let time_res = if let Some(ref tl) = state.timeline.active().get_untracked() {
-        let files = state.library.files().get_untracked();
-        tl.primary_segment()
-            .and_then(|s| files.get(s.file_index))
-            .map(|f| f.spectrogram.time_resolution)
-            .unwrap_or(1.0)
-    } else {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        idx.and_then(|i| files.get(i))
-            .map(|f| f.spectrogram.time_resolution)
-            .unwrap_or(1.0)
-    };
-    let visible_time = viewport::visible_time(canvas_width, zoom, time_res);
-
-    if visible_time <= 0.0 {
-        state.playback.from_here_time().get_untracked()
-    } else {
-        untrack(|| state.play_mark_time(scroll, visible_time)).clamp(0.0, target.duration_secs)
-    }
+    ViewWindow::now(state).here(state)
 }
 
 /// Play from a specific time offset in the current file.
@@ -756,25 +717,17 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
     );
 }
 
-pub fn play(state: &AppState) {
+/// Play `selection` (the timeline's own selection while a timeline is open),
+/// or the whole file or timeline without one.
+fn play(state: &AppState, selection: Option<Selection>) {
     stop(state);
-
     let Some(target) = playback_target(state) else {
         return;
     };
-
     let selection = if state.timeline.active().get_untracked().is_some() {
         timeline_selection(state)
     } else {
-        let sel = effective_selection(state);
-        // If the selection is entirely off-screen, ignore it and play from "here"
-        if let Some(ref s) = sel {
-            if !is_selection_in_viewport(state, s) {
-                play_from_here(state);
-                return;
-            }
-        }
-        sel
+        selection
     };
     start_range(state, target, selection, None);
 }
