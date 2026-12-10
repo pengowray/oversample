@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { heard, openSettings, openTone, typeInto } from "./tone";
+import { heard, openSettings, openTone, toneWav, typeInto } from "./tone";
 
 /**
  * The settings of the HFR modes, in the sound they give: a pitch shift and a
@@ -210,6 +210,45 @@ for (const [width, height] of [[1440, 900], [375, 812]]) {
     }
   });
 }
+
+test("on a phone, the sliders are long, and a tap on a label does not select its field", async ({ browser }, testInfo) => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  await page.goto("/");
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: "tone.wav",
+    mimeType: "audio/wav",
+    buffer: toneWav(40_000),
+  });
+  await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
+  const settings = page.locator(".mode-settings");
+  for (const mode of ["Heterodyne", "Time expansion", "Pitch shift", "Zero crossing"]) {
+    await expect(async () => {
+      if (!(await page.locator(".hear-sheet.open").count())) await page.locator(".hear-chip").tap();
+      await page.locator(".hear-sheet").getByText(mode, { exact: true }).last().tap();
+      await expect(settings.locator(".layer-panel-title")).toHaveText(mode, { ignoreCase: true, timeout: 1_000 });
+    }).toPass();
+    const rows = await settings.locator(".layer-panel-slider-row:has(> input)").evaluateAll((els) =>
+      els.map((el) => {
+        const [label, slider, field] = ["label", "input", ".typed-number"].map((part) =>
+          el.querySelector(`:scope > ${part}`)!.getBoundingClientRect(),
+        );
+        return { name: el.textContent, slider: slider.width, right: slider.right, label: label.right, field: field.left };
+      }),
+    );
+    expect(rows.length, mode).toBeGreaterThan(1);
+    for (const r of rows) {
+      expect(r.slider, `${mode}: ${r.name}`).toBeGreaterThan(150);
+      expect(Math.max(r.right, r.label), `${mode}: ${r.name}`).toBeLessThan(r.field);
+    }
+    await page.screenshot({ path: testInfo.outputPath(`${mode}.png`) });
+  }
+  const label = (await settings.locator(".layer-panel-slider-row > label").first().boundingBox())!;
+  await page.touchscreen.tap(label.x + 10, label.y + 4);
+  await expect(settings.locator(".factor-input:focus")).toHaveCount(0);
+  await expect(settings).toBeVisible();
+  await context.close();
+});
 
 test("ZC: the division can be typed, as a whole number from 2 to 32", async ({ page }) => {
   await openTone(page, 40_000, "ZC");
