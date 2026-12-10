@@ -276,7 +276,10 @@ pub(crate) fn PlaySettingRow(
         };
         let aria = match p {
             PlaySetting::Heterodyne { .. } => "HET frequency in kHz",
-            _ => "Factor",
+            PlaySetting::TimeExpansion { .. } => "Time expansion factor",
+            // Shown as "×4": the pitch is raised.
+            PlaySetting::PitchShift { factor } if factor < 0.0 => "Pitch shift",
+            _ => "Division",
         };
         Some(view! {
             {(!before.is_empty()).then(|| view! { <span class="play-setting-unit">{before}</span> })}

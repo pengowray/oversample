@@ -241,13 +241,13 @@ pub(super) fn entries() -> Vec<Entry> {
         .governed(governed_by!("hear.te.factor_auto", te_factor_auto)),
         auto_switch!(
             "hear.ps.factor_auto",
-            "PS Factor: Auto",
+            "PS Division: Auto",
             ps_factor_auto,
             AutoSetting::PsFactor
         ),
         Entry::new(
             "hear.ps.factor",
-            "PS Factor",
+            "PS Division",
             Stage::ModeValue,
             plain!(
                 transform.ps_factor,

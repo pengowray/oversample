@@ -126,6 +126,35 @@ pub(crate) fn heard_map(state: AppState, mode: PlaybackMode) -> HeardMap {
     mode_map(state, mode).then(scale_after(state, mode))
 }
 
+/// `mode_map` for what is playing now: live audio is played without TE's
+/// time expansion (`warn_if_te_for_live`). Tracks the settings.
+pub(crate) fn played_mode_map(state: AppState, mode: PlaybackMode) -> HeardMap {
+    if mode == PlaybackMode::TimeExpansion && state.mic.listening().get() {
+        HeardMap {
+            scale: 1.0,
+            offset_hz: 0.0,
+        }
+    } else {
+        mode_map(state, mode)
+    }
+}
+
+/// `scale_after` for what is playing now: live audio gets the added pitch
+/// shift but not the added time expansion (`process_live_mode`,
+/// `finish_live_output`). Tracks the settings.
+pub(crate) fn played_scale_after(state: AppState, mode: PlaybackMode) -> f64 {
+    if state.mic.listening().get() {
+        state.transform.after().get().of(mode).pitch.scale()
+    } else {
+        scale_after(state, mode)
+    }
+}
+
+/// `heard_map` for what is playing now. Tracks the settings.
+pub(crate) fn played_map(state: AppState, mode: PlaybackMode) -> HeardMap {
+    played_mode_map(state, mode).then(played_scale_after(state, mode))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

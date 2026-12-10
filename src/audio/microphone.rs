@@ -1053,7 +1053,7 @@ pub fn clear_live_dsp_state(state: &AppState) {
 fn warn_if_te_for_live(state: &AppState) {
     if state.playback.mode().get_untracked() == crate::state::PlaybackMode::TimeExpansion {
         state.show_info_toast(
-            "Time-expansion isn't applicable to live audio — playing back at 1:1.",
+            "Time expansion applies to recordings only. Live audio plays at its own speed.",
         );
     }
 }

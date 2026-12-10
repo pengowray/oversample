@@ -110,13 +110,41 @@ test("TE: Speed and Frequency say what the factor and the pitch shift do", async
   // PS and ZC keep their "÷", drawn so that it is not read as "+".
   await page.keyboard.press("Escape");
   await openSection(page, "PS");
-  await expect(page.locator(".mode-result")).toHaveCount(0);
   await expect(page.locator(".fine-out-factor .fine-out-sign")).toHaveText("÷");
+});
+
+test("HET, PS and ZC have Speed and Frequency rows too", async ({ page }) => {
+  await openSweep(page);
+  const result = page.locator(".mode-result dd");
+  await openSection(page, "PS");
+  await page.locator("#ps-factor").fill("16");
+  await page.locator("#ps-factor").press("Enter");
+  await page.locator("#ps-offset").fill("1");
+  await page.locator("#ps-offset").press("Enter");
+  await expect(result).toHaveText(["unchanged", /^16× lower, \+1\.0\skHz$/]);
+  await page.keyboard.press("Escape");
+
+  await openSection(page, "ZC");
+  await expect(result).toHaveText(["unchanged", "8× lower"]);
+  // An added time expansion is in both rows.
+  await page.locator("#after-te").fill("2");
+  await page.locator("#after-te").press("Enter");
+  await expect(result).toHaveText(["2× slower", "16× lower"]);
+  await page.locator(".fine-out-head").click();
+  await expect(page.locator(".freq-summary")).not.toContainText("slower");
+  await page.keyboard.press("Escape");
+
+  await openSection(page, "HET");
+  await expect(result).toHaveText(["unchanged", "difference from carrier"]);
+  await page.locator("#after-pitch").fill("2");
+  await page.locator("#after-pitch").press("Enter");
+  await expect(result).toHaveText(["unchanged", "difference from carrier, then 2× lower"]);
 });
 
 /** Drags the slider's thumb with the mouse in small steps, and gives the
  * typed field's value after each. */
 async function dragSlider(page: Page, slider: ReturnType<Page["locator"]>, toShare: number) {
+  await slider.scrollIntoViewIfNeeded();
   const box = (await slider.boundingBox())!;
   const max = Number(await slider.getAttribute("max"));
   const thumb = 16;

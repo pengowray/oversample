@@ -253,7 +253,7 @@ pub(super) fn CombDiagram() -> impl IntoView {
                     >{move || freq_label(heard.get().0)}</text>
                     <text class="fine-out-shift" x=OUT_X + OUT_W + 30.0
                         y=move || (heard_y().0 + heard_y().1) / 2.0 + 4.0
-                    >{move || after_text("after", after.get())}</text>
+                    >{move || after_text(after.get())}</text>
                 </svg>
             </div>
             {footer_row(heard)}

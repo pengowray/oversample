@@ -110,7 +110,7 @@ pub(super) const MODE_TE: &str = "Time expansion \u{00D7}{factor}";
 pub(super) const MODE_NORMAL_TIP: &str =
     "Original speed and pitch. Most bat calls are above human hearing.";
 pub(super) const MODE_PS_TIP: &str =
-    "Same length as the recording. The factor is set by the sample rate.";
+    "Same length as the recording. The division is set by the sample rate.";
 pub(super) const MODE_TE_TIP: &str = "8 times slower, so every frequency is divided by 8.";
 /// In the strip's place while an ultrasonic recording downloads (the amount
 /// follows), then while it is decoded.

@@ -209,14 +209,32 @@ test.describe("live listening", () => {
   });
 });
 
-test("TE's Speed and Frequency say that live audio is not slowed down", async ({ page }) => {
+test("Speed and Frequency say what live audio gets: no time expansion", async ({ page }) => {
   await startListening(page);
-  const button = page.locator(".mode-radio-btn", { hasText: "TE" }).first();
-  await expect(async () => {
-    await button.click();
-    await expect(page.locator(".mode-settings")).toBeVisible({ timeout: 1_000 });
-  }).toPass();
-  await expect(page.locator(".mode-result dd")).toHaveText([/^unchanged/, "unchanged"]);
+  const open = async (mode: string) => {
+    const button = page.locator(".mode-radio-btn", { hasText: mode }).first();
+    await expect(async () => {
+      await button.click();
+      await expect(page.locator(".mode-settings")).toBeVisible({ timeout: 1_000 });
+    }).toPass();
+  };
+  const result = page.locator(".mode-result dd");
+  await open("TE");
+  await expect(result).toHaveText(["unchanged for live listening", "unchanged for live listening"]);
+  await page.keyboard.press("Escape");
+
+  // ZC ÷8 with a time expansion of 2 added: live audio is only divided by 8,
+  // and the line under the rows says the same.
+  await open("ZC");
+  await page.locator("#after-te").fill("2");
+  await page.locator("#after-te").press("Enter");
+  await expect(result).toHaveText(["unchanged for live listening", "8× lower for live listening"]);
+  const head = page.locator(".fine-out-head");
+  if ((await head.getAttribute("aria-expanded")) === "true") await head.click();
+  const text = (await page.locator(".freq-summary").textContent()) ?? "";
+  const m = text.replace(/\u2060/g, "").replace(/\s/g, " ").match(/^([\d.]+)–([\d.]+) kHz is heard at ([\d.]+)–([\d.]+) kHz/);
+  expect(m, text).not.toBeNull();
+  expect(Math.abs(Number(m![4]) - Number(m![2]) / 8)).toBeLessThan(0.11);
 });
 
 test("the live view keeps running when a recording stops while listening", async ({ page }) => {

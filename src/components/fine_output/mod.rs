@@ -22,6 +22,7 @@
 mod comb;
 mod diagram;
 mod divide;
+pub(crate) use divide::offset_text;
 mod het;
 mod preview;
 mod test_sounds;

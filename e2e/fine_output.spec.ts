@@ -30,7 +30,9 @@ async function openSection(page: Page, mode: string) {
 
 /** Drags the nth handle of the heard band by `dy` pixels, in steps. */
 async function dragHandle(page: Page, nth: number, dy: number) {
-  const box = (await page.locator(".fine-out-handle .fine-out-knob").nth(nth).boundingBox())!;
+  const knob = page.locator(".fine-out-handle .fine-out-knob").nth(nth);
+  await knob.scrollIntoViewIfNeeded();
+  const box = (await knob.boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
@@ -91,7 +93,7 @@ test("PS: dragging the middle moves the heard range and keeps the factor", async
   await openSweep(page);
   await openSection(page, "PS");
   const factor = await factorField(page).inputValue();
-  await expect(page.getByRole("button", { name: "Factor only" })).toHaveClass("sel");
+  await expect(page.getByRole("button", { name: "Division", exact: true })).toHaveClass("sel");
   const band = (await page.locator(".fine-out-band").boundingBox())!;
   const at = { x: band.x + band.width / 2, y: band.y + band.height / 2 };
   await page.mouse.move(at.x, at.y);
@@ -100,17 +102,17 @@ test("PS: dragging the middle moves the heard range and keeps the factor", async
   await page.mouse.up();
   await expect(factorField(page)).toHaveValue(factor);
   expect(Number(await page.locator("#ps-offset").inputValue())).toBeGreaterThan(1);
-  await expect(page.getByRole("button", { name: "Factor and offset" })).toHaveClass("sel");
+  await expect(page.getByRole("button", { name: "Division and offset" })).toHaveClass("sel");
   // The scale is the same, so the range is drawn higher.
   expect((await page.locator(".fine-out-band").boundingBox())!.y).toBeLessThan(band.y - 20);
 });
 
-test("PS: with Factor and offset, each end moves alone, up or down", async ({ page }) => {
+test("PS: with Division and offset, each end moves alone, up or down", async ({ page }) => {
   await openSweep(page);
   await openSection(page, "PS");
   await page.locator("#ps-factor").fill("10");
   await page.locator("#ps-factor").press("Enter");
-  await page.getByRole("button", { name: "Factor and offset" }).click();
+  await page.getByRole("button", { name: "Division and offset" }).click();
   const high = page.locator(".fine-out-value").first();
   const low = page.locator(".fine-out-value").last();
   const highBefore = await high.textContent();
@@ -138,8 +140,8 @@ test("PS: with Factor and offset, each end moves alone, up or down", async ({ pa
   await expect(page.locator("#ps-factor")).toHaveValue(factor);
   expect(Number(await page.locator("#ps-offset").inputValue())).toBeGreaterThan(Number(offset));
 
-  // "Factor only" takes the offset off again.
-  await page.getByRole("button", { name: "Factor only" }).click();
+  // "Division" takes the offset off again.
+  await page.getByRole("button", { name: "Division", exact: true }).click();
   await expect(rule(page).nth(1)).toHaveText("");
   await expect(page.locator("#ps-offset")).toHaveValue("0");
 });
@@ -181,7 +183,7 @@ test("HET: a pitch shift halves what is heard and leaves the range", async ({ pa
   await expect(rule(page)).toHaveText([""]);
   await page.locator("#after-pitch").fill("2");
   await page.locator("#after-pitch").press("Enter");
-  await expect(rule(page)).toHaveText(["after ÷2"]);
+  await expect(rule(page)).toHaveText(["then ÷2"]);
   await expect(heard).toHaveText(/^7\.5\skHz$/);
   await expect(cutoff).toHaveValue("15");
   await page.screenshot({ path: testInfo.outputPath("het-ps.png") });
@@ -277,7 +279,7 @@ test.describe("on a phone", () => {
     test(`${modeName}: the section fits a 375 px screen`, async ({ page }, testInfo) => {
       await openSweep(page);
       await openOnPhone(page, modeName);
-      if (file === "ps") await page.getByRole("button", { name: "Factor and offset" }).tap();
+      if (file === "ps") await page.getByRole("button", { name: "Division and offset" }).tap();
       const body = (await page.locator(".fine-out-body").boundingBox())!;
       expect(body.x).toBeGreaterThanOrEqual(0);
       expect(body.x + body.width).toBeLessThanOrEqual(375);

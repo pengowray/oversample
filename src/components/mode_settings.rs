@@ -16,7 +16,11 @@ use crate::components::mode_reset::ModeTitle;
 use crate::dsp::heterodyne::{CombBands, CombTuning};
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
-use crate::heard_map::{heard_map, mode_map, scale_after, speed, speed_text, times_text};
+use crate::components::fine_output::offset_text;
+use crate::heard_map::{
+    mode_map, played_map, played_mode_map, played_scale_after, scale_after, speed, speed_text,
+    times_text, HeardMap,
+};
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, SpectrogramHandle};
 use leptos::prelude::*;
@@ -84,7 +88,7 @@ pub(crate) fn ModeSettingsBody() -> impl IntoView {
                         _ => view! { <ZcSettings/> }.into_any(),
                     }}
                     <AfterRows mode/>
-                    {(mode == PlaybackMode::TimeExpansion).then(|| view! { <TeResult/> })}
+                    <ModeResult mode/>
                     <HeardSummary mode/>
                     <FineOutputSection mode/>
                 }.into_any(),
@@ -402,14 +406,14 @@ fn PsSettings() -> impl IntoView {
     });
     let set_offset = move |hz: f64| t.ps_offset_hz().set(hz);
     view! {
-        <FactorRow id="ps-factor" label="Factor" kind=FactorKind::Pitch title=PS_FACTOR_TITLE value set>
-            <AutoButton on=auto title="Auto: set the factor from the HFR band"
+        <FactorRow id="ps-factor" label="Division" kind=FactorKind::Pitch title=PS_FACTOR_TITLE value set>
+            <AutoButton on=auto title="Auto: set the division from the HFR band"
                 toggle=move || toggle_auto(state, AutoSetting::PsFactor)
             />
         </FactorRow>
         <FactorPresets kind=FactorKind::Pitch value auto set/>
         <KhzRow id="ps-offset" label="Offset"
-            title="Raises or lowers every frequency you hear by the same number of kHz. With factor 10 and offset 1, 40 to 60 kHz is heard as 5 to 7 kHz."
+            title="Raises or lowers every frequency you hear by the same number of kHz. With ÷10 and an offset of 1 kHz, 40 to 60 kHz is heard at 5 to 7 kHz."
             range=offset_range
             step=100.0
             // The offset in use, which the low edge of the HFR band can limit.
@@ -491,28 +495,39 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
     }
 }
 
-/// What TE does, with the pitch shift added to it: "Speed 16× slower" and
-/// "Frequency 16× lower". The Factor says "× 16" and the diagram's kHz are
-/// divided by 16, and these rows say both in the same words. Live audio is
-/// played without the time expansion (`warn_if_te_for_live`), and with the
-/// pitch shift.
+/// What the mode does, with the pitch shift and time expansion added to it:
+/// "Speed 16× slower" and "Frequency 16× lower". TE's Factor says "× 16" and
+/// the diagram's kHz are divided by 16, and these rows say both in the same
+/// words. While listening live they say what live audio gets, with "for live
+/// listening" when that differs from a recording.
 #[component]
-fn TeResult() -> impl IntoView {
+fn ModeResult(mode: PlaybackMode) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let mode = PlaybackMode::TimeExpansion;
     let live = move || state.mic.listening().get();
     let speed_value = move || match speed_text(speed(state, mode)) {
-        Some(_) if live() => "unchanged for live audio".to_string(),
+        Some(_) if live() => format!("unchanged {LIVE}"),
         Some(text) => text,
         None => "unchanged".to_string(),
     };
+    // Each step is kept on one line, so a long value wraps between steps.
     let frequency_value = move || {
-        let scale = if live() {
-            scale_after(state, mode)
-        } else {
-            heard_map(state, mode).scale
-        };
-        times_text(scale, "lower", "higher").unwrap_or_else(|| "unchanged".to_string())
+        let played = frequency_steps(played_mode_map(state, mode), played_scale_after(state, mode), mode);
+        let differs =
+            live() && played != frequency_steps(mode_map(state, mode), scale_after(state, mode), mode);
+        let last = played.len().saturating_sub(1);
+        played
+            .into_iter()
+            .enumerate()
+            .map(|(i, step)| {
+                // Outside the span, so that the line can break at the space.
+                let after = match (i == last, differs) {
+                    (false, _) => ", ".to_string(),
+                    (true, true) => format!(" {LIVE}"),
+                    (true, false) => String::new(),
+                };
+                view! { <span class="mode-result-step">{step}</span>{after} }
+            })
+            .collect_view()
     };
     view! {
         <dl class="mode-result">
@@ -524,17 +539,46 @@ fn TeResult() -> impl IntoView {
     }
 }
 
+/// After a value of `ModeResult` that differs while listening live.
+const LIVE: &str = "for live listening";
+
+/// ["16× lower"], ["16× lower", "+1.0 kHz", "then 2× lower"],
+/// ["difference from carrier", "then 2× lower"] or ["unchanged"], for the
+/// mode's own rule `own` followed by `after`. Ratios are combined into one; a
+/// step that is not a ratio (HET's difference, PS's offset) keeps its place,
+/// so the offset is the one in the Offset row.
+fn frequency_steps(own: HeardMap, after: f64, mode: PlaybackMode) -> Vec<String> {
+    let ratio = |scale: f64| times_text(scale, "lower", "higher");
+    let then = |scale: f64| ratio(scale).map(|text| format!("then {text}"));
+    let parts: Vec<String> = if mode == PlaybackMode::Heterodyne {
+        // HET plays each frequency at its difference from the nearest
+        // carrier.
+        std::iter::once("difference from carrier".to_string())
+            .chain(then(after))
+            .collect()
+    } else if let Some(offset) = offset_text(own.offset_hz) {
+        ratio(own.scale).into_iter().chain([offset]).chain(then(after)).collect()
+    } else {
+        ratio(own.scale * after).into_iter().collect()
+    };
+    if parts.is_empty() {
+        vec!["unchanged".to_string()]
+    } else {
+        parts
+    }
+}
+
 /// The frequencies of the recording that are heard, and where: ((lowest,
 /// highest) of the recording, (lowest, highest) heard), in Hz. None when no
 /// HFR band is set, in the modes that need one. Tracks the settings.
 fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64, f64))> {
     if mode != PlaybackMode::Heterodyne {
-        let map = heard_map(state, mode);
+        let map = played_map(state, mode);
         let band = state.band_ff_range()?;
         return Some((band, (map.heard(band.0), map.heard(band.1))));
     }
     let t = state.transform;
-    let after = scale_after(state, mode);
+    let after = played_scale_after(state, mode);
     let (heard_from, heard) = match ssb_bands(state) {
         Some(bands) => {
             let mut edges = bands.edges_hz();
@@ -563,9 +607,9 @@ fn heard_ranges(state: AppState, mode: PlaybackMode) -> Option<((f64, f64), (f64
     ))
 }
 
-/// "40–60 kHz is heard at 4–6 kHz, 10× slower", or for HET's comb "Each 8 kHz
-/// band is heard at 1.5–9.5 kHz", and a warning when part of it is too high to
-/// hear. TE leaves out the speed, which its Speed row shows (`TeResult`). The diagram of "Fine output adjustment"
+/// "40–60 kHz is heard at 4–6 kHz", or for HET's comb "Each 8 kHz band is
+/// heard at 1.5–9.5 kHz", and a warning when part of it is too high to hear.
+/// The speed is in the Speed row (`ModeResult`). The diagram of "Fine output adjustment"
 /// shows the same, so it is hidden while that is open. With the pointer over
 /// it the heard range is marked on the spectrogram.
 #[component]
@@ -580,12 +624,6 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
             .flatten()
             .filter(|bands| bands.count() > 1 && bands.tuning().step_hz <= 0.0)
             .map(|bands| bands.tuning().width_hz)
-    });
-    // Live audio is never slowed down.
-    let slower = Memo::new(move |_| {
-        (mode != PlaybackMode::TimeExpansion && !state.mic.listening().get())
-            .then(|| speed_text(speed(state, mode)))
-            .flatten()
     });
     let highlight = state.viewmode.output_freq_highlight();
     on_cleanup(move || highlight.set(None));
@@ -606,7 +644,6 @@ fn HeardSummary(mode: PlaybackMode) -> impl IntoView {
                     None => range_text(recording),
                 }}{if too_high { " plays at " } else { " is heard at " }}
                 <span class="freq-summary-output">{range_text(heard)}</span>
-                {slower.get().map(|text| format!(", {text}"))}
                 {too_high.then(|| view! {
                     <div class="freq-summary-warning">"Above 20\u{00A0}kHz is too high to hear."</div>
                 })}

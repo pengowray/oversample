@@ -218,7 +218,7 @@ pub(super) fn HetDiagram() -> impl IntoView {
                     >{move || freq_label(heard_hi())}</text>
                     <text class="fine-out-shift" x=OUT_X + OUT_W + 30.0
                         y=move || (cutoff_y() + BOT) / 2.0 + 4.0
-                    >{move || after_text("after", after.get())}</text>
+                    >{move || after_text(after.get())}</text>
                 </svg>
             </div>
             {footer_row(heard_range)}

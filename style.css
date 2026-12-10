@@ -7444,7 +7444,8 @@ a.open-link-btn {
     min-width: max-content;
 }
 
-/* TE's Speed and Frequency (mode_settings.rs): results, so plain text with
+/* Speed and Frequency of HET, TE, PS and ZC (`ModeResult` in
+   mode_settings.rs): results, so plain text with
    no field box. The values start where the sliders do. */
 .mode-result {
     display: grid;
@@ -7465,6 +7466,11 @@ a.open-link-btn {
 }
 .mode-result dd.mode-result-heard {
     color: #8fc;
+}
+/* "difference from carrier, then 1.5× lower" wraps before "then", not
+   before "lower". */
+.mode-result-step {
+    white-space: nowrap;
 }
 /* Frequency summary (Input/Output display) */
 .freq-summary {
@@ -11448,7 +11454,7 @@ button.canvas-overflow-action-btn.disabled {
 }
 /* background-color, as `background` would remove the arrow, which
    `select:not([multiple])` draws as a background picture. As wide as the space
-   beside "Factor only" and "Factor and offset" in PS. */
+   beside "Division" and "Division and offset" in PS. */
 .fine-out-snap select {
     font: inherit;
     color: #ddd;
@@ -13803,12 +13809,14 @@ body.hfr-nudge-on .hfr-switch {
     }
     /* The names are above the sliders on a phone, so the values follow the
        names. */
+    /* 18 px lines: with 3 HET carriers and the diagram open, Reset and the
+       diagram's Snap still fit on an 812 px high phone (het_comb.spec.ts). */
     .mode-result {
         grid-template-columns: max-content auto;
         column-gap: 12px;
-        padding: 0 10px 2px 12px;
+        padding: 0 10px 0 12px;
         font-size: 13px;
-        line-height: 20px;
+        line-height: 18px;
     }
     /* In line with the names of the rows above it. */
     .freq-summary {

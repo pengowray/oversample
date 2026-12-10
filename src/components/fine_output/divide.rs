@@ -61,7 +61,7 @@ fn usable_factor(raw: f64, mode: PlaybackMode, snap: OutputSnap) -> f64 {
 
 /// The rule that puts the dragged handle of the heard band at `target` Hz.
 ///
-/// `start` is the rule when the drag began. With `separate` (PS, "Factor
+/// `start` is the rule when the drag began. With `separate` (PS, "Division
 /// and offset") the low and high handles move one end of the heard band and keep
 /// the other where it was, which takes a factor and an offset together, and
 /// the middle handle changes only the offset. Otherwise every handle changes
@@ -158,7 +158,7 @@ fn factor_line(text: String) -> impl IntoView {
 }
 
 /// "+1.0 kHz" or "−1.5 kHz". None when nothing is added.
-fn offset_text(offset_hz: f64) -> Option<String> {
+pub(crate) fn offset_text(offset_hz: f64) -> Option<String> {
     let sign = if offset_hz < 0.0 { '\u{2212}' } else { '+' };
     (offset_hz.abs() >= 5.0).then(|| format!("{sign}{}", freq_label(offset_hz.abs())))
 }
@@ -170,7 +170,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
     let wrap = NodeRef::<leptos::html::Div>::new();
     let is_ps = mode == PlaybackMode::PitchShift;
 
-    // "Factor and offset". It also shows as chosen while an offset is set
+    // "Division and offset". It also shows as chosen while an offset is set
     // with the Offset row above.
     let chose_offset = RwSignal::new(false);
     let separate = Memo::new(move |_| is_ps && (chose_offset.get() || t.ps_offset_hz().get() != 0.0));
@@ -218,8 +218,8 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
         };
         // The handle keeps its distance from the pointer.
         let grab = handle_hz - hz_at(ev.client_y() as f64);
-        // PS moves the whole range with the offset, also in "Factor only",
-        // which an offset turns into "Factor and offset".
+        // PS moves the whole range with the offset, also in "Division",
+        // which an offset turns into "Division and offset".
         let middle = anchor == Anchor::Mid;
         let separate = separate.get_untracked() || (is_ps && middle);
         let snap = state.viewmode.output_snap().get_untracked();
@@ -263,7 +263,7 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
         }
         std::iter::once(scale_text(rule.scale))
             .chain(offset_text(rule.offset_hz))
-            .chain(after_text("then", after.get()))
+            .chain(after_text(after.get()))
             .collect::<Vec<_>>()
     });
 
@@ -287,13 +287,13 @@ pub(super) fn DivideDiagram(mode: PlaybackMode) -> impl IntoView {
                     {is_ps.then(|| view! {
                         <div class="fine-out-seg">
                             <button class:sel=move || !separate.get()
-                                title="Dragging either end of the heard range changes the factor, and both ends move. Sets the offset to 0."
+                                title="Dragging either end of the heard range changes the division, and both ends move. Sets the offset to 0."
                                 on:click=move |_| remove_offset()
-                            >"Factor only"</button>
+                            >"Division"</button>
                             <button class:sel=move || separate.get()
-                                title="Dragging the low end or the high end of the heard range moves only that end. The factor and the offset both change."
+                                title="Dragging the low end or the high end of the heard range moves only that end. The division and the offset both change."
                                 on:click=move |_| chose_offset.set(true)
-                            >"Factor and offset"</button>
+                            >"Division and offset"</button>
                         </div>
                     })}
                     {snap_select(state, FACTOR_SNAPS)}

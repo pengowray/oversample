@@ -352,7 +352,7 @@ pub fn App() -> impl IntoView {
 
                 if mode == crate::state::PlaybackMode::TimeExpansion && prev_mode.get() != mode {
                     state.show_info_toast(
-                        "Time-expansion isn't applicable to live audio — playing back at 1:1.",
+                        "Time expansion applies to recordings only. Live audio plays at its own speed.",
                     );
                 }
             }
