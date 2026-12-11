@@ -128,9 +128,15 @@ async function appWithMics(page: Page) {
       usb_start_stream: () => { w.__open.usb = true; return null; },
       usb_stop_stream: () => later(() => { w.__open.usb = false; }),
       "plugin:usb-audio|closeUsbDevice": () => { w.__open.usb = false; return null; },
+      "plugin:usb-audio|requestAudioPermission": () => ({ granted: true }),
+      "plugin:audio-service|isNotificationPermissionGranted": () => ({ granted: true, runtimeRequired: true }),
+      "plugin:audio-service|areCaptureNotificationsShown": () => ({ shown: true }),
+      "plugin:media-store|createRecordingEntry": () => ({ fd: 7, uri: "content://media/recording/1" }),
       mic_pull_audio: (args) => (w.__open[args.source] ? tone(rate / 10) : new ArrayBuffer(0)),
       // The recording is 1 s long, and saving it takes `__saveDelay` ms.
       mic_start_recording: () => null,
+      usb_start_recording: () => null,
+      usb_stop_recording: () => answers.mic_stop_recording(null),
       mic_stop_recording: () => {
         const result = {
           filename: "", saved_path: "", sample_rate: rate, bits_per_sample: 16, is_float: false, duration_secs: 1,
@@ -144,8 +150,6 @@ async function appWithMics(page: Page) {
         });
         return saved().then(() => result);
       },
-      // A recording that the app writes by itself, with this error at the end.
-      save_open_recording: () => saved().then(() => { throw "Disk full"; }),
       read_file_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
       mic_take_recorded_samples: () => saved().then(() => tone(rate)),
     };
@@ -469,29 +473,57 @@ test.describe("a save that takes minutes, in the apps", () => {
     });
   }
 
-  test("a USB mic unplugged while it records: Save is busy until the file is written", async ({ page }) => {
-    await opensApp(page);
+  /** Records with the USB mic for a second. */
+  async function recordsWithUsb(page: Page) {
     await page.keyboard.press("r");
     await page.locator(".mic-chooser-device", { hasText: "Bat USB mic" }).click();
     await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(1000);
-    await page.evaluate(() => {
-      const w = window as any;
-      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
-      w.__listeners["usb-stream-error"]({ payload: "USB mic disconnected" });
+  }
+  const calls = (page: Page, cmd: string) =>
+    page.evaluate((c) => (window as any).__calls.filter((x: string) => x === c).length, cmd);
+
+  // Android tells the app twice that a USB mic is gone: the stream ends with an
+  // error, and the device is "detached". Either can come first.
+  for (const first of ["error", "detached"] as const) {
+    test(`a USB mic unplugged while it records: the whole recording is saved (${first} first)`, async ({ page }) => {
+      await opensApp(page);
+      await page.evaluate(() => { (window as any).__toFile = true; });
+      await recordsWithUsb(page);
+      await page.evaluate((first) => {
+        const w = window as any;
+        const error = () => w.__listeners["usb-stream-error"]({ payload: "USB device disconnected" });
+        const detached = () =>
+          w.__oversampleUsbHotplug({ event: "detached", product: "Bat USB mic", deviceName: "/dev/usb/1" });
+        const both = first === "error" ? [error, detached] : [detached, error];
+        both[0]();
+        setTimeout(both[1], 50);
+      }, first);
+      // The file that the native side wrote, not a second one from the page.
+      await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+      await expect(files(page)).toHaveCount(1);
+      await expect(unsaved(page)).toHaveCount(0);
+      expect(await calls(page, "usb_stop_recording")).toBe(1);
+      expect(await calls(page, "save_open_recording")).toBe(0);
+      expect((await snap(page)).recording).toBe(false);
+      await expect.poll(() => page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: false });
+      expect(await calls(page, "plugin:usb-audio|closeUsbDevice")).toBe(1);
     });
-    const save = page.locator(".badge-btn.unsaved");
-    const opens = () =>
-      page.evaluate(() => (window as any).__calls.filter((c: string) => c === "save_open_recording").length);
-    await expect.poll(opens).toBe(1);
-    await expect(save).toBeDisabled();
-    await saveEnds(page);
-    // The write has failed: the recording stays unsaved, and can be saved again.
-    await expect(page.getByText(/^Recording not saved: .*Disk full/)).toBeVisible();
-    await expect(save).toBeEnabled();
-    await expect(unsaved(page)).toHaveCount(1);
-    expect(await opens()).toBe(1);
+  }
+
+  test("a USB mic unplugged while it listens: the mic is closed, and Listen asks for one", async ({ page }) => {
+    await appWithMics(page);
+    await page.keyboard.press("l");
+    await page.locator(".mic-chooser-device", { hasText: "Bat USB mic" }).click();
+    await hearsAudio(page);
+    await page.evaluate(() => (window as any).__listeners["usb-stream-error"]({ payload: "USB device disconnected" }));
+    await expect.poll(() => listening(page)).toBe(false);
+    await expect.poll(() => page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: false });
+    await page.keyboard.press("l");
+    await expect(page.locator(".mic-chooser-device").first()).toBeVisible();
+    await page.getByText("System default", { exact: true }).click();
+    await hearsAudio(page);
   });
 
   // The app's page stands still while Android copies the file.
@@ -528,6 +560,28 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.keyboard.press("r");
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
     expect(await page.evaluate(() => (window as any).__noticeAtStop)).not.toContain(SAVING);
+  });
+});
+
+test.describe("in the Android app", () => {
+  test.use({
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+    viewport: { width: 412, height: 915 },
+  });
+
+  test("a recording made with the phone turned sideways goes to shared storage, with its notification", async ({ page }) => {
+    await appWithMics(page);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await page.keyboard.press("r");
+    await page.getByText("System default", { exact: true }).click();
+    await page.locator('button:text-is("Record")').click();
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+    const calls = () => page.evaluate(() => (window as any).__calls as string[]);
+    await expect.poll(calls).toContain("plugin:audio-service|startForegroundAudio");
+    expect(await calls()).toContain("plugin:media-store|createRecordingEntry");
+    await page.keyboard.press("r");
+    await expect.poll(calls).toContain("plugin:audio-service|stopForegroundAudio");
   });
 });
 

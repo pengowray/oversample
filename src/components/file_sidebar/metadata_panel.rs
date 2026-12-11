@@ -1473,7 +1473,7 @@ fn guano_action(
     crate::guano_write::action_for(&crate::guano_write::GuanoFacts::of(
         // The desktop app only: Android reaches recordings through the
         // media store.
-        state.is_tauri && !state.status.is_mobile().get_untracked(),
+        state.is_tauri && !state.is_mobile_platform,
         f,
         state.annotations.store().with(|store| {
             store

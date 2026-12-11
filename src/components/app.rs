@@ -1574,7 +1574,7 @@ pub fn App() -> impl IntoView {
             het_hide: f64,
         ) {
             // Only meaningful on mobile Tauri, and only nag once.
-            if !state.is_tauri || !state.status.is_mobile().get_untracked() {
+            if !state.is_mobile_app() {
                 return;
             }
             if state.dialogs.background_hint_dismissed().get_untracked() {

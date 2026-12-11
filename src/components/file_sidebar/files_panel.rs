@@ -184,7 +184,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
 
     let state_for_upload = state;
     let on_upload_click = move |_: web_sys::MouseEvent| {
-        if state.is_tauri && !state.status.is_mobile().get_untracked() {
+        if state.is_tauri && !state.is_mobile_platform {
             // Tauri desktop: use native file dialog to get real filesystem paths
             let state = state_for_upload;
             spawn_local(async move {

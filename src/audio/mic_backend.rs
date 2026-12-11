@@ -6,14 +6,13 @@
 //! lives here, except the WebUSB connection, which is in `webusb_mic`.
 
 use super::webusb_mic;
-use crate::audio::live_recording::StoppedRecording;
 use crate::audio::playback::{apply_gain, snapshot_params};
 use crate::audio::streaming_playback::{apply_filters, live_mover, LiveHet, PlaybackParams};
 use crate::dsp::band_shift::{BandMoves, LiveBandMover};
 use crate::dsp::pitch_shift::pitch_shift_realtime;
 use crate::dsp::zc_divide::{zc_divide_with_level, ClickLevel};
 use crate::state::store_fields::*;
-use crate::state::{AppState, ChannelMode, MicAcquisitionState, MicBackend, PlaybackMode};
+use crate::state::{AppState, ChannelMode, MicBackend, PlaybackMode};
 use crate::tauri_bridge::{
     tauri_invoke_args, tauri_invoke_no_args, tauri_invoke_typed_args, tauri_invoke_typed_no_args,
 };
@@ -1212,11 +1211,6 @@ fn clear_web_buffers() {
     WEB_LOST.with(|l| l.borrow_mut().0.clear());
 }
 
-/// Extract samples from the native buffer (for error-path finalization).
-pub fn take_native_buffer() -> Vec<f32> {
-    NATIVE_REC_BUFFER.with(|buf| std::mem::take(&mut *buf.borrow_mut()))
-}
-
 // ── ContentResolver fd-passing (mobile) ─────────────────────────────────
 
 /// Whether a recording starting now is "To memory". Read once at record
@@ -1238,7 +1232,7 @@ async fn shared_fd_for_recording(state: &AppState, to_memory: bool) -> Option<i3
 /// On mobile Tauri, ask the MediaStore plugin to create a pending recording entry
 /// and return the raw POSIX fd. Returns `None` on non-mobile, or if the call fails.
 async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
-    if !state.status.is_mobile().get_untracked() {
+    if !state.is_mobile_app() {
         return None;
     }
     // Build filename from the live file if available, otherwise generate one
@@ -2409,60 +2403,14 @@ async fn open_usb(state: &AppState) -> bool {
         state_err.log_debug("error", format!("USB stream error: {}", msg));
         state_err.show_error_toast(&msg);
 
-        let was_recording = state_err.mic.recording().get_untracked();
-        let stopped = was_recording.then(|| StoppedRecording::take(&state_err));
-        state_err.mic.recording().set(false);
-        state_err.mic.recording_start_time().set(None);
-        state_err.mic.listening().set(false);
+        // The same stop as a press of Stop. The native side still has the whole
+        // recording: its file, and the last samples that are not in it yet. A
+        // "detached" event from Android, before or after this, also stops it;
+        // the second stop finds no recording and no open mic.
+        crate::audio::microphone::stop_all(&state_err);
+        // The next Listen or Record asks which mic to use.
         state_err.mic.usb_connected().set(false);
         state_err.mic.backend().set(None);
-        state_err
-            .mic
-            .acquisition_state()
-            .set(MicAcquisitionState::Failed);
-
-        NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = None);
-
-        // Finalize any in-progress recording with whatever samples we have
-        if let Some(stopped) = stopped {
-            // Cancel its shared storage entry (fd was never fully written). One
-            // whose recording has stopped is being saved, and is kept.
-            wasm_bindgen_futures::spawn_local(async { cancel_shared_entry().await });
-
-            let sr = state_err.mic.sample_rate().get_untracked();
-            let samples = take_native_buffer();
-            if !samples.is_empty() && sr > 0 {
-                crate::audio::live_recording::finalize_recording(
-                    crate::audio::live_recording::FinalizeParams {
-                        samples,
-                        // This buffer is the live waterfall's mono mix. The file
-                        // recovered from the .part on next launch keeps L and R.
-                        interleaved: None,
-                        sample_rate: sr,
-                        bits_per_sample: state_err.mic.bits_per_sample().get_untracked(),
-                        is_float: state_err.mic.is_float().get_untracked(),
-                        saved_path: String::new(),
-                        file_size: None,
-                        native: None,
-                        webusb: None,
-                    },
-                    stopped,
-                    state_err,
-                );
-            } else {
-                crate::audio::live_recording::cleanup_failed_recording(&state_err, stopped);
-            }
-        }
-
-        // Clean up HET context (stop scheduled playback first)
-        stop_het_playback();
-        HET_CTX.with(|c| {
-            if let Some(ctx) = c.borrow_mut().take() {
-                let _ = ctx.close();
-            }
-        });
-        reset_live_dsp(&NATIVE_LIVE_DSP);
-        NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
     });
     let listener = crate::tauri_bridge::tauri_listen_scoped("usb-stream-error", error_handler);
     USB_ERROR_LISTENER.with(|c| *c.borrow_mut() = listener);

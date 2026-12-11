@@ -94,7 +94,7 @@ async fn ensure_record_permission(state: &AppState) -> bool {
     thread_local! {
         static ASKED_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
-    if !state.is_tauri || !state.status.is_mobile().get_untracked() {
+    if !state.is_mobile_app() {
         return true;
     }
     let now = js_sys::Date::now();
@@ -368,7 +368,7 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
 /// MUST be reached from a foreground user gesture — Android 14+ forbids starting
 /// a microphone foreground service from the background.
 async fn start_foreground_service(state: &AppState, mode: &str) {
-    if !state.is_tauri || !state.status.is_mobile().get_untracked() {
+    if !state.is_mobile_app() {
         return;
     }
     #[derive(serde::Serialize)]
@@ -409,7 +409,7 @@ async fn check_capture_notification(state: &AppState) {
 
 /// Stop the Android foreground audio service. No-op off mobile Tauri.
 pub(crate) async fn stop_foreground_service(state: &AppState) {
-    if !state.is_tauri || !state.status.is_mobile().get_untracked() {
+    if !state.is_mobile_app() {
         return;
     }
     state.dialogs.notif_hidden_notice().set(false);
@@ -428,7 +428,7 @@ pub(crate) fn mark_notif_asked(state: &AppState) {
 /// Invoke the native POST_NOTIFICATIONS request (called after the in-app
 /// rationale, so the OS prompt is never shown cold). No-op off mobile Tauri.
 pub(crate) async fn request_notification_permission(state: &AppState) {
-    if !state.is_tauri || !state.status.is_mobile().get_untracked() {
+    if !state.is_mobile_app() {
         return;
     }
     let _ = tauri_invoke_no_args("plugin:audio-service|requestNotificationPermission").await;
@@ -439,7 +439,7 @@ pub(crate) async fn request_notification_permission(state: &AppState) {
 /// needed (API 33+) and not yet granted; only then do we show the rationale.
 /// Persists `notif_perm_asked` so this happens at most once. Best-effort.
 async fn maybe_prompt_notifications(state: &AppState) {
-    if !state.is_tauri || !state.status.is_mobile().get_untracked() {
+    if !state.is_mobile_app() {
         return;
     }
     if state.dialogs.notif_perm_asked().get_untracked() {
@@ -677,19 +677,13 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     let stops = mic_backend::stop_count();
 
     // Fetch device model on first recording (cached for future use)
-    if state.is_tauri
-        && state.status.is_mobile().get_untracked()
-        && state.recording_meta.device_model_enabled().get_untracked()
-    {
+    if state.is_mobile_app() && state.recording_meta.device_model_enabled().get_untracked() {
         let _ = fetch_device_model(state).await;
     }
 
     // Acquire GPS location if enabled (one-shot, non-blocking).
     // Skip if connected to a home WiFi network (geofencing).
-    let location = if state.recording_meta.gps_enabled().get_untracked()
-        && state.is_tauri
-        && state.status.is_mobile().get_untracked()
-    {
+    let location = if state.recording_meta.gps_enabled().get_untracked() && state.is_mobile_app() {
         let wifi = if state
             .recording_meta
             .home_wifi_ssids()

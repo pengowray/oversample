@@ -3302,6 +3302,12 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// The Android app. `status.is_mobile` is the phone layout: it is false in
+    /// the app on a wide screen, as when a phone is turned to landscape.
+    pub fn is_mobile_app(&self) -> bool {
+        self.is_tauri && self.is_mobile_platform
+    }
+
     /// True when no recording is open: no file is selected and no timeline
     /// is active. The bar controls are disabled while this holds. Reads the
     /// signals with tracking, so a caller re-runs when a recording opens.

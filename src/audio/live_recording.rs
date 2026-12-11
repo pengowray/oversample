@@ -41,7 +41,8 @@ pub(crate) struct StoppedRecording {
     shared_uri: Option<String>,
     /// `MicState::processing_gen` of the recording's live view.
     live_gen: u32,
-    saving: Option<SavingMark>,
+    /// Kept until the recording's entry shows the saved recording.
+    _saving: Option<SavingMark>,
 }
 
 /// The place in the file list for a recording whose save has finished.
@@ -72,7 +73,7 @@ impl StoppedRecording {
             preroll_samples,
             shared_uri: state.mic.pending_shared_uri().get_untracked(),
             live_gen: state.mic.processing_gen().get_untracked(),
-            saving: entry.map(|id| SavingMark::new(*state, id)),
+            _saving: entry.map(|id| SavingMark::new(*state, id)),
         }
     }
 
@@ -1511,24 +1512,6 @@ pub(crate) struct NativeRecordingMeta {
     pub preroll_frames: usize,
 }
 
-/// Whether a finished recording is kept in memory, with no file written
-/// ("To memory", and every browser recording). A cpal or USB recording is
-/// "To memory" when the native side saved no file: it reads the Record menu
-/// at record start, and the menu can be changed while recording. Browser
-/// recordings never have a file, whatever the menu says.
-fn kept_in_memory(
-    state: &AppState,
-    native: Option<&NativeRecordingMeta>,
-    saved_path: &str,
-) -> bool {
-    if native.is_some() {
-        saved_path.is_empty()
-    } else {
-        !state.is_tauri
-            || state.playback.record_mode().get_untracked() == crate::state::RecordMode::ToMemory
-    }
-}
-
 /// Collected recording metadata (GUANO, markers, naming) built from AppState.
 struct RecordingMeta {
     guano: crate::audio::guano::GuanoMetadata,
@@ -1553,7 +1536,7 @@ fn build_recording_meta(
     let mic_manufacturer = state.mic.manufacturer().get_untracked();
     let conn_type = state.mic.connection_type().get_untracked();
     let loc = state.recording_meta.location().get_untracked();
-    let is_mobile = state.status.is_mobile().get_untracked();
+    let is_mobile = state.is_mobile_platform;
     let (dev_make, dev_model) =
         if state.recording_meta.device_model_enabled().get_untracked() && is_mobile {
             (
@@ -1752,54 +1735,30 @@ fn update_or_create_file(
     (file_index, name)
 }
 
-/// Compute identity hashes and optionally save WAV bytes to disk.
-/// `wav_bytes` are built once and reused for both hashing and saving.
-/// `file_id`: the recording's entry. When it has been closed, the WAV is saved
-/// all the same. `saving` is kept until the WAV is written.
-fn persist_and_identify(
+/// Compute the recording's identity hashes. `wav_bytes`: the WAV, when the native
+/// side has not written it to a file (a recording kept in memory). `None` hashes
+/// the file, through the entry's file handle.
+fn identify(
     state: AppState,
     file_id: Option<u64>,
     filename: String,
     wav_bytes: Option<Vec<u8>>,
     exact_file_size: u64,
     audio_data_size: u64,
-    needs_save: bool,
-    saving: Option<SavingMark>,
 ) {
-    // If we also need to save, clone the bytes before identity computation consumes them.
-    let wav_bytes_for_save = if needs_save { wav_bytes.clone() } else { None };
-
-    // `wav_bytes = None` → hash the file from disk via its file_handle (the
-    // native side already wrote it, so there's no need to re-encode the whole
-    // WAV again on the WASM side). `Some` → hash the in-RAM bytes (browser path,
-    // where there is no on-disk file).
-    if let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) {
-        crate::file_identity::start_identity_computation(
-            state,
-            file_index,
-            filename.clone(),
-            exact_file_size,
-            wav_bytes,
-            Some(crate::audio::wav::WRITE_HEADER_LEN as u64),
-            Some(audio_data_size),
-            None,
-        );
-    }
-
-    if let Some(wav_data) = wav_bytes_for_save {
-        // A recording that had no entry at the stop has no mark yet.
-        let saving = saving.or_else(|| file_id.map(|id| SavingMark::new(state, id)));
-        wasm_bindgen_futures::spawn_local(async move {
-            let _saving = saving;
-            // When this fails the recording stays marked as unsaved, with its Save
-            // button.
-            if let (Ok(path), Some(id)) =
-                (write_recording(state, &wav_data, &filename).await, file_id)
-            {
-                mark_saved(state, id, path);
-            }
-        });
-    }
+    let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
+        return;
+    };
+    crate::file_identity::start_identity_computation(
+        state,
+        file_index,
+        filename,
+        exact_file_size,
+        wav_bytes,
+        Some(crate::audio::wav::WRITE_HEADER_LEN as u64),
+        Some(audio_data_size),
+        None,
+    );
 }
 
 /// Save a finished recording that is shown as unsaved (Tauri, "To memory"):
@@ -1960,11 +1919,8 @@ pub(crate) fn finalize_recording(
     // pre-roll capture, blocked the UI thread for seconds at Stop. Defer the
     // encode + preview + file update + identity + spectrogram into a yielding
     // async task so the UI stays responsive.
-    // A recording kept in memory is not written now: the heading shows it as
+    // A recording with no file is kept in memory: the heading shows it as
     // unsaved, with a Save or Download button.
-    if !kept_in_memory(&state, params.native.as_ref(), &params.saved_path) {
-        state.show_info_toast("Saving recording\u{2026}");
-    }
     // Read now: the entry can be closed before the task runs.
     let name = stopped_name(&stopped, &state);
     wasm_bindgen_futures::spawn_local(finalize_in_memory_recording(params, stopped, name, state));
@@ -2018,7 +1974,7 @@ fn fit_view_to_recording(
 /// long recording's `encode_wav_complete` can't freeze the UI thread at Stop.
 async fn finalize_in_memory_recording(
     params: FinalizeParams,
-    mut stopped: StoppedRecording,
+    stopped: StoppedRecording,
     recording_name: String,
     state: AppState,
 ) {
@@ -2055,12 +2011,7 @@ async fn finalize_in_memory_recording(
     let shared_saved = saved_path.starts_with("shared://");
     let native_saved = !saved_path.is_empty();
     let has_disk_file = native_saved || shared_saved;
-    let to_memory = kept_in_memory(&state, native.as_ref(), &saved_path);
-    // `needs_save` only when there's no on-disk file the native side already
-    // wrote (browser path); otherwise we hash that file from disk (wav_bytes
-    // is None) and skip both the re-encode and a redundant save.
-    let needs_save = !to_memory && !has_disk_file && state.is_tauri;
-    if !needs_save && matches!(stopped.place(&state), SavedPlace::Closed) {
+    if matches!(stopped.place(&state), SavedPlace::Closed) {
         return;
     }
 
@@ -2088,8 +2039,7 @@ async fn finalize_in_memory_recording(
     let wav_bytes: Option<Vec<u8>> = if has_disk_file {
         None
     } else {
-        // Yield so the stopped recording (and the "Saving recording…" toast,
-        // when there is one) paints before the heavy encode runs.
+        // Yield so the stopped recording paints before the heavy encode runs.
         crate::web_util::yield_now().await;
         Some(crate::audio::wav_encoder::encode_wav_complete(
             raw_samples.as_deref().unwrap_or(&samples),
@@ -2135,21 +2085,7 @@ async fn finalize_in_memory_recording(
     let live_idx = match stopped.place(&state) {
         SavedPlace::Entry(idx) => Some(idx),
         SavedPlace::New => None,
-        SavedPlace::Closed => {
-            if needs_save {
-                persist_and_identify(
-                    state,
-                    stopped.entry,
-                    recording_name,
-                    wav_bytes,
-                    exact_file_size as u64,
-                    audio_data_size,
-                    needs_save,
-                    stopped.saving.take(),
-                );
-            }
-            return;
-        }
+        SavedPlace::Closed => return,
     };
     let (file_index, name) = update_or_create_file(
         state,
@@ -2186,7 +2122,7 @@ async fn finalize_in_memory_recording(
     }
 
     // Mark saved if native backend already persisted the file
-    if has_disk_file && !to_memory {
+    if has_disk_file {
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(file_index) {
                 f.is_recording = false;
@@ -2194,17 +2130,15 @@ async fn finalize_in_memory_recording(
         });
     }
 
-    // ── Phase 4: Hash computation + optional WAV save ───────────────────
+    // ── Phase 4: Hash computation ───────────────────────────────────────
     crate::web_util::yield_now().await;
-    persist_and_identify(
+    identify(
         state,
         file_id,
         name,
         wav_bytes,
         exact_file_size as u64,
         audio_data_size,
-        needs_save,
-        stopped.saving.take(),
     );
 
     // ── Phase 5: Zoom + spectrogram ─────────────────────────────────────
