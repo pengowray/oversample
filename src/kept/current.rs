@@ -15,6 +15,7 @@ use crate::channel_choice::MeasuredChannels;
 use crate::classifier::combined::{found_boxes, FoundBox};
 use crate::classifier::{self, location, summary, ClassifierRun, Method, ModelChoice};
 use crate::dsp::call_detect::{CallScanParams, DETECTOR_ID};
+use crate::off::Off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields, DetectionMethod};
 use leptos::prelude::*;
@@ -477,6 +478,19 @@ pub fn count_and_tag(state: AppState, maker: DetectionsMaker) -> (usize, String)
         DetectionsMaker::Calls => (calls_count(state), DETECTOR_ID.to_string()),
         DetectionsMaker::Classifier(m) => classifier_count(state, m),
         DetectionsMaker::Combined => (combined_count(state), BIRDS_AND_BATS_ID.to_string()),
+    }
+}
+
+/// Why Keep has nothing to keep from `maker`'s results. Reactive.
+pub fn nothing_to_keep(state: AppState, maker: DetectionsMaker) -> Off {
+    let only_noise = maker == DetectionsMaker::Combined
+        && state
+            .current_file_id_tracked()
+            .is_some_and(|f| !found_boxes(state, f).is_empty());
+    if only_noise {
+        Off::NoiseLeftOut
+    } else {
+        Off::NothingToKeep
     }
 }
 

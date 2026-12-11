@@ -4,9 +4,14 @@
 //! control is on and the reason while it is off. The dimmed look,
 //! `aria-disabled`, the tooltip, the bubble a tap shows and the refusal of
 //! presses all come from that one rule, so they can't disagree. Most rules are
-//! functions here. The HFR menu's band presets, an overlay's Keep button and
-//! the test sounds work theirs out where they are drawn. Some other controls
-//! (Undo, Detect, "Reset") are natively `disabled` and say nothing.
+//! functions here. A rule that needs what only one panel knows is written
+//! where its control is drawn (an overlay's Keep button, "Reset", "Snap to
+//! band").
+//!
+//! [`OffButton`](crate::components::off_button::OffButton) is a plain button
+//! that does all of this. A button whose label or the text beside it already
+//! says why it is off ("Detecting…", the ends of a list) is natively
+//! `disabled` instead.
 //!
 //! An off control keeps the pointer and is not natively `disabled`: a
 //! disabled button gets no click to answer, and WebKitGTK shows no tooltip on
@@ -66,8 +71,8 @@ pub enum Off {
     FileSpecies,
     /// HFR menu: no species chosen in the bat book has a frequency range.
     BookSpecies,
-    /// HFR menu, the recording's species, on a timeline.
-    SpeciesTimeline,
+    /// A timeline is open, and the control works on one recording.
+    Timeline,
     /// The HFR tutorial, while listening.
     TutorialListening,
     /// The HFR tutorial, while recording.
@@ -89,6 +94,28 @@ pub enum Off {
     /// Test sounds: the heard band is above or below what they can play.
     TooHighToHear,
     TooLowToHear,
+    /// Undo and Redo, which cover changes to annotations only.
+    NothingToUndo,
+    NothingToRedo,
+    /// Saving annotations to a file: the recording has none.
+    NoAnnotations,
+    /// "Save .batm": where the recording is on this computer is not known.
+    NoFolder,
+    /// "Group" and "Ungroup", under the annotation list.
+    NoAnnotationPicked,
+    NoGroupPicked,
+    /// A project with no unsaved changes.
+    ProjectSaved,
+    /// The recording is still being read.
+    StillLoading,
+    /// "Reset" of a playback mode's settings.
+    AtDefaults,
+    /// "Snap to band": the range is this band already, in Hz.
+    AtBand(f64, f64),
+    /// "Full frequency range": there are no bounds to remove.
+    FullRange,
+    /// Keep for Birds and bats, with "Include noise" off.
+    NoiseLeftOut,
 }
 
 impl Off {
@@ -144,9 +171,7 @@ impl Off {
             Off::BookSpecies => {
                 "First choose a bat book species that has a frequency range.".into()
             }
-            Off::SpeciesTimeline => {
-                "This doesn't work with a timeline. Open a single recording.".into()
-            }
+            Off::Timeline => "This doesn't work with a timeline. Open a single recording.".into(),
             Off::TutorialListening => "Stop listening first.".into(),
             Off::TutorialRecording => "Stop recording first.".into(),
             Off::TutorialTimeline => {
@@ -165,6 +190,29 @@ impl Off {
             Off::TooHighToHear => "The heard range is above 20 kHz, too high to hear.".into(),
             Off::TooLowToHear => {
                 "The heard range is below 100 Hz, too low for these sounds.".into()
+            }
+            Off::NothingToUndo => "No annotation changes to undo.".into(),
+            Off::NothingToRedo => "No annotation changes to redo.".into(),
+            Off::NoAnnotations => "This recording has no annotations.".into(),
+            Off::NoFolder => format!(
+                "Oversample doesn't know the recording's folder. {press} \"Save as\u{2026}\"."
+            ),
+            Off::NoAnnotationPicked => {
+                "First select one or more annotations in the list above.".into()
+            }
+            Off::NoGroupPicked => {
+                "First select one group in the list above, and nothing else.".into()
+            }
+            Off::ProjectSaved => "All changes to this project are saved.".into(),
+            Off::StillLoading => "The recording is still loading.".into(),
+            Off::AtDefaults => "These settings are at their defaults.".into(),
+            Off::AtBand(lo, hi) => format!(
+                "The frequency range is already {}.",
+                crate::format_units::khz_range(lo.round() as i64, hi.round() as i64, 0)
+            ),
+            Off::FullRange => "The frequency range is already the full range.".into(),
+            Off::NoiseLeftOut => {
+                "Noise is left out. Turn on \"Include noise\" in the Call detection tab.".into()
             }
         }
     }
@@ -210,6 +258,53 @@ pub fn aria(off: Option<Off>) -> Option<&'static str> {
 /// A control that needs an open recording or timeline, and nothing else.
 pub fn no_recording(state: AppState) -> Option<Off> {
     state.no_recording_open().then_some(Off::NoRecording)
+}
+
+/// A control that works on one open recording, not on a timeline.
+pub fn one_recording(state: AppState) -> Option<Off> {
+    if state.library.current_index().get().is_some() {
+        None
+    } else if state.timeline.active().with(Option::is_some) {
+        Some(Off::Timeline)
+    } else {
+        Some(Off::NoRecording)
+    }
+}
+
+/// Noise menu, "Detect" and "Learn", which measure the live sound, or else the
+/// open recording.
+pub fn measure_noise(state: AppState) -> Option<Off> {
+    if state.mic.listening().get() || state.mic.recording().get() {
+        None
+    } else {
+        one_recording(state)
+    }
+}
+
+/// Saving the open recording's annotations to a file.
+pub fn save_annotations(state: AppState) -> Option<Off> {
+    one_recording(state).or_else(|| {
+        let has_some = state.current_file_id_tracked().is_some_and(|id| {
+            state
+                .annotations
+                .store()
+                .with(|store| store.get(id).is_some_and(|s| !s.annotations.is_empty()))
+        });
+        (!has_some).then_some(Off::NoAnnotations)
+    })
+}
+
+/// "Save .batm", which saves them beside the recording.
+pub fn save_beside(state: AppState) -> Option<Off> {
+    save_annotations(state).or_else(|| {
+        let index = state.library.current_index().get();
+        let known = state.library.files().with(|files| {
+            index
+                .and_then(|i| files.get(i))
+                .is_some_and(|f| f.batm_beside().is_some())
+        });
+        (!known).then_some(Off::NoFolder)
+    })
 }
 
 /// Starting playback, from any play control or with Space. Not off while
@@ -438,7 +533,7 @@ pub fn tutorial(state: AppState) -> Option<Off> {
 
 // ── Presses on an off control ───────────────────────────────────────────
 
-/// The bubble a tap on an off control shows beside it.
+/// The bubble that says why a control is off, beside the control.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bubble {
     pub text: String,
@@ -447,8 +542,8 @@ pub struct Bubble {
 }
 
 /// Whether a press must be refused because the control is off. Every press
-/// handler of such a control starts with it. After a tap, which can't show a
-/// tooltip, it shows the reason beside the control.
+/// handler of such a control starts with it. Fingers and keys can't show a
+/// tooltip, so after one of those it shows the reason beside the control.
 pub fn refused(
     state: AppState,
     ev: &web_sys::MouseEvent,
@@ -457,36 +552,49 @@ pub fn refused(
     let Some(off) = untrack(rule) else {
         return false;
     };
-    if by_touch(ev) {
+    // `detail` is 0 for a click made with the keyboard.
+    let touch = ev.detail() > 0 && LAST_PRESS_TOUCH.get();
+    if touch || ev.detail() == 0 {
         let control = ev
             .current_target()
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
         if let Some(control) = control {
-            let r = control.get_bounding_client_rect();
-            state.status.off_bubble().set(Some(Bubble {
-                text: off.text(true, untrack(|| files_hidden(state))),
-                anchor: (r.left(), r.top(), r.right(), r.bottom()),
-            }));
+            show(state, off, touch, &control);
         }
     }
     true
 }
 
+/// As [`refused`], for a control's shortcut key. `control` is the control's CSS
+/// selector.
+pub fn key_refused(state: AppState, control: &str, rule: impl FnOnce() -> Option<Off>) -> bool {
+    let Some(off) = untrack(rule) else {
+        return false;
+    };
+    if let Ok(Some(control)) = document().query_selector(control) {
+        show(state, off, false, &control);
+    }
+    true
+}
+
+/// Shows the reason beside `control`.
+fn show(state: AppState, off: Off, touch: bool, control: &web_sys::Element) {
+    let r = control.get_bounding_client_rect();
+    state.status.off_bubble().set(Some(Bubble {
+        text: off.text(touch, untrack(|| files_hidden(state))),
+        anchor: (r.left(), r.top(), r.right(), r.bottom()),
+    }));
+}
+
 thread_local! {
-    /// Whether the last press was made with a finger or a pen.
+    /// Whether the last press was made with a finger or a pen. A click says so
+    /// itself only in some browsers.
     static LAST_PRESS_TOUCH: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Called for every press in the window, before the controls' own handlers.
 pub fn note_press(ev: &web_sys::PointerEvent) {
     LAST_PRESS_TOUCH.set(ev.pointer_type() != "mouse");
-}
-
-/// Whether a click came from a finger or a pen. The click itself says so only
-/// in some browsers, so this is how the press before it was made. `detail` is 0
-/// for a click made with the keyboard, which has no press.
-fn by_touch(ev: &web_sys::MouseEvent) -> bool {
-    ev.detail() > 0 && LAST_PRESS_TOUCH.get()
 }
 
 #[cfg(test)]
@@ -515,7 +623,7 @@ mod tests {
             | Off::ToFile
             | Off::FileSpecies
             | Off::BookSpecies
-            | Off::SpeciesTimeline
+            | Off::Timeline
             | Off::TutorialListening
             | Off::TutorialRecording
             | Off::TutorialTimeline
@@ -528,7 +636,19 @@ mod tests {
             | Off::Detecting
             | Off::NothingToKeep
             | Off::TooHighToHear
-            | Off::TooLowToHear => {}
+            | Off::TooLowToHear
+            | Off::NothingToUndo
+            | Off::NothingToRedo
+            | Off::NoAnnotations
+            | Off::NoFolder
+            | Off::NoAnnotationPicked
+            | Off::NoGroupPicked
+            | Off::ProjectSaved
+            | Off::StillLoading
+            | Off::AtDefaults
+            | Off::AtBand(..)
+            | Off::FullRange
+            | Off::NoiseLeftOut => {}
         }
         vec![
             Off::NoRecording,
@@ -551,7 +671,7 @@ mod tests {
             Off::ToFile,
             Off::FileSpecies,
             Off::BookSpecies,
-            Off::SpeciesTimeline,
+            Off::Timeline,
             Off::TutorialListening,
             Off::TutorialRecording,
             Off::TutorialTimeline,
@@ -565,6 +685,18 @@ mod tests {
             Off::NothingToKeep,
             Off::TooHighToHear,
             Off::TooLowToHear,
+            Off::NothingToUndo,
+            Off::NothingToRedo,
+            Off::NoAnnotations,
+            Off::NoFolder,
+            Off::NoAnnotationPicked,
+            Off::NoGroupPicked,
+            Off::ProjectSaved,
+            Off::StillLoading,
+            Off::AtDefaults,
+            Off::AtBand(112_500.0, 187_500.0),
+            Off::FullRange,
+            Off::NoiseLeftOut,
         ]
     }
 

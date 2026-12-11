@@ -860,18 +860,12 @@ pub(crate) async fn list_names_in(dir_name: &str) -> Result<Vec<String>, String>
 pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
     use leptos::prelude::{GetUntracked, Update, WithUntracked};
 
-    // Get the file path from LoadedFile.identity (authoritative source)
-    let file_path = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
-            .and_then(|f| f.identity.as_ref().and_then(|id| id.file_path.clone()))
-    });
-    let path = match file_path {
-        Some(p) => p,
-        None => {
-            state.show_error_toast("No file path — file was not opened from disk");
-            return;
-        }
+    let path = state
+        .library
+        .files()
+        .with_untracked(|files| files.get(file_idx).and_then(|f| f.batm_beside()));
+    let Some(path) = path else {
+        return; // "Save .batm" is off: `off::save_beside`.
     };
 
     // Resolve the in-memory list index to the file's stable id (untracked).
@@ -939,10 +933,16 @@ pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
     let set = crate::te_correction::to_file_units_at(state, file_idx, set);
     let sidecar_yaml = sidecar_yaml_without_full_path(&set);
 
-    // Mark had_sidecar so future auto-saves keep updating it
+    // Later auto-saves update this .batm too. They need its path, which a
+    // recording made in the app does not have in its identity yet.
+    let mut path_is_new = false;
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_idx) {
             f.had_sidecar = true;
+            if let Some(id) = &mut f.identity {
+                path_is_new = id.file_path.is_none();
+                id.file_path.get_or_insert_with(|| path.clone());
+            }
         }
     });
 
@@ -950,8 +950,24 @@ pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
         match tauri_save_sidecar(&path, &sidecar_yaml).await {
             Ok(()) => state.show_info_toast(format!("Saved {path}.batm")),
             Err(e) => {
-                state.show_error_toast(format!("Couldn't save the .batm beside the recording: {e}"))
+                state
+                    .show_error_toast(format!("Couldn't save the .batm beside the recording: {e}"));
+                return;
             }
+        }
+        // "Keep .batm beside recordings in this folder" could not be read when
+        // the recording was added to the list: its path was not known.
+        if !path_is_new || !tauri_folder_beside(&path).await {
+            return;
+        }
+        if let Some(idx) = state.file_idx_for_id(file_id) {
+            state.library.files().update(|files| {
+                if let Some(f) = files.get_mut(idx) {
+                    f.beside_only = true;
+                }
+            });
+            // Writes the .batm, then removes the copy in the app's folder.
+            save_annotations(state, idx);
         }
     });
 }

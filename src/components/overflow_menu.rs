@@ -11,7 +11,9 @@ use crate::components::item_play::{
     play_button_width, selected_annotations_play, ItemPlayButton, PlaySettingRow, BTN_GAP,
     BTN_SIZE,
 };
+use crate::components::off_button::OffButton;
 use crate::components::surface_3d::open_surface_3d;
+use crate::off::Off;
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, Selection};
 use leptos::prelude::*;
@@ -442,36 +444,42 @@ fn FreqRow(
     /// Snap freq to current view/focus.
     on_contract: Callback<()>,
 ) -> impl IntoView {
-    let expand_disabled = Signal::derive(move || !has_freq.get());
-    let contract_disabled = Signal::derive(move || matches_view.get());
+    let state = expect_context::<AppState>();
+    let expand_off = Signal::derive(move || (!has_freq.get()).then_some(Off::FullRange));
+    let contract_off = Signal::derive(move || {
+        matches_view.get().then(|| {
+            let (lo, hi) = get_freq_bounds(&state);
+            Off::AtBand(lo, hi)
+        })
+    });
 
     view! {
         <div class="canvas-overflow-freq-row">
             <span class="canvas-overflow-freq-text">{"Freq: "}{move || freq_text.get()}</span>
             <div class="canvas-overflow-btn-group">
-                <button
+                <OffButton
                     class="canvas-overflow-action-btn"
-                    disabled=move || expand_disabled.get()
+                    off=expand_off
                     title="Full frequency range (remove bounds)"
-                    on:click=move |_| { if !expand_disabled.get_untracked() { on_expand.run(()); } }
+                    on_press=Callback::new(move |_| on_expand.run(()))
                 >
                     <Icon kind=ICON_EXPAND />
-                </button>
-                <button
+                </OffButton>
+                <OffButton
                     class="canvas-overflow-action-btn"
-                    disabled=move || contract_disabled.get()
-                    title=move || {
+                    off=contract_off
+                    title=Signal::derive(move || {
                         let t = contract_target.get();
                         if t.is_empty() {
                             "Snap to band".to_string()
                         } else {
                             format!("Snap to band ({})", t)
                         }
-                    }
-                    on:click=move |_| { if !contract_disabled.get_untracked() { on_contract.run(()); } }
+                    })
+                    on_press=Callback::new(move |_| on_contract.run(()))
                 >
                     <Icon kind=ICON_CONTRACT />
-                </button>
+                </OffButton>
             </div>
         </div>
     }

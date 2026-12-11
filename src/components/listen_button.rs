@@ -30,9 +30,9 @@ pub fn ListenButton() -> impl IntoView {
         let is_rec_ready =
             state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;
         if is_listening_ready || is_rec_ready {
-            "layer-btn combo-btn-left mic-armed"
+            "layer-btn combo-btn-left listen-btn mic-armed"
         } else {
-            "layer-btn combo-btn-left"
+            "layer-btn combo-btn-left listen-btn"
         }
     });
     let listen_right_class = Signal::derive(move || {

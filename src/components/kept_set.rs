@@ -390,6 +390,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
                     {regenerate_here.then(|| view! {
                         <button
                             class="psd-btn kept-set-regenerate"
+                            class:psd-btn-disabled=busy
                             title=title
                             disabled=busy
                             on:click=move |_| regenerate::regenerate(state, regen_id.to_string(), Using::Saved)
@@ -445,12 +446,14 @@ pub fn KeptSet(id: String) -> impl IntoView {
                 <div class="kept-set-actions kept-set-choice">
                     <button
                         class="psd-btn kept-set-regenerate"
+                        class:psd-btn-disabled=busy
                         title=saved_title
                         disabled=busy
                         on:click=move |_| regenerate::regenerate(state, saved_id.to_string(), Using::Saved)
                     >{saved_label}</button>
                     <button
                         class="psd-btn kept-set-regenerate-tab"
+                        class:psd-btn-disabled=busy
                         title=tab_title
                         disabled=busy
                         on:click=move |_| regenerate::regenerate(state, tab_id.to_string(), Using::Tab)

@@ -30,8 +30,10 @@ pub(super) const NEAR_MAP_CHOOSE: &str = "Choose on a map\u{2026}";
 pub(super) const COUNTRY_GROUP_FAVOURITES: &str = "Favourite countries";
 pub(super) const ALL_COUNTRIES: &str = "All countries";
 pub(super) const LOCATING: &str = "Finding your location\u{2026}";
-/// The "within" entry for the point's whole country when the point has no country.
+/// The "within" entry for the point's whole country, disabled: while the place
+/// is being found, and when it is in no country.
 pub(super) const WHOLE_COUNTRY: &str = "Whole country";
+pub(super) const WHOLE_COUNTRY_NONE: &str = "Whole country (no country found at this place)";
 pub(super) const UNAVAILABLE: &str =
     "Species search is unavailable: the search server cannot be reached or is out of date.";
 pub(super) const INDEXING: &str =

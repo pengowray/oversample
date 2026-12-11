@@ -20,6 +20,7 @@ use crate::components::waveform::Waveform;
 use crate::components::wiki_browser::WikiBrowser;
 use crate::components::xc_browser::XcBrowser;
 use crate::components::zc_chart::ZcDotChart;
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, DisplayFilterMode, FileSettings, GainMode, MainView, MicStrategy, PlaybackMode,
@@ -1232,9 +1233,11 @@ pub fn App() -> impl IntoView {
             {
                 ev.prevent_default();
                 let st = state_kb;
-                wasm_bindgen_futures::spawn_local(async move {
-                    microphone::toggle_listen(&st).await;
-                });
+                if !off::key_refused(st, ".listen-btn", || off::listen(st)) {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        microphone::toggle_listen(&st).await;
+                    });
+                }
             }
             if (ev.key() == "r" || ev.key() == "R")
                 && !ev.ctrl_key()
@@ -1243,9 +1246,11 @@ pub fn App() -> impl IntoView {
             {
                 ev.prevent_default();
                 let st = state_kb;
-                wasm_bindgen_futures::spawn_local(async move {
-                    microphone::toggle_record(&st).await;
-                });
+                if !off::key_refused(st, ".rec-btn", || off::record(st)) {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        microphone::toggle_record(&st).await;
+                    });
+                }
             }
             if (ev.key() == "h" || ev.key() == "H")
                 && !ev.ctrl_key()
@@ -1489,11 +1494,14 @@ pub fn App() -> impl IntoView {
     // Files sidebar follows whether a recording is open. With none open
     // (at start, or after the last file is closed) it opens on every screen
     // size, since files are opened from it. On a phone or tablet it is an
-    // overlay over the recording, so it closes when a recording opens.
+    // overlay over the recording, so it closes when a recording opens, and it
+    // does not cover a menu in use: choosing "None" in the Mic menu ends
+    // listening, and with it the live recording.
     Effect::new(move |was_empty: Option<bool>| {
         let empty = state.no_recording_open();
         let mobile = state.status.is_mobile().get_untracked();
-        if empty && was_empty != Some(true) {
+        let in_menu = mobile && state.panels.layer_panel_open().get_untracked().is_some();
+        if empty && was_empty != Some(true) && !in_menu {
             state.panels.left_collapsed().set(false);
             if mobile {
                 state.panels.right_collapsed().set(true);

@@ -18,15 +18,14 @@ use wasm_bindgen_futures::JsFuture;
 // hand-copied click handlers (which had drifted) into one path.
 
 /// Apply a device selection: set backend + strategy + selected device + caps,
-/// close the chooser, reset to Idle, and stop any current capture.
+/// close the chooser, reset to Idle, and stop and close the mic in use.
 fn select_device(
     state: &AppState,
     backend: MicBackend,
     selected: Option<String>,
     device_info: Option<MicDeviceInfo>,
 ) {
-    // Before the backend changes, so that this closes the mic in use.
-    crate::audio::webusb_mic::deselect(state);
+    crate::audio::microphone::stop_all(state);
     state.mic.backend().set(Some(backend));
     state.mic.strategy().set(MicStrategy::Selected);
     state.mic.selected_device().set(selected);
@@ -35,7 +34,6 @@ fn select_device(
     state.mic.hardware_rates().set(Vec::new());
     state.mic.show_chooser().set(false);
     state.mic.acquisition_state().set(MicAcquisitionState::Idle);
-    crate::audio::microphone::stop_all(state);
 }
 
 /// Take and clear the action the user deferred when the chooser opened.

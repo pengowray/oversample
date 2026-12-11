@@ -4,7 +4,9 @@
 use crate::after_mode::AfterMode;
 use crate::components::fine_output::freeze_spectrogram;
 use crate::components::mode_button::{turn_auto_on, AutoSetting};
+use crate::components::off_button::OffButton;
 use crate::dsp::heterodyne::CombTuning;
+use crate::off::Off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode};
 use leptos::prelude::*;
@@ -74,11 +76,11 @@ pub(crate) fn ModeTitle(mode: PlaybackMode) -> impl IntoView {
     view! {
         <div class="mode-title-row">
             <div class="layer-panel-title">{name}</div>
-            <button class="fine-out-btn"
-                disabled=unchanged
+            <OffButton class="fine-out-btn"
+                off=Signal::derive(move || unchanged.get().then_some(Off::AtDefaults))
                 title=format!("Sets all {name} settings to their defaults")
-                on:click=move |_| reset(state, mode)
-            >"Reset"</button>
+                on_press=Callback::new(move |_| reset(state, mode))
+            >"Reset"</OffButton>
         </div>
     }
 }

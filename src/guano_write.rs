@@ -152,6 +152,15 @@ impl GuanoAction {
         }
     }
 
+    /// The button's label while its change is being made.
+    pub fn busy_label(&self) -> &'static str {
+        match self {
+            GuanoAction::WriteInPlace { .. } => "Writing\u{2026}",
+            GuanoAction::SaveCopy { .. } => "Making the copy\u{2026}",
+            GuanoAction::Undo { .. } => "Restoring\u{2026}",
+        }
+    }
+
     /// The button's tooltip.
     pub fn tooltip(&self) -> String {
         match self {

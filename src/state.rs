@@ -335,6 +335,19 @@ impl LoadedFile {
             .filter(|p| !p.is_empty() && !p.contains("://"))
     }
 
+    /// The recording's path that "Save .batm" saves beside: the path it was
+    /// opened from, or where the desktop app saved it. Where the Android app
+    /// saved it is left out: later auto-saves there don't update a .batm.
+    pub fn batm_beside(&self) -> Option<String> {
+        self.identity
+            .as_ref()
+            .and_then(|id| id.file_path.clone())
+            .or_else(|| {
+                let path = self.disk_path()?;
+                (!crate::cloud::store::android_app()).then(|| path.to_string())
+            })
+    }
+
     /// The site this file was loaded from, when it came from one.
     pub fn site(&self) -> Option<&crate::source_site::SourceSite> {
         self.site_metadata.as_ref().map(|m| &m.site)

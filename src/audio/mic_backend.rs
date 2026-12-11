@@ -22,7 +22,7 @@ use oversample_core::audio::channel_labels::{
 };
 use oversample_core::audio::live_schedule::{plan_live_schedule, DEFAULT_MAX_LOOKAHEAD_SECS};
 use oversample_core::audio::stereo::{interleave_stereo, mix_stereo, split_stereo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -647,9 +647,109 @@ fn process_live_channels(
         .collect()
 }
 
+// ── Opens, closes and stops that overlap ────────────────────────────
+
+/// The longest wait for an earlier open or close, in ms. One that has not ended
+/// by then is not waited for, so that a call that never answers can't keep the
+/// mic from opening again.
+const TURN_WAIT_MS: i32 = 10_000;
+
+thread_local! {
+    /// Settles when the last open or close in the queue has ended.
+    static LAST_TURN: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
+    /// See [`stop_count`].
+    static STOP_COUNT: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Held while a native mic opens or closes, until it is dropped. Both take
+/// several calls to the native side, and a close that overlaps an open would
+/// close the mic that the open has just made.
+pub struct Turn {
+    done: js_sys::Function,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = self.done.call0(&JsValue::NULL);
+    }
+}
+
+/// Waits for its turn to open or close a native mic. The place in the queue is
+/// taken at the call, before the future runs. `None` in the browser, where a
+/// closed mic is gone at once (`webusb_mic` waits for its device by itself).
+pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Option<Turn>> + 'static {
+    let place = state.is_tauri.then(|| {
+        let mut done = None;
+        let ended = js_sys::Promise::new(&mut |resolve, _| done = Some(resolve));
+        let before = LAST_TURN.with(|t| t.borrow_mut().replace(ended));
+        (before, done.map(|done| Turn { done }))
+    });
+    async move {
+        let (before, turn) = place?;
+        if let Some(before) = before {
+            let limit = js_sys::Promise::new(&mut |resolve, _| {
+                let _ = window()
+                    .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, TURN_WAIT_MS);
+            });
+            let first = js_sys::Promise::race(&js_sys::Array::of2(&before, &limit));
+            let _ = JsFuture::from(first).await;
+        }
+        turn
+    }
+}
+
+/// How often the mic has been told to stop and close. An open that finds this
+/// changed was stopped while it waited for a permission or a device.
+pub fn stop_count() -> u32 {
+    STOP_COUNT.get()
+}
+
+/// Counts a stop: an open under way ends with no mic.
+pub fn note_stop() {
+    STOP_COUNT.set(STOP_COUNT.get().wrapping_add(1));
+}
+
+/// A microphone stream that is let go of when dropped, unless it is kept.
+struct NewStream(Option<web_sys::MediaStream>);
+
+impl NewStream {
+    fn keep(mut self) -> Option<web_sys::MediaStream> {
+        self.0.take()
+    }
+}
+
+impl Drop for NewStream {
+    fn drop(&mut self) {
+        if let Some(stream) = &self.0 {
+            stop_tracks(stream);
+        }
+    }
+}
+
+fn stop_tracks(stream: &web_sys::MediaStream) {
+    for track in stream.get_tracks() {
+        if let Ok(track) = track.dyn_into::<web_sys::MediaStreamTrack>() {
+            track.stop();
+        }
+    }
+}
+
 // ── Public API on MicBackend ─────────────────────────────────────────
 
 impl MicBackend {
+    /// The backend whose mic is open now. It differs from the chosen one
+    /// (`mic.backend`) while another mic has just been chosen.
+    pub fn open_now() -> Option<MicBackend> {
+        [
+            MicBackend::RawUsb,
+            MicBackend::Cpal,
+            MicBackend::WebUsb,
+            MicBackend::Browser,
+        ]
+        .into_iter()
+        .find(MicBackend::is_open)
+    }
+
     /// Check if this backend's mic is currently open.
     pub fn is_open(&self) -> bool {
         match self {
@@ -686,7 +786,7 @@ impl MicBackend {
         }
     }
 
-    /// Open the mic. Returns true on success.
+    /// Open the mic. Returns true on success. The caller holds a [`Turn`].
     pub async fn open(&self, state: &AppState) -> bool {
         let channel_mode = state.mic.channel_mode().get_untracked();
         let opened = match self {
@@ -714,20 +814,13 @@ impl MicBackend {
                     .with(|c| *c.borrow() != crate::state::current_channel_pick(state)))
     }
 
-    /// Close the mic unconditionally.
+    /// Close the mic unconditionally. The caller holds a [`Turn`].
     pub async fn close(&self, state: &AppState) {
         match self {
             MicBackend::Browser => close_web(state),
             MicBackend::Cpal => close_cpal(state).await,
             MicBackend::RawUsb => close_usb(state).await,
             MicBackend::WebUsb => webusb_mic::close(state),
-        }
-    }
-
-    /// Close only if not recording and not listening.
-    pub async fn maybe_close(&self, state: &AppState) {
-        if !state.mic.listening().get_untracked() && !state.mic.recording().get_untracked() {
-            self.close(state).await;
         }
     }
 
@@ -1488,6 +1581,7 @@ async fn open_web(state: &AppState) -> bool {
     if MIC_CTX.with(|c| c.borrow().is_some()) {
         return true;
     }
+    let stops = stop_count();
 
     state.log_debug("info", "open_web: opening browser mic...");
 
@@ -1551,6 +1645,7 @@ async fn open_web(state: &AppState) -> bool {
             state.log_debug("info", "open_web: getUserMedia succeeded");
             s
         }
+        Err(_) if stop_count() != stops => return false,
         Err(e) => {
             state.log_debug("error", format!("open_web: getUserMedia denied: {:?}", e));
             state
@@ -1568,6 +1663,9 @@ async fn open_web(state: &AppState) -> bool {
             return false;
         }
     };
+    // Not `stream.clone()`: that is JavaScript's `MediaStream.clone()`, which
+    // makes a second stream that has to be stopped too.
+    let new_stream = NewStream(Some(Clone::clone(&stream)));
 
     let ctx = match mic_audio_context(&stream) {
         Ok(c) => c,
@@ -1590,6 +1688,14 @@ async fn open_web(state: &AppState) -> bool {
         }
         None => ctx,
     };
+
+    // The waits above can be long: the browser asks for permission. This one is
+    // dropped if the mic was stopped meanwhile, or opened by another press.
+    let already_open = MIC_CTX.with(|c| c.borrow().is_some());
+    if already_open || stop_count() != stops {
+        let _ = ctx.close();
+        return already_open && stop_count() == stops;
+    }
 
     let sample_rate = ctx.sample_rate() as u32;
     state.mic.sample_rate().set(sample_rate);
@@ -1725,7 +1831,7 @@ async fn open_web(state: &AppState) -> bool {
     processor.set_onaudioprocess(Some(handler.as_ref().unchecked_ref()));
 
     MIC_CTX.with(|c| *c.borrow_mut() = Some(ctx));
-    MIC_STREAM.with(|s| *s.borrow_mut() = Some(stream));
+    MIC_STREAM.with(|s| *s.borrow_mut() = new_stream.keep());
     MIC_PROCESSOR.with(|p| *p.borrow_mut() = Some(processor));
     MIC_HANDLER.with(|h| *h.borrow_mut() = Some(handler));
 
@@ -1773,13 +1879,7 @@ fn mic_audio_context(stream: &web_sys::MediaStream) -> Result<AudioContext, JsVa
 fn close_web(state: &AppState) {
     MIC_STREAM.with(|s| {
         if let Some(stream) = s.borrow_mut().take() {
-            let tracks = stream.get_tracks();
-            for i in 0..tracks.length() {
-                let track_js = tracks.get(i);
-                if let Ok(track) = track_js.dyn_into::<web_sys::MediaStreamTrack>() {
-                    track.stop();
-                }
-            }
+            stop_tracks(&stream);
         }
     });
 
@@ -2205,11 +2305,12 @@ async fn open_usb(state: &AppState) -> bool {
 
         NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = None);
 
-        // Cancel any pending shared storage entry (fd was never fully written)
-        wasm_bindgen_futures::spawn_local(async { cancel_shared_entry().await });
-
         // Finalize any in-progress recording with whatever samples we have
         if was_recording {
+            // Cancel its shared storage entry (fd was never fully written). One
+            // whose recording has stopped is being saved, and is kept.
+            wasm_bindgen_futures::spawn_local(async { cancel_shared_entry().await });
+
             let sr = state_err.mic.sample_rate().get_untracked();
             let samples = take_native_buffer();
             if !samples.is_empty() && sr > 0 {

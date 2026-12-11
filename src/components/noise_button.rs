@@ -17,6 +17,8 @@
 // Tauri-side commands are still there if it's reinstated.
 
 use crate::components::layer_panel::toggle_panel;
+use crate::components::off_button::OffButton;
+use crate::off;
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -187,6 +189,9 @@ fn run_detect(state: AppState, sensitivity: RwSignal<f64>, from: DetectFrom) {
 /// Learn the noise floor that noise reduction subtracts, then turn noise
 /// reduction on.
 fn run_learn(state: AppState) {
+    if state.noise_reduce.learning().get_untracked() {
+        return;
+    }
     // While live, source samples from the circular capture buffer rather
     // than the file (which lags the buffer by the periodic snapshot
     // interval, and is short on history right after Listen starts).
@@ -456,13 +461,11 @@ fn NotchSettings(sensitivity: RwSignal<f64>) -> impl IntoView {
                     }.into_any()
                 }
             }}
-            <button
+            <OffButton
                 class="noise-btn"
-                on:click=on_detect
-                disabled=move || {
-                    state.notch.detecting().get()
-                        || (!live() && state.library.current_index().get().is_none())
-                }
+                on_press=Callback::new(on_detect)
+                off=Signal::derive(move || off::measure_noise(state))
+                disabled=Signal::derive(move || state.notch.detecting().get())
             >
                 {move || {
                     if state.notch.detecting().get() {
@@ -475,7 +478,7 @@ fn NotchSettings(sensitivity: RwSignal<f64>) -> impl IntoView {
                         "Detect again"
                     }
                 }}
-            </button>
+            </OffButton>
         </div>
 
         // ── The bands ──
@@ -611,13 +614,11 @@ fn NrSettings() -> impl IntoView {
                 }.into_any(),
                 None => view! { <span class="noise-row-value none">"not learned"</span> }.into_any(),
             }}
-            <button
+            <OffButton
                 class="noise-btn"
-                on:click=on_learn_floor
-                disabled=move || {
-                    state.noise_reduce.learning().get()
-                        || (!live() && state.library.current_index().get().is_none())
-                }
+                on_press=Callback::new(on_learn_floor)
+                off=Signal::derive(move || off::measure_noise(state))
+                disabled=Signal::derive(move || state.noise_reduce.learning().get())
             >
                 {move || {
                     if state.noise_reduce.learning().get() {
@@ -630,7 +631,7 @@ fn NrSettings() -> impl IntoView {
                         "Learn"
                     }
                 }}
-            </button>
+            </OffButton>
             <button
                 class="noise-btn"
                 title="Clears the noise floor and turns noise reduction off"
@@ -703,11 +704,13 @@ fn DenoiseSection() -> impl IntoView {
                 }.into_any()
             } else {
                 view! {
-                    <button class="noise-btn"
+                    <OffButton class="noise-btn"
                         title=text::TOOLTIP
-                        disabled=move || !can_start()
-                        on:click=move |_: web_sys::MouseEvent| denoise::start(state)
-                    >{move || if of_selection() { text::BUTTON_SELECTION } else { text::BUTTON }}</button>
+                        off=Signal::derive(move || off::one_recording(state))
+                        // The line under the button says why.
+                        disabled=Signal::derive(move || refusal().is_some())
+                        on_press=Callback::new(move |_| denoise::start(state))
+                    >{move || if of_selection() { text::BUTTON_SELECTION } else { text::BUTTON }}</OffButton>
                 }.into_any()
             }}
         </div>

@@ -429,7 +429,7 @@ for (const width of [1440, 375]) {
 
       await menuButton(page).click();
       const rate = page.locator('.layer-panel-slider-row:has(label:text-is("Max sample rate")) select').first();
-      await expect(rate.locator("option")).toHaveText(["192k"]);
+      await expect(rate.locator("option")).toHaveText(["192k (only rate)"]);
       await expect(rate).toBeDisabled();
       await expect(page.getByText("Mic removes sound below 10 kHz")).toBeVisible();
       await page.waitForTimeout(400);

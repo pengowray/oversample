@@ -190,7 +190,7 @@ for (const width of [1440, 375]) {
     test("the system default's rates show before a mic is chosen", async ({ page }) => {
       await desktop(page, DEVICES);
       await openMicMenu(page);
-      await expect.poll(() => optionLabels(page)).toEqual(["48k"]);
+      await expect.poll(() => optionLabels(page)).toEqual(["48k (only rate)"]);
       await expect(rateSelect(page)).toBeDisabled();
     });
 
@@ -212,7 +212,7 @@ for (const width of [1440, 375]) {
       await desktop(page, DEVICES);
       await choose(page, "DUO-CAPTURE EX");
       await openMicMenu(page);
-      await expect.poll(() => optionLabels(page)).toEqual(["48k"]);
+      await expect.poll(() => optionLabels(page)).toEqual(["48k (only rate)"]);
       await expect(rateSelect(page)).toBeDisabled();
       // The tooltip is on the wrapper, since a disabled control may show none.
       await expect(rateSelect(page).locator("xpath=..")).toHaveAttribute(

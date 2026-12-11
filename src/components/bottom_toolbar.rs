@@ -883,7 +883,7 @@ pub fn BottomToolbar() -> impl IntoView {
                                         <button class=move || layer_opt_class(state.mic.strategy().get() == MicStrategy::Ask)
                                             on:click=move |_| {
                                                 leptos::task::spawn_local(async move {
-                                                    microphone::ask_for_mic(&state).await;
+                                                    microphone::set_strategy(&state, MicStrategy::Ask).await;
                                                 });
                                             }
                                         >"Ask"</button>
@@ -905,8 +905,9 @@ pub fn BottomToolbar() -> impl IntoView {
                                             aria-disabled=off::aria(off::browser_mic(state))
                                             on:click=move |ev| {
                                                 if !off::refused(state, &ev, || off::browser_mic(state)) {
-                                                    crate::audio::webusb_mic::deselect(&state);
-                                                    state.mic.strategy().set(MicStrategy::Browser);
+                                                    leptos::task::spawn_local(async move {
+                                                        microphone::set_strategy(&state, MicStrategy::Browser).await;
+                                                    });
                                                 }
                                             }
                                             title=move || match off::browser_mic(state) {
@@ -916,8 +917,9 @@ pub fn BottomToolbar() -> impl IntoView {
                                         >"Browser"</button>
                                         <button class=move || layer_opt_class(state.mic.strategy().get() == MicStrategy::None)
                                             on:click=move |_| {
-                                                crate::audio::webusb_mic::deselect(&state);
-                                                state.mic.strategy().set(MicStrategy::None);
+                                                leptos::task::spawn_local(async move {
+                                                    microphone::set_strategy(&state, MicStrategy::None).await;
+                                                });
                                             }
                                         >"None"</button>
                                     </div>
@@ -1089,7 +1091,11 @@ pub fn BottomToolbar() -> impl IntoView {
                             let st = state;
                             wasm_bindgen_futures::spawn_local(async move {
                                 microphone::toggle_record(&st).await; // stops recording
-                                microphone::toggle_listen(&st).await; // starts listening
+                                // Listening goes on by itself when Listen was
+                                // on during the recording.
+                                if !st.mic.listening().get_untracked() {
+                                    microphone::toggle_listen(&st).await; // starts listening
+                                }
                             });
                         }
                         state.playback.record_mode().set(RecordMode::ListenOnly);
@@ -1157,7 +1163,8 @@ fn MaxSampleRateSelect() -> impl IntoView {
             Some(rates) if rates.len() == 1 => {
                 let rate = rates[0];
                 // The tooltip is on a wrapper: some browsers (WebKitGTK, the
-                // Linux desktop app's) show none on a disabled control.
+                // Linux desktop app's) show none on a disabled control. A
+                // finger shows none at all, so the entry says it too.
                 // The dimming tells it apart from the lists beside it.
                 return view! {
                     <span title=format!(
@@ -1166,7 +1173,7 @@ fn MaxSampleRateSelect() -> impl IntoView {
                     )>
                         <select class="mic-menu-select" disabled=true>
                             <option value=rate.to_string() selected=true>
-                                {crate::format_units::sample_rate_short(rate)}
+                                {format!("{} (only rate)", crate::format_units::sample_rate_short(rate))}
                             </option>
                         </select>
                     </span>

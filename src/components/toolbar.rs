@@ -4,7 +4,9 @@ use crate::components::file_sidebar::file_badges::{
 };
 use crate::components::file_sidebar::file_groups;
 use crate::components::icons::Icon;
+use crate::components::off_button::OffButton;
 use crate::license::{license_dialog_title, license_label, license_name_row, parse_cc_license};
+use crate::off::Off;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, MicAcquisitionState, PlaybackMode, RecordReadyState, RightSidebarTab,
@@ -735,22 +737,22 @@ pub fn Toolbar() -> impl IntoView {
                     {move || overflow_menu_open.get().then(|| view! {
                         <div class="toolbar-overflow-backdrop" on:click=move |_| overflow_menu_open.set(false)></div>
                         <div class="toolbar-overflow-menu" on:click=move |_| overflow_menu_open.set(false)>
-                            <button
+                            <OffButton
                                 class="toolbar-overflow-item"
-                                on:click=move |_| state.undo_annotations()
-                                disabled=move || !state.can_undo()
+                                on_press=Callback::new(move |_| state.undo_annotations())
+                                off=Signal::derive(move || (!state.can_undo()).then_some(Off::NothingToUndo))
                             >
                                 <span class="toolbar-overflow-icon"><Icon kind=Icon::Undo /></span>
                                 "Undo"
-                            </button>
-                            <button
+                            </OffButton>
+                            <OffButton
                                 class="toolbar-overflow-item"
-                                on:click=move |_| state.redo_annotations()
-                                disabled=move || !state.can_redo()
+                                on_press=Callback::new(move |_| state.redo_annotations())
+                                off=Signal::derive(move || (!state.can_redo()).then_some(Off::NothingToRedo))
                             >
                                 <span class="toolbar-overflow-icon"><Icon kind=Icon::Redo /></span>
                                 "Redo"
-                            </button>
+                            </OffButton>
                             <div class="toolbar-overflow-separator"></div>
                             <button
                                 class="toolbar-overflow-item"

@@ -1,6 +1,8 @@
 //! Draws the notes under the Info panel's Sample rate row
 //! ([`crate::rate_notes`]).
 
+use crate::components::off_button::OffButton;
+use crate::off::Off;
 use crate::rate_notes::{NoteAction, NoteKind, RateNote};
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -166,6 +168,7 @@ pub(crate) fn GuanoControls(
     action.map(|action| {
         let note = action.note();
         let label = action.label();
+        let busy_label = action.busy_label();
         let tip = action.tooltip();
         let key = action.key();
         let on_click = move |_: web_sys::MouseEvent| {
@@ -228,18 +231,24 @@ pub(crate) fn GuanoControls(
         view! {
             <div class="metadata-note rate-note" data-note="guano">
                 {note.map(|text| view! { <div class="rate-note-muted">{text}</div> })}
-                <button
+                <OffButton
                     class="hash-calc-btn rate-note-action"
-                    data-action=key
+                    attr:data-action=key
                     title=tip
-                    disabled=move || loading || busy.get()
-                    on:click=on_click
+                    off=loading_rule(loading)
+                    disabled=busy
+                    on_press=Callback::new(on_click)
                 >
-                    {label}
-                </button>
+                    {move || if busy.get() { busy_label.to_string() } else { label.clone() }}
+                </OffButton>
             </div>
         }
     })
+}
+
+/// These buttons change how the file is read, which waits until it is loaded.
+fn loading_rule(loading: bool) -> Signal<Option<Off>> {
+    Signal::stored(loading.then_some(Off::StillLoading))
 }
 
 /// The button of a note. The change runs in the click handler. It rebuilds
@@ -284,15 +293,15 @@ fn action_button(
         }
     };
     view! {
-        <button
+        <OffButton
             class="hash-calc-btn rate-note-action"
-            data-action=action.key()
-            title=action.tooltip(stored_rate, kept)
-            disabled=loading
-            on:click=on_click
+            attr:data-action=action.key()
+            title=action.tooltip(stored_rate, kept).unwrap_or_default()
+            off=loading_rule(loading)
+            on_press=Callback::new(on_click)
             on:keydown=on_keydown
         >
             {action.label()}
-        </button>
+        </OffButton>
     }
 }

@@ -128,7 +128,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
         }
         let (n, tag) = current::count_and_tag(state, maker);
         if n == 0 {
-            return Err(Off::NothingToKeep);
+            return Err(current::nothing_to_keep(state, maker));
         }
         let (existing, made) = crate::kept::existing(state, current::replaced_by(maker, &tag));
         Ok(match crate::kept::replaces_note(state, existing, made.as_deref(), &format!("#auto={tag}")) {

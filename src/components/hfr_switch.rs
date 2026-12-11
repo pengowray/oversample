@@ -308,7 +308,7 @@ pub fn HfrSwitch() -> impl IntoView {
                     let r = file_species_range(state);
                     let off = r.is_none().then(|| {
                         if state.timeline.active().with_untracked(Option::is_some) {
-                            Off::SpeciesTimeline
+                            Off::Timeline
                         } else {
                             Off::FileSpecies
                         }

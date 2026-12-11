@@ -6,7 +6,7 @@
 //! `live_recording`.
 
 use crate::audio::live_recording::FinalizeParams;
-use crate::audio::mic_backend::StopResult;
+use crate::audio::mic_backend::{self, StopResult};
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, GpsLocation, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy,
@@ -86,15 +86,25 @@ async fn acquire_gps_location() -> Option<GpsLocation> {
 /// opened. Android shows its prompt only while it is still willing to ask; when
 /// the permission is refused, the notice with "Open settings" is shown and this
 /// returns false. Returns true off Android.
+///
+/// Also false while Android's prompt is open for an earlier press, which goes on
+/// after the answer: the plugin answers only the last request it was given.
 async fn ensure_record_permission(state: &AppState) -> bool {
+    thread_local! {
+        static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     if !state.is_tauri || !state.status.is_mobile().get_untracked() {
         return true;
     }
-    match tauri_invoke_typed_no_args::<oversample_ipc::plugins::PermissionGranted>(
+    if ASKING.replace(true) {
+        return false;
+    }
+    let answer = tauri_invoke_typed_no_args::<oversample_ipc::plugins::PermissionGranted>(
         "plugin:usb-audio|requestAudioPermission",
     )
-    .await
-    {
+    .await;
+    ASKING.set(false);
+    match answer {
         Ok(result) => {
             state.dialogs.mic_access_notice().set(!result.granted);
             if !result.granted {
@@ -312,7 +322,12 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
 
             if state.mic.recording().get_untracked() {
                 // A mid-recording unplug can't continue — stop (and finalize) it.
-                toggle_record(state).await;
+                // Listening, when it is on too, ends with it: its mic is gone.
+                if was_active_usb {
+                    stopped(state).await;
+                } else {
+                    toggle_record(state).await;
+                }
                 state.show_info_toast("USB mic disconnected — recording stopped");
             } else {
                 // Tear down a live-listen stream that's reading from the gone device.
@@ -451,17 +466,21 @@ fn resolve_active_backend(state: &AppState) -> Option<MicBackend> {
     state.mic.backend().get_untracked()
 }
 
-/// Open the appropriate mic backend based on a resolved MicBackend.
-async fn open_backend(state: &AppState, backend: MicBackend) -> bool {
-    backend.open(state).await
-}
-
 // ── Unified mic acquisition ─────────────────────────────────────────────
 
 /// Unified mic acquisition. Called by both toggle_record and toggle_listen.
 /// Returns the resolved MicBackend when the mic is ready, or None if the user
 /// cancelled, permission was denied, or the mic failed to open.
 pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<MicBackend> {
+    let stops = mic_backend::stop_count();
+    // Until this returns: the mic does not close while it opens, and an earlier
+    // close ends first.
+    let _turn = mic_backend::queue_turn(state).await;
+    let stopped = || mic_backend::stop_count() != stops;
+    if stopped() {
+        return None;
+    }
+
     // If mic is already open and streaming, return current backend immediately
     if state.mic.acquisition_state().get_untracked() == MicAcquisitionState::Ready {
         if let Some(backend) = state.mic.backend().get_untracked() {
@@ -474,11 +493,28 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
                     && !state.mic.listening().get_untracked()
                     && !state.mic.recording().get_untracked()
                 {
+                    // "None" or another mic chosen meanwhile stops the open
+                    // (`set_strategy` looks at this state).
+                    state
+                        .mic
+                        .acquisition_state()
+                        .set(MicAcquisitionState::Acquiring);
                     backend.close(state).await;
-                    if !backend.open(state).await {
+                    let opened = !stopped() && backend.open(state).await;
+                    if stopped() {
+                        if opened {
+                            backend.close(state).await;
+                        }
+                        return None;
+                    }
+                    if !opened {
                         state.mic.acquisition_state().set(MicAcquisitionState::Idle);
                         return None;
                     }
+                    state
+                        .mic
+                        .acquisition_state()
+                        .set(MicAcquisitionState::Ready);
                 }
                 return Some(backend);
             }
@@ -514,7 +550,11 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
                 .acquisition_state()
                 .set(MicAcquisitionState::Acquiring);
             let t0 = js_sys::Date::now();
-            if MicBackend::Browser.open(state).await {
+            let opened = MicBackend::Browser.open(state).await;
+            if stopped() {
+                return None;
+            }
+            if opened {
                 let elapsed = js_sys::Date::now() - t0;
                 state
                     .mic
@@ -554,7 +594,16 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
                     .acquisition_state()
                     .set(MicAcquisitionState::Acquiring);
                 let t0 = js_sys::Date::now();
-                if open_backend(state, backend).await {
+                let opened = backend.open(state).await;
+                if stopped() {
+                    // Closed here too: the stop does not wait longer than
+                    // `TURN_WAIT_MS` for this turn.
+                    if opened {
+                        backend.close(state).await;
+                    }
+                    return None;
+                }
+                if opened {
                     let elapsed = js_sys::Date::now() - t0;
                     state
                         .mic
@@ -622,8 +671,7 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
 /// Start recording with the given backend (mic already open).
 async fn do_start_recording(state: &AppState, backend: MicBackend) {
     warn_if_te_for_live(state);
-    let was_listening = state.mic.listening().get_untracked();
-    let has_listen_file = was_listening && state.mic.live_file_idx().get_untracked().is_some();
+    let stops = mic_backend::stop_count();
 
     // Fetch device model on first recording (cached for future use)
     if state.is_tauri
@@ -675,6 +723,30 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     } else {
         state.recording_meta.location().set(None);
     }
+
+    // Until this returns: a recording that is still being saved gets its file
+    // in the list first, and a stop pressed meanwhile stops this recording.
+    let _turn = mic_backend::queue_turn(state).await;
+    if mic_backend::stop_count() != stops {
+        // Stopped before it began. `stopped` has cleared `starting_recording`,
+        // which can belong to a later press by now.
+        return;
+    }
+    if state.mic.recording().get_untracked() {
+        state.mic.starting_recording().set(false);
+        return;
+    }
+    if !backend.is_open() {
+        // The browser's mics would record nothing, with no error.
+        state.mic.starting_recording().set(false);
+        state
+            .status
+            .message()
+            .set(Some("Microphone closed. Press Record again.".into()));
+        return;
+    }
+    let has_listen_file = state.mic.listening().get_untracked()
+        && state.mic.live_file_idx().get_untracked().is_some();
 
     // Detect armed-doc reuse before any backend I/O so we can rename it to the
     // proper batcap_*.wav name BEFORE start_recording runs. The recovery
@@ -875,15 +947,23 @@ fn handle_stop_result(result: StopResult, state: &AppState) {
 
 /// Stop recording and finalize.
 async fn do_stop_recording(state: &AppState, backend: MicBackend) {
+    let stops = mic_backend::stop_count();
     let was_listening = state.mic.listening().get_untracked();
     state.mic.recording().set(false);
     state.mic.recording_start_time().set(None);
     state.mic.samples_recorded().set(0);
 
+    // Until this returns: Listen or Record pressed while the recording is saved
+    // waits, so that the recording goes to its own file in the list.
+    let _turn = mic_backend::queue_turn(state).await;
     let result = backend.stop_recording(state).await;
     handle_stop_result(result, state);
 
-    if was_listening {
+    if mic_backend::stop_count() != stops {
+        // `stopped` closes the mic.
+        return;
+    }
+    if was_listening && state.mic.listening().get_untracked() {
         // Listen overlay was active during the recording. finalize_recording
         // cleared mic_live_file_idx, which causes the processing loop to exit
         // and leaves listening "on" but with no live file or waterfall. Kick
@@ -891,8 +971,14 @@ async fn do_stop_recording(state: &AppState, backend: MicBackend) {
         // (do_start_listening re-issues the foreground service as "listening".)
         do_start_listening(state, backend).await;
     } else {
-        backend.maybe_close(state).await;
-        stop_foreground_service(state).await;
+        // In the browser, Listen or Record may have started meanwhile.
+        let in_use = state.mic.listening().get_untracked()
+            || state.mic.recording().get_untracked()
+            || state.mic.starting_recording().get_untracked();
+        if !in_use {
+            backend.close(state).await;
+            stop_foreground_service(state).await;
+        }
     }
 }
 
@@ -1041,6 +1127,11 @@ pub async fn toggle_listen(state: &AppState) {
         }
     };
 
+    // A second press while the mic opened has started it.
+    if state.mic.listening().get_untracked() || state.mic.recording().get_untracked() {
+        return;
+    }
+
     let backend = mic_backend;
     state.log_debug(
         "info",
@@ -1107,6 +1198,13 @@ pub async fn arm_live_doc(state: &AppState) {
             return;
         }
     };
+    // Listen or Record, pressed while the mic opened, has a live file of its own.
+    if state.mic.listening().get_untracked()
+        || state.mic.recording().get_untracked()
+        || state.mic.starting_recording().get_untracked()
+    {
+        return;
+    }
     let backend = mic_backend;
     state.log_debug(
         "info",
@@ -1212,6 +1310,8 @@ pub async fn toggle_record(state: &AppState) {
                     backend
                 ),
             );
+            // A long press that was stopped before it began can leave its length.
+            state.mic.preroll_samples().set(0);
             gate.disarm(); // do_start_recording clears the gate at its tail
             do_start_recording(state, backend).await;
             return;
@@ -1366,71 +1466,75 @@ pub fn stop_all(state: &AppState) {
 
 /// [`stop_all`] as a future, which ends when the recording has stopped and the
 /// mic is closed; a task of its own then finishes the recording's file. The live
-/// sound stops at the call, which also reads which mic to close.
+/// sound stops at the call. Whichever mic is open is closed, also when another
+/// one has been chosen since.
 pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'static {
     // Defensive: clear the start-debounce gate in case this is called
     // mid-acquisition (e.g. tab close, app teardown, error recovery).
     state.mic.starting_recording().set(false);
+    // "Ready to record" closes with the mic it would record from.
+    state
+        .mic
+        .record_ready_state()
+        .set(crate::state::RecordReadyState::None);
 
     // Silence any scheduled live playback synchronously so Stop is instant,
     // independent of the async close that follows.
-    crate::audio::mic_backend::stop_het_playback();
+    mic_backend::stop_het_playback();
 
-    let backend = resolve_active_backend(state).or_else(|| {
-        // Legacy: infer from what's open
-        if MicBackend::RawUsb.is_open() {
-            Some(MicBackend::RawUsb)
-        } else if MicBackend::Cpal.is_open() {
-            Some(MicBackend::Cpal)
-        } else if MicBackend::WebUsb.is_open() {
-            Some(MicBackend::WebUsb)
-        } else {
-            None
-        }
-    });
-    if backend.is_none() {
-        // No backend known — just clear state
-        cleanup_listen_file(state);
-        state.mic.listening().set(false);
-        state.mic.recording().set(false);
-        state.mic.recording_start_time().set(None);
-    }
+    // Off at the call: Listen or Record pressed while a recording is saved opens
+    // the mic again, and does not use the one that is about to close.
+    let was_listening = state.mic.listening().get_untracked();
+    state.mic.listening().set(false);
 
+    mic_backend::note_stop();
+    let turn = mic_backend::queue_turn(state);
     let state = *state;
     async move {
-        if let Some(b) = backend {
-            if state.mic.recording().get_untracked() {
-                state.mic.recording().set(false);
-                state.mic.recording_start_time().set(None);
-                state.mic.samples_recorded().set(0);
-
+        let _turn = turn.await;
+        let open = MicBackend::open_now();
+        let was_recording = state.mic.recording().get_untracked();
+        if was_recording {
+            state.mic.recording().set(false);
+            state.mic.recording_start_time().set(None);
+            state.mic.samples_recorded().set(0);
+            if let Some(b) = open {
                 let result = b.stop_recording(&state).await;
                 handle_stop_result(result, &state);
+            } else {
+                cleanup_failed_recording(&state);
             }
-            if state.mic.listening().get_untracked() {
-                state.mic.listening().set(false);
-                cleanup_listen_file(&state);
-            }
-            crate::canvas::live_waterfall::clear();
+        }
+        if was_listening || state.mic.listening().get_untracked() {
+            state.mic.listening().set(false);
+            cleanup_listen_file(&state);
+        }
+        crate::canvas::live_waterfall::clear();
+        if let Some(b) = open {
             b.close(&state).await;
-        } else {
-            MicBackend::Browser.close(&state).await;
         }
         stop_foreground_service(&state).await;
         state.mic.acquisition_state().set(MicAcquisitionState::Idle);
     }
 }
 
-/// Mic menu, "Ask": choose the mic at the next Listen or Record. As choosing
-/// another mic does, it stops a live mic, and a recording is kept.
-pub async fn ask_for_mic(state: &AppState) {
-    crate::audio::webusb_mic::deselect(state);
-    let closing = resolve_active_backend(state)
-        .is_some_and(|b| b.is_open())
-        .then(|| stopped(state));
-    // Cleared before the wait: Listen or Record pressed meanwhile asks for a
-    // mic, and a second "Ask" has nothing left to stop.
-    state.mic.strategy().set(MicStrategy::Ask);
+/// A mic is open, or waits for a permission or for its device to open.
+pub(crate) fn open_or_opening(state: &AppState) -> bool {
+    MicBackend::open_now().is_some()
+        || state.mic.acquisition_state().get_untracked() == MicAcquisitionState::Acquiring
+}
+
+/// Mic menu: "Ask" (choose the mic at the next Listen or Record), "Browser" or
+/// "None". As choosing another mic does, it stops a live mic, and a recording is
+/// kept. The mic chosen before is forgotten.
+pub async fn set_strategy(state: &AppState, strategy: MicStrategy) {
+    if state.mic.strategy().get_untracked() == strategy {
+        return;
+    }
+    let closing = open_or_opening(state).then(|| stopped(state));
+    // Cleared before the wait: Listen or Record pressed meanwhile follows the
+    // new choice.
+    state.mic.strategy().set(strategy);
     state.mic.backend().set(None);
     state.mic.device_info().set(None);
     state.mic.selected_device().set(None);
@@ -1438,11 +1542,10 @@ pub async fn ask_for_mic(state: &AppState) {
     state.mic.hardware_rates().set(Vec::new());
     if let Some(closing) = closing {
         closing.await;
-        if state.mic.backend().get_untracked().is_some() {
-            return; // Another mic was chosen meanwhile.
-        }
     }
-    query_mic_info(state).await;
+    if strategy != MicStrategy::None && state.mic.backend().get_untracked().is_none() {
+        query_mic_info(state).await;
+    }
 }
 
 // Re-export from split modules

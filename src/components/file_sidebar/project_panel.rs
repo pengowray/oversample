@@ -1,6 +1,8 @@
 use crate::annotations::AudioFileMetadata;
 use crate::components::icons::Icon;
+use crate::components::off_button::OffButton;
 use crate::format_time::format_duration_compact;
+use crate::off::Off;
 use crate::opfs;
 use crate::project::BatProject;
 use crate::project_store;
@@ -265,12 +267,11 @@ fn NoProjectView() -> impl IntoView {
                     if let Some(yaml_str) = val.as_string() {
                         match yaml_serde::from_str::<BatProject>(&yaml_str) {
                             Ok(proj) => {
-                                state.project.current().set(Some(proj.clone()));
-                                state.project.dirty().set(false);
-                                // Save to OPFS so it persists
-                                if let Err(e) = project_store::save_project(&proj).await {
-                                    log::error!("Failed to save imported project: {e}");
-                                }
+                                state.project.current().set(Some(proj));
+                                // Unsaved until the write to this app's
+                                // storage succeeds.
+                                state.project.dirty().set(true);
+                                save_project_async(state);
                             }
                             Err(e) => log::error!("Failed to parse .batproj: {e}"),
                         }
@@ -281,8 +282,6 @@ fn NoProjectView() -> impl IntoView {
         });
         input.set_value("");
     };
-
-    let has_files = move || !state.library.files().with(|f| f.is_empty());
 
     view! {
         <div class="project-panel-empty">
@@ -296,10 +295,14 @@ fn NoProjectView() -> impl IntoView {
                 on:change=on_import_change
             />
             <div class="project-panel-actions">
-                <button class="project-btn" on:click=on_create
-                    disabled=move || !has_files()
+                <OffButton class="project-btn"
+                    on_press=Callback::new(on_create)
+                    off=Signal::derive(move || {
+                        let none = state.library.files().with(|f| f.is_empty());
+                        none.then_some(Off::NoRecording)
+                    })
                     title="Create a new project from loaded files"
-                >"Create project"</button>
+                >"Create project"</OffButton>
                 <button class="project-btn project-btn-secondary" on:click=on_load_click
                     title="Load a previously saved project"
                 >{move || if loading_list.get() { "Loading..." } else { "Load project" }}</button>
@@ -964,9 +967,18 @@ fn ProjectView(project: BatProject) -> impl IntoView {
 
             // Actions
             <div class="project-panel-actions">
-                <button class="project-btn" on:click=on_save
-                    disabled=move || !state.project.dirty().get()
-                >"Save"</button>
+                <OffButton class="project-btn"
+                    on_press=Callback::new(on_save)
+                    off=Signal::derive(move || {
+                        let saving = state.project.save_status().with(|s| *s == "Saving...");
+                        (!state.project.dirty().get() && !saving).then_some(Off::ProjectSaved)
+                    })
+                    // "Saving..." shows at the top of the panel.
+                    disabled=Signal::derive(move || {
+                        !state.project.dirty().get()
+                            && state.project.save_status().with(|s| *s == "Saving...")
+                    })
+                >"Save"</OffButton>
                 <button class="project-btn project-btn-secondary" on:click=on_export>"Export"</button>
                 <button class="project-btn project-btn-danger" on:click=on_close>"Close"</button>
             </div>

@@ -138,14 +138,12 @@ test("Record says why it is off, and Listen stops with the mic set to None", asy
   await expect.poll(async () => (await snap(page)).listening, { timeout: 25_000 }).toBe(true);
   await saysWhy(page, play(page), 'Can\'t play while "Listen" is on. Tap "Listen" to turn it off.');
 
-  // The mic set to None meanwhile: Listen still stops the listening.
+  // Choosing None stops the listening.
   const micOptions = page.locator(".mic-options-btn");
   await micOptions.tap();
   await page.locator(".layer-panel-opt", { hasText: /^None$/ }).tap();
   await micOptions.tap();
   await expect(page.locator(".layer-panel")).toHaveCount(0);
-  await expect(listen(page)).not.toHaveClass(/\bdisabled\b/);
-  await listen(page).tap();
   await expect.poll(async () => (await snap(page)).listening).toBe(false);
 
   // Now Listen and Record are off.

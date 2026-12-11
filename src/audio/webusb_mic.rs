@@ -317,8 +317,9 @@ async fn request_device() -> Result<UsbDevice, WebUsbProblem> {
 
 /// Make `device` the app's microphone, without opening it.
 fn select(state: &AppState, device: UsbDevice) {
-    if MicBackend::Browser.is_open() || is_open() {
-        // Before the backend changes: this closes the current one.
+    if microphone::open_or_opening(state) {
+        // Before the backend changes: this closes the open mic, and stops one
+        // that waits for the browser's permission.
         microphone::stop_all(state);
     }
     let name = device_name(&device);
@@ -338,21 +339,6 @@ fn select(state: &AppState, device: UsbDevice) {
     state.mic.hardware_rates().set(vec![SAMPLE_RATE]);
     state.mic.acquisition_state().set(MicAcquisitionState::Idle);
     state.mic.usb_connected().set(true);
-}
-
-/// The user chose another microphone setting: stop using this mic, if the app
-/// uses it.
-pub fn deselect(state: &AppState) {
-    if state.mic.backend().get_untracked() != Some(MicBackend::WebUsb) {
-        return;
-    }
-    if is_open() {
-        microphone::stop_all(state);
-    }
-    state.mic.backend().set(None);
-    state.mic.selected_device().set(None);
-    state.mic.device_info().set(None);
-    state.mic.hardware_rates().set(Vec::new());
 }
 
 // ── At start-up ─────────────────────────────────────────────────────────
@@ -425,6 +411,8 @@ async fn select_if_known(state: AppState) {
         && !state.mic.recording().get_untracked()
         && !state.mic.starting_recording().get_untracked()
         && !state.mic.show_chooser().get_untracked()
+        // Listen or Record was pressed and waits for the browser's permission.
+        && state.mic.acquisition_state().get_untracked() != MicAcquisitionState::Acquiring
     {
         select(&state, device);
     }

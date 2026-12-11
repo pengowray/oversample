@@ -595,7 +595,10 @@ pub(super) fn filters(f: Find) -> impl IntoView {
                             disabled=move || scope_name.get().is_none()
                             selected=move || scope_cc.get().is_some()
                         >
-                            {move || scope_name.get().unwrap_or_else(|| WHOLE_COUNTRY.to_string())}
+                            {move || scope_name.get().unwrap_or_else(|| {
+                                let known = f.near_point.get().is_some();
+                                if known { WHOLE_COUNTRY_NONE } else { WHOLE_COUNTRY }.to_string()
+                            })}
                         </option>
                     </select>
                 </label>

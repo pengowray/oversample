@@ -1,6 +1,7 @@
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::components::modal::Modal;
 use crate::off;
+use crate::project::Arrangement;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ChromaColormap, ShieldStyle};
 use leptos::prelude::*;
@@ -16,6 +17,37 @@ fn parse_colormap_pref(s: &str) -> Colormap {
         "greyscale" => Colormap::Greyscale,
         _ => Colormap::Viridis,
     }
+}
+
+/// Why "Show clock time" has no effect on what is open now. The reason is not
+/// "its date is unknown": the Info panel can show a date that the time ruler
+/// doesn't read, such as xeno-canto's.
+fn clock_time_hint(state: AppState) -> Option<&'static str> {
+    let Some((start, arrangement, files)) = state.timeline.active().with(|t| {
+        t.as_ref().map(|tl| {
+            let files: Vec<usize> = tl.segments.iter().map(|s| s.file_index).collect();
+            (tl.origin_epoch_ms, tl.arrangement, files)
+        })
+    }) else {
+        return state
+            .current_file()
+            .filter(|f| f.recording_start_epoch_ms().is_none())
+            .map(|_| "Clock time can't be shown for this recording.");
+    };
+    if start > 0.0 {
+        return None;
+    }
+    let dated = state.library.files().with(|all| {
+        files
+            .iter()
+            .filter_map(|&i| all.get(i))
+            .any(|f| f.recording_start_epoch_ms().is_some())
+    });
+    Some(if dated && arrangement != Arrangement::RecordingTime {
+        "The timeline's Order must be \"At their recorded times\"."
+    } else {
+        "Clock time can't be shown for this timeline."
+    })
 }
 
 /// Label and tooltip of the checkbox that gives the open file its own lowest
@@ -170,13 +202,13 @@ pub fn SettingsModal() -> impl IntoView {
                             let input: web_sys::HtmlInputElement = target.unchecked_into();
                             state.timeline.show_clock_time().set(input.checked());
                         }
-                        prop:disabled=move || {
-                            state.current_file()
-                                .and_then(|f| f.recording_start_epoch_ms())
-                                .is_none()
-                        }
                     />
                 </label>
+                // The setting is the same for all recordings, so it stays on
+                // for one that it can't change.
+                {move || clock_time_hint(state).map(|text| view! {
+                    <div class="setting-hint">{text}</div>
+                })}
                 <div class="setting-row">
                     <span class="setting-label">"Freq flags"</span>
                     <select

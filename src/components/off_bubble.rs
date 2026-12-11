@@ -1,5 +1,5 @@
-//! The small bubble that says why a tapped control is off (`crate::off`).
-//! Touch screens show no tooltips. It sits beside the control, over menus,
+//! The small bubble that says why a control is off (`crate::off`), after a tap
+//! or a key. Those show no tooltip. It sits beside the control, over menus,
 //! sheets and windows, and goes after a few seconds or at the next press.
 
 use crate::components::popup::{compute_placement, Align, Side};

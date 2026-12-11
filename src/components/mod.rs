@@ -46,6 +46,7 @@ pub mod overflow_menu;
 pub mod overlay_row;
 pub mod item_play;
 pub mod off_bubble;
+pub mod off_button;
 pub mod overview;
 pub mod pinch;
 pub mod play_controls;

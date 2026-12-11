@@ -625,7 +625,7 @@ details.da-row > summary:focus-visible {
     background: #223;
     border-color: #668;
 }
-/* As .noise-btn:disabled. */
+/* As .noise-btn while off. */
 .analysis-full-btn:disabled {
     color: #666;
     border-color: #333;
@@ -1659,9 +1659,13 @@ details.da-row > summary:focus-visible {
     font-size: 12px;
     cursor: pointer;
 }
-.sidebar-btn:hover {
+.sidebar-btn:hover:where(:not(:disabled, .disabled)) {
     background: #1a5a3a;
     border-color: #4a8a5a;
+}
+.sidebar-btn:is(:disabled, .disabled) {
+    opacity: 0.45;
+    cursor: default;
 }
 
 /* Annotation tree */
@@ -1734,11 +1738,11 @@ details.da-row > summary:focus-visible {
     border-color: rgba(80, 140, 90, 0.3);
     opacity: 0.7;
 }
-.annotation-toolbar-btn:hover {
+.annotation-toolbar-btn:hover:where(:not(.disabled)) {
     opacity: 1;
     background: rgba(26, 58, 42, 0.6);
 }
-.annotation-toolbar-btn:disabled {
+.annotation-toolbar-btn.disabled {
     opacity: 0.3;
 }
 
@@ -2252,13 +2256,13 @@ details.da-row > summary:focus-visible {
     font-family: inherit;
 }
 
-.hash-calc-btn:hover:not(:disabled) {
+.hash-calc-btn:hover:not(:disabled, .disabled) {
     background: #444;
     color: #ddd;
     border-color: #777;
 }
 
-.hash-calc-btn:disabled {
+.hash-calc-btn:is(:disabled, .disabled) {
     opacity: 0.5;
     cursor: default;
 }
@@ -6783,16 +6787,18 @@ a.open-link-btn {
     margin-left: 4px;
 }
 
-/* Why the control just tapped is off (components/off_bubble.rs), beside that
-   control. Over everything, because the control can be in a menu, a sheet or a
-   window. Hidden with `opacity`, so that it has a size to be placed by and
-   screen readers read its text out. */
+/* Why a control is off, after a tap on it or its shortcut key
+   (components/off_bubble.rs), beside that control. Over everything, because the
+   control can be in a menu, a sheet or a window. Hidden with `opacity`, so that
+   it has a size to be placed by and screen readers read its text out. */
 .off-bubble {
     position: fixed;
     z-index: 10000;
     opacity: 0;
     width: max-content;
     max-width: min(280px, calc(100vw - 16px));
+    /* Not one word alone on the last line. */
+    text-wrap: balance;
     padding: 8px 12px;
     background: #f2f2f2;
     color: #111;
@@ -7106,11 +7112,11 @@ a.open-link-btn {
     white-space: nowrap;
     cursor: pointer;
 }
-.noise-btn:hover:not(:disabled) {
+.noise-btn:hover:not(:disabled, .disabled) {
     background: #202020;
     color: #eee;
 }
-.noise-btn:disabled {
+.noise-btn:is(:disabled, .disabled) {
     color: #666;
     border-color: #333;
     cursor: default;
@@ -7753,13 +7759,17 @@ button.toolbar-settings-btn {
     white-space: nowrap;
 }
 
-.toolbar-overflow-item:hover:not(:disabled) {
+.toolbar-overflow-item:hover:not(:disabled, .disabled) {
     background: rgba(255, 255, 255, 0.1);
 }
 
-.toolbar-overflow-item:disabled {
+.toolbar-overflow-item:is(:disabled, .disabled) {
     opacity: 0.3;
     cursor: default;
+}
+/* Over the toolbar's own button hover. */
+.toolbar button.toolbar-overflow-item:is(:disabled, .disabled):hover {
+    background: none;
 }
 
 .toolbar-overflow-icon {
@@ -7874,8 +7884,8 @@ button.toolbar-settings-btn {
     cursor: pointer;
     transition: background 0.15s;
 }
-.project-btn:hover { background: #3a6a4a; }
-.project-btn:disabled { opacity: 0.4; cursor: default; }
+.project-btn:hover:where(:not(:disabled, .disabled)) { background: #3a6a4a; }
+.project-btn:is(:disabled, .disabled) { opacity: 0.4; cursor: default; }
 .project-btn-secondary {
     background: #2a2a3a;
     color: #aac;
@@ -11065,12 +11075,6 @@ button.find-fav-toggle:hover {
     padding: 2px 16px;
 }
 
-.export-tooltip {
-    font-size: 10px;
-    color: #888;
-    cursor: help;
-}
-
 /* The line under the NR menu's denoise button: what the press does, why it
    can't be pressed, or an error. Same size and tone as the menu's other
    status lines. */
@@ -11374,7 +11378,7 @@ button.canvas-overflow-action-btn {
     padding: 0;
 }
 
-button.canvas-overflow-action-btn:hover:not(:disabled) {
+button.canvas-overflow-action-btn:hover:not(:disabled, .disabled) {
     background: rgba(255, 255, 255, 0.12);
     color: #fff;
 }

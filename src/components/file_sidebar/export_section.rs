@@ -2,6 +2,8 @@
 //! video settings, progress bar, and .batm import/export.
 
 use crate::components::icons::Icon;
+use crate::components::off_button::OffButton;
+use crate::off;
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
@@ -89,11 +91,8 @@ pub fn ExportPanel() -> impl IntoView {
         export::export_too_long(&state, &file, format)
     };
 
-    let export_disabled = move || {
-        export::get_export_info(&state).is_none()
-            || state.export.progress().get().is_some()
-            || too_long().is_some()
-    };
+    // The progress bar, or the line under the button, says why.
+    let export_disabled = move || state.export.progress().get().is_some() || too_long().is_some();
 
     // The "Annotations" choices of an MP4 export: how many region annotations
     // the current file has, and each of their tags with how many have it.
@@ -212,13 +211,12 @@ pub fn ExportPanel() -> impl IntoView {
                             on:change=move |_| on_format_change(ExportFormat::Mp4)
                             disabled=move || !webcodecs_available
                         />
-                        " MP4"
-                        {if !webcodecs_available {
-                            Some(view! {
-                                <span class="export-tooltip" title="WebCodecs not available in this browser">{" (?)"}</span>
-                            })
+                        {if webcodecs_available {
+                            " MP4"
+                        } else if state.is_tauri {
+                            " MP4 (unavailable on this device)"
                         } else {
-                            None
+                            " MP4 (unavailable in this browser)"
                         }}
                     </label>
                 </div>
@@ -537,14 +535,15 @@ pub fn ExportPanel() -> impl IntoView {
 
                 // Main export button
                 <div class="setting-row" style="gap: 4px; align-items: center;">
-                    <button
+                    <OffButton
                         class="sidebar-btn"
-                        style="flex: 1;"
-                        on:click=on_export_click
-                        disabled=export_disabled
+                        attr:style="flex: 1;"
+                        on_press=Callback::new(on_export_click)
+                        off=Signal::derive(move || off::one_recording(state))
+                        disabled=Signal::derive(export_disabled)
                     >
                         {export_button_text}
-                    </button>
+                    </OffButton>
                 </div>
 
                 {move || too_long().map(|t| view! {
@@ -635,8 +634,6 @@ pub fn AnnotationFilesSection(
     on_export_batm: Callback<()>,
     on_save_sidecar: Callback<()>,
     on_import_batm: Callback<()>,
-    has_annotations: Signal<Option<bool>>,
-    has_file_path: Signal<Option<bool>>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let xc_form_open = RwSignal::new(false);
@@ -666,44 +663,35 @@ pub fn AnnotationFilesSection(
                 <div class="setting-row" style="gap: 4px; margin-top: 4px;">
                     {if state.is_tauri {
                         view! {
-                            <button
+                            <OffButton
                                 class="sidebar-btn"
-                                style="flex: 1;"
-                                on:click={
-                                    let cb = on_save_sidecar;
-                                    move |_: web_sys::MouseEvent| cb.run(())
-                                }
-                                disabled=move || has_annotations.get().is_none() || has_file_path.get().is_none()
+                                attr:style="flex: 1;"
+                                on_press=Callback::new(move |_| on_save_sidecar.run(()))
+                                off=Signal::derive(move || off::save_beside(state))
                                 title="Save a .batm beside the recording"
                             >
                                 "Save .batm"
-                            </button>
-                            <button
+                            </OffButton>
+                            <OffButton
                                 class="sidebar-btn"
-                                style="flex: 1;"
-                                on:click={
-                                    let cb = on_export_batm;
-                                    move |_: web_sys::MouseEvent| cb.run(())
-                                }
-                                disabled=move || has_annotations.get().is_none()
+                                attr:style="flex: 1;"
+                                on_press=Callback::new(move |_| on_export_batm.run(()))
+                                off=Signal::derive(move || off::save_annotations(state))
                                 title="Export .batm to a chosen location"
                             >
                                 "Save as\u{2026}"
-                            </button>
+                            </OffButton>
                         }.into_any()
                     } else {
                         view! {
-                            <button
+                            <OffButton
                                 class="sidebar-btn"
-                                style="flex: 1;"
-                                on:click={
-                                    let cb = on_export_batm;
-                                    move |_: web_sys::MouseEvent| cb.run(())
-                                }
-                                disabled=move || has_annotations.get().is_none()
+                                attr:style="flex: 1;"
+                                on_press=Callback::new(move |_| on_export_batm.run(()))
+                                off=Signal::derive(move || off::save_annotations(state))
                             >
                                 "Export .batm"
-                            </button>
+                            </OffButton>
                         }.into_any()
                     }}
                     <button
@@ -719,16 +707,20 @@ pub fn AnnotationFilesSection(
                     </button>
                 </div>
                 <div class="setting-row" style="gap: 4px;">
-                    <button
-                        class="sidebar-btn"
-                        style="flex: 1;"
-                        class:active=move || xc_form_open.get()
-                        on:click=move |_| xc_form_open.update(|o| *o = !*o)
-                        disabled=move || has_annotations.get().is_none()
+                    <OffButton
+                        class=Signal::derive(move || {
+                            if xc_form_open.get() { "sidebar-btn active" } else { "sidebar-btn" }.to_string()
+                        })
+                        attr:style="flex: 1;"
+                        on_press=Callback::new(move |_| xc_form_open.update(|o| *o = !*o))
+                        // The open form can always be closed.
+                        off=Signal::derive(move || {
+                            if xc_form_open.get() { None } else { off::save_annotations(state) }
+                        })
                         title="Save this recording's annotations as an Annota-JSON file, the format Xeno-canto accepts for uploads."
                     >
                         "Export for XC"
-                    </button>
+                    </OffButton>
                 </div>
                 {move || xc_form_open.get().then(|| view! {
                     <crate::components::file_sidebar::xc_annotation_export::XcAnnotationExport

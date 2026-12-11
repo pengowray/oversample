@@ -2,6 +2,8 @@ use crate::annotations::{
     build_annotation_tree, collect_descendants, now_iso8601, renumber_children, Annotation,
     AnnotationId, AnnotationKind, AnnotationNode, AnnotationSet, Group,
 };
+use crate::components::off_button::OffButton;
+use crate::off::Off;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::state::DropPosition;
@@ -521,13 +523,6 @@ fn AnnotationsList() -> impl IntoView {
         Some(build_annotation_tree(&set.annotations))
     };
 
-    let has_file_path = move || -> Option<bool> {
-        let idx = state.library.current_index().get()?;
-        let files = state.library.files().get();
-        let file = files.get(idx)?;
-        file.identity.as_ref()?.file_path.as_ref().map(|_| true)
-    };
-
     let on_group = move |_: web_sys::MouseEvent| {
         group_selected(state);
     };
@@ -603,16 +598,21 @@ fn AnnotationsList() -> impl IntoView {
         }}
         {move || has_annotations().map(|_| view! {
             <div class="setting-row" style="gap: 2px; padding: 2px 8px; justify-content: flex-end;">
-                <button class="sidebar-btn annotation-toolbar-btn"
-                    title="Group selected"
-                    on:click=on_group
-                    disabled=move || state.annotations.selected_ids().get().is_empty()
-                >"Group"</button>
-                <button class="sidebar-btn annotation-toolbar-btn"
-                    title="Ungroup"
-                    on:click=on_ungroup
-                    disabled=move || selected_is_group().is_none()
-                >"Ungroup"</button>
+                <OffButton class="sidebar-btn annotation-toolbar-btn"
+                    title="Put the selected annotations in a new group"
+                    on_press=Callback::new(on_group)
+                    off=Signal::derive(move || {
+                        let none = state.annotations.selected_ids().with(|ids| ids.is_empty());
+                        none.then_some(Off::NoAnnotationPicked)
+                    })
+                >"Group"</OffButton>
+                <OffButton class="sidebar-btn annotation-toolbar-btn"
+                    title="Remove the selected group and keep its annotations"
+                    on_press=Callback::new(on_ungroup)
+                    off=Signal::derive(move || {
+                        selected_is_group().is_none().then_some(Off::NoGroupPicked)
+                    })
+                >"Ungroup"</OffButton>
             </div>
         })}
         // After Group and Ungroup, which act on the annotations above: cue
@@ -626,8 +626,6 @@ fn AnnotationsList() -> impl IntoView {
                 }
             })
             on_import_batm=Callback::new(move |()| import_annotations(state))
-            has_annotations=Signal::derive(has_annotations)
-            has_file_path=Signal::derive(has_file_path)
         />
     }
 }
