@@ -324,11 +324,17 @@ pub struct CreateRecordingEntryArgs {
 }
 
 /// Result of `plugin:media-store|createRecordingEntry`. `fd` is a raw POSIX file
-/// descriptor (owned by Rust after detachFd); `uri` is the MediaStore row.
+/// descriptor (owned by Rust after detachFd); `uri` is the MediaStore row;
+/// `folder` is the folder in shared storage. No `fd` means that the pre-Q storage
+/// permission was asked for and given, and nothing was created: call it again.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CreateRecordingEntryResult {
-    pub fd: i32,
+    #[serde(default)]
+    pub fd: Option<i32>,
+    #[serde(default)]
     pub uri: String,
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// Args for `plugin:media-store|createExportEntry`.
@@ -352,6 +358,10 @@ pub struct CreateExportEntryResult {
     pub uri: String,
     #[serde(default)]
     pub path: String,
+    /// The folder in shared storage: on Android 10 and 11 not the one asked for
+    /// when that is in `Recordings`.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// Args for `plugin:media-store|finishExportEntry` / `cancelExportEntry`.

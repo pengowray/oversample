@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
+import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_classifier";
 
 /**
  * Changing the mic while one is open, opening or closing (src/audio/microphone.rs
@@ -95,8 +96,22 @@ async function appWithMics(page: Page) {
       text(36, "data"); v.setUint32(40, rate * 2, true);
       for (let i = 0; i < rate; i++) v.setInt16(44 + i * 2, 8000 * Math.sin((2 * Math.PI * 4000 * i) / rate), true);
     }
-    // What is open on the native side.
-    w.__open = { usb: false, cpal: false };
+    // What is open on the native side. A page before this one can have left mics
+    // open.
+    w.__open ??= { usb: false, cpal: false };
+    // Recordings that were not saved, which start-up brings back, and the names of
+    // the files in the app's own folder before that.
+    w.__recovered ??= [] as string[];
+    w.__appFolder ??= [] as string[];
+    // The names that can't be copied to shared storage.
+    w.__copyFails ??= [] as string[];
+    // Android 10 uses another folder. "asks": Android 8 and 9 without the storage
+    // permission, which the user then allows ("once") or denies ("no").
+    w.__folder ??= "Recordings/Oversample";
+    w.__asks ??= null;
+    // Files of the app's own folder: copied to shared storage, and deleted.
+    w.__copied = [] as string[];
+    w.__deleted = [] as string[];
     let phase = 0;
     const tone = (frames: number) => {
       const out = new Float32Array(frames);
@@ -109,7 +124,20 @@ async function appWithMics(page: Page) {
     const later = (f: () => void) => new Promise((r) => setTimeout(() => { f(); r(null); }, w.__closeDelay));
     const answers: Record<string, (args: any) => any> = {
       google_status: () => ({ available: false, signedIn: false, persistent: true }),
-      mic_recover_recordings: () => [],
+      mic_recover_recordings: async () => {
+        await w.__recoverEnds;
+        return w.__recovered.map((filename: string) => ({
+          filename, path: `/rec/${filename}`, had_sidecar: true, sample_count: rate, sample_rate: rate,
+          duration_secs: 1, file_size_bytes: written.length,
+        }));
+      },
+      app_folder_recordings: () => [...w.__appFolder],
+      copy_to_shared_storage: ({ name }) => {
+        if (w.__copyFails.includes(name)) return Promise.reject("No space left on device");
+        w.__copied.push(name);
+        return null;
+      },
+      delete_app_folder_recording: ({ name }) => { w.__deleted.push(name); return null; },
       list_central_annotations: () => [],
       read_folder_settings: () => ({ annotations_beside: false }),
       mic_list_devices: () => ({
@@ -145,13 +173,21 @@ async function appWithMics(page: Page) {
       "plugin:usb-audio|requestAudioPermission": () => ({ granted: true }),
       "plugin:audio-service|isNotificationPermissionGranted": () => ({ granted: true, runtimeRequired: true }),
       "plugin:audio-service|areCaptureNotificationsShown": () => ({ shown: w.__notifications }),
-      "plugin:media-store|createRecordingEntry": () =>
-        ({ fd: 7, uri: `content://media/recording/${++w.__entries.made}` }),
+      "plugin:media-store|createRecordingEntry": () => {
+        if (w.__asks === "no") return Promise.reject({ message: "Storage permission denied" });
+        if (w.__asks === "once") {
+          w.__asks = null;
+          return { permissionGranted: true, retry: true };
+        }
+        return { fd: 7, uri: `content://media/recording/${++w.__entries.made}`, folder: w.__folder };
+      },
       "plugin:media-store|finalizeRecordingEntry": ({ uri }) => {
         w.__entries.finished.push(uri);
         return { ok: w.__entryFinished };
       },
       "plugin:media-store|cancelRecordingEntry": ({ uri }) => { w.__entries.cancelled.push(uri); return null; },
+      models_sizes: () => Object.entries(w.__models ?? {}),
+      models_read: ({ file }) => new ArrayBuffer(w.__models[file]),
       "plugin:media-store|openRecordingForRead": () => ({ fd: 9 }),
       shared_copy_is_visible: ({ part }) => { w.__copiesDeleted.push(part); return null; },
       read_fd_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
@@ -592,6 +628,160 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
   });
 
+  test("Analyse is off while a recording runs and until it is saved", async ({ page }) => {
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    const tabs = page.locator(".sidebar-tab-dropdown").last();
+    await tabs.click();
+    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await records(page, "To file");
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText("Birds and bats", { exact: true }).click();
+    const run = page.locator(".detection-primary-btn");
+    await expect(run).toHaveText(/^Download models/);
+    const isOff = async (why: string) => {
+      await expect(run).toHaveAttribute("aria-disabled", "true");
+      await expect(run).toHaveAttribute("title", why);
+    };
+    await isOff("Stop recording first.");
+    await stops(page);
+    await isOff("This recording is still being saved.");
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect(run).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("a classifier that runs by itself waits until the recording is saved", async ({ page }) => {
+    const asked = await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
+    await page.addInitScript((models) => { (window as any).__models = models; }, { [V3_FILE]: V3_BYTES });
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await records(page, "To file");
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
+    await page.waitForTimeout(1000);
+    expect(starts(asked)).toBe(0);
+    await stops(page);
+    await page.waitForTimeout(1000);
+    expect(starts(asked)).toBe(0);
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBe(1);
+  });
+
+  test("results from the live sound are not kept for the recording made from it", async ({ page }) => {
+    const asked = await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
+    await page.addInitScript((models) => { (window as any).__models = models; }, { [V3_FILE]: V3_BYTES });
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.keyboard.press("l");
+    await page.getByText("System default", { exact: true }).click();
+    await hearsAudio(page);
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
+    const run = page.locator(".detection-primary-btn");
+    await expect(run).toHaveText(/^Analyse/);
+    await expect(run).toHaveAttribute("title", "Stop listening first.");
+    await page.waitForTimeout(1000);
+    expect(starts(asked)).toBe(0);
+    // Record keeps the entry, and its file id.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__toFile = true;
+      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+    });
+    await page.keyboard.press("r");
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+    await expect(run).toHaveAttribute("title", "Stop recording first.");
+    await stops(page);
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBe(1);
+    expect(asked).not.toContain("cancel");
+  });
+
+  test("the reading of the recording opened before goes when a new live recording is opened", async ({ page }) => {
+    await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
+    await page.addInitScript((models) => {
+      const w = window as any;
+      w.__models = models;
+      w.__recovered = ["recovered_a.wav"];
+    }, { [V3_FILE]: V3_BYTES });
+    await opensApp(page);
+    await expect(files(page)).toContainText("recovered_a.wav");
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
+    const tab = page.locator(".sidebar-panel", { hasText: "At the play position" }).last();
+    await expect(tab).toContainText("Emerald-chinned");
+    await page.getByRole("button", { name: "New live recording" }).click();
+    await page.getByText("System default", { exact: true }).click();
+    await expect(files(page)).toHaveCount(2);
+    await expect(tab).not.toContainText("Emerald-chinned");
+  });
+
+  test("a \"To memory\" recording is analysed again when the app has all of its sound", async ({ page }) => {
+    const asked = await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
+    await page.addInitScript((models) => { (window as any).__models = models; }, { [V3_FILE]: V3_BYTES });
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await records(page, "To memory");
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
+    // Over 3 s, so that the part has a window with results.
+    await page.waitForTimeout(6000);
+    await stops(page);
+    // Until the app has fetched the samples, the entry has those of the live view,
+    // and the classifier does not run by itself.
+    await page.waitForTimeout(1000);
+    expect(starts(asked)).toBe(0);
+    const run = page.locator(".detection-primary-btn");
+    await run.click();
+    await expect(page.locator(".cd-again-btn")).toBeVisible();
+    const ofPart = starts(asked);
+    await saveEnds(page);
+    await expect(run).toBeVisible();
+    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBeGreaterThan(ofPart);
+  });
+
+  test("Export is off until the recording is saved", async ({ page }) => {
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).dispatchEvent("mousedown");
+    await records(page, "To file");
+    const run = page.locator(".export-panel button", { hasText: /^Export .*\(\./ }).first();
+    await expect(run).toHaveAttribute("title", "Stop recording first.");
+    await stops(page);
+    await expect(run).toHaveAttribute("title", "This recording is still being saved.");
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect(run).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("Data analysis runs its tests again when the recording is saved", async ({ page }) => {
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
+    await records(page, "To file");
+    await stops(page);
+    const analysed = page.locator(".data-analysis .da-scope");
+    await expect(analysed).toContainText("Analysed:");
+    await page.waitForTimeout(500);
+    await saveEnds(page);
+    // The saved file has 1 s at 48 kHz.
+    await expect(analysed).toContainText("48,000 samples", { timeout: 10_000 });
+  });
+
   test("a \"To memory\" recording can be played before the app has fetched it", async ({ page }) => {
     await opensApp(page);
     await records(page, "To memory");
@@ -856,6 +1046,183 @@ test.describe("in the Android app", () => {
     const all = await calls(page);
     expect(all.indexOf(CLEANS)).toBeGreaterThanOrEqual(0);
     expect(all.indexOf(CLEANS)).toBeLessThan(all.indexOf("mic_recover_recordings"));
+  });
+});
+
+/** What start-up finds: recordings that were not saved, files in the app's own
+ * folder, and mics that a page before this one left open. */
+type Left = {
+  recovered?: string[];
+  appFolder?: string[];
+  copyFails?: string[];
+  open?: { usb: boolean; cpal: boolean };
+  folder?: string;
+  asks?: "once" | "no";
+};
+
+async function leftBefore(page: Page, left: Left) {
+  await page.addInitScript((left) => {
+    const w = window as any;
+    w.__recovered = left.recovered;
+    w.__appFolder = left.appFolder;
+    w.__copyFails = left.copyFails;
+    w.__open = left.open;
+    w.__folder = left.folder;
+    w.__asks = left.asks;
+  }, left);
+}
+
+test.describe("recordings that were not saved, at start-up", () => {
+  const files = (page: Page) => page.locator(".file-item:not(.loading)");
+  const toast = (page: Page) => page.locator(".status-toast");
+  const at = (page: Page, key: string) => page.evaluate((key) => (window as any)[key], key);
+  const CLOSES = ["mic_close", "usb_stop_stream"];
+
+  test("on the desktop they open in the file list, and the message names the folder", async ({ page }) => {
+    await leftBefore(page, { recovered: ["recovered_a.wav", "recovered_b.wav"], appFolder: ["old.wav"] });
+    await appWithMics(page);
+    await expect(toast(page)).toHaveText("Recovered 2 unsaved recordings and saved them in rec");
+    await expect(files(page)).toHaveCount(2);
+    await expect(files(page).first()).toContainText("recovered_a.wav");
+    await expect(page.locator(".file-item.loading")).toHaveCount(0);
+    expect((await snap(page)).currentFile).toBe("recovered_a.wav");
+    expect((await snap(page)).duration).toBeCloseTo(1, 2);
+    // The folder is one that the user can open.
+    expect(await at(page, "__copied")).toEqual([]);
+    expect(await at(page, "__calls")).not.toContain("app_folder_recordings");
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+  });
+
+  test("a mic that the page before left open is closed before Listen opens one", async ({ page }) => {
+    await leftBefore(page, { open: { usb: true, cpal: true } });
+    await appWithMics(page);
+    await page.keyboard.press("l");
+    await page.getByText("System default", { exact: true }).click();
+    await hearsAudio(page);
+    expect(await at(page, "__open")).toEqual({ usb: false, cpal: true });
+    const calls = (await at(page, "__calls")) as string[];
+    for (const cmd of CLOSES) {
+      expect(calls).toContain(cmd);
+      expect(calls.indexOf(cmd)).toBeLessThan(calls.indexOf("mic_open"));
+    }
+  });
+
+  test.describe("in the Android app", () => {
+    test.use({
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+      viewport: { width: 412, height: 915 },
+    });
+    const entries = (page: Page) => at(page, "__entries");
+    const entry = (n: number) => `content://media/recording/${n}`;
+    const FOLDER = "Recordings/Oversample";
+
+    test("they are moved to shared storage and opened in the file list", async ({ page }) => {
+      await leftBefore(page, { recovered: ["recovered_a.wav"] });
+      await appWithMics(page);
+      await expect(toast(page)).toHaveText(`Recovered 1 unsaved recording and saved it in ${FOLDER}`);
+      expect(await entries(page)).toEqual({ made: 1, finished: [entry(1)], cancelled: [] });
+      expect(await at(page, "__copied")).toEqual(["recovered_a.wav"]);
+      expect(await at(page, "__deleted")).toEqual(["recovered_a.wav"]);
+      const snapped = await snap(page);
+      expect(snapped.currentFile).toBe("recovered_a.wav");
+      expect(snapped.duration).toBeCloseTo(1, 2);
+      await expect(files(page)).toHaveCount(1);
+      // The app's own copy goes last, when the one in shared storage is visible.
+      const calls = (await at(page, "__calls")) as string[];
+      expect(calls.indexOf("delete_app_folder_recording"))
+        .toBeGreaterThan(calls.indexOf("plugin:media-store|finalizeRecordingEntry"));
+      expect(calls).toContain("read_fd_range");
+      expect(calls).not.toContain("read_file_range");
+    });
+
+    test("one that can't be moved stays in the app's folder, opens, and the message says why", async ({ page }) => {
+      await leftBefore(page, {
+        recovered: ["recovered_a.wav", "recovered_b.wav"],
+        copyFails: ["recovered_b.wav"],
+      });
+      await appWithMics(page);
+      await expect(toast(page)).toHaveText(
+        `Recovered 1 unsaved recording and saved it in ${FOLDER}. Couldn't move 1 recording out of the app's own storage: ` +
+          "No space left on device. The app will keep the recording and try again next time it starts.",
+      );
+      expect(await entries(page)).toEqual({ made: 2, finished: [entry(1)], cancelled: [entry(2)] });
+      expect(await at(page, "__deleted")).toEqual(["recovered_a.wav"]);
+      await expect(files(page)).toHaveCount(2);
+      await expect(files(page).nth(1)).toContainText("recovered_b.wav");
+    });
+
+    test("the message names the folder that Android 10 has for them", async ({ page }) => {
+      await leftBefore(page, { recovered: ["recovered_a.wav"], folder: "Music/Oversample" });
+      await appWithMics(page);
+      await expect(toast(page)).toHaveText("Recovered 1 unsaved recording and saved it in Music/Oversample");
+    });
+
+    test("they are moved when the user allows storage access", async ({ page }) => {
+      await leftBefore(page, { recovered: ["recovered_a.wav"], asks: "once" });
+      await appWithMics(page);
+      await expect(toast(page)).toHaveText(`Recovered 1 unsaved recording and saved it in ${FOLDER}`);
+      expect(await at(page, "__deleted")).toEqual(["recovered_a.wav"]);
+    });
+
+    test("storage access is asked for once when the user denies it", async ({ page }) => {
+      await leftBefore(page, { recovered: ["recovered_a.wav"], appFolder: ["batcap_old.wav"], asks: "no" });
+      await appWithMics(page);
+      await expect(toast(page)).toHaveText(
+        "Couldn't move 2 recordings out of the app's own storage: Storage permission denied. " +
+          "The app will keep the recordings and try again next time it starts.",
+      );
+      const calls = (await at(page, "__calls")) as string[];
+      expect(calls.filter((c) => c === "plugin:media-store|createRecordingEntry")).toHaveLength(1);
+      expect(await at(page, "__deleted")).toEqual([]);
+      await expect(files(page)).toHaveCount(1);
+    });
+
+    test("recordings of earlier versions are moved to shared storage and not opened", async ({ page }) => {
+      await leftBefore(page, { appFolder: ["batcap_old.wav", "recovered_old.wav"] });
+      await appWithMics(page);
+      await expect(toast(page)).toHaveText(`Found 2 recordings in the app's own storage and moved them to ${FOLDER}`);
+      expect(await entries(page)).toEqual({ made: 2, finished: [entry(1), entry(2)], cancelled: [] });
+      expect(await at(page, "__deleted")).toEqual(["batcap_old.wav", "recovered_old.wav"]);
+      await expect(files(page)).toHaveCount(0);
+    });
+
+    test("with nothing to bring back there is no message", async ({ page }) => {
+      await leftBefore(page, {});
+      await appWithMics(page);
+      await expect.poll(async () => ((await at(page, "__calls")) as string[])).toContain("mic_recover_recordings");
+      await page.waitForTimeout(500);
+      // Read once: a message goes after some seconds. The name of the USB mic is
+      // shown at each start.
+      expect((await toast(page).allTextContents()).join()).not.toMatch(/Recovered|Found|Couldn't/);
+      expect(await entries(page)).toEqual({ made: 0, finished: [], cancelled: [] });
+    });
+
+    test("a recording started meanwhile stays on screen and keeps its entry", async ({ page }) => {
+      await leftBefore(page, { recovered: ["recovered_a.wav"] });
+      await page.addInitScript(() => {
+        const w = window as any;
+        // The native side waits for a recording that is still being saved.
+        w.__recoverEnds = new Promise((r) => { w.__endRecover = r; });
+      });
+      await appWithMics(page);
+      await page.keyboard.press("r");
+      await page.getByText("System default", { exact: true }).click();
+      await page.locator('button:text-is("Record")').click();
+      await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+      const recording = (await snap(page)).currentFile;
+      await page.evaluate(() => { (window as any).__endRecover(); });
+      await expect(files(page)).toHaveCount(2);
+      await expect(files(page).filter({ hasText: "recovered_a.wav" })).toHaveCount(1);
+      await expect(toast(page)).toHaveText(`Recovered 1 unsaved recording and saved it in ${FOLDER}`);
+      expect((await snap(page)).currentFile).toBe(recording);
+      expect((await snap(page)).recording).toBe(true);
+      // Android keeps the app running for the recording.
+      const calls = (await at(page, "__calls")) as string[];
+      expect(calls.lastIndexOf("plugin:audio-service|stopForegroundAudio"))
+        .toBeLessThan(calls.lastIndexOf("plugin:audio-service|startForegroundAudio"));
+    });
   });
 });
 

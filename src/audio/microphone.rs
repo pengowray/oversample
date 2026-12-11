@@ -279,7 +279,10 @@ pub async fn check_usb_status(state: &AppState) {
     {
         if let Some(dev) = result.devices.iter().find(|d| d.is_audio_device) {
             state.mic.usb_connected().set(true);
-            state.show_info_toast(format!("USB mic: {}", dev.product_name));
+            // Not in place of a message about recovered recordings.
+            if state.status.message().get_untracked().is_none() {
+                state.show_info_toast(format!("USB mic: {}", dev.product_name));
+            }
             return;
         }
     }

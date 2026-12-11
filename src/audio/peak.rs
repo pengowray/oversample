@@ -241,6 +241,11 @@ impl ProcessedPeakCache {
     fn insert(&mut self, file_id: u64, fingerprint: u64, peak_db: Option<f64>) {
         self.entries.insert(file_id, (fingerprint, peak_db));
     }
+
+    /// Forget the peak of `file_id` (its sound has changed).
+    pub fn forget_file(&mut self, file_id: u64) {
+        self.entries.remove(&file_id);
+    }
 }
 
 thread_local! {
@@ -268,7 +273,7 @@ pub(crate) fn processed_fingerprint(
 /// Measure the true peak ([`crate::dsp::true_peak`]) of `range_secs` after
 /// the playback filters and mode, before gain, in the background, and store it in `processed_peak_cache`.
 /// `params` must come from `snapshot_dsp_params`. Runs in 2 s slices with a
-/// yield between them; stops if the file is closed.
+/// yield between them; stops if the file is closed or gets another sound.
 pub(crate) fn start_processed_peak_scan(
     state: AppState,
     file_id: u64,
@@ -341,12 +346,14 @@ pub(crate) fn start_processed_peak_scan(
             }
             t = t1;
             crate::canvas::tile_cache::yield_to_browser().await;
-            let open = state
-                .library
-                .files()
-                .with_untracked(|files| files.iter().any(|f| f.id == file_id));
-            if !open {
+            if !state.file_has_source(file_id, &source) {
                 PROCESSED_IN_FLIGHT.with(|f| f.set(None));
+                // What shows the peak looks again, and starts on the file's new
+                // sound when it is still open.
+                state
+                    .gain
+                    .processed_peak_cache()
+                    .update(|c| c.forget_file(file_id));
                 return;
             }
         }

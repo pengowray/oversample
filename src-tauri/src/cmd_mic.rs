@@ -3,7 +3,6 @@ use crate::recovery;
 use crate::MicMutex;
 use oversample_ipc::mic::DeviceListResult;
 use std::sync::atomic::Ordering;
-use tauri::Manager;
 
 /// Get the human-readable cpal audio host name for the current platform.
 /// Returns names like "Oboe", "WASAPI", "ASIO", "CoreAudio", "ALSA", "JACK".
@@ -26,23 +25,24 @@ pub(crate) fn cpal_host_name() -> String {
 pub fn stream_finalized_to_shared_fd(
     finalized_path: &std::path::Path,
     fd: i32,
-) -> Result<(), String> {
+) -> std::io::Result<()> {
     use std::os::unix::io::FromRawFd;
-    let mut src = std::fs::File::open(finalized_path)
-        .map_err(|e| format!("recovery: open finalized for copy: {}", e))?;
+    // First, so that the fd is closed whatever happens.
     let mut dst = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut src = std::fs::File::open(finalized_path)?;
     // On the disk before the `.part` file is deleted.
-    std::io::copy(&mut src, &mut dst)
-        .and_then(|_| dst.sync_all())
-        .map_err(|e| format!("recovery: copy to shared fd: {}", e))
+    std::io::copy(&mut src, &mut dst)?;
+    dst.sync_all()
 }
 
 #[cfg(not(unix))]
 pub fn stream_finalized_to_shared_fd(
     _finalized_path: &std::path::Path,
     _fd: i32,
-) -> Result<(), String> {
-    Err("shared_fd only supported on Android".into())
+) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "shared_fd only supported on Android",
+    ))
 }
 
 fn mic_info(m: &recording::MicState) -> MicInfo {
@@ -104,12 +104,14 @@ pub fn mic_list_devices() -> DeviceListResult {
     }
 }
 
+/// Closes the mic. A recording that is still running (the page was reloaded) is
+/// left for recovery.
 #[tauri::command]
 pub fn mic_close(state: tauri::State<MicMutex>) -> Result<(), String> {
     let mut mic = state.lock().map_err(|e| e.to_string())?;
     if let Some(m) = mic.take() {
         m.emitter_stop.store(true, Ordering::Relaxed);
-        m.is_recording.store(false, Ordering::Relaxed);
+        crate::cmd_stop::leave_for_recovery(&m.is_recording, &m.buffer, &m.recovery);
         m.is_streaming.store(false, Ordering::Relaxed);
         drop(m); // drops the cpal::Stream, closing the mic
     }
@@ -199,44 +201,6 @@ pub fn mic_start_recording(
 
     // is_recording was set under the buffer lock above (with the pre-roll seed).
     Ok(())
-}
-
-/// Scan the crash-recovery directory and finalize any leftover `.wav.part`
-/// files. Call once on app startup. Returns the list of recovered recordings;
-/// files have already been moved into the save folder (`save_folder`).
-///
-/// Waits for a recording that is being saved: the page has then been reloaded
-/// during the save, and nothing finishes the recording's shared-storage entry.
-#[tauri::command]
-pub async fn mic_recover_recordings(
-    app: tauri::AppHandle,
-    saves: tauri::State<'_, crate::cmd_stop::Saves>,
-    kept: tauri::State<'_, crate::cmd_stop::KeptParts>,
-) -> Result<Vec<recovery::RecoveredRecording>, String> {
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let (saves, kept) = (saves.inner().clone(), kept.inner().clone());
-    let page = kept.new_page();
-    tauri::async_runtime::spawn_blocking(move || {
-        saves.wait(crate::cmd_stop::SAVE_LIMIT);
-        let _turn = ONE_AT_A_TIME.lock();
-        // Reloaded again: the list is for the page that is open now.
-        if kept.page() != page {
-            return Vec::new();
-        }
-        recover_recordings(&app)
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-fn recover_recordings(app: &tauri::AppHandle) -> Vec<recovery::RecoveredRecording> {
-    let app_data = match app.path().app_data_dir() {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
-    };
-    let dirs =
-        crate::save_folder::dirs(app).unwrap_or_else(|_| vec![recovery::recordings_dir(&app_data)]);
-    recovery::recover_leftover_recordings(&app_data, &dirs)
 }
 
 #[tauri::command]

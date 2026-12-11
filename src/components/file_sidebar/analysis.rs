@@ -22,6 +22,22 @@ use wasm_bindgen_futures::spawn_local;
 /// The Data analysis tab. It runs the tests in `oversample-core` on the
 /// current file and shows `data_report::build`'s rows: each answer first,
 /// and under it how the test works, which samples it used and its numbers.
+/// What `last_computed` is for the open recording. Tracks only
+/// `off::sound_is_partial`.
+fn computed_key(state: AppState) -> Option<(u64, u32, usize)> {
+    let partial = crate::off::sound_is_partial(state);
+    let idx = state.library.current_index().get_untracked()?;
+    state.library.files().with_untracked(|files| {
+        let audio = &files.get(idx)?.audio;
+        let sound = std::sync::Arc::as_ptr(&audio.source) as *const () as usize;
+        Some((
+            files[idx].id,
+            audio.sample_rate,
+            if partial { 0 } else { sound },
+        ))
+    })
+}
+
 #[component]
 pub(crate) fn AnalysisPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -44,7 +60,10 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     // The file (by id) and the sample rate the results are for. The rate
     // changes when the user corrects the file's time expansion, and results
     // such as wSNR depend on it.
-    let last_computed: RwSignal<Option<(u64, u32)>> = RwSignal::new(None);
+    // The last number is the address of the file's sound, which is replaced when
+    // a recording is finished. It is 0 until then, while the sound is only a part
+    // of the recording.
+    let last_computed: RwSignal<Option<(u64, u32, usize)>> = RwSignal::new(None);
     let compute_gen = RwSignal::new(0u32);
 
     let clear_results = move || {
@@ -74,7 +93,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         if !full_file {
             clear_results();
         }
-        last_computed.set(Some((file.id, file.audio.sample_rate)));
+        last_computed.set(untrack(|| computed_key(state)));
         compute_gen.update(|g| *g += 1);
         let generation = compute_gen.get_untracked();
 
@@ -240,17 +259,14 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     Effect::new(move || {
         let tab = state.panels.right_tab().get();
         state.library.files().track(); // subscribe without cloning the Vec
-        let idx = state.library.current_index().get();
+        state.library.current_index().track();
 
         if tab != RightSidebarTab::Analysis {
             return;
         }
 
         // Already computed for this file at this rate
-        let key = state.library.files().with_untracked(|files| {
-            idx.and_then(|i| files.get(i))
-                .map(|f| (f.id, f.audio.sample_rate))
-        });
+        let key = computed_key(state);
         if key.is_some() && key == last_computed.get_untracked() {
             return;
         }
@@ -264,7 +280,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         run_analysis(false);
         // Measured from when the file opened; this starts it again if the
         // sample rate has changed since.
-        if let Some((id, _)) = key {
+        if let Some((id, ..)) = key {
             crate::level_pass::ensure(state, id);
         }
     });
@@ -272,7 +288,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     // The Low-gain ADC rows read the whole file. Start that scan once the
     // other tests have finished, and again if it stopped part-way.
     Effect::new(move || {
-        if is_computing.get() || scope.get().is_none() {
+        if is_computing.get() || scope.get().is_none() || crate::off::sound_is_partial(state) {
             return;
         }
         let Some(key) = last_computed.get() else {

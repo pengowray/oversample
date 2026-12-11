@@ -38,6 +38,8 @@ use crate::classifier::{
     self, catalog, location, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice,
     RunStatus,
 };
+use crate::components::off_button::OffButton;
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -114,6 +116,11 @@ thread_local! {
     /// session: a run the user stopped, or that failed, is not started again.
     static AUTO_ANALYSED: std::cell::RefCell<std::collections::HashSet<classifier::RunKey>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// The sound of file `file` has changed: Analyse can start on it again by itself.
+pub(super) fn sound_changed(file: u64) {
+    AUTO_ANALYSED.with(|a| a.borrow_mut().retain(|(channels, _)| channels.file != file));
 }
 
 /// Download what `choice` still needs (a region's classifier is about 0.1 MB,
@@ -344,6 +351,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         };
         if action_status.get() != DownloadStatus::Downloaded
             || analysed.get()
+            || off::sound_is_partial(state)
             || state.classifier.run().with(|r| r.is_busy())
             || secs > AUTO_ANALYSE_MAX_SECS
             || method.min_source_rate().is_some_and(|min| rate < min)
@@ -527,13 +535,14 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         // only what it does. After a run it is no longer the main action.
         let first = !analysed.get();
         view! {
-            <button
+            <OffButton
                 class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
-                on:click=move |_| {
+                off=Signal::derive(move || off::analyse(state))
+                on_press=Callback::new(move |_| {
                     let step = step_pick.get_untracked().secs(method);
                     analyse(state, file_id, choice(), step)
-                }
-            >{if first { "Analyse" } else { "Analyse again" }}</button>
+                })
+            >{if first { "Analyse" } else { "Analyse again" }}</OffButton>
         }
         .into_any()
     };

@@ -185,59 +185,7 @@ pub fn App() -> impl IntoView {
     crate::page_zoom::restore();
     crate::close_warning::watch(state);
 
-    // Startup: scan for orphaned crash-recovery recordings and finalize them.
-    // Cheap no-op if the recovery dir is empty or missing.
-    if state.is_tauri {
-        wasm_bindgen_futures::spawn_local(async move {
-            use crate::tauri_bridge::tauri_invoke_typed_no_args;
-            // Android-only: sweep stale IS_PENDING=1 MediaStore rows left over
-            // from a crashed recording. The plugin call is a no-op on
-            // non-Android and on pre-Q; a failed invoke (e.g. plugin missing
-            // on desktop) is dropped silently. First, because the recovery
-            // below waits for a recording that is being saved (after a reload),
-            // and a sweep then could take the row of a new recording. The row
-            // of the one being saved can go: nothing finishes it any more, and
-            // recovery has the recording's own file.
-            if let Ok(result) =
-                tauri_invoke_typed_no_args::<oversample_ipc::plugins::CleanupResult>(
-                    "plugin:media-store|cleanupPendingEntries",
-                )
-                .await
-            {
-                if result.deleted > 0 {
-                    log::info!(
-                        "Cleaned up {} orphaned MediaStore pending entries",
-                        result.deleted
-                    );
-                }
-            }
-
-            let Ok(recordings) = tauri_invoke_typed_no_args::<
-                Vec<oversample_ipc::mic::RecoveredRecording>,
-            >("mic_recover_recordings")
-            .await
-            else {
-                return;
-            };
-            let count = recordings.len();
-            if count > 0 {
-                log::info!(
-                    "Recovered {} crashed recording(s) from previous session",
-                    count
-                );
-                let first_path = recordings
-                    .first()
-                    .map(|r| r.path.clone())
-                    .unwrap_or_default();
-                state.show_info_toast(format!(
-                    "Recovered {} recording{} from previous session ({})",
-                    count,
-                    if count == 1 { "" } else { "s" },
-                    first_path,
-                ));
-            }
-        });
-    }
+    crate::recovered::start(state);
 
     // Startup: check for USB device (delayed to ensure Tauri internals are ready)
     if state.is_tauri && state.mic.strategy().get_untracked() == MicStrategy::Ask {
@@ -453,7 +401,10 @@ pub fn App() -> impl IntoView {
                     .device_name()
                     .get_untracked()
                     .unwrap_or_else(|| "USB mic".to_string());
-                state.show_info_toast(format!("Mic detected: {name}"));
+                // Not in place of a message about recovered recordings.
+                if state.status.message().get_untracked().is_none() {
+                    state.show_info_toast(format!("Mic detected: {name}"));
+                }
             }
         });
     }

@@ -17,6 +17,14 @@ thread_local! {
     static KEPT: RefCell<HashMap<RunKey, Vec<String>>> = RefCell::new(HashMap::new());
 }
 
+/// Forget the orders of file `file`.
+pub fn forget_file(file: u64) {
+    KEPT.with(|k| {
+        k.borrow_mut()
+            .retain(|(channels, _), _| channels.file != file)
+    });
+}
+
 /// Add the `candidates` not yet in `kept` to its end, in their order.
 /// Nothing already there moves or goes.
 pub fn extend(kept: &mut Vec<String>, candidates: &[&str]) {

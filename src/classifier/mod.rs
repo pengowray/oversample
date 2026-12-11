@@ -597,6 +597,36 @@ pub fn channels_changed(state: AppState, files: &[u64]) {
     }
 }
 
+/// Stop a run on file `file_id`, and forget all that was found in it.
+pub fn forget_file(state: AppState, file_id: u64) {
+    channels_changed(state, &[file_id]);
+    played::forget_file(file_id);
+    let of_file = |key: &RunKey| key.0.file == file_id;
+    state.classifier.results().maybe_update(|m| {
+        let before = m.len();
+        m.retain(|key, _| !of_file(key));
+        m.len() != before
+    });
+    state.classifier.embeddings().maybe_update(|m| {
+        let before = m.len();
+        m.retain(|key, _| !of_file(key));
+        m.len() != before
+    });
+    state.classifier.boxes().maybe_update(|m| {
+        let before = m.len();
+        m.retain(|channels, _| channels.file != file_id);
+        m.len() != before
+    });
+    state.call_detection.combined_asked().maybe_update(|asked| {
+        let before = asked.len();
+        asked.retain(|channels| channels.file != file_id);
+        asked.len() != before
+    });
+    kept_order::forget_file(file_id);
+    sound_boxes::forget_file(file_id);
+    noise_scan::forget_file(file_id);
+}
+
 /// Stop the worker and free its memory. Results are kept.
 pub fn unload(state: AppState) {
     cancel(state);

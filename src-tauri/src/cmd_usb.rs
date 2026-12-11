@@ -13,6 +13,11 @@ pub fn usb_start_stream(
     // Stop existing stream if any
     if let Some(existing) = usb.as_ref() {
         usb_audio::stop_usb_stream(existing);
+        crate::cmd_stop::leave_for_recovery(
+            &existing.is_recording,
+            &existing.buffer,
+            &existing.recovery,
+        );
     }
     drop(usb);
 
@@ -27,16 +32,20 @@ pub fn usb_start_stream(
     Ok(info)
 }
 
+/// Closes the USB mic. A recording that is still running (the page was reloaded)
+/// is left for recovery.
 #[tauri::command]
 pub fn usb_stop_stream(state: tauri::State<UsbStreamMutex>) -> Result<(), String> {
-    {
+    let is_streaming = {
         let usb = state.lock().map_err(|e| e.to_string())?;
-        if let Some(s) = usb.as_ref() {
-            usb_audio::stop_usb_stream(s);
-        }
-    }
-    // Give the streaming thread a moment to wind down
-    std::thread::sleep(std::time::Duration::from_millis(100));
+        let Some(s) = usb.as_ref() else {
+            return Ok(());
+        };
+        usb_audio::stop_usb_stream(s);
+        crate::cmd_stop::leave_for_recovery(&s.is_recording, &s.buffer, &s.recovery);
+        s.is_streaming.clone()
+    };
+    usb_audio::wait_for_end(&is_streaming);
     let mut usb = state.lock().map_err(|e| e.to_string())?;
     *usb = None;
     Ok(())

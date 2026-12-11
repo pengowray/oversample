@@ -25,6 +25,29 @@ use crate::{save_folder, MicMutex, RecordedMemoryMutex, UsbStreamMutex};
 /// The `saved_path` of a recording in Android's shared storage.
 const SHARED_PATH: &str = "shared://recording";
 
+/// Ends a recording that nothing will save: the page that started it is gone, and
+/// its mic is being closed. Its `.part` file gets the last samples and is left
+/// for recovery. A "To memory" recording has no file and is lost.
+pub fn leave_for_recovery(
+    is_recording: &AtomicBool,
+    buffer: &Mutex<RecordingBuffer>,
+    recovery: &RecoveryHandle,
+) {
+    is_recording.store(false, Ordering::Relaxed);
+    let writer = recovery.writer.lock().ok().and_then(|mut w| w.take());
+    let Ok(mut buffer) = buffer.lock() else {
+        return;
+    };
+    // Nothing was written to it, and its shared-storage entry is deleted.
+    drop(SharedFdGuard::new(buffer.shared_fd.take()));
+    let Some(mut writer) = writer else {
+        return;
+    };
+    if let Err(e) = writer.append_bytes(&recovery::drain_buffer_bytes(&mut buffer)) {
+        eprintln!("recovery: the last samples were not written: {e}");
+    }
+}
+
 /// A recording that has stopped, moved out of its mic.
 struct Stopped {
     /// The samples that are not in a file yet: the last ones of a recording
@@ -132,7 +155,7 @@ fn save(
         bits_per_sample: buffer.write_format.bits_per_sample(),
         is_float: buffer.write_format.is_float(),
         duration_secs: num_samples as f64 / sample_rate as f64,
-        num_samples,
+        num_samples: num_samples as u64,
         channels: buffer.channels,
         has_memory_samples: false,
         file_size_bytes: 0,
@@ -157,9 +180,10 @@ fn save(
             let last_bytes = recovery::drain_buffer_bytes(&mut buffer);
             let part = recovery::finalize_in_place_and_take(writer, &last_bytes, &guano())
                 .map_err(|e| format!("recovery finalize failed: {e}"))?;
-            result.file_size_bytes = part.path.metadata().map_or(0, |m| m.len() as usize);
+            result.file_size_bytes = part.path.metadata().map_or(0, |m| m.len());
             if let Some(fd) = shared_fd.take() {
-                crate::cmd_mic::stream_finalized_to_shared_fd(&part.path, fd)?;
+                crate::cmd_mic::stream_finalized_to_shared_fd(&part.path, fd)
+                    .map_err(|e| format!("recovery: copy to shared fd: {e}"))?;
                 if shared_hidden {
                     kept_part = Some(part);
                 } else {
@@ -178,7 +202,7 @@ fn save(
         None => {
             let mut wav = recording::encode_native_wav(&buffer)?;
             oversample_core::audio::guano::append_guano_chunk(&mut wav, &guano());
-            result.file_size_bytes = wav.len();
+            result.file_size_bytes = wav.len() as u64;
             if let Some(fd) = shared_fd.take() {
                 recording::write_wav_to_fd(fd, &wav)?;
                 (result.filename, result.saved_path) = (name, SHARED_PATH.into());
@@ -488,9 +512,9 @@ mod tests {
         assert_eq!(samples, expected);
         assert!(guano.contains("Bat USB mic"), "{guano}");
         assert!(guano.contains("-37.8"), "{guano}");
-        assert_eq!(result.num_samples, expected.len());
+        assert_eq!(result.num_samples, expected.len() as u64);
         assert_eq!(
-            result.file_size_bytes as u64,
+            result.file_size_bytes,
             Path::new(&result.saved_path).metadata().unwrap().len()
         );
         assert!(result.saved_path.ends_with(&result.filename));
@@ -675,6 +699,25 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(dir.recover(), 1, "after a failed save");
+    }
+
+    #[test]
+    fn a_recording_whose_page_is_gone_is_recovered_whole() {
+        let dir = TempDir::new("left");
+        let mic = Mic::streamed(&dir);
+        mic.hears(&[1, 2, 3]);
+        mic.flush();
+        mic.hears(&[4, 5]);
+        leave_for_recovery(&mic.is_recording, &mic.buffer, &mic.recovery);
+        mic.hears(&[6, 7]);
+        let folder = recovery::recordings_dir(&dir.0);
+        let recovered = recovery::recover_leftover_recordings(&dir.0, &[folder]);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(read(&recovered[0].path).0, [1, 2, 3, 4, 5]);
+        assert_eq!(dir.parts(), 0);
+        // Closing the mic again, or with no recording running, does nothing.
+        leave_for_recovery(&mic.is_recording, &mic.buffer, &mic.recovery);
+        assert_eq!(dir.parts(), 0);
     }
 
     #[test]

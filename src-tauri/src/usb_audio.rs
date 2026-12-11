@@ -59,6 +59,20 @@ pub fn stop_usb_stream(state: &UsbStreamState) {
     state.cancel_flag.store(true, Ordering::Relaxed);
 }
 
+/// Waits until the streaming thread of a stopped stream has ended, so that the
+/// connection can be closed. The thread looks at the flag after each URB (about 25
+/// ms), or after 1 s when the mic sends nothing.
+pub fn wait_for_end(is_streaming: &AtomicBool) {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(5);
+    for _ in 0..300 {
+        if !is_streaming.load(Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(STEP);
+    }
+    eprintln!("USB stream: the streaming thread has not ended");
+}
+
 /// The format a USB stream is stored and recorded in, from the bytes per sample
 /// in a packet (UAC1 bSubframeSize, UAC2 bSubSlotSize) and whether the
 /// descriptor says IEEE float. Any size other than 3 or 4 is taken as 2 bytes,
@@ -685,7 +699,7 @@ mod isochronous {
         let mut timeout_retries: u32 = 0;
 
         // Main juggling loop
-        while !cancel.load(Ordering::Relaxed) || balls_in_air > 0 {
+        while !cancel.load(Ordering::Relaxed) {
             let mut pfd = libc::pollfd {
                 fd,
                 events: libc::POLLIN | libc::POLLOUT,
@@ -787,7 +801,11 @@ mod isochronous {
                     break;
                 }
                 eprintln!("USBDEVFS_REAPURB error: {}", err);
-                continue;
+                // For example a closed connection: none of the others will come back.
+                if !startup_signaled {
+                    let _ = startup_tx.send(Err(format!("USBDEVFS_REAPURB failed: {err}")));
+                }
+                break;
             }
 
             balls_in_air -= 1;
@@ -846,6 +864,10 @@ mod isochronous {
             }
         }
 
+        // Take back the URBs that are still out, before their memory goes.
+        if cancel.load(Ordering::Relaxed) {
+            discard_urbs(fd, &urbs);
+        }
         Ok(())
     }
 

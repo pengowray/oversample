@@ -4433,6 +4433,20 @@ impl AppState {
             .with_untracked(|files| files.get(idx).map(|f| f.id))
     }
 
+    /// True while `source` is the sound of the file with stable id `id`
+    /// (untracked). A recording's entry gets another one when it is finished.
+    pub fn file_has_source(
+        &self,
+        id: u64,
+        source: &std::sync::Arc<dyn oversample_core::audio::source::AudioSource>,
+    ) -> bool {
+        self.library.files().with_untracked(|files| {
+            files
+                .iter()
+                .any(|f| f.id == id && std::sync::Arc::ptr_eq(&f.audio.source, source))
+        })
+    }
+
     /// List position of the file with stable id `id`, if it's still loaded.
     pub fn file_idx_for_id(&self, id: u64) -> Option<usize> {
         self.library

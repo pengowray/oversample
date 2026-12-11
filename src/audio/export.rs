@@ -598,7 +598,8 @@ fn stereo_suffix(shown: ChannelView) -> String {
 
 /// Outcome of saving one exported file.
 enum ExportSave {
-    Saved(String),
+    /// The path, and on Android the folder in shared storage.
+    Saved(String, String),
     Cancelled,
     Failed,
 }
@@ -641,6 +642,7 @@ pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, is_v
         let mut saved = 0usize;
         let mut failed = 0usize;
         let mut last = String::new();
+        let mut folder = String::new();
         for (name, data) in &items {
             let outcome = if mobile {
                 save_export_to_media_store(data, name, relative_path, mime).await
@@ -648,9 +650,10 @@ pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, is_v
                 save_export_via_dialog(data, name).await
             };
             match outcome {
-                ExportSave::Saved(p) => {
+                ExportSave::Saved(p, f) => {
                     saved += 1;
                     last = p;
+                    folder = f;
                 }
                 ExportSave::Failed => {
                     failed += 1;
@@ -662,7 +665,7 @@ pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, is_v
             if total == 1 {
                 st.show_info_toast(format!("Exported: {}", short_path(&last)));
             } else if mobile {
-                st.show_info_toast(format!("Exported {saved}/{total} to {relative_path}"));
+                st.show_info_toast(format!("Exported {saved}/{total} to {folder}"));
             } else {
                 st.show_info_toast(format!("Exported {saved}/{total} files"));
             }
@@ -687,9 +690,9 @@ async fn save_export_to_media_store(
     mime: &str,
 ) -> ExportSave {
     match crate::native_save::save_to_shared_storage(data, filename, relative_path, mime).await {
-        Ok(crate::native_save::SharedSave::Saved(path)) => {
+        Ok(crate::native_save::SharedSave::Saved { path, folder }) => {
             log::info!("Export saved to shared storage: {path}");
-            ExportSave::Saved(path)
+            ExportSave::Saved(path, folder)
         }
         Ok(crate::native_save::SharedSave::NeedsRetry) => {
             // Pre-Q first run: storage permission was just granted and nothing
@@ -709,7 +712,7 @@ async fn save_export_via_dialog(data: &[u8], filename: &str) -> ExportSave {
     match crate::native_save::save_with_dialog(data, filename).await {
         Ok(Some(path)) => {
             log::info!("Export saved to: {path}");
-            ExportSave::Saved(path)
+            ExportSave::Saved(path, String::new())
         }
         Ok(None) => {
             log::info!("Export cancelled");

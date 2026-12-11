@@ -202,6 +202,11 @@ pub fn flush(state: AppState, now: f64) {
     });
 }
 
+/// Drop the readings of file `file` that are not in the results yet.
+pub fn forget_file(file: u64) {
+    WAITING.with(|w| w.borrow_mut().retain(|r| r.channels.file != file));
+}
+
 /// The run a file's first kept reading starts for `method`: the same as
 /// Analyse starts with for windows end to end, with no windows. `None` for a
 /// method the live view does not run, or before its labels are read.

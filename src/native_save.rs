@@ -50,8 +50,12 @@ pub async fn save_recording(data: &[u8], filename: &str) -> Result<String, Strin
 }
 
 pub enum SharedSave {
-    /// Saved; the entry's content:// URI (or file path before Android 10).
-    Saved(String),
+    Saved {
+        /// The entry's content:// URI (or file path before Android 10).
+        path: String,
+        /// The folder in shared storage that it is in.
+        folder: String,
+    },
     /// Nothing saved: Android just asked for the storage permission, so the
     /// user has to try again.
     NeedsRetry,
@@ -74,7 +78,9 @@ pub async fn save_to_shared_storage(
         save.discard().await;
         return Err(e);
     }
-    save.close().await.map(SharedSave::Saved)
+    let folder = std::mem::take(&mut save.folder);
+    let path = save.close().await?;
+    Ok(SharedSave::Saved { path, folder })
 }
 
 /// Write all of `data` to an open file, then close it. A failed write
@@ -85,6 +91,7 @@ async fn write_and_close(id: u32, data: &[u8]) -> Result<(), String> {
         path: String::new(),
         written: 0,
         entry: None,
+        folder: String::new(),
     };
     if let Err(e) = save.write(data).await {
         save.discard().await;
@@ -103,6 +110,8 @@ pub struct OpenSave {
     /// Android: the shared-storage entry the file belongs to. It is made
     /// visible when the file is closed and deleted when it is discarded.
     entry: Option<ExportEntryArgs>,
+    /// Android: the folder in shared storage that the file is in.
+    folder: String,
 }
 
 #[derive(Serialize)]
@@ -121,6 +130,7 @@ impl OpenSave {
             path: o.path,
             written: 0,
             entry: None,
+            folder: String::new(),
         }))
     }
 
@@ -159,6 +169,7 @@ impl OpenSave {
                 path: entry.path,
                 written: 0,
                 entry: Some(entry_args),
+                folder: entry.folder,
             })),
             Err(e) => {
                 cancel_entry(&entry_args).await;

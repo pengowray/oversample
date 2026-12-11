@@ -296,7 +296,7 @@ pub struct TauriRecordingResult {
     /// To-memory samples as interleaved L/R, for a stereo recording.
     pub interleaved: Option<Vec<f32>>,
     /// Size of the saved file; `None` when nothing was saved.
-    pub file_size_bytes: Option<usize>,
+    pub file_size_bytes: Option<u64>,
     /// The mic fields the native side writes in GUANO metadata.
     pub mic: Option<oversample_ipc::mic::RecordingMic>,
     /// Frames of pre-roll the native side put at the start of the recording.
@@ -1125,6 +1125,12 @@ pub fn trim_live_samples(is_tauri: bool, frames: usize) {
     }
 }
 
+/// True for the error of a command that did its work and whose answer the page
+/// could not read ([`tauri_invoke_typed_args`]).
+fn is_unreadable_answer(error: &str) -> bool {
+    error.starts_with("Failed to deserialize")
+}
+
 /// Stops a cpal or USB recording. Returns when the native side has saved its
 /// file, or has its samples ready for a "To memory" recording.
 async fn stop_native_recording(state: &AppState, source: RecordingSource) -> StopResult {
@@ -1145,7 +1151,10 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
             (TauriRecordingResult::from_result(result).await, kept_part)
         }
         Err(e) => {
-            cancel_shared_entry(shared_uri).await;
+            // With an answer that can't be read, the recording was saved.
+            if !is_unreadable_answer(&e) {
+                cancel_shared_entry(shared_uri).await;
+            }
             return StopResult::Error(e);
         }
     };
@@ -1219,14 +1228,7 @@ async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
             )
         });
 
-    match tauri_invoke_typed_args::<_, oversample_ipc::plugins::CreateRecordingEntryResult>(
-        "plugin:media-store|createRecordingEntry",
-        &oversample_ipc::plugins::CreateRecordingEntryArgs {
-            filename: filename.clone(),
-        },
-    )
-    .await
-    {
+    match create_shared_entry(filename.clone()).await {
         Ok(result) => {
             log::info!(
                 "Got shared storage fd={} uri={} for {}",
@@ -1248,6 +1250,37 @@ async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
             None
         }
     }
+}
+
+/// A new MediaStore entry for a recording, which stays hidden until
+/// [`finalize_shared_entry`].
+pub(crate) struct SharedEntry {
+    /// What the native side writes the file through, and closes.
+    pub fd: i32,
+    pub uri: String,
+    /// The folder in shared storage, for the user.
+    pub folder: String,
+}
+
+/// Makes a [`SharedEntry`]. On an error, the message is one for the user.
+pub(crate) async fn create_shared_entry(filename: String) -> Result<SharedEntry, String> {
+    let args = oversample_ipc::plugins::CreateRecordingEntryArgs { filename };
+    // Android 8 and 9: the first answer can be that the user has just allowed
+    // storage access, with no entry made.
+    for _ in 0..2 {
+        let made: oversample_ipc::plugins::CreateRecordingEntryResult =
+            tauri_invoke_typed_args("plugin:media-store|createRecordingEntry", &args)
+                .await
+                .map_err(|e| crate::tauri_bridge::command_error_message(&e))?;
+        if let Some(fd) = made.fd {
+            return Ok(SharedEntry {
+                fd,
+                uri: made.uri,
+                folder: made.folder,
+            });
+        }
+    }
+    Err("Storage permission denied".to_string())
 }
 
 /// After a stop: make the recording's MediaStore entry `uri` visible when the
@@ -1274,7 +1307,7 @@ async fn finish_shared_entry(uri: Option<String>, saved_path: &str, kept_part: O
 
 /// Tell the MediaStore plugin to finalize (set IS_PENDING=0) the recording entry.
 /// Returns whether the recording is now visible in shared storage.
-async fn finalize_shared_entry(uri: String) -> bool {
+pub(crate) async fn finalize_shared_entry(uri: String) -> bool {
     use oversample_ipc::plugins::{FinalizeRecordingEntryResult, RecordingEntryArgs};
     match tauri_invoke_typed_args::<_, FinalizeRecordingEntryResult>(
         "plugin:media-store|finalizeRecordingEntry",
@@ -2138,6 +2171,20 @@ async fn open_cpal(state: &AppState) -> bool {
         bits_per_sample
     );
     true
+}
+
+/// Closes the mics that a page before this one left open: the page was reloaded,
+/// or Android opened the app's screen anew. A recording that was running is left
+/// for recovery.
+pub(crate) async fn close_left_open(state: &AppState) {
+    for cmd in ["mic_close", "usb_stop_stream"] {
+        if let Err(e) = tauri_invoke_no_args(cmd).await {
+            log::warn!("{cmd} at the start failed: {e}");
+        }
+    }
+    if state.is_mobile_app() {
+        let _ = tauri_invoke_no_args("plugin:usb-audio|closeUsbDevice").await;
+    }
 }
 
 async fn close_cpal(state: &AppState) {

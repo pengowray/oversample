@@ -838,7 +838,7 @@ details.da-row > summary:focus-visible {
     line-height: 1.5;
 }
 
-.psd-btn:hover:where(:not(.psd-btn-disabled)) {
+.psd-btn:hover:where(:not(.psd-btn-disabled, .disabled)) {
     background: #252525;
     color: #ccc;
 }
@@ -853,7 +853,8 @@ details.da-row > summary:focus-visible {
     background: #334a5a;
 }
 
-.psd-btn-disabled {
+.psd-btn-disabled,
+.psd-btn.disabled {
     opacity: 0.35;
     cursor: default;
     /* Keeps the pointer for its tooltip: see .layer-btn.disabled. */

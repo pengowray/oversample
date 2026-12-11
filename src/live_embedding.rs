@@ -1371,11 +1371,38 @@ fn paused_view(state: AppState, key: impl FnOnce() -> Option<PreviewKey>) -> Pau
     )
 }
 
+/// The sound of file `file` has changed: a reading asked for before is not kept.
+pub fn forget_file(file: u64) {
+    REQ_WINDOW.with(|r| {
+        if r.get().is_some_and(|(_, w)| w.channels.file == file) {
+            r.set(None);
+        }
+    });
+    PREVIEW_REQ.with(|p| {
+        if p.get().is_some_and(|(_, key, _)| key.0.file == file) {
+            p.set(None);
+        }
+    });
+    PREVIEW.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.as_ref().is_some_and(|p| p.key.0.file == file) {
+            *p = None;
+        }
+    });
+}
+
 /// While nothing plays: redraw when the paused reading to show changes, and
 /// read the play-start window once it has stayed put for
 /// [`PREVIEW_DEBOUNCE_MS`].
 async fn preview_tick(state: AppState, gen: u32, now: f64) {
-    let key = preview_key(state);
+    // Readings are kept with the file's results, at their times in the file. Those
+    // of a part of a recording would be at other times in the whole recording, so
+    // none is asked for, and the reading of the file shown before goes.
+    let key = if untrack(|| crate::off::sound_is_partial(state)) {
+        None
+    } else {
+        preview_key(state)
+    };
     let view = paused_view(state, || key);
     // Redraw when the pause shows something else, or when the location list
     // for the flags has come in (it arrives after the reading).

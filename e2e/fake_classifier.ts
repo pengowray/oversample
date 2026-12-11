@@ -281,6 +281,14 @@ export type StoredFile = { name: string; bytes: number; text?: string };
  * `options` and the model files `files` on this device. Returns what the
  * worker was asked to do, in order. */
 export async function openWithModels(page: Page, file: string, options: WorkerOptions, files: StoredFile[]): Promise<string[]> {
+  const asked = await storeModels(page, options, files);
+  await page.goto("/");
+  await openIn(page, file, null);
+  return asked;
+}
+
+/** As `openWithModels`, up to loading the page again and opening a file. */
+export async function storeModels(page: Page, options: WorkerOptions, files: StoredFile[]): Promise<string[]> {
   const asked: string[] = [];
   await stayLocal(page);
   await page.route("**/birdnet-worker_loader.js", (route) =>
@@ -303,8 +311,6 @@ export async function openWithModels(page: Page, file: string, options: WorkerOp
       await w.close();
     }
   }, files);
-  await page.goto("/");
-  await openIn(page, file, null);
   return asked;
 }
 

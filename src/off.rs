@@ -76,10 +76,11 @@ pub enum Off {
     BookSpecies,
     /// A timeline is open, and the control works on one recording.
     Timeline,
-    /// The HFR tutorial, while listening.
-    TutorialListening,
-    /// The HFR tutorial, while recording.
-    TutorialRecording,
+    /// The HFR tutorial while listening, and Analyse for the live sound.
+    StopListening,
+    /// The HFR tutorial while recording, and Analyse for the recording that is
+    /// running.
+    Recording,
     /// The HFR tutorial, on a timeline.
     TutorialTimeline,
     /// Power spectrum: the sound has no PASS filter, notch filter, noise
@@ -181,8 +182,8 @@ impl Off {
             Off::Timeline => {
                 format!("Not available for timelines. {press} a recording in the Files list.")
             }
-            Off::TutorialListening => "Stop listening first.".into(),
-            Off::TutorialRecording => "Stop recording first.".into(),
+            Off::StopListening => "Stop listening first.".into(),
+            Off::Recording => "Stop recording first.".into(),
             Off::TutorialTimeline => Off::Timeline.text(touch, files_hidden),
             Off::PassOff => "Turn on PASS first.".into(),
             Off::PassAutoHet => {
@@ -374,6 +375,40 @@ fn being_saved(state: AppState) -> bool {
         .get()
         .and_then(|idx| state.file_id_at(idx));
     being_saved.iter().any(|b| Some(b.file_id) == open)
+}
+
+/// The open recording's entry has only a part of its sound: the mic is adding to
+/// it, or it has stopped and the saved sound is not in the entry yet. What runs by
+/// itself on a whole recording waits for it. Tracked.
+pub fn sound_is_partial(state: AppState) -> bool {
+    let open = state.library.current_index().get();
+    (open.is_some() && state.mic.live_file_idx().get() == open) || being_saved(state)
+}
+
+/// The open recording is being made or saved, and the app has only a part of its
+/// sound in memory.
+fn being_made(state: AppState) -> Option<Off> {
+    let open = state.library.current_index().get();
+    if state.mic.recording().get() && open.is_some() && state.mic.live_file_idx().get() == open {
+        Some(Off::Recording)
+    } else {
+        being_saved(state).then_some(Off::BeingSaved)
+    }
+}
+
+/// Export and "Make denoised copy", which write a new file from the open
+/// recording, not from a timeline.
+pub fn copy_recording(state: AppState) -> Option<Off> {
+    one_recording(state).or_else(|| being_made(state))
+}
+
+/// Analyse in the Call detection tab, which reads the whole open recording.
+pub fn analyse(state: AppState) -> Option<Off> {
+    being_made(state).or_else(|| {
+        let open = state.library.current_index().get();
+        let live = open.is_some() && state.mic.live_file_idx().get() == open;
+        (live && state.mic.listening().get()).then_some(Off::StopListening)
+    })
 }
 
 /// A play button. `playing`: the button's own sound plays, and a press stops
@@ -573,9 +608,9 @@ pub fn record_to_file(state: AppState) -> Option<Off> {
 /// and has no meaning while the mic is live.
 pub fn tutorial(state: AppState) -> Option<Off> {
     if state.mic.recording().get() {
-        Some(Off::TutorialRecording)
+        Some(Off::Recording)
     } else if state.mic.listening().get() {
-        Some(Off::TutorialListening)
+        Some(Off::StopListening)
     } else if state.timeline.active().with(Option::is_some) {
         Some(Off::TutorialTimeline)
     } else if state.library.current_index().get().is_none() {
@@ -679,8 +714,8 @@ mod tests {
             | Off::FileSpecies
             | Off::BookSpecies
             | Off::Timeline
-            | Off::TutorialListening
-            | Off::TutorialRecording
+            | Off::StopListening
+            | Off::Recording
             | Off::TutorialTimeline
             | Off::PassOff
             | Off::PassAutoHet
@@ -728,8 +763,8 @@ mod tests {
             Off::FileSpecies,
             Off::BookSpecies,
             Off::Timeline,
-            Off::TutorialListening,
-            Off::TutorialRecording,
+            Off::StopListening,
+            Off::Recording,
             Off::TutorialTimeline,
             Off::PassOff,
             Off::PassAutoHet,

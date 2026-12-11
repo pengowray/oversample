@@ -706,7 +706,12 @@ fn DenoiseSection() -> impl IntoView {
         })
     };
     let busy = move || denoise::is_busy(state);
-    let can_start = move || open().is_some() && refusal().is_none() && !busy();
+    let can_start = move || {
+        open().is_some()
+            && refusal().is_none()
+            && !busy()
+            && untrack(|| off::copy_recording(state)).is_none()
+    };
 
     view! {
         <hr />
@@ -723,7 +728,7 @@ fn DenoiseSection() -> impl IntoView {
                 view! {
                     <OffButton class="noise-btn"
                         title=text::TOOLTIP
-                        off=Signal::derive(move || off::one_recording(state))
+                        off=Signal::derive(move || off::copy_recording(state))
                         // The line under the button says why.
                         disabled=Signal::derive(move || refusal().is_some())
                         on_press=Callback::new(move |_| denoise::start(state))

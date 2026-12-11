@@ -44,6 +44,8 @@ pub(crate) struct StoppedRecording {
     /// Kept until the recording's entry shows the saved recording.
     _saving: Option<SavingMark>,
     _being_saved: Option<BeingSavedMark>,
+    /// Recovered after the app stopped, not recorded now.
+    recovered: bool,
 }
 
 /// The place in the file list for a recording whose save has finished.
@@ -72,6 +74,21 @@ impl StoppedRecording {
             live_gen: state.mic.processing_gen().get_untracked(),
             _saving: entry.map(|id| SavingMark::new(*state, id)),
             _being_saved: being_saved,
+            recovered: false,
+        }
+    }
+
+    /// A recording of an earlier page, which has no entry.
+    fn recovered() -> Self {
+        Self {
+            entry: None,
+            preroll_samples: 0,
+            shared_uri: None,
+            // That of no live view.
+            live_gen: u32::MAX,
+            _saving: None,
+            _being_saved: None,
+            recovered: true,
         }
     }
 
@@ -1542,7 +1559,7 @@ pub(crate) struct FinalizeParams {
     /// none: a browser recording, or a Tauri "To memory" recording.
     pub saved_path: String,
     /// Actual file size from native backend (overrides WASM-side estimate).
-    pub file_size: Option<usize>,
+    pub file_size: Option<u64>,
     /// The native side's mic fields and pre-roll, for the GUANO metadata.
     /// `None` for a browser recording.
     pub native: Option<NativeRecordingMeta>,
@@ -1669,9 +1686,11 @@ fn build_recording_meta(
 }
 
 /// Create or update the LoadedFile in state. Returns (file_index, filename).
+/// `select_new`: a new entry becomes the open file.
 fn update_or_create_file(
     state: AppState,
     live_idx: Option<usize>,
+    select_new: bool,
     audio: AudioData,
     preview: crate::types::PreviewImage,
     wav_markers: Vec<crate::types::WavMarker>,
@@ -1714,8 +1733,19 @@ fn update_or_create_file(
             {
                 crate::audio::playback::stop(&state);
             }
-            // A call search made during the recording is of a part of it.
-            crate::components::file_sidebar::call_detection_panel::drop_search(state, id);
+            // What was found and measured during the recording is of a part of it.
+            crate::components::file_sidebar::call_detection_panel::sound_changed(state, id);
+            state.spect.noise_floors().update(|m| {
+                m.remove(&id);
+            });
+            state
+                .gain
+                .processed_peak_cache()
+                .update(|c| c.forget_file(id));
+            state
+                .gain
+                .selection_peak_cache()
+                .update(|c| c.invalidate_file(idx));
         }
 
         tile_cache::clear_file(idx);
@@ -1783,7 +1813,9 @@ fn update_or_create_file(
                 x8_project: None,
             });
         });
-        state.library.current_index().set(Some(idx));
+        if select_new {
+            state.library.current_index().set(Some(idx));
+        }
         (idx, name)
     };
 
@@ -1880,7 +1912,7 @@ async fn write_recording(state: AppState, wav: &[u8], name: &str) -> Result<Opti
         save_recording(wav, name).await.map(Some)
     } else {
         match save_to_shared_storage(wav, name, "Recordings/Oversample", "audio/wav").await {
-            Ok(SharedSave::Saved(_)) => Ok(None),
+            Ok(SharedSave::Saved { .. }) => Ok(None),
             Ok(SharedSave::NeedsRetry) => {
                 state.show_info_toast(
                     "Recording not saved. Allow storage access, then press Save again",
@@ -1943,7 +1975,7 @@ pub(crate) fn finalize_recording(
             // on-device duplication. A pre-Q "shared" path is a real filesystem
             // path, so it uses TauriPath.
             let has_audio =
-                params.file_size.unwrap_or(0) as u64 > crate::audio::wav::WRITE_HEADER_LEN as u64;
+                params.file_size.unwrap_or(0) > crate::audio::wav::WRITE_HEADER_LEN as u64;
             let Some(uri) = stopped.shared_uri.clone().filter(|_| has_audio) else {
                 // No URI to read back (unexpected) — drop the placeholder.
                 stopped.remove_entry(&state);
@@ -1997,8 +2029,31 @@ fn stopped_name(stopped: &StoppedRecording, state: &AppState) -> String {
         .unwrap_or_else(generate_recording_name)
 }
 
+/// Adds a recovered recording to the file list. `handle`: the saved file.
+pub(crate) async fn open_recovered(
+    state: AppState,
+    handle: crate::audio::streaming_source::FileHandle,
+    recording: &oversample_ipc::mic::RecoveredRecording,
+) -> Result<(), String> {
+    let params = FinalizeParams {
+        samples: Vec::new(),
+        interleaved: None,
+        sample_rate: recording.sample_rate,
+        // Both are read from the file.
+        bits_per_sample: 0,
+        is_float: false,
+        saved_path: recording.path.clone(),
+        file_size: Some(recording.file_size_bytes),
+        native: None,
+        webusb: None,
+    };
+    let name = recording.filename.clone();
+    let stopped = StoppedRecording::recovered();
+    finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await
+}
+
 /// The handle of a recording in Android's shared storage.
-fn shared_handle(uri: String) -> crate::audio::streaming_source::FileHandle {
+pub(crate) fn shared_handle(uri: String) -> crate::audio::streaming_source::FileHandle {
     use crate::audio::streaming_source::FileHandle;
     if uri.starts_with("content://") {
         FileHandle::MediaStoreUri(uri)
@@ -2111,7 +2166,7 @@ async fn finalize_in_memory_recording(
         ))
     };
     let exact_file_size = file_size
-        .or_else(|| wav_bytes.as_ref().map(|b| b.len()))
+        .or_else(|| wav_bytes.as_ref().map(|b| b.len() as u64))
         .unwrap_or(0);
     let num_samples = samples.len() as u64;
     let audio_data_size = num_samples * channels as u64 * (bits_per_sample as u64 / 8);
@@ -2123,7 +2178,7 @@ async fn finalize_in_memory_recording(
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: exact_file_size,
+            file_size: exact_file_size as usize,
             format: AudioFormat::Rec,
             bits_per_sample,
             is_float,
@@ -2149,6 +2204,7 @@ async fn finalize_in_memory_recording(
     let (file_index, name) = update_or_create_file(
         state,
         live_idx,
+        true,
         audio,
         preview,
         meta.wav_markers,
@@ -2196,7 +2252,7 @@ async fn finalize_in_memory_recording(
         file_id,
         name,
         wav_bytes,
-        exact_file_size as u64,
+        exact_file_size,
         audio_data_size,
     );
 
@@ -2233,7 +2289,7 @@ async fn finalize_streaming_tauri_recording(
     use crate::canvas::{spectral_store, tile_cache};
     use crate::components::file_sidebar::streaming_load::scan_tail_for_guano;
 
-    let file_size = params.file_size.unwrap_or(0) as u64;
+    let file_size = params.file_size.unwrap_or(0);
     let expected_sample_rate = params.sample_rate;
     // Read first 64 KB for header parsing (covers fmt, optional fact, and
     // usually the data chunk start). Reads go through the handle, which is a
@@ -2329,6 +2385,9 @@ async fn finalize_streaming_tauri_recording(
     let (file_index, name_check) = update_or_create_file(
         state,
         live_idx,
+        // A recovered recording doesn't take the view from what the user has
+        // opened, or is recording, since the app started.
+        !stopped.recovered || untrack(|| state.no_recording_open()),
         audio,
         preview,
         Vec::new(),

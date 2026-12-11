@@ -167,14 +167,16 @@ pub struct RecordingResult {
     pub bits_per_sample: u16,
     pub is_float: bool,
     pub duration_secs: f64,
-    /// Length of the recording in frames (one sample per channel).
-    pub num_samples: usize,
+    /// Length of the recording in frames (one sample per channel). Not a `usize`:
+    /// that is 32 bits in the page, where a larger number fails the whole result.
+    pub num_samples: u64,
     pub channels: u16,
     /// True when the native side has stashed to-memory samples for pickup via
     /// `mic_take_recorded_samples`.
     pub has_memory_samples: bool,
-    /// Size of the saved file. 0 when nothing was saved.
-    pub file_size_bytes: usize,
+    /// Size of the saved file. 0 when nothing was saved. Over 4 GB for a long
+    /// recording, so not a `usize` either.
+    pub file_size_bytes: u64,
     /// The mic fields the native side puts in the GUANO metadata of a file it
     /// saves, so a recording the frontend saves later gets the same ones.
     #[serde(default)]

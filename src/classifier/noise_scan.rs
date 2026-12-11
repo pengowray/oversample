@@ -58,6 +58,12 @@ pub fn kind_name(kind: NoiseKind) -> &'static str {
     }
 }
 
+/// Forget what was found in file `file`.
+pub fn forget_file(file: u64) {
+    FOUND.with(|f| f.borrow_mut().retain(|channels, _| channels.file != file));
+    version().update(|v| *v = v.wrapping_add(1));
+}
+
 /// The events found in `channels` at sample rate `rate`, once the scan has
 /// finished. Reactive.
 pub fn events(channels: MeasuredChannels, rate: u32) -> Option<Vec<NoiseEvent>> {
@@ -285,6 +291,8 @@ pub fn scan_when_shown(state: AppState) {
             return;
         };
         let channels = measured(state, file);
+        // Before the return below: a run that ends there has to see the scan end.
+        version().track();
         if SCANNING.with(|s| s.borrow().contains(&channels)) {
             return;
         }
@@ -314,18 +322,24 @@ fn scan(state: AppState, channels: MeasuredChannels) {
     SCANNING.with(|s| s.borrow_mut().insert(channels));
     spawn_local(async move {
         crate::web_util::yield_now().await;
+        let same_sound = || state.file_has_source(channels.file, &source);
         let found = scan_view(
             &*source,
             channels.view,
             rate,
             |_| {},
-            || is_current(state, channels),
+            || is_current(state, channels) && same_sound(),
         )
-        .await;
+        .await
+        .filter(|_| same_sound());
         SCANNING.with(|s| s.borrow_mut().remove(&channels));
         // A file or channels left part-way are scanned again when they are
         // shown again.
         let Some((events, digital)) = found else {
+            if !same_sound() {
+                // Start on the new sound.
+                version().update(|v| *v = v.wrapping_add(1));
+            }
             return;
         };
         FOUND.with(|f| f.borrow_mut().insert(channels, (rate, events, digital)));

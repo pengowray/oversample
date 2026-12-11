@@ -10,6 +10,8 @@ const TOAST_MS: i32 = 3000;
 /// How long an error stays up. Errors are longer and name a file, and three
 /// seconds was not long enough to read one.
 const ERROR_TOAST_MS: i32 = 8000;
+/// A long message is shown for longer, by its length.
+const TOAST_MS_PER_CHAR: i32 = 60;
 
 /// App-level toast display — always visible regardless of whether a file is open.
 #[component]
@@ -118,12 +120,13 @@ pub fn ToastDisplay() -> impl IntoView {
                 // Every change to the status message, from any caller, runs
                 // this closure and gets a new number. A message's timer clears
                 // the message only if no newer message has been set since, so
-                // a newer message is shown for its full 3 seconds.
+                // a newer message is shown for its full time.
                 let shown = toast_count.fetch_add(1, Ordering::Relaxed) + 1;
                 let msg = state.status.message().get()?;
                 let count = toast_count.clone();
                 let is_info = state.status.level().get_untracked() == StatusLevel::Info;
-                let shown_for = if is_info { TOAST_MS } else { ERROR_TOAST_MS };
+                let shown_for = if is_info { TOAST_MS } else { ERROR_TOAST_MS }
+                    .max(msg.chars().count() as i32 * TOAST_MS_PER_CHAR);
                 wasm_bindgen_futures::spawn_local(async move {
                     crate::web_util::sleep_ms(shown_for).await;
                     if count.load(Ordering::Relaxed) == shown {

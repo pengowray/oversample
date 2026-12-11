@@ -24,6 +24,7 @@ use oversample_core::dsp::float_grid::{FloatGridVerdict, LowGainScanner, StepSam
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Samples read per piece.
 const PIECE: u64 = 1 << 19;
@@ -61,6 +62,12 @@ thread_local! {
 
 fn bump() {
     VERSION.with(|v| v.update(|n| *n = n.wrapping_add(1)));
+}
+
+/// Forget what was found in file `file`.
+pub fn forget_file(file: u64) {
+    DONE.with(|d| d.borrow_mut().retain(|(id, _), _| *id != file));
+    bump();
 }
 
 /// True for a file the scan can read: 32-bit float with a known length.
@@ -140,7 +147,7 @@ pub fn ensure(state: AppState, file: u64) {
     bump();
     spawn_local(async move {
         let started = js_sys::Date::now();
-        let found = scan(state, file, &*source, rate, channels).await;
+        let found = scan(state, file, &source, rate, channels).await;
         RUNNING.with(|r| r.borrow_mut().remove(&key));
         PROGRESS.with(|p| {
             if p.get_untracked().is_some_and(|(k, _)| k == key) {
@@ -176,10 +183,14 @@ pub fn stop_asking(file: u64) {
 async fn scan(
     state: AppState,
     file: u64,
-    source: &dyn oversample_core::audio::source::AudioSource,
+    source: &Arc<dyn oversample_core::audio::source::AudioSource>,
     rate: u32,
     channels: u32,
 ) -> Option<Vec<LowGainChannel>> {
+    // Stops when no tab wants the result, and when the file gets another sound (a
+    // recording's entry gets the whole recording).
+    let wanted = || wanted(state, file) && state.file_has_source(file, source);
+    let source = &**source;
     let total = source.total_samples();
     let view = |c: u32| {
         if channels == 1 {
@@ -210,7 +221,7 @@ async fn scan(
     let views: Vec<ChannelView> = (0..channels).map(view).collect();
     let mut read = Reader::new(source, total);
     while let Some(piece) = read.next(&views).await {
-        if !wanted(state, file) {
+        if !wanted() {
             return None;
         }
         for (sampler, Piece(samples, gap)) in samplers.iter_mut().zip(&piece) {
@@ -228,7 +239,7 @@ async fn scan(
         grids.push(sampler.detect());
         longest_detect = longest_detect.max(js_sys::Date::now() - at);
         crate::web_util::yield_now().await;
-        if !wanted(state, file) {
+        if !wanted() {
             return None;
         }
     }
@@ -274,7 +285,7 @@ async fn scan(
         let views: Vec<ChannelView> = scanners.iter().map(|(c, _)| view(*c as u32)).collect();
         let mut read = Reader::new(source, total);
         while let Some(piece) = read.next(&views).await {
-            if !wanted(state, file) {
+            if !wanted() {
                 return None;
             }
             for ((_, scanner), Piece(samples, gap)) in scanners.iter_mut().zip(&piece) {

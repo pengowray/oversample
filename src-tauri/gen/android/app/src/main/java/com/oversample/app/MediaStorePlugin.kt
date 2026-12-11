@@ -2,15 +2,19 @@ package com.oversample.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
@@ -76,6 +80,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
             result.put("fd", entry.fd)
             result.put("uri", entry.uri)
             result.put("path", entry.uri)
+            result.put("folder", entry.folder)
             invoke.resolve(result)
         } catch (e: Exception) {
             Log.e(TAG, "createExportEntry failed", e)
@@ -134,7 +139,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
 
     /**
      * Create a shared-storage entry for a new recording in
-     * Recordings/Oversample and return a raw POSIX fd that Rust writes the WAV
+     * Recordings/Oversample (see [createEntry]) and return a raw POSIX fd that Rust writes the WAV
      * to directly. See [createEntry]. Call finalizeRecordingEntry when writing
      * is complete.
      */
@@ -151,6 +156,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
             val result = JSObject()
             result.put("fd", entry.fd)
             result.put("uri", entry.uri)
+            result.put("folder", entry.folder)
             invoke.resolve(result)
         } catch (e: Exception) {
             Log.e(TAG, "createRecordingEntry failed", e)
@@ -228,7 +234,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
             var deleted = 0
             val names = mutableListOf<String>()
             for (collection in collections) {
-                resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                queryPending(collection, projection, selection, args)?.use { cursor ->
                     val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     while (cursor.moveToNext()) {
@@ -325,18 +331,47 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
 
     // ── Internal helpers ────────────────────────────────────────────────
 
+    /**
+     * A query that finds hidden rows (IS_PENDING=1). An ordinary query leaves
+     * them out, also with IS_PENDING in its selection.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun queryPending(
+        collection: Uri,
+        projection: Array<String>,
+        selection: String,
+        args: Array<String>,
+    ): Cursor? {
+        val resolver = activity.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val query = Bundle().apply {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+            }
+            return resolver.query(collection, projection, query, null)
+        }
+        @Suppress("DEPRECATION")
+        val withPending = MediaStore.setIncludePending(collection)
+        return resolver.query(withPending, projection, selection, args, null)
+    }
+
     /** A new shared-storage entry and the fd that Rust writes it through. */
     private class NewEntry(
         val fd: Int,
         /** The content:// URI (API 29+) or the file path (older versions). */
         val uri: String,
+        /** The folder it is in, from the root of shared storage. */
+        val folder: String,
     )
 
     /**
      * Create a shared-storage entry and open it for writing.
      *
      * - API 29+: a MediaStore row in the collection that matches [mimeType],
-     *   in [relativePath], hidden (IS_PENDING=1) until it is finished.
+     *   in [relativePath], hidden (IS_PENDING=1) until it is finished. Android
+     *   10, and 11 without a later system update, refuse a sound file in
+     *   Recordings: it goes to the same place in Music.
      * - Older versions: a file at [relativePath] under shared storage.
      *
      * Returns null after asking for the pre-Q storage permission; the invoke
@@ -350,14 +385,23 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
     ): NewEntry? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = activity.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            fun insertIn(folder: String): Uri? {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                return resolver.insert(collectionUriFor(mimeType), values)
             }
-            val uri = resolver.insert(collectionUriFor(mimeType), values)
-                ?: throw Exception("Failed to create MediaStore entry for $filename")
+            var folder = relativePath
+            val uri = try {
+                insertIn(folder)
+            } catch (e: IllegalArgumentException) {
+                if (!relativePath.startsWith("Recordings/")) throw e
+                folder = "Music/" + relativePath.removePrefix("Recordings/")
+                insertIn(folder)
+            } ?: throw Exception("Failed to create MediaStore entry for $filename")
             val pfd = try {
                 resolver.openFileDescriptor(uri, "w")
             } catch (e: Exception) {
@@ -368,7 +412,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                 throw Exception("Failed to open fd for $uri")
             }
             Log.i(TAG, "Created entry: $filename -> $uri")
-            return NewEntry(pfd.detachFd(), uri.toString()) // Rust owns the fd now
+            return NewEntry(pfd.detachFd(), uri.toString(), folder) // Rust owns the fd now
         }
         if (!hasWritePermission()) {
             pendingPermissionInvoke = invoke
@@ -386,7 +430,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                 android.os.ParcelFileDescriptor.MODE_TRUNCATE,
         )
         Log.i(TAG, "Created file: ${destFile.absolutePath}")
-        return NewEntry(pfd.detachFd(), destFile.absolutePath)
+        return NewEntry(pfd.detachFd(), destFile.absolutePath, relativePath)
     }
 
     /** Pick the MediaStore collection that matches a MIME type. */

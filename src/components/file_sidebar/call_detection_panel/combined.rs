@@ -17,7 +17,9 @@ use crate::channel_choice::MeasuredChannels;
 use crate::classifier::{
     self, boxes, combined, summary, DownloadStatus, Method, MethodFacts, RunStatus,
 };
+use crate::components::off_button::OffButton;
 use crate::dsp::call_detect::CallKind;
+use crate::off;
 use oversample_core::dsp::digital_signals::DigitalKind;
 use oversample_core::dsp::noise_events::NoiseKind;
 use crate::state::store_fields::*;
@@ -361,6 +363,11 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
+/// The sound of file `file` has changed: Just-Bird can start on it again.
+pub(super) fn sound_changed(file: u64) {
+    BOXES_ON_OPEN.with(|b| b.borrow_mut().retain(|(channels, _)| channels.file != file));
+}
+
 /// While the tab is open, find the current file's bird boxes with Just-Bird
 /// alone (`classifier::find_boxes`), once per file, channels read and sample
 /// rate: when its model is on this device, bird boxes apply to the file, the
@@ -388,6 +395,7 @@ fn boxes_when_open(state: AppState) {
         });
         if !stored
             || secs > AUTO_ANALYSE_MAX_SECS
+            || off::sound_is_partial(state)
             || state.classifier.run().with(|r| r.is_busy())
             || boxes::found_for(state, file)
         {
@@ -619,20 +627,23 @@ pub(super) fn CombinedSection() -> impl IntoView {
         match status.get() {
             DownloadStatus::Unknown => view! { <div class="detection-status"></div> }.into_any(),
             DownloadStatus::NotDownloaded | DownloadStatus::Failed(_) => view! {
-                <button
+                <OffButton
                     class="sidebar-btn detection-primary-btn"
-                    on:click=move |_| combined::run(state, file)
-                >{format!("Download models ({})", mb(missing))}</button>
+                    // It analyses the recording after the download.
+                    off=Signal::derive(move || off::analyse(state))
+                    on_press=Callback::new(move |_| combined::run(state, file))
+                >{format!("Download models ({})", mb(missing))}</OffButton>
                 <div class="detection-status-note">"Runs on this device. Recordings are not uploaded."</div>
             }
             .into_any(),
             _ => {
                 let first = !analysed.get();
                 view! {
-                    <button
+                    <OffButton
                         class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
-                        on:click=move |_| combined::run(state, file)
-                    >{if first { "Analyse" } else { "Analyse again" }}</button>
+                        off=Signal::derive(move || off::analyse(state))
+                        on_press=Callback::new(move |_| combined::run(state, file))
+                    >{if first { "Analyse" } else { "Analyse again" }}</OffButton>
                 }
                 .into_any()
             }

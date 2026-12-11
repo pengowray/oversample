@@ -50,6 +50,12 @@ fn version() -> ArcRwSignal<u32> {
     VERSION.with(|v| v.clone())
 }
 
+/// Forget the boxes of file `file`.
+pub fn forget_file(file: u64) {
+    FOUND.with(|f| f.borrow_mut().retain(|key, _| key.0.file != file));
+    version().update(|v| *v = v.wrapping_add(1));
+}
+
 /// The stretches BirdNET+ V3.0 named with a class that is not a bird in the
 /// channels now chosen of file `file`, split into pieces of at most
 /// [`PIECE_S`]. Reactive.
@@ -239,6 +245,9 @@ fn measure(state: AppState, channels: MeasuredChannels, todo: Vec<Stretch>) {
                 break;
             }
             let labelled = measure_one(&*source, channels, rate, &s).await;
+            if !state.file_has_source(channels.file, &source) {
+                break;
+            }
             FOUND.with(|f| f.borrow_mut().insert(s.key, labelled));
             version().update(|v| *v = v.wrapping_add(1));
         }

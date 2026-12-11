@@ -21,9 +21,18 @@ pub async fn tauri_invoke(cmd: &str, args: &JsValue) -> Result<JsValue, String> 
 }
 
 /// The message a native command failed with, from an error that
-/// [`tauri_invoke`] built (`Command 'x' failed: JsValue("message")`), for
-/// showing to the user. Any other text is returned as it is.
+/// [`tauri_invoke`] built, for showing to the user. A Rust command rejects with a
+/// text (`Command 'x' failed: JsValue("message")`), a Kotlin plugin with an object
+/// (`Command 'x' failed: JsValue(Object({"message":"message"}))`). Any other text
+/// is returned as it is.
 pub fn command_error_message(e: &str) -> String {
+    if let Some(start) = e.find("JsValue(Object(") {
+        let object = e[start + "JsValue(Object(".len()..].strip_suffix("))");
+        let message = object
+            .and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok())
+            .and_then(|o| Some(o.get("message")?.as_str()?.to_string()));
+        return message.unwrap_or_else(|| e.to_string());
+    }
     let Some(start) = e.find("JsValue(\"") else {
         return e.to_string();
     };
@@ -387,6 +396,18 @@ fn unlisten(event: &str, event_id: f64) {
 #[cfg(test)]
 mod tests {
     use super::command_error_message;
+
+    #[test]
+    fn the_message_of_a_kotlin_plugin() {
+        assert_eq!(
+            command_error_message(
+                r#"Command 'plugin:media-store|x' failed: JsValue(Object({"message":"No \"room\""}))"#
+            ),
+            r#"No "room""#
+        );
+        let other = r#"Command 'x' failed: JsValue(Object({"code":1}))"#;
+        assert_eq!(command_error_message(other), other);
+    }
 
     #[test]
     fn command_error_message_is_the_native_text() {

@@ -539,7 +539,7 @@ pub fn ExportPanel() -> impl IntoView {
                         class="sidebar-btn"
                         attr:style="flex: 1;"
                         on_press=Callback::new(on_export_click)
-                        off=Signal::derive(move || off::one_recording(state))
+                        off=Signal::derive(move || off::copy_recording(state))
                         disabled=Signal::derive(export_disabled)
                     >
                         {export_button_text}

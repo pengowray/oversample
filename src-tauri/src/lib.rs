@@ -9,6 +9,7 @@ mod cmd_mic;
 mod cmd_models;
 mod cmd_noise_presets;
 mod cmd_recording_folder;
+mod cmd_recover;
 mod cmd_save;
 mod cmd_stop;
 mod cmd_usb;
@@ -116,7 +117,10 @@ pub fn run() {
             cmd_mic::mic_take_recorded_samples,
             cmd_mic::mic_get_status,
             cmd_mic::mic_list_devices,
-            cmd_mic::mic_recover_recordings,
+            cmd_recover::mic_recover_recordings,
+            cmd_recover::app_folder_recordings,
+            cmd_recover::copy_to_shared_storage,
+            cmd_recover::delete_app_folder_recording,
             cmd_audio_files::read_file_bytes,
             cmd_audio_files::read_file_range,
             cmd_audio_files::read_fd_range,

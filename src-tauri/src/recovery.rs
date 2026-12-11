@@ -340,7 +340,15 @@ impl RecoveryWriter {
         if bytes.is_empty() {
             return Ok(());
         }
-        self.wav_file.write_all(bytes)?;
+        if let Err(e) = self.wav_file.write_all(bytes) {
+            // A full disk can have taken a part of them, which can end in the middle
+            // of a sample. The next samples would follow it there, all shifted.
+            use std::io::{Seek, SeekFrom};
+            let end = wavfmt::WRITE_HEADER_LEN as u64 + self.data_bytes_written;
+            self.wav_file.set_len(end)?;
+            self.wav_file.seek(SeekFrom::Start(end))?;
+            return Err(e);
+        }
         self.data_bytes_written += bytes.len() as u64;
         Ok(())
     }
@@ -423,18 +431,13 @@ pub fn finalize_in_place_and_take(
     // Append the GUANO chunk at the end of file, then patch the header sizes
     // (the RIFF size counts the guan chunk too).
     writer.wav_file.seek(SeekFrom::End(0))?;
-    let after_data = append_guano(&mut writer.wav_file, writer.data_bytes_written, guano_text)?;
-    patch_sizes(
+    finish_file(
         &mut writer.wav_file,
         &writer.format,
         wavfmt::WRITE_HEADER_LEN as u64,
         writer.data_bytes_written,
-        after_data,
+        guano_text,
     )?;
-
-    // Durability: force kernel buffers to the device so a crash immediately
-    // after this returns (e.g. shutdown) doesn't lose the recording.
-    writer.wav_file.sync_data()?;
 
     let RecoveryWriter {
         wav_path,
@@ -463,6 +466,32 @@ pub fn cleanup(writer: RecoveryWriter) {
     } = writer;
     let _ = std::fs::remove_file(&wav_path);
     let _ = std::fs::remove_file(&meta_path);
+}
+
+/// Append the GUANO chunk at the end of the file (where `f` is), write the final
+/// sizes into the header, and have the system write it all to the disk, so that a
+/// crash right after this does not lose the recording. Returns the number of bytes
+/// after the samples.
+///
+/// When a write fails, the file is cut back to its samples. Its sizes are still 0,
+/// and recovery would take a part of the chunk for samples.
+fn finish_file(
+    f: &mut File,
+    format: &WavWriteFormat,
+    data_offset: u64,
+    data_bytes: u64,
+    guano_text: &str,
+) -> std::io::Result<u64> {
+    let finished = append_guano(f, data_bytes, guano_text).and_then(|after_data| {
+        patch_sizes(f, format, data_offset, data_bytes, after_data)?;
+        Ok(after_data)
+    });
+    if finished.is_err() {
+        let _ = f.set_len(data_offset + data_bytes);
+        return finished;
+    }
+    f.sync_data()?;
+    finished
 }
 
 /// Write the data pad byte (when the sample data has an odd length) and a
@@ -707,10 +736,7 @@ fn recover_one(
         let mut f = OpenOptions::new().read(true).write(true).open(part_path)?;
         f.set_len(data_offset + data_bytes)?;
         f.seek(SeekFrom::End(0))?;
-        let after = append_guano(&mut f, data_bytes, &guano_text)?;
-        patch_sizes(&mut f, &format, data_offset, data_bytes, after)?;
-        f.sync_data()?;
-        after
+        finish_file(&mut f, &format, data_offset, data_bytes, &guano_text)?
     };
     let final_size = data_offset + data_bytes + after_data;
 
