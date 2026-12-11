@@ -43,16 +43,10 @@ pub fn XformButton() -> impl IntoView {
 
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Xform));
-    let no_file = move || state.no_recording_open();
-    // XForm only transforms the spectrogram, so it's inert on Wave / ZC views.
-    let supported = move || state.viewmode.main_view().get().is_spectrogram();
     let enabled = Signal::derive(move || state.display.xform_enabled().get());
 
-    // Toggle XForm on/off (no-op when no file or on a non-spectro view).
+    // Toggle XForm on/off.
     let toggle_xform = move || {
-        if no_file() || !supported() {
-            return;
-        }
         if state.display.xform_enabled().get_untracked() {
             disable_xform(&state);
         } else {
@@ -98,7 +92,6 @@ pub fn XformButton() -> impl IntoView {
     });
     let toggle_menu = Callback::new(move |()| toggle_panel(&state, LayerPanel::Xform));
     let toggle = Callback::new(move |()| toggle_xform());
-    let disabled = Signal::derive(move || no_file() || !supported());
 
     // ── What the Hear bar is set to for each row: its "As heard" cell ──
     let on_off = |on: bool| if on { "on" } else { HEARD_OFF }.to_string();
@@ -229,16 +222,7 @@ pub fn XformButton() -> impl IntoView {
             value=value
             is_open=is_open
             toggle_menu=toggle_menu
-            disabled=disabled
-            off_reason=Signal::derive(move || {
-                if no_file() {
-                    crate::components::off_reason::NO_RECORDING
-                } else {
-                    crate::components::off_reason::xform_needs_spectrogram(
-                        crate::components::view_button::first_view_kind(state),
-                    )
-                }
-            })
+            off=Signal::derive(move || crate::off::xform(state))
             width="92px"
             switch_title="XForm: show the spectrogram of the signal as transformed for playback"
             menu_title="XForm settings"

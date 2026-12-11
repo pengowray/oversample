@@ -4,6 +4,7 @@ use crate::annotations::{
 use crate::audio::playback::effective_selection;
 use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
 use crate::dsp::psd::{self, PsdResult};
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
@@ -50,6 +51,16 @@ pub(crate) fn PsdPanel() -> impl IntoView {
     let using_selection = RwSignal::new(false);
     let log_scale = RwSignal::new(false);
     let freq_range_mode = RwSignal::new(PsdFreqRangeMode::Auto);
+
+    // Why a button is off. "Sel" and "Band" stay on while chosen.
+    let eq_off = move || off::psd_eq(state);
+    let notch_off = move || off::psd_notch(state);
+    let nr_off = move || off::psd_noise_reduction(state);
+    let unless_chosen = move |mode: PsdFreqRangeMode, off: Option<off::Off>| {
+        off.filter(|_| freq_range_mode.get() != mode)
+    };
+    let sel_off = move || unless_chosen(PsdFreqRangeMode::Selection, off::psd_selection(state));
+    let band_off = move || unless_chosen(PsdFreqRangeMode::BandFF, off::psd_band(state));
 
     // Trigger recomputation when tab is active and inputs change
     Effect::new(move || {
@@ -365,42 +376,45 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                 <div class="psd-btn-group">
                     <button
                         class=move || {
-                            if !state.filter.enabled().get() { "psd-btn psd-btn-disabled" }
+                            if eq_off().is_some() { "psd-btn psd-btn-disabled" }
                             else if state.psd.apply_eq().get() { "psd-btn psd-btn-active" }
                             else { "psd-btn" }
                         }
-                        on:click=move |_| {
-                            if state.filter.enabled().get_untracked() {
+                        aria-disabled=move || off::aria(eq_off())
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, eq_off) {
                                 state.psd.apply_eq().update(|v| *v = !*v);
                             }
                         }
-                        title="Apply EQ filter to PSD"
+                        title=move || off::title(state, "Apply EQ filter to PSD", eq_off())
                     >"EQ"</button>
                     <button
                         class=move || {
-                            if !state.notch.enabled().get() { "psd-btn psd-btn-disabled" }
+                            if notch_off().is_some() { "psd-btn psd-btn-disabled" }
                             else if state.psd.apply_notch().get() { "psd-btn psd-btn-active" }
                             else { "psd-btn" }
                         }
-                        on:click=move |_| {
-                            if state.notch.enabled().get_untracked() {
+                        aria-disabled=move || off::aria(notch_off())
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, notch_off) {
                                 state.psd.apply_notch().update(|v| *v = !*v);
                             }
                         }
-                        title="Apply notch filter to PSD"
+                        title=move || off::title(state, "Apply notch filter to PSD", notch_off())
                     >"Notch"</button>
                     <button
                         class=move || {
-                            if !state.noise_reduce.enabled().get() { "psd-btn psd-btn-disabled" }
+                            if nr_off().is_some() { "psd-btn psd-btn-disabled" }
                             else if state.psd.apply_nr().get() { "psd-btn psd-btn-active" }
                             else { "psd-btn" }
                         }
-                        on:click=move |_| {
-                            if state.noise_reduce.enabled().get_untracked() {
+                        aria-disabled=move || off::aria(nr_off())
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, nr_off) {
                                 state.psd.apply_nr().update(|v| *v = !*v);
                             }
                         }
-                        title="Apply noise reduction to PSD"
+                        title=move || off::title(state, "Apply noise reduction to PSD", nr_off())
                     >"NR"</button>
                 </div>
                 <span class="psd-controls-sep"></span>
@@ -419,29 +433,48 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                     <button
                         class=move || {
                             let mode = freq_range_mode.get();
-                            let has_sel = effective_selection(&state).and_then(|s| match (s.freq_low, s.freq_high) {
-                                (Some(lo), Some(hi)) if lo < hi => Some(()),
-                                _ => None,
-                            }).is_some();
-                            if mode == PsdFreqRangeMode::Selection && has_sel { "psd-btn psd-btn-active" }
+                            let band = off::selected_band(state);
+                            let has_sel = band.is_some();
+                            // The peak search uses the selection that has the focus.
+                            let in_use = band.is_some_and(|(kind, _)| {
+                                state.interaction.active_focus().get() == Some(kind)
+                            });
+                            if mode == PsdFreqRangeMode::Selection && in_use { "psd-btn psd-btn-active" }
                             else if mode == PsdFreqRangeMode::Selection { "psd-btn psd-btn-active psd-btn-dimmed" }
                             else if !has_sel { "psd-btn psd-btn-disabled" }
                             else { "psd-btn" }
                         }
-                        on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::Selection)
-                        title="Use selection or selected annotation frequency range"
+                        aria-disabled=move || off::aria(sel_off())
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, sel_off) {
+                                if let Some((kind, _)) = untrack(|| off::selected_band(state)) {
+                                    state.interaction.active_focus().set(Some(kind));
+                                }
+                                freq_range_mode.set(PsdFreqRangeMode::Selection);
+                            }
+                        }
+                        title=move || off::title(
+                            state,
+                            "Use selection or selected annotation frequency range",
+                            off::psd_selection(state),
+                        )
                     >"Sel"</button>
                     <button
                         class=move || {
                             let mode = freq_range_mode.get();
-                            let has_ff = state.viewmode.hfr_enabled().get();
+                            let has_ff = off::psd_band(state).is_none();
                             if mode == PsdFreqRangeMode::BandFF && has_ff { "psd-btn psd-btn-active" }
                             else if mode == PsdFreqRangeMode::BandFF { "psd-btn psd-btn-active psd-btn-dimmed" }
                             else if !has_ff { "psd-btn psd-btn-disabled" }
                             else { "psd-btn" }
                         }
-                        on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::BandFF)
-                        title="Use band range"
+                        aria-disabled=move || off::aria(band_off())
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, band_off) {
+                                freq_range_mode.set(PsdFreqRangeMode::BandFF);
+                            }
+                        }
+                        title=move || off::title(state, "Use band range", off::psd_band(state))
                     >"Band"</button>
                 </div>
             </div>

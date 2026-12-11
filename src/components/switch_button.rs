@@ -23,6 +23,7 @@ use crate::state::store_fields::*;
 use leptos::prelude::*;
 
 use crate::components::popup::{Align, PopupPanel, Side};
+use crate::off::{self, Off};
 use crate::state::AppState;
 
 #[component]
@@ -44,13 +45,14 @@ pub fn SwitchButton(
     /// menu: pressing the bottom row then works the switch.
     #[prop(optional)]
     toggle_menu: Option<Callback<()>>,
-    /// Greys out the whole control and ignores presses (no file loaded).
-    #[prop(into)]
-    disabled: Signal<bool>,
-    /// The switch alone cannot be changed (live gain is always applied).
-    /// The bottom row still opens the menu.
-    #[prop(optional, into)]
-    switch_locked: Option<Signal<bool>>,
+    /// Why the whole control is off, or None while it is on: a rule from
+    /// `crate::off`.
+    #[prop(into, default = Signal::stored(None))]
+    off: Signal<Option<Off>>,
+    /// Why the switch alone is off (live gain is always applied). The bottom
+    /// row still opens the menu.
+    #[prop(into, default = Signal::stored(None))]
+    switch_off: Signal<Option<Off>>,
     /// A problem with the setting in use: marks the bottom row with an
     /// amber "!" and becomes its tooltip (the Bat book's calls out of view).
     #[prop(optional, into)]
@@ -64,11 +66,6 @@ pub fn SwitchButton(
     /// Tooltip for the top row.
     #[prop(into)]
     switch_title: Signal<&'static str>,
-    /// Why the control is off, shown on the second line of both rows'
-    /// tooltips while `disabled`. Empty: no reason given. The default is
-    /// `off_reason::NO_RECORDING`, the reason most switches are off.
-    #[prop(into, default = crate::components::off_reason::NO_RECORDING.into())]
-    off_reason: Signal<&'static str>,
     /// Tooltip for the bottom row. Without a menu the bottom row shows
     /// `switch_title`.
     #[prop(default = "")]
@@ -89,17 +86,11 @@ pub fn SwitchButton(
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let has_menu = toggle_menu.is_some();
-    // A row's tooltip, with the reason the control is off on a second line.
-    let with_off = move |title: String| {
-        let reason = off_reason.get();
-        if disabled.get() && !reason.is_empty() {
-            crate::components::off_reason::with_reason(&title, reason)
-        } else {
-            title
-        }
-    };
+    // The switch is off with the whole control, or alone.
+    let top_off = move || off.get().or_else(|| switch_off.get());
+    // Without a menu, the bottom row works the switch too.
+    let bottom_off = move || if has_menu { off.get() } else { top_off() };
     let is_open = is_open.unwrap_or_else(|| Signal::derive(|| false));
-    let locked = move || switch_locked.is_some_and(|s| s.get());
     let row_ref = NodeRef::<leptos::html::Div>::new();
     let preferred_align = if panel_align == "right" {
         Align::End
@@ -113,7 +104,7 @@ pub fn SwitchButton(
             class=format!("switch-btn {class}")
             class:on=move || on.get()
             class:open=move || is_open.get()
-            class:disabled=move || disabled.get()
+            class:disabled=move || off.get().is_some()
             // Click-through while the pointer is in the spectrogram's label
             // strip, only if this control is over that strip.
             style=move || format!(
@@ -130,13 +121,13 @@ pub fn SwitchButton(
         >
             <button
                 class="switch-btn-top"
-                class:locked=locked
+                class:locked=move || switch_off.get().is_some()
                 role="switch"
                 aria-checked=move || on.get().to_string()
-                aria-disabled=move || disabled.get().then_some("true")
-                title=move || with_off(switch_title.get().to_string())
-                on:click=move |_: web_sys::MouseEvent| {
-                    if !disabled.get_untracked() && !locked() {
+                aria-disabled=move || off::aria(top_off())
+                title=move || off::title(state, switch_title.get(), top_off())
+                on:click=move |ev: web_sys::MouseEvent| {
+                    if !off::refused(state, &ev, top_off) {
                         toggle.run(());
                     }
                 }
@@ -151,26 +142,23 @@ pub fn SwitchButton(
                 aria-expanded=move || has_menu.then(|| is_open.get().to_string())
                 aria-hidden=(!has_menu).then_some("true")
                 tabindex=(!has_menu).then_some("-1")
-                aria-disabled=move || disabled.get().then_some("true")
+                aria-disabled=move || off::aria(bottom_off())
                 title=move || {
                     if let Some(a) = alert.and_then(|a| a.get()) {
                         return a;
                     }
-                    with_off(match value_title {
+                    let title = match value_title {
                         Some(t) if has_menu => t.get(),
                         _ if has_menu => menu_title.to_string(),
                         _ => switch_title.get().to_string(),
-                    })
+                    };
+                    off::title(state, title, bottom_off())
                 }
-                on:click=move |_: web_sys::MouseEvent| {
-                    if disabled.get_untracked() {
+                on:click=move |ev: web_sys::MouseEvent| {
+                    if off::refused(state, &ev, bottom_off) {
                         return;
                     }
-                    match toggle_menu {
-                        Some(toggle_menu) => toggle_menu.run(()),
-                        None if !locked() => toggle.run(()),
-                        None => {}
-                    }
+                    toggle_menu.unwrap_or(toggle).run(());
                 }
             >
                 {move || alert.and_then(|a| a.get()).map(|_| view! {

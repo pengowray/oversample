@@ -1,6 +1,8 @@
 //! "Play tones" and "Play noise": sounds that fill the heard band, so that
 //! the user hears where it is.
 
+use crate::off::{self, Off};
+use crate::state::AppState;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use wasm_bindgen_futures::spawn_local;
@@ -164,9 +166,16 @@ fn play_test_sound(kind: TestSound, lo: f64, hi: f64) {
 /// band.
 pub(super) fn footer_row(heard: Signal<(f64, f64)>) -> impl IntoView {
     on_cleanup(stop_test_tones);
-    let playable = move || {
+    let state = expect_context::<AppState>();
+    let off = move || {
         let (lo, hi) = heard.get();
-        test_tones_playable(lo, hi)
+        if test_tones_playable(lo, hi) {
+            None
+        } else if lo >= TONE_MAX_HZ {
+            Some(Off::TooHighToHear)
+        } else {
+            Some(Off::TooLowToHear)
+        }
     };
     view! {
         <div class="fine-out-row">
@@ -175,13 +184,13 @@ pub(super) fn footer_row(heard: Signal<(f64, f64)>) -> impl IntoView {
                 (TestSound::Noise, "Play noise", "Plays noise that fills the band from the lowest to the highest frequency heard"),
             ].map(|(kind, label, title)| view! {
                 <button class="fine-out-btn"
-                    disabled=move || !playable()
-                    title=move || if playable() {
-                        title
-                    } else {
-                        "The heard range is above 20 kHz, too high to hear"
-                    }
-                    on:click=move |_| {
+                    class:disabled=move || off().is_some()
+                    aria-disabled=move || off::aria(off())
+                    title=move || off::title(state, title, off())
+                    on:click=move |ev| {
+                        if off::refused(state, &ev, off) {
+                            return;
+                        }
                         let (lo, hi) = heard.get_untracked();
                         play_test_sound(kind, lo, hi);
                     }

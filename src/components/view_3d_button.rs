@@ -47,7 +47,6 @@ pub fn View3dButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::View3d));
-    let disabled = Signal::derive(move || state.no_recording_open() || !view_3d::available(state));
     let on = Signal::derive(move || view_3d::shown(state));
     let toggle = Callback::new(move |()| {
         let on = !state.spect.view_3d().get_untracked();
@@ -73,16 +72,7 @@ pub fn View3dButton() -> impl IntoView {
             value=Signal::derive(move || format!("Tilt {:.0}\u{b0}", state.spect.tilt_3d().get()))
             is_open=is_open
             toggle_menu=toggle_menu
-            disabled=disabled
-            off_reason=Signal::derive(move || {
-                if state.no_recording_open() {
-                    crate::components::off_reason::NO_RECORDING
-                } else if view_3d::view_has_3d(state) {
-                    "3D isn't available while recordings are shown one above the other."
-                } else {
-                    "3D is available in the Spectrogram and Resonators views."
-                }
-            })
+            off=Signal::derive(move || crate::off::view_3d(state))
             width="72px"
             switch_title="3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it."
             menu_title="3D settings"

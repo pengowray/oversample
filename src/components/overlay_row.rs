@@ -14,6 +14,7 @@ use crate::components::icons::Icon;
 use crate::components::layer_panel::toggle_panel;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::overlays::Overlay;
+use crate::off::{self, Off};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel};
 use leptos::prelude::*;
@@ -92,10 +93,14 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
     if !matches!(overlay, Overlay::Detections | Overlay::LowGain) {
         return None;
     }
-    // How many annotations Keep makes, which it replaces, and why it is off.
-    let facts = move || -> (usize, Option<String>, &'static str) {
+    // The tooltip (how many annotations Keep makes, which it replaces), or
+    // why Keep is off.
+    let facts = move || -> Result<String, Off> {
         if overlay == Overlay::LowGain {
             let n = current::low_gain_count(state);
+            if n == 0 {
+                return Err(Off::NoLowGain);
+            }
             let (existing, made) = crate::kept::existing(
                 state,
                 current::tagged(crate::kept::makers::LOW_GAIN_ID),
@@ -105,7 +110,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
             } else {
                 format!("Keep the {n} low-gain ADC stretches as annotations.")
             };
-            let tip = match crate::kept::replaces_note(
+            return Ok(match crate::kept::replaces_note(
                 state,
                 existing,
                 made.as_deref(),
@@ -113,41 +118,40 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
             ) {
                 Some(note) => format!("{what} {note}"),
                 None => what,
-            };
-            return (n, Some(tip), "No low-gain ADC stretches in this recording");
+            });
         }
         let maker = current::detections_maker(state);
         if maker == DetectionsMaker::Calls
             && state.call_detection.scanning().with(Option::is_some)
         {
-            return (0, None, "Call detection is still running");
+            return Err(Off::Detecting);
         }
         let (n, tag) = current::count_and_tag(state, maker);
         if n == 0 {
-            return (0, None, "No results to keep");
+            return Err(Off::NothingToKeep);
         }
         let (existing, made) = crate::kept::existing(state, current::replaced_by(maker, &tag));
-        let tip = match crate::kept::replaces_note(state, existing, made.as_deref(), &format!("#auto={tag}")) {
+        Ok(match crate::kept::replaces_note(state, existing, made.as_deref(), &format!("#auto={tag}")) {
             Some(note) => format!("Keep the call detection results as annotations. {note}"),
             None => format!(
                 "Keep the call detection results as {}.",
                 crate::kept::annotations_text(n)
             ),
-        };
-        (n, Some(tip), "")
+        })
     };
-    let off = move || facts().0 == 0;
-    let title = move || {
-        let (_, tip, why) = facts();
-        tip.unwrap_or_else(|| why.to_string())
-    };
+    let off = move || facts().err();
+    let title = move || facts().unwrap_or_else(|off| off::title(state, "", Some(off)));
     Some(view! {
         <button
             class="overlay-row-keep"
-            disabled=off
+            class:disabled=move || off().is_some()
+            aria-disabled=move || off::aria(off())
             title=title
             on:click=move |ev: web_sys::MouseEvent| {
                 ev.stop_propagation();
+                if off::refused(state, &ev, off) {
+                    return;
+                }
                 let kept = if overlay == Overlay::LowGain {
                     current::keep_low_gain(state)
                 } else {
@@ -167,7 +171,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
 pub fn OverlaysButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let anchor = NodeRef::<leptos::html::Div>::new();
-    let no_file = move || state.no_recording_open();
+    let off = move || off::no_recording(state);
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Overlays));
     view! {
@@ -175,24 +179,14 @@ pub fn OverlaysButton() -> impl IntoView {
             <button
                 class="layer-btn overlays-btn"
                 class:open=move || is_open.get()
-                class:disabled=no_file
+                class:disabled=move || off().is_some()
                 aria-haspopup="true"
                 aria-expanded=move || is_open.get().to_string()
                 aria-label="Overlays"
-                title=move || {
-                    let title = "Show or hide overlays on the spectrogram";
-                    if no_file() {
-                        crate::components::off_reason::with_reason(
-                            title,
-                            crate::components::off_reason::NO_RECORDING,
-                        )
-                    } else {
-                        title.to_string()
-                    }
-                }
-                aria-disabled=move || no_file().then_some("true")
-                on:click=move |_| {
-                    if !no_file() {
+                title=move || off::title(state, "Show or hide overlays on the spectrogram", off())
+                aria-disabled=move || off::aria(off())
+                on:click=move |ev| {
+                    if !off::refused(state, &ev, off) {
                         toggle_panel(&state, LayerPanel::Overlays);
                     }
                 }

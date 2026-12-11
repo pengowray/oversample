@@ -34,10 +34,6 @@ use wasm_bindgen::{JsCast, JsValue};
 
 /// Label of the buttons and menu items that start the tutorial.
 pub const TOUR_NAME: &str = "HFR tutorial";
-/// Tooltips on the tutorial buttons while the tutorial can't run.
-const TOUR_NEEDS_FILE: &str = "Open a recording first";
-const TOUR_STOP_LISTENING: &str = "Stop listening first";
-const TOUR_STOP_RECORDING: &str = "Stop recording first";
 
 const T_HFR: &str = "Turn on HFR";
 const D_HFR: &str = "HFR lowers the pitch of bat calls into the range you can hear.";
@@ -213,25 +209,8 @@ fn set(obj: &Object, key: &str, val: &JsValue) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), val);
 }
 
-/// Why the tutorial can't run now, or None when it can. It needs an open
-/// recording, and its last step (press Play) has no meaning while the mic
-/// is live.
-pub fn tour_unavailable_reason(state: AppState) -> Option<&'static str> {
-    if state.mic.recording().get() {
-        Some(TOUR_STOP_RECORDING)
-    } else if state.mic.listening().get() {
-        Some(TOUR_STOP_LISTENING)
-    } else if state.library.current_index().get().is_none()
-        || state.timeline.active().get().is_some()
-    {
-        Some(TOUR_NEEDS_FILE)
-    } else {
-        None
-    }
-}
-
 pub fn tour_available(state: AppState) -> bool {
-    tour_unavailable_reason(state).is_none()
+    crate::off::tutorial(state).is_none()
 }
 
 /// Start (or restart) the tutorial.

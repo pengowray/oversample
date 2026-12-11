@@ -13,7 +13,7 @@ use crate::components::combo_button::ComboButton;
 use crate::components::icons::Icon;
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::state::store_fields::*;
-use crate::state::{AppState, LayerPanel, MicAcquisitionState, MicStrategy, RecordReadyState};
+use crate::state::{AppState, LayerPanel, MicAcquisitionState, RecordReadyState};
 use leptos::prelude::*;
 
 #[component]
@@ -25,9 +25,6 @@ pub fn ListenButton() -> impl IntoView {
     });
 
     let listen_left_class = Signal::derive(move || {
-        if state.mic.strategy().get() == MicStrategy::None {
-            return "layer-btn combo-btn-left disabled";
-        }
         let is_listening_ready = state.mic.listening().get()
             && state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
         let is_rec_ready =
@@ -86,9 +83,6 @@ pub fn ListenButton() -> impl IntoView {
     let listen_right_value = Signal::derive(|| "\u{2026}".to_string()); // …
 
     let listen_left_click = Callback::new(move |_: web_sys::MouseEvent| {
-        if state.mic.strategy().get_untracked() == MicStrategy::None {
-            return;
-        }
         let st = state;
         wasm_bindgen_futures::spawn_local(async move {
             microphone::toggle_listen(&st).await;
@@ -109,13 +103,8 @@ pub fn ListenButton() -> impl IntoView {
             right_class=listen_right_class
             is_open=listen_is_open
             toggle_menu=listen_toggle_menu
-            left_title=Signal::derive(move || {
-                if state.mic.strategy().get() == MicStrategy::None {
-                    crate::components::off_reason::LISTEN_MIC_OFF
-                } else {
-                    "Toggle live listening (L)"
-                }
-            })
+            left_title="Toggle live listening (L)"
+            left_off=Signal::derive(move || crate::off::listen(state))
             right_title="Listen settings"
             menu_direction="above"
             panel_align="right"

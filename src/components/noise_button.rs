@@ -310,7 +310,6 @@ pub fn NoiseButton() -> impl IntoView {
 
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Noise));
-    let no_file = Signal::derive(move || state.no_recording_open());
     let nr_on = Signal::derive(move || state.noise_reduce.enabled().get());
     let notch_on = Signal::derive(move || state.notch.enabled().get());
     let any_on = Signal::derive(move || nr_on.get() || notch_on.get());
@@ -365,7 +364,7 @@ pub fn NoiseButton() -> impl IntoView {
             value=value
             is_open=is_open
             toggle_menu=toggle_menu
-            disabled=no_file
+            off=Signal::derive(move || crate::off::no_recording(state))
             width="88px"
             switch_title="Turn noise filtering on or off"
             menu_title="Noise filter settings"

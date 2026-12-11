@@ -166,22 +166,16 @@ fn playback_target(state: &AppState) -> Option<PlaybackTarget> {
 /// Resolve the effective selection for playback, checking the focused
 /// selection (transient drag or annotations) based on `active_focus`.
 pub fn effective_selection(state: &AppState) -> Option<Selection> {
-    let focus = state.interaction.active_focus().get_untracked();
+    selection_with_focus(state, state.interaction.active_focus().get_untracked()?)
+}
 
-    // 1. Transient selection — only when it has focus
-    if focus == Some(ActiveFocus::TransientSelection) {
-        if let Some(sel) = state.interaction.selection().get_untracked() {
-            return Some(sel);
-        }
-    }
-
-    if state.timeline.active().get_untracked().is_some() {
-        return None;
-    }
-
-    // 2. Selected annotations — only when annotations have focus
-    if focus != Some(ActiveFocus::Annotations) {
-        return None;
+/// The effective selection while `focus` has the focus: the transient selection,
+/// or the one around the selected annotations.
+pub fn selection_with_focus(state: &AppState, focus: ActiveFocus) -> Option<Selection> {
+    match focus {
+        ActiveFocus::TransientSelection => return state.interaction.selection().get_untracked(),
+        ActiveFocus::Annotations if state.timeline.active().with_untracked(Option::is_none) => {}
+        _ => return None,
     }
     let ids = state.annotations.selected_ids().get_untracked();
     if ids.is_empty() {
@@ -192,6 +186,22 @@ pub fn effective_selection(state: &AppState) -> Option<Selection> {
         .annotations
         .store()
         .with_untracked(|store| selection_of(store.get(id)?, &ids))
+}
+
+/// What `find` gives for the kind of selection that has the focus, else for the
+/// transient selection, else for the selected annotations. These stay on the
+/// screen after the focus has gone, for example to a click beside them. An
+/// option that uses the selection is on while this gives something, and gives
+/// that kind the focus when it is chosen.
+pub fn focused_or_on_screen<T>(
+    state: &AppState,
+    find: impl Fn(ActiveFocus) -> Option<T>,
+) -> Option<(ActiveFocus, T)> {
+    let focus = state.interaction.active_focus().get_untracked();
+    focus
+        .into_iter()
+        .chain([ActiveFocus::TransientSelection, ActiveFocus::Annotations])
+        .find_map(|kind| Some((kind, find(kind)?)))
 }
 
 /// The selection covering the selected annotations' regions in `set`: their
@@ -332,7 +342,9 @@ pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
         PlayStartMode::Selected | PlayStartMode::Auto => effective_selection(state),
         _ => None,
     };
-    let in_view = selection.as_ref().map(|s| window.shows(s.time_start, s.time_end));
+    let in_view = selection
+        .as_ref()
+        .map(|s| window.shows(s.time_start, s.time_end));
     let start = start_rule(mode, in_view, window.scroll);
     (start, selection.filter(|_| start == PlayStart::Selection))
 }
@@ -436,32 +448,9 @@ pub fn stop(state: &AppState) {
     state.playback.item().set(None);
 }
 
-/// Why Play can't start a recording or timeline now. A play control whose
-/// sound is playing can always stop it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlayOff {
-    /// No recording or timeline is open.
-    NoRecording,
-    /// Listening live: one sound at a time.
-    Listening,
-}
-
-/// Why Play is off now, or None when it can start. Every play control and
-/// Space use this. Tracks which recording and timeline are open, and
-/// listening.
-pub fn play_off(state: &AppState) -> Option<PlayOff> {
-    if state.no_recording_open() {
-        Some(PlayOff::NoRecording)
-    } else if crate::heard_map::hearing_live(*state) {
-        Some(PlayOff::Listening)
-    } else {
-        None
-    }
-}
-
-/// Whether Play can start now, without tracking: `play_off` is None.
+/// Whether Play can start now (`off::start_playback`), without tracking.
 pub fn can_play_untracked(state: &AppState) -> bool {
-    untrack(|| play_off(state)).is_none()
+    untrack(|| crate::off::start_playback(*state)).is_none()
 }
 
 /// Start where the Play button's start setting says ([`play_start`]). Does

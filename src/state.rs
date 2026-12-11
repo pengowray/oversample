@@ -3066,6 +3066,8 @@ pub struct StatusState {
     pub visual_viewport_rect: (f64, f64, f64, f64),
     /// Whether a full hash computation (Layer 3/4) is running.
     pub hash_computing: bool,
+    /// Why the control just tapped is off (`crate::off`), shown beside it.
+    pub off_bubble: Option<crate::off::Bubble>,
 }
 
 /// Pointer / selection / drag interaction state.
@@ -3484,6 +3486,7 @@ impl AppState {
                 viewport_zoomed: false,
                 visual_viewport_rect: (0.0, 0.0, 0.0, 1.0),
                 hash_computing: false,
+                off_bubble: None,
             }),
             flow: Store::new(FlowState {
                 enabled: false,

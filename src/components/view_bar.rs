@@ -21,17 +21,15 @@ use crate::state::{AppState, Bar, CanvasTool, LayerPanel};
 fn ToolCombo() -> impl IntoView {
     let state = expect_context::<AppState>();
     let is_open = move || state.panels.layer_panel_open().get() == Some(LayerPanel::Tool);
-    let no_file = move || state.no_recording_open();
 
     view! {
         <div style="position: relative;">
             <button
                 class=move || {
-                    if no_file() { "layer-btn tool-combo-btn disabled" }
-                    else if is_open() { "layer-btn tool-combo-btn open" }
+                    if is_open() { "layer-btn tool-combo-btn open" }
                     else { "layer-btn tool-combo-btn" }
                 }
-                on:click=move |_| { if !no_file() { toggle_panel(&state, LayerPanel::Tool); } }
+                on:click=move |_| toggle_panel(&state, LayerPanel::Tool)
                 title=move || match state.interaction.canvas_tool().get() {
                     CanvasTool::Hand => "Tool: Hand (pan)",
                     CanvasTool::Selection => "Tool: Selection",

@@ -376,12 +376,14 @@ pub fn start_usb_stream(
         );
 
         streaming.store(false, Ordering::Relaxed);
-        // Also signal the emitter thread to stop
-        cancel_for_emit.store(true, Ordering::Relaxed);
+        // Also signal the emitter thread to stop. The flag was already set if
+        // the app closed the stream.
+        let closed = cancel_for_emit.swap(true, Ordering::Relaxed);
 
         // Emit frontend event if stream ended unexpectedly (not by explicit cancel)
         use tauri::Emitter;
         match result {
+            _ if closed => eprintln!("USB stream closed: {:?}", result),
             Ok(()) => {
                 eprintln!("USB stream ended normally");
                 // Normal end without cancel means disconnect

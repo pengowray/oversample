@@ -974,7 +974,7 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
 /// Turn live listening on in the app's state: the one place that sets
 /// `mic.listening` to true. One sound at a time: a recording or timeline that
 /// is playing stops first, and Play is off while listening
-/// (`playback::play_off`). The backend's own switch
+/// (`off::start_playback`). The backend's own switch
 /// (`MicBackend::set_listening`) stays with the caller.
 pub(crate) fn listening_on(state: &AppState) {
     if state.playback.is_playing().get_untracked() {
@@ -1262,7 +1262,8 @@ pub async fn toggle_record(state: &AppState) {
     }
 }
 
-/// Toggle recording via long-press while listening.  Works even in ListenOnly mode.
+/// Toggle recording via long-press while listening. (In "Listen only" the
+/// Record button is off, `off::record`, so it takes no long press.)
 /// Captures the current listen buffer as pre-roll and records the buffer length
 /// so a WAV cue marker can be written at finalization time.
 pub async fn toggle_record_with_preroll(state: &AppState) {
@@ -1360,7 +1361,14 @@ pub fn cancel_record_start(state: &AppState) {
 
 /// Stop both listening and recording, close mic.
 pub fn stop_all(state: &AppState) {
-    // Defensive: clear the start-debounce gate in case stop_all is called
+    wasm_bindgen_futures::spawn_local(stopped(state));
+}
+
+/// [`stop_all`] as a future, which ends when the recording has stopped and the
+/// mic is closed; a task of its own then finishes the recording's file. The live
+/// sound stops at the call, which also reads which mic to close.
+pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'static {
+    // Defensive: clear the start-debounce gate in case this is called
     // mid-acquisition (e.g. tab close, app teardown, error recovery).
     state.mic.starting_recording().set(false);
 
@@ -1380,49 +1388,61 @@ pub fn stop_all(state: &AppState) {
             None
         }
     });
+    if backend.is_none() {
+        // No backend known — just clear state
+        cleanup_listen_file(state);
+        state.mic.listening().set(false);
+        state.mic.recording().set(false);
+        state.mic.recording_start_time().set(None);
+    }
 
-    let state_copy = *state;
+    let state = *state;
+    async move {
+        if let Some(b) = backend {
+            if state.mic.recording().get_untracked() {
+                state.mic.recording().set(false);
+                state.mic.recording_start_time().set(None);
+                state.mic.samples_recorded().set(0);
 
-    match backend {
-        Some(b) => {
-            wasm_bindgen_futures::spawn_local(async move {
-                if state_copy.mic.recording().get_untracked() {
-                    state_copy.mic.recording().set(false);
-                    state_copy.mic.recording_start_time().set(None);
-                    state_copy.mic.samples_recorded().set(0);
-
-                    let result = b.stop_recording(&state_copy).await;
-                    handle_stop_result(result, &state_copy);
-                }
-                if state_copy.mic.listening().get_untracked() {
-                    state_copy.mic.listening().set(false);
-                    cleanup_listen_file(&state_copy);
-                }
-                crate::canvas::live_waterfall::clear();
-                b.close(&state_copy).await;
-                stop_foreground_service(&state_copy).await;
-                state_copy
-                    .mic
-                    .acquisition_state()
-                    .set(MicAcquisitionState::Idle);
-            });
+                let result = b.stop_recording(&state).await;
+                handle_stop_result(result, &state);
+            }
+            if state.mic.listening().get_untracked() {
+                state.mic.listening().set(false);
+                cleanup_listen_file(&state);
+            }
+            crate::canvas::live_waterfall::clear();
+            b.close(&state).await;
+        } else {
+            MicBackend::Browser.close(&state).await;
         }
-        None => {
-            // No backend known — just clear state
-            cleanup_listen_file(state);
-            state.mic.listening().set(false);
-            state.mic.recording().set(false);
-            state.mic.recording_start_time().set(None);
-            wasm_bindgen_futures::spawn_local(async move {
-                MicBackend::Browser.close(&state_copy).await;
-                stop_foreground_service(&state_copy).await;
-                state_copy
-                    .mic
-                    .acquisition_state()
-                    .set(MicAcquisitionState::Idle);
-            });
+        stop_foreground_service(&state).await;
+        state.mic.acquisition_state().set(MicAcquisitionState::Idle);
+    }
+}
+
+/// Mic menu, "Ask": choose the mic at the next Listen or Record. As choosing
+/// another mic does, it stops a live mic, and a recording is kept.
+pub async fn ask_for_mic(state: &AppState) {
+    crate::audio::webusb_mic::deselect(state);
+    let closing = resolve_active_backend(state)
+        .is_some_and(|b| b.is_open())
+        .then(|| stopped(state));
+    // Cleared before the wait: Listen or Record pressed meanwhile asks for a
+    // mic, and a second "Ask" has nothing left to stop.
+    state.mic.strategy().set(MicStrategy::Ask);
+    state.mic.backend().set(None);
+    state.mic.device_info().set(None);
+    state.mic.selected_device().set(None);
+    // The default device's rates replace the chosen one's.
+    state.mic.hardware_rates().set(Vec::new());
+    if let Some(closing) = closing {
+        closing.await;
+        if state.mic.backend().get_untracked().is_some() {
+            return; // Another mic was chosen meanwhile.
         }
     }
+    query_mic_info(state).await;
 }
 
 // Re-export from split modules

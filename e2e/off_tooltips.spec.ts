@@ -5,8 +5,8 @@ import { join } from "node:path";
 /**
  * Controls that are off (dimmed) still take the pointer, so their tooltip,
  * which says why they are off, shows on hover; pressing them does nothing.
- * (style.css `.layer-btn.disabled`, src/components/off_reason.rs,
- * ComboButton's `disabled` sides, SwitchButton's `off_reason`.)
+ * (src/off.rs, style.css `.layer-btn.disabled`.) What a tap shows is in
+ * off_taps.spec.ts.
  *
  * Off controls have aria-disabled="true", which Playwright treats as not
  * enabled, so clicks on them use `force` (still a real click at the centre).
@@ -35,7 +35,7 @@ test("with nothing open, off controls say why and do nothing", async ({ page }) 
   // Play: off, says why, and a click plays nothing.
   const play = page.locator(".play-main-btn");
   await expect(play).toHaveClass(/\bdisabled\b/);
-  await expect(play).toHaveAttribute("title", 'Can\'t play until a recording is open. Click "Open files".');
+  await expect(play).toHaveAttribute("title", `Play / Stop\n${NO_RECORDING}`);
   await expect(play).toHaveAttribute("aria-disabled", "true");
   expect(await pointerEvents(page, ".play-main-btn")).not.toBe("none");
   await play.click({ force: true });
@@ -75,13 +75,72 @@ test("in the Wave view, XForm and 3D say which view they need", async ({ page })
   await expect(wave).toHaveClass(/\bselected\b/);
 
   const xform = page.locator('.switch-btn-top[title^="XForm: show the spectrogram"]');
-  await expect(xform).toHaveAttribute("title", /\nXForm needs a spectrogram view\. Click Spec\.$/);
-  await expect(threeD(page)).toHaveAttribute("title", /\n3D is available in the Spectrogram and Resonators views\.$/);
+  await expect(xform).toHaveAttribute("title", /\nXForm works only in a spectrogram view\. Click "Spec"\.$/);
+  await expect(threeD(page)).toHaveAttribute("title", /\n3D works only in the Spectrogram and Resonators views\.$/);
   await expect(page.locator(".view-3d-switch .switch-btn-value")).toHaveAttribute(
     "title",
-    "3D settings\n3D is available in the Spectrogram and Resonators views.",
+    "3D settings\n3D works only in the Spectrogram and Resonators views.",
   );
   // Play is on with a recording open.
   await expect(page.locator(".play-main-btn")).not.toHaveClass(/\bdisabled\b/);
   await expect(page.locator(".play-main-btn")).toHaveAttribute("title", "Play / Stop");
+});
+
+test("options that use the selection stay on when it loses the focus, and give it back", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Info" }).click();
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Power spectrum$/ }).first().click();
+  const eq = page.locator(".psd-btn", { hasText: /^EQ$/ });
+  const sel = page.locator(".psd-btn", { hasText: /^Sel$/ }).first();
+  await expect(eq).toHaveAttribute("title", new RegExp(`${NO_RECORDING.replace(/[.]/g, "\\.")}$`));
+
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "off.wav", mimeType: "audio/wav", buffer: readFileSync(join(__dirname, "fixtures", "fake-audio.wav")) });
+  await expect.poll(async () => (await snap(page)).currentFile).toBe("off.wav");
+  await expect(eq).toHaveAttribute("title", /(Turn on PASS first|Turn on HFR first)\.$/);
+
+  const selected = page.locator(".layer-panel-opt", { hasText: "Play selection" });
+  const startPos = page.locator('button[title^="Play start position"]');
+  await startPos.click();
+  await expect(selected).toHaveAttribute("title", "Select part of the recording or an annotation first.");
+  await startPos.click();
+
+  // Drag out a selection, then click beside it with the Hand tool.
+  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  const tool = async (name: string) => {
+    await page.locator(".tool-combo-btn").click();
+    await page.locator(".layer-panel button", { hasText: name }).first().click();
+  };
+  await tool("Selection");
+  await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.up();
+  // Auto's caption says where Play would start: "Sel" while the selection has
+  // the focus.
+  await expect(startPos).toContainText("Sel");
+  await tool("Hand");
+  await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.8);
+  await expect(startPos).toContainText("All");
+
+  // Each option that uses the selection is on, and choosing it gives the
+  // selection the focus.
+  await startPos.click();
+  await expect(selected).not.toHaveClass(/\bdisabled\b/);
+  await expect(selected).toHaveAttribute("title", "");
+  await selected.click();
+  await startPos.click();
+  await page.locator(".layer-panel-opt", { hasText: /^Auto/ }).click();
+  await expect(startPos).toContainText("Sel");
+
+  await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.8);
+  await expect(startPos).toContainText("All");
+  await expect(sel).toHaveAttribute("title", "Use selection or selected annotation frequency range");
+  await sel.click();
+  await expect(startPos).toContainText("Sel");
+  await expect(sel).toHaveClass(/\bpsd-btn-active\b/);
+  await expect(sel).not.toHaveClass(/\bpsd-btn-dimmed\b/);
 });

@@ -4,15 +4,16 @@ use wasm_bindgen::prelude::*;
 
 use crate::components::icons::Icon;
 use crate::components::popup::{Align, PopupPanel, Side};
+use crate::off::{self, Off};
 use crate::state::AppState;
 
 /// Reusable horizontal split button: left side performs an action (toggle),
 /// right side shows a reactive label + dropdown arrow and opens a menu.
 /// Press-and-hold on either side also opens the menu (mobile-friendly).
 ///
-/// A side whose class includes `disabled` is off: a click, tap or hold on it
-/// does nothing, and it is `aria-disabled`. It still takes the pointer, so its
-/// tooltip (which should say why it is off) shows on hover.
+/// A side can be off (`left_off`, `right_off`, rules from `crate::off`): it is
+/// dimmed, its tooltip and a tap on it say why, and a click, tap or hold does
+/// nothing else.
 #[component]
 pub fn ComboButton(
     /// Category label on the left button (e.g. "View", "HF")
@@ -52,6 +53,12 @@ pub fn ComboButton(
     /// Tooltip for the right button
     #[prop(into, default = "".into())]
     right_title: Signal<&'static str>,
+    /// Why the left side is off, or None while it is on.
+    #[prop(into, default = Signal::stored(None))]
+    left_off: Signal<Option<Off>>,
+    /// Why the right side is off, or None while it is on.
+    #[prop(into, default = Signal::stored(None))]
+    right_off: Signal<Option<Off>>,
     /// Optional reactive label for the right button's category text (small top text)
     #[prop(optional, into)]
     right_label: Option<Signal<String>>,
@@ -126,9 +133,9 @@ pub fn ComboButton(
         cancel_hold_inner(hold_timer);
     };
 
-    let is_off = |class: &str| class.split_whitespace().any(|c| c == "disabled");
-    let left_off = move || left_class.try_get_untracked().is_none_or(|c| is_off(c));
-    let right_off = move || right_class.try_get_untracked().is_none_or(|c| is_off(c));
+    // Whether a side takes no press. `try_`: a touch can end after the button
+    // is gone.
+    let is_off = |off: Signal<Option<Off>>| off.try_get_untracked().is_none_or(|o| o.is_some());
 
     // Convert preference props to popup enums.
     let preferred_side = if menu_direction == "above" {
@@ -165,17 +172,22 @@ pub fn ComboButton(
         >
             // ── Left button ──
             <button
-                class=move || format!("{} lock-grow", left_class.get())
-                aria-disabled=move || is_off(left_class.get()).then_some("true")
-                title=move || left_title.get()
+                class=move || format!("{} lock-grow{}", left_class.get(), off::class(left_off.get()))
+                aria-disabled=move || off::aria(left_off.get())
+                title=move || off::title(state, left_title.get(), left_off.get())
                 on:click=move |ev: web_sys::MouseEvent| {
                     cancel_hold();
+                    // First: `hold_fired` is left over from an earlier hold
+                    // while the side is off.
+                    if off::refused(state, &ev, || left_off.get()) {
+                        return;
+                    }
                     // Don't fire click if long-press already fired
-                    if !hold_fired.get_untracked() && !left_off() {
+                    if !hold_fired.get_untracked() {
                         left_click.run(ev);
                     }
                 }
-                on:mousedown=move |_| if !left_off() { start_hold() }
+                on:mousedown=move |_| if !is_off(left_off) { start_hold() }
                 on:mouseup=move |_| cancel_hold()
                 on:touchstart=move |ev: web_sys::TouchEvent| {
                     // Do NOT preventDefault — that blocks the parent's
@@ -185,7 +197,7 @@ pub fn ComboButton(
                     if let Some(touch) = ev.touches().get(0) {
                         touch_start_xy.set((touch.client_x() as f64, touch.client_y() as f64));
                     }
-                    if !left_off() {
+                    if !is_off(left_off) {
                         start_hold();
                     }
                 }
@@ -195,8 +207,10 @@ pub fn ComboButton(
                     // drag, no long-press). preventDefault here suppresses
                     // the synthetic mouse click that would otherwise
                     // double-fire on:click. For a drag we do neither, so
-                    // the scroll the browser just performed stands.
-                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() && !left_off() {
+                    // the scroll the browser just performed stands. While
+                    // the side is off the browser's click follows, and
+                    // on:click says why.
+                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() && !is_off(left_off) {
                         let me = web_sys::MouseEvent::new("click").unwrap();
                         left_click.run(me);
                         ev.prevent_default();
@@ -249,16 +263,16 @@ pub fn ComboButton(
 
             // ── Right button ──
             <button
-                class=move || format!("{} lock-grow", right_class.get())
-                aria-disabled=move || is_off(right_class.get()).then_some("true")
-                title=move || right_title.get()
-                on:click=move |_: web_sys::MouseEvent| {
+                class=move || format!("{} lock-grow{}", right_class.get(), off::class(right_off.get()))
+                aria-disabled=move || off::aria(right_off.get())
+                title=move || off::title(state, right_title.get(), right_off.get())
+                on:click=move |ev: web_sys::MouseEvent| {
                     cancel_hold();
-                    if !right_off() {
+                    if !off::refused(state, &ev, || right_off.get()) {
                         toggle_menu.run(());
                     }
                 }
-                on:mousedown=move |_| if !right_off() { start_hold() }
+                on:mousedown=move |_| if !is_off(right_off) { start_hold() }
                 on:mouseup=move |_| cancel_hold()
                 on:touchstart=move |ev: web_sys::TouchEvent| {
                     // Do NOT preventDefault — preserves parent scroll.
@@ -266,7 +280,7 @@ pub fn ComboButton(
                     if let Some(touch) = ev.touches().get(0) {
                         touch_start_xy.set((touch.client_x() as f64, touch.client_y() as f64));
                     }
-                    if !right_off() {
+                    if !is_off(right_off) {
                         start_hold();
                     }
                 }
@@ -274,7 +288,7 @@ pub fn ComboButton(
                     cancel_hold();
                     // Genuine tap only: toggle the menu and suppress the
                     // synthetic click. A drag scrolls instead.
-                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() && !right_off() {
+                    if !touch_dragging.get_untracked() && !hold_fired.get_untracked() && !is_off(right_off) {
                         toggle_menu.run(());
                         ev.prevent_default();
                     }

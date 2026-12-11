@@ -289,7 +289,7 @@ test.describe("one sound at a time", () => {
   test("while listening, Play is off and Space stops listening", async ({ page }) => {
     await startListening(page);
     await expect(page.locator(".play-main-btn")).toHaveClass(/\bdisabled\b/);
-    await expect(page.locator(".play-main-btn")).toHaveAttribute("title", /Can't play while listening/);
+    await expect(page.locator(".play-main-btn")).toHaveAttribute("title", /\nCan't play while "Listen" is on\. Press L to turn it off\.$/);
     // The tooltip shows on hover only if the button still takes the pointer.
     expect(await page.locator(".play-main-btn").evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe("none");
     await page.keyboard.press(" ");

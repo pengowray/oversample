@@ -1,5 +1,6 @@
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::components::modal::Modal;
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ChromaColormap, ShieldStyle};
 use leptos::prelude::*;
@@ -269,9 +270,13 @@ pub fn SettingsModal() -> impl IntoView {
                 <div class="setting-row">
                     <button
                         class="setting-button"
-                        disabled=move || !crate::components::hfr_tour::tour_available(state)
-                        title=move || crate::components::hfr_tour::tour_unavailable_reason(state).unwrap_or("")
-                        on:click=move |_| {
+                        class:disabled=move || off::tutorial(state).is_some()
+                        aria-disabled=move || off::aria(off::tutorial(state))
+                        title=move || off::title(state, "", off::tutorial(state))
+                        on:click=move |ev| {
+                            if off::refused(state, &ev, || off::tutorial(state)) {
+                                return;
+                            }
                             // The tutorial points at controls under this window.
                             close();
                             crate::components::hfr_tour::start_tour(state);

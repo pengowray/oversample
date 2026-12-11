@@ -21,10 +21,10 @@ use crate::components::channel_menu::WideChannelRow;
 use crate::components::combo_button::ComboButton;
 use crate::components::file_channel_menu::{file_channels, FileChannelMenu};
 use crate::components::icons::Icon;
-use crate::components::layer_panel::{layer_opt_class, toggle_panel};
+use crate::components::layer_panel::{layer_opt_class, menu_opt_class, toggle_panel};
 use crate::components::listen_button::ListenButton;
 use crate::components::mode_button::ModeBucket;
-use crate::components::off_reason;
+use crate::off;
 use crate::project::Arrangement;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -39,9 +39,8 @@ use wasm_bindgen::prelude::*;
 #[component]
 pub fn BottomToolbar() -> impl IntoView {
     let state = expect_context::<AppState>();
-    // Always show all buttons; use has_file/is_file_disabled for enable/disable logic
+    // Always show all buttons; `crate::off` has the rules for which are off.
     let has_file = move || true;
-    let is_file_disabled = move || state.no_recording_open();
 
     // ── Recording timer ──
     let interval_id: StoredValue<Option<i32>> = StoredValue::new(None);
@@ -85,26 +84,15 @@ pub fn BottomToolbar() -> impl IntoView {
         hi > lo && lo >= crate::dsp::ultrasonic::HEARING_LIMIT_HZ
     });
 
-    // Playing first: a button whose sound plays can always stop it.
     let play_left_class = Signal::derive(move || {
         if state.playback.is_playing().get() {
             "layer-btn combo-btn-left play-main-btn active"
-        } else if playback::play_off(&state).is_some() {
-            "layer-btn combo-btn-left play-main-btn disabled"
         } else {
             "layer-btn combo-btn-left play-main-btn"
         }
     });
-    let play_left_title = Signal::derive(move || {
-        let off = (!state.playback.is_playing().get())
-            .then(|| playback::play_off(&state))
-            .flatten();
-        off_reason::play_title(off, "Play / Stop")
-    });
     let play_right_class = Signal::derive(move || {
-        if is_file_disabled() {
-            "layer-btn combo-btn-right disabled"
-        } else if play_is_open.get() {
+        if play_is_open.get() {
             "layer-btn combo-btn-right open"
         } else {
             "layer-btn combo-btn-right"
@@ -230,10 +218,6 @@ pub fn BottomToolbar() -> impl IntoView {
     let rec_left_class = Signal::derive(move || {
         if state.mic.recording().get() {
             "layer-btn combo-btn-left rec-btn mic-recording"
-        } else if state.playback.record_mode().get() == RecordMode::ListenOnly
-            || state.mic.strategy().get() == MicStrategy::None
-        {
-            "layer-btn combo-btn-left rec-btn disabled"
         } else {
             "layer-btn combo-btn-left rec-btn"
         }
@@ -268,22 +252,14 @@ pub fn BottomToolbar() -> impl IntoView {
     });
 
     let rec_left_click = Callback::new(move |_: web_sys::MouseEvent| {
-        if state.playback.record_mode().get_untracked() == RecordMode::ListenOnly
-            || state.mic.strategy().get_untracked() == MicStrategy::None
-        {
-            return; // greyed out
-        }
         let st = state;
         wasm_bindgen_futures::spawn_local(async move {
             microphone::toggle_record(&st).await;
         });
     });
     // Long-press on record button while listening: start recording with pre-roll
-    // buffer (works even in ListenOnly mode).
+    // buffer. Not in "Listen only", where Record is off.
     let rec_long_press = Callback::new(move |_: web_sys::MouseEvent| {
-        if state.mic.strategy().get_untracked() == MicStrategy::None {
-            return;
-        }
         // Only meaningful when currently listening
         if !state.mic.listening().get_untracked() {
             return;
@@ -427,7 +403,7 @@ pub fn BottomToolbar() -> impl IntoView {
                                 .unwrap_or_else(|| state.playback.mode().get())
                                 == mode
                     };
-                    let off = move || playback::play_off(&state);
+                    let off = move || off::play(state, playing_here());
                     let extra_btn_class = Signal::derive(move || {
                         let mut s = String::from("layer-btn play-mode-extra");
                         if playing_here() {
@@ -436,20 +412,19 @@ pub fn BottomToolbar() -> impl IntoView {
                         if is_band_inaudible {
                             s.push_str(" inaudible-warning");
                         }
-                        if off().is_some() {
-                            s.push_str(" disabled");
-                        }
+                        s.push_str(off::class(off()));
                         s
                     });
                     let play_title = format!("Play in {} mode", bucket.label());
-                    let title = move || match off() {
-                        None => play_title.clone(),
-                        off => off_reason::play_title(off, "").to_string(),
-                    };
+                    let title = move || off::title(state, play_title.clone(), off());
                     view! {
                         <button class=move || extra_btn_class.get()
+                            aria-disabled=move || off::aria(off())
                             title=title
-                            on:click=move |_: web_sys::MouseEvent| {
+                            on:click=move |ev: web_sys::MouseEvent| {
+                                if off::refused(state, &ev, off) {
+                                    return;
+                                }
                                 if untrack(playing_here) {
                                     playback::stop(&state);
                                 } else {
@@ -490,14 +465,10 @@ pub fn BottomToolbar() -> impl IntoView {
                     right_label=play_pos_label
                     is_open=play_is_open
                     toggle_menu=play_toggle_menu
-                    left_title=play_left_title
-                    right_title=Signal::derive(move || {
-                        if is_file_disabled() {
-                            off_reason::PLAY_START_NO_RECORDING
-                        } else {
-                            "Play start position"
-                        }
-                    })
+                    left_title="Play / Stop"
+                    right_title="Play start position"
+                    left_off=Signal::derive(move || off::play(state, state.playback.is_playing().get()))
+                    right_off=Signal::derive(move || off::no_recording(state))
                     menu_direction="above"
                     panel_style="min-width: 180px;"
                 >
@@ -522,19 +493,15 @@ pub fn BottomToolbar() -> impl IntoView {
                     <button
                         class=move || {
                             let active = state.playback.start_mode().get() == PlayStartMode::Selected;
-                            let _sel = state.interaction.selection().get();
-                            let _ann = state.annotations.selected_ids().get();
-                            let enabled = playback::effective_selection(&state).is_some();
-                            if !enabled {
-                                "layer-panel-opt disabled"
-                            } else if active {
-                                "layer-panel-opt sel"
-                            } else {
-                                "layer-panel-opt"
-                            }
+                            menu_opt_class(active, off::play_selected(state))
                         }
-                        on:click=move |_| {
-                            if playback::effective_selection(&state).is_some() {
+                        aria-disabled=move || off::aria(off::play_selected(state))
+                        title=move || off::title(state, "", off::play_selected(state))
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, || off::play_selected(state)) {
+                                if let Some((kind, _)) = untrack(|| off::selected(state)) {
+                                    state.interaction.active_focus().set(Some(kind));
+                                }
                                 state.playback.start_mode().set(PlayStartMode::Selected);
                                 state.panels.layer_panel_open().set(None);
                             }
@@ -562,12 +529,8 @@ pub fn BottomToolbar() -> impl IntoView {
                             .map(|tv| tv.shown_track.clone())
                     })
                 };
-                let is_multi = move || {
-                    let files = state.library.files().get();
-                    let idx = state.library.current_index().get();
-                    let has_stereo = idx.and_then(|i| files.get(i)).map(|f| f.audio.channels).unwrap_or(1) > 1;
-                    has_stereo || timeline_tracks().is_some()
-                };
+                // Channels to choose from (`off::channel`).
+                let ch_off = Memo::new(move |_| off::channel(state));
                 // A file with more than 2 channels has its own menu.
                 let wide = Memo::new(move |_| file_channels(state));
                 // The choice as the current file can use it: one made for a
@@ -585,22 +548,29 @@ pub fn BottomToolbar() -> impl IntoView {
                 <div node_ref=anchor style="position:relative">
                     <button
                         class=move || {
-                            if !is_multi() { "layer-btn ch-btn disabled" }
+                            if ch_off.get().is_some() { "layer-btn ch-btn disabled" }
                             else if state.panels.layer_panel_open().get() == Some(LayerPanel::Channel) { "layer-btn ch-btn open" }
                             else { "layer-btn ch-btn" }
                         }
-                        on:click=move |_| { if is_multi() { toggle_panel(&state, LayerPanel::Channel); } }
+                        aria-disabled=move || off::aria(ch_off.get())
+                        on:click=move |ev| {
+                            if !off::refused(state, &ev, || ch_off.get()) {
+                                toggle_panel(&state, LayerPanel::Channel);
+                            }
+                        }
                         title=move || {
                             if let Some(file) = wide.get() { return file.button_title(state); }
-                            if timeline_tracks().is_some() { "Channel shown on the timeline" }
-                            else if is_multi() { "Channel view" }
-                            else if is_file_disabled() { off_reason::NO_RECORDING }
-                            else { "Mono file \u{2014} no channel options" }.to_string()
+                            let title = if timeline_tracks().is_some() {
+                                "Channel shown on the timeline"
+                            } else {
+                                "Channel view"
+                            };
+                            off::title(state, title, ch_off.get())
                         }
                     >
                         <span class="layer-btn-category">"Ch"</span>
                         <span class="layer-btn-value">{move || {
-                            if !is_multi() { return "Mono".to_string(); }
+                            if ch_off.get().is_some() { return "Mono".to_string(); }
                             // A multitrack timeline: the channel its clips show.
                             if let Some(shown) = timeline_tracks() {
                                 return match shown {
@@ -912,41 +882,37 @@ pub fn BottomToolbar() -> impl IntoView {
                                     <div style="display: flex; gap: 2px; padding: 0 6px 4px;">
                                         <button class=move || layer_opt_class(state.mic.strategy().get() == MicStrategy::Ask)
                                             on:click=move |_| {
-                                                crate::audio::webusb_mic::deselect(&state);
-                                                state.mic.strategy().set(MicStrategy::Ask);
-                                                state.mic.backend().set(None);
-                                                state.mic.device_info().set(None);
-                                                state.mic.selected_device().set(None);
-                                                // The default device's rates replace the chosen one's.
-                                                state.mic.hardware_rates().set(Vec::new());
                                                 leptos::task::spawn_local(async move {
-                                                    microphone::query_mic_info(&state).await;
+                                                    microphone::ask_for_mic(&state).await;
                                                 });
                                             }
                                         >"Ask"</button>
                                         <button class=move || {
-                                            if state.mic.strategy().get() == MicStrategy::Selected {
-                                                layer_opt_class(true)
-                                            } else {
-                                                "layer-panel-opt disabled"
-                                            }
+                                            menu_opt_class(true, off::mic_selected(state))
                                         }
-                                            title="Active when a mic has been selected"
+                                            aria-disabled=move || off::aria(off::mic_selected(state))
+                                            title=move || off::title(state, "", off::mic_selected(state))
+                                            on:click=move |ev| {
+                                                off::refused(state, &ev, || off::mic_selected(state));
+                                            }
                                         >"Selected"</button>
                                         <button class=move || {
-                                            if state.is_tauri {
-                                                "layer-panel-opt disabled"
-                                            } else {
-                                                layer_opt_class(state.mic.strategy().get() == MicStrategy::Browser)
-                                            }
+                                            menu_opt_class(
+                                                state.mic.strategy().get() == MicStrategy::Browser,
+                                                off::browser_mic(state),
+                                            )
                                         }
-                                            on:click=move |_| {
-                                                if !state.is_tauri {
+                                            aria-disabled=off::aria(off::browser_mic(state))
+                                            on:click=move |ev| {
+                                                if !off::refused(state, &ev, || off::browser_mic(state)) {
                                                     crate::audio::webusb_mic::deselect(&state);
                                                     state.mic.strategy().set(MicStrategy::Browser);
                                                 }
                                             }
-                                            title=move || if state.is_tauri { "Not available on desktop/mobile" } else { "Use browser Web Audio API" }
+                                            title=move || match off::browser_mic(state) {
+                                                None => "Use browser Web Audio API".to_string(),
+                                                off => off::title(state, "", off),
+                                            }
                                         >"Browser"</button>
                                         <button class=move || layer_opt_class(state.mic.strategy().get() == MicStrategy::None)
                                             on:click=move |_| {
@@ -1079,17 +1045,8 @@ pub fn BottomToolbar() -> impl IntoView {
                     right_class=rec_right_class
                     is_open=rec_is_open
                     toggle_menu=rec_toggle_menu
-                    left_title=Signal::derive(move || {
-                        if state.mic.recording().get() {
-                            "Record"
-                        } else if state.mic.strategy().get() == MicStrategy::None {
-                            off_reason::RECORD_MIC_OFF
-                        } else if state.playback.record_mode().get() == RecordMode::ListenOnly {
-                            off_reason::RECORD_LISTEN_ONLY
-                        } else {
-                            "Record"
-                        }
-                    })
+                    left_title="Record"
+                    left_off=Signal::derive(move || off::record(state))
                     right_title="Record settings"
                     menu_direction="above"
                     panel_style="min-width: 280px;"
@@ -1099,16 +1056,12 @@ pub fn BottomToolbar() -> impl IntoView {
                 <button
                     class=move || {
                         let active = state.playback.record_mode().get() == RecordMode::ToFile;
-                        if !state.is_tauri {
-                            "layer-panel-opt disabled"
-                        } else if active {
-                            "layer-panel-opt sel"
-                        } else {
-                            "layer-panel-opt"
-                        }
+                        menu_opt_class(active, off::record_to_file(state))
                     }
-                    on:click=move |_| {
-                        if state.is_tauri {
+                    aria-disabled=off::aria(off::record_to_file(state))
+                    title=move || off::title(state, "", off::record_to_file(state))
+                    on:click=move |ev| {
+                        if !off::refused(state, &ev, || off::record_to_file(state)) {
                             state.playback.record_mode().set(RecordMode::ToFile);
                         }
                     }

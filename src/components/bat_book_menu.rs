@@ -340,7 +340,6 @@ pub fn BatBookButton() -> impl IntoView {
             value=value
             is_open=is_open
             toggle_menu=toggle_menu
-            disabled=Signal::derive(|| false)
             alert=alert
             // As narrow as "Bat book" and its switch allow. 82 px, with the
             // 32 px Overlays control beside it, keeps the View and Hear bars

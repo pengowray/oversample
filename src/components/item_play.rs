@@ -8,6 +8,7 @@ use crate::components::factor_row::{FactorField, FactorKind};
 use crate::components::icons::Icon;
 use crate::components::mode_settings::{PS_FACTOR_TITLE, TE_FACTOR_TITLE, ZC_DIVISION_TITLE};
 use crate::components::typed_number::TypedNumber;
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, PlayingItem, Selection};
 use leptos::prelude::*;
@@ -100,29 +101,23 @@ pub(crate) fn ItemPlayButton(
                 .with(|i| i.as_ref().is_some_and(|i| i.annotation == annotation_for_check))
     });
     let label = setting.map(|s| s.short_label());
-    // Off as the main Play button is (`playback::play_off`), unless its own
-    // sound plays.
-    let off = move || {
-        (!playing.get())
-            .then(|| playback::play_off(&state))
-            .flatten()
-    };
+    let off = move || off::play(state, playing.get());
     let title = {
         let label = label.clone();
         move || match (playing.get(), &label) {
             (true, _) => "Stop".to_string(),
-            (false, _) if off().is_some() => {
-                crate::components::off_reason::play_title(off(), "").to_string()
-            }
-            (false, Some(l)) => format!("Play with {l}"),
-            (false, None) => "Play".to_string(),
+            (false, Some(l)) => off::title(state, format!("Play with {l}"), off()),
+            (false, None) => off::title(state, "Play", off()),
         }
     };
     let on_click = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
+        if off::refused(state, &ev, off) {
+            return;
+        }
         if playing.get_untracked() {
             playback::stop(&state);
-        } else if playback::can_play_untracked(&state) {
+        } else {
             playback::play_item(
                 &state,
                 range,
@@ -137,10 +132,8 @@ pub(crate) fn ItemPlayButton(
         <button
             class="canvas-item-play"
             class:playing=move || playing.get()
-            // A class, not `disabled`: WebKitGTK shows no tooltip on a
-            // disabled button, and the tooltip says why it is off.
             class:disabled=move || off().is_some()
-            aria-disabled=move || off().is_some().then_some("true")
+            aria-disabled=move || off::aria(off())
             title=title
             on:click=on_click
         >

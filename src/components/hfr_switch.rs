@@ -12,23 +12,14 @@
 // Replaces the previous `HfrButton` combo, whose left half (the HFR
 // toggle) is the top row of [HfrSwitch] below.
 
-use crate::components::layer_panel::toggle_panel;
+use crate::components::layer_panel::{menu_opt_class, toggle_panel};
+use crate::off::{self, Off};
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
 use crate::components::switch_button::SwitchButton;
 use crate::focus_stack::FocusRange;
 use crate::state::{ActiveFocus, AppState, LayerPanel};
-
-fn layer_opt_class(active: bool, disabled: bool) -> &'static str {
-    if disabled {
-        "layer-panel-opt disabled"
-    } else if active {
-        "layer-panel-opt sel"
-    } else {
-        "layer-panel-opt"
-    }
-}
 
 /// Format Hz as a kHz string for the Range button label: drop ".0" for
 /// whole-kHz values (40 kHz, not 40.0 kHz); keep one decimal otherwise.
@@ -136,19 +127,19 @@ fn file_species_range(state: AppState) -> Option<(String, f64, f64)> {
     Some((entry.name.to_string(), r.lo, r.hi))
 }
 
-/// Range from whichever of selection / annotation / frequency-focus is
-/// the active focus right now (only one can be active at a time).
-fn focused_range(state: AppState) -> Option<(f64, f64)> {
-    match state.interaction.active_focus().get_untracked() {
-        Some(ActiveFocus::TransientSelection) => {
+/// Range of the selection, the selected annotations or the HFR band, whichever
+/// `kind` is.
+fn range_of(state: AppState, kind: ActiveFocus) -> Option<(f64, f64)> {
+    match kind {
+        ActiveFocus::TransientSelection => {
             let sel = state.interaction.selection().get_untracked()?;
             match (sel.freq_low, sel.freq_high) {
                 (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
                 _ => None,
             }
         }
-        Some(ActiveFocus::Annotations) => state.selected_annotation_focus_range(),
-        Some(ActiveFocus::FrequencyFocus) => {
+        ActiveFocus::Annotations => state.selected_annotation_focus_range(),
+        ActiveFocus::FrequencyFocus => {
             let r = state
                 .viewmode
                 .focus_stack()
@@ -160,7 +151,6 @@ fn focused_range(state: AppState) -> Option<(f64, f64)> {
                 None
             }
         }
-        None => None,
     }
 }
 
@@ -263,7 +253,6 @@ pub fn HfrSwitch() -> impl IntoView {
     let is_open = Signal::derive(move || {
         state.panels.layer_panel_open().get() == Some(LayerPanel::BandPresets)
     });
-    let no_file = move || state.no_recording_open();
 
     // The band in use. While HFR is off the row shows, dimmed, the band HFR
     // will use: the band still set, or the one HFR picks when none is set.
@@ -297,7 +286,7 @@ pub fn HfrSwitch() -> impl IntoView {
                 value=value
                 is_open=is_open
                 toggle_menu=toggle_menu
-                disabled=Signal::derive(no_file)
+                off=Signal::derive(move || off::no_recording(state))
                 width="108px"
                 switch_title="HFR (High Frequency Range): hear the band selected on the frequency strip at a lower pitch"
                 menu_title="Band presets"
@@ -307,7 +296,7 @@ pub fn HfrSwitch() -> impl IntoView {
 
                 // ── All ──
                 <button
-                    class=move || layer_opt_class(band_selected(state, 0.0, nyquist_for_current(state)), false)
+                    class=move || menu_opt_class(band_selected(state, 0.0, nyquist_for_current(state)), None)
                     on:click=move |_| {
                         let nyq = nyquist_for_current(state);
                         apply_band(state, 0.0, nyq);
@@ -317,7 +306,13 @@ pub fn HfrSwitch() -> impl IntoView {
                 // ── File species (auto-matched from metadata) ──
                 {move || {
                     let r = file_species_range(state);
-                    let disabled = r.is_none();
+                    let off = r.is_none().then(|| {
+                        if state.timeline.active().with_untracked(Option::is_some) {
+                            Off::SpeciesTimeline
+                        } else {
+                            Off::FileSpecies
+                        }
+                    });
                     let (main, sub) = match &r {
                         Some((name, lo, hi)) => (
                             format!("{} ({}\u{2013}{} kHz)", name, fmt_khz(*lo), fmt_khz(*hi)),
@@ -328,12 +323,16 @@ pub fn HfrSwitch() -> impl IntoView {
                     let sel_range = r.as_ref().map(|(_, lo, hi)| (*lo, *hi));
                     view! {
                         <button
-                            class=move || layer_opt_class(
+                            class=move || menu_opt_class(
                                 sel_range.is_some_and(|(lo, hi)| band_selected(state, lo, hi)),
-                                disabled,
+                                off,
                             )
-                            disabled=disabled
-                            on:click=move |_| {
+                            aria-disabled=off::aria(off)
+                            title=move || off::title(state, "", off)
+                            on:click=move |ev| {
+                                if off::refused(state, &ev, || off) {
+                                    return;
+                                }
                                 if let Some((_, lo, hi)) = file_species_range(state) {
                                     apply_band(state, lo, hi);
                                 }
@@ -348,7 +347,7 @@ pub fn HfrSwitch() -> impl IntoView {
                 // ── Bat book selection (current page) ──
                 {move || {
                     let info = selected_species_info(state);
-                    let disabled = info.is_none();
+                    let off = info.is_none().then_some(Off::BookSpecies);
                     let (main, sub) = match &info {
                         Some((name, lo, hi)) => (
                             format!("{} ({}\u{2013}{} kHz)", name, fmt_khz(*lo), fmt_khz(*hi)),
@@ -359,12 +358,16 @@ pub fn HfrSwitch() -> impl IntoView {
                     let sel_range = selected_species_band(state);
                     view! {
                         <button
-                            class=move || layer_opt_class(
+                            class=move || menu_opt_class(
                                 sel_range.is_some_and(|(lo, hi)| band_selected(state, lo, hi)),
-                                disabled,
+                                off,
                             )
-                            disabled=disabled
-                            on:click=move |_| {
+                            aria-disabled=off::aria(off)
+                            title=move || off::title(state, "", off)
+                            on:click=move |ev| {
+                                if off::refused(state, &ev, || off) {
+                                    return;
+                                }
                                 if let Some((lo, hi)) = selected_species_band(state) {
                                     apply_band(state, lo, hi);
                                 }
@@ -378,8 +381,9 @@ pub fn HfrSwitch() -> impl IntoView {
 
                 // ── Selection / annotation / focus ──
                 {move || {
-                    let r = focused_range(state);
-                    let (label, hint) = match (state.interaction.active_focus().get(), &r) {
+                    let found = move || off::on_screen(state, |kind| range_of(state, kind));
+                    let (kind, r) = found().unzip();
+                    let (label, hint) = match (kind, &r) {
                         (Some(ActiveFocus::TransientSelection), Some((lo, hi))) => (
                             "Selection".to_string(),
                             format!(" ({:.0}\u{2013}{:.0} kHz)", lo / 1000.0, hi / 1000.0),
@@ -394,17 +398,22 @@ pub fn HfrSwitch() -> impl IntoView {
                         ),
                         _ => ("Selection / annotation".to_string(), String::new()),
                     };
-                    let disabled = r.is_none();
+                    let off = r.is_none().then_some(Off::NoBandSelection);
                     let sel_range = r;
                     view! {
                         <button
-                            class=move || layer_opt_class(
+                            class=move || menu_opt_class(
                                 sel_range.is_some_and(|(lo, hi)| band_selected(state, lo, hi)),
-                                disabled,
+                                off,
                             )
-                            disabled=disabled
-                            on:click=move |_| {
-                                if let Some((lo, hi)) = focused_range(state) {
+                            aria-disabled=off::aria(off)
+                            title=move || off::title(state, "", off)
+                            on:click=move |ev| {
+                                if off::refused(state, &ev, || off) {
+                                    return;
+                                }
+                                if let Some((kind, (lo, hi))) = untrack(found) {
+                                    state.interaction.active_focus().set(Some(kind));
                                     apply_band(state, lo, hi);
                                 }
                             }
@@ -416,7 +425,7 @@ pub fn HfrSwitch() -> impl IntoView {
                 <button
                     class=move || {
                         let lo = state.lowest_bat_hz() as f64;
-                        layer_opt_class(band_selected(state, lo, nyquist_for_current(state)), false)
+                        menu_opt_class(band_selected(state, lo, nyquist_for_current(state)), None)
                     }
                     on:click=move |_| {
                         let nyq = nyquist_for_current(state);
@@ -429,7 +438,7 @@ pub fn HfrSwitch() -> impl IntoView {
 
                 // ── Audible ──
                 <button
-                    class=move || layer_opt_class(band_selected(state, 0.0, crate::dsp::ultrasonic::HEARING_LIMIT_HZ), false)
+                    class=move || menu_opt_class(band_selected(state, 0.0, crate::dsp::ultrasonic::HEARING_LIMIT_HZ), None)
                     on:click=move |_| { apply_band(state, 0.0, crate::dsp::ultrasonic::HEARING_LIMIT_HZ); }
                 >"Audible (\u{2264}20 kHz)"</button>
 
@@ -437,7 +446,7 @@ pub fn HfrSwitch() -> impl IntoView {
 
                 // ── None ──
                 <button
-                    class=move || layer_opt_class(!state.viewmode.hfr_enabled().get(), false)
+                    class=move || menu_opt_class(!state.viewmode.hfr_enabled().get(), None)
                     on:click=move |_| { clear_band(state); }
                 >"None"</button>
 
@@ -445,13 +454,14 @@ pub fn HfrSwitch() -> impl IntoView {
                 // Dimmed like other unavailable menu items while the mic is
                 // live (the tutorial ends on pressing Play).
                 <button
-                    class=move || if crate::components::hfr_tour::tour_available(state) {
-                        "layer-panel-opt"
-                    } else {
-                        "layer-panel-opt disabled"
+                    class=move || menu_opt_class(false, off::tutorial(state))
+                    aria-disabled=move || off::aria(off::tutorial(state))
+                    title=move || off::title(state, "", off::tutorial(state))
+                    on:click=move |ev| {
+                        if !off::refused(state, &ev, || off::tutorial(state)) {
+                            crate::components::hfr_tour::start_tour(state);
+                        }
                     }
-                    disabled=move || !crate::components::hfr_tour::tour_available(state)
-                    on:click=move |_| crate::components::hfr_tour::start_tour(state)
                 >{crate::components::hfr_tour::TOUR_NAME}</button>
             </SwitchButton>
     }

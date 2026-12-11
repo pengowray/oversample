@@ -35,6 +35,7 @@ pub mod live_explorer;
 pub mod markdown;
 pub mod native_save;
 pub mod note_line;
+pub mod off;
 pub mod opfs;
 pub mod opfs_audio;
 pub mod overlays;

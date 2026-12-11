@@ -21,6 +21,7 @@ use crate::components::mode_settings::ModeSettingsBody;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::dsp::heterodyne::CombBands;
 use crate::dsp::pitch_shift::PitchFactor;
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, BandpassMode, BandpassRange, FilterQuality, LayerPanel, PlaybackMode,
@@ -539,7 +540,7 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
     // ── Settings popup state ──
     let settings_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::HfrMode));
-    let no_file = move || state.no_recording_open();
+    let off = move || off::no_recording(state);
     let muting =
         Signal::derive(move || state.mic.listening().get() && state.mic.mute_output().get());
 
@@ -557,9 +558,6 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
     };
 
     let select_bucket = move |bucket: ModeBucket, multi: bool| {
-        if no_file() {
-            return;
-        }
         let active = ModeBucket::from_mode(state.playback.mode().get_untracked());
 
         if multi {
@@ -679,9 +677,7 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
             if bucket == ModeBucket::Normal && band_inaudible.get() {
                 s.push_str(" inaudible-warning");
             }
-            if no_file() {
-                s.push_str(" disabled");
-            }
+            s.push_str(off::class(off()));
             s
         });
         let dyn_title = Signal::derive(move || {
@@ -697,8 +693,12 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
         });
         view! {
             <button class=move || class_sig.get()
-                title=move || dyn_title.get()
+                title=move || off::title(state, dyn_title.get(), off())
+                aria-disabled=move || off::aria(off())
                 on:click=move |ev: web_sys::MouseEvent| {
+                    if off::refused(state, &ev, off) {
+                        return;
+                    }
                     let multi = ev.ctrl_key() || ev.meta_key();
                     select_bucket(bucket, multi);
                 }
@@ -727,15 +727,17 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
             } else if bucket_is_selected(bucket) {
                 s.push_str(" multi-selected");
             }
-            if no_file() {
-                s.push_str(" disabled");
-            }
+            s.push_str(off::class(off()));
             s
         });
         view! {
             <button class=move || class_sig.get()
-                title=bucket.title()
+                title=move || off::title(state, bucket.title(), off())
+                aria-disabled=move || off::aria(off())
                 on:click=move |ev: web_sys::MouseEvent| {
+                    if off::refused(state, &ev, off) {
+                        return;
+                    }
                     let multi = ev.ctrl_key() || ev.meta_key();
                     select_bucket(bucket, multi);
                 }

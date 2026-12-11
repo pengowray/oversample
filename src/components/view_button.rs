@@ -6,6 +6,7 @@
 
 use crate::components::freq_range_button::{is_range, range_option_text, FREQ_RANGES};
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
     resonator_bw_to_slider, resonator_slider_to_bw, AppState, ChromaColormap, ChromaRange,
@@ -99,7 +100,6 @@ pub fn MainViewButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::MainView));
-    let no_file = move || state.no_recording_open();
 
     // Helper: handle all side-effects of a view switch synchronously,
     // so the spectrogram render Effect always sees consistent state.
@@ -143,9 +143,6 @@ pub fn MainViewButton() -> impl IntoView {
     // selected button: toggle its settings popup. Mirrors the playback
     // mode radio group's "click again to open settings".
     let select_slot = move |slot: MainView| {
-        if no_file() {
-            return;
-        }
         if slot_selected(slot) {
             toggle_panel(&state, LayerPanel::MainView);
             return;
@@ -171,9 +168,7 @@ pub fn MainViewButton() -> impl IntoView {
                     s.push_str(" open");
                 }
             }
-            if no_file() {
-                s.push_str(" disabled");
-            }
+            s.push_str(off::class(off::no_recording(state)));
             s
         })
     };
@@ -191,18 +186,13 @@ pub fn MainViewButton() -> impl IntoView {
                 let shown = move || if slot == MainView::Spectrogram { spec_kind.get() } else { slot };
                 view! {
                     <button class=move || class_sig.get()
-                        title=move || {
-                            let title = shown().label();
-                            if no_file() {
-                                crate::components::off_reason::with_reason(
-                                    title,
-                                    crate::components::off_reason::NO_RECORDING,
-                                )
-                            } else {
-                                title.to_string()
+                        aria-disabled=move || off::aria(off::no_recording(state))
+                        title=move || off::title(state, shown().label(), off::no_recording(state))
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            if !off::refused(state, &ev, || off::no_recording(state)) {
+                                select_slot(slot);
                             }
                         }
-                        on:click=move |_: web_sys::MouseEvent| select_slot(slot)
                     >
                         <span class="mode-radio-label">{move || shown().short_label()}</span>
                         <span class="mode-radio-corner">{"\u{25E2}"}</span>

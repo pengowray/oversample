@@ -21,3 +21,12 @@ pub fn layer_opt_class(active: bool) -> &'static str {
         "layer-panel-opt"
     }
 }
+
+/// [`layer_opt_class`] for an option that can be off (`crate::off`).
+pub fn menu_opt_class(active: bool, off: Option<crate::off::Off>) -> &'static str {
+    if off.is_some() {
+        "layer-panel-opt disabled"
+    } else {
+        layer_opt_class(active)
+    }
+}

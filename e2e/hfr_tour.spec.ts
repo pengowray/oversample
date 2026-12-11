@@ -164,7 +164,7 @@ test.describe("HFR card and tutorial", () => {
     await openSettings(page);
     const tutorial = page.locator(".setting-button", { hasText: "HFR tutorial" });
     await expect(tutorial).toBeDisabled();
-    await expect(tutorial).toHaveAttribute("title", "Stop listening first");
+    await expect(tutorial).toHaveAttribute("title", "Stop listening first.");
     await closeSettings(page);
 
     await card.getByRole("button", { name: "Turn on HFR" }).click();

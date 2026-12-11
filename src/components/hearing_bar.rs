@@ -26,6 +26,7 @@ use crate::components::mode_button::ModeRadioGroup;
 use crate::components::noise_button::NoiseButton;
 use crate::components::switch_button::SwitchButton;
 use crate::dsp::filters::BandMode;
+use crate::off;
 use crate::state::{
     AppState, BandpassMode, BandpassRange, Bar, FilterQuality, GainMode, LayerPanel, PeakSource,
     PlaybackMode,
@@ -59,15 +60,15 @@ pub fn PeakSourceRow() -> impl IntoView {
                 title="Peak from entire file"
             >"Full"</button>
             <button class=move || {
-                let base = class(PeakSource::Selection);
-                if state.interaction.selection().get().is_none() { format!("{} disabled", base) } else { base.to_string() }
+                format!("{}{}", class(PeakSource::Selection), off::class(off::peak_selection(state)))
             }
-                on:click=move |_| {
-                    if state.interaction.selection().get_untracked().is_some() {
+                aria-disabled=move || off::aria(off::peak_selection(state))
+                on:click=move |ev| {
+                    if !off::refused(state, &ev, || off::peak_selection(state)) {
                         state.gain.peak_source().set(PeakSource::Selection);
                     }
                 }
-                title="Peak from current selection"
+                title=move || off::title(state, "Peak from current selection", off::peak_selection(state))
             >"Sel"</button>
             <button class=move || class(PeakSource::Processed)
                 on:click=move |_| state.gain.peak_source().set(PeakSource::Processed)
@@ -93,7 +94,6 @@ pub(crate) fn GainCombo() -> impl IntoView {
     // When live is active, the slider rebinds and the AGC/AutoPeak modes are
     // ignored — the user wanted a simple slider for monitoring.
     let is_live = move || state.mic.listening().get() || state.mic.recording().get();
-    let no_file = move || !is_live() && state.no_recording_open();
 
     let on = Signal::derive(move || {
         if is_live() {
@@ -139,13 +139,7 @@ pub(crate) fn GainCombo() -> impl IntoView {
         }
     });
 
-    let toggle = Callback::new(move |()| {
-        if is_live() {
-            // Live ignores the gain mode, so there is nothing to turn off.
-            return;
-        }
-        state.toggle_gain();
-    });
+    let toggle = Callback::new(move |()| state.toggle_gain());
     let toggle_menu = Callback::new(move |()| {
         toggle_panel(&state, LayerPanel::Gain);
     });
@@ -158,8 +152,8 @@ pub(crate) fn GainCombo() -> impl IntoView {
             value=value
             is_open=is_open
             toggle_menu=toggle_menu
-            disabled=Signal::derive(no_file)
-            switch_locked=Signal::derive(is_live)
+            off=Signal::derive(move || if is_live() { None } else { off::no_recording(state) })
+            switch_off=Signal::derive(move || off::gain_switch(state))
             width="96px"
             switch_title="Turn playback gain on or off"
             menu_title="Gain settings"
@@ -237,7 +231,6 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
 
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Bandpass));
-    let no_file = move || state.no_recording_open();
 
     let active = Signal::derive(move || state.filter.bandpass_mode().get() != BandpassMode::Off);
 
@@ -373,7 +366,7 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
             value=value
             is_open=is_open
             toggle_menu=toggle_menu
-            disabled=Signal::derive(no_file)
+            off=Signal::derive(move || off::no_recording(state))
             width="96px"
             switch_title="Turn the bandpass filter and EQ on or off"
             menu_title="Bandpass settings"
@@ -528,7 +521,6 @@ pub(crate) fn DenoisedSwitch() -> impl IntoView {
                 on=on
                 toggle=Callback::new(move |()| state.flip_denoise_pair())
                 value=value
-                disabled=Signal::derive(|| false)
                 width="96px"
                 switch_title="Toggle between the original and the denoised copy (D)"
             />
