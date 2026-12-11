@@ -388,16 +388,45 @@ test.describe("Bat book on a desktop", () => {
 
     // 25 steps, 50 ms apart: about 11 times closer, where one call needs
     // more than 48 px. Neither the lane nor the spectrogram's left edge moves
-    // until the zoom has been still for 250 ms.
-    for (let i = 0; i < 25; i++) {
-      await ctrlWheel(page, true);
-      await page.waitForTimeout(50);
-      const now = await laneWidths(page);
+    // until the zoom has been still for 250 ms. The steps run in the page and
+    // are timed there: on a busy computer they can be further apart than that,
+    // and the lane may then change during the zoom.
+    const steps = await page.evaluate(async () => {
+      const canvas = document.querySelector(".main-view .chart-stage > canvas")!;
+      const lane = document.querySelector(".species-lane")!;
+      const steps: { width: number; canvasX: number; ms: number }[] = [];
+      let wheel = performance.now();
+      // The last step only waits.
+      for (let i = 0; i <= 25; i++) {
+        const before = wheel;
+        if (i < 25) {
+          const r = canvas.getBoundingClientRect();
+          wheel = performance.now();
+          canvas.dispatchEvent(
+            new WheelEvent("wheel", {
+              deltaY: -100,
+              ctrlKey: true,
+              bubbles: true,
+              cancelable: true,
+              clientX: r.left + r.width / 2,
+              clientY: r.top + r.height / 2,
+            }),
+          );
+        }
+        await new Promise((done) => setTimeout(done, 50));
+        steps.push({
+          width: lane.getBoundingClientRect().width,
+          canvasX: canvas.getBoundingClientRect().x,
+          ms: Math.max(wheel - before, performance.now() - wheel),
+        });
+      }
+      return steps;
+    });
+    const late = steps.findIndex((s) => s.ms >= 250);
+    for (const [i, now] of steps.slice(0, late < 0 ? undefined : late).entries()) {
       expect(now.width, `step ${i}`).toBe(LANE_MIN);
       expect(now.canvasX, `step ${i}`).toBe(before.canvasX);
     }
-    await page.waitForTimeout(100);
-    expect((await laneWidths(page)).width).toBe(LANE_MIN);
     await expect
       .poll(async () => {
         const w = await laneWidths(page);
