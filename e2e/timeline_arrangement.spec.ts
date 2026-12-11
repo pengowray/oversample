@@ -475,6 +475,11 @@ test.describe("timeline arrangement", () => {
     expect(sel.timeEnd).toBeLessThan(2.1);
     await page.keyboard.press("Escape");
 
+    // Play the whole 3 s: the selection is 0.6 s long, and Play could end before
+    // Solo is pressed again below.
+    await page.locator('button[title="Play start position"]').click();
+    await page.locator(".layer-panel-opt", { hasText: "Play from start" }).click();
+
     // All rows play together; Solo on the middle row plays only bravo.
     const out = process.env.ARRANGE_OUT;
     if (out) await page.screenshot({ path: `${out}/rows-3.png` });
