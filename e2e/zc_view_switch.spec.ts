@@ -65,7 +65,8 @@ test("a WAV opened after a .zc file gets its view back", async ({ page }) => {
 
   await open(page, ZC);
   await expect(page.locator(".file-item", { hasText: "zcjs-demo.zc" })).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => shownView(page)).toBe("Dot plot");
+  // The view changes once the file has loaded.
+  await expect.poll(() => shownView(page), { timeout: 30_000 }).toBe("Dot plot");
 
   // A newly opened WAV after the .zc file gets the earlier view.
   await open(page, { name: "tone2.wav", mimeType: "audio/wav", buffer: toneWav() });

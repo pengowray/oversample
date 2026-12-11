@@ -982,20 +982,24 @@ test.describe("the boxed sample rate in a file row", () => {
       },
       { name: "native.wav", buffer: wav({ rate: 384_000, frames: 38_400, format: "16" }) },
     ]);
-    await selectFile(page, 1);
+    // By name: the list is in the order the files finished loading.
+    const corrected = page.locator(".file-item", { hasText: "corrected.wav" });
+    const native = page.locator(".file-item", { hasText: "native.wav" });
+    await native.click();
+    await expect(native).toHaveClass(/\bactive\b/);
     const hideInfo = page.locator('button[title="Hide info panel"]');
     if (await hideInfo.count()) await hideInfo.click();
     await expect(page.locator(".right-sidebar")).toHaveClass(/collapsed/);
-    const box = page.locator(".file-item").nth(0).locator(`.file-item-info ${MARK}`);
+    const box = corrected.locator(`.file-item-info ${MARK}`);
     await expect(box).toHaveText("384kHz");
     await expect(box).toHaveAttribute(
       "title",
       "Corrected for ×10 time expansion. Sample rate in the file header: 38.4 kHz.",
     );
     // Only the corrected file's rate is a box.
-    await expect(page.locator(".file-item").nth(1).locator(MARK)).toHaveCount(0);
+    await expect(native.locator(MARK)).toHaveCount(0);
     await box.click();
-    await expect(page.locator(".file-item").nth(0)).toHaveClass(/\bactive\b/);
+    await expect(corrected).toHaveClass(/\bactive\b/);
     await expect(page.locator(".right-sidebar")).not.toHaveClass(/collapsed/);
     await expect(page.locator(TE_NOTE)).toBeInViewport();
     await expect(row(page, "Sample rate")).toHaveText("384 kHz");
