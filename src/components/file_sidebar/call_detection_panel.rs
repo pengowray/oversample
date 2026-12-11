@@ -179,7 +179,7 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
 
 /// Stop a search of file `file_id` and drop its results, if there are any.
 /// A later search (the in-built method's) starts again.
-fn drop_search(state: AppState, file_id: u64) {
+pub(crate) fn drop_search(state: AppState, file_id: u64) {
     let of_file =
         |k: &Option<(MeasuredChannels, _)>| k.as_ref().is_some_and(|(c, _)| c.file == file_id);
     let scanned = state.call_detection.scanned().with_untracked(of_file);

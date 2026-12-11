@@ -2687,6 +2687,15 @@ pub mod store_fields {
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
+/// A recording that has stopped, until its entry in the file list has the saved
+/// sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeingSaved {
+    pub file_id: u64,
+    /// In seconds.
+    pub length: Option<f64>,
+}
+
 /// Microphone capture + recording lifecycle (independent listen + record).
 #[derive(Clone, Debug, Store)]
 pub struct MicState {
@@ -2774,6 +2783,21 @@ pub struct MicState {
     pub record_ready_state: RecordReadyState,
     /// Debounce: true from Record press until running/abandoned.
     pub starting_recording: bool,
+    /// How many recordings are being stopped and saved. Goes up before
+    /// `recording` turns off, so that Android's foreground service, which keeps
+    /// the app running in the background, stays on until the file is saved.
+    pub saves: u32,
+    /// The recordings that are being stopped and saved, until their entries in
+    /// the file list have the saved sound.
+    pub being_saved: Vec<BeingSaved>,
+    /// How many presses of Listen or Record are under way: waiting for a save,
+    /// for a permission or for the mic to open. Android's foreground service
+    /// stays on for them too: it can't be started again while the app is in the
+    /// background.
+    pub starts_under_way: u32,
+    /// The recording under way, or else the last one, is "To memory". The Record
+    /// menu is for the next one. Native mics only.
+    pub to_memory: bool,
     /// A recording has been saving for more than a second (the apps only):
     /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
     pub slow_save: bool,
@@ -3573,6 +3597,10 @@ impl AppState {
                 pending_action: None,
                 record_ready_state: RecordReadyState::None,
                 starting_recording: false,
+                saves: 0,
+                being_saved: Vec::new(),
+                starts_under_way: 0,
+                to_memory: false,
                 slow_save: false,
                 start_after_save: false,
                 permission_dialog_shown: false,

@@ -1090,12 +1090,7 @@ pub fn BottomToolbar() -> impl IntoView {
                         if state.mic.recording().get_untracked() {
                             let st = state;
                             wasm_bindgen_futures::spawn_local(async move {
-                                microphone::toggle_record(&st).await; // stops recording
-                                // Listening goes on by itself when Listen was
-                                // on during the recording.
-                                if !st.mic.listening().get_untracked() {
-                                    microphone::toggle_listen(&st).await; // starts listening
-                                }
+                                microphone::stop_recording_and_listen(&st).await;
                             });
                         }
                         state.playback.record_mode().set(RecordMode::ListenOnly);

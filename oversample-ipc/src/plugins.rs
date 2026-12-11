@@ -100,6 +100,13 @@ pub struct UsbDeviceListResult {
     pub devices: Vec<UsbDeviceEntry>,
 }
 
+/// `plugin:media-store|finalizeRecordingEntry` result. `ok`: the recording is
+/// visible in shared storage.
+#[derive(Clone, Debug, Deserialize)]
+pub struct FinalizeRecordingEntryResult {
+    pub ok: bool,
+}
+
 /// `plugin:usb-audio|requestUsbPermission` result. `deviceName` is present on the
 /// already-granted resolve but absent on the async-denied `{granted:false}`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

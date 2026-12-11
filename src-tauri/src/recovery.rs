@@ -16,7 +16,8 @@
 //! RF64 when it stops, without moving the samples. `.part` files from before
 //! that have a 44-byte header and are recovered with sizes capped at 4 GB.
 
-use std::fs::{File, OpenOptions};
+use std::collections::BTreeSet;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -101,6 +102,67 @@ pub struct RecoveryWriter {
     pub wav_file: File,
     pub data_bytes_written: u64,
     pub format: WavWriteFormat,
+    in_use: PartInUse,
+}
+
+/// The `.part` files that this run of the app is writing, saving or recovering.
+static PARTS_IN_USE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Claims a `.part` file until it is dropped. Recovery runs each time the page
+/// loads and takes only files that nothing else has claimed. A lock file beside
+/// the `.part` file claims it in other runs of the app too: the app can be open
+/// twice, and one whose window is closed runs on while it saves.
+struct PartInUse {
+    path: PathBuf,
+    lock: Option<File>,
+}
+
+impl PartInUse {
+    /// `None` when the file is in use.
+    fn claim(path: &Path) -> Option<Self> {
+        let mut parts = PARTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        if parts.contains(path) {
+            return None;
+        }
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path(path))
+            .ok();
+        // Any other error: this system has no file locks (Android, where the app
+        // can't run twice).
+        if let Some(Err(TryLockError::WouldBlock)) = lock.as_ref().map(File::try_lock) {
+            return None;
+        }
+        parts.insert(path.to_path_buf());
+        Some(Self {
+            path: path.to_path_buf(),
+            lock,
+        })
+    }
+}
+
+impl Drop for PartInUse {
+    fn drop(&mut self) {
+        let mut parts = PARTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        if self.lock.take().is_some() {
+            let _ = std::fs::remove_file(lock_path(&self.path));
+        }
+        parts.remove(&self.path);
+    }
+}
+
+/// `<name>.wav.part` → `<name>.wav.lock`
+fn lock_path(part: &Path) -> PathBuf {
+    part.with_extension("lock")
+}
+
+/// A `.part` file that is a complete WAV, ready to be moved or copied. Recovery
+/// leaves it alone until this is dropped.
+pub struct FinishedPart {
+    pub path: PathBuf,
+    _in_use: PartInUse,
 }
 
 /// Container for recovery state that lives on MicState. Cloning bumps the Arc
@@ -237,6 +299,7 @@ pub fn create(
 
     let wav_path = dir.join(format!("{}.part", filename));
     let meta_path = dir.join(format!("{}.meta.json", filename));
+    let in_use = PartInUse::claim(&wav_path).ok_or(std::io::ErrorKind::AlreadyExists)?;
 
     // Write the sidecar first so a crash between header write and samples still
     // leaves us with enough context to attempt recovery.
@@ -265,6 +328,7 @@ pub fn create(
         wav_file,
         data_bytes_written: 0,
         format,
+        in_use,
     })
 }
 
@@ -343,16 +407,16 @@ pub fn drain_buffer_bytes(buf: &mut crate::recording::RecordingBuffer) -> Vec<u8
 }
 
 /// Consume the writer: append any remaining tail bytes + the GUANO chunk,
-/// patch the RIFF + data sizes, sync, and close. Returns the path to the
-/// now-complete `.wav.part` file so the caller can rename / stream it to the
-/// final destination. The sidecar is deleted (we've succeeded), so a failure
+/// patch the RIFF + data sizes, sync, and close. Returns the now-complete
+/// `.wav.part` file so the caller can rename / stream it to the final
+/// destination. The sidecar is deleted (we've succeeded), so a failure
 /// between this returning and the file being renamed would leave an
 /// unrecognizable orphan — callers should do the rename immediately.
 pub fn finalize_in_place_and_take(
     mut writer: RecoveryWriter,
     final_tail_bytes: &[u8],
     guano_text: &str,
-) -> std::io::Result<PathBuf> {
+) -> std::io::Result<FinishedPart> {
     if !final_tail_bytes.is_empty() {
         writer.append_bytes(final_tail_bytes)?;
     }
@@ -377,11 +441,15 @@ pub fn finalize_in_place_and_take(
         wav_path,
         meta_path,
         wav_file,
+        in_use,
         ..
     } = writer;
     drop(wav_file);
     let _ = std::fs::remove_file(&meta_path);
-    Ok(wav_path)
+    Ok(FinishedPart {
+        path: wav_path,
+        _in_use: in_use,
+    })
 }
 
 /// Delete both the partial WAV and the sidecar. Called from the stop path
@@ -479,6 +547,13 @@ pub fn recover_leftover_recordings(
     }
 
     for part_path in parts {
+        let Some(_in_use) = PartInUse::claim(&part_path) else {
+            continue;
+        };
+        // Another run of the app can have moved it since the folder was read.
+        if !part_path.exists() {
+            continue;
+        }
         match recover_one(&part_path, &rec_dir, target_dirs) {
             Ok(Some(r)) => out.push(r),
             Ok(None) => {}
@@ -732,7 +807,9 @@ mod tests {
         let mut w = start(&app_data, "rec.wav", NativeSampleFormat::I24);
         let samples: Vec<i32> = (1..=5).map(|i| i << 16).collect();
         w.append_bytes(&encode_samples_i24(&samples)).unwrap();
-        let path = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\nMake: Test\n").unwrap();
+        let path = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\nMake: Test\n")
+            .unwrap()
+            .path;
 
         let bytes = std::fs::read(&path).unwrap();
         let h = parse_wav_header(&bytes).unwrap();
@@ -893,7 +970,9 @@ mod tests {
         .unwrap();
         w.append_bytes(&encode_samples_f32(&[0.5, -0.5, 0.25, -0.25]))
             .unwrap();
-        let path = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\n").unwrap();
+        let path = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\n")
+            .unwrap()
+            .path;
         let h = parse_wav_header(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(h.channels, 2);
         assert_eq!(h.total_frames, 2);
@@ -949,7 +1028,9 @@ mod tests {
         let app_data = temp_app_data("finished");
         let mut w = start(&app_data, "done.wav", NativeSampleFormat::I16);
         w.append_bytes(&encode_samples_i16(&[1, 2, 3])).unwrap();
-        let part = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\n").unwrap();
+        let part = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\n")
+            .unwrap()
+            .path;
         let before = std::fs::read(&part).unwrap();
 
         let target = app_data.join("Music/Oversample");
@@ -991,7 +1072,9 @@ mod tests {
             .set_len(wavfmt::WRITE_HEADER_LEN as u64 + data_bytes)
             .unwrap();
         w.data_bytes_written = data_bytes;
-        let path = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\n").unwrap();
+        let path = finalize_in_place_and_take(w, &[], "GUANO|Version: 1.0\n")
+            .unwrap()
+            .path;
 
         let file_size = std::fs::metadata(&path).unwrap().len();
         let mut head = Vec::new();
@@ -1009,6 +1092,45 @@ mod tests {
         assert_eq!(h.data_size, data_bytes);
         assert_eq!(h.total_frames, data_bytes / 2);
         assert!(h.details.notes.is_empty(), "{:?}", h.details.notes);
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    /// The other run of the app has its own list of files in use: only the lock
+    /// file is there for both.
+    #[test]
+    fn a_recording_of_another_run_of_the_app_is_left_alone() {
+        let app_data = temp_app_data("other-run");
+        let mut w = start(&app_data, "other.wav", NativeSampleFormat::I16);
+        w.append_bytes(&encode_samples_i16(&[1, 2, 3])).unwrap();
+        let part = w.wav_path.clone();
+        PARTS_IN_USE.lock().unwrap().remove(&part);
+        assert!(recover(&app_data).is_empty(), "the other run records");
+
+        let mut crashed = start(&app_data, "crashed.wav", NativeSampleFormat::I16);
+        crashed
+            .append_bytes(&encode_samples_i16(&[4, 5, 6]))
+            .unwrap();
+        drop(crashed);
+        let recovered = recover(&app_data);
+        assert_eq!(recovered.len(), 1, "only the one that crashed");
+        assert!(recovered[0].filename.contains("crashed"));
+        assert!(part.exists());
+
+        drop(w);
+        assert_eq!(recover(&app_data).len(), 1, "the other run has ended");
+        let left = std::fs::read_dir(recovery_dir(&app_data)).unwrap().count();
+        assert_eq!(left, 0, "no lock files are left");
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    #[test]
+    fn a_recording_does_not_replace_one_in_use_with_its_name() {
+        let app_data = temp_app_data("same-name");
+        let first = start(&app_data, "same.wav", NativeSampleFormat::I16);
+        let (name, format) = ("same.wav", NativeSampleFormat::I16);
+        let meta = build_meta(&args(), name, format, 1000, 1);
+        assert!(create(&app_data, name, format, 1000, 1, &meta).is_err());
+        assert!(first.wav_path.exists() && first.meta_path.exists());
         let _ = std::fs::remove_dir_all(&app_data);
     }
 }

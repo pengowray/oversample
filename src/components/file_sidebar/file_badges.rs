@@ -20,13 +20,25 @@ pub(crate) fn get_xc_field(metadata: &[(String, String)], key: &str) -> Option<S
 /// is the time since Record was pressed, the same as the "Recording (19.8s)"
 /// title. The file's own length comes from the samples kept in memory, and
 /// for a recording written to disk it stayed at 12.1 s however long it ran.
+/// The same is true until the entry has the saved recording, so the stop and
+/// the end of the save draw the length again.
 pub fn shown_duration_secs(state: AppState, f: &LoadedFile, idx: usize) -> f64 {
-    let recording_this = state.mic.recording().get_untracked()
-        && state.mic.live_file_idx().get_untracked() == Some(idx);
-    match state.mic.recording_start_time().get_untracked() {
-        Some(start) if recording_this => ((js_sys::Date::now() - start) / 1000.0).max(0.0),
-        _ => f.audio.duration_secs,
+    let being_saved = state.mic.being_saved().get();
+    if let Some(length) = being_saved
+        .iter()
+        .find(|b| b.file_id == f.id)
+        .and_then(|b| b.length)
+    {
+        return length;
     }
+    if state.mic.live_file_idx().get_untracked() == Some(idx)
+        && state.mic.recording().get_untracked()
+    {
+        if let Some(start) = state.mic.recording_start_time().get_untracked() {
+            return ((js_sys::Date::now() - start) / 1000.0).max(0.0);
+        }
+    }
+    f.audio.duration_secs
 }
 
 /// All data needed to render badges for a single file.

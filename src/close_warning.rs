@@ -16,8 +16,7 @@ use leptos::prelude::*;
 /// audio is on disk and is recovered at the next start.
 fn unsaved(state: AppState) -> (Vec<String>, Option<String>) {
     let live = state.mic.live_file_idx().get();
-    let to_memory =
-        !state.is_tauri || state.playback.record_mode().get() == crate::state::RecordMode::ToMemory;
+    let to_memory = !state.is_tauri || state.mic.to_memory().get();
     state.library.files().with(|files| {
         let names = files
             .iter()

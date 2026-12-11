@@ -1,4 +1,4 @@
-use crate::recording::{self, MicInfo, MicStatus, RecordingResult};
+use crate::recording::{self, MicInfo, MicStatus};
 use crate::recovery;
 use crate::MicMutex;
 use oversample_ipc::mic::DeviceListResult;
@@ -7,7 +7,7 @@ use tauri::Manager;
 
 /// Get the human-readable cpal audio host name for the current platform.
 /// Returns names like "Oboe", "WASAPI", "ASIO", "CoreAudio", "ALSA", "JACK".
-fn cpal_host_name() -> String {
+pub(crate) fn cpal_host_name() -> String {
     let raw = format!("{:?}", cpal::default_host().id());
     // Normalize common host names to match GUANO conventions
     match raw.as_str() {
@@ -21,9 +21,8 @@ fn cpal_host_name() -> String {
 
 /// Copy the finalized `.wav.part` → `shared_fd` (Android MediaStore) using
 /// `std::io::copy`, so even a multi-GB file streams without a big in-memory
-/// blob. On non-Android platforms `shared_fd` should never be set; returns an
-/// explicit error if it is.
-#[cfg(target_os = "android")]
+/// blob. `shared_fd` is set only on Android.
+#[cfg(unix)]
 pub fn stream_finalized_to_shared_fd(
     finalized_path: &std::path::Path,
     fd: i32,
@@ -36,7 +35,7 @@ pub fn stream_finalized_to_shared_fd(
     Ok(())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(unix))]
 pub fn stream_finalized_to_shared_fd(
     _finalized_path: &std::path::Path,
     _fd: i32,
@@ -200,242 +199,41 @@ pub fn mic_start_recording(
     Ok(())
 }
 
-#[tauri::command]
-pub fn mic_stop_recording(
-    app: tauri::AppHandle,
-    state: tauri::State<MicMutex>,
-    loc_latitude: Option<f64>,
-    loc_longitude: Option<f64>,
-    loc_elevation: Option<f64>,
-    loc_accuracy: Option<f64>,
-    device_make: Option<String>,
-    device_model: Option<String>,
-    app_version: Option<String>,
-    skip_native_save: Option<bool>,
-) -> Result<RecordingResult, String> {
-    let mic = state.lock().map_err(|e| e.to_string())?;
-    let m = mic.as_ref().ok_or("Microphone not open")?;
-    m.is_recording.store(false, Ordering::Relaxed);
-
-    // Snapshot totals before we drain the tail — we want the sample count as
-    // captured, not the remainder-in-memory count.
-    let (num_samples, sample_rate, shared_fd, preroll_seeded, write_format, to_memory) = {
-        let mut buf = m.buffer.lock().unwrap();
-        buf.warn_if_write_format_dropped_bits("mic_stop_recording");
-        (
-            buf.total_samples,
-            buf.sample_rate,
-            buf.shared_fd.take(),
-            buf.preroll_seeded,
-            buf.write_format,
-            buf.to_memory,
-        )
-    };
-    // RAII-own the shared-storage fd so every early return below (no-samples,
-    // skip-save, finalize error) closes it instead of leaking it.
-    let mut shared_fd = recording::SharedFdGuard::new(shared_fd);
-    // Recordings streamed to disk and kept in memory use this format.
-    let bits_per_sample = write_format.bits_per_sample();
-    let is_float = write_format.is_float();
-    let channels = m.channels;
-    let duration_secs = num_samples as f64 / sample_rate as f64;
-    let skip_save = skip_native_save.unwrap_or(false);
-
-    // Take the recovery writer out. Done INSIDE the writer lock to race-safely
-    // handle the emitter — while we hold the lock the emitter can't flush.
-    let recovery_writer = m.recovery.writer.lock().ok().and_then(|mut g| g.take());
-    let plan = recording::stop_plan(recovery_writer.is_some(), to_memory);
-
-    if num_samples == 0 {
-        if let Some(writer) = recovery_writer {
-            recovery::cleanup(writer);
-        }
-        return Err("No samples recorded".into());
-    }
-
-    // Pre-roll capture will re-encode the WAV on the WASM side, so whatever
-    // we've streamed to the partial file is redundant — throw it away.
-    if skip_save {
-        if let Some(writer) = recovery_writer {
-            recovery::cleanup(writer);
-        }
-        return Ok(RecordingResult {
-            filename: String::new(),
-            saved_path: String::new(),
-            sample_rate,
-            bits_per_sample,
-            is_float,
-            duration_secs,
-            num_samples,
-            channels,
-            has_memory_samples: false,
-            file_size_bytes: 0,
-            mic: None,
-            preroll_frames: preroll_seeded,
-        });
-    }
-
-    // The GUANO fields for any of the paths below.
-    let now = chrono::Local::now();
-    // Named for when the recording began, the time its GUANO timestamp gives
-    // and the name the app shows while recording.
-    let mut filename_ts =
-        recording::recording_file_name(&recording::recording_start(&now, sample_rate, num_samples));
-    let location = match (loc_latitude, loc_longitude) {
-        (Some(lat), Some(lon)) => Some(recording::RecordingLocation {
-            latitude: lat,
-            longitude: lon,
-            elevation: loc_elevation,
-            accuracy: loc_accuracy,
-        }),
-        _ => None,
-    };
-    let is_mobile = cfg!(target_os = "android");
-    let (connection_type, mic_name, mic_make) =
-        recording::guano_mic_fields(m.source.as_ref(), cpal_host_name());
-    let guano_params = recording::TauriGuanoParams {
-        connection_type,
-        location,
-        device_make,
-        device_model,
-        mic_name,
-        mic_make,
-        app_version: app_version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
-        is_mobile,
-        preroll_secs: (preroll_seeded > 0 && sample_rate > 0)
-            .then(|| preroll_seeded as f64 / sample_rate as f64),
-    };
-    let mic_fields = recording::guano_mic(&guano_params);
-
-    if plan == recording::StopPlan::KeepInMemory {
-        // "To memory": nothing is written. Any shared-storage fd is closed
-        // unwritten when `shared_fd` drops (the frontend asks for none).
-        let samples = recording::memory_samples(&m.buffer.lock().unwrap());
-        drop(mic);
-        let has_memory_samples = !samples.is_empty();
-        *app.state::<crate::RecordedMemoryMutex>()
-            .inner()
-            .lock()
-            .unwrap() = samples;
-        return Ok(RecordingResult {
-            filename: String::new(),
-            saved_path: String::new(),
-            sample_rate,
-            bits_per_sample,
-            is_float,
-            duration_secs,
-            num_samples,
-            channels,
-            has_memory_samples,
-            file_size_bytes: 0,
-            mic: Some(mic_fields),
-            preroll_frames: preroll_seeded,
-        });
-    }
-
-    let guano =
-        recording::build_tauri_guano(sample_rate, num_samples, &filename_ts, &now, &guano_params);
-    let guano_text = guano.to_text();
-
-    let streaming_mode = plan == recording::StopPlan::FinishStreamedFile;
-    let (saved_path, file_size_bytes, has_memory_samples) = if streaming_mode {
-        // Streaming-to-disk: the partial file already contains every sample
-        // that was flushed. Take whatever's still in the tail buffer, append
-        // it + the GUANO chunk, patch the header, then move the finished file
-        // to the destination. No big in-memory blob involved.
-        let writer = recovery_writer.expect("streaming_mode implies writer");
-        let final_bytes = {
-            let mut buf = m.buffer.lock().unwrap();
-            recovery::drain_buffer_bytes(&mut buf)
-        };
-        // Everything below operates on the owned writer / paths, not the mic
-        // state. Release the MicMutex before the (potentially large) in-place
-        // finalize + shared-storage copy so it can't block mic_get_status or a
-        // concurrent mic command for the duration of the copy.
-        drop(mic);
-        let finalized_path =
-            recovery::finalize_in_place_and_take(writer, &final_bytes, &guano_text)
-                .map_err(|e| format!("recovery finalize failed: {}", e))?;
-
-        let final_size = finalized_path.metadata().map(|m| m.len()).unwrap_or(0);
-
-        let saved_path = if let Some(fd) = shared_fd.take() {
-            // Copy internal → shared fd (streaming, no big RAM blob), then
-            // drop the internal copy. On Android this writes to the MediaStore
-            // URI the frontend reserved at record start.
-            stream_finalized_to_shared_fd(&finalized_path, fd)?;
-            let _ = std::fs::remove_file(&finalized_path);
-            "shared://recording".to_string()
-        } else {
-            // Move .wav.part → <save folder>/<name>.wav (crate::save_folder).
-            let dirs = crate::save_folder::dirs(&app)?;
-            let target = crate::save_folder::place_in(&dirs, &finalized_path, &filename_ts)?;
-            filename_ts = crate::save_folder::file_name_of(&target, filename_ts);
-            target.to_string_lossy().to_string()
-        };
-        (saved_path, final_size as usize, false)
-    } else {
-        // A "To file" recording that could not stream to disk: encode the WAV
-        // from the samples in memory. The samples are also stashed for the
-        // WASM finalizer to fetch as raw f32 bytes via
-        // `mic_take_recorded_samples` (instead of a giant inline JSON array).
-        let buf = m.buffer.lock().unwrap();
-        let samples_f32 = recording::get_samples_f32(&buf);
-        let mut wav_data = recording::encode_native_wav(&buf)?;
-        drop(buf);
-        // All mic-state reads are done; release the MicMutex before the GUANO
-        // append + (possibly large) shared-storage write, mirroring the
-        // streaming branch above so mic_get_status / other mic commands don't
-        // block for the write's duration.
-        drop(mic);
-        oversample_core::audio::guano::append_guano_chunk(&mut wav_data, &guano_text);
-        let file_size_bytes = wav_data.len();
-
-        let path = if let Some(fd) = shared_fd.take() {
-            recording::write_wav_to_fd(fd, &wav_data)?;
-            "shared://recording".to_string()
-        } else {
-            let dirs = crate::save_folder::app_data_dirs(&app)?;
-            let full_path = crate::save_folder::write_in(&dirs, &filename_ts, &wav_data)?;
-            filename_ts = crate::save_folder::file_name_of(&full_path, filename_ts);
-            full_path.to_string_lossy().to_string()
-        };
-        // Stash the captured samples for the WASM finalizer to pull as raw bytes.
-        let has_mem = !samples_f32.is_empty();
-        *app.state::<crate::RecordedMemoryMutex>()
-            .inner()
-            .lock()
-            .unwrap() = samples_f32;
-        (path, file_size_bytes, has_mem)
-    };
-
-    Ok(RecordingResult {
-        filename: filename_ts,
-        saved_path,
-        sample_rate,
-        bits_per_sample,
-        is_float,
-        duration_secs,
-        num_samples,
-        channels,
-        has_memory_samples,
-        file_size_bytes,
-        mic: Some(mic_fields),
-        preroll_frames: preroll_seeded,
-    })
-}
-
 /// Scan the crash-recovery directory and finalize any leftover `.wav.part`
 /// files. Call once on app startup. Returns the list of recovered recordings;
 /// files have already been moved into the save folder (`save_folder`).
+///
+/// Waits for a recording that is being saved: the page has then been reloaded
+/// during the save, and nothing finishes the recording's shared-storage entry.
 #[tauri::command]
-pub fn mic_recover_recordings(app: tauri::AppHandle) -> Vec<recovery::RecoveredRecording> {
+pub async fn mic_recover_recordings(
+    app: tauri::AppHandle,
+    saves: tauri::State<'_, crate::cmd_stop::Saves>,
+    kept: tauri::State<'_, crate::cmd_stop::KeptParts>,
+) -> Result<Vec<recovery::RecoveredRecording>, String> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let (saves, kept) = (saves.inner().clone(), kept.inner().clone());
+    let page = kept.new_page();
+    tauri::async_runtime::spawn_blocking(move || {
+        saves.wait(crate::cmd_stop::SAVE_LIMIT);
+        let _turn = ONE_AT_A_TIME.lock();
+        // Reloaded again: the list is for the page that is open now.
+        if kept.page() != page {
+            return Vec::new();
+        }
+        recover_recordings(&app)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn recover_recordings(app: &tauri::AppHandle) -> Vec<recovery::RecoveredRecording> {
     let app_data = match app.path().app_data_dir() {
         Ok(p) => p,
         Err(_) => return Vec::new(),
     };
-    let dirs = crate::save_folder::dirs(&app)
-        .unwrap_or_else(|_| vec![recovery::recordings_dir(&app_data)]);
+    let dirs =
+        crate::save_folder::dirs(app).unwrap_or_else(|_| vec![recovery::recordings_dir(&app_data)]);
     recovery::recover_leftover_recordings(&app_data, &dirs)
 }
 
@@ -495,11 +293,10 @@ pub fn mic_pull_audio(
     tauri::ipc::Response::new(bytes)
 }
 
-/// Take the to-memory recording samples stashed by `mic_stop_recording` /
-/// `usb_stop_recording`, returned as raw little-endian f32 bytes (an
+/// Take the to-memory recording samples stashed by `stop_recording`, returned as raw little-endian f32 bytes (an
 /// ArrayBuffer to the frontend) and clearing the stash. Empty when no
 /// to-memory recording is awaiting pickup.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mic_take_recorded_samples(
     recorded: tauri::State<crate::RecordedMemoryMutex>,
 ) -> tauri::ipc::Response {

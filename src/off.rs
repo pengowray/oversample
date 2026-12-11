@@ -37,6 +37,9 @@ pub enum Off {
     Listening {
         muted: bool,
     },
+    /// Play: the open recording has stopped and is being saved. Until then its
+    /// entry has only the last seconds of a recording made to a file.
+    BeingSaved,
     /// The Mic menu is set to None.
     MicOff,
     /// The Record menu is set to "Listen only".
@@ -136,6 +139,7 @@ impl Off {
             Off::Listening { .. } => {
                 "Can't play while \"Listen\" is on. Press L to turn it off.".into()
             }
+            Off::BeingSaved => "This recording is still being saved.".into(),
             Off::MicOff => {
                 format!("The mic is off. {press} the mic button (\"Off\") to choose a mic.")
             }
@@ -350,9 +354,26 @@ pub fn start_playback(state: AppState) -> Option<Off> {
         Some(Off::Listening {
             muted: state.mic.mute_output().get(),
         })
+    } else if being_saved(state) {
+        Some(Off::BeingSaved)
     } else {
         None
     }
+}
+
+/// The open recording has stopped, and its entry does not have the saved sound
+/// yet.
+fn being_saved(state: AppState) -> bool {
+    let being_saved = state.mic.being_saved().get();
+    if being_saved.is_empty() || state.timeline.active().get().is_some() {
+        return false;
+    }
+    let open = state
+        .library
+        .current_index()
+        .get()
+        .and_then(|idx| state.file_id_at(idx));
+    being_saved.iter().any(|b| Some(b.file_id) == open)
 }
 
 /// A play button. `playing`: the button's own sound plays, and a press stops
@@ -640,6 +661,7 @@ mod tests {
         match Off::NoRecording {
             Off::NoRecording
             | Off::Listening { .. }
+            | Off::BeingSaved
             | Off::MicOff
             | Off::ListenOnly
             | Off::XformView(_)
@@ -687,6 +709,7 @@ mod tests {
             Off::NoRecording,
             Off::Listening { muted: false },
             Off::Listening { muted: true },
+            Off::BeingSaved,
             Off::MicOff,
             Off::ListenOnly,
             Off::XformView(MainView::Spectrogram),

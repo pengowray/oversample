@@ -190,6 +190,28 @@ pub fn App() -> impl IntoView {
     if state.is_tauri {
         wasm_bindgen_futures::spawn_local(async move {
             use crate::tauri_bridge::tauri_invoke_typed_no_args;
+            // Android-only: sweep stale IS_PENDING=1 MediaStore rows left over
+            // from a crashed recording. The plugin call is a no-op on
+            // non-Android and on pre-Q; a failed invoke (e.g. plugin missing
+            // on desktop) is dropped silently. First, because the recovery
+            // below waits for a recording that is being saved (after a reload),
+            // and a sweep then could take the row of a new recording. The row
+            // of the one being saved can go: nothing finishes it any more, and
+            // recovery has the recording's own file.
+            if let Ok(result) =
+                tauri_invoke_typed_no_args::<oversample_ipc::plugins::CleanupResult>(
+                    "plugin:media-store|cleanupPendingEntries",
+                )
+                .await
+            {
+                if result.deleted > 0 {
+                    log::info!(
+                        "Cleaned up {} orphaned MediaStore pending entries",
+                        result.deleted
+                    );
+                }
+            }
+
             let Ok(recordings) = tauri_invoke_typed_no_args::<
                 Vec<oversample_ipc::mic::RecoveredRecording>,
             >("mic_recover_recordings")
@@ -213,26 +235,6 @@ pub fn App() -> impl IntoView {
                     if count == 1 { "" } else { "s" },
                     first_path,
                 ));
-            }
-
-            // Android-only: also sweep stale IS_PENDING=1 MediaStore rows left
-            // over from a crashed recording. The plugin call is a no-op on
-            // non-Android and on pre-Q; a failed invoke (e.g. plugin missing
-            // on desktop) is dropped silently. Quick call regardless of
-            // whether any .wav.part files were found — the MediaStore row can
-            // outlive the internal partial file.
-            if let Ok(result) =
-                tauri_invoke_typed_no_args::<oversample_ipc::plugins::CleanupResult>(
-                    "plugin:media-store|cleanupPendingEntries",
-                )
-                .await
-            {
-                if result.deleted > 0 {
-                    log::info!(
-                        "Cleaned up {} orphaned MediaStore pending entries",
-                        result.deleted
-                    );
-                }
             }
         });
     }
@@ -457,16 +459,15 @@ pub fn App() -> impl IntoView {
     }
 
     // Guarantee the Android foreground-audio notification can't outlive capture:
-    // stop it whenever neither listening nor recording is active, no matter which
-    // path cleared the state (normal stop, a mic-stream error, a USB disconnect…).
+    // stop it whenever it is no longer needed, no matter which path cleared the
+    // state (normal stop, a mic-stream error, a USB disconnect…).
     // Starting it stays tied to the user gesture in microphone::do_start_* (Android
     // 14+ forbids starting a mic foreground service from the background), so this
     // effect only ever STOPS. The start paths set the new flag before clearing the
     // old, so a listen<->record transition never momentarily reads "both off".
     if state.is_tauri {
         Effect::new(move |_| {
-            let active = state.mic.listening().get() || state.mic.recording().get();
-            if !active {
+            if !crate::audio::microphone::foreground_service_needed(&state) {
                 wasm_bindgen_futures::spawn_local(async move {
                     crate::audio::microphone::stop_foreground_service(&state).await;
                 });
@@ -1224,7 +1225,11 @@ pub fn App() -> impl IntoView {
                 });
             } else if ev.key() == " " {
                 ev.prevent_default();
-                playback::toggle_play(&state_kb);
+                let st = state_kb;
+                let rule = || off::play(st, st.playback.is_playing().get());
+                if !off::key_refused(st, ".play-main-btn", rule) {
+                    playback::toggle_play(&st);
+                }
             }
             if (ev.key() == "l" || ev.key() == "L")
                 && !ev.ctrl_key()

@@ -10,6 +10,7 @@ mod cmd_models;
 mod cmd_noise_presets;
 mod cmd_recording_folder;
 mod cmd_save;
+mod cmd_stop;
 mod cmd_usb;
 #[cfg(desktop)]
 mod google_auth;
@@ -32,9 +33,9 @@ use usb_audio::UsbStreamState;
 
 pub(crate) type MicMutex = Mutex<Option<MicState>>;
 pub(crate) type UsbStreamMutex = Mutex<Option<UsbStreamState>>;
-/// To-memory recording samples stashed by `mic_stop_recording` /
-/// `usb_stop_recording` for the frontend to fetch as raw bytes via
-/// `mic_take_recorded_samples` (rather than an inline JSON array).
+/// To-memory recording samples stashed by `stop_recording` for the frontend to
+/// fetch as raw bytes via `mic_take_recorded_samples` (rather than an inline JSON
+/// array).
 pub(crate) type RecordedMemoryMutex = Mutex<Vec<f32>>;
 
 /// Maximizes the main window when it is larger than the screen's work area
@@ -68,6 +69,8 @@ pub fn run() {
         .manage(cmd_save::SaveFiles::default())
         .manage(cmd_denoise::CopyDirs::default())
         .manage(close_warning::CloseWarning::default())
+        .manage(cmd_stop::Saves::default())
+        .manage(cmd_stop::KeptParts::default())
         // Desktop: ask before the window closes while a recording is not
         // saved (close_warning.rs).
         .on_window_event(|_window, _event| {
@@ -106,7 +109,8 @@ pub fn run() {
             cmd_mic::mic_open,
             cmd_mic::mic_close,
             cmd_mic::mic_start_recording,
-            cmd_mic::mic_stop_recording,
+            cmd_stop::stop_recording,
+            cmd_stop::shared_copy_is_visible,
             cmd_mic::mic_set_listening,
             cmd_mic::mic_pull_audio,
             cmd_mic::mic_take_recorded_samples,
@@ -138,7 +142,6 @@ pub fn run() {
             cmd_usb::usb_start_stream,
             cmd_usb::usb_stop_stream,
             cmd_usb::usb_start_recording,
-            cmd_usb::usb_stop_recording,
             cmd_usb::usb_stream_status,
             cmd_noise_presets::save_noise_preset,
             cmd_noise_presets::load_noise_preset,
@@ -173,8 +176,16 @@ pub fn run() {
             close_warning::set_unsaved_recordings,
             device_info,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            // The window has closed. A recording that is being saved gets its file
+            // first, or else it would be there only after the next start.
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                _app.state::<cmd_stop::Saves>().wait(cmd_stop::SAVE_LIMIT);
+            }
+        });
 }
 
 /// Native device / OS info for the benchmark report (cross-platform, std-only —

@@ -34,7 +34,7 @@ pub struct UsbStreamState {
     pub device_name: String,
     pub uac_version: u32, // 1 or 2, from USB Audio Class descriptor
     /// Crash-recovery writer. Active between `usb_start_recording` and
-    /// `usb_stop_recording`; shared with the emitter thread for streaming
+    /// `stop_recording`; shared with the emitter thread for streaming
     /// flushes.
     pub recovery: crate::recovery::RecoveryHandle,
 }
@@ -73,9 +73,26 @@ pub fn usb_sample_format(sample_bytes: u32, is_float: bool) -> NativeSampleForma
     }
 }
 
-/// All recorded samples as f32, interleaved L/R when the stream is stereo.
-pub fn get_usb_samples_f32(state: &UsbStreamState) -> Vec<f32> {
-    crate::recording::get_samples_f32(&state.buffer.lock().unwrap())
+/// The GUANO mic fields for a recording from this stream: interface, name and
+/// make.
+pub fn guano_mic_fields(
+    state: &UsbStreamState,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let name = state.device_name.to_lowercase();
+    let interface = if name.contains("echo meter") || name.contains("emt2") {
+        "USB (EMT2)"
+    } else {
+        match state.uac_version {
+            2 => "USB (UAC2)",
+            1 => "USB (UAC1)",
+            _ => "USB (UAC)",
+        }
+    };
+    (
+        Some(interface.to_string()),
+        Some(state.device_name.clone()),
+        None,
+    )
 }
 
 pub fn get_usb_status(state: &UsbStreamState) -> UsbStreamStatus {
@@ -86,11 +103,6 @@ pub fn get_usb_status(state: &UsbStreamState) -> UsbStreamStatus {
         samples_recorded: buf.total_samples,
         sample_rate: state.sample_rate,
     }
-}
-
-/// The recording as a WAV file in the stream's own format.
-pub fn encode_usb_wav(state: &UsbStreamState) -> Result<Vec<u8>, String> {
-    crate::recording::encode_native_wav(&state.buffer.lock().unwrap())
 }
 
 /// The mean of one frame's samples, for a mono mix.

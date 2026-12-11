@@ -5,7 +5,7 @@
 //! `MicBackend` methods in `mic_backend`. Finalization is handled by
 //! `live_recording`.
 
-use crate::audio::live_recording::FinalizeParams;
+use crate::audio::live_recording::{BeingSavedMark, FinalizeParams};
 use crate::audio::mic_backend::{self, StopResult};
 use crate::state::store_fields::*;
 use crate::state::{
@@ -323,26 +323,17 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
                     .map(|i| i.connection_type == "USB")
                     .unwrap_or(false);
 
-            if state.mic.recording().get_untracked() {
-                // A mid-recording unplug can't continue — stop (and finalize) it.
-                // Listening, when it is on too, ends with it: its mic is gone.
-                if was_active_usb {
-                    stopped(state).await;
-                } else {
-                    toggle_record(state).await;
-                }
-                state.show_info_toast("USB mic disconnected — recording stopped");
-            } else {
-                // Tear down a live-listen stream that's reading from the gone device.
-                if was_active_usb && state.mic.listening().get_untracked() {
-                    stop_all(state);
-                }
-                state.show_info_toast("USB mic disconnected");
-            }
+            // A mid-recording unplug can't continue — stop (and finalize) it.
+            // Listening, when it is on too, ends with it: its mic is gone.
+            let was_recording = state.mic.recording().get_untracked();
+            let closing = (was_active_usb
+                && (was_recording || state.mic.listening().get_untracked()))
+            .then(|| stopped(state));
 
             // Clear the shown/selected mic so the button (mic_value reads
             // device_info) stops displaying the gone device and the user is
-            // re-prompted to pick one.
+            // re-prompted to pick one. Before the wait: another mic can be picked
+            // while the recording is saved.
             if was_active_usb {
                 state.mic.backend().set(None);
                 state.mic.selected_device().set(None);
@@ -352,6 +343,17 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             state.mic.new_device_available().set(false);
             state.mic.usb_connected().set(false);
             crate::audio::mic_backend::forget_usb_device_info(state);
+
+            if let Some(closing) = closing {
+                closing.await;
+            } else if was_recording {
+                toggle_record(state).await;
+            }
+            state.show_info_toast(if was_recording {
+                "USB mic disconnected — recording stopped"
+            } else {
+                "USB mic disconnected"
+            });
             query_mic_info(state).await;
         }
         other => {
@@ -407,9 +409,21 @@ async fn check_capture_notification(state: &AppState) {
     }
 }
 
-/// Stop the Android foreground audio service. No-op off mobile Tauri.
+/// Android's foreground audio service, which keeps the app running in the
+/// background, is needed: for listening, for a recording, until that is saved, and
+/// for a Listen or Record that is under way.
+pub(crate) fn foreground_service_needed(state: &AppState) -> bool {
+    let mic = state.mic;
+    mic.listening().get()
+        || mic.recording().get()
+        || mic.saves().get() > 0
+        || mic.starts_under_way().get() > 0
+}
+
+/// Stop the Android foreground audio service, unless it is still needed. No-op off
+/// mobile Tauri.
 pub(crate) async fn stop_foreground_service(state: &AppState) {
-    if !state.is_mobile_app() {
+    if !state.is_mobile_app() || untrack(|| foreground_service_needed(state)) {
         return;
     }
     state.dialogs.notif_hidden_notice().set(false);
@@ -673,6 +687,7 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
 
 /// Start recording with the given backend (mic already open).
 async fn do_start_recording(state: &AppState, backend: MicBackend) {
+    let _under_way = StartUnderWay::new(state);
     warn_if_te_for_live(state);
     let stops = mic_backend::stop_count();
 
@@ -838,10 +853,10 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         }
         Err(e) => {
             log::error!("start_recording failed: {}", e);
-            state
-                .status
-                .message()
-                .set(Some(format!("Failed to start recording: {}", e)));
+            state.status.message().set(Some(format!(
+                "Failed to start recording: {}",
+                crate::tauri_bridge::command_error_message(&e)
+            )));
             // A shared-storage (Android MediaStore) entry + fd may have been
             // reserved before start failed; delete the orphaned pending row so
             // it doesn't linger as a 0-byte file. (The detached fd itself can
@@ -897,25 +912,58 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
 
 /// Stop `backend`'s recording and put it in its own entry in the file list,
 /// whatever live entry there is by then. The caller holds a [`mic_backend::Turn`].
-/// `bytes`: from [`recording_off`].
-async fn stop_and_save(state: &AppState, backend: MicBackend, bytes: f64) {
-    let save = mic_backend::begin_save(state);
-    let stopped = StoppedRecording::take(state);
-    if matches!(backend, MicBackend::Cpal | MicBackend::RawUsb) {
-        save.say_if_big(bytes).await;
-    }
+/// `stopping`: from [`recording_off`].
+async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stopping) {
+    let _save = mic_backend::begin_save(state);
+    let stopped = StoppedRecording::take(state, stopping.being_saved.take());
     let result = backend.stop_recording(state).await;
     handle_stop_result(result, stopped, state);
 }
 
-/// Turns the recording off in the app's state. Returns the size of its file, in
-/// bytes.
-fn recording_off(state: &AppState) -> f64 {
-    let bytes = mic_backend::recorded_bytes(state);
+/// Counts a recording in `MicState::saves` until it is dropped.
+struct Stopping {
+    state: AppState,
+    being_saved: Option<BeingSavedMark>,
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let saves = self.state.mic.saves();
+        saves.update(|n| *n = n.saturating_sub(1));
+    }
+}
+
+/// Counts a press of Listen or Record in `MicState::starts_under_way` until it is
+/// dropped.
+struct StartUnderWay(AppState);
+
+impl StartUnderWay {
+    fn new(state: &AppState) -> Self {
+        state.mic.starts_under_way().update(|n| *n += 1);
+        Self(*state)
+    }
+}
+
+impl Drop for StartUnderWay {
+    fn drop(&mut self) {
+        let starts = self.0.mic.starts_under_way();
+        starts.update(|n| *n = n.saturating_sub(1));
+    }
+}
+
+/// Turns the recording off in the app's state, and counts it as being saved.
+fn recording_off(state: &AppState) -> Stopping {
+    let start = state.mic.recording_start_time().get_untracked();
+    let length = start.map(|start| ((js_sys::Date::now() - start) / 1000.0).max(0.0));
+    let being_saved = BeingSavedMark::new(state, length);
+    state.mic.saves().update(|n| *n += 1);
     state.mic.recording().set(false);
     state.mic.recording_start_time().set(None);
     state.mic.samples_recorded().set(0);
-    bytes
+    Stopping {
+        state: *state,
+        being_saved,
+    }
 }
 
 /// Dispatch a StopResult into finalize_recording or cleanup.
@@ -954,10 +1002,10 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
         }
         StopResult::Error(e) => {
             log::error!("stop_recording failed: {}", e);
-            state
-                .status
-                .message()
-                .set(Some(format!("Recording failed: {}", e)));
+            state.status.message().set(Some(format!(
+                "Recording failed: {}",
+                crate::tauri_bridge::command_error_message(&e)
+            )));
             cleanup_failed_recording(state, stopped);
         }
     }
@@ -967,12 +1015,12 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
 async fn do_stop_recording(state: &AppState, backend: MicBackend) {
     let stops = mic_backend::stop_count();
     let was_listening = state.mic.listening().get_untracked();
-    let bytes = recording_off(state);
+    let stopping = recording_off(state);
 
     // Until this returns: Listen or Record pressed while the recording is saved
     // waits, so that the recording goes to its own file in the list.
     let _turn = mic_backend::queue_turn(state).await;
-    stop_and_save(state, backend, bytes).await;
+    stop_and_save(state, backend, stopping).await;
 
     if mic_backend::stop_count() != stops {
         // `stopped` closes the mic.
@@ -1062,10 +1110,7 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
     convert_listen_to_armed(state);
     backend.clear_buffer();
     backend.set_listening(state, false).await;
-    // Tear down the foreground service unless a recording is still running.
-    if !state.mic.recording().get_untracked() {
-        stop_foreground_service(state).await;
-    }
+    stop_foreground_service(state).await;
     // Intentionally not calling backend.maybe_close — keep the mic warm
     // for the armed doc.
 }
@@ -1131,6 +1176,7 @@ pub async fn toggle_listen(state: &AppState) {
     }
 
     // Acquire mic (unified flow)
+    let _under_way = StartUnderWay::new(state);
     let mic_backend = match acquire_mic(state, MicPendingAction::Listen).await {
         Some(b) => b,
         None => {
@@ -1334,6 +1380,7 @@ pub async fn toggle_record(state: &AppState) {
     }
 
     // Acquire mic (unified flow)
+    let _under_way = StartUnderWay::new(state);
     let mic_backend = match acquire_mic(state, MicPendingAction::Record).await {
         Some(b) => b,
         None => {
@@ -1374,6 +1421,19 @@ pub async fn toggle_record(state: &AppState) {
             .record_ready_state()
             .set(crate::state::RecordReadyState::AwaitingConfirmation);
         gate.disarm(); // dialog confirm/cancel now owns the gate
+    }
+}
+
+/// Record menu, "Listen only" during a recording: ends the recording and goes on
+/// listening.
+pub async fn stop_recording_and_listen(state: &AppState) {
+    let _under_way = StartUnderWay::new(state);
+    let stops = mic_backend::stop_count();
+    toggle_record(state).await;
+    // Listening goes on by itself when Listen was on during the recording. The mic
+    // can have been stopped while the recording was saved.
+    if !state.mic.listening().get_untracked() && mic_backend::stop_count() == stops {
+        toggle_listen(state).await;
     }
 }
 
@@ -1512,11 +1572,11 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
         let open = MicBackend::open_now();
         let was_recording = state.mic.recording().get_untracked();
         if was_recording {
-            let bytes = recording_off(&state);
+            let stopping = recording_off(&state);
             if let Some(b) = open {
-                stop_and_save(&state, b, bytes).await;
+                stop_and_save(&state, b, stopping).await;
             } else {
-                cleanup_failed_recording(&state, StoppedRecording::take(&state));
+                cleanup_failed_recording(&state, StoppedRecording::take(&state, None));
             }
         }
         if was_listening || state.mic.listening().get_untracked() {

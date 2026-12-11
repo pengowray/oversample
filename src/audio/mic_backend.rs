@@ -22,6 +22,7 @@ use oversample_core::audio::channel_labels::{
 };
 use oversample_core::audio::live_schedule::{plan_live_schedule, DEFAULT_MAX_LOOKAHEAD_SECS};
 use oversample_core::audio::stereo::{interleave_stereo, mix_stereo, split_stereo};
+use oversample_ipc::mic::RecordingSource;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -113,9 +114,12 @@ fn build_start_recording_args(
     }
 }
 
-/// Build IPC args for mic_stop_recording / usb_stop_recording,
-/// including optional GPS location and device model fields from state.
-fn build_stop_recording_args(state: &AppState) -> oversample_ipc::mic::StopRecordingArgs {
+/// Build the `args` of `stop_recording`, including optional GPS location and
+/// device model fields from state.
+fn build_stop_recording_args(
+    state: &AppState,
+    source: RecordingSource,
+) -> oversample_ipc::mic::StopRecordingArgs {
     let (loc_latitude, loc_longitude, loc_elevation, loc_accuracy) =
         match state.recording_meta.location().get_untracked() {
             Some(loc) => (
@@ -135,7 +139,13 @@ fn build_stop_recording_args(state: &AppState) -> oversample_ipc::mic::StopRecor
     } else {
         (None, None)
     };
+    let shared_hidden = state.mic.pending_shared_uri().with_untracked(|uri| {
+        uri.as_ref()
+            .is_some_and(|uri| uri.starts_with("content://"))
+    });
     oversample_ipc::mic::StopRecordingArgs {
+        source,
+        shared_hidden,
         loc_latitude,
         loc_longitude,
         loc_elevation,
@@ -143,9 +153,6 @@ fn build_stop_recording_args(state: &AppState) -> oversample_ipc::mic::StopRecor
         device_make,
         device_model,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        // Pre-roll now streams to disk natively (seeded from the listening ring),
-        // so the native partial is authoritative — never skip the native save.
-        skip_native_save: None,
     }
 }
 
@@ -278,7 +285,7 @@ pub enum StopResult {
     Error(String),
 }
 
-/// Parsed recording result returned by `mic_stop_recording` / `usb_stop_recording`.
+/// Parsed recording result returned by `stop_recording`.
 pub struct TauriRecordingResult {
     pub filename: String,
     /// Where the native side saved the file. Empty for a "To memory" recording.
@@ -305,9 +312,7 @@ impl TauriRecordingResult {
     pub async fn from_result(r: oversample_ipc::mic::RecordingResult) -> Option<Self> {
         // A successful recording can legitimately have no in-memory samples:
         // streaming-to-disk mode (Tauri default) writes the WAV during capture
-        // and returns metadata only, and the skip-save / preroll path returns no
-        // samples + empty saved_path with duration > 0 (re-encoded from the WASM
-        // buffer). The Rust side returns Err when there's nothing to save, so any
+        // and returns metadata only. The Rust side returns Err when there's nothing to save, so any
         // Ok with positive duration is real; no samples AND zero duration is
         // nothing.
         if r.duration_secs <= 0.0 && !r.has_memory_samples {
@@ -661,11 +666,6 @@ const SAVE_WAIT_MS: f64 = 15.0 * 60_000.0;
 /// How long a save runs before the app says that it is saving, in ms.
 const SAVE_NOTICE_MS: i32 = 1_000;
 
-/// From this file size on, in bytes, the app says that it is saving before the
-/// save begins. 100 MB is about 2 minutes at 384 kHz, 16-bit mono. An estimate
-/// of what takes a phone a noticeable time to copy; not measured.
-const BIG_SAVE_BYTES: f64 = 100e6;
-
 thread_local! {
     /// Settles when the last open or close in the queue has ended.
     static LAST_TURN: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
@@ -735,20 +735,8 @@ pub struct Save {
     number: u32,
 }
 
-/// The size that the file of the recording under way would have now, in bytes.
-pub fn recorded_bytes(state: &AppState) -> f64 {
-    let Some(began) = state.mic.recording_start_time().get_untracked() else {
-        return 0.0;
-    };
-    let secs = (js_sys::Date::now() - began) / 1000.0;
-    let frame_bytes = NATIVE_CHANNELS.with(|c| c.get()) as f64
-        * state.mic.bits_per_sample().get_untracked() as f64
-        / 8.0;
-    secs * state.mic.sample_rate().get_untracked() as f64 * frame_bytes
-}
-
 /// Counts a save as begun. A save that takes longer than `SAVE_NOTICE_MS` shows
-/// "Saving recording…" until it ends. See also [`Save::say_if_big`].
+/// "Saving recording…" until it ends.
 pub fn begin_save(state: &AppState) -> Save {
     let state = *state;
     let number = SAVE_CHANGES.get().wrapping_add(1);
@@ -761,27 +749,6 @@ pub fn begin_save(state: &AppState) -> Save {
         }
     });
     Save { state, number }
-}
-
-impl Save {
-    /// Shows "Saving recording…" now when the file is big. The native command
-    /// that stops a recording also finishes and copies its file. Until it returns,
-    /// the page stands still on Android (wry's calls from the page are blocking
-    /// there), and so does the window on the desktop. The notice has to be on the
-    /// screen before that.
-    pub async fn say_if_big(&self, bytes: f64) {
-        if bytes < BIG_SAVE_BYTES {
-            return;
-        }
-        self.state.mic.slow_save().set(true);
-        // Time to draw it. In the background nothing is drawn, and timers are
-        // late or stop: "Stop" in Android's notification stops the recording at
-        // once.
-        let hidden = window().document().is_some_and(|d| d.hidden());
-        if !hidden {
-            crate::web_util::sleep_ms(50).await;
-        }
-    }
 }
 
 impl Drop for Save {
@@ -948,7 +915,7 @@ impl MicBackend {
         match self {
             MicBackend::Browser | MicBackend::WebUsb => Ok(()),
             MicBackend::Cpal => {
-                let to_memory = is_to_memory(state);
+                let to_memory = begins_to_memory(state);
                 let fd = shared_fd_for_recording(state, to_memory).await;
                 tauri_invoke_args(
                     "mic_start_recording",
@@ -957,7 +924,7 @@ impl MicBackend {
                 .await
             }
             MicBackend::RawUsb => {
-                let to_memory = is_to_memory(state);
+                let to_memory = begins_to_memory(state);
                 let fd = shared_fd_for_recording(state, to_memory).await;
                 tauri_invoke_args(
                     "usb_start_recording",
@@ -1013,52 +980,8 @@ impl MicBackend {
                     }
                 }
             }
-            MicBackend::Cpal => {
-                match tauri_invoke_typed_args::<_, oversample_ipc::mic::RecordingResult>(
-                    "mic_stop_recording",
-                    &build_stop_recording_args(state),
-                )
-                .await
-                {
-                    Ok(result) => match TauriRecordingResult::from_result(result).await {
-                        Some(r) => {
-                            finish_shared_entry(state, &r.saved_path).await;
-                            StopResult::TauriResult(r)
-                        }
-                        None => {
-                            cancel_shared_entry().await;
-                            StopResult::Empty
-                        }
-                    },
-                    Err(e) => {
-                        cancel_shared_entry().await;
-                        StopResult::Error(e)
-                    }
-                }
-            }
-            MicBackend::RawUsb => {
-                match tauri_invoke_typed_args::<_, oversample_ipc::mic::RecordingResult>(
-                    "usb_stop_recording",
-                    &build_stop_recording_args(state),
-                )
-                .await
-                {
-                    Ok(result) => match TauriRecordingResult::from_result(result).await {
-                        Some(r) => {
-                            finish_shared_entry(state, &r.saved_path).await;
-                            StopResult::TauriResult(r)
-                        }
-                        None => {
-                            cancel_shared_entry().await;
-                            StopResult::Empty
-                        }
-                    },
-                    Err(e) => {
-                        cancel_shared_entry().await;
-                        StopResult::Error(e)
-                    }
-                }
-            }
+            MicBackend::Cpal => stop_native_recording(state, RecordingSource::Cpal).await,
+            MicBackend::RawUsb => stop_native_recording(state, RecordingSource::Usb).await,
         }
     }
 
@@ -1205,6 +1128,41 @@ pub fn trim_live_samples(is_tauri: bool, frames: usize) {
     }
 }
 
+/// Stops a cpal or USB recording. Returns when the native side has saved its
+/// file, or has its samples ready for a "To memory" recording.
+async fn stop_native_recording(state: &AppState, source: RecordingSource) -> StopResult {
+    #[derive(serde::Serialize)]
+    struct Args {
+        args: oversample_ipc::mic::StopRecordingArgs,
+    }
+    let args = build_stop_recording_args(state, source);
+    let stopped = tauri_invoke_typed_args::<_, oversample_ipc::mic::RecordingResult>(
+        "stop_recording",
+        &Args { args },
+    )
+    .await;
+    let (result, kept_part) = match stopped {
+        Ok(mut result) => {
+            let kept_part = result.kept_part.take();
+            (TauriRecordingResult::from_result(result).await, kept_part)
+        }
+        Err(e) => {
+            cancel_shared_entry().await;
+            return StopResult::Error(e);
+        }
+    };
+    match result {
+        Some(r) => {
+            finish_shared_entry(state, &r.saved_path, kept_part).await;
+            StopResult::TauriResult(r)
+        }
+        None => {
+            cancel_shared_entry().await;
+            StopResult::Empty
+        }
+    }
+}
+
 fn clear_web_buffers() {
     MIC_BUFFER.with(|buf| buf.borrow_mut().clear());
     MIC_STEREO_BUFFER.with(|buf| buf.borrow_mut().clear());
@@ -1213,10 +1171,14 @@ fn clear_web_buffers() {
 
 // ── ContentResolver fd-passing (mobile) ─────────────────────────────────
 
-/// Whether a recording starting now is "To memory". Read once at record
-/// start: the Record menu can be changed while recording.
-fn is_to_memory(state: &AppState) -> bool {
-    state.playback.record_mode().get_untracked() == crate::state::RecordMode::ToMemory
+/// Whether the recording that starts now is "To memory". Read once at record
+/// start, and kept in `MicState::to_memory`: the Record menu can be changed while
+/// recording.
+fn begins_to_memory(state: &AppState) -> bool {
+    let to_memory =
+        state.playback.record_mode().get_untracked() == crate::state::RecordMode::ToMemory;
+    state.mic.to_memory().set(to_memory);
+    to_memory
 }
 
 /// The shared-storage fd to record into: none for a "To memory" recording,
@@ -1292,10 +1254,22 @@ async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
 
 /// After a stop: make the pending MediaStore entry visible when the recording
 /// was written to it, and delete the entry when it was not (a "To memory"
-/// recording, which writes no file).
-async fn finish_shared_entry(state: &AppState, saved_path: &str) {
+/// recording, which writes no file). `kept_part`: the native side's own copy, which
+/// it keeps for recovery until the entry is visible.
+async fn finish_shared_entry(state: &AppState, saved_path: &str, kept_part: Option<String>) {
     if saved_path.starts_with("shared://") {
-        finalize_shared_entry().await;
+        let visible = finalize_shared_entry().await;
+        if let Some(part) = kept_part.filter(|_| visible) {
+            #[derive(serde::Serialize)]
+            struct Args {
+                part: String,
+            }
+            let args = Args { part };
+            if let Err(e) = tauri_invoke_typed_args::<_, ()>("shared_copy_is_visible", &args).await
+            {
+                log::warn!("shared_copy_is_visible failed: {e}");
+            }
+        }
     } else if state.mic.pending_shared_uri().get_untracked().is_some() {
         cancel_shared_entry().await;
         state.mic.pending_shared_uri().set(None);
@@ -1303,10 +1277,19 @@ async fn finish_shared_entry(state: &AppState, saved_path: &str) {
 }
 
 /// Tell the MediaStore plugin to finalize (set IS_PENDING=0) the recording entry.
-async fn finalize_shared_entry() {
-    match tauri_invoke_no_args("plugin:media-store|finalizeRecordingEntry").await {
-        Ok(_) => log::info!("Finalized shared storage recording entry"),
-        Err(e) => log::warn!("finalizeRecordingEntry failed: {}", e),
+/// Returns whether the recording is now visible in shared storage.
+async fn finalize_shared_entry() -> bool {
+    use oversample_ipc::plugins::FinalizeRecordingEntryResult;
+    match crate::tauri_bridge::tauri_invoke_typed_no_args::<FinalizeRecordingEntryResult>(
+        "plugin:media-store|finalizeRecordingEntry",
+    )
+    .await
+    {
+        Ok(result) => result.ok,
+        Err(e) => {
+            log::warn!("finalizeRecordingEntry failed: {}", e);
+            false
+        }
     }
 }
 

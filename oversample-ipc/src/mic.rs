@@ -106,8 +106,8 @@ pub struct DeviceListResult {
 }
 
 // These mirror the native command structs (snake_case wire keys — Tauri's
-// default serde naming). Result types for `mic_open` / `mic_stop_recording` /
-// `mic_get_status` (shared by the USB record/stop variants too).
+// default serde naming). Result types for `mic_open` / `stop_recording` /
+// `mic_get_status`.
 
 /// Result of `mic_open`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -149,7 +149,7 @@ pub struct RecordingMic {
     pub make: Option<String>,
 }
 
-/// Result of `mic_stop_recording` / `usb_stop_recording` (metadata only).
+/// Result of `stop_recording` (metadata only).
 ///
 /// A "To memory" recording is not written to disk: `saved_path` and
 /// `filename` are empty, `has_memory_samples` is set, and the frontend fetches
@@ -183,6 +183,10 @@ pub struct RecordingResult {
     /// Record was pressed).
     #[serde(default)]
     pub preroll_frames: usize,
+    /// Set for a recording whose copy in shared storage is hidden: the native
+    /// side's own copy, for `shared_copy_is_visible`.
+    #[serde(default)]
+    pub kept_part: Option<String>,
 }
 
 /// Result of `mic_get_status`.
@@ -270,10 +274,23 @@ pub struct StartRecordingArgs {
     pub preroll_samples: Option<u32>,
 }
 
-/// Args for `mic_stop_recording` / `usb_stop_recording`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The native mic that records: one opened with cpal, or a USB mic that the app
+/// reads by itself (Android).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordingSource {
+    Cpal,
+    Usb,
+}
+
+/// The `args` of `stop_recording`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StopRecordingArgs {
+    pub source: RecordingSource,
+    /// The recording's file in Android's shared storage is hidden until
+    /// `finalizeRecordingEntry` (Android 10 or later).
+    pub shared_hidden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loc_latitude: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,8 +304,6 @@ pub struct StopRecordingArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_model: Option<String>,
     pub app_version: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skip_native_save: Option<bool>,
 }
 
 /// Args for `mic_set_listening`.

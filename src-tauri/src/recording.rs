@@ -394,6 +394,22 @@ impl RecordingBuffer {
         // start, immediately before `seed_preroll` reads them; seed clears them.
     }
 
+    /// Moves the recording into a buffer of its own. This one keeps what belongs
+    /// to the open mic: the settings, the bit-depth detection, the pre-roll rings
+    /// and the samples waiting for the live display.
+    pub fn take_recording(&mut self) -> RecordingBuffer {
+        let mut taken = RecordingBuffer::new(self.format, self.sample_rate, self.channels);
+        taken.samples_i16 = std::mem::take(&mut self.samples_i16);
+        taken.samples_i32 = std::mem::take(&mut self.samples_i32);
+        taken.samples_f32 = std::mem::take(&mut self.samples_f32);
+        taken.total_samples = std::mem::take(&mut self.total_samples);
+        taken.preroll_seeded = std::mem::take(&mut self.preroll_seeded);
+        taken.to_memory = self.to_memory;
+        taken.force_bits = self.force_bits;
+        taken.write_format = self.write_format;
+        taken
+    }
+
     /// Add stored F32 samples to the bit-depth detection. `float_fit_bits`
     /// rises to 24 for a sample that is not a whole number of 16-bit steps, and
     /// to 32 for one that is not a whole number of 24-bit steps or is at or past
@@ -598,7 +614,7 @@ pub struct MicState {
     pub is_usb: bool,
     pub supported_sample_rates: Vec<u32>,
     /// Crash-recovery writer + shared state. Active between
-    /// `mic_start_recording` and `mic_stop_recording` on Android.
+    /// `mic_start_recording` and `stop_recording`.
     pub recovery: crate::recovery::RecoveryHandle,
 }
 
@@ -1537,7 +1553,7 @@ pub fn encode_native_wav(buffer: &RecordingBuffer) -> Result<Vec<u8>, String> {
     Ok(wav)
 }
 
-/// What `mic_stop_recording` and `usb_stop_recording` do with a recording.
+/// What `stop_recording` does with a recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopPlan {
     /// The samples were streamed to a `.part` file during the recording:
@@ -1729,7 +1745,7 @@ pub fn get_samples_f32(buffer: &RecordingBuffer) -> Vec<f32> {
 
 /// Write WAV data to a raw POSIX file descriptor (from Android ContentResolver).
 /// Closes the fd after writing. Only used on Android.
-#[cfg(target_os = "android")]
+#[cfg(unix)]
 pub fn write_wav_to_fd(fd: i32, wav_data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::io::FromRawFd;
@@ -1741,8 +1757,8 @@ pub fn write_wav_to_fd(fd: i32, wav_data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Stub for non-Android platforms (fd-passing is Android-only).
-#[cfg(not(target_os = "android"))]
+/// Stub for Windows (fd-passing is Android-only).
+#[cfg(not(unix))]
 pub fn write_wav_to_fd(_fd: i32, _wav_data: &[u8]) -> Result<(), String> {
     Err("write_wav_to_fd is only supported on Android".into())
 }
@@ -1931,7 +1947,7 @@ mod tests {
     }
 
     /// Hardware test: a "To memory" recording from a real mic, done the way
-    /// `mic_start_recording` and `mic_stop_recording` do it, writes no file and
+    /// `mic_start_recording` and `stop_recording` do it, writes no file and
     /// hands over samples that a later save writes as the native WAV's bytes.
     /// Run with `cargo test -p oversample-desktop to_memory_capture -- --ignored
     /// --nocapture`; OVERSAMPLE_TEST_MIC=<row name> picks the device.
@@ -2367,7 +2383,7 @@ mod tests {
     }
 
     /// The `data` bytes the frontend writes for a recording kept in memory:
-    /// `memory_samples` encoded at the depth `mic_stop_recording` reports, as
+    /// `memory_samples` encoded at the depth `stop_recording` reports, as
     /// `wav_encoder::encode_wav_at` does.
     fn frontend_data_bytes(buf: &RecordingBuffer) -> Vec<u8> {
         use oversample_core::audio::wav::{encode_f32_samples, WavWriteFormat};
@@ -2454,5 +2470,55 @@ mod tests {
         );
         let min = i24_to_top_aligned(cpal::I24::new(-(1 << 23)).unwrap());
         assert_eq!(min, i32::MIN);
+    }
+
+    /// Every format an open mic can have, with every depth it is written at:
+    /// what is made of the recording is the same after it is moved out.
+    #[test]
+    fn take_recording_moves_all_of_it_and_leaves_the_mic_its_settings() {
+        use NativeSampleFormat::{F32, I16, I24, I32};
+        for (format, write_format, force_bits) in [
+            (I16, I16, None),
+            (I16, I16, Some(12)),
+            (I24, I24, None),
+            (I24, I16, Some(16)),
+            (I32, I32, None),
+            (I32, I24, None),
+            (F32, F32, None),
+            (F32, I24, None),
+        ] {
+            let case = format!("{format:?} written as {write_format:?}, {force_bits:?}");
+            let mut mic = RecordingBuffer::new(format, 48_000, 2);
+            mic.write_format = write_format;
+            mic.force_bits = force_bits;
+            mic.to_memory = true;
+            match format {
+                I16 => mic.push_i16(&[0x1234, -0x1234, 0x55, -1], true),
+                I24 | I32 => mic.push_i32(&[0x1234_5678, -0x1234_5678, 0x5555, -1], true),
+                F32 => mic.push_f32(&[0.25, -0.25, 0.123_456_7, -0.9], true),
+            }
+            mic.preroll_seeded = 1;
+            let made = |b: &RecordingBuffer| {
+                (
+                    b.data_bytes(),
+                    encode_native_wav(b).unwrap(),
+                    memory_samples(b),
+                    get_samples_f32(b),
+                    (b.total_samples, b.preroll_seeded, b.to_memory),
+                    (b.sample_rate, b.channels),
+                )
+            };
+            let before = made(&mic);
+            assert!(!before.0.is_empty() && !before.2.is_empty(), "{case}");
+            let taken = mic.take_recording();
+            assert_eq!(made(&taken), before, "{case}");
+            assert!(mic.data_bytes().is_empty(), "{case}");
+            assert_eq!((mic.total_samples, mic.preroll_seeded), (0, 0), "{case}");
+            assert_eq!(
+                (mic.write_format, mic.force_bits, mic.to_memory),
+                (write_format, force_bits, true),
+                "{case}"
+            );
+        }
     }
 }

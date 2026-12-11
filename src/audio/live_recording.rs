@@ -11,7 +11,7 @@ use crate::dsp::resonators::{
 };
 use crate::state::store_fields::*;
 use crate::state::MainView;
-use crate::state::{AppState, FileSettings, LoadedFile};
+use crate::state::{AppState, BeingSaved, FileSettings, LoadedFile};
 use crate::types::{AudioData, AudioFormat, FileMetadata, SpectrogramData};
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -43,6 +43,7 @@ pub(crate) struct StoppedRecording {
     live_gen: u32,
     /// Kept until the recording's entry shows the saved recording.
     _saving: Option<SavingMark>,
+    _being_saved: Option<BeingSavedMark>,
 }
 
 /// The place in the file list for a recording whose save has finished.
@@ -58,12 +59,8 @@ enum SavedPlace {
 impl StoppedRecording {
     /// The recording in the live entry. Its pre-roll length is taken out of the
     /// state, so that the next recording starts with none.
-    pub(crate) fn take(state: &AppState) -> Self {
-        let entry = state
-            .mic
-            .live_file_idx()
-            .get_untracked()
-            .and_then(|idx| state.file_id_at(idx));
+    pub(crate) fn take(state: &AppState, being_saved: Option<BeingSavedMark>) -> Self {
+        let entry = live_entry(state);
         let preroll_samples = state.mic.preroll_samples().get_untracked();
         if preroll_samples > 0 {
             state.mic.preroll_samples().set(0);
@@ -74,6 +71,7 @@ impl StoppedRecording {
             shared_uri: state.mic.pending_shared_uri().get_untracked(),
             live_gen: state.mic.processing_gen().get_untracked(),
             _saving: entry.map(|id| SavingMark::new(*state, id)),
+            _being_saved: being_saved,
         }
     }
 
@@ -109,6 +107,47 @@ impl StoppedRecording {
         if let SavedPlace::Entry(idx) = self.place(state) {
             crate::components::file_sidebar::files_panel::remove_file_at(state, idx);
         }
+    }
+}
+
+/// Id of the live entry in the file list.
+fn live_entry(state: &AppState) -> Option<u64> {
+    let idx = state.mic.live_file_idx().get_untracked()?;
+    state.file_id_at(idx)
+}
+
+/// Keeps the live entry in `MicState::being_saved`, from the stop until its entry
+/// has the saved sound ([`update_or_create_file`]) or the save has failed.
+pub(crate) struct BeingSavedMark {
+    state: AppState,
+    file_id: u64,
+}
+
+impl BeingSavedMark {
+    /// `length`: of the recording, in seconds.
+    pub(crate) fn new(state: &AppState, length: Option<f64>) -> Option<Self> {
+        let file_id = live_entry(state)?;
+        state
+            .mic
+            .being_saved()
+            .update(|list| list.push(BeingSaved { file_id, length }));
+        Some(Self {
+            state: *state,
+            file_id,
+        })
+    }
+}
+
+impl Drop for BeingSavedMark {
+    fn drop(&mut self) {
+        no_longer_being_saved(&self.state, self.file_id);
+    }
+}
+
+fn no_longer_being_saved(state: &AppState, file_id: u64) {
+    let list = state.mic.being_saved();
+    if list.with_untracked(|list| list.iter().any(|b| b.file_id == file_id)) {
+        list.update(|list| list.retain(|b| b.file_id != file_id));
     }
 }
 
@@ -1289,8 +1328,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // also when Listen is turned on during it:
             //   - In the browser, where this buffer IS the recording.
             //   - To-memory mode: user explicitly opted out of disk writes.
-            let to_memory =
-                state.playback.record_mode().get_untracked() == crate::state::RecordMode::ToMemory;
+            let to_memory = state.mic.to_memory().get_untracked();
             // Pre-roll now streams to disk natively (seeded from the native
             // listening ring), so on Tauri the WASM buffer is just the live
             // display for pre-roll captures and can be trimmed like a normal
@@ -1657,6 +1695,17 @@ fn update_or_create_file(
             .files()
             .with_untracked(|files| files.get(idx).map(|f| f.name.clone()).unwrap_or_default());
 
+        // Until now the entry had only the last seconds of a recording made to a
+        // file: their sound and their calls end here.
+        if state.library.current_index().get_untracked() == Some(idx)
+            && state.playback.is_playing().get_untracked()
+        {
+            crate::audio::playback::stop(&state);
+        }
+        if let Some(id) = state.file_id_at(idx) {
+            crate::components::file_sidebar::call_detection_panel::drop_search(state, id);
+        }
+
         tile_cache::clear_file(idx);
         spectral_store::clear_file(idx);
 
@@ -1673,6 +1722,9 @@ fn update_or_create_file(
                 f.spectrogram = placeholder_spec;
             }
         });
+        if let Some(id) = state.file_id_at(idx) {
+            no_longer_being_saved(&state, id);
+        }
 
         (idx, name)
     } else {

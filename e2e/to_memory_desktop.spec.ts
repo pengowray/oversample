@@ -6,7 +6,7 @@ import { test, expect, type Page } from "@playwright/test";
  * `save_unsaved_recording`, src/components/toolbar.rs).
  *
  * The page runs with a fake `__TAURI_INTERNALS__` that plays the cpal mic: a
- * 4 kHz tone at 48 kHz, 16-bit mono. Its `mic_stop_recording` answers as the
+ * 4 kHz tone at 48 kHz, 16-bit mono. Its `stop_recording` answers as the
  * native side does for "To memory" (no saved path, the samples stashed, the
  * GUANO mic fields). Nothing here runs the native side (src-tauri/src/recording.rs
  * has its own tests).
@@ -100,7 +100,7 @@ async function desktopWithMic(page: Page) {
               recording = true;
               recorded = [];
               return Promise.resolve(null);
-            case "mic_stop_recording":
+            case "stop_recording":
               recording = false;
               return Promise.resolve({
                 filename: "",
@@ -256,4 +256,22 @@ test("the desktop app is told which recordings are unsaved, for its close warnin
   const before = await lastSeq();
   await page.reload();
   await expect.poll(async () => (await lastSeq()) ?? 0).toBeGreaterThan(before);
+});
+
+test("a To memory recording under way stays unsaved for the close warning when the Record menu changes", async ({ page }) => {
+  await desktopWithMic(page);
+  const running = async () =>
+    (await calls(page)).filter((c) => c.cmd === "set_unsaved_recordings").at(-1)?.args?.running ?? null;
+  await page.getByTitle("Record settings").first().click();
+  await page.getByRole("button", { name: "To memory", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByTitle("Record", { exact: true }).first().click();
+  await page.getByText("System default", { exact: true }).click();
+  await page.locator('button:text-is("Record")').click();
+  await expect.poll(running, { timeout: 10_000 }).toMatch(/^batcap_/);
+  await page.getByTitle("Record settings").first().click();
+  await page.getByRole("button", { name: "To file", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(500);
+  expect(await running()).toMatch(/^batcap_/);
 });

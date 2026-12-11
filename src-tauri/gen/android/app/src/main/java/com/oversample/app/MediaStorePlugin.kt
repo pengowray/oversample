@@ -162,18 +162,22 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
      * Finalize a recording entry created by createRecordingEntry.
      * Sets IS_PENDING=0 on API 29+ so the file becomes visible.
      * On pre-Q, triggers a MediaScanner scan.
+     *
+     * `ok` is false when there is no entry to make visible. The app then keeps
+     * its own copy of the recording.
      */
     @Command
     fun finalizeRecordingEntry(invoke: Invoke) {
         try {
             val uri = pendingRecordingUri
-            if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var ok = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = activity.contentResolver
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
                 }
-                resolver.update(uri, values, null, null)
-                Log.i(TAG, "Finalized recording entry: $uri")
+                ok = uri != null && resolver.update(uri, values, null, null) > 0
+                Log.i(TAG, "Finalized recording entry: $uri, ok=$ok")
                 pendingRecordingUri = null
             } else {
                 // Pre-Q: scan via MediaScanner (the file path was returned as uri)
@@ -181,7 +185,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                 Log.i(TAG, "Finalized recording entry (pre-Q, no-op)")
             }
             val result = JSObject()
-            result.put("ok", true)
+            result.put("ok", ok)
             invoke.resolve(result)
         } catch (e: Exception) {
             Log.e(TAG, "finalizeRecordingEntry failed", e)

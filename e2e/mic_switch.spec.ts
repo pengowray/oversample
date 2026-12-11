@@ -17,6 +17,7 @@ type Snap = {
   recording: boolean;
   listening: boolean;
   liveTotalTime: number;
+  isPlaying: boolean;
   currentFile: string | null;
   duration: number;
 };
@@ -71,6 +72,17 @@ async function appWithMics(page: Page) {
     const saved = () => w.__saveEnds ?? new Promise((r) => setTimeout(r, w.__saveDelay));
     // "To file": the WAV that the native side has written, 1 s at `rate`.
     w.__toFile = false;
+    w.__savedPath = "/rec/batcap_saved.wav";
+    // Whether Android makes a saved recording visible in shared storage.
+    w.__entryFinished = true;
+    // The native side's own copies that the app has said it no longer needs.
+    w.__copiesDeleted = [] as string[];
+    // A promise that reading a saved file waits for.
+    w.__readEnds = null;
+    // Whether Android shows the app's notifications.
+    w.__notifications = true;
+    // The mics ("cpal", "usb") whose recording was stopped.
+    w.__stopped = [] as string[];
     const written = new Uint8Array(44 + rate * 2);
     {
       const v = new DataView(written.buffer);
@@ -130,27 +142,37 @@ async function appWithMics(page: Page) {
       "plugin:usb-audio|closeUsbDevice": () => { w.__open.usb = false; return null; },
       "plugin:usb-audio|requestAudioPermission": () => ({ granted: true }),
       "plugin:audio-service|isNotificationPermissionGranted": () => ({ granted: true, runtimeRequired: true }),
-      "plugin:audio-service|areCaptureNotificationsShown": () => ({ shown: true }),
+      "plugin:audio-service|areCaptureNotificationsShown": () => ({ shown: w.__notifications }),
       "plugin:media-store|createRecordingEntry": () => ({ fd: 7, uri: "content://media/recording/1" }),
+      "plugin:media-store|finalizeRecordingEntry": () => ({ ok: w.__entryFinished }),
+      "plugin:media-store|openRecordingForRead": () => ({ fd: 9 }),
+      shared_copy_is_visible: ({ part }) => { w.__copiesDeleted.push(part); return null; },
+      read_fd_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
       mic_pull_audio: (args) => (w.__open[args.source] ? tone(rate / 10) : new ArrayBuffer(0)),
       // The recording is 1 s long, and saving it takes `__saveDelay` ms.
       mic_start_recording: () => null,
       usb_start_recording: () => null,
-      usb_stop_recording: () => answers.mic_stop_recording(null),
-      mic_stop_recording: () => {
+      stop_recording: ({ args }) => {
+        w.__stopped.push(args.source);
+        if (!w.__open[args.source]) {
+          return Promise.reject(args.source === "usb" ? "USB stream not open" : "Microphone not open");
+        }
         const result = {
           filename: "", saved_path: "", sample_rate: rate, bits_per_sample: 16, is_float: false, duration_secs: 1,
           num_samples: rate, channels: 1, has_memory_samples: true, file_size_bytes: 0, mic: null, preroll_frames: 0,
         };
-        w.__noticeAtStop = document.querySelector(".app-toast-container")?.textContent ?? "";
         if (!w.__toFile) return result;
         Object.assign(result, {
-          filename: "batcap_saved.wav", saved_path: "/rec/batcap_saved.wav", has_memory_samples: false,
+          filename: "batcap_saved.wav", saved_path: w.__savedPath, has_memory_samples: false,
           file_size_bytes: written.length,
+          kept_part: w.__savedPath.startsWith("shared:") ? "batcap_saved.wav.part" : null,
         });
         return saved().then(() => result);
       },
-      read_file_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
+      read_file_range: async ({ offset, length }) => {
+        await w.__readEnds;
+        return written.slice(offset, offset + length).buffer;
+      },
       mic_take_recorded_samples: () => saved().then(() => tone(rate)),
     };
     w.__TAURI_INTERNALS__ = {
@@ -486,31 +508,124 @@ test.describe("a save that takes minutes, in the apps", () => {
 
   // Android tells the app twice that a USB mic is gone: the stream ends with an
   // error, and the device is "detached". Either can come first.
-  for (const first of ["error", "detached"] as const) {
-    test(`a USB mic unplugged while it records: the whole recording is saved (${first} first)`, async ({ page }) => {
+  for (const [first, gap] of [["error", 50], ["detached", 50], ["error", 0], ["detached", 0]] as const) {
+    const order = `${first} first, ${gap ? "then the other" : "both at once"}`;
+    test(`a USB mic unplugged while it records: the whole recording is saved (${order})`, async ({ page }) => {
       await opensApp(page);
       await page.evaluate(() => { (window as any).__toFile = true; });
       await recordsWithUsb(page);
-      await page.evaluate((first) => {
+      await page.evaluate(({ first, gap }) => {
         const w = window as any;
         const error = () => w.__listeners["usb-stream-error"]({ payload: "USB device disconnected" });
         const detached = () =>
           w.__oversampleUsbHotplug({ event: "detached", product: "Bat USB mic", deviceName: "/dev/usb/1" });
         const both = first === "error" ? [error, detached] : [detached, error];
         both[0]();
-        setTimeout(both[1], 50);
-      }, first);
+        if (gap) setTimeout(both[1], gap);
+        else both[1]();
+      }, { first, gap });
       // The file that the native side wrote, not a second one from the page.
       await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
       await expect(files(page)).toHaveCount(1);
       await expect(unsaved(page)).toHaveCount(0);
-      expect(await calls(page, "usb_stop_recording")).toBe(1);
+      expect(await page.evaluate(() => (window as any).__stopped)).toEqual(["usb"]);
       expect(await calls(page, "save_open_recording")).toBe(0);
       expect((await snap(page)).recording).toBe(false);
       await expect.poll(() => page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: false });
       expect(await calls(page, "plugin:usb-audio|closeUsbDevice")).toBe(1);
     });
   }
+
+  test("a mic picked while the unplugged one's recording is saved stays picked", async ({ page }) => {
+    await opensApp(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__toFile = true;
+      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+    });
+    await recordsWithUsb(page);
+    await page.evaluate(() =>
+      (window as any).__oversampleUsbHotplug({ event: "detached", product: "Bat USB mic", deviceName: "/dev/usb/1" }));
+    await expect.poll(() => page.evaluate(() => (window as any).__stopped)).toEqual(["usb"]);
+    await micMenu(page).locator("xpath=preceding-sibling::button[1]").click();
+    await page.getByText("System default", { exact: true }).click();
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await page.waitForTimeout(500);
+    // It listens at once, with no question about the mic.
+    await page.keyboard.press("l");
+    await hearsAudio(page);
+    expect(await page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: true });
+  });
+
+  test("a recording that is being saved shows its length, and Play is off until it is saved", async ({ page }) => {
+    await opensApp(page);
+    await records(page, "To file");
+    await clockGoesOn(page);
+    await stops(page);
+    const recording = files(page).filter({ hasText: "batcap_" });
+    await expect(recording).toContainText(/30m|1800/);
+    await page.keyboard.press("Space");
+    await expect(page.locator(".off-bubble.shown")).toHaveText("This recording is still being saved.");
+    expect((await snap(page)).isPlaying).toBe(false);
+    // The file is written, and the app reads the start of it.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__readEnds = new Promise((r) => { w.__endRead = r; });
+    });
+    await saveEnds(page);
+    await page.waitForTimeout(500);
+    await expect(recording).toContainText(/30m|1800/);
+    await page.keyboard.press("Space");
+    expect((await snap(page)).isPlaying).toBe(false);
+    await page.evaluate(() => { (window as any).__endRead(); });
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect(files(page).first()).not.toContainText(/30m|1800/);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+  });
+
+  test("a recording that can't be saved says why, and the next one records", async ({ page }) => {
+    await opensApp(page);
+    await records(page, "To file");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise((_, no) => { w.__saveFails = () => no("No space left on device"); });
+    });
+    await page.keyboard.press("r");
+    await expect(notice(page, SAVING)).toBeVisible();
+    await page.evaluate(() => { (window as any).__saveFails(); });
+    await expect(page.getByText("Recording failed: No space left on device").first()).toBeVisible();
+    await expect(notice(page, SAVING)).toHaveCount(0);
+    await page.evaluate(() => { (window as any).__saveEnds = null; });
+    await page.keyboard.press("r");
+    const record = page.locator('button:text-is("Record")');
+    if (await record.isVisible().catch(() => false)) await record.click();
+    await expect.poll(async () => {
+      if (await record.isVisible()) await record.click();
+      return (await snap(page)).recording;
+    }, { timeout: 15_000 }).toBe(true);
+    await page.keyboard.press("r");
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+  });
+
+  test("Stop in Android's notification during a save: \"Listen only\" does not start listening", async ({ page }) => {
+    await opensApp(page);
+    await records(page, "To file");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+    });
+    await page.getByTitle("Record settings").first().click();
+    await page.getByRole("button", { name: "Listen only", exact: true }).click();
+    await expect.poll(async () => (await snap(page)).recording).toBe(false);
+    await page.evaluate(() => { (window as any).__oversampleStopCapture(); });
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await page.waitForTimeout(1500);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: false });
+  });
 
   test("a USB mic unplugged while it listens: the mic is closed, and Listen asks for one", async ({ page }) => {
     await appWithMics(page);
@@ -526,40 +641,28 @@ test.describe("a save that takes minutes, in the apps", () => {
     await hearsAudio(page);
   });
 
-  // The app's page stands still while Android copies the file.
-  test("the notice about a big file is there before its save begins", async ({ page }) => {
+  test("Stop in Android's notification stops a recording with the app in the background", async ({ page }) => {
     await opensApp(page);
     await records(page, "To file");
-    await clockGoesOn(page);
-    await page.keyboard.press("r");
-    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
-    expect(await page.evaluate(() => (window as any).__noticeAtStop)).toContain(SAVING);
-    await expect(notice(page, SAVING)).toHaveCount(0);
-  });
-
-  test("Stop in Android's notification stops a big recording at once, with the app in the background", async ({ page }) => {
-    await opensApp(page);
-    await records(page, "To file");
-    await clockGoesOn(page);
     await page.evaluate(() => {
       const w = window as any;
       // As for a page in the background: hidden, and its timers stand still.
       Object.defineProperty(document, "hidden", { get: () => true });
       w.setTimeout = () => 0;
-      w.__calls.length = 0;
       w.__oversampleStopCapture();
     });
-    await expect
-      .poll(() => page.evaluate(() => (window as any).__calls.includes("mic_stop_recording")), { timeout: 3000 })
-      .toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as any).__stopped), { timeout: 3000 }).toEqual(["cpal"]);
   });
 
-  test("a small file is saved with no notice", async ({ page }) => {
+  test("a short save shows no notice", async ({ page }) => {
     await opensApp(page);
     await records(page, "To file");
-    await page.keyboard.press("r");
+    await stops(page);
+    await page.waitForTimeout(400);
+    expect(await notice(page, SAVING).count()).toBe(0);
+    await saveEnds(page);
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
-    expect(await page.evaluate(() => (window as any).__noticeAtStop)).not.toContain(SAVING);
+    expect(await notice(page, SAVING).count()).toBe(0);
   });
 });
 
@@ -570,18 +673,148 @@ test.describe("in the Android app", () => {
     viewport: { width: 412, height: 915 },
   });
 
-  test("a recording made with the phone turned sideways goes to shared storage, with its notification", async ({ page }) => {
+  const STOPS = "plugin:audio-service|stopForegroundAudio";
+  const FINISHES = "plugin:media-store|finalizeRecordingEntry";
+  const calls = (page: Page) => page.evaluate(() => (window as any).__calls as string[]);
+  const saveEnds = (page: Page) => page.evaluate(() => { (window as any).__endSave(); });
+
+  /** Records to a file in shared storage, with the phone turned sideways. */
+  async function recordsToFile(page: Page) {
     await appWithMics(page);
     await page.setViewportSize({ width: 915, height: 412 });
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__toFile = true;
+      w.__savedPath = "shared://recording";
+      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+    });
     await page.keyboard.press("r");
     await page.getByText("System default", { exact: true }).click();
     await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
-    const calls = () => page.evaluate(() => (window as any).__calls as string[]);
-    await expect.poll(calls).toContain("plugin:audio-service|startForegroundAudio");
-    expect(await calls()).toContain("plugin:media-store|createRecordingEntry");
+    await expect.poll(() => calls(page)).toContain("plugin:audio-service|startForegroundAudio");
+    expect(await calls(page)).toContain("plugin:media-store|createRecordingEntry");
+    // Opening the mic calls STOPS too, before the recording starts.
+    await page.evaluate(() => { (window as any).__calls.length = 0; });
+  }
+
+  test("a recording made with the phone turned sideways goes to shared storage, and Android keeps the app running until it is saved", async ({ page }) => {
+    await recordsToFile(page);
     await page.keyboard.press("r");
-    await expect.poll(calls).toContain("plugin:audio-service|stopForegroundAudio");
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await page.waitForTimeout(1500);
+    await expect(page.getByText("Saving recording\u2026", { exact: true })).toBeVisible();
+    expect(await calls(page)).not.toContain(STOPS);
+    await saveEnds(page);
+    await expect.poll(() => calls(page)).toContain(STOPS);
+    const after = await calls(page);
+    expect(after).toContain(FINISHES);
+    expect(after.indexOf(STOPS)).toBeGreaterThan(after.indexOf(FINISHES));
+    expect(await page.evaluate(() => (window as any).__copiesDeleted)).toEqual(["batcap_saved.wav.part"]);
+    // The native side's own copy goes when the recording is visible.
+    expect(after.indexOf("shared_copy_is_visible")).toBeGreaterThan(after.indexOf(FINISHES));
+    expect(after).not.toContain("plugin:media-store|cancelRecordingEntry");
+  });
+
+  test("a recording that Android does not make visible keeps its own copy", async ({ page }) => {
+    await recordsToFile(page);
+    await page.evaluate(() => { (window as any).__entryFinished = false; });
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await saveEnds(page);
+    await expect.poll(() => calls(page)).toContain(STOPS);
+    expect(await calls(page)).toContain(FINISHES);
+    expect(await calls(page)).not.toContain("shared_copy_is_visible");
+  });
+
+  test("Android keeps the app running for a Listen that waits for the save", async ({ page }) => {
+    await recordsToFile(page);
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("l");
+    await page.waitForTimeout(500);
+    await saveEnds(page);
+    await hearsAudio(page);
+    expect(await calls(page)).not.toContain(STOPS);
+    await page.keyboard.press("l");
+    await expect.poll(() => calls(page)).toContain(STOPS);
+  });
+
+  test("Android keeps the app running for a Listen pressed after Stop in the notification", async ({ page }) => {
+    await recordsToFile(page);
+    await page.evaluate(() => { (window as any).__oversampleStopCapture(); });
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await page.keyboard.press("l");
+    await page.waitForTimeout(500);
+    await saveEnds(page);
+    await hearsAudio(page);
+    expect(await calls(page)).not.toContain(STOPS);
+  });
+
+  test("Android keeps the app running for a Record that waits for the save, with Listen turned off meanwhile", async ({ page }) => {
+    await recordsToFile(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("r");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
+    await saveEnds(page);
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(300);
+    expect(await calls(page)).not.toContain(STOPS);
+  });
+
+  test("Android keeps the app running from a recording to \"Listen only\"", async ({ page }) => {
+    await recordsToFile(page);
+    await page.getByTitle("Record settings").first().click();
+    await page.getByRole("button", { name: "Listen only", exact: true }).click();
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await page.waitForTimeout(300);
+    await saveEnds(page);
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(300);
+    expect(await calls(page)).not.toContain(STOPS);
+  });
+
+  test("a failed save deletes the entry in shared storage, and Android may stop the app", async ({ page }) => {
+    await recordsToFile(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise((_, no) => setTimeout(() => no("No space left on device"), 500));
+    });
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain(STOPS);
+    const after = await calls(page);
+    expect(after).toContain("plugin:media-store|cancelRecordingEntry");
+    expect(after).not.toContain(FINISHES);
+    expect(after).not.toContain("shared_copy_is_visible");
+  });
+
+  test("the notice about a hidden notification names the same one until the recording is saved", async ({ page }) => {
+    await page.addInitScript(() => { setTimeout(() => { (window as any).__notifications = false; }, 0); });
+    await recordsToFile(page);
+    const hidden = page.locator(".capture-notice-text");
+    await expect(hidden).toContainText("Recording audio");
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await page.waitForTimeout(300);
+    await expect(hidden).toContainText("Recording audio");
+    await saveEnds(page);
+    await expect(hidden).toHaveCount(0);
+  });
+
+  test("start-up deletes unfinished entries in shared storage before it waits for a save", async ({ page }) => {
+    await appWithMics(page);
+    const CLEANS = "plugin:media-store|cleanupPendingEntries";
+    await expect.poll(() => calls(page)).toContain("mic_recover_recordings");
+    const all = await calls(page);
+    expect(all.indexOf(CLEANS)).toBeGreaterThanOrEqual(0);
+    expect(all.indexOf(CLEANS)).toBeLessThan(all.indexOf("mic_recover_recordings"));
   });
 });
 

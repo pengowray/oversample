@@ -40,7 +40,10 @@ pub fn ToastDisplay() -> impl IntoView {
             })}
             {move || state.dialogs.notif_hidden_notice().get().then(|| {
                 // Names match the notification's own titles (ForegroundAudioService.kt).
-                let title = if state.mic.recording().get() {
+                // "Recording audio" stays until the recording is saved.
+                let recording = state.mic.recording().get()
+                    || (state.mic.saves().get() > 0 && !state.mic.listening().get());
+                let title = if recording {
                     "\u{201c}Recording audio\u{201d}"
                 } else {
                     "\u{201c}Listening (live)\u{201d}"
