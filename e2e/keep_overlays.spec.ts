@@ -663,6 +663,12 @@ test.describe("a classifier set", () => {
     await expect(page.getByRole("button", { name: "Step 1 s", exact: true })).toHaveAttribute("aria-pressed", "true");
   });
 
+  /** How long the stand-in worker takes over each piece of the recording in the
+   * two tests that run a Regenerate and the tab's run at the same time. With
+   * 1000 ms the Regenerate could end before the test was back in the
+   * Annotations tab. */
+  const BOTH_RUN_MS = 5000;
+
   /** Start a Regenerate of the kept surround-left set, and while it runs,
    * choose surround right in the Call detection tab, which starts the tab's
    * own run. Ends with the Annotations tab open. */
@@ -683,7 +689,7 @@ test.describe("a classifier set", () => {
 
   test("a Regenerate and the tab's run at the same time both finish", async ({ page }) => {
     test.setTimeout(180_000);
-    const asked = await keepLeft(page, 1000);
+    const asked = await keepLeft(page, BOTH_RUN_MS);
     const kept = await setAnnotations(page, "birdnet-v3");
     await regenerateWhileTabRuns(page, asked);
     await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 90_000 });
@@ -697,7 +703,7 @@ test.describe("a classifier set", () => {
 
   test("cancelling a Regenerate leaves the tab's run going", async ({ page }) => {
     test.setTimeout(180_000);
-    const asked = await keepLeft(page, 1000);
+    const asked = await keepLeft(page, BOTH_RUN_MS);
     const kept = await setAnnotations(page, "birdnet-v3");
     const set = await regenerateWhileTabRuns(page, asked);
     await set.locator(".kept-set-progress").getByRole("button", { name: "Cancel" }).click();
