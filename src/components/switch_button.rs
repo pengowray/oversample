@@ -193,15 +193,26 @@ pub fn SwitchButton(
 pub fn SwitchRow(
     name: &'static str,
     #[prop(into)] on: Signal<bool>,
+    /// Why the switch is off (dimmed), or None: a rule from `crate::off`.
+    #[prop(into, default = Signal::stored(None))]
+    off: Signal<Option<Off>>,
     toggle: Callback<()>,
 ) -> impl IntoView {
+    let state = expect_context::<AppState>();
     view! {
         <button
             class="switch-row"
             class:on=move || on.get()
+            class:disabled=move || off.get().is_some()
             role="switch"
             aria-checked=move || on.get().to_string()
-            on:click=move |_: web_sys::MouseEvent| toggle.run(())
+            aria-disabled=move || off::aria(off.get())
+            title=move || off.get().map(|reason| off::title(state, "", Some(reason)))
+            on:click=move |ev: web_sys::MouseEvent| {
+                if !off::refused(state, &ev, || off.get()) {
+                    toggle.run(());
+                }
+            }
         >
             <span class="switch-row-name">{name}</span>
             <span class="switch-mark"></span>

@@ -216,46 +216,6 @@ pub fn recording_wav_bytes(audio: &AudioData, markers: &[WavMarker]) -> Vec<u8> 
     )
 }
 
-/// Save WAV bytes directly to shared storage (Recordings/Oversample)
-/// via the Kotlin MediaStore plugin. Skips internal storage entirely.
-/// Only meaningful on Android.
-pub(crate) async fn save_wav_to_shared(wav_data: &[u8], filename: &str) {
-    match crate::native_save::save_to_shared_storage(
-        wav_data,
-        filename,
-        "Recordings/Oversample",
-        "audio/wav",
-    )
-    .await
-    {
-        Ok(crate::native_save::SharedSave::Saved(path)) => {
-            log::info!("Saved to shared storage: {path}");
-        }
-        Ok(crate::native_save::SharedSave::NeedsRetry) => {
-            log::warn!("Not saved to shared storage: storage permission was just asked for");
-        }
-        Err(e) => {
-            log::warn!("Failed to save to shared storage: {e}");
-        }
-    }
-}
-
-/// Save a recording to the folder recordings are saved in (Tauri only).
-/// Returns the saved path, or `None` outside Tauri or on failure.
-pub(crate) async fn try_tauri_save(wav_data: &[u8], filename: &str) -> Option<String> {
-    crate::tauri_bridge::get_tauri_internals()?;
-    match crate::native_save::save_recording(wav_data, filename).await {
-        Ok(path) => {
-            log::info!("Saved recording to: {path}");
-            Some(path)
-        }
-        Err(e) => {
-            log::error!("Tauri save failed: {e}");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

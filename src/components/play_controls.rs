@@ -27,6 +27,17 @@ pub fn ToastDisplay() -> impl IntoView {
                     <span class="status-toast status-toast-info">"Buffering\u{2026}"</span>
                 }
             })}
+            // Like "Buffering…", this stays until the work has ended.
+            {move || state.mic.slow_save().get().then(|| {
+                let text = if state.mic.start_after_save().get() {
+                    "Saving previous recording first\u{2026}"
+                } else {
+                    "Saving recording\u{2026}"
+                };
+                view! {
+                    <span class="status-toast status-toast-info" role="status">{text}</span>
+                }
+            })}
             {move || state.dialogs.notif_hidden_notice().get().then(|| {
                 // Names match the notification's own titles (ForegroundAudioService.kt).
                 let title = if state.mic.recording().get() {

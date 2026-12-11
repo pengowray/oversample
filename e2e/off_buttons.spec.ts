@@ -189,8 +189,41 @@ test.describe("with a mouse", () => {
       await isOff(button, TIMELINE);
       await button.click({ force: true });
     }
+    // Neither filter has anything to use yet, and the switches can't measure it.
+    const reduction = menu.locator(".switch-row", { hasText: "Noise reduction" });
+    const notch = menu.locator(".switch-row", { hasText: "Notch filter" });
+    const noise = page.locator(".switch-btn-top", { hasText: /^Noise$/ });
+    await isOff(reduction, TIMELINE);
+    await isOff(notch, TIMELINE);
+    await expect(noise).toHaveAttribute("title", `Turn noise filtering on or off\n${TIMELINE}`);
+    for (const toggle of [reduction, notch, noise]) {
+      await toggle.click({ force: true });
+      await expect(toggle).toHaveAttribute("aria-checked", "false");
+    }
     await page.waitForTimeout(300);
     await expect(page.getByText("No file loaded")).toHaveCount(0);
+
+    // With a noise floor, learned on a recording, noise reduction can be turned
+    // on and off on the timeline. The notch filter still has no bands.
+    await page.keyboard.press("Escape");
+    // The first "Files" closes the sidebar, the second is the sidebar's tab.
+    await page.getByRole("button", { name: /^Files/ }).nth(1).click();
+    await page.locator(".file-item", { hasText: "a.wav" }).click();
+    await isOn(noise);
+    await page.locator('button[title="Noise filter settings"]').click();
+    await isOn(notch);
+    await menu.locator(".noise-btn", { hasText: /^Learn$/ }).click();
+    await expect(reduction).toHaveAttribute("aria-checked", "true", { timeout: 15_000 });
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: /^Project/ }).first().click();
+    await page.locator(".project-timeline-item").first().click();
+    await page.locator('button[title="Noise filter settings"]').click();
+    await isOff(notch, TIMELINE);
+    await isOn(reduction);
+    for (const on of ["false", "true"]) {
+      await noise.click();
+      await expect(reduction).toHaveAttribute("aria-checked", on);
+    }
   });
 
   test("Show clock time is always on, and says when it has no effect", async ({ page }) => {

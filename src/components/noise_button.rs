@@ -344,7 +344,10 @@ pub fn NoiseButton() -> impl IntoView {
             state.noise_reduce.enabled().set(false);
             state.notch.enabled().set(false);
         } else {
+            // Those of the two that can be turned on (`off::noise_switch`).
             let (nr, notch) = last_on.get_untracked();
+            let nr = nr && untrack(|| off::noise_reduction(state)).is_none();
+            let notch = notch && untrack(|| off::notch_filter(state)).is_none();
             if nr {
                 set_nr_enabled(state, true);
             }
@@ -369,7 +372,11 @@ pub fn NoiseButton() -> impl IntoView {
             value=value
             is_open=is_open
             toggle_menu=toggle_menu
-            off=Signal::derive(move || crate::off::no_recording(state))
+            off=Signal::derive(move || off::no_recording(state))
+            switch_off=Signal::derive(move || {
+                let (nr, notch) = last_on.get();
+                off::noise_switch(state, nr, notch)
+            })
             width="88px"
             switch_title="Turn noise filtering on or off"
             menu_title="Noise filter settings"
@@ -379,9 +386,19 @@ pub fn NoiseButton() -> impl IntoView {
             panel_style="width: min(340px, calc(100vw - 16px));"
         >
             <div class="layer-panel-title">"Filters: use one or both"</div>
-            <SwitchRow name="Noise reduction" on=nr_on toggle=toggle_nr />
+            <SwitchRow
+                name="Noise reduction"
+                on=nr_on
+                off=Signal::derive(move || off::noise_reduction(state))
+                toggle=toggle_nr
+            />
             <div class="noise-settings"><NrSettings /></div>
-            <SwitchRow name="Notch filter" on=notch_on toggle=toggle_notch />
+            <SwitchRow
+                name="Notch filter"
+                on=notch_on
+                off=Signal::derive(move || off::notch_filter(state))
+                toggle=toggle_notch
+            />
             <div class="noise-settings"><NotchSettings sensitivity=sensitivity /></div>
             <DenoiseSection />
         </SwitchButton>

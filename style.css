@@ -5724,6 +5724,15 @@ a.open-link-btn {
 .switch-row.on {
     color: #6da;
 }
+/* The same look as the menu's dimmed buttons (.noise-btn). */
+.switch-row.disabled {
+    background: none;
+    color: #666;
+    cursor: default;
+}
+.switch-row.disabled .switch-mark {
+    opacity: 0.45;
+}
 @media (pointer: coarse), (max-width: 640px) {
     .switch-row {
         min-height: 40px;

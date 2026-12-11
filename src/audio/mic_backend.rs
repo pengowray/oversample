@@ -6,6 +6,7 @@
 //! lives here, except the WebUSB connection, which is in `webusb_mic`.
 
 use super::webusb_mic;
+use crate::audio::live_recording::StoppedRecording;
 use crate::audio::playback::{apply_gain, snapshot_params};
 use crate::audio::streaming_playback::{apply_filters, live_mover, LiveHet, PlaybackParams};
 use crate::dsp::band_shift::{BandMoves, LiveBandMover};
@@ -654,9 +655,25 @@ fn process_live_channels(
 /// mic from opening again.
 const TURN_WAIT_MS: i32 = 10_000;
 
+/// The longest wait for a recording that is being saved, in ms. Android keeps
+/// one shared-storage entry at a time, so a new recording has to wait.
+const SAVE_WAIT_MS: f64 = 15.0 * 60_000.0;
+
+/// How long a save runs before the app says that it is saving, in ms.
+const SAVE_NOTICE_MS: i32 = 1_000;
+
+/// From this file size on, in bytes, the app says that it is saving before the
+/// save begins. 100 MB is about 2 minutes at 384 kHz, 16-bit mono. An estimate
+/// of what takes a phone a noticeable time to copy; not measured.
+const BIG_SAVE_BYTES: f64 = 100e6;
+
 thread_local! {
     /// Settles when the last open or close in the queue has ended.
     static LAST_TURN: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
+    /// When the save under way began (`Date.now`). `None`: nothing is saved now.
+    static SAVE_BEGAN: Cell<Option<f64>> = const { Cell::new(None) };
+    /// Goes up when a save begins and when it ends.
+    static SAVE_CHANGES: Cell<u32> = const { Cell::new(0) };
     /// See [`stop_count`].
     static STOP_COUNT: Cell<u32> = const { Cell::new(0) };
 }
@@ -675,8 +692,10 @@ impl Drop for Turn {
 }
 
 /// Waits for its turn to open or close a native mic. The place in the queue is
-/// taken at the call, before the future runs. `None` in the browser, where a
-/// closed mic is gone at once (`webusb_mic` waits for its device by itself).
+/// taken at the call, before the future runs. Ends after `TURN_WAIT_MS` at the
+/// latest, not counting the time in which a recording was being saved. `None` in
+/// the browser, where a closed mic is gone at once (`webusb_mic` waits for its
+/// device by itself).
 pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Option<Turn>> + 'static {
     let place = state.is_tauri.then(|| {
         let mut done = None;
@@ -687,15 +706,113 @@ pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Option<
     async move {
         let (before, turn) = place?;
         if let Some(before) = before {
-            let limit = js_sys::Promise::new(&mut |resolve, _| {
-                let _ = window()
-                    .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, TURN_WAIT_MS);
-            });
-            let first = js_sys::Promise::race(&js_sys::Array::of2(&before, &limit));
-            let _ = JsFuture::from(first).await;
+            loop {
+                let saves = SAVE_CHANGES.get();
+                let limit = js_sys::Promise::new(&mut |resolve, _| {
+                    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_1(
+                        &resolve,
+                        TURN_WAIT_MS,
+                        &JsValue::TRUE,
+                    );
+                });
+                let first = js_sys::Promise::race(&js_sys::Array::of2(&before, &limit));
+                let timed_out = JsFuture::from(first).await.is_ok_and(|v| v.is_truthy());
+                // With a save in that time, the turns before this one may have
+                // waited for it too: they get the whole limit again.
+                if !timed_out || !(is_saving() || SAVE_CHANGES.get() != saves) {
+                    break;
+                }
+            }
         }
         turn
     }
+}
+
+/// Held while a native mic's recording is stopped and saved, until it is
+/// dropped. A turn that waits behind it waits for the whole save.
+pub struct Save {
+    state: AppState,
+    /// `SAVE_CHANGES` when it began.
+    number: u32,
+}
+
+/// The size that the file of the recording under way would have now, in bytes.
+pub fn recorded_bytes(state: &AppState) -> f64 {
+    let Some(began) = state.mic.recording_start_time().get_untracked() else {
+        return 0.0;
+    };
+    let secs = (js_sys::Date::now() - began) / 1000.0;
+    let frame_bytes = NATIVE_CHANNELS.with(|c| c.get()) as f64
+        * state.mic.bits_per_sample().get_untracked() as f64
+        / 8.0;
+    secs * state.mic.sample_rate().get_untracked() as f64 * frame_bytes
+}
+
+/// Counts a save as begun. A save that takes longer than `SAVE_NOTICE_MS` shows
+/// "Saving recording…" until it ends. See also [`Save::say_if_big`].
+pub fn begin_save(state: &AppState) -> Save {
+    let state = *state;
+    let number = SAVE_CHANGES.get().wrapping_add(1);
+    SAVE_CHANGES.set(number);
+    SAVE_BEGAN.set(Some(js_sys::Date::now()));
+    wasm_bindgen_futures::spawn_local(async move {
+        crate::web_util::sleep_ms(SAVE_NOTICE_MS).await;
+        if SAVE_CHANGES.get() == number {
+            state.mic.slow_save().set(true);
+        }
+    });
+    Save { state, number }
+}
+
+impl Save {
+    /// Shows "Saving recording…" now when the file is big. The native command
+    /// that stops a recording also finishes and copies its file. Until it returns,
+    /// the page stands still on Android (wry's calls from the page are blocking
+    /// there), and so does the window on the desktop. The notice has to be on the
+    /// screen before that.
+    pub async fn say_if_big(&self, bytes: f64) {
+        if bytes < BIG_SAVE_BYTES {
+            return;
+        }
+        self.state.mic.slow_save().set(true);
+        // Time to draw it. In the background nothing is drawn, and timers are
+        // late or stop: "Stop" in Android's notification stops the recording at
+        // once.
+        let hidden = window().document().is_some_and(|d| d.hidden());
+        if !hidden {
+            crate::web_util::sleep_ms(50).await;
+        }
+    }
+}
+
+impl Drop for Save {
+    fn drop(&mut self) {
+        // A later save has begun when this one took longer than `SAVE_WAIT_MS`.
+        if SAVE_CHANGES.get() != self.number {
+            return;
+        }
+        SAVE_CHANGES.set(self.number.wrapping_add(1));
+        SAVE_BEGAN.set(None);
+        self.state.mic.slow_save().set(false);
+        self.state.mic.start_after_save().set(false);
+    }
+}
+
+/// Whether a recording is being saved, for `SAVE_WAIT_MS` at most.
+fn is_saving() -> bool {
+    SAVE_BEGAN
+        .get()
+        .is_some_and(|began| js_sys::Date::now() - began < SAVE_WAIT_MS)
+}
+
+/// Waits for the turn of a Listen or Record that was just pressed. While a
+/// recording is being saved, the notice about the save says that it comes first.
+pub async fn turn_to_start(state: &AppState) -> Option<Turn> {
+    let turn = queue_turn(state);
+    if is_saving() {
+        state.mic.start_after_save().set(true);
+    }
+    turn.await
 }
 
 /// How often the mic has been told to stop and close. An open that finds this
@@ -2293,6 +2410,7 @@ async fn open_usb(state: &AppState) -> bool {
         state_err.show_error_toast(&msg);
 
         let was_recording = state_err.mic.recording().get_untracked();
+        let stopped = was_recording.then(|| StoppedRecording::take(&state_err));
         state_err.mic.recording().set(false);
         state_err.mic.recording_start_time().set(None);
         state_err.mic.listening().set(false);
@@ -2306,7 +2424,7 @@ async fn open_usb(state: &AppState) -> bool {
         NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = None);
 
         // Finalize any in-progress recording with whatever samples we have
-        if was_recording {
+        if let Some(stopped) = stopped {
             // Cancel its shared storage entry (fd was never fully written). One
             // whose recording has stopped is being saved, and is kept.
             wasm_bindgen_futures::spawn_local(async { cancel_shared_entry().await });
@@ -2328,8 +2446,11 @@ async fn open_usb(state: &AppState) -> bool {
                         native: None,
                         webusb: None,
                     },
+                    stopped,
                     state_err,
                 );
+            } else {
+                crate::audio::live_recording::cleanup_failed_recording(&state_err, stopped);
             }
         }
 

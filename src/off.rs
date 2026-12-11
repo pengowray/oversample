@@ -284,6 +284,36 @@ pub fn measure_noise(state: AppState) -> Option<Off> {
     }
 }
 
+/// Noise menu, "Noise reduction". Turning it on needs a noise floor: the one
+/// learned before, or else one measured now. It can always be turned off.
+pub fn noise_reduction(state: AppState) -> Option<Off> {
+    let ready =
+        state.noise_reduce.enabled().get() || state.noise_reduce.floor().with(Option::is_some);
+    (!ready).then(|| measure_noise(state)).flatten()
+}
+
+/// Noise menu, "Notch filter". As [`noise_reduction`], with the noise bands.
+pub fn notch_filter(state: AppState) -> Option<Off> {
+    let ready = state.notch.enabled().get() || state.notch.bands().with(|b| !b.is_empty());
+    (!ready).then(|| measure_noise(state)).flatten()
+}
+
+/// The Noise switch, which turns the filters used last on again: noise reduction
+/// when `nr`, the notch filter when `notch`. Off when neither can be turned on.
+/// With nothing open the whole control is off ([`no_recording`]).
+pub fn noise_switch(state: AppState, nr: bool, notch: bool) -> Option<Off> {
+    let any_on = state.noise_reduce.enabled().get() || state.notch.enabled().get();
+    if any_on || no_recording(state).is_some() {
+        return None;
+    }
+    let nr = nr.then(|| noise_reduction(state));
+    let notch = notch.then(|| notch_filter(state));
+    match (nr, notch) {
+        (Some(nr), Some(notch)) => nr.and(notch),
+        (one, other) => one.or(other).flatten(),
+    }
+}
+
 /// Saving the open recording's annotations to a file.
 pub fn save_annotations(state: AppState) -> Option<Off> {
     one_recording(state).or_else(|| {

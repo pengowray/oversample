@@ -400,16 +400,13 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             // because finalize_recording / cleanup_listen_file
                             // run on the live slot and would race a sync remove.
                             //
-                            // Capture the file's add_order so we can find it
-                            // again after the await — concurrent file ops or
-                            // finalize_recording could shift its index.
+                            // The id finds the file again after the await:
+                            // its place in the list can have changed by then.
                             let is_live_doc = state.mic.live_file_idx().get_untracked() == Some(i);
                             let mic_active = state.mic.listening().get_untracked()
                                 || state.mic.recording().get_untracked();
                             if is_live_doc && mic_active {
-                                let add_order = state.library.files().with_untracked(|files| {
-                                    files.get(i).map(|f| f.add_order)
-                                });
+                                let id = state.file_id_at(i);
                                 spawn_local(async move {
                                     if state.mic.recording().get_untracked() {
                                         // Stops + finalizes (saves) the recording.
@@ -424,12 +421,8 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     // Listening case: file is already gone, no-op.
                                     // Recording case: finalize kept the file —
                                     // honor the close by removing it now.
-                                    if let Some(target) = add_order {
-                                        if let Some(idx) = state.library.files().with_untracked(|files| {
-                                            files.iter().position(|f| f.add_order == target)
-                                        }) {
-                                            remove_file_at(&state, idx);
-                                        }
+                                    if let Some(idx) = id.and_then(|id| state.file_idx_for_id(id)) {
+                                        remove_file_at(&state, idx);
                                     }
                                 });
                                 return;

@@ -2774,6 +2774,11 @@ pub struct MicState {
     pub record_ready_state: RecordReadyState,
     /// Debounce: true from Record press until running/abandoned.
     pub starting_recording: bool,
+    /// A recording has been saving for more than a second (the apps only):
+    /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
+    pub slow_save: bool,
+    /// Listen or Record was pressed during that save, and starts after it.
+    pub start_after_save: bool,
     /// Whether the mic permission dialog has been shown.
     pub permission_dialog_shown: bool,
     /// Maximum bit depth for mic recording (0 = auto).
@@ -3562,6 +3567,8 @@ impl AppState {
                 pending_action: None,
                 record_ready_state: RecordReadyState::None,
                 starting_recording: false,
+                slow_save: false,
+                start_after_save: false,
                 permission_dialog_shown: false,
                 max_bit_depth: 0,
                 channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)
