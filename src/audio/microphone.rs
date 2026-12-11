@@ -88,22 +88,25 @@ async fn acquire_gps_location() -> Option<GpsLocation> {
 /// returns false. Returns true off Android.
 ///
 /// Also false while Android's prompt is open for an earlier press, which goes on
-/// after the answer: the plugin answers only the last request it was given.
+/// after the answer: the plugin answers only the last request it was given. After
+/// a minute the prompt is taken as gone, and the next press asks again.
 async fn ensure_record_permission(state: &AppState) -> bool {
     thread_local! {
-        static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static ASKED_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
     if !state.is_tauri || !state.status.is_mobile().get_untracked() {
         return true;
     }
-    if ASKING.replace(true) {
+    let now = js_sys::Date::now();
+    if ASKED_AT.get().is_some_and(|t| now - t < 60_000.0) {
         return false;
     }
+    ASKED_AT.set(Some(now));
     let answer = tauri_invoke_typed_no_args::<oversample_ipc::plugins::PermissionGranted>(
         "plugin:usb-audio|requestAudioPermission",
     )
     .await;
-    ASKING.set(false);
+    ASKED_AT.set(None);
     match answer {
         Ok(result) => {
             state.dialogs.mic_access_notice().set(!result.granted);
@@ -739,10 +742,9 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     if !backend.is_open() {
         // The browser's mics would record nothing, with no error.
         state.mic.starting_recording().set(false);
-        state
-            .status
-            .message()
-            .set(Some("Microphone closed. Press Record again.".into()));
+        state.status.message().set(Some(
+            "Recording didn't start: the microphone was closed. Press Record again.".into(),
+        ));
         return;
     }
     let has_listen_file = state.mic.listening().get_untracked()

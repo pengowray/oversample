@@ -44,7 +44,7 @@ fn clock_time_hint(state: AppState) -> Option<&'static str> {
             .any(|f| f.recording_start_epoch_ms().is_some())
     });
     Some(if dated && arrangement != Arrangement::RecordingTime {
-        "The timeline's Order must be \"At their recorded times\"."
+        "For this timeline, set Order to \"At their recorded times\"."
     } else {
         "Clock time can't be shown for this timeline."
     })

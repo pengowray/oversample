@@ -171,12 +171,15 @@ impl Off {
             Off::BookSpecies => {
                 "First choose a bat book species that has a frequency range.".into()
             }
-            Off::Timeline => "This doesn't work with a timeline. Open a single recording.".into(),
+            Off::Timeline if files_hidden => {
+                format!("Not available for timelines. {press} \"Files\", then a recording.")
+            }
+            Off::Timeline => {
+                format!("Not available for timelines. {press} a recording in the Files list.")
+            }
             Off::TutorialListening => "Stop listening first.".into(),
             Off::TutorialRecording => "Stop recording first.".into(),
-            Off::TutorialTimeline => {
-                "The tutorial doesn't work with a timeline. Open a single recording.".into()
-            }
+            Off::TutorialTimeline => Off::Timeline.text(touch, files_hidden),
             Off::PassOff => "Turn on PASS first.".into(),
             Off::PassAutoHet => {
                 "PASS on \"AUTO\" does nothing in HET. Choose \"ON\" in the PASS menu.".into()
@@ -212,7 +215,7 @@ impl Off {
             ),
             Off::FullRange => "The frequency range is already the full range.".into(),
             Off::NoiseLeftOut => {
-                "Noise is left out. Turn on \"Include noise\" in the Call detection tab.".into()
+                "Only noise to keep. Turn on \"Include noise\" in the Call detection tab.".into()
             }
         }
     }

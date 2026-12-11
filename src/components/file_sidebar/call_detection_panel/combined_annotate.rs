@@ -36,7 +36,7 @@ pub(super) fn annotate_fold(state: AppState, current_file: Memo<Option<u64>>) ->
             </div>
             {move || {
                 let text = if to_add.get() == 0 {
-                    Some("Noise is left out. Turn on \u{201C}Include noise\u{201D} to keep it.".to_string())
+                    Some("The only results are noise. Turn on \"Include noise\" to keep them.".to_string())
                 } else {
                     let (e, made_at) =
                         crate::kept::existing(state, |a| has_auto_tag(a, BIRDS_AND_BATS_ID));

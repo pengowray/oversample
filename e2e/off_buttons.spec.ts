@@ -20,7 +20,7 @@ const snap = (page: Page): Promise<Snap> =>
   page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
 
 const NO_RECORDING = 'No recording is open. Click "Open files".';
-const TIMELINE = "This doesn't work with a timeline. Open a single recording.";
+const TIMELINE = 'Not available for timelines. Click "Files", then a recording.';
 
 /** A mono 16-bit WAV, 96 kHz: noise with a 20 kHz tone. */
 function wav(seconds: number, seed: number): Buffer {
@@ -198,7 +198,7 @@ test.describe("with a mouse", () => {
     await page.locator('button[title="Settings"], .toolbar button:has-text("Settings")').first().click();
     const box = page.locator("label.setting-row", { hasText: "Show clock time" }).locator("input");
     await expect(box).toBeEnabled();
-    const hint = page.locator(".setting-hint", { hasText: /clock time|timeline's Order/i });
+    const hint = page.locator(".setting-hint", { hasText: /clock time|set Order/i });
     await expect(hint).toHaveCount(0);
     await page.keyboard.press("Escape");
 
@@ -221,7 +221,7 @@ test.describe("with a mouse", () => {
       await expect(box).toBeEnabled();
     };
     await place("One after another");
-    await expect(hint).toHaveText('The timeline\'s Order must be "At their recorded times".');
+    await expect(hint).toHaveText('For this timeline, set Order to "At their recorded times".');
     await page.keyboard.press("Escape");
     await place("At their recorded times");
     await expect(hint).toHaveCount(0);
