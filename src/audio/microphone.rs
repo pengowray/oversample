@@ -5,8 +5,9 @@
 //! `MicBackend` methods in `mic_backend`. Finalization is handled by
 //! `live_recording`.
 
-use crate::audio::live_recording::{BeingSavedMark, FinalizeParams};
+use crate::audio::live_recording::FinalizeParams;
 use crate::audio::mic_backend::{self, StopResult};
+use crate::live_state::BeingSavedMark;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, GpsLocation, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy,
@@ -328,10 +329,9 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
 
             // A mid-recording unplug can't continue — stop (and finalize) it.
             // Listening, when it is on too, ends with it: its mic is gone.
-            let was_recording = state.mic.recording().get_untracked();
-            let closing = (was_active_usb
-                && (was_recording || state.mic.listening().get_untracked()))
-            .then(|| stopped(state));
+            let was_recording = state.recording_now_untracked();
+            let closing = (was_active_usb && (was_recording || state.hearing_live_untracked()))
+                .then(|| stopped(state));
 
             // Clear the shown/selected mic so the button (mic_value reads
             // device_info) stops displaying the gone device and the user is
@@ -416,11 +416,7 @@ async fn check_capture_notification(state: &AppState) {
 /// background, is needed: for listening, for a recording, until that is saved, and
 /// for a Listen or Record that is under way.
 pub(crate) fn foreground_service_needed(state: &AppState) -> bool {
-    let mic = state.mic;
-    mic.listening().get()
-        || mic.recording().get()
-        || mic.saves().get() > 0
-        || mic.starts_under_way().get() > 0
+    state.sound_in() || state.saves_running() || state.mic.starts_under_way().get() > 0
 }
 
 /// Stop the Android foreground audio service, unless it is still needed. No-op off
@@ -510,8 +506,8 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
                 // Channels setting takes effect here. It is left alone while
                 // the mic is in use.
                 if backend.channel_mode_changed(state)
-                    && !state.mic.listening().get_untracked()
-                    && !state.mic.recording().get_untracked()
+                    && !state.hearing_live_untracked()
+                    && !state.recording_now_untracked()
                 {
                     // "None" or another mic chosen meanwhile stops the open
                     // (`set_strategy` looks at this state).
@@ -744,7 +740,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         // which can belong to a later press by now.
         return;
     }
-    if state.mic.recording().get_untracked() {
+    if state.recording_now_untracked() {
         state.mic.starting_recording().set(false);
         return;
     }
@@ -758,24 +754,21 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     }
     // Set now, because the recording saved before this one has its own location.
     state.recording_meta.location().set(location);
-    let has_listen_file = state.mic.listening().get_untracked()
-        && state.mic.live_file_idx().get_untracked().is_some();
+    let has_listen_file = state.hearing_live_untracked() && state.live_entry_untracked().is_some();
 
     // Detect armed-doc reuse before any backend I/O so we can rename it to the
     // proper batcap_*.wav name BEFORE start_recording runs. The recovery
-    // sidecar/.wav.part filename is built from the file at mic_live_file_idx
+    // sidecar/.wav.part filename is built from the live entry
     // inside build_start_recording_args, so promoting after start_recording
     // would leave the recovery file with the armed "Live mic (HH:MM:SS)" name.
     let armed_idx = if !has_listen_file {
         // Fresh record (not converting an active listen): collapse stale empty
         // live placeholders and reuse the surviving one (armed doc or a stale
         // listen entry) instead of spawning a second recording file.
-        let keep = state.mic.live_file_idx().get_untracked();
+        let keep = state.live_index_untracked();
         prune_empty_live_placeholders(state, keep);
         state
-            .mic
-            .live_file_idx()
-            .get_untracked()
+            .live_index_untracked()
             .filter(|&idx| is_reusable_live_doc(state, idx))
     } else {
         None
@@ -792,16 +785,16 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         backend.clear_buffer();
         crate::canvas::tile_cache::clear_all_caches();
         state.mic.preroll_samples().set(0);
-        state.mic.listening().set(false);
+        crate::live_state::set_hearing(state, false);
     } else {
-        // Listen→record: keep mic_listening=true during the await so the
-        // processing loop doesn't exit (it checks `!recording && !listening`).
-        // We'll clear it after mic_recording is set to true.
+        // Listen→record: listening stays on during the await so the
+        // processing loop doesn't exit (it stops when no sound comes in).
+        // `live_state::recording_on` turns it off as the recording starts.
         crate::canvas::tile_cache::clear_all_caches();
         // Rename the listening file from its placeholder ("Listening") to the
         // proper batcap_*.wav name BEFORE start_recording — the recovery
         // sidecar/.wav.part and the Android MediaStore entry are both built
-        // from `mic_live_file_idx`'s current name. With the placeholder, the
+        // from the live entry's current name. With the placeholder, the
         // MediaStore entry ends up `DISPLAY_NAME=Listening` against MIME
         // `audio/wav`, which Android either rejects or saves invisibly.
         let sr = state.mic.sample_rate().get_untracked();
@@ -814,13 +807,8 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             state.view.min_display_freq().set(None);
             state.view.max_display_freq().set(None);
             state.mic.samples_recorded().set(0);
-            state.mic.recording().set(true);
-            // Now safe to clear listening — recording is active, loop won't exit.
-            state.mic.listening().set(false);
-            state
-                .mic
-                .recording_start_time()
-                .set(Some(js_sys::Date::now()));
+            // Recording on and listening off in one write: the loop goes on.
+            crate::live_state::recording_on(state, js_sys::Date::now());
             // Keep capturing if the app is backgrounded (Android foreground service).
             start_foreground_service(state, "recording").await;
             let sr = state.mic.sample_rate().get_untracked();
@@ -830,7 +818,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
                 // Don't respawn the processing loop or recreate the waterfall —
                 // the listen loop is already running on the same buffer and its
                 // exit condition (`!recording && !listening`) is no longer true
-                // because we just set mic_recording=true.  Recreating the
+                // because the recording is on.  Recreating the
                 // waterfall would discard all accumulated columns and cause a
                 // visible flash/glitch.
                 convert_listen_to_recording(state, sr)
@@ -870,7 +858,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             }
             // If we were listening, clean up the orphaned listen file
             if has_listen_file {
-                state.mic.listening().set(false);
+                crate::live_state::set_hearing(state, false);
                 cleanup_listen_file(state);
             }
             // If we promoted an armed doc to recording above, roll it back so
@@ -882,7 +870,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     }
 
     // Release the start-debounce gate so the next Record press is honoured.
-    // Cleared on both Ok and Err paths — `mic_recording` is what really tells
+    // Cleared on both Ok and Err paths — `recording_now` is what really tells
     // the next press to stop instead of start, but the gate covers the gap
     // between user gesture and that flag flipping.
     state.mic.starting_recording().set(false);
@@ -923,17 +911,10 @@ async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stop
     handle_stop_result(result, stopped, state);
 }
 
-/// Counts a recording in `MicState::saves` until it is dropped.
+/// Counts a recording in [`AppState::saves_running`] until it is dropped.
 struct Stopping {
-    state: AppState,
+    _stop: crate::live_state::StopMark,
     being_saved: Option<BeingSavedMark>,
-}
-
-impl Drop for Stopping {
-    fn drop(&mut self) {
-        let saves = self.state.mic.saves();
-        saves.update(|n| *n = n.saturating_sub(1));
-    }
 }
 
 /// Counts a press of Listen or Record in `MicState::starts_under_way` until it is
@@ -956,20 +937,13 @@ impl Drop for StartUnderWay {
 
 /// Turns the recording off in the app's state, and counts it as being saved.
 fn recording_off(state: &AppState) -> Stopping {
-    let start = state.mic.recording_start_time().get_untracked();
+    let start = state.recording_started_ms_untracked();
     let length = start.map(|start| ((js_sys::Date::now() - start) / 1000.0).max(0.0));
-    // The entry of a "To memory" recording, or one in the browser, has all its
-    // sound already.
-    let to_file = state.is_tauri && !state.mic.to_memory().get_untracked();
-    let being_saved = to_file
-        .then(|| BeingSavedMark::new(state, length))
-        .flatten();
-    state.mic.saves().update(|n| *n += 1);
-    state.mic.recording().set(false);
-    state.mic.recording_start_time().set(None);
+    let (stop, being_saved) = crate::live_state::start_save(state, length);
+    crate::live_state::recording_off(state);
     state.mic.samples_recorded().set(0);
     Stopping {
-        state: *state,
+        _stop: stop,
         being_saved,
     }
 }
@@ -1022,7 +996,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
 /// Stop recording and finalize.
 async fn do_stop_recording(state: &AppState, backend: MicBackend) {
     let stops = mic_backend::stop_count();
-    let was_listening = state.mic.listening().get_untracked();
+    let was_listening = state.hearing_live_untracked();
     let stopping = recording_off(state);
 
     // Until this returns: Listen or Record pressed while the recording is saved
@@ -1034,18 +1008,16 @@ async fn do_stop_recording(state: &AppState, backend: MicBackend) {
         // `stopped` closes the mic.
         return;
     }
-    if was_listening && state.mic.listening().get_untracked() {
+    if was_listening && state.hearing_live_untracked() {
         // Listen overlay was active during the recording. finalize_recording
-        // cleared mic_live_file_idx, which causes the processing loop to exit
+        // cleared the live entry, which causes the processing loop to exit
         // and leaves listening "on" but with no live file or waterfall. Kick
         // off a fresh listen session to restore the live visualization.
         // (do_start_listening re-issues the foreground service as "listening".)
         do_start_listening(state, backend).await;
     } else {
         // In the browser, Listen or Record may have started meanwhile.
-        let in_use = state.mic.listening().get_untracked()
-            || state.mic.recording().get_untracked()
-            || state.mic.starting_recording().get_untracked();
+        let in_use = state.sound_in_untracked() || state.mic.starting_recording().get_untracked();
         if !in_use {
             backend.close(state).await;
             stop_foreground_service(state).await;
@@ -1077,8 +1049,8 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
 
     // Collapse any stale, empty live-mic placeholders so the file list never
     // accumulates more than one. Keep the current live entry (if any) as the
-    // reuse candidate; prune fixes up mic_live_file_idx for any removals.
-    let keep = state.mic.live_file_idx().get_untracked();
+    // reuse candidate; a pruned live entry stops being live.
+    let keep = state.live_index_untracked();
     prune_empty_live_placeholders(state, keep);
     // Reuse the existing live placeholder — an armed doc OR a stale listen
     // entry that wasn't cleanly converted — if one is present; otherwise
@@ -1086,9 +1058,7 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
     // pre-configure HFR settings before pressing Listen, without spawning a
     // second file.
     let reuse = state
-        .mic
-        .live_file_idx()
-        .get_untracked()
+        .live_index_untracked()
         .filter(|&idx| is_reusable_live_doc(state, idx));
     let file_idx = if let Some(idx) = reuse {
         // If it's a stale listen entry, reset its accumulated display state
@@ -1111,7 +1081,7 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
 /// (mic stays open) so the user can adjust HFR / band and press Listen or
 /// Record again without re-acquiring the mic or creating a new entry.
 async fn do_stop_listening(state: &AppState, backend: MicBackend) {
-    state.mic.listening().set(false);
+    crate::live_state::set_hearing(state, false);
     // Stop scheduled playback immediately so Stop is instant (no backlog tail).
     crate::audio::mic_backend::stop_het_playback();
     crate::canvas::live_waterfall::clear();
@@ -1125,8 +1095,8 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
 
 // ── Public API ──────────────────────────────────────────────────────────
 
-/// Turn live listening on in the app's state: the one place that sets
-/// `mic.listening` to true. One sound at a time: a recording or timeline that
+/// Turn live listening on in the app's state: the one place that turns live
+/// sound heard on (`live_state::set_hearing`). One sound at a time: a recording or timeline that
 /// is playing stops first, and Play is off while listening
 /// (`off::start_playback`). The backend's own switch
 /// (`MicBackend::set_listening`) stays with the caller.
@@ -1134,20 +1104,20 @@ pub(crate) fn listening_on(state: &AppState) {
     if state.playback.is_playing().get_untracked() {
         crate::audio::playback::stop(state);
     }
-    state.mic.listening().set(true);
+    crate::live_state::set_hearing(state, true);
 }
 
 /// Toggle live HET listening on/off.
 pub async fn toggle_listen(state: &AppState) {
     // If a recording is in progress, treat listen as a pure overlay: flip
-    // mic_listening + reset HET DSP state, but leave the recording buffer,
+    // the monitor + reset HET DSP state, but leave the recording buffer,
     // live file, and processing loop untouched. Otherwise calling
     // do_start_listening / do_stop_listening here would clear_buffer() (wiping
-    // in-progress recording samples) and replace mic_live_file_idx with a new
+    // in-progress recording samples) and replace the live entry with a new
     // "Listening" entry — corrupting the file list.
-    if state.mic.recording().get_untracked() {
+    if state.recording_now_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
-            let enabling = !state.mic.listening().get_untracked();
+            let enabling = !state.hearing_live_untracked();
             state.log_debug(
                 "info",
                 format!(
@@ -1162,7 +1132,7 @@ pub async fn toggle_listen(state: &AppState) {
             } else {
                 // Stop the listen overlay's scheduled playback immediately.
                 crate::audio::mic_backend::stop_het_playback();
-                state.mic.listening().set(false);
+                crate::live_state::set_hearing(state, false);
             }
             backend.set_listening(state, enabling).await;
         }
@@ -1170,13 +1140,13 @@ pub async fn toggle_listen(state: &AppState) {
     }
 
     // If already listening, stop
-    if state.mic.listening().get_untracked() {
+    if state.hearing_live_untracked() {
         state.log_debug("info", "toggle_listen: stopping");
         if let Some(backend) = resolve_active_backend(state) {
             do_stop_listening(state, backend).await;
         } else {
             // Fallback: just clear signals
-            state.mic.listening().set(false);
+            crate::live_state::set_hearing(state, false);
             crate::canvas::live_waterfall::clear();
             cleanup_listen_file(state);
         }
@@ -1197,7 +1167,7 @@ pub async fn toggle_listen(state: &AppState) {
     };
 
     // A second press while the mic opened has started it.
-    if state.mic.listening().get_untracked() || state.mic.recording().get_untracked() {
+    if state.sound_in_untracked() {
         return;
     }
 
@@ -1240,19 +1210,19 @@ fn warn_if_te_for_live(state: &AppState) {
 pub async fn arm_live_doc(state: &AppState) {
     // If we already have a live doc that's currently streaming, refuse — don't
     // step on an in-progress listen or recording session.
-    if state.mic.listening().get_untracked() || state.mic.recording().get_untracked() {
+    if state.sound_in_untracked() {
         state.show_error_toast("Already listening or recording.");
         return;
     }
 
     // Collapse stale empty live placeholders; keep the current one (if any)
     // as the reuse candidate.
-    let keep = state.mic.live_file_idx().get_untracked();
+    let keep = state.live_index_untracked();
     prune_empty_live_placeholders(state, keep);
     // If a reusable live placeholder already exists, reset it to the idle
     // "armed" shape (a stale listen entry gets cleared) and navigate to it
     // instead of making a second one — pressing +New repeatedly is idempotent.
-    if let Some(idx) = state.mic.live_file_idx().get_untracked() {
+    if let Some(idx) = state.live_index_untracked() {
         if is_reusable_live_doc(state, idx) {
             convert_listen_to_armed(state); // no-op unless it's a stale listen entry
             state.library.current_index().set(Some(idx));
@@ -1268,10 +1238,7 @@ pub async fn arm_live_doc(state: &AppState) {
         }
     };
     // Listen or Record, pressed while the mic opened, has a live file of its own.
-    if state.mic.listening().get_untracked()
-        || state.mic.recording().get_untracked()
-        || state.mic.starting_recording().get_untracked()
-    {
+    if state.sound_in_untracked() || state.mic.starting_recording().get_untracked() {
         return;
     }
     let backend = mic_backend;
@@ -1346,7 +1313,7 @@ impl Drop for StartGate {
 /// Toggle recording on/off. When stopping, finalizes the recording.
 pub async fn toggle_record(state: &AppState) {
     // If already recording, stop
-    if state.mic.recording().get_untracked() {
+    if state.recording_now_untracked() {
         state.log_debug("info", "toggle_record: stopping");
         if let Some(backend) = resolve_active_backend(state) {
             do_stop_recording(state, backend).await;
@@ -1370,7 +1337,7 @@ pub async fn toggle_record(state: &AppState) {
     let gate = StartGate::engage(state);
 
     // If already listening, the mic is ready — go straight to recording
-    if state.mic.listening().get_untracked() {
+    if state.hearing_live_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
             state.log_debug(
                 "info",
@@ -1440,7 +1407,7 @@ pub async fn stop_recording_and_listen(state: &AppState) {
     toggle_record(state).await;
     // Listening goes on by itself when Listen was on during the recording. The mic
     // can have been stopped while the recording was saved.
-    if !state.mic.listening().get_untracked() && mic_backend::stop_count() == stops {
+    if !state.hearing_live_untracked() && mic_backend::stop_count() == stops {
         toggle_listen(state).await;
     }
 }
@@ -1451,7 +1418,7 @@ pub async fn stop_recording_and_listen(state: &AppState) {
 /// so a WAV cue marker can be written at finalization time.
 pub async fn toggle_record_with_preroll(state: &AppState) {
     // If already recording, just stop (same as toggle_record)
-    if state.mic.recording().get_untracked() {
+    if state.recording_now_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
             do_stop_recording(state, backend).await;
         }
@@ -1469,7 +1436,7 @@ pub async fn toggle_record_with_preroll(state: &AppState) {
     let gate = StartGate::engage(state);
 
     // Must be listening to have a pre-roll buffer
-    if !state.mic.listening().get_untracked() {
+    if !state.hearing_live_untracked() {
         // Not listening — fall back to normal toggle_record. Release the gate
         // *before* re-dispatching so toggle_record's own debounce check doesn't
         // bounce; that call then owns the gate.
@@ -1567,8 +1534,8 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
 
     // Off at the call: Listen or Record pressed while a recording is saved opens
     // the mic again, and does not use the one that is about to close.
-    let was_listening = state.mic.listening().get_untracked();
-    state.mic.listening().set(false);
+    let was_listening = state.hearing_live_untracked();
+    crate::live_state::set_hearing(state, false);
 
     mic_backend::note_stop();
     // Listen or Record pressed before this no longer starts.
@@ -1578,7 +1545,7 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
     async move {
         let _turn = turn.await;
         let open = MicBackend::open_now();
-        let was_recording = state.mic.recording().get_untracked();
+        let was_recording = state.recording_now_untracked();
         if was_recording {
             let stopping = recording_off(&state);
             if let Some(b) = open {
@@ -1587,8 +1554,8 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
                 cleanup_failed_recording(&state, StoppedRecording::take(&state, None));
             }
         }
-        if was_listening || state.mic.listening().get_untracked() {
-            state.mic.listening().set(false);
+        if was_listening || state.hearing_live_untracked() {
+            crate::live_state::set_hearing(&state, false);
             cleanup_listen_file(&state);
         }
         crate::canvas::live_waterfall::clear();

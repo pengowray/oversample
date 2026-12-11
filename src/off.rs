@@ -282,7 +282,7 @@ pub fn one_recording(state: AppState) -> Option<Off> {
 /// Noise menu, "Detect" and "Learn", which measure the live sound, or else the
 /// open recording.
 pub fn measure_noise(state: AppState) -> Option<Off> {
-    if state.mic.listening().get() || state.mic.recording().get() {
+    if state.sound_in() {
         None
     } else {
         one_recording(state)
@@ -365,8 +365,7 @@ pub fn start_playback(state: AppState) -> Option<Off> {
 /// The open recording has stopped, and its entry does not have the saved sound
 /// yet.
 fn being_saved(state: AppState) -> bool {
-    let being_saved = state.mic.being_saved().get();
-    if being_saved.is_empty() || state.timeline.active().get().is_some() {
+    if !state.any_being_saved() || state.timeline.active().get().is_some() {
         return false;
     }
     let open = state
@@ -374,7 +373,7 @@ fn being_saved(state: AppState) -> bool {
         .current_index()
         .get()
         .and_then(|idx| state.file_id_at(idx));
-    being_saved.iter().any(|b| Some(b.file_id) == open)
+    open.is_some_and(|id| state.being_saved(id))
 }
 
 /// The open recording's entry has only a part of its sound: the mic is adding to
@@ -382,14 +381,14 @@ fn being_saved(state: AppState) -> bool {
 /// itself on a whole recording waits for it. Tracked.
 pub fn sound_is_partial(state: AppState) -> bool {
     let open = state.library.current_index().get();
-    (open.is_some() && state.mic.live_file_idx().get() == open) || being_saved(state)
+    (open.is_some() && state.live_index() == open) || being_saved(state)
 }
 
 /// The open recording is being made or saved, and the app has only a part of its
 /// sound in memory.
 fn being_made(state: AppState) -> Option<Off> {
     let open = state.library.current_index().get();
-    if state.mic.recording().get() && open.is_some() && state.mic.live_file_idx().get() == open {
+    if state.recording_now() && open.is_some() && state.live_index() == open {
         Some(Off::Recording)
     } else {
         being_saved(state).then_some(Off::BeingSaved)
@@ -406,8 +405,8 @@ pub fn copy_recording(state: AppState) -> Option<Off> {
 pub fn analyse(state: AppState) -> Option<Off> {
     being_made(state).or_else(|| {
         let open = state.library.current_index().get();
-        let live = open.is_some() && state.mic.live_file_idx().get() == open;
-        (live && state.mic.listening().get()).then_some(Off::StopListening)
+        let live = open.is_some() && state.live_index() == open;
+        (live && state.hearing_live()).then_some(Off::StopListening)
     })
 }
 
@@ -423,7 +422,7 @@ pub fn play(state: AppState, playing: bool) -> Option<Off> {
 
 /// Record. A recording can always be stopped, whatever the menus say now.
 pub fn record(state: AppState) -> Option<Off> {
-    if state.mic.recording().get() {
+    if state.recording_now() {
         None
     } else if state.mic.strategy().get() == MicStrategy::None {
         Some(Off::MicOff)
@@ -437,7 +436,7 @@ pub fn record(state: AppState) -> Option<Off> {
 /// Listen. Off only while the mic is not in use: listening can always be
 /// stopped, and during a recording the button turns its sound on and off.
 pub fn listen(state: AppState) -> Option<Off> {
-    let live = state.mic.listening().get() || state.mic.recording().get();
+    let live = state.sound_in();
     (!live && state.mic.strategy().get() == MicStrategy::None).then_some(Off::MicOff)
 }
 
@@ -487,7 +486,7 @@ pub fn view_3d(state: AppState) -> Option<Off> {
 
 /// The Gain switch. Its menu, with the Live slider, still opens.
 pub fn gain_switch(state: AppState) -> Option<Off> {
-    (state.mic.listening().get() || state.mic.recording().get()).then_some(Off::LiveGain)
+    state.sound_in().then_some(Off::LiveGain)
 }
 
 /// What [`playback::focused_or_on_screen`] gives, tracked.
@@ -607,9 +606,9 @@ pub fn record_to_file(state: AppState) -> Option<Off> {
 /// The HFR tutorial. Its last step, pressing Play, needs one open recording
 /// and has no meaning while the mic is live.
 pub fn tutorial(state: AppState) -> Option<Off> {
-    if state.mic.recording().get() {
+    if state.recording_now() {
         Some(Off::Recording)
-    } else if state.mic.listening().get() {
+    } else if state.hearing_live() {
         Some(Off::StopListening)
     } else if state.timeline.active().with(Option::is_some) {
         Some(Off::TutorialTimeline)

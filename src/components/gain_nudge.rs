@@ -85,8 +85,7 @@ fn should_show(state: AppState, report: OutputLevelReport) -> Option<(f64, TurnO
         || d.hfr_tour_step().get_untracked().is_some()
         || !state.playback.is_playing().get_untracked()
         || state.gain.mode().get_untracked() != GainMode::Off
-        || state.mic.listening().get_untracked()
-        || state.mic.recording().get_untracked()
+        || state.sound_in_untracked()
         || state.timeline.active().get_untracked().is_some()
         // Sound above hearing range: louder won't help, the HFR card will.
         || crate::components::hfr_tour::playing_ultrasound_at_1_1(state)

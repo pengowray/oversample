@@ -25,7 +25,7 @@ pub fn ListenButton() -> impl IntoView {
     });
 
     let listen_left_class = Signal::derive(move || {
-        let is_listening_ready = state.mic.listening().get()
+        let is_listening_ready = state.hearing_live()
             && state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
         let is_rec_ready =
             state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;
@@ -48,7 +48,7 @@ pub fn ListenButton() -> impl IntoView {
             "Rec ready\u{2026}".to_string()
         } else if state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring {
             "Readying\u{2026}".to_string()
-        } else if state.mic.listening().get() && state.mic.mute_output().get() {
+        } else if state.hearing_live() && state.mic.mute_output().get() {
             if state.mic.acquisition_state().get() == MicAcquisitionState::Ready {
                 "Muted".to_string()
             } else {
@@ -64,13 +64,13 @@ pub fn ListenButton() -> impl IntoView {
     let listen_left_icon = Signal::derive(move || {
         let rec_ready =
             state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;
-        let muted_ready = state.mic.listening().get()
+        let muted_ready = state.hearing_live()
             && state.mic.mute_output().get()
             && state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
         if rec_ready || muted_ready {
             Some(Icon::Pause)
         } else if state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring
-            || (state.mic.listening().get() && state.mic.mute_output().get())
+            || (state.hearing_live() && state.mic.mute_output().get())
         {
             None
         } else {

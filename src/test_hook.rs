@@ -657,8 +657,8 @@ pub fn install(state: AppState) {
             }),
         );
         // Live capture
-        let listening = state.mic.listening().get_untracked();
-        let recording = state.mic.recording().get_untracked();
+        let listening = state.hearing_live_untracked();
+        let recording = state.recording_now_untracked();
         let live_active = wf::is_active();
         set(&o, "listening", JsValue::from_bool(listening));
         set(&o, "recording", JsValue::from_bool(recording));

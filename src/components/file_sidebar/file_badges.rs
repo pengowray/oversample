@@ -22,19 +22,12 @@ pub(crate) fn get_xc_field(metadata: &[(String, String)], key: &str) -> Option<S
 /// for a recording written to disk it stayed at 12.1 s however long it ran.
 /// The same is true until the entry has the saved recording, so the stop and
 /// the end of the save draw the length again.
-pub fn shown_duration_secs(state: AppState, f: &LoadedFile, idx: usize) -> f64 {
-    let being_saved = state.mic.being_saved().get();
-    if let Some(length) = being_saved
-        .iter()
-        .find(|b| b.file_id == f.id)
-        .and_then(|b| b.length)
-    {
+pub fn shown_duration_secs(state: AppState, f: &LoadedFile) -> f64 {
+    if let Some(length) = state.being_saved_length(f.id) {
         return length;
     }
-    if state.mic.live_file_idx().get_untracked() == Some(idx)
-        && state.mic.recording().get_untracked()
-    {
-        if let Some(start) = state.mic.recording_start_time().get_untracked() {
+    if state.live_entry_untracked() == Some(f.id) && state.recording_now_untracked() {
+        if let Some(start) = state.recording_started_ms_untracked() {
             return ((js_sys::Date::now() - start) / 1000.0).max(0.0);
         }
     }

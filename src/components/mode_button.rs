@@ -541,8 +541,7 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
     let settings_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::HfrMode));
     let off = move || off::no_recording(state);
-    let muting =
-        Signal::derive(move || state.mic.listening().get() && state.mic.mute_output().get());
+    let muting = Signal::derive(move || state.hearing_live() && state.mic.mute_output().get());
 
     let row_ref = NodeRef::<leptos::html::Div>::new();
 

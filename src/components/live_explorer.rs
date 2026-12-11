@@ -46,11 +46,7 @@ pub fn LiveExplorerPanel() -> impl IntoView {
         }
     });
 
-    let sound_on = move || {
-        state.playback.is_playing().get()
-            || state.mic.listening().get()
-            || state.mic.recording().get()
-    };
+    let sound_on = move || state.playback.is_playing().get() || state.sound_in();
     let downloading = move || {
         state.classifier.downloads().with(|m| {
             matches!(

@@ -2687,20 +2687,12 @@ pub mod store_fields {
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
-/// A "To file" recording that has stopped, until its entry in the file list has
-/// the saved sound. The entry has only the last seconds of it before that.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BeingSaved {
-    pub file_id: u64,
-    /// In seconds.
-    pub length: Option<f64>,
-}
-
 /// Microphone capture + recording lifecycle (independent listen + record).
 #[derive(Clone, Debug, Store)]
 pub struct MicState {
-    pub listening: bool,
-    pub recording: bool,
+    /// What the mic is doing, and which entry shows it. Read it through the
+    /// questions in `crate::live_state`, and change it only there.
+    pub live: crate::live_state::Live,
     pub sample_rate: u32,
     pub samples_recorded: usize,
     pub bits_per_sample: u16,
@@ -2716,16 +2708,12 @@ pub struct MicState {
     /// queried yet, a host that lists converted rates, Direct USB, browser).
     /// The Max sample rate list offers only these when there are any.
     pub hardware_rates: Vec<u32>,
-    /// File index of the currently-recording live file (None if not recording).
-    pub live_file_idx: Option<usize>,
     /// Generation counter for the live processing loop (older loops self-exit).
     pub processing_gen: u32,
     /// Number of pre-roll samples captured from the listen buffer on long-press.
     pub preroll_samples: usize,
     /// Wall-clock ms when the long-press gesture started.
     pub gesture_start_ms: Option<f64>,
-    /// Wall-clock ms when recording started, for timer display.
-    pub recording_start_time: Option<f64>,
     /// Wrapping counter incremented by setInterval(100ms) while recording.
     pub timer_tick: u32,
     /// Current mic device name (populated on open or query).
@@ -2783,12 +2771,11 @@ pub struct MicState {
     pub record_ready_state: RecordReadyState,
     /// Debounce: true from Record press until running/abandoned.
     pub starting_recording: bool,
-    /// How many recordings are being stopped and saved. Goes up before
-    /// `recording` turns off, so that Android's foreground service, which keeps
-    /// the app running in the background, stays on until the file is saved.
-    pub saves: u32,
-    /// The "To file" recordings that are being stopped and saved.
-    pub being_saved: Vec<BeingSaved>,
+    /// The recordings that are being stopped and saved. A save is added before
+    /// the recording turns off, so that Android's foreground service, which
+    /// keeps the app running in the background, stays on until the file is
+    /// saved. Changed only in `crate::live_state`.
+    pub saves: Vec<crate::live_state::Save>,
     /// How many presses of Listen or Record are under way: waiting for a save,
     /// for a permission or for the mic to open. Android's foreground service
     /// stays on for them too: it can't be started again while the app is in the
@@ -2796,7 +2783,7 @@ pub struct MicState {
     pub starts_under_way: u32,
     /// The recording under way, or else the last one, is "To memory". The Record
     /// menu is for the next one. Native mics only.
-    pub to_memory: bool,
+    pub last_to_memory: bool,
     /// A recording has been saving for more than a second (the apps only):
     /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
     pub slow_save: bool,
@@ -3235,6 +3222,8 @@ pub struct AppState {
     pub psd: Store<PsdState>,
     /// Mic capture + recording lifecycle.
     pub mic: Store<MicState>,
+    /// The tracked answers about `mic.live` and `mic.saves` (`crate::live_state`).
+    pub live_memos: crate::live_state::LiveMemos,
     /// Recording metadata / privacy: GPS, device id, home-wifi.
     pub recording_meta: Store<RecordingMetaState>,
     /// Annotation subsystem (store / selection / drag / resize / undo).
@@ -3397,7 +3386,89 @@ impl AppState {
 
     pub fn new() -> Self {
         let saved_strips = crate::settings::get_score_strips();
+        let library = Store::new(LibraryState {
+            files: Vec::new(),
+            current_index: None,
+            sort_mode: FileSortMode::AddOrder,
+            show_previews: false,
+            loading: Vec::new(),
+            loading_next_id: 0,
+            per_file_view: std::collections::HashMap::new(),
+            saving_recordings: Vec::new(),
+        });
+        let mic = Store::new(MicState {
+            live: crate::live_state::Live::Off,
+            sample_rate: 0,
+            samples_recorded: 0,
+            bits_per_sample: 16,
+            is_float: false,
+            max_sample_rate: 0,
+            preroll_buffer_secs: 10,
+            mode: if detect_tauri() {
+                MicMode::Auto
+            } else {
+                MicMode::Browser
+            },
+            hardware_rates: Vec::new(),
+            processing_gen: 0,
+            preroll_samples: 0,
+            gesture_start_ms: None,
+            timer_tick: 0,
+            device_name: None,
+            bit_depths: crate::settings::get_mic_bit_depths(),
+            bit_depth_override: crate::settings::get_mic_bit_depth_overrides(),
+            connection_type: None,
+            manufacturer: None,
+            usb_connected: false,
+            effective_mode: if detect_tauri() {
+                MicMode::Cpal
+            } else {
+                MicMode::Browser
+            },
+            recording_target_scroll: 0.0,
+            scroll_user_pan_until: 0.0,
+            live_data_cols: 0,
+            selected_device: None,
+            show_chooser: false,
+            chip_dismissed: false,
+            new_device_available: false,
+            hotplug_seq: 0,
+            pending_shared_uri: None,
+            peak_level: 0.0,
+            strategy: if detect_tauri() {
+                MicStrategy::Ask
+            } else {
+                MicStrategy::Browser
+            },
+            backend: None,
+            acquisition_state: MicAcquisitionState::Idle,
+            pending_action: None,
+            record_ready_state: RecordReadyState::None,
+            starting_recording: false,
+            saves: Vec::new(),
+            starts_under_way: 0,
+            last_to_memory: false,
+            slow_save: false,
+            start_after_save: false,
+            permission_dialog_shown: false,
+            max_bit_depth: 0,
+            channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)
+                .map(|v| ChannelMode::from_key(&v))
+                .unwrap_or_default(),
+            channel_picks: crate::settings::get_mic_channel_picks()
+                .into_iter()
+                .map(|(device, v)| (device, parse_channel_pick(&v)))
+                .collect(),
+            usb_device_channels: 0,
+            usb_channel_names: Vec::new(),
+            usb_x8_report: None,
+            webusb_problem: None,
+            cpal_device_channels: 0,
+            device_info: None,
+            mute_output: false,
+        });
         let s = Self {
+            live_memos: crate::live_state::LiveMemos::new(mic, library),
             spect: Store::new(SpectState {
                 display: SpectrogramDisplay::FlowOptical,
                 floor_db: -120.0,
@@ -3498,16 +3569,7 @@ impl AppState {
                 wave_view_auto: false,
             }),
 
-            library: Store::new(LibraryState {
-                files: Vec::new(),
-                current_index: None,
-                sort_mode: FileSortMode::AddOrder,
-                show_previews: false,
-                loading: Vec::new(),
-                loading_next_id: 0,
-                per_file_view: std::collections::HashMap::new(),
-                saving_recordings: Vec::new(),
-            }),
+            library,
             playback: Store::new(PlaybackState {
                 mode: PlaybackMode::Normal,
                 modes_extra: Vec::new(),
@@ -3544,81 +3606,7 @@ impl AppState {
                 color_gamma: 1.0,
                 color_scheme: FlowColorScheme::default(),
             }),
-            mic: Store::new(MicState {
-                listening: false,
-                recording: false,
-                sample_rate: 0,
-                samples_recorded: 0,
-                bits_per_sample: 16,
-                is_float: false,
-                max_sample_rate: 0,
-                preroll_buffer_secs: 10,
-                mode: if detect_tauri() {
-                    MicMode::Auto
-                } else {
-                    MicMode::Browser
-                },
-                hardware_rates: Vec::new(),
-                live_file_idx: None,
-                processing_gen: 0,
-                preroll_samples: 0,
-                gesture_start_ms: None,
-                recording_start_time: None,
-                timer_tick: 0,
-                device_name: None,
-                bit_depths: crate::settings::get_mic_bit_depths(),
-                bit_depth_override: crate::settings::get_mic_bit_depth_overrides(),
-                connection_type: None,
-                manufacturer: None,
-                usb_connected: false,
-                effective_mode: if detect_tauri() {
-                    MicMode::Cpal
-                } else {
-                    MicMode::Browser
-                },
-                recording_target_scroll: 0.0,
-                scroll_user_pan_until: 0.0,
-                live_data_cols: 0,
-                selected_device: None,
-                show_chooser: false,
-                chip_dismissed: false,
-                new_device_available: false,
-                hotplug_seq: 0,
-                pending_shared_uri: None,
-                peak_level: 0.0,
-                strategy: if detect_tauri() {
-                    MicStrategy::Ask
-                } else {
-                    MicStrategy::Browser
-                },
-                backend: None,
-                acquisition_state: MicAcquisitionState::Idle,
-                pending_action: None,
-                record_ready_state: RecordReadyState::None,
-                starting_recording: false,
-                saves: 0,
-                being_saved: Vec::new(),
-                starts_under_way: 0,
-                to_memory: false,
-                slow_save: false,
-                start_after_save: false,
-                permission_dialog_shown: false,
-                max_bit_depth: 0,
-                channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)
-                    .map(|v| ChannelMode::from_key(&v))
-                    .unwrap_or_default(),
-                channel_picks: crate::settings::get_mic_channel_picks()
-                    .into_iter()
-                    .map(|(device, v)| (device, parse_channel_pick(&v)))
-                    .collect(),
-                usb_device_channels: 0,
-                usb_channel_names: Vec::new(),
-                usb_x8_report: None,
-                webusb_problem: None,
-                cpal_device_channels: 0,
-                device_info: None,
-                mute_output: false,
-            }),
+            mic,
             recording_meta: Store::new(RecordingMetaState {
                 gps_enabled: crate::settings::get_bool(crate::settings::keys::GPS_ENABLED, false),
                 location: None,
@@ -4111,7 +4099,7 @@ impl AppState {
         // `is_recording` stays set on an unsaved web recording after it stops,
         // so a file counts as live only while the mic is recording or
         // listening. Reading these here re-runs the measurement when it stops.
-        let mic_live = self.mic.recording().get() || self.mic.listening().get();
+        let mic_live = self.sound_in();
         let job = self.library.files().with(|files| {
             let f = files.get(idx)?;
             if (f.is_recording || f.is_live_listen) && mic_live {
@@ -4810,7 +4798,7 @@ impl AppState {
     /// the display immediately snapping back to the live edge. Called on every
     /// pan tick so the timer always extends past the last gesture.
     pub fn suspend_waterfall_follow(&self, delay_ms: f64) {
-        if self.mic.recording().get_untracked() || self.mic.listening().get_untracked() {
+        if self.sound_in_untracked() {
             let until = js_sys::Date::now() + delay_ms;
             self.mic.scroll_user_pan_until().set(until);
         }
@@ -5434,7 +5422,7 @@ impl AppState {
     /// back to 96 kHz if neither source has reported a sample rate.
     pub fn active_nyquist(&self) -> f64 {
         let cur = self.library.current_index().get_untracked();
-        let live = self.mic.live_file_idx().get_untracked();
+        let live = self.live_index_untracked();
         let is_live_doc = matches!((cur, live), (Some(c), Some(l)) if c == l);
         if is_live_doc {
             let sr = self.mic.sample_rate().get_untracked();

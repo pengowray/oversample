@@ -1119,7 +1119,7 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
 /// window, from the microphone a little more) and their rate.
 async fn current_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
     let window = active().window_s;
-    let mic = state.mic.listening().get_untracked() || state.mic.recording().get_untracked();
+    let mic = state.sound_in_untracked();
     if mic {
         let rate = state.mic.sample_rate().get_untracked();
         if rate == 0 {
@@ -1193,7 +1193,7 @@ async fn next_reading(state: AppState) -> Option<Next> {
             window: None,
         })
     };
-    let mic = state.mic.listening().get_untracked() || state.mic.recording().get_untracked();
+    let mic = state.sound_in_untracked();
     if mic || state.timeline.active().with_untracked(Option::is_some) {
         return plain(current_audio(state).await);
     }
@@ -1307,9 +1307,7 @@ fn stop_filling(state: AppState) {
 
 /// True while a file plays or the microphone listens or records.
 fn sound_on(state: AppState) -> bool {
-    state.playback.is_playing().get_untracked()
-        || state.mic.listening().get_untracked()
-        || state.mic.recording().get_untracked()
+    state.playback.is_playing().get_untracked() || state.sound_in_untracked()
 }
 
 thread_local! {
@@ -1664,7 +1662,7 @@ fn add_preview(state: AppState, key: PreviewKey, payload: &[f32]) {
 /// same order as [`current_audio`].
 fn flag_place(state: AppState) -> Option<Place> {
     let device = state.classifier.device_position().get_untracked();
-    if state.mic.listening().get_untracked() || state.mic.recording().get_untracked() {
+    if state.sound_in_untracked() {
         let (lat, lon) = device?;
         let today = js_sys::Date::new_0();
         let week = oversample_ipc::classifier::week_of(today.get_month() + 1, today.get_date());

@@ -286,7 +286,7 @@ pub async fn choose(state: &AppState, known: bool) -> bool {
     };
     match result {
         Ok(device) => {
-            if state.mic.recording().get_untracked() {
+            if state.recording_now_untracked() {
                 // End a recording from another mic first: its metadata takes
                 // the mic's name from the state, in a task of its own.
                 microphone::toggle_record(state).await;
@@ -380,7 +380,7 @@ pub fn install(state: AppState) {
 
     Effect::new(move |_| {
         // Read both, so that a change of either runs this again.
-        let _ = (state.mic.recording().get(), state.mic.backend().get());
+        let _ = (state.recording_now(), state.mic.backend().get());
         spawn_local(update_wake_lock(state));
     });
     // The browser releases the wake lock when the page is hidden.
@@ -407,8 +407,8 @@ async fn select_if_known(state: AppState) {
         MicStrategy::Selected | MicStrategy::None => false,
     };
     if free_to_change
-        && !state.mic.listening().get_untracked()
-        && !state.mic.recording().get_untracked()
+        && !state.hearing_live_untracked()
+        && !state.recording_now_untracked()
         && !state.mic.starting_recording().get_untracked()
         && !state.mic.show_chooser().get_untracked()
         // Listen or Record was pressed and waits for the browser's permission.
@@ -423,7 +423,7 @@ fn wants_wake_lock(state: &AppState) -> bool {
         .and_then(|w| w.document())
         .is_some_and(|d| !d.hidden());
     visible
-        && state.mic.recording().get_untracked()
+        && state.recording_now_untracked()
         && state.mic.backend().get_untracked() == Some(MicBackend::WebUsb)
 }
 
@@ -599,7 +599,7 @@ pub(super) fn close(state: &AppState) {
 
 /// One block from the mic. `lost_before` frames are missing just before it.
 fn receive(state: &AppState, samples: &js_sys::Int16Array, channels: u16, lost_before: usize) {
-    let live = state.mic.listening().get_untracked() || state.mic.recording().get_untracked();
+    let live = state.sound_in_untracked();
     let expected = OPEN.with(|o| {
         let mut o = o.borrow_mut();
         let Some(m) = o.as_mut() else { return false };
@@ -672,7 +672,7 @@ async fn watch_stream(state: AppState, count: u32) {
             continue;
         }
         state.log_debug("warn", "WebUSB mic: no data, starting the stream again");
-        if state.mic.recording().get_untracked() {
+        if state.recording_now_untracked() {
             microphone::toggle_record(&state).await;
             state.show_error_toast(
                 "Recording stopped: no data from the USB mic. The unsaved recording is in the file list.",
@@ -700,8 +700,8 @@ fn connection_ended(state: &AppState, error: Option<JsValue>) {
     if handled {
         return;
     }
-    let recording = state.mic.recording().get_untracked();
-    let listening = state.mic.listening().get_untracked();
+    let recording = state.recording_now_untracked();
+    let listening = state.hearing_live_untracked();
     if let Some(e) = &error {
         state.log_debug("error", format!("WebUSB mic: {}", error_text(e, "message")));
     }

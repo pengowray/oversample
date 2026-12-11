@@ -357,8 +357,7 @@ fn heard_axis_inner(state: &AppState, tracked: bool) -> Option<HeardAxis> {
     let axis = mode_axis(state, track).filter(|_| transform)?;
     // XForm does nothing on the Wave and ZC views, which share the time
     // strip, or on the live waterfall.
-    let live = (state.mic.recording().get_untracked() || state.mic.listening().get_untracked())
-        && crate::canvas::live_waterfall::is_active();
+    let live = state.live_view_shown();
     (view.is_spectrogram() && !live).then_some(axis)
 }
 

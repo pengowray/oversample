@@ -45,7 +45,7 @@ pub fn BottomToolbar() -> impl IntoView {
     // ── Recording timer ──
     let interval_id: StoredValue<Option<i32>> = StoredValue::new(None);
     Effect::new(move |_| {
-        let recording = state.mic.recording().get();
+        let recording = state.recording_now();
         if recording {
             let cb = Closure::<dyn FnMut()>::new(move || {
                 state.mic.timer_tick().update(|n| *n = n.wrapping_add(1));
@@ -216,7 +216,7 @@ pub fn BottomToolbar() -> impl IntoView {
     });
 
     let rec_left_class = Signal::derive(move || {
-        if state.mic.recording().get() {
+        if state.recording_now() {
             "layer-btn combo-btn-left rec-btn mic-recording"
         } else {
             "layer-btn combo-btn-left rec-btn"
@@ -231,13 +231,9 @@ pub fn BottomToolbar() -> impl IntoView {
     });
 
     let rec_left_value = Signal::derive(move || {
-        if state.mic.recording().get() {
+        if state.recording_now() {
             let _ = state.mic.timer_tick().get();
-            let start = state
-                .mic
-                .recording_start_time()
-                .get_untracked()
-                .unwrap_or(0.0);
+            let start = state.recording_started_ms_untracked().unwrap_or(0.0);
             let now = js_sys::Date::now();
             let secs = (now - start) / 1000.0;
             format!("Rec {}", crate::format_time::format_duration_compact(secs))
@@ -261,7 +257,7 @@ pub fn BottomToolbar() -> impl IntoView {
     // buffer. Not in "Listen only", where Record is off.
     let rec_long_press = Callback::new(move |_: web_sys::MouseEvent| {
         // Only meaningful when currently listening
-        if !state.mic.listening().get_untracked() {
+        if !state.hearing_live_untracked() {
             return;
         }
         let st = state;
@@ -758,9 +754,9 @@ pub fn BottomToolbar() -> impl IntoView {
                     let led_class = Signal::derive(move || {
                         if state.mic.strategy().get() == MicStrategy::None {
                             "mic-led off"
-                        } else if state.mic.recording().get() {
+                        } else if state.recording_now() {
                             "mic-led rec"
-                        } else if state.mic.listening().get() {
+                        } else if state.hearing_live() {
                             "mic-led listening"
                         } else if state.mic.backend().get().is_some() || state.mic.device_info().get().is_some() {
                             "mic-led ready"
@@ -789,7 +785,7 @@ pub fn BottomToolbar() -> impl IntoView {
                     let mic_right_class = Signal::derive(move || {
                         if mic_is_open.get() {
                             "layer-btn combo-btn-right mic-options-btn open"
-                        } else if state.mic.listening().get() || state.mic.recording().get() {
+                        } else if state.sound_in() {
                             "layer-btn combo-btn-right mic-options-btn active"
                         } else {
                             "layer-btn combo-btn-right mic-options-btn"
@@ -1087,7 +1083,7 @@ pub fn BottomToolbar() -> impl IntoView {
                 <button class=move || layer_opt_class(state.playback.record_mode().get() == RecordMode::ListenOnly)
                     on:click=move |_| {
                         // If currently recording, finish and switch to listening
-                        if state.mic.recording().get_untracked() {
+                        if state.recording_now_untracked() {
                             let st = state;
                             wasm_bindgen_futures::spawn_local(async move {
                                 microphone::stop_recording_and_listen(&st).await;
@@ -1112,7 +1108,7 @@ pub fn BottomToolbar() -> impl IntoView {
 /// Restart live listening (not a recording) so a new channel setting applies
 /// straight away.
 pub(super) fn restart_listening(state: AppState) {
-    if state.mic.listening().get_untracked() && !state.mic.recording().get_untracked() {
+    if state.hearing_live_untracked() && !state.recording_now_untracked() {
         wasm_bindgen_futures::spawn_local(async move {
             crate::audio::microphone::toggle_listen(&state).await;
             crate::audio::microphone::toggle_listen(&state).await;

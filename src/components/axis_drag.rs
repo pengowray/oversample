@@ -72,9 +72,7 @@ pub fn apply_axis_drag(state: AppState, raw_start: f64, freq: f64, shift: bool) 
 /// Select all frequencies: set BandFF range to 0..Nyquist and enable HFR.
 /// Used by double-click / double-tap on the band gutter.
 pub fn select_all_frequencies(state: AppState) {
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    let file_max_freq = if is_mic_active && crate::canvas::live_waterfall::is_active() {
+    let file_max_freq = if state.live_view_shown() {
         crate::canvas::live_waterfall::max_freq()
     } else {
         let files = state.library.files().get_untracked();

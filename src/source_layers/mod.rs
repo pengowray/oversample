@@ -220,8 +220,7 @@ pub fn file_target(state: AppState) -> Option<Target> {
         || state.display.transform().get()
         || state.display.xform_enabled().get()
         || state.display.decimate_effective().get() > 0
-        || state.mic.recording().get()
-        || state.mic.listening().get()
+        || state.sound_in()
     {
         return None;
     }
@@ -277,7 +276,7 @@ fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
 /// Why nothing is drawn although the switch is on, as a note for the user.
 /// `None` when the layers can be drawn. Reads without tracking.
 pub fn blocked_note(state: AppState) -> Option<&'static str> {
-    if state.mic.recording().get_untracked() || state.mic.listening().get_untracked() {
+    if state.sound_in_untracked() {
         Some("Source layers are off while recording or listening")
     } else if state.timeline.active().with_untracked(|t| t.is_some()) {
         Some("Source layers are off in a timeline")

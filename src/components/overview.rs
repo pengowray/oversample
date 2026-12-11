@@ -899,9 +899,7 @@ fn live_fill_frac(axis_start: f64, span: f64) -> f64 {
 /// waterfall follow is suspended while scrubbing (no snap-back) but re-engaged
 /// when scrubbed to the live edge. `visible` is the main view's visible span.
 fn scrub_apply_scroll(state: &AppState, desired_scroll: f64, visible: f64, full_duration: f64) {
-    let is_live = (state.mic.recording().get_untracked() || state.mic.listening().get_untracked())
-        && state.timeline.active().get_untracked().is_none()
-        && crate::canvas::live_waterfall::is_active();
+    let is_live = state.live_view_shown() && state.timeline.active().get_untracked().is_none();
     if is_live {
         if let Some((axis_start, span)) = live_overview_window(state) {
             let now = axis_start + span;
@@ -1142,8 +1140,8 @@ pub fn OverviewPanel() -> impl IntoView {
         let idx = state.library.current_index().get();
         let overview_view = state.viewmode.overview_view().get();
         let cv = state.viewmode.channel_view().get();
-        let _mic_recording = state.mic.recording().get();
-        let _mic_listening = state.mic.listening().get();
+        let _mic_recording = state.recording_now();
+        let _mic_listening = state.hearing_live();
         // Re-render the live overview on each capture tick. `live_data_cols` is
         // bumped by the processing loop while recording/listening and stays 0
         // otherwise, so static files don't pay for this.
@@ -1267,8 +1265,8 @@ pub fn OverviewPanel() -> impl IntoView {
             let file_opt = idx.and_then(|i| files.get(i));
 
             if file_opt.is_none() {
-                let is_rec = state.mic.recording().get_untracked();
-                let is_lis = state.mic.listening().get_untracked();
+                let is_rec = state.recording_now_untracked();
+                let is_lis = state.hearing_live_untracked();
                 if is_rec || is_lis {
                     ctx.set_fill_style_str("#1a1a1a");
                     ctx.fill_rect(0.0, 0.0, w as f64, h as f64);
@@ -1844,9 +1842,7 @@ pub fn OverviewPanel() -> impl IntoView {
         if let Some(ref tl) = state.timeline.active().get_untracked() {
             return tl.total_duration_secs;
         }
-        let is_live =
-            state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-        if is_live && crate::canvas::live_waterfall::is_active() {
+        if state.live_view_shown() {
             return crate::canvas::live_waterfall::total_time();
         }
         let files = state.library.files().get_untracked();
@@ -1863,9 +1859,8 @@ pub fn OverviewPanel() -> impl IntoView {
         if canvas_w <= 0.0 {
             return None;
         }
-        let is_live = (state.mic.recording().get_untracked()
-            || state.mic.listening().get_untracked())
-            && state.timeline.active().get_untracked().is_none();
+        let is_live =
+            state.sound_in_untracked() && state.timeline.active().get_untracked().is_none();
         if is_live {
             if let Some((axis_start, span)) = live_overview_window(&state) {
                 return Some(axis_start + (canvas_x / canvas_w) * span);
@@ -1882,8 +1877,7 @@ pub fn OverviewPanel() -> impl IntoView {
     // the shared ring window during live, else the whole file/timeline.
     let overview_span = move || -> f64 {
         if state.timeline.active().get_untracked().is_none() {
-            let is_live =
-                state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
+            let is_live = state.sound_in_untracked();
             if is_live {
                 if let Some((_, span)) = live_overview_window(&state) {
                     return span;
@@ -2106,9 +2100,7 @@ pub fn OverviewPanel() -> impl IntoView {
                     let duration = if let Some(ref tl) = state.timeline.active().get_untracked() {
                         tl.total_duration_secs
                     } else {
-                        let is_live = state.mic.recording().get_untracked()
-                            || state.mic.listening().get_untracked();
-                        if is_live && crate::canvas::live_waterfall::is_active() {
+                        if state.live_view_shown() {
                             crate::canvas::live_waterfall::total_time()
                         } else {
                             let files = state.library.files().get_untracked();

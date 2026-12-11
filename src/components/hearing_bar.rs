@@ -93,7 +93,7 @@ pub(crate) fn GainCombo() -> impl IntoView {
     // Live monitoring uses `live_gain_db` (separate from file-playback gain).
     // When live is active, the slider rebinds and the AGC/AutoPeak modes are
     // ignored — the user wanted a simple slider for monitoring.
-    let is_live = move || state.mic.listening().get() || state.mic.recording().get();
+    let is_live = move || state.sound_in();
 
     let on = Signal::derive(move || {
         if is_live() {

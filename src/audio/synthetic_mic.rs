@@ -81,9 +81,7 @@ pub fn active_label() -> Option<&'static str> {
 /// Tears down any prior synthetic session first.
 pub fn start(state: AppState, signal: SynthSignal, sample_rate: u32) {
     // Never clobber a real capture session — synth clears the live buffer.
-    if state.mic.recording().get_untracked()
-        || (state.mic.listening().get_untracked() && !is_active())
-    {
+    if state.recording_now_untracked() || (state.hearing_live_untracked() && !is_active()) {
         state.show_error_toast("Stop the live mic session before running a test signal");
         return;
     }
@@ -146,7 +144,7 @@ pub fn stop(state: &AppState) {
     SYNTH_GEN.with(|g| g.set(g.get().wrapping_add(1)));
     REPLAY.with(|r| *r.borrow_mut() = None);
 
-    state.mic.listening().set(false);
+    crate::live_state::set_hearing(state, false);
     crate::canvas::live_waterfall::clear();
     with_live_samples_mut(state.is_tauri, |b| b.clear());
     cleanup_listen_file(state);
@@ -361,7 +359,7 @@ fn spawn_feeder(state: AppState, signal: SynthSignal, sample_rate: u32, gen: u64
             crate::web_util::sleep_ms(30).await;
 
             // Superseded or stopped?
-            if SYNTH_GEN.with(|g| g.get()) != gen || !state.mic.listening().get_untracked() {
+            if SYNTH_GEN.with(|g| g.get()) != gen || !state.hearing_live_untracked() {
                 break;
             }
 

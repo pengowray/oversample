@@ -245,9 +245,7 @@ fn bird_box_at(state: AppState, t: f64, freq: f64) -> Option<(f64, f64)> {
 /// Read the file's Nyquist / max frequency — the ceiling for the freq
 /// display range.
 fn file_nyquist(state: AppState) -> f64 {
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    if is_mic_active && crate::canvas::live_waterfall::is_active() {
+    if state.live_view_shown() {
         crate::canvas::live_waterfall::max_freq()
     } else {
         let files = state.library.files().get_untracked();
@@ -376,9 +374,7 @@ pub fn resolve_freq_at_pointer(
     let canvas_el = canvas_ref.get()?;
     let canvas: &HtmlCanvasElement = canvas_el.as_ref();
     let ch = crate::canvas::coord::row_height(&state, canvas.height() as f64);
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    let wf_active = is_mic_active && crate::canvas::live_waterfall::is_active();
+    let wf_active = state.live_view_shown();
     let file_max_freq = if wf_active {
         crate::canvas::live_waterfall::max_freq()
     } else {
@@ -419,9 +415,7 @@ pub fn apply_hand_pan(
     let idx = state.library.current_index().get_untracked();
     let file = idx.and_then(|i| files.get(i));
     let timeline = state.timeline.active().get_untracked();
-    let waterfall_active = (state.mic.recording().get_untracked()
-        || state.mic.listening().get_untracked())
-        && crate::canvas::live_waterfall::is_active();
+    let waterfall_active = state.live_view_shown();
     let time_res = if waterfall_active {
         crate::canvas::live_waterfall::time_resolution()
     } else if let Some(ref tl) = timeline {
@@ -1351,9 +1345,7 @@ pub fn on_touchstart(
             let files = state.library.files().get_untracked();
             let idx = state.library.current_index().get_untracked();
             let file = idx.and_then(|i| files.get(i));
-            let wf_active = (state.mic.recording().get_untracked()
-                || state.mic.listening().get_untracked())
-                && crate::canvas::live_waterfall::is_active();
+            let wf_active = state.live_view_shown();
             let (time_res, duration) = if wf_active {
                 let tr = crate::canvas::live_waterfall::time_resolution();
                 (
@@ -1654,9 +1646,7 @@ pub fn on_touchmove(
                     }
                 };
 
-                let waterfall_active = (state.mic.recording().get_untracked()
-                    || state.mic.listening().get_untracked())
-                    && crate::canvas::live_waterfall::is_active();
+                let waterfall_active = state.live_view_shown();
 
                 match axis {
                     Some(PinchAxis::Horizontal) => {
@@ -1948,9 +1938,7 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
 
     // Resolve file_max_freq / time_res: prefer waterfall params when active,
     // so scroll/zoom work during listening/recording without a file.
-    let is_mic_active =
-        state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-    let wf_active = is_mic_active && crate::canvas::live_waterfall::is_active();
+    let wf_active = state.live_view_shown();
 
     if ev.shift_key() {
         // Shift+scroll: vertical freq zoom around mouse position

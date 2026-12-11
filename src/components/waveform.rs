@@ -1188,9 +1188,7 @@ pub fn Waveform() -> impl IntoView {
         let files = state.library.files().get_untracked();
         let idx = state.library.current_index().get_untracked();
         let file = idx.and_then(|i| files.get(i));
-        let waterfall_active = (state.mic.recording().get_untracked()
-            || state.mic.listening().get_untracked())
-            && crate::canvas::live_waterfall::is_active();
+        let waterfall_active = state.live_view_shown();
         let time_res = if waterfall_active {
             crate::canvas::live_waterfall::time_resolution()
         } else {
@@ -1353,9 +1351,7 @@ pub fn Waveform() -> impl IntoView {
         let files = state.library.files().get_untracked();
         let idx = state.library.current_index().get_untracked();
         let file = idx.and_then(|i| files.get(i));
-        let waterfall_active = (state.mic.recording().get_untracked()
-            || state.mic.listening().get_untracked())
-            && crate::canvas::live_waterfall::is_active();
+        let waterfall_active = state.live_view_shown();
         let time_res = if waterfall_active {
             crate::canvas::live_waterfall::time_resolution()
         } else {
@@ -1425,9 +1421,7 @@ pub fn Waveform() -> impl IntoView {
                         let files = state.library.files().get_untracked();
                         let idx = state.library.current_index().get_untracked();
                         let file = idx.and_then(|i| files.get(i));
-                        let waterfall_active = (state.mic.recording().get_untracked()
-                            || state.mic.listening().get_untracked())
-                            && crate::canvas::live_waterfall::is_active();
+                        let waterfall_active = state.live_view_shown();
                         let time_res = if waterfall_active {
                             crate::canvas::live_waterfall::time_resolution()
                         } else {

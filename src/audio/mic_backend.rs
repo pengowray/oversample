@@ -56,7 +56,7 @@ fn build_start_recording_args(
 
     // Filename mirrors the one the WASM side uses for the live file so the
     // sidecar + partial match up with the final WAV name on recovery.
-    let filename = state.mic.live_file_idx().get_untracked().and_then(|idx| {
+    let filename = state.live_index_untracked().and_then(|idx| {
         state
             .library
             .files()
@@ -938,8 +938,7 @@ impl MicBackend {
     pub async fn stop_recording(&self, state: &AppState) -> StopResult {
         match self {
             MicBackend::Browser | MicBackend::WebUsb => {
-                state.mic.recording().set(false);
-                state.mic.recording_start_time().set(None);
+                crate::live_state::recording_off(state);
                 let webusb = webusb_mic::highpass_hz()
                     .filter(|_| *self == MicBackend::WebUsb)
                     .map(|highpass_hz| {
@@ -987,7 +986,7 @@ impl MicBackend {
     /// the `mic_set_listening` command. For USB, no backend command needed.
     pub async fn set_listening(&self, _state: &AppState, enabled: bool) {
         match self {
-            MicBackend::Browser | MicBackend::WebUsb => { /* callback checks mic_listening signal */
+            MicBackend::Browser | MicBackend::WebUsb => { /* callback checks hearing_live */
             }
             MicBackend::Cpal => {
                 let _ = tauri_invoke_args(
@@ -1179,12 +1178,12 @@ fn clear_web_buffers() {
 // ── ContentResolver fd-passing (mobile) ─────────────────────────────────
 
 /// Whether the recording that starts now is "To memory". Read once at record
-/// start, and kept in `MicState::to_memory`: the Record menu can be changed while
-/// recording.
+/// start, and kept in `MicState::last_to_memory`: the Record menu can be
+/// changed while recording.
 fn begins_to_memory(state: &AppState) -> bool {
     let to_memory =
         state.playback.record_mode().get_untracked() == crate::state::RecordMode::ToMemory;
-    state.mic.to_memory().set(to_memory);
+    state.mic.last_to_memory().set(to_memory);
     to_memory
 }
 
@@ -1206,9 +1205,7 @@ async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
     }
     // Build filename from the live file if available, otherwise generate one
     let filename = state
-        .mic
-        .live_file_idx()
-        .get_untracked()
+        .live_index_untracked()
         .and_then(|idx| {
             state
                 .library
@@ -1451,7 +1448,7 @@ fn process_native_chunk(state_cb: AppState, input_data: Vec<f32>) {
     }
 
     // Accumulate samples for live waterfall display during recording OR listening
-    if state_cb.mic.recording().get_untracked() || state_cb.mic.listening().get_untracked() {
+    if state_cb.sound_in_untracked() {
         NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().extend_from_slice(mono));
         if stereo {
             NATIVE_STEREO_TAIL.with(|tail| {
@@ -1462,7 +1459,7 @@ fn process_native_chunk(state_cb: AppState, input_data: Vec<f32>) {
                 tail.drain(..extra - extra % 2);
             });
         }
-        if state_cb.mic.recording().get_untracked() {
+        if state_cb.recording_now_untracked() {
             state_cb.mic.samples_recorded().update(|n| *n += len);
         }
     }
@@ -1492,7 +1489,7 @@ fn store_web_audio(interleaved: &[f32], channels: u16) {
 /// while listening, play it.
 pub(super) fn process_webusb_chunk(state: &AppState, interleaved: &[f32], channels: u16) {
     store_web_audio(interleaved, channels);
-    if state.mic.recording().get_untracked() {
+    if state.recording_now_untracked() {
         let frames = MIC_BUFFER.with(|buf| buf.borrow().len());
         state.mic.samples_recorded().set(frames);
     }
@@ -1519,7 +1516,7 @@ pub(super) fn store_lost_web_audio(frames: usize, channels: u16) {
 /// While listening, run one chunk of mic audio (one slice for each channel)
 /// through the live DSP and schedule it in the HET context.
 fn play_live_chunk(state_cb: &AppState, inputs: &[&[f32]]) {
-    if state_cb.mic.listening().get_untracked() && !inputs[0].is_empty() {
+    if state_cb.hearing_live_untracked() && !inputs[0].is_empty() {
         let sr = state_cb.mic.sample_rate().get_untracked();
         let params = snapshot_params(state_cb, None, sr);
         let mute = state_cb.mic.mute_output().get_untracked();
@@ -1924,7 +1921,7 @@ async fn open_web(state: &AppState) -> bool {
             }
             let inputs: Vec<&[f32]> = input_channels.iter().map(Vec::as_slice).collect();
 
-            if state_cb.mic.listening().get_untracked() {
+            if state_cb.hearing_live_untracked() {
                 let sr = state_cb.mic.sample_rate().get_untracked();
                 let params = snapshot_params(&state_cb, None, sr);
                 let mute = state_cb.mic.mute_output().get_untracked();
@@ -1945,8 +1942,7 @@ async fn open_web(state: &AppState) -> bool {
             }
 
             // Accumulate samples for live waterfall display during recording OR listening
-            if state_cb.mic.recording().get_untracked() || state_cb.mic.listening().get_untracked()
-            {
+            if state_cb.sound_in_untracked() {
                 MIC_BUFFER.with(|buf| {
                     match inputs[..] {
                         [left, right] => {
@@ -1957,7 +1953,7 @@ async fn open_web(state: &AppState) -> bool {
                         }
                         _ => buf.borrow_mut().extend_from_slice(inputs[0]),
                     }
-                    if state_cb.mic.recording().get_untracked() {
+                    if state_cb.recording_now_untracked() {
                         state_cb.mic.samples_recorded().set(buf.borrow().len());
                     }
                 });

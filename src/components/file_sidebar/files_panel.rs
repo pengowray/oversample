@@ -35,7 +35,7 @@ use super::suggestions::BatsForYou;
 ///   two files tears it (and the track selection) down. The chosen channel is
 ///   kept while the remaining files still offer it.
 ///
-/// Callers remain responsible for `current_file_index` / `mic_live_file_idx`,
+/// Callers remain responsible for `current_file_index` and the live entry,
 /// which have path-specific fixup rules. Must be called AFTER `files` is
 /// mutated (the timeline rebuild reads the post-removal list).
 pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
@@ -76,7 +76,7 @@ pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
 /// Index-bearing state that must be fixed up on removal (keep this list in
 /// sync with the body):
 /// - `current_file_index`  — the focused file
-/// - `mic_live_file_idx`   — the live-capture slot
+/// - the live entry (a file id): no longer live when it is the closed file
 /// - `selected_file_indices` — the multi-select set (timeline builder)
 /// - `active_timeline` / `active_timeline_track` — segments hold `file_index`
 /// - the positional tile/spectral caches (main/flow/reassign/chroma/resonator
@@ -98,11 +98,14 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
         playback::stop(state);
     }
     let was_current = state.library.current_index().get_untracked() == Some(i);
+    let mut closed = None;
     state.library.files().update(|files| {
         if i < files.len() {
+            let id = files.remove(i).id;
             // A denoised copy that is read from the browser's storage has
             // its file there deleted.
-            crate::denoise_copy::file_closed(files.remove(i).id);
+            crate::denoise_copy::file_closed(id);
+            closed = Some(id);
         }
     });
     // Read files len OUTSIDE the current_index().update() guard — siblings in
@@ -123,13 +126,9 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
             other => other,
         };
     });
-    state.mic.live_file_idx().update(|idx| {
-        *idx = match *idx {
-            Some(cur) if cur == i => None,
-            Some(cur) if cur > i => Some(cur - 1),
-            other => other,
-        };
-    });
+    if let Some(id) = closed {
+        crate::live_state::forget_entry(state, id);
+    }
     // Reconcile the positional caches + multi-select + timeline (shared with
     // the stop-listening removal path in live_recording).
     reconcile_after_file_removed(state, i);
@@ -280,6 +279,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
 
                 let sort_mode = state.library.sort_mode().get();
                 let sorted_indices = compute_sorted_indices(&file_vec, sort_mode, &names, &group_infos);
+                let live_idx = state.live_index_untracked();
 
                 // While a timeline is open and its files have an order (one
                 // after another, or one row each), its files are listed
@@ -349,7 +349,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             sample_rate: f.audio.sample_rate,
                             bits_per_sample: f.audio.metadata.bits_per_sample,
                             is_float: f.audio.metadata.is_float,
-                            duration_secs: file_badges::shown_duration_secs(state, f, i),
+                            duration_secs: file_badges::shown_duration_secs(state, f),
                             is_streaming,
                             track: track_badge,
                             sequence: seq_badge,
@@ -402,18 +402,17 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             //
                             // The id finds the file again after the await:
                             // its place in the list can have changed by then.
-                            let is_live_doc = state.mic.live_file_idx().get_untracked() == Some(i);
-                            let mic_active = state.mic.listening().get_untracked()
-                                || state.mic.recording().get_untracked();
+                            let is_live_doc = state.live_index_untracked() == Some(i);
+                            let mic_active = state.sound_in_untracked();
                             if is_live_doc && mic_active {
                                 let id = state.file_id_at(i);
                                 spawn_local(async move {
-                                    if state.mic.recording().get_untracked() {
+                                    if state.recording_now_untracked() {
                                         // Stops + finalizes (saves) the recording.
                                         // The file stays in the list with the
                                         // recorded audio after this await.
                                         crate::audio::microphone::toggle_record(&state).await;
-                                    } else if state.mic.listening().get_untracked() {
+                                    } else if state.hearing_live_untracked() {
                                         // Stops listening; cleanup_listen_file
                                         // removes the file from the list.
                                         crate::audio::microphone::toggle_listen(&state).await;
@@ -460,7 +459,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         // On Tauri a finished "To memory" recording is unsaved;
                         // one in progress is not marked (see the toolbar).
                         let show_unsaved = is_rec
-                            && (!is_tauri || state.mic.live_file_idx().get_untracked() != Some(i));
+                            && (!is_tauri || live_idx != Some(i));
                         let name_title = name.clone();
                         let has_download = is_rec && !is_tauri;
                         let file_view = view! {

@@ -335,7 +335,7 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             return FileKind::Timeline;
         }
         let index = state.library.current_index().get();
-        let mic_live = state.mic.recording().get() || state.mic.listening().get();
+        let mic_live = state.sound_in();
         let view = state.viewmode.channel_view().get();
         state.library.files().with(|files| {
             let Some(file) = index.and_then(|i| files.get(i)) else {

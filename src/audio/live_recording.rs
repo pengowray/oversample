@@ -9,9 +9,10 @@ use crate::dsp::resonators::{
     adaptive_fast_bw, adaptive_tonal_fft, apply_adaptive_blend, apply_clean_gate, warmup_samples,
     ResonatorAlphaMode, ResonatorHybridMode, StreamingResonators,
 };
+use crate::live_state::BeingSavedMark;
 use crate::state::store_fields::*;
 use crate::state::MainView;
-use crate::state::{AppState, BeingSaved, FileSettings, LoadedFile};
+use crate::state::{AppState, FileSettings, LoadedFile};
 use crate::types::{AudioData, AudioFormat, FileMetadata, SpectrogramData};
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -62,7 +63,7 @@ impl StoppedRecording {
     /// The recording in the live entry. Its pre-roll length is taken out of the
     /// state, so that the next recording starts with none.
     pub(crate) fn take(state: &AppState, being_saved: Option<BeingSavedMark>) -> Self {
-        let entry = live_entry(state);
+        let entry = state.live_entry_untracked();
         let preroll_samples = state.mic.preroll_samples().get_untracked();
         if preroll_samples > 0 {
             state.mic.preroll_samples().set(0);
@@ -105,9 +106,9 @@ impl StoppedRecording {
     /// The recording is no longer the live entry. A live session that began
     /// since the stop keeps its own.
     fn end_live(&self, state: &AppState) {
-        let live_idx = state.mic.live_file_idx().get_untracked();
-        if live_idx.is_some() && live_idx.and_then(|idx| state.file_id_at(idx)) == self.entry {
-            state.mic.live_file_idx().set(None);
+        let live = state.live_entry_untracked();
+        if live.is_some() && live == self.entry {
+            crate::live_state::set_entry(state, None);
         }
     }
 
@@ -124,56 +125,6 @@ impl StoppedRecording {
         if let SavedPlace::Entry(idx) = self.place(state) {
             crate::components::file_sidebar::files_panel::remove_file_at(state, idx);
         }
-    }
-}
-
-/// Id of the live entry in the file list.
-fn live_entry(state: &AppState) -> Option<u64> {
-    let idx = state.mic.live_file_idx().get_untracked()?;
-    state.file_id_at(idx)
-}
-
-/// Keeps the entry of a "To file" recording in `MicState::being_saved`, from the stop until its entry
-/// has the saved sound ([`update_or_create_file`]) or the save has failed.
-pub(crate) struct BeingSavedMark {
-    state: AppState,
-    file_id: u64,
-}
-
-impl BeingSavedMark {
-    /// `length`: of the recording, in seconds.
-    pub(crate) fn new(state: &AppState, length: Option<f64>) -> Option<Self> {
-        let file_id = live_entry(state)?;
-        state
-            .mic
-            .being_saved()
-            .update(|list| list.push(BeingSaved { file_id, length }));
-        Some(Self {
-            state: *state,
-            file_id,
-        })
-    }
-}
-
-impl Drop for BeingSavedMark {
-    fn drop(&mut self) {
-        no_longer_being_saved(&self.state, self.file_id);
-    }
-}
-
-fn being_saved(state: &AppState, file_id: u64) -> bool {
-    state
-        .mic
-        .being_saved()
-        .with_untracked(|list| list.iter().any(|b| b.file_id == file_id))
-}
-
-fn no_longer_being_saved(state: &AppState, file_id: u64) {
-    if being_saved(state, file_id) {
-        state
-            .mic
-            .being_saved()
-            .update(|list| list.retain(|b| b.file_id != file_id));
     }
 }
 
@@ -317,7 +268,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
     });
 
     state.library.current_index().set(Some(file_index));
-    state.mic.live_file_idx().set(Some(file_index));
+    crate::live_state::set_entry(state, state.file_id_at(file_index));
 
     // Set zoom for comfortable live recording scroll speed.
     // Use hop=256 to match the actual hop size in spawn_live_processing_loop.
@@ -423,7 +374,7 @@ pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
     });
 
     state.library.current_index().set(Some(file_index));
-    state.mic.live_file_idx().set(Some(file_index));
+    crate::live_state::set_entry(state, state.file_id_at(file_index));
     // Reset display so the gutter immediately picks up the mic Nyquist.
     state.view.min_display_freq().set(None);
     state.view.max_display_freq().set(None);
@@ -475,17 +426,18 @@ pub(crate) fn is_reusable_live_doc(state: &AppState, idx: usize) -> bool {
 /// most the one at `keep_idx` (the active live entry / reuse candidate). This
 /// stops the list from accumulating more than one empty "Live mic" / stopped
 /// "Listening" entry. Real recordings and loaded files are never touched
-/// (they have samples or a backing file). `current_file_index` and
-/// `mic_live_file_idx` are fixed up for the removals.
+/// (they have samples or a backing file). `current_file_index` is fixed up
+/// for the removals, and a removed live entry is no longer live.
 pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<usize>) {
-    let victims: Vec<usize> = state.library.files().with_untracked(|files| {
-        files
-            .iter()
-            .enumerate()
-            .filter(|&(i, f)| Some(i) != keep_idx && is_empty_live_placeholder(f))
-            .map(|(i, _)| i)
-            .collect()
-    });
+    let (victims, victim_ids): (Vec<usize>, Vec<u64>) =
+        state.library.files().with_untracked(|files| {
+            files
+                .iter()
+                .enumerate()
+                .filter(|&(i, f)| Some(i) != keep_idx && is_empty_live_placeholder(f))
+                .map(|(i, f)| (i, f.id))
+                .unzip()
+        });
     if victims.is_empty() {
         return;
     }
@@ -517,15 +469,9 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
             };
         }
     });
-    state.mic.live_file_idx().update(|mi| {
-        if let Some(m) = *mi {
-            if victims.contains(&m) {
-                *mi = None;
-            } else {
-                *mi = Some(m - below(m));
-            }
-        }
-    });
+    for id in victim_ids {
+        crate::live_state::forget_entry(state, id);
+    }
 }
 
 /// Promote an armed live doc to a listening file. Sets the flags the live
@@ -556,7 +502,7 @@ pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
 ///
 /// MUST be called BEFORE `mic_backend::start_recording` so the recovery
 /// sidecar/.wav.part filename (built by `build_start_recording_args` from the
-/// file at `mic_live_file_idx`) picks up the new name.
+/// live entry) picks up the new name.
 pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
     let now = js_sys::Date::new_0();
     let new_name = format!(
@@ -681,7 +627,7 @@ pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize 
     });
 
     state.library.current_index().set(Some(file_index));
-    state.mic.live_file_idx().set(Some(file_index));
+    crate::live_state::set_entry(state, state.file_id_at(file_index));
 
     // Set zoom for comfortable waterfall viewing.
     // Use LIVE_HOP to match the actual hop size in spawn_live_processing_loop.
@@ -702,7 +648,7 @@ pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize 
 /// subsequent Listen/Record can reuse it via the armed-doc promotion path.
 /// No-op if there's no live file or the file isn't a listen entry.
 pub(crate) fn convert_listen_to_armed(state: &AppState) {
-    let Some(idx) = state.mic.live_file_idx().get_untracked() else {
+    let Some(idx) = state.live_index_untracked() else {
         return;
     };
     let is_listen = state
@@ -759,8 +705,8 @@ pub(crate) fn convert_listen_to_armed(state: &AppState) {
 
 /// Remove the transient listening file and fix indices.
 pub(crate) fn cleanup_listen_file(state: &AppState) {
-    let live_idx = state.mic.live_file_idx().get_untracked();
-    state.mic.live_file_idx().set(None);
+    let live_idx = state.live_index_untracked();
+    crate::live_state::set_entry(state, None);
 
     let Some(idx) = live_idx else { return };
 
@@ -805,15 +751,15 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
 ///
 /// MUST be called BEFORE `mic_backend::start_recording` so the recovery
 /// sidecar/.wav.part filename and any shared-storage MediaStore entry (built
-/// by `build_start_recording_args` / `try_create_shared_fd` from the file at
-/// `mic_live_file_idx`) pick up the new name. If we wait until after the
+/// by `build_start_recording_args` / `try_create_shared_fd` from the live
+/// entry) pick up the new name. If we wait until after the
 /// IPC, the MediaStore entry ends up with `DISPLAY_NAME="Listening"` (no
 /// `.wav`) which Android either rejects outright or hides from file managers
 /// — surfacing as "record succeeded but no file appeared".
 ///
 /// Mirrors `promote_armed_to_recording` for the armed-doc path.
 pub(crate) fn rename_listen_to_recording(state: &AppState, sample_rate: u32) {
-    let Some(file_index) = state.mic.live_file_idx().get_untracked() else {
+    let Some(file_index) = state.live_index_untracked() else {
         return;
     };
 
@@ -853,9 +799,7 @@ pub(crate) fn rename_listen_to_recording(state: &AppState, sample_rate: u32) {
 /// listening-state flags and updates metadata.
 pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -> usize {
     let file_index = state
-        .mic
-        .live_file_idx()
-        .get_untracked()
+        .live_index_untracked()
         .expect("convert_listen_to_recording: no live file");
 
     state.library.files().update(|files| {
@@ -964,21 +908,20 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             }
 
             // Check if still recording/listening
-            let is_recording = state.mic.recording().get_untracked();
-            let is_listening = state.mic.listening().get_untracked();
+            let is_recording = state.recording_now_untracked();
+            let is_listening = state.hearing_live_untracked();
             if !is_recording && !is_listening {
                 break;
             }
             // Re-resolve our file by its stable id every tick. Closing an
-            // earlier file shifts the live doc's index down (remove_file_at
-            // decrements mic_live_file_idx in lock-step), so a captured index
+            // earlier file shifts the live doc's index down, so a captured index
             // would start writing recording data into the wrong file. Returns
             // None once our file itself is closed -> stop the loop.
             let Some(file_index) = live_id.and_then(|id| state.file_idx_for_id(id)) else {
                 break;
             };
             // It must still be the live-capture slot.
-            if state.mic.live_file_idx().get_untracked() != Some(file_index) {
+            if state.live_entry_untracked() != live_id {
                 break;
             }
 
@@ -1277,8 +1220,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                     live_waterfall::push_columns(&new_cols);
 
                     // Update file metadata (recording OR listening with a live file)
-                    let has_live_file =
-                        state.mic.live_file_idx().get_untracked() == Some(file_index);
+                    let has_live_file = state.live_entry_untracked() == live_id;
                     if has_live_file {
                         let duration = samples.len() as f64 / sample_rate as f64;
                         state.library.files().update(|files| {
@@ -1354,7 +1296,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // also when Listen is turned on during it:
             //   - In the browser, where this buffer IS the recording.
             //   - To-memory mode: user explicitly opted out of disk writes.
-            let to_memory = state.mic.to_memory().get_untracked();
+            let to_memory = state.recording_to_memory_untracked();
             // Pre-roll now streams to disk natively (seeded from the native
             // listening ring), so on Tauri the WASM buffer is just the live
             // display for pre-roll captures and can be trimmed like a normal
@@ -1461,7 +1403,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                 // No audio chunks have arrived yet — update file duration from
                 // wall-clock time so the overview can show elapsed recording time
                 // instead of static "Recording…" text.
-                if let Some(start) = state.mic.recording_start_time().get_untracked() {
+                if let Some(start) = state.recording_started_ms_untracked() {
                     let elapsed = (js_sys::Date::now() - start) / 1000.0;
                     state.library.files().update(|files| {
                         if let Some(f) = files.get_mut(file_index) {
@@ -1480,14 +1422,14 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
         let superseded = state.mic.processing_gen().get_untracked() != gen;
         state.mic.peak_level().set(0.0);
         if !superseded {
-            if !state.mic.recording().get_untracked() {
+            if !state.recording_now_untracked() {
                 // Only clear waterfall when fully done (not when switching from listen to record)
                 live_waterfall::clear();
             }
-            // Note: do NOT clear mic_live_file_idx here — finalize_recording() is
+            // Note: do NOT clear the live entry here — finalize_recording() is
             // responsible for that. Clearing it here causes a race: this loop exits
-            // as soon as mic_recording is false, but the async stop command hasn't
-            // returned yet, so finalize_recording sees mic_live_file_idx=None and
+            // as soon as the recording is off, but the async stop command hasn't
+            // returned yet, so finalize_recording sees no live entry and
             // creates a duplicate file.
             state.mic.live_data_cols().set(0);
             state.mic.recording_target_scroll().set(0.0);
@@ -1507,7 +1449,7 @@ pub(crate) fn spawn_smooth_scroll_animation(state: AppState) {
     let cb_clone = cb.clone();
 
     *cb.borrow_mut() = Some(Closure::new(move || {
-        if !state.mic.recording().get_untracked() && !state.mic.listening().get_untracked() {
+        if !state.recording_now_untracked() && !state.hearing_live_untracked() {
             // Neither recording nor listening — exit the animation loop
             return;
         }
@@ -1542,7 +1484,7 @@ pub(crate) fn spawn_smooth_scroll_animation(state: AppState) {
     }
 
     // Prevent the closure from being dropped by leaking it.
-    // It will self-terminate when recording stops (the callback checks mic_recording).
+    // It will self-terminate when no sound comes in (the callback checks it).
     std::mem::forget(cb);
 }
 
@@ -1726,7 +1668,7 @@ fn update_or_create_file(
         if let Some(id) = state.file_id_at(idx) {
             // Until now the entry had only the last seconds of a recording made to
             // a file, and they can be playing.
-            let had_only_the_end = being_saved(&state, id);
+            let had_only_the_end = state.being_saved_untracked(id);
             if had_only_the_end
                 && state.library.current_index().get_untracked() == Some(idx)
                 && state.playback.is_playing().get_untracked()
@@ -1765,7 +1707,7 @@ fn update_or_create_file(
             }
         });
         if let Some(id) = state.file_id_at(idx) {
-            no_longer_being_saved(&state, id);
+            crate::live_state::entry_has_sound(&state, id);
         }
 
         (idx, name)
@@ -1879,7 +1821,7 @@ pub(crate) async fn save_unsaved_recording(state: AppState, file_id: u64) {
 }
 
 async fn write_unsaved_recording(state: AppState, file_id: u64) {
-    let live_idx = state.mic.live_file_idx().get_untracked();
+    let live_idx = state.live_index_untracked();
     let Some((wav, name)) = state.library.files().with_untracked(|files| {
         let idx = files.iter().position(|f| f.id == file_id)?;
         // A recording still in progress has no finished audio yet.

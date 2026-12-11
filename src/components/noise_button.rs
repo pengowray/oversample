@@ -95,7 +95,7 @@ fn run_detect(state: AppState, sensitivity: RwSignal<f64>, from: DetectFrom) {
     let quiet = from == DetectFrom::Slider;
     // While live, detect from the circular buffer so the bands reflect
     // current ambient noise rather than stale file content.
-    let is_live = state.mic.listening().get_untracked() || state.mic.recording().get_untracked();
+    let is_live = state.sound_in_untracked();
     let (samples, sample_rate, analysis_secs) = if is_live {
         let sample_rate = state.mic.sample_rate().get_untracked();
         let snapshot = crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| s.to_vec());
@@ -195,7 +195,7 @@ fn run_learn(state: AppState) {
     // While live, source samples from the circular capture buffer rather
     // than the file (which lags the buffer by the periodic snapshot
     // interval, and is short on history right after Listen starts).
-    let is_live = state.mic.listening().get_untracked() || state.mic.recording().get_untracked();
+    let is_live = state.sound_in_untracked();
     if is_live {
         let is_tauri = state.is_tauri;
         let sample_rate = state.mic.sample_rate().get_untracked();
@@ -459,7 +459,7 @@ fn NotchSettings(sensitivity: RwSignal<f64>) -> impl IntoView {
             }
         });
     };
-    let live = move || state.mic.listening().get() || state.mic.recording().get();
+    let live = move || state.sound_in();
 
     view! {
         <div class="noise-note">"Removes constant tones"</div>
@@ -600,7 +600,7 @@ fn NrSettings() -> impl IntoView {
             state.noise_reduce.strength().set(val / 100.0);
         }
     };
-    let live = move || state.mic.listening().get() || state.mic.recording().get();
+    let live = move || state.sound_in();
     let has_floor = move || state.noise_reduce.floor().with(|f| f.is_some());
 
     view! {

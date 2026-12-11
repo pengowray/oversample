@@ -667,10 +667,7 @@ pub fn Spectrogram() -> impl IntoView {
             // Check for active waterfall early — when active, use waterfall
             // parameters so listening/recording works identically with or without
             // a file open.
-            let is_recording = state.mic.recording().get_untracked();
-            let is_listening = state.mic.listening().get_untracked();
-            let waterfall_active =
-                (is_recording || is_listening) && crate::canvas::live_waterfall::is_active();
+            let waterfall_active = state.live_view_shown();
 
             let (time_res, original_max_freq) = if waterfall_active {
                 (

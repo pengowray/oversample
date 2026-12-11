@@ -126,12 +126,12 @@ pub(crate) fn times_text(ratio: f64, less: &'static str, more: &'static str) -> 
 /// is pressed. Every display of heard frequencies, HET's carriers and the
 /// mode settings asks this. Tracks the listening state only.
 pub(crate) fn hearing_live(state: AppState) -> bool {
-    state.mic.listening().get()
+    state.hearing_live()
 }
 
 /// `hearing_live` without tracking.
 pub(crate) fn hearing_live_untracked(state: AppState) -> bool {
-    state.mic.listening().get_untracked()
+    state.hearing_live_untracked()
 }
 
 /// The selection's frequency band, which HET retunes to when a recording

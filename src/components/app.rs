@@ -295,8 +295,7 @@ pub fn App() -> impl IntoView {
                 return;
             }
 
-            let live =
-                state.mic.listening().get_untracked() || state.mic.recording().get_untracked();
+            let live = state.sound_in_untracked();
             if live {
                 crate::audio::microphone::clear_live_dsp_state(&state);
 
@@ -414,8 +413,8 @@ pub fn App() -> impl IntoView {
     // state (normal stop, a mic-stream error, a USB disconnect…).
     // Starting it stays tied to the user gesture in microphone::do_start_* (Android
     // 14+ forbids starting a mic foreground service from the background), so this
-    // effect only ever STOPS. The start paths set the new flag before clearing the
-    // old, so a listen<->record transition never momentarily reads "both off".
+    // effect only ever STOPS. Listening and recording are one value
+    // (`live_state::Live`), so a listen<->record change never reads "both off".
     if state.is_tauri {
         Effect::new(move |_| {
             if !crate::audio::microphone::foreground_service_needed(&state) {
@@ -487,9 +486,8 @@ pub fn App() -> impl IntoView {
         // sliding leftward from a from-here offset.
         // Also use the waterfall's total duration (which grows indefinitely) instead
         // of the file's duration (which is capped at ~10s by the circular buffer trim).
-        let is_live =
-            state.mic.recording().get_untracked() || state.mic.listening().get_untracked();
-        let effective_duration = if is_live && crate::canvas::live_waterfall::is_active() {
+        let is_live = state.sound_in_untracked();
+        let effective_duration = if state.live_view_shown() {
             crate::canvas::live_waterfall::total_columns() as f64 * time_res
         } else {
             duration
@@ -514,13 +512,13 @@ pub fn App() -> impl IntoView {
     //
     // We re-run when any input to the clamp changes: focus_stack itself,
     // current_file_index (file's Nyquist), mic_sample_rate (mic's Nyquist),
-    // and mic_listening / mic_recording (which selects between them).
+    // and whether the mic is heard or recording (which selects between them).
     Effect::new(move |_| {
         let _ = state.viewmode.focus_stack().get();
         let _ = state.library.current_index().get();
         let _ = state.mic.sample_rate().get();
-        let _ = state.mic.listening().get();
-        let _ = state.mic.recording().get();
+        let _ = state.hearing_live();
+        let _ = state.recording_now();
         state.resync_focus_outputs();
     });
 
@@ -1161,14 +1159,11 @@ pub fn App() -> impl IntoView {
             // While recording or listening live, Space stops the recording, or
             // else the listening, and never starts playback (one sound at a
             // time: Play is off while listening).
-            if ev.key() == " "
-                && (state_kb.mic.recording().get_untracked()
-                    || state_kb.mic.listening().get_untracked())
-            {
+            if ev.key() == " " && state_kb.sound_in_untracked() {
                 ev.prevent_default();
                 let st = state_kb;
                 wasm_bindgen_futures::spawn_local(async move {
-                    if st.mic.recording().get_untracked() {
+                    if st.recording_now_untracked() {
                         microphone::toggle_record(&st).await;
                     } else {
                         microphone::toggle_listen(&st).await;
@@ -1371,9 +1366,7 @@ pub fn App() -> impl IntoView {
                     state_kb.dialogs.wiki_browser_open().set(false);
                     return;
                 }
-                if state_kb.mic.listening().get_untracked()
-                    || state_kb.mic.recording().get_untracked()
-                {
+                if state_kb.sound_in_untracked() {
                     microphone::stop_all(&state_kb);
                 }
             }
@@ -1552,7 +1545,7 @@ pub fn App() -> impl IntoView {
 
             // Capture check (recording only — mic_samples_recorded isn't advanced
             // during listen-only): did samples keep pace with wall time?
-            if state.mic.recording().get_untracked() {
+            if state.recording_now_untracked() {
                 let actual = state
                     .mic
                     .samples_recorded()
@@ -1564,7 +1557,7 @@ pub fn App() -> impl IntoView {
             }
 
             // Audible-output check (listening): did the audio clock advance?
-            if state.mic.listening().get_untracked() {
+            if state.hearing_live_untracked() {
                 if let Some(now) = het_now {
                     if now - het_hide < wall_elapsed * 0.5 {
                         throttled = true;
@@ -1585,8 +1578,7 @@ pub fn App() -> impl IntoView {
             let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
                 return;
             };
-            let live = state_vis.mic.listening().get_untracked()
-                || state_vis.mic.recording().get_untracked();
+            let live = state_vis.sound_in_untracked();
             if doc.hidden() {
                 if live {
                     let het = crate::audio::mic_backend::het_context_time().unwrap_or(0.0);
@@ -1603,7 +1595,7 @@ pub fn App() -> impl IntoView {
                 // interval (resume is async and won't have advanced it yet).
                 let het_now = crate::audio::mic_backend::het_context_time();
                 crate::audio::mic_backend::resume_playback_context();
-                if state_vis.mic.listening().get_untracked() {
+                if state_vis.hearing_live_untracked() {
                     crate::audio::mic_backend::stop_het_playback();
                 }
                 if let Some((wall_hide, samples_hide, het_hide)) = snapshot.take() {
@@ -1963,8 +1955,8 @@ fn MainArea() -> impl IntoView {
 
                             // VU meter — red line on right edge during recording/listening
                             {move || {
-                                let recording = state.mic.recording().get();
-                                let listening = state.mic.listening().get();
+                                let recording = state.recording_now();
+                                let listening = state.hearing_live();
                                 if !recording && !listening { return None; }
                                 let level = state.mic.peak_level().get();
                                 let height_pct = (level * 100.0).clamp(0.0, 100.0);

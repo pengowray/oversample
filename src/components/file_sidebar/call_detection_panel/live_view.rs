@@ -63,9 +63,7 @@ pub(super) fn LiveView(
         id
     });
     // Readings while a file is open or the microphone is on.
-    let wanted = Memo::new(move |_| {
-        current_file.get().is_some() || state.mic.listening().get() || state.mic.recording().get()
-    });
+    let wanted = Memo::new(move |_| current_file.get().is_some() || state.sound_in());
     Effect::new(move |_| set_shown(state, id, wanted.get()));
     on_cleanup(move || set_shown(state, id, false));
 
@@ -153,11 +151,7 @@ pub(super) fn LiveView(
 
     let readout = live_embedding::readout();
     let (readout1, readout2, readout3) = (readout.clone(), readout.clone(), readout);
-    let sound_on = move || {
-        state.playback.is_playing().get()
-            || state.mic.listening().get()
-            || state.mic.recording().get()
-    };
+    let sound_on = move || state.playback.is_playing().get() || state.sound_in();
     // Why there is no reading to show, or what is happening instead.
     let status = move || match state.classifier.live().get() {
         LiveStatus::Off => None,

@@ -396,11 +396,7 @@ pub(crate) fn playing_ultrasound_at_1_1(state: AppState) -> bool {
                 || state.playback.paused_hfr_for_normal().get_untracked()
         }
     };
-    if changed
-        || state.timeline.active().get_untracked().is_some()
-        || state.mic.listening().get_untracked()
-        || state.mic.recording().get_untracked()
-    {
+    if changed || state.timeline.active().get_untracked().is_some() || state.sound_in_untracked() {
         return false;
     }
     let rate = state.library.files().with_untracked(|files| {
@@ -417,7 +413,7 @@ pub(crate) fn playing_ultrasound_at_1_1(state: AppState) -> bool {
 /// True while live listening sends the mic to the speakers unchanged and the
 /// mic's sample rate can hold sound above hearing range.
 fn listening_ultrasound_at_1_1(state: AppState) -> bool {
-    state.mic.listening().get_untracked()
+    state.hearing_live_untracked()
         && !state.mic.mute_output().get_untracked()
         && !state.viewmode.hfr_enabled().get_untracked()
         // Time expansion also plays live audio 1:1, but it has its own toast.
@@ -467,7 +463,7 @@ pub fn HfrNudge() -> impl IntoView {
     // pressed, or unmuted), once per session; hide when that stops. The
     // sample rate is part of the edge in case it arrives after the flag.
     Effect::new(move |was_out: Option<bool>| {
-        let out = state.mic.listening().get()
+        let out = state.hearing_live()
             && !state.mic.mute_output().get()
             && state.mic.sample_rate().get() > 0;
         if out
@@ -546,7 +542,7 @@ pub fn HfrNudge() -> impl IntoView {
     Effect::new(move |prev_idx: Option<Option<usize>>| {
         let idx = state.library.current_index().get();
         let hfr = state.viewmode.hfr_enabled().get();
-        let to_live = idx.is_some() && idx == state.mic.live_file_idx().get_untracked();
+        let to_live = idx.is_some() && idx == state.live_index_untracked();
         let hfr_changed_card = if hfr_on_state.get_untracked() {
             !hfr
         } else {
@@ -635,7 +631,7 @@ pub fn HfrNudge() -> impl IntoView {
             NUDGE_ON_TEXT_UNDER_BTN
         } else if hfr_on_state.get() {
             NUDGE_ON_TEXT
-        } else if state.mic.listening().get() {
+        } else if state.hearing_live() {
             NUDGE_TEXT_LIVE
         } else {
             NUDGE_TEXT

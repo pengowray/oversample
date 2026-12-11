@@ -65,7 +65,7 @@ pub(crate) fn ModeSettingsBody() -> impl IntoView {
     let mode = Memo::new(move |_| state.playback.mode().get());
     view! {
         <div class="mode-settings">
-            <Show when=move || state.mic.listening().get() && state.mic.mute_output().get()>
+            <Show when=move || state.hearing_live() && state.mic.mute_output().get()>
                 <div style="padding: 6px 8px; background: rgba(255, 200, 0, 0.12); border: 1px solid rgba(255, 200, 0, 0.5); border-radius: 4px; margin: 0 4px 6px;">
                     <div style="font-size: 11px; color: #ffcc00; line-height: 1.3; margin-bottom: 4px;">
                         "Listening output is muted (warm-up). Spectrogram still updates."
