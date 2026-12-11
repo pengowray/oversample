@@ -2687,8 +2687,8 @@ pub mod store_fields {
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
-/// A recording that has stopped, until its entry in the file list has the saved
-/// sound.
+/// A "To file" recording that has stopped, until its entry in the file list has
+/// the saved sound. The entry has only the last seconds of it before that.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeingSaved {
     pub file_id: u64,
@@ -2767,7 +2767,7 @@ pub struct MicState {
     /// content:// URI (Android MediaStore) of the recording reserved at record
     /// start, kept so the streaming finalizer can read the saved file back for
     /// display (the file lives only in public storage). `None` off-mobile or
-    /// when the shared entry wasn't created. Cleared after finalize.
+    /// when the shared entry wasn't created. Taken out at the stop.
     pub pending_shared_uri: Option<String>,
     /// Peak audio level from mic (0.0..1.0).
     pub peak_level: f32,
@@ -2787,8 +2787,7 @@ pub struct MicState {
     /// `recording` turns off, so that Android's foreground service, which keeps
     /// the app running in the background, stays on until the file is saved.
     pub saves: u32,
-    /// The recordings that are being stopped and saved, until their entries in
-    /// the file list have the saved sound.
+    /// The "To file" recordings that are being stopped and saved.
     pub being_saved: Vec<BeingSaved>,
     /// How many presses of Listen or Record are under way: waiting for a save,
     /// for a permission or for the mic to open. Android's foreground service

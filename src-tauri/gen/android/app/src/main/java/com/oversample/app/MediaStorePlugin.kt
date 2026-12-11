@@ -28,6 +28,10 @@ private const val WRITE_STORAGE_REQUEST_CODE = 9001
 @InvokeArg
 data class CreateRecordingEntryArgs(val filename: String = "")
 
+/** `uri`: from createRecordingEntry. */
+@InvokeArg
+data class RecordingEntryArgs(val uri: String = "")
+
 @InvokeArg
 data class OpenForReadArgs(val uri: String = "")
 
@@ -45,9 +49,6 @@ data class ExportEntryArgs(val uri: String = "", val mimeType: String = "")
 class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
 
     private var pendingPermissionInvoke: Invoke? = null
-
-    // For fd-passing recording: Kotlin holds the MediaStore entry open
-    private var pendingRecordingUri: Uri? = null
 
     override fun load(webView: android.webkit.WebView) {
         super.load(webView)
@@ -147,7 +148,6 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                 "audio/wav",
                 "Recordings/$SUBFOLDER",
             ) ?: return
-            pendingRecordingUri = entry.pendingUri
             val result = JSObject()
             result.put("fd", entry.fd)
             result.put("uri", entry.uri)
@@ -160,30 +160,24 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
 
     /**
      * Finalize a recording entry created by createRecordingEntry.
-     * Sets IS_PENDING=0 on API 29+ so the file becomes visible.
-     * On pre-Q, triggers a MediaScanner scan.
+     * Sets IS_PENDING=0 on API 29+ so the file becomes visible. Before that, the
+     * file is visible from the start.
      *
      * `ok` is false when there is no entry to make visible. The app then keeps
      * its own copy of the recording.
      */
     @Command
     fun finalizeRecordingEntry(invoke: Invoke) {
+        val args = invoke.parseArgs(RecordingEntryArgs::class.java)
         try {
-            val uri = pendingRecordingUri
-            var ok = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = activity.contentResolver
+            var ok = args.uri.isNotEmpty()
+            if (args.uri.startsWith("content://")) {
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
                 }
-                ok = uri != null && resolver.update(uri, values, null, null) > 0
-                Log.i(TAG, "Finalized recording entry: $uri, ok=$ok")
-                pendingRecordingUri = null
-            } else {
-                // Pre-Q: scan via MediaScanner (the file path was returned as uri)
-                // No-op needed here; the file is already visible
-                Log.i(TAG, "Finalized recording entry (pre-Q, no-op)")
+                ok = activity.contentResolver.update(Uri.parse(args.uri), values, null, null) > 0
             }
+            Log.i(TAG, "Finalized recording entry: ${args.uri}, ok=$ok")
             val result = JSObject()
             result.put("ok", ok)
             invoke.resolve(result)
@@ -259,9 +253,6 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
             }
             result.put("deleted", deleted)
             result.put("skipped", false)
-            // Also clear our own in-memory handle — its target may have been
-            // one of the rows we just deleted.
-            pendingRecordingUri = null
             invoke.resolve(result)
         } catch (e: Exception) {
             Log.e(TAG, "cleanupPendingEntries failed", e)
@@ -270,38 +261,23 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Cancel a pending recording entry created by createRecordingEntry.
-     * Deletes the MediaStore row so no orphaned IS_PENDING=1 entry remains.
-     * Safe to call even if no entry is pending (no-op).
+     * Cancel a recording entry created by createRecordingEntry: deletes the
+     * MediaStore row, so no orphaned IS_PENDING=1 entry remains, or the file
+     * (before API 29).
      */
     @Command
     fun cancelRecordingEntry(invoke: Invoke) {
+        val args = invoke.parseArgs(RecordingEntryArgs::class.java)
         try {
-            val uri = pendingRecordingUri
-            if (uri != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    activity.contentResolver.delete(uri, null, null)
-                    Log.i(TAG, "Cancelled pending recording entry: $uri")
-                } else {
-                    // Pre-Q: delete the file directly
-                    val path = uri.path
-                    if (path != null) {
-                        val file = File(path)
-                        if (file.exists()) file.delete()
-                        Log.i(TAG, "Cancelled pending recording file: $path")
-                    }
-                }
-                pendingRecordingUri = null
-            } else {
-                Log.i(TAG, "cancelRecordingEntry: no pending entry")
+            if (args.uri.startsWith("content://")) {
+                activity.contentResolver.delete(Uri.parse(args.uri), null, null)
+            } else if (args.uri.isNotEmpty()) {
+                File(args.uri).delete()
             }
-            val result = JSObject()
-            result.put("ok", true)
-            invoke.resolve(result)
+            Log.i(TAG, "Cancelled recording entry: ${args.uri}")
+            invoke.resolve(JSObject())
         } catch (e: Exception) {
             Log.e(TAG, "cancelRecordingEntry failed", e)
-            // Still clear the reference — best effort
-            pendingRecordingUri = null
             invoke.reject("Failed to cancel: ${e.message}")
         }
     }
@@ -354,8 +330,6 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
         val fd: Int,
         /** The content:// URI (API 29+) or the file path (older versions). */
         val uri: String,
-        /** The MediaStore row (API 29+), to finish or delete later. */
-        val pendingUri: Uri?,
     )
 
     /**
@@ -394,7 +368,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                 throw Exception("Failed to open fd for $uri")
             }
             Log.i(TAG, "Created entry: $filename -> $uri")
-            return NewEntry(pfd.detachFd(), uri.toString(), uri) // Rust owns the fd now
+            return NewEntry(pfd.detachFd(), uri.toString()) // Rust owns the fd now
         }
         if (!hasWritePermission()) {
             pendingPermissionInvoke = invoke
@@ -412,7 +386,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                 android.os.ParcelFileDescriptor.MODE_TRUNCATE,
         )
         Log.i(TAG, "Created file: ${destFile.absolutePath}")
-        return NewEntry(pfd.detachFd(), destFile.absolutePath, null)
+        return NewEntry(pfd.detachFd(), destFile.absolutePath)
     }
 
     /** Pick the MediaStore collection that matches a MIME type. */

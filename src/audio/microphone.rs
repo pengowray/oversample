@@ -863,7 +863,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             // only be reclaimed by the OS — see SharedFdGuard for the native
             // stop-path leak fix.)
             if state.is_tauri {
-                crate::audio::mic_backend::cancel_shared_entry().await;
+                mic_backend::cancel_shared_entry(mic_backend::take_shared_uri(state)).await;
             }
             // If we were listening, clean up the orphaned listen file
             if has_listen_file {
@@ -955,7 +955,12 @@ impl Drop for StartUnderWay {
 fn recording_off(state: &AppState) -> Stopping {
     let start = state.mic.recording_start_time().get_untracked();
     let length = start.map(|start| ((js_sys::Date::now() - start) / 1000.0).max(0.0));
-    let being_saved = BeingSavedMark::new(state, length);
+    // The entry of a "To memory" recording, or one in the browser, has all its
+    // sound already.
+    let to_file = state.is_tauri && !state.mic.to_memory().get_untracked();
+    let being_saved = to_file
+        .then(|| BeingSavedMark::new(state, length))
+        .flatten();
     state.mic.saves().update(|n| *n += 1);
     state.mic.recording().set(false);
     state.mic.recording_start_time().set(None);

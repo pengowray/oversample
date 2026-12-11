@@ -119,6 +119,7 @@ fn build_start_recording_args(
 fn build_stop_recording_args(
     state: &AppState,
     source: RecordingSource,
+    shared_uri: Option<&str>,
 ) -> oversample_ipc::mic::StopRecordingArgs {
     let (loc_latitude, loc_longitude, loc_elevation, loc_accuracy) =
         match state.recording_meta.location().get_untracked() {
@@ -139,13 +140,9 @@ fn build_stop_recording_args(
     } else {
         (None, None)
     };
-    let shared_hidden = state.mic.pending_shared_uri().with_untracked(|uri| {
-        uri.as_ref()
-            .is_some_and(|uri| uri.starts_with("content://"))
-    });
     oversample_ipc::mic::StopRecordingArgs {
         source,
-        shared_hidden,
+        shared_hidden: shared_uri.is_some_and(|uri| uri.starts_with("content://")),
         loc_latitude,
         loc_longitude,
         loc_elevation,
@@ -1135,7 +1132,8 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
     struct Args {
         args: oversample_ipc::mic::StopRecordingArgs,
     }
-    let args = build_stop_recording_args(state, source);
+    let shared_uri = take_shared_uri(state);
+    let args = build_stop_recording_args(state, source, shared_uri.as_deref());
     let stopped = tauri_invoke_typed_args::<_, oversample_ipc::mic::RecordingResult>(
         "stop_recording",
         &Args { args },
@@ -1147,17 +1145,17 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
             (TauriRecordingResult::from_result(result).await, kept_part)
         }
         Err(e) => {
-            cancel_shared_entry().await;
+            cancel_shared_entry(shared_uri).await;
             return StopResult::Error(e);
         }
     };
     match result {
         Some(r) => {
-            finish_shared_entry(state, &r.saved_path, kept_part).await;
+            finish_shared_entry(shared_uri, &r.saved_path, kept_part).await;
             StopResult::TauriResult(r)
         }
         None => {
-            cancel_shared_entry().await;
+            cancel_shared_entry(shared_uri).await;
             StopResult::Empty
         }
     }
@@ -1252,36 +1250,35 @@ async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
     }
 }
 
-/// After a stop: make the pending MediaStore entry visible when the recording
-/// was written to it, and delete the entry when it was not (a "To memory"
-/// recording, which writes no file). `kept_part`: the native side's own copy, which
-/// it keeps for recovery until the entry is visible.
-async fn finish_shared_entry(state: &AppState, saved_path: &str, kept_part: Option<String>) {
-    if saved_path.starts_with("shared://") {
-        let visible = finalize_shared_entry().await;
-        if let Some(part) = kept_part.filter(|_| visible) {
-            #[derive(serde::Serialize)]
-            struct Args {
-                part: String,
-            }
-            let args = Args { part };
-            if let Err(e) = tauri_invoke_typed_args::<_, ()>("shared_copy_is_visible", &args).await
-            {
-                log::warn!("shared_copy_is_visible failed: {e}");
-            }
+/// After a stop: make the recording's MediaStore entry `uri` visible when the
+/// recording was written to it, and delete the entry when it was not. `kept_part`:
+/// the native side's own copy, which it keeps for recovery until the entry is
+/// visible.
+async fn finish_shared_entry(uri: Option<String>, saved_path: &str, kept_part: Option<String>) {
+    if !saved_path.starts_with("shared://") {
+        cancel_shared_entry(uri).await;
+        return;
+    }
+    let visible = finalize_shared_entry(uri.unwrap_or_default()).await;
+    if let Some(part) = kept_part.filter(|_| visible) {
+        #[derive(serde::Serialize)]
+        struct Args {
+            part: String,
         }
-    } else if state.mic.pending_shared_uri().get_untracked().is_some() {
-        cancel_shared_entry().await;
-        state.mic.pending_shared_uri().set(None);
+        let args = Args { part };
+        if let Err(e) = tauri_invoke_args("shared_copy_is_visible", &args).await {
+            log::warn!("shared_copy_is_visible failed: {e}");
+        }
     }
 }
 
 /// Tell the MediaStore plugin to finalize (set IS_PENDING=0) the recording entry.
 /// Returns whether the recording is now visible in shared storage.
-async fn finalize_shared_entry() -> bool {
-    use oversample_ipc::plugins::FinalizeRecordingEntryResult;
-    match crate::tauri_bridge::tauri_invoke_typed_no_args::<FinalizeRecordingEntryResult>(
+async fn finalize_shared_entry(uri: String) -> bool {
+    use oversample_ipc::plugins::{FinalizeRecordingEntryResult, RecordingEntryArgs};
+    match tauri_invoke_typed_args::<_, FinalizeRecordingEntryResult>(
         "plugin:media-store|finalizeRecordingEntry",
+        &RecordingEntryArgs { uri },
     )
     .await
     {
@@ -1293,11 +1290,24 @@ async fn finalize_shared_entry() -> bool {
     }
 }
 
-/// Cancel a pending MediaStore recording entry (delete the IS_PENDING=1 row).
-/// Called on error paths to avoid orphaned entries. Safe to call when no entry
-/// is pending (no-op on the Kotlin side).
-pub(crate) async fn cancel_shared_entry() {
-    match tauri_invoke_no_args("plugin:media-store|cancelRecordingEntry").await {
+/// Takes the recording's MediaStore entry out of the app's state, so that only
+/// the caller finishes or deletes it.
+pub(crate) fn take_shared_uri(state: &AppState) -> Option<String> {
+    let uri = state.mic.pending_shared_uri().get_untracked();
+    if uri.is_some() {
+        state.mic.pending_shared_uri().set(None);
+    }
+    uri
+}
+
+/// Delete a recording's MediaStore entry that nothing was written to, or only a
+/// part. Does nothing without an entry.
+pub(crate) async fn cancel_shared_entry(uri: Option<String>) {
+    let Some(uri) = uri else {
+        return;
+    };
+    let args = oversample_ipc::plugins::RecordingEntryArgs { uri };
+    match tauri_invoke_args("plugin:media-store|cancelRecordingEntry", &args).await {
         Ok(_) => log::info!("Cancelled pending shared storage entry"),
         Err(e) => log::warn!("cancelRecordingEntry failed: {}", e),
     }

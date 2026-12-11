@@ -31,8 +31,10 @@ pub fn stream_finalized_to_shared_fd(
     let mut src = std::fs::File::open(finalized_path)
         .map_err(|e| format!("recovery: open finalized for copy: {}", e))?;
     let mut dst = unsafe { std::fs::File::from_raw_fd(fd) };
-    std::io::copy(&mut src, &mut dst).map_err(|e| format!("recovery: copy to shared fd: {}", e))?;
-    Ok(())
+    // On the disk before the `.part` file is deleted.
+    std::io::copy(&mut src, &mut dst)
+        .and_then(|_| dst.sync_all())
+        .map_err(|e| format!("recovery: copy to shared fd: {}", e))
 }
 
 #[cfg(not(unix))]

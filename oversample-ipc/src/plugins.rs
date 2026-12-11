@@ -100,6 +100,13 @@ pub struct UsbDeviceListResult {
     pub devices: Vec<UsbDeviceEntry>,
 }
 
+/// Args for `plugin:media-store|finalizeRecordingEntry` and
+/// `cancelRecordingEntry`. `uri`: from `createRecordingEntry`.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingEntryArgs {
+    pub uri: String,
+}
+
 /// `plugin:media-store|finalizeRecordingEntry` result. `ok`: the recording is
 /// visible in shared storage.
 #[derive(Clone, Debug, Deserialize)]

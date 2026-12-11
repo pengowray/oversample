@@ -77,6 +77,8 @@ async function appWithMics(page: Page) {
     w.__entryFinished = true;
     // The native side's own copies that the app has said it no longer needs.
     w.__copiesDeleted = [] as string[];
+    // Shared storage: the entries made, those made visible and those deleted.
+    w.__entries = { made: 0, finished: [] as string[], cancelled: [] as string[] };
     // A promise that reading a saved file waits for.
     w.__readEnds = null;
     // Whether Android shows the app's notifications.
@@ -143,8 +145,13 @@ async function appWithMics(page: Page) {
       "plugin:usb-audio|requestAudioPermission": () => ({ granted: true }),
       "plugin:audio-service|isNotificationPermissionGranted": () => ({ granted: true, runtimeRequired: true }),
       "plugin:audio-service|areCaptureNotificationsShown": () => ({ shown: w.__notifications }),
-      "plugin:media-store|createRecordingEntry": () => ({ fd: 7, uri: "content://media/recording/1" }),
-      "plugin:media-store|finalizeRecordingEntry": () => ({ ok: w.__entryFinished }),
+      "plugin:media-store|createRecordingEntry": () =>
+        ({ fd: 7, uri: `content://media/recording/${++w.__entries.made}` }),
+      "plugin:media-store|finalizeRecordingEntry": ({ uri }) => {
+        w.__entries.finished.push(uri);
+        return { ok: w.__entryFinished };
+      },
+      "plugin:media-store|cancelRecordingEntry": ({ uri }) => { w.__entries.cancelled.push(uri); return null; },
       "plugin:media-store|openRecordingForRead": () => ({ fd: 9 }),
       shared_copy_is_visible: ({ part }) => { w.__copiesDeleted.push(part); return null; },
       read_fd_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
@@ -585,6 +592,18 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
   });
 
+  test("a \"To memory\" recording can be played before the app has fetched it", async ({ page }) => {
+    await opensApp(page);
+    await records(page, "To memory");
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await expect(page.locator(".off-bubble.shown")).toHaveCount(0);
+    await saveEnds(page);
+    await expect(unsaved(page)).toHaveCount(1);
+  });
+
   test("a recording that can't be saved says why, and the next one records", async ({ page }) => {
     await opensApp(page);
     await records(page, "To file");
@@ -678,6 +697,8 @@ test.describe("in the Android app", () => {
   const calls = (page: Page) => page.evaluate(() => (window as any).__calls as string[]);
   const saveEnds = (page: Page) => page.evaluate(() => { (window as any).__endSave(); });
 
+  const entries = (page: Page) => page.evaluate(() => (window as any).__entries);
+
   /** Records to a file in shared storage, with the phone turned sideways. */
   async function recordsToFile(page: Page) {
     await appWithMics(page);
@@ -725,6 +746,25 @@ test.describe("in the Android app", () => {
     await expect.poll(() => calls(page)).toContain(STOPS);
     expect(await calls(page)).toContain(FINISHES);
     expect(await calls(page)).not.toContain("shared_copy_is_visible");
+  });
+
+  test("each recording's own entry in shared storage is made visible", async ({ page }) => {
+    await recordsToFile(page);
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain("stop_recording");
+    await saveEnds(page);
+    await expect(page.locator(".file-item").filter({ hasText: "batcap_" })).toHaveCount(1);
+    await page.evaluate(() => { (window as any).__saveEnds = null; });
+    const record = page.locator('button:text-is("Record")');
+    await page.keyboard.press("r");
+    await expect.poll(async () => {
+      if (await record.isVisible()) await record.click();
+      return (await snap(page)).recording;
+    }, { timeout: 15_000 }).toBe(true);
+    await page.keyboard.press("r");
+    await expect.poll(() => entries(page)).toEqual({
+      made: 2, finished: ["content://media/recording/1", "content://media/recording/2"], cancelled: [],
+    });
   });
 
   test("Android keeps the app running for a Listen that waits for the save", async ({ page }) => {
@@ -791,6 +831,7 @@ test.describe("in the Android app", () => {
     await expect.poll(() => calls(page)).toContain(STOPS);
     const after = await calls(page);
     expect(after).toContain("plugin:media-store|cancelRecordingEntry");
+    expect(await entries(page)).toEqual({ made: 1, finished: [], cancelled: ["content://media/recording/1"] });
     expect(after).not.toContain(FINISHES);
     expect(after).not.toContain("shared_copy_is_visible");
   });

@@ -116,7 +116,7 @@ fn live_entry(state: &AppState) -> Option<u64> {
     state.file_id_at(idx)
 }
 
-/// Keeps the live entry in `MicState::being_saved`, from the stop until its entry
+/// Keeps the entry of a "To file" recording in `MicState::being_saved`, from the stop until its entry
 /// has the saved sound ([`update_or_create_file`]) or the save has failed.
 pub(crate) struct BeingSavedMark {
     state: AppState,
@@ -144,10 +144,19 @@ impl Drop for BeingSavedMark {
     }
 }
 
+fn being_saved(state: &AppState, file_id: u64) -> bool {
+    state
+        .mic
+        .being_saved()
+        .with_untracked(|list| list.iter().any(|b| b.file_id == file_id))
+}
+
 fn no_longer_being_saved(state: &AppState, file_id: u64) {
-    let list = state.mic.being_saved();
-    if list.with_untracked(|list| list.iter().any(|b| b.file_id == file_id)) {
-        list.update(|list| list.retain(|b| b.file_id != file_id));
+    if being_saved(state, file_id) {
+        state
+            .mic
+            .being_saved()
+            .update(|list| list.retain(|b| b.file_id != file_id));
     }
 }
 
@@ -1695,14 +1704,17 @@ fn update_or_create_file(
             .files()
             .with_untracked(|files| files.get(idx).map(|f| f.name.clone()).unwrap_or_default());
 
-        // Until now the entry had only the last seconds of a recording made to a
-        // file: their sound and their calls end here.
-        if state.library.current_index().get_untracked() == Some(idx)
-            && state.playback.is_playing().get_untracked()
-        {
-            crate::audio::playback::stop(&state);
-        }
         if let Some(id) = state.file_id_at(idx) {
+            // Until now the entry had only the last seconds of a recording made to
+            // a file, and they can be playing.
+            let had_only_the_end = being_saved(&state, id);
+            if had_only_the_end
+                && state.library.current_index().get_untracked() == Some(idx)
+                && state.playback.is_playing().get_untracked()
+            {
+                crate::audio::playback::stop(&state);
+            }
+            // A call search made during the recording is of a part of it.
             crate::components::file_sidebar::call_detection_panel::drop_search(state, id);
         }
 
@@ -1914,11 +1926,6 @@ pub(crate) fn finalize_recording(
     use crate::audio::streaming_source::FileHandle;
 
     stopped.end_live(&state);
-    // Read back below, or no longer needed. Another recording that has started
-    // since the stop keeps its own.
-    if state.mic.pending_shared_uri().get_untracked() == stopped.shared_uri {
-        state.mic.pending_shared_uri().set(None);
-    }
 
     // Streaming-to-disk mode: Tauri wrote the file during recording and
     // returned only metadata (no samples in RAM). Hand off to the streaming

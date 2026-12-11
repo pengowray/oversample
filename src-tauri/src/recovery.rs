@@ -130,8 +130,7 @@ impl PartInUse {
             .truncate(false)
             .open(lock_path(path))
             .ok();
-        // Any other error: this system has no file locks (Android, where the app
-        // can't run twice).
+        // Any other error: the file system has no file locks.
         if let Some(Err(TryLockError::WouldBlock)) = lock.as_ref().map(File::try_lock) {
             return None;
         }
