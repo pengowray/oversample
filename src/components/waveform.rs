@@ -620,8 +620,7 @@ pub fn Waveform() -> impl IntoView {
             // During live listening, scroll_offset is in waterfall time (grows
             // forever) but the sample buffer only holds the last ~10s.  Map scroll
             // into the buffer's coordinate space for sample access / waveform draw.
-            let is_live = (file.is_live_listen || file.is_recording)
-                && crate::canvas::live_waterfall::is_active();
+            let is_live = state.live_view_shown_tracked();
             let (buf_scroll, _wf_total_duration) = if is_live {
                 let wf_total = crate::canvas::live_waterfall::total_time();
                 let offset = (wf_total - buf_duration).max(0.0);

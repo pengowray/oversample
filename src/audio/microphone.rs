@@ -7,7 +7,7 @@
 
 use crate::audio::live_recording::FinalizeParams;
 use crate::audio::mic_backend::{self, StopResult};
-use crate::live_state::BeingSavedMark;
+use crate::live_state::{BeingSavedMark, Origin};
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, GpsLocation, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy,
@@ -773,6 +773,9 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     } else {
         None
     };
+    // By its id: the entry moves in the list, or is closed, during the awaits
+    // below.
+    let armed_id = armed_idx.and_then(|idx| state.file_id_at(idx));
     if let Some(idx) = armed_idx {
         // Reset a stale listen entry's accumulated display state before turning
         // it into a recording (no-op for an already-armed doc).
@@ -780,9 +783,15 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         promote_armed_to_recording(state, idx);
     }
 
+    // A stopped recording's entry that still shows the live view keeps the
+    // buffer until the recording has started. Nothing is added to the buffer
+    // before `recording_on`, because no sound comes in until then.
+    let clear_at_start = !has_listen_file && state.live_picture_kept();
     if !has_listen_file {
         // Fresh recording — clear buffer, tiles, and any stale pre-roll count
-        backend.clear_buffer();
+        if !clear_at_start {
+            backend.clear_buffer();
+        }
         crate::canvas::tile_cache::clear_all_caches();
         state.mic.preroll_samples().set(0);
         crate::live_state::set_hearing(state, false);
@@ -802,17 +811,22 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     }
 
     match backend.start_recording(state).await {
-        Ok(()) => {
+        Ok(first_frame) => {
+            if clear_at_start {
+                backend.clear_buffer();
+            }
             // Reset frequency display so the waterfall shows the full mic range.
             state.view.min_display_freq().set(None);
             state.view.max_display_freq().set(None);
             state.mic.samples_recorded().set(0);
+            let origin = recording_origin(state, backend, has_listen_file, first_frame);
             // Recording on and listening off in one write: the loop goes on.
-            crate::live_state::recording_on(state, js_sys::Date::now());
+            crate::live_state::recording_on(state, js_sys::Date::now(), origin);
             // Keep capturing if the app is backgrounded (Android foreground service).
             start_foreground_service(state, "recording").await;
             let sr = state.mic.sample_rate().get_untracked();
 
+            let armed_now = armed_id.and_then(|id| state.file_idx_for_id(id));
             let file_idx = if has_listen_file {
                 // Convert the existing listening file into a recording file.
                 // Don't respawn the processing loop or recreate the waterfall —
@@ -822,21 +836,21 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
                 // waterfall would discard all accumulated columns and cause a
                 // visible flash/glitch.
                 convert_listen_to_recording(state, sr)
-            } else if let Some(idx) = armed_idx {
+            } else if let Some(idx) = armed_now {
                 // Armed doc was renamed before start_recording above; just
                 // start the live processing loop on it.
                 set_live_recording_zoom(state, sr);
                 spawn_live_processing_loop(*state, idx, sr);
                 spawn_smooth_scroll_animation(*state);
-                idx
+                Some(idx)
             } else {
                 let idx = start_live_recording(state, sr);
                 spawn_live_processing_loop(*state, idx, sr);
                 spawn_smooth_scroll_animation(*state);
-                idx
+                Some(idx)
             };
             log::info!(
-                "Recording started ({:?}, pre-roll={}, file_idx={})",
+                "Recording started ({:?}, pre-roll={}, file_idx={:?})",
                 backend,
                 has_listen_file,
                 file_idx
@@ -863,7 +877,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             }
             // If we promoted an armed doc to recording above, roll it back so
             // is_reusable_live_doc() recognizes it again on the next attempt.
-            if let Some(idx) = armed_idx {
+            if let Some(idx) = armed_id.and_then(|id| state.file_idx_for_id(id)) {
                 revert_recording_to_armed(state, idx);
             }
         }
@@ -874,6 +888,56 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     // the next press to stop instead of start, but the gate covers the gap
     // between user gesture and that flag flipping.
     state.mic.starting_recording().set(false);
+}
+
+/// Where the recording that has just started has its first sample in the live
+/// view's time. `first_frame`: the native mic's place of that sample among the
+/// frames the page reads from it.
+fn recording_origin(
+    state: &AppState,
+    backend: MicBackend,
+    from_listening: bool,
+    first_frame: Option<u64>,
+) -> Origin {
+    let rate = state.mic.sample_rate().get_untracked();
+    let secs = |frames: f64| {
+        if rate > 0 {
+            frames / f64::from(rate)
+        } else {
+            0.0
+        }
+    };
+    match backend {
+        // The browser's buffer is the recording, and the live loop does not
+        // trim it during a recording: the file starts at the buffer's first
+        // sample. A fresh recording starts a new live view on an empty
+        // buffer.
+        MicBackend::Browser | MicBackend::WebUsb if from_listening => {
+            Origin::Secs(secs(mic_backend::live_ring_base() as f64))
+        }
+        MicBackend::Browser | MicBackend::WebUsb => Origin::Secs(0.0),
+        MicBackend::Cpal | MicBackend::RawUsb => {
+            let preroll = state.mic.preroll_samples().get_untracked() as u64;
+            // Without the native side's count: the recording starts about where
+            // the page's buffer ends, less the pre-roll.
+            let estimate = if from_listening {
+                let end = mic_backend::live_ring_base()
+                    + mic_backend::with_live_samples(true, |s| s.len()) as u64;
+                secs(end as f64 - preroll as f64)
+            } else {
+                0.0
+            };
+            match first_frame {
+                Some(first) => Origin::NativeFrame {
+                    first,
+                    rate,
+                    preroll,
+                    estimate,
+                },
+                None => Origin::Secs(estimate),
+            }
+        }
+    }
 }
 
 /// Convert a Tauri recording result into FinalizeParams. Pre-roll is now seeded
@@ -906,7 +970,12 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
 /// `stopping`: from [`recording_off`].
 async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stopping) {
     let _save = mic_backend::begin_save(state);
-    let stopped = StoppedRecording::take(state, stopping.being_saved.take());
+    let stopped = StoppedRecording::take(
+        state,
+        stopping.being_saved.take(),
+        stopping.live_view.take(),
+        stopping.times.take(),
+    );
     let result = backend.stop_recording(state).await;
     handle_stop_result(result, stopped, state);
 }
@@ -915,6 +984,9 @@ async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stop
 struct Stopping {
     _stop: crate::live_state::StopMark,
     being_saved: Option<BeingSavedMark>,
+    live_view: Option<crate::live_state::LiveViewMark>,
+    /// The times stored on the entry in its live view's seconds.
+    times: Option<crate::live_times::StoppedTimes>,
 }
 
 /// Counts a press of Listen or Record in `MicState::starts_under_way` until it is
@@ -939,12 +1011,25 @@ impl Drop for StartUnderWay {
 fn recording_off(state: &AppState) -> Stopping {
     let start = state.recording_started_ms_untracked();
     let length = start.map(|start| ((js_sys::Date::now() - start) / 1000.0).max(0.0));
-    let (stop, being_saved) = crate::live_state::start_save(state, length);
+    // Read before anything can clear the live buffer.
+    let origin = state.recording_origin_untracked().and_then(|origin| {
+        origin.secs(
+            mic_backend::native_buffer_start(),
+            mic_backend::live_buffer_end_secs(state),
+        )
+    });
+    let gen = state.mic.processing_gen().get_untracked();
+    let times = origin
+        .zip(state.live_entry_untracked())
+        .map(|(origin, entry)| crate::live_times::StoppedTimes::new(entry, gen, origin));
+    let marks = crate::live_state::start_save(state, length);
     crate::live_state::recording_off(state);
     state.mic.samples_recorded().set(0);
     Stopping {
-        _stop: stop,
-        being_saved,
+        _stop: marks.stop,
+        being_saved: marks.being_saved,
+        live_view: marks.live_view,
+        times,
     }
 }
 
@@ -1036,13 +1121,21 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
     // audio from a previous listen session leaking into the new one. Also stop
     // any still-scheduled playback and reset the schedule cursor so a backlog
     // from a previous (possibly backgrounded) session can't carry over.
-    backend.clear_buffer();
+    // A stopped recording's entry that still shows the live view keeps its
+    // buffer until the new session takes the view, after the await below.
+    let kept = state.live_picture_kept();
+    if !kept {
+        backend.clear_buffer();
+    }
     backend.clear_dsp_state();
     crate::audio::mic_backend::stop_het_playback();
     // Set the frontend signal early so the chunk handler accepts data
     // as soon as the native side starts streaming.
     listening_on(state);
     backend.set_listening(state, true).await;
+    if kept {
+        backend.clear_buffer();
+    }
     let sr = state.mic.sample_rate().get_untracked();
     // Clear tile caches so previous file's spectrogram doesn't flash
     crate::canvas::tile_cache::clear_all_caches();
@@ -1084,9 +1177,15 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
     crate::live_state::set_hearing(state, false);
     // Stop scheduled playback immediately so Stop is instant (no backlog tail).
     crate::audio::mic_backend::stop_het_playback();
-    crate::canvas::live_waterfall::clear();
+    // A stopped recording's entry can still show the picture.
+    let kept = state.live_picture_kept();
+    if !kept {
+        crate::canvas::live_waterfall::clear();
+    }
     convert_listen_to_armed(state);
-    backend.clear_buffer();
+    if !kept {
+        backend.clear_buffer();
+    }
     backend.set_listening(state, false).await;
     stop_foreground_service(state).await;
     // Intentionally not calling backend.maybe_close — keep the mic warm
@@ -1225,7 +1324,7 @@ pub async fn arm_live_doc(state: &AppState) {
     if let Some(idx) = state.live_index_untracked() {
         if is_reusable_live_doc(state, idx) {
             convert_listen_to_armed(state); // no-op unless it's a stale listen entry
-            state.library.current_index().set(Some(idx));
+            crate::audio::live_recording::open_live_entry(state, idx);
             return;
         }
     }
@@ -1247,8 +1346,12 @@ pub async fn arm_live_doc(state: &AppState) {
         format!("arm_live_doc: mic acquired ({:?})", backend),
     );
 
-    // Reset DSP state and tile caches so the empty doc starts clean.
-    backend.clear_buffer();
+    // Reset DSP state and tile caches so the empty doc starts clean. A stopped
+    // recording's entry that still shows the live view keeps the buffer: the
+    // next Listen or Record clears it.
+    if !state.live_picture_kept() {
+        backend.clear_buffer();
+    }
     backend.clear_dsp_state();
     crate::canvas::tile_cache::clear_all_caches();
 
@@ -1551,14 +1654,18 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
             if let Some(b) = open {
                 stop_and_save(&state, b, stopping).await;
             } else {
-                cleanup_failed_recording(&state, StoppedRecording::take(&state, None));
+                let stopped = StoppedRecording::take(&state, None, None, None);
+                cleanup_failed_recording(&state, stopped);
             }
         }
         if was_listening || state.hearing_live_untracked() {
             crate::live_state::set_hearing(&state, false);
             cleanup_listen_file(&state);
         }
-        crate::canvas::live_waterfall::clear();
+        // A stopped recording's entry can still show the picture.
+        if !state.live_picture_kept() {
+            crate::canvas::live_waterfall::clear();
+        }
         if let Some(b) = open {
             b.close(&state).await;
         }

@@ -71,13 +71,13 @@ pub fn usb_start_recording(
     enable_recovery: Option<bool>,
     to_memory: Option<bool>,
     preroll_samples: Option<u32>,
-) -> Result<(), String> {
+) -> Result<oversample_ipc::mic::RecordingStarted, String> {
     let usb = state.lock().map_err(|e| e.to_string())?;
     let s = usb.as_ref().ok_or("USB stream not open")?;
     if !s.is_streaming.load(Ordering::Relaxed) {
         return Err("USB stream is not actively streaming — cannot start recording".into());
     }
-    let (channels, write_format) = {
+    let (channels, write_format, first_frame) = {
         let mut buf = s.buffer.lock().unwrap();
         buf.clear();
         buf.shared_fd = shared_fd;
@@ -94,7 +94,7 @@ pub fn usb_start_recording(
                 seeded
             );
         }
-        (buf.channels, write_format)
+        (buf.channels, write_format, buf.first_recorded_frame())
     };
 
     let args = recovery::StartArgs {
@@ -122,7 +122,9 @@ pub fn usb_start_recording(
     }
 
     // is_recording was set under the buffer lock above (with the pre-roll seed).
-    Ok(())
+    Ok(oversample_ipc::mic::RecordingStarted {
+        first_frame: Some(first_frame),
+    })
 }
 
 #[tauri::command]

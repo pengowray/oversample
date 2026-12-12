@@ -48,6 +48,99 @@ async function hearsAudio(page: Page) {
   expect(await listening(page)).toBe(true);
 }
 
+type Times = { timeStart: number; timeEnd: number };
+type LiveSnap = Snap & {
+  liveViewShown: boolean;
+  liveDataCols: number;
+  liveRingBase: number;
+  liveRingSamples: number;
+  scrollOffset: number;
+  visibleTime: number;
+  selection: Times | null;
+  regions?: Times[];
+};
+const liveSnap = (page: Page) => snap(page) as Promise<LiveSnap>;
+const mainCanvas = (page: Page) => page.locator(".main-view .chart-stage > canvas");
+
+/** Drags a selection over the main view from `a` to `b` (parts of the sound
+ * in view: the live sound, or the open file's) and makes it an annotation.
+ * Gives the selection's times. */
+async function annotates(page: Page, a: number, b: number): Promise<Times> {
+  const box = (await mainCanvas(page).boundingBox())!;
+  const view = await liveSnap(page);
+  const length = view.liveViewShown ? view.liveTotalTime : view.duration;
+  const end = Math.min(view.scrollOffset + view.visibleTime, length);
+  const x = (part: number) => box.x + (box.width * part * (end - view.scrollOffset)) / view.visibleTime;
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  await page.mouse.move(x(a), box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(x(b), box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.up();
+  const sel = (await liveSnap(page)).selection;
+  expect(sel).not.toBeNull();
+  const regions = (await liveSnap(page)).regions?.length ?? 0;
+  await page.locator('.canvas-overflow-btn[title="Selection options"]').click();
+  await page.locator(".canvas-overflow-item", { hasText: /^Annotate (Region|Segment)$/ }).click();
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await liveSnap(page)).regions?.length ?? 0).toBe(regions + 1);
+  return sel!;
+}
+
+/** The part of the main view's pixels that are not dark. */
+const litPart = (page: Page) =>
+  page.evaluate(() => {
+    const c = document.querySelector(".main-view .chart-stage > canvas") as HTMLCanvasElement;
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let lit = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 150) lit++;
+    return lit / (d.length / 4);
+  });
+
+/** `t` (live view seconds) in a file that starts at `origin` and lasts `length`. */
+const inFile = (t: number, origin: number, length: number) => Math.min(Math.max(t - origin, 0), length);
+
+/** The regions of the open file, sorted by start. */
+const regionsOf = async (page: Page) =>
+  ((await liveSnap(page)).regions ?? []).map((r) => [r.timeStart, r.timeEnd]).sort((x, y) => x[0] - y[0]);
+
+/** Checks `got` against `want`, pairs of times, to a microsecond. */
+function sameTimes(got: number[][], want: number[][]) {
+  expect(got.length).toBe(want.length);
+  got.forEach((pair, i) => {
+    expect(pair[0]).toBeCloseTo(want[i][0], 6);
+    expect(pair[1]).toBeCloseTo(want[i][1], 6);
+  });
+}
+
+/** Notes on every animation frame whether the live view is shown, and the
+ * open file, until `stopsSampling`. */
+const startsSampling = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as any;
+    w.__samples = [] as { shown: boolean; file: string | null }[];
+    w.__sampling = true;
+    const tick = () => {
+      if (!w.__sampling) return;
+      const s = w.__oversample_test();
+      w.__samples.push({ shown: s.liveViewShown, file: s.currentFile });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+const stopsSampling = (page: Page): Promise<{ shown: boolean; file: string | null }[]> =>
+  page.evaluate(() => {
+    const w = window as any;
+    w.__sampling = false;
+    return w.__samples;
+  });
+
+/** Saves a screenshot under `OVERSAMPLE_SHOTS`, when it is set. */
+async function shot(page: Page, name: string) {
+  const dir = process.env.OVERSAMPLE_SHOTS;
+  if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
+}
+
 test.use({
   viewport: { width: 1440, height: 900 },
   launchOptions: {
@@ -68,6 +161,7 @@ async function appWithMics(page: Page) {
     w.__listeners = {} as Record<string, (event: any) => void>;
     w.__closeDelay = 0;
     w.__saveDelay = 0;
+    w.__listenDelay = 0;
     // A promise that a save waits for, in place of `__saveDelay`.
     w.__saveEnds = null;
     const saved = () => w.__saveEnds ?? new Promise((r) => setTimeout(r, w.__saveDelay));
@@ -86,16 +180,43 @@ async function appWithMics(page: Page) {
     w.__notifications = true;
     // The mics ("cpal", "usb") whose recording was stopped.
     w.__stopped = [] as string[];
-    const written = new Uint8Array(44 + rate * 2);
-    {
-      const v = new DataView(written.buffer);
+    // A 16-bit mono WAV of a 4 kHz tone, `frames` long.
+    const wavOf = (frames: number) => {
+      const out = new Uint8Array(44 + frames * 2);
+      const v = new DataView(out.buffer);
       const text = (at: number, s: string) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
-      text(0, "RIFF"); v.setUint32(4, 36 + rate * 2, true); text(8, "WAVEfmt ");
+      text(0, "RIFF"); v.setUint32(4, 36 + frames * 2, true); text(8, "WAVEfmt ");
       v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
       v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-      text(36, "data"); v.setUint32(40, rate * 2, true);
-      for (let i = 0; i < rate; i++) v.setInt16(44 + i * 2, 8000 * Math.sin((2 * Math.PI * 4000 * i) / rate), true);
-    }
+      text(36, "data"); v.setUint32(40, frames * 2, true);
+      for (let i = 0; i < frames; i++) v.setInt16(44 + i * 2, 8000 * Math.sin((2 * Math.PI * 4000 * i) / rate), true);
+      return out;
+    };
+    let written = wavOf(rate);
+    // Frames queued for the page since each mic opened, as the native side
+    // counts them. A cpal mic queues frames while it listens or records, a USB
+    // mic always. The pre-roll ring holds the frames queued since Listen while
+    // nothing was recorded.
+    w.__served = { cpal: 0, usb: 0 };
+    w.__ring = { cpal: 0, usb: 0 };
+    w.__recording = { cpal: false, usb: false };
+    w.__streaming = false;
+    // The place of the last recording's first frame, which the start answers.
+    // `__noFirstFrame`: the answer leaves it out, as an older native side does.
+    w.__firstFrame = null;
+    w.__noFirstFrame = false;
+    // The saved recording is as long as what was recorded, not 1 s.
+    w.__exactWav = false;
+    // The annotation sets written: central ones by key, and every write.
+    w.__central = {} as Record<string, string>;
+    w.__annotationWrites = [] as { key: string; yaml: string }[];
+    const startsRecording = (source: "cpal" | "usb", preroll: number | null) => {
+      const seeded = Math.min(preroll ?? 0, w.__ring[source]);
+      w.__ring[source] = 0;
+      w.__recording[source] = true;
+      w.__firstFrame = w.__served[source] - seeded;
+      return w.__noFirstFrame ? null : { first_frame: w.__firstFrame };
+    };
     // What is open on the native side. A page before this one can have left mics
     // open.
     w.__open ??= { usb: false, cpal: false };
@@ -149,6 +270,9 @@ async function appWithMics(page: Page) {
       }),
       mic_open: () => {
         w.__open.cpal = true;
+        w.__served.cpal = 0;
+        w.__ring.cpal = 0;
+        w.__streaming = false;
         return {
           device_name: "Built-in mic", sample_rate: rate, bits_per_sample: 16, is_float: false, format: "I16",
           supported_sample_rates: [rate], host_name: "ALSA", channels: 1, device_channels: 1, is_usb: false,
@@ -167,7 +291,28 @@ async function appWithMics(page: Page) {
         subslotSize: 2, isFloat: false, interfaceNumber: 1, alternateSetting: 1, deviceName: "/dev/usb/1",
         productName: "Bat USB mic", uacVersion: 1, isEmt2: false,
       }),
-      usb_start_stream: () => { w.__open.usb = true; return null; },
+      usb_start_stream: () => {
+        w.__open.usb = true;
+        w.__served.usb = 0;
+        w.__ring.usb = 0;
+        return null;
+      },
+      // Answers after `__listenDelay` ms, as the native side can.
+      mic_set_listening: ({ listening }) => {
+        w.__streaming = listening;
+        if (listening) w.__ring.cpal = 0;
+        return w.__listenDelay ? new Promise((r) => setTimeout(() => r(null), w.__listenDelay)) : null;
+      },
+      write_central_annotations: ({ fileKey, yaml }) => {
+        w.__central[fileKey] = yaml;
+        w.__annotationWrites.push({ key: fileKey, yaml });
+        return null;
+      },
+      read_central_annotations: ({ fileKey }) => w.__central[fileKey] ?? null,
+      write_sidecar: ({ path, yaml }) => {
+        w.__annotationWrites.push({ key: path, yaml });
+        return null;
+      },
       usb_stop_stream: () => later(() => { w.__open.usb = false; }),
       "plugin:usb-audio|closeUsbDevice": () => { w.__open.usb = false; return null; },
       "plugin:usb-audio|requestAudioPermission": () => ({ granted: true }),
@@ -191,18 +336,31 @@ async function appWithMics(page: Page) {
       "plugin:media-store|openRecordingForRead": () => ({ fd: 9 }),
       shared_copy_is_visible: ({ part }) => { w.__copiesDeleted.push(part); return null; },
       read_fd_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
-      mic_pull_audio: (args) => (w.__open[args.source] ? tone(rate / 10) : new ArrayBuffer(0)),
-      // The recording is 1 s long, and saving it takes `__saveDelay` ms.
-      mic_start_recording: () => null,
-      usb_start_recording: () => null,
+      mic_pull_audio: ({ source }) => {
+        const queues = source === "usb" || w.__streaming || w.__recording[source];
+        if (!w.__open[source] || !queues) return new ArrayBuffer(0);
+        const frames = rate / 10;
+        w.__served[source] += frames;
+        if (!w.__recording[source]) w.__ring[source] += frames;
+        return tone(frames);
+      },
+      // The recording is 1 s long, unless `__exactWav`, and saving it takes
+      // `__saveDelay` ms.
+      mic_start_recording: ({ prerollSamples }) => startsRecording("cpal", prerollSamples),
+      usb_start_recording: ({ prerollSamples }) => startsRecording("usb", prerollSamples),
       stop_recording: ({ args }) => {
         w.__stopped.push(args.source);
+        w.__recording[args.source] = false;
         if (!w.__open[args.source]) {
           return Promise.reject(args.source === "usb" ? "USB stream not open" : "Microphone not open");
         }
+        const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame : rate;
+        w.__wavFrames = frames;
+        written = wavOf(frames);
         const result = {
-          filename: "", saved_path: "", sample_rate: rate, bits_per_sample: 16, is_float: false, duration_secs: 1,
-          num_samples: rate, channels: 1, has_memory_samples: true, file_size_bytes: 0, mic: null, preroll_frames: 0,
+          filename: "", saved_path: "", sample_rate: rate, bits_per_sample: 16, is_float: false,
+          duration_secs: frames / rate, num_samples: frames, channels: 1, has_memory_samples: true,
+          file_size_bytes: 0, mic: null, preroll_frames: 0,
         };
         if (!w.__toFile) return result;
         Object.assign(result, {
@@ -216,7 +374,7 @@ async function appWithMics(page: Page) {
         await w.__readEnds;
         return written.slice(offset, offset + length).buffer;
       },
-      mic_take_recorded_samples: () => saved().then(() => tone(rate)),
+      mic_take_recorded_samples: () => saved().then(() => tone(w.__wavFrames ?? rate)),
     };
     w.__TAURI_INTERNALS__ = {
       transformCallback: (f: any) => w.__callbacks.push(f) - 1,
@@ -873,6 +1031,288 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
     expect(await notice(page, SAVING).count()).toBe(0);
   });
+
+  /** Listens for `secs` seconds on the cpal mic, then records "To file" (or
+   * "To memory") from the listening. The saved recording is as long as what
+   * was recorded. */
+  async function recordsFromListening(page: Page, secs: number, to: "To memory" | "To file") {
+    await page.evaluate(() => { (window as any).__exactWav = true; });
+    if (to === "To memory") {
+      await page.getByTitle("Record settings").first().click();
+      await page.getByRole("button", { name: to, exact: true }).click();
+      await page.keyboard.press("Escape");
+    } else {
+      await page.evaluate(() => { (window as any).__toFile = true; });
+    }
+    await page.keyboard.press("l");
+    await page.getByText("System default", { exact: true }).click();
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(secs * 1000);
+  }
+
+  async function recordsNow(page: Page) {
+    await page.keyboard.press("r");
+    const rec = page.locator('button:text-is("Record")');
+    await expect
+      .poll(async () => {
+        if (await rec.isVisible()) await rec.click().catch(() => {});
+        return (await snap(page)).recording;
+      }, { timeout: 15_000 })
+      .toBe(true);
+  }
+
+  /** Where the saved recording starts in the live view's seconds, and its
+   * length, from the native side's count of frames. The mock queues no frame
+   * before Listen, so the live view's first frame is frame 0. */
+  const savedPlace = (page: Page) =>
+    page.evaluate((rate) => {
+      const w = window as any;
+      return { origin: w.__firstFrame / rate, length: w.__wavFrames / rate };
+    }, RATE);
+
+  test("a \"To file\" recording shows its live picture while it is saved, and its annotations move to the file's times", async ({ page }) => {
+    await opensApp(page);
+    await recordsFromListening(page, 2, "To file");
+    await recordsNow(page);
+    await page.waitForTimeout(2500);
+    const during = await annotates(page, 0.75, 0.85);
+    await stops(page);
+    // The live view stays, still, until the entry has the saved sound.
+    await page.waitForTimeout(300);
+    const first = await liveSnap(page);
+    expect(first.liveViewShown).toBe(true);
+    expect(first.liveDataCols).toBeGreaterThan(0);
+    const lit = await litPart(page);
+    expect(lit).toBeGreaterThan(0.001);
+    await shot(page, "save-1440-during");
+    await page.waitForTimeout(1000);
+    const later = await liveSnap(page);
+    expect(later.liveViewShown).toBe(true);
+    expect(later.liveDataCols).toBe(first.liveDataCols);
+    expect(later.liveTotalTime).toBe(first.liveTotalTime);
+    expect(later.scrollOffset).toBe(first.scrollOffset);
+    expect(await litPart(page)).toBeCloseTo(lit, 3);
+    const saving = await annotates(page, 0.55, 0.65);
+    await saveEnds(page);
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+    const { origin, length } = await savedPlace(page);
+    expect(origin).toBeGreaterThan(1.5);
+    const want = [during, saving]
+      .map((s) => [inFile(s.timeStart, origin, length), inFile(s.timeEnd, origin, length)])
+      .sort((x, y) => x[0] - y[0]);
+    await expect.poll(async () => (await regionsOf(page)).length).toBe(2);
+    sameTimes(await regionsOf(page), want);
+    await page.waitForTimeout(300);
+    await shot(page, "save-1440-after");
+    // The annotations read again with the file's hash do not bring back the
+    // live view's times, and the saved set has the file's times.
+    await page.waitForTimeout(2000);
+    sameTimes(await regionsOf(page), want);
+    const yaml: string = await page.evaluate(() => {
+      const writes = (window as any).__annotationWrites as { key: string; yaml: string }[];
+      return writes.filter((w) => w.yaml.includes("batcap_saved.wav")).at(-1)?.yaml ?? "";
+    });
+    const starts = [...yaml.matchAll(/time_start:\s*([-\d.e+]+)/g)].map((m) => Number(m[1])).sort((x, y) => x - y);
+    expect(starts.length).toBe(2);
+    starts.forEach((t, i) => expect(t).toBeCloseTo(want[i][0], 6));
+  });
+
+  test("annotations made before the recording started are removed, and the message says how many", async ({ page }) => {
+    await opensApp(page);
+    await recordsFromListening(page, 4, "To memory");
+    const before = [await annotates(page, 0.05, 0.1), await annotates(page, 0.15, 0.2)];
+    await recordsNow(page);
+    await page.waitForTimeout(2000);
+    const during = await annotates(page, 0.8, 0.9);
+    await page.keyboard.press("r");
+    await expect.poll(async () => (await snap(page)).recording).toBe(false);
+    await expect(
+      page
+        .locator(".app-toast-container")
+        .getByText("Removed 2 annotations that were outside the saved recording.", { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
+    const { origin, length } = await savedPlace(page);
+    for (const s of before) expect(s.timeEnd).toBeLessThanOrEqual(origin);
+    sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
+  });
+
+  test("another file opened during a recording is shown, and the recording shows the live view again", async ({ page }) => {
+    await opensApp(page);
+    // A native side that does not give the recording's first frame.
+    await page.evaluate(() => { (window as any).__noFirstFrame = true; });
+    await records(page, "To file");
+    await page.waitForTimeout(1000);
+    await opensFile(page, "other.wav");
+    await files(page).filter({ hasText: "other.wav" }).click();
+    await expect.poll(async () => (await snap(page)).currentFile).toBe("other.wav");
+    const other = await liveSnap(page);
+    expect(other.liveViewShown).toBe(false);
+    expect(other.recording).toBe(true);
+    expect(other.duration).toBeCloseTo(3, 2);
+    await page.waitForTimeout(800);
+    expect((await liveSnap(page)).scrollOffset).toBe(other.scrollOffset);
+    await files(page).filter({ hasText: "batcap_" }).click();
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(true);
+    expect((await snap(page)).recording).toBe(true);
+  });
+
+  test("the live picture during a save, on a phone-sized window", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await opensApp(page);
+    await recordsFromListening(page, 2, "To file");
+    await recordsNow(page);
+    await page.waitForTimeout(2000);
+    await stops(page);
+    await page.waitForTimeout(500);
+    expect((await liveSnap(page)).liveViewShown).toBe(true);
+    await shot(page, "save-375-during");
+    await saveEnds(page);
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown, { timeout: 10_000 }).toBe(false);
+    await page.waitForTimeout(500);
+    await shot(page, "save-375-after");
+  });
+
+  test("Record with Listen on, then Stop: the live view stays until listening goes on in a new entry, and the times move once", async ({ page }) => {
+    await opensApp(page);
+    await recordsFromListening(page, 2, "To file");
+    await recordsNow(page);
+    // Listen on during the recording: listening goes on after it.
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.waitForTimeout(2000);
+    const during = await annotates(page, 0.75, 0.85);
+    // The saved file is read only when the test says, so that the new
+    // listening entry opens first. Listening goes on only after a while.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__readEnds = new Promise((r) => { w.__endRead = r; });
+      w.__listenDelay = 400;
+    });
+    await startsSampling(page);
+    await stops(page);
+    await page.waitForTimeout(500);
+    await saveEnds(page);
+    await expect
+      .poll(async () => {
+        const s = await liveSnap(page);
+        return s.currentFile === "Listening" && s.liveViewShown && s.listening;
+      }, { timeout: 10_000 })
+      .toBe(true);
+    const samples = await stopsSampling(page);
+    expect(samples.length).toBeGreaterThan(10);
+    expect(samples.filter((s) => !s.shown)).toEqual([]);
+    // The recording's entry shows its own sound now, in the file's seconds.
+    await files(page).filter({ hasText: "batcap_" }).click();
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+    const after = await annotates(page, 0.1, 0.2);
+    await page.evaluate(() => { (window as any).__endRead(); });
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await files(page).filter({ hasText: "batcap_saved.wav" }).click();
+    const { origin, length } = await savedPlace(page);
+    expect(origin).toBeGreaterThan(1.5);
+    const want = [
+      [inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)],
+      [inFile(after.timeStart, 0, length), inFile(after.timeEnd, 0, length)],
+    ].sort((x, y) => x[0] - y[0]);
+    await expect.poll(async () => (await regionsOf(page)).length).toBe(2);
+    sameTimes(await regionsOf(page), want);
+    await page.waitForTimeout(1000);
+    sameTimes(await regionsOf(page), want);
+  });
+
+  test("\"New live recording\" during a save keeps the recording's live picture", async ({ page }) => {
+    await opensApp(page);
+    await recordsFromListening(page, 1, "To file");
+    await recordsNow(page);
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__readEnds = new Promise((r) => { w.__endRead = r; });
+    });
+    await stops(page);
+    await saveEnds(page);
+    await page.waitForTimeout(300);
+    const before = await liveSnap(page);
+    expect(before.liveViewShown).toBe(true);
+    expect(before.liveRingSamples).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "New live recording" }).click();
+    const mic = page.getByText("System default", { exact: true });
+    await expect
+      .poll(async () => {
+        if (await mic.isVisible()) await mic.click().catch(() => {});
+        return files(page).filter({ hasText: "Live mic" }).count();
+      }, { timeout: 10_000 })
+      .toBe(1);
+    await page.waitForTimeout(300);
+    expect((await liveSnap(page)).liveRingSamples).toBe(before.liveRingSamples);
+    // The recording's entry still shows its live picture, waveform included.
+    await files(page).filter({ hasText: "batcap_" }).click();
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(true);
+    expect((await liveSnap(page)).liveRingSamples).toBe(before.liveRingSamples);
+    await page.evaluate(() => { (window as any).__endRead(); });
+    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+  });
+
+  test("an annotation made in an earlier session on a reused entry keeps its time", async ({ page }) => {
+    await opensApp(page);
+    await recordsFromListening(page, 3, "To memory");
+    const earlier = await annotates(page, 0.4, 0.5);
+    // Listen off: the entry stays, and Listen on again uses it.
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect(files(page)).toHaveCount(1);
+    await page.waitForTimeout(3000);
+    await recordsNow(page);
+    await page.waitForTimeout(1500);
+    await page.keyboard.press("r");
+    await expect.poll(async () => (await snap(page)).recording).toBe(false);
+    await expect(unsaved(page)).toHaveCount(1, { timeout: 10_000 });
+    await files(page).filter({ hasText: "batcap_" }).click();
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+    // The recording started more than 2 s into the second session's live view,
+    // so a move would show.
+    sameTimes(await regionsOf(page), [[earlier.timeStart, earlier.timeEnd]]);
+  });
+
+  test("a recording played while it is saved stops when the save ends, and the view is fitted to it", async ({ page }) => {
+    await opensApp(page);
+    await page.evaluate(() => { (window as any).__exactWav = true; });
+    await page.getByTitle("Record settings").first().click();
+    await page.getByRole("button", { name: "To memory", exact: true }).click();
+    await page.keyboard.press("Escape");
+    // A narrow main view shows 8 s of the live sound.
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.keyboard.press("l");
+    await page.getByText("System default", { exact: true }).click();
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(2000);
+    await recordsNow(page);
+    // Longer than the main view, so that the live view has scrolled past
+    // the recording's start.
+    await page.waitForTimeout(10_000);
+    await stops(page);
+    await page.waitForTimeout(300);
+    const kept = await liveSnap(page);
+    expect(kept.liveViewShown).toBe(true);
+    const origin = await page.evaluate((rate) => (window as any).__firstFrame / rate, RATE);
+    expect(kept.scrollOffset).toBeGreaterThan(origin + 0.5);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await saveEnds(page);
+    await expect(unsaved(page)).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+    const fitted = await liveSnap(page);
+    expect(fitted.liveViewShown).toBe(false);
+    expect(fitted.scrollOffset).toBe(0);
+    // Longer than what was left to play.
+    await page.waitForTimeout(4000);
+    expect((await liveSnap(page)).scrollOffset).toBe(0);
+    expect((await snap(page)).isPlaying).toBe(false);
+  });
 });
 
 test.describe("in the Android app", () => {
@@ -1314,6 +1754,81 @@ test.describe("in the browser", () => {
     await expect.poll(() => listening(page)).toBe(false);
     await page.locator(".file-item", { hasText: "batcap_" }).click();
     await expect.poll(async () => (await snap(page)).duration).toBeGreaterThan(secs - 1.5);
+  });
+
+  test("Record while listening: annotations move to the recording's times", async ({ page }) => {
+    await browserWithMics(page);
+    await chooseInMenu(page, "Browser");
+    await micMenu(page).click();
+    await page.locator("select", { has: page.locator('option[value="30"]') }).selectOption("2");
+    await micMenu(page).click();
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    // Longer than the 4 s the live buffer keeps, so that its start has moved.
+    await page.waitForTimeout(6000);
+    await page.keyboard.press("r");
+    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+    await expect
+      .poll(async () => {
+        if (await confirm.isVisible()) await confirm.click().catch(() => {});
+        return (await snap(page)).recording;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    await page.waitForTimeout(2000);
+    const origin = (await liveSnap(page)).liveRingBase;
+    expect(origin).toBeGreaterThan(1);
+    const during = await annotates(page, 0.75, 0.85);
+    await page.keyboard.press("r");
+    await expect.poll(async () => (await snap(page)).recording).toBe(false);
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown, { timeout: 10_000 }).toBe(false);
+    await page.locator(".file-item", { hasText: "batcap_" }).click();
+    const length = (await snap(page)).duration;
+    sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
+  });
+
+  test("Listen with a timeline open closes the timeline and shows the live view", async ({ page }) => {
+    await browserWithMics(page);
+    await chooseInMenu(page, "Browser");
+    const wav = (hz: number) => {
+      const rate = 48_000;
+      const n = rate * 2;
+      const b = Buffer.alloc(44 + n * 2);
+      b.write("RIFF", 0);
+      b.writeUInt32LE(36 + n * 2, 4);
+      b.write("WAVEfmt ", 8);
+      b.writeUInt32LE(16, 16);
+      b.writeUInt16LE(1, 20);
+      b.writeUInt16LE(1, 22);
+      b.writeUInt32LE(rate, 24);
+      b.writeUInt32LE(rate * 2, 28);
+      b.writeUInt16LE(2, 32);
+      b.writeUInt16LE(16, 34);
+      b.write("data", 36);
+      b.writeUInt32LE(n * 2, 40);
+      for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * hz * i) / rate)), 44 + i * 2);
+      return b;
+    };
+    await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles([
+      { name: "take_a.wav", mimeType: "audio/wav", buffer: wav(3000) },
+      { name: "take_b.wav", mimeType: "audio/wav", buffer: wav(5000) },
+    ]);
+    await expect(page.locator(".file-item:not(.loading)")).toHaveCount(2, { timeout: 60_000 });
+    await page.getByRole("button", { name: /^Project/ }).first().click();
+    await page.getByRole("button", { name: "Create project" }).click();
+    const row = (name: string) => page.locator(".project-file-item", { hasText: name });
+    await expect(row("take_b.wav")).toBeVisible({ timeout: 30_000 });
+    await row("take_a.wav").click();
+    await row("take_b.wav").click({ modifiers: ["Control"] });
+    await page.getByRole("button", { name: "Create Timeline" }).click();
+    type TimelineSnap = LiveSnap & { timelineFiles?: string[] };
+    await expect.poll(async () => ((await liveSnap(page)) as TimelineSnap).timelineFiles?.length).toBe(2);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(true);
+    const now = (await liveSnap(page)) as TimelineSnap;
+    expect(now.timelineFiles).toBeUndefined();
+    expect(now.currentFile).toBe("Listening");
+    await expect.poll(async () => (await liveSnap(page)).liveTotalTime).toBeGreaterThan(1);
   });
 
   test("a recording downloaded while it runs is unsaved when it stops", async ({ page }) => {

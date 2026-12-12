@@ -895,8 +895,7 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         let visible_time = (data_w / zoom) * time_res;
         // Live listen/record uses waterfall total time as the duration
         // ceiling so the x-axis reads real elapsed seconds.
-        let is_live = (file.is_live_listen || file.is_recording)
-            && crate::canvas::live_waterfall::is_active();
+        let is_live = state.live_view_shown_tracked();
         let duration = if is_live {
             crate::canvas::live_waterfall::total_time()
         } else {

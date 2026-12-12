@@ -842,8 +842,12 @@ mod isochronous {
                         startup_signaled = true;
                     }
 
-                    let recording = is_recording.load(Ordering::Relaxed);
                     if let Ok(mut buf) = buffer.lock() {
+                        // Read under the lock, as the cpal callbacks do. Read
+                        // before it, a record start taking the lock in between
+                        // would leave these frames out of the recording, after
+                        // its pre-roll.
+                        let recording = is_recording.load(Ordering::Relaxed);
                         decoder.push_to(&mut buf, recording);
                     }
                 }

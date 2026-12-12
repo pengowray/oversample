@@ -663,6 +663,32 @@ pub fn install(state: AppState) {
         set(&o, "listening", JsValue::from_bool(listening));
         set(&o, "recording", JsValue::from_bool(recording));
         set(&o, "liveActive", JsValue::from_bool(live_active));
+        // The views show the live picture and not the open file
+        // (`AppState::live_view_shown`).
+        set(
+            &o,
+            "liveViewShown",
+            JsValue::from_bool(state.live_view_shown()),
+        );
+        // Seconds of the live view before the live buffer's first sample.
+        let mic_rate = state.mic.sample_rate().get_untracked();
+        set(
+            &o,
+            "liveRingBase",
+            JsValue::from_f64(if mic_rate > 0 {
+                crate::audio::mic_backend::live_ring_base() as f64 / f64::from(mic_rate)
+            } else {
+                0.0
+            }),
+        );
+        // Samples in the live buffer (the ring the live waveform reads).
+        set(
+            &o,
+            "liveRingSamples",
+            JsValue::from_f64(
+                crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| s.len()) as f64,
+            ),
+        );
         // What the heard-frequency readouts describe (`heard_map::heard_now`):
         // live audio or not, the mode heard and its heard / recorded ratio.
         let (hearing_live, heard) = untrack(|| {

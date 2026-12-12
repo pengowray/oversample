@@ -15,6 +15,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, ChannelMode, MicBackend, PlaybackMode};
 use crate::tauri_bridge::{
     tauri_invoke_args, tauri_invoke_no_args, tauri_invoke_typed_args, tauri_invoke_typed_no_args,
+    tauri_invoke_with_args,
 };
 use leptos::prelude::*;
 use oversample_core::audio::channel_labels::{
@@ -201,6 +202,14 @@ thread_local! {
     static NATIVE_PULL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Accumulated recording samples on the frontend for native modes (cpal/USB).
     static NATIVE_REC_BUFFER: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    /// Frames pulled from the native mic since its pull loop began, also those
+    /// not kept. The native side counts the same frames
+    /// (`RecordingBuffer::queued_frames`).
+    static NATIVE_STREAM_FRAMES: Cell<u64> = const { Cell::new(0) };
+    /// The place among those frames of the first frame put in NATIVE_REC_BUFFER
+    /// since it was cleared: time 0 of the live view. `None` until one is put
+    /// in.
+    static NATIVE_BUFFER_START: Cell<Option<u64>> = const { Cell::new(None) };
     /// Live DSP state for each channel (native modes).
     static NATIVE_LIVE_DSP: RefCell<LiveDsp> = RefCell::new(new_live_dsp());
     /// Channels in each `mic_pull_audio` payload: 2 means interleaved L/R.
@@ -848,10 +857,7 @@ impl MicBackend {
                 webusb_mic::take_pending();
                 clear_web_buffers();
             }
-            MicBackend::Cpal | MicBackend::RawUsb => {
-                NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
-                NATIVE_STEREO_TAIL.with(|buf| buf.borrow_mut().clear());
-            }
+            MicBackend::Cpal | MicBackend::RawUsb => clear_native_buffers(),
         }
     }
 
@@ -907,29 +913,26 @@ impl MicBackend {
     /// Signal the backend to start recording. For browser mode and WebUSB this
     /// is a no-op because their callbacks are already accumulating samples.
     /// On mobile Tauri, acquires a ContentResolver fd for direct shared storage
-    /// write, except for a "To memory" recording.
-    pub async fn start_recording(&self, state: &AppState) -> Result<(), String> {
-        match self {
-            MicBackend::Browser | MicBackend::WebUsb => Ok(()),
-            MicBackend::Cpal => {
-                let to_memory = begins_to_memory(state);
-                let fd = shared_fd_for_recording(state, to_memory).await;
-                tauri_invoke_args(
-                    "mic_start_recording",
-                    &build_start_recording_args(state, fd, to_memory),
-                )
-                .await
-            }
-            MicBackend::RawUsb => {
-                let to_memory = begins_to_memory(state);
-                let fd = shared_fd_for_recording(state, to_memory).await;
-                tauri_invoke_args(
-                    "usb_start_recording",
-                    &build_start_recording_args(state, fd, to_memory),
-                )
-                .await
-            }
-        }
+    /// write, except for a "To memory" recording. For a native mic, gives the
+    /// place of the recording's first frame among the frames the pull loop
+    /// reads (counted in `NATIVE_STREAM_FRAMES`), when the native side says it.
+    pub async fn start_recording(&self, state: &AppState) -> Result<Option<u64>, String> {
+        let command = match self {
+            MicBackend::Browser | MicBackend::WebUsb => return Ok(None),
+            MicBackend::Cpal => "mic_start_recording",
+            MicBackend::RawUsb => "usb_start_recording",
+        };
+        let to_memory = begins_to_memory(state);
+        let fd = shared_fd_for_recording(state, to_memory).await;
+        let args = build_start_recording_args(state, fd, to_memory);
+        let answer = tauri_invoke_with_args(command, &args).await?;
+        // The recording has started: an answer without the place only means
+        // that it is not known.
+        Ok(
+            serde_wasm_bindgen::from_value::<oversample_ipc::mic::RecordingStarted>(answer)
+                .ok()
+                .and_then(|started| started.first_frame),
+        )
     }
 
     /// Stop recording and return the result. For browser mode and WebUSB, takes
@@ -1019,6 +1022,39 @@ pub fn set_live_ring_base(base: u64) {
 /// Absolute sample index of the live capture ring's first sample.
 pub fn live_ring_base() -> u64 {
     LIVE_RING_BASE.with(|c| c.get())
+}
+
+/// The place of the first frame in the live buffer since it was cleared, among
+/// the frames read from the native mic since its pull loop began. `None` in
+/// the browser, and before a frame is put in.
+pub fn native_buffer_start() -> Option<u64> {
+    NATIVE_BUFFER_START.get()
+}
+
+/// The end of the live buffer, in the live view's seconds.
+pub fn live_buffer_end_secs(state: &AppState) -> f64 {
+    let rate = state.mic.sample_rate().get_untracked();
+    if rate == 0 {
+        return 0.0;
+    }
+    let len = with_live_samples(state.is_tauri, |s| s.len()) as u64;
+    (live_ring_base() + len) as f64 / f64::from(rate)
+}
+
+/// Empties the live buffer (the ring the live waveform reads) of the native
+/// mics or of the browser's.
+pub fn clear_live_ring(is_tauri: bool) {
+    if is_tauri {
+        clear_native_buffers();
+    } else {
+        clear_web_buffers();
+    }
+}
+
+fn clear_native_buffers() {
+    NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
+    NATIVE_STEREO_TAIL.with(|buf| buf.borrow_mut().clear());
+    NATIVE_BUFFER_START.set(None);
 }
 
 /// Borrow the live recording buffer and call `f` with a reference to the samples.
@@ -1446,9 +1482,14 @@ fn process_native_chunk(state_cb: AppState, input_data: Vec<f32>) {
     if len == 0 {
         return;
     }
+    let first = NATIVE_STREAM_FRAMES.get();
+    NATIVE_STREAM_FRAMES.set(first + len as u64);
 
     // Accumulate samples for live waterfall display during recording OR listening
     if state_cb.sound_in_untracked() {
+        if NATIVE_BUFFER_START.get().is_none() {
+            NATIVE_BUFFER_START.set(Some(first));
+        }
         NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().extend_from_slice(mono));
         if stereo {
             NATIVE_STEREO_TAIL.with(|tail| {
@@ -1610,6 +1651,9 @@ fn start_audio_pull_loop(state: AppState) {
         c.set(g);
         g
     });
+    // The native side counts its frames from 0 for a mic it has just opened.
+    NATIVE_STREAM_FRAMES.set(0);
+    NATIVE_BUFFER_START.set(None);
     wasm_bindgen_futures::spawn_local(async move {
         let mut poll_tick = 0u32;
         loop {
@@ -1686,14 +1730,20 @@ fn start_audio_pull_loop(state: AppState) {
     });
 }
 
-/// Clean up after the WebUSB mic: its playback and the web live buffers.
-pub(super) fn cleanup_webusb_state() {
-    clear_web_buffers();
-    cleanup_native_state();
+/// Clean up after the WebUSB mic: its playback and the web live buffers. The
+/// buffers stay while a stopped recording's entry shows them
+/// ([`AppState::live_picture_kept`]).
+pub(super) fn cleanup_webusb_state(state: &AppState) {
+    if !state.live_picture_kept() {
+        clear_web_buffers();
+    }
+    cleanup_native_state(state);
 }
 
-/// Clean up all native thread-local state (HET context, buffer).
-fn cleanup_native_state() {
+/// Clean up all native thread-local state (HET context, buffer). The buffer
+/// and the live waterfall stay while a stopped recording's entry shows them
+/// ([`AppState::live_picture_kept`]).
+fn cleanup_native_state(state: &AppState) {
     // Stop any still-scheduled live playback before tearing down the context.
     stop_het_playback();
 
@@ -1704,9 +1754,10 @@ fn cleanup_native_state() {
     });
 
     reset_live_dsp(&NATIVE_LIVE_DSP);
-    NATIVE_REC_BUFFER.with(|buf| buf.borrow_mut().clear());
-    NATIVE_STEREO_TAIL.with(|buf| buf.borrow_mut().clear());
-    crate::canvas::live_waterfall::clear();
+    if !state.live_picture_kept() {
+        clear_native_buffers();
+        crate::canvas::live_waterfall::clear();
+    }
 }
 
 // ── Browser (Web Audio) backend ─────────────────────────────────────────
@@ -2040,9 +2091,11 @@ fn close_web(state: &AppState) {
         }
     });
 
-    clear_web_buffers();
     reset_live_dsp(&WEB_LIVE_DSP);
-    crate::canvas::live_waterfall::clear();
+    if !state.live_picture_kept() {
+        clear_web_buffers();
+        crate::canvas::live_waterfall::clear();
+    }
 
     state.mic.samples_recorded().set(0);
     log::info!("Web mic closed");
@@ -2188,7 +2241,7 @@ async fn close_cpal(state: &AppState) {
         log::error!("mic_close failed: {}", e);
     }
 
-    cleanup_native_state();
+    cleanup_native_state(state);
     NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = None);
 
     state.mic.samples_recorded().set(0);
@@ -2736,7 +2789,7 @@ async fn close_usb(state: &AppState) {
         c.borrow_mut().take();
     });
 
-    cleanup_native_state();
+    cleanup_native_state(state);
     NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = None);
 
     state.mic.samples_recorded().set(0);

@@ -55,15 +55,32 @@ fn range_auto_title(auto_on: bool, noise_floor_dbfs: Option<f32>, range_db: f32)
 /// Current effective sample rate for the Resonators readouts — the live
 /// waterfall's rate when mic is active, otherwise the current file's, with a
 /// sensible default so the label stays populated with no file loaded.
-fn resonator_quick_sample_rate(state: AppState) -> f64 {
-    if crate::canvas::live_waterfall::is_active() {
+/// `open_file_rate` is the open file's spectrogram rate ([`open_file_rate`]).
+fn resonator_quick_sample_rate(state: AppState, open_file_rate: Memo<Option<u32>>) -> f64 {
+    // Tracks what changes whether the live view is shown, and not the file
+    // list, which the live loop changes on every tick.
+    state.sound_in();
+    state.live_entry();
+    state.library.current_index().track();
+    state.timeline.active().track();
+    state.mic.saves().track();
+    state.mic.processing_gen().track();
+    if state.live_view_shown() {
         return crate::canvas::live_waterfall::max_freq() * 2.0;
     }
-    let files = state.library.files().get();
-    let idx = state.library.current_index().get();
-    idx.and_then(|i| files.get(i))
-        .map(|f| f.spectrogram.sample_rate as f64)
-        .unwrap_or(192_000.0)
+    open_file_rate.get().map(f64::from).unwrap_or(192_000.0)
+}
+
+/// The open file's spectrogram rate. Notifies only when it changes, not on
+/// each change to the file list, which the live loop makes on every tick.
+fn open_file_rate(state: AppState) -> Memo<Option<u32>> {
+    Memo::new(move |_| {
+        let idx = state.library.current_index().get()?;
+        state
+            .library
+            .files()
+            .with(|files| files.get(idx).map(|f| f.spectrogram.sample_rate))
+    })
 }
 
 /// Class for an on/off toggle beside the value it sets, such as Range's
@@ -100,6 +117,7 @@ pub fn MainViewButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::MainView));
+    let file_rate = open_file_rate(state);
 
     // Helper: handle all side-effects of a view switch synchronously,
     // so the spectrogram render Effect always sees consistent state.
@@ -326,7 +344,7 @@ pub fn MainViewButton() -> impl IntoView {
                     <div class="dsp-custom-section">
                         <div class="dsp-custom-title">{move || {
                             let bw = state
-                                .resonator_bandwidth_hz(resonator_quick_sample_rate(state))
+                                .resonator_bandwidth_hz(resonator_quick_sample_rate(state, file_rate))
                                 .max(0.001);
                             let tau_ms = 1000.0 / (2.0 * std::f32::consts::PI * bw);
                             let bw_str = if bw < 10.0 {
@@ -346,7 +364,7 @@ pub fn MainViewButton() -> impl IntoView {
                                 step="1"
                                 prop:value=move || {
                                     resonator_bw_to_slider(
-                                        state.resonator_bandwidth_hz(resonator_quick_sample_rate(state)),
+                                        state.resonator_bandwidth_hz(resonator_quick_sample_rate(state, file_rate)),
                                     )
                                     .round()
                                     .to_string()
@@ -375,7 +393,7 @@ pub fn MainViewButton() -> impl IntoView {
                                         // turning Auto off doesn't change the
                                         // picture.
                                         let bw = state.resonator_bandwidth_hz_untracked(
-                                            resonator_quick_sample_rate(state),
+                                            resonator_quick_sample_rate(state, file_rate),
                                         );
                                         state.resonator.bandwidth_hz().set(bw);
                                         auto.set(false);
@@ -389,7 +407,7 @@ pub fn MainViewButton() -> impl IntoView {
                     <div class="setting-row" style="padding: 4px 8px;">
                         <span class="setting-label">{move || {
                             let mode = state.resonator.fft_mode().get();
-                            let sr = resonator_quick_sample_rate(state);
+                            let sr = resonator_quick_sample_rate(state, file_rate);
                             let current_lod = crate::canvas::tile_cache::select_lod(
                                 state.view.zoom_level().get(),
                             );

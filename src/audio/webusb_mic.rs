@@ -593,7 +593,7 @@ pub(super) fn close(state: &AppState) {
         close_device(&open.mic);
         log::info!("WebUSB mic closed");
     }
-    cleanup_webusb_state();
+    cleanup_webusb_state(state);
     state.mic.samples_recorded().set(0);
 }
 

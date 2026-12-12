@@ -869,7 +869,7 @@ fn live_overview_span(state: &AppState) -> f64 {
 /// there's no data yet.
 pub(crate) fn live_overview_window(state: &AppState) -> Option<(f64, f64)> {
     use crate::canvas::live_waterfall as wf;
-    if !wf::is_active() {
+    if !state.live_view_shown() {
         return None;
     }
     let now = wf::total_time();
@@ -899,7 +899,7 @@ fn live_fill_frac(axis_start: f64, span: f64) -> f64 {
 /// waterfall follow is suspended while scrubbing (no snap-back) but re-engaged
 /// when scrubbed to the live edge. `visible` is the main view's visible span.
 fn scrub_apply_scroll(state: &AppState, desired_scroll: f64, visible: f64, full_duration: f64) {
-    let is_live = state.live_view_shown() && state.timeline.active().get_untracked().is_none();
+    let is_live = state.live_view_shown();
     if is_live {
         if let Some((axis_start, span)) = live_overview_window(state) {
             let now = axis_start + span;
@@ -1297,8 +1297,7 @@ pub fn OverviewPanel() -> impl IntoView {
             // ring fills — drawn linearly like the waterfall, so the horizontal
             // scale never rescales (no jumpy markers while filling). The
             // spectrogram, waveform, and time markers all share this one window.
-            let is_live = (file.is_recording || file.is_live_listen)
-                && crate::canvas::live_waterfall::is_active();
+            let is_live = state.live_view_shown_tracked();
             if is_live {
                 let (axis_start, span) = live_overview_window(&state).unwrap_or((0.0, 1.0));
                 // Filled-left width in pixels; the rest of the strip is empty.
@@ -1446,16 +1445,7 @@ pub fn OverviewPanel() -> impl IntoView {
                                 true, // clean_view — overlays drawn by overlay Effect
                             );
                         } else if file.is_recording && !file.audio.samples.is_empty() {
-                            let scroll = state.view.scroll_offset().get_untracked();
-                            let is_live_wf = (file.is_live_listen || file.is_recording)
-                                && crate::canvas::live_waterfall::is_active();
-                            let buf_scroll = if is_live_wf {
-                                let wf_total = crate::canvas::live_waterfall::total_time();
-                                let offset = (wf_total - file.audio.duration_secs).max(0.0);
-                                (scroll - offset).clamp(0.0, file.audio.duration_secs)
-                            } else {
-                                scroll
-                            };
+                            let buf_scroll = state.view.scroll_offset().get_untracked();
                             draw_overview_waveform(
                                 &ctx,
                                 canvas,
@@ -1475,12 +1465,7 @@ pub fn OverviewPanel() -> impl IntoView {
                             ctx.fill_rect(0.0, 0.0, w as f64, h as f64);
                             let is_listen = file.is_live_listen;
                             let (label, color) = live_status_label(is_listen);
-                            let elapsed = if is_listen && crate::canvas::live_waterfall::is_active()
-                            {
-                                crate::canvas::live_waterfall::total_time()
-                            } else {
-                                file.audio.duration_secs
-                            };
+                            let elapsed = file.audio.duration_secs;
                             let text = if elapsed >= 1.0 {
                                 let mins = elapsed as u32 / 60;
                                 let secs = elapsed as u32 % 60;
@@ -1701,8 +1686,7 @@ pub fn OverviewPanel() -> impl IntoView {
             // [now - audio_dur, now] (same as the waveform/spectrogram drawn
             // beneath); otherwise the whole file. axis_start offsets the viewport
             // rect / markers so they line up with the background.
-            let is_live = (file.is_recording || file.is_live_listen)
-                && crate::canvas::live_waterfall::is_active();
+            let is_live = state.live_view_shown_tracked();
             let (axis_start, total_duration) = if is_live {
                 match live_overview_window(&state) {
                     Some((axis_real, span)) => {
@@ -1859,9 +1843,7 @@ pub fn OverviewPanel() -> impl IntoView {
         if canvas_w <= 0.0 {
             return None;
         }
-        let is_live =
-            state.sound_in_untracked() && state.timeline.active().get_untracked().is_none();
-        if is_live {
+        if state.live_view_shown() {
             if let Some((axis_start, span)) = live_overview_window(&state) {
                 return Some(axis_start + (canvas_x / canvas_w) * span);
             }
@@ -1876,12 +1858,9 @@ pub fn OverviewPanel() -> impl IntoView {
     // The time span the overview currently displays across its full width:
     // the shared ring window during live, else the whole file/timeline.
     let overview_span = move || -> f64 {
-        if state.timeline.active().get_untracked().is_none() {
-            let is_live = state.sound_in_untracked();
-            if is_live {
-                if let Some((_, span)) = live_overview_window(&state) {
-                    return span;
-                }
+        if state.live_view_shown() {
+            if let Some((_, span)) = live_overview_window(&state) {
+                return span;
             }
         }
         file_duration()

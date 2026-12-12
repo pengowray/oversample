@@ -26,13 +26,75 @@ pub enum Live {
     /// Sound comes in and is heard, and is not recorded.
     Listening { entry: Option<u64> },
     /// Sound is recorded. `monitor`: it is also heard (Listen on during a
-    /// recording).
+    /// recording). `origin`: where the recording's first sample is in the live
+    /// view's time.
     Recording {
         entry: Option<u64>,
         started_ms: f64,
         to_memory: bool,
         monitor: bool,
+        origin: Origin,
     },
+}
+
+/// Where a recording's first sample is in the live view's time (seconds since
+/// the first sample in the live buffer after it was last cleared).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Origin {
+    /// At this many seconds. Below 0 when the recording began before the live
+    /// view's first sample.
+    Secs(f64),
+    /// The native mic gave the place of the recording's first frame among the
+    /// frames the page reads from it (`first`). The place of the live view's
+    /// first frame may not be known yet when the recording starts, so seconds
+    /// are worked out at the stop. `preroll`: frames of pre-roll asked for.
+    /// `estimate`: seconds, from the page's buffer at the start, used when the
+    /// place given is not believable.
+    NativeFrame {
+        first: u64,
+        rate: u32,
+        preroll: u64,
+        estimate: f64,
+    },
+}
+
+/// Seconds before the live view's first frame that a native recording can
+/// start, besides its pre-roll: frames pulled while the recording started and
+/// not kept, with a wide margin.
+const NATIVE_EARLY_SECS: f64 = 2.0;
+
+impl Origin {
+    /// In seconds. `buffer_start`: the place of the live view's first frame
+    /// among the native mic's frames (`mic_backend::native_buffer_start`).
+    /// `None` when that is not known: no frame has reached the live view.
+    /// `live_end`: the end of the live buffer, in the live view's seconds. A
+    /// native place that puts the start before the pre-roll and the margin, or
+    /// after the buffer's end, means the page and the native side counted
+    /// different frames: the estimate is used.
+    pub fn secs(self, buffer_start: Option<u64>, live_end: f64) -> Option<f64> {
+        match self {
+            Origin::Secs(secs) => Some(secs),
+            Origin::NativeFrame {
+                first,
+                rate,
+                preroll,
+                estimate,
+            } => {
+                let start = buffer_start?;
+                if rate == 0 {
+                    return None;
+                }
+                let rate = f64::from(rate);
+                let secs = (first as f64 - start as f64) / rate;
+                let earliest = -(preroll as f64 / rate + NATIVE_EARLY_SECS);
+                Some(if (earliest..=live_end).contains(&secs) {
+                    secs
+                } else {
+                    estimate
+                })
+            }
+        }
+    }
 }
 
 impl Live {
@@ -88,24 +150,27 @@ impl Live {
                 entry,
                 started_ms,
                 to_memory,
+                origin,
                 ..
             } => Live::Recording {
                 entry,
                 started_ms,
                 to_memory,
                 monitor: on,
+                origin,
             },
             other => other,
         }
     }
 
     /// A recording starts in the live entry, and live sound is not heard.
-    fn with_recording_on(self, started_ms: f64, to_memory: bool) -> Live {
+    fn with_recording_on(self, started_ms: f64, to_memory: bool, origin: Origin) -> Live {
         Live::Recording {
             entry: self.entry(),
             started_ms,
             to_memory,
             monitor: false,
+            origin,
         }
     }
 
@@ -138,12 +203,14 @@ impl Live {
                 started_ms,
                 to_memory,
                 monitor,
+                origin,
                 ..
             } => Live::Recording {
                 entry,
                 started_ms,
                 to_memory,
                 monitor,
+                origin,
             },
         }
     }
@@ -165,6 +232,10 @@ pub struct Save {
     pub to_file: bool,
     /// The recording is being stopped and saved ([`AppState::saves_running`]).
     pub stopping: bool,
+    /// The entry shows the live view of the session with this
+    /// `MicState::processing_gen` ([`AppState::live_view_shown`]) until it has
+    /// the saved sound.
+    pub live_view: Option<u32>,
 }
 
 /// The tracked answers, made once with the app's state. Each one notifies only
@@ -272,10 +343,60 @@ impl AppState {
         self.file_idx_for_id(self.live_entry_untracked()?)
     }
 
-    /// The main view shows the live waterfall: sound comes in and the
-    /// waterfall exists. Untracked.
+    /// The views show the live waterfall and the live ring, in the live view's
+    /// time, and not the open file: the waterfall exists, no timeline is open,
+    /// and the open file is the live entry while sound comes in, or the entry of
+    /// a stopped recording that does not have its saved sound yet and whose
+    /// waterfall this is. Untracked.
     pub fn live_view_shown(&self) -> bool {
-        self.sound_in_untracked() && crate::canvas::live_waterfall::is_active()
+        crate::canvas::live_waterfall::is_active()
+            && self.timeline.active().with_untracked(Option::is_none)
+            && self.current_file_id().is_some_and(|open| {
+                let live = self.mic.live().get_untracked();
+                let gen = self.mic.processing_gen().get_untracked();
+                (live.sound_in() && live.entry() == Some(open))
+                    || self
+                        .mic
+                        .saves()
+                        .with_untracked(|saves| shows_live_view(saves, open, gen))
+            })
+    }
+
+    /// [`Self::live_view_shown`], tracked. The waterfall itself is not
+    /// tracked: it is made and cleared with the changes that are.
+    pub fn live_view_shown_tracked(&self) -> bool {
+        let open = self.current_file_id_tracked();
+        let no_timeline = self.timeline.active().with(Option::is_none);
+        let sound_in = self.sound_in();
+        let entry = self.live_entry();
+        let gen = self.mic.processing_gen().get();
+        let kept = open.is_some_and(|open| {
+            self.mic
+                .saves()
+                .with(|saves| shows_live_view(saves, open, gen))
+        });
+        crate::canvas::live_waterfall::is_active()
+            && no_timeline
+            && open.is_some()
+            && ((sound_in && entry == open) || kept)
+    }
+
+    /// The live waterfall and ring are kept for a stopped recording's entry
+    /// that does not have its saved sound yet. Untracked.
+    pub fn live_picture_kept(&self) -> bool {
+        let gen = self.mic.processing_gen().get_untracked();
+        self.mic
+            .saves()
+            .with_untracked(|saves| saves.iter().any(|s| s.live_view == Some(gen)))
+    }
+
+    /// Where the recording being made started in the live view's time.
+    /// Untracked.
+    pub fn recording_origin_untracked(&self) -> Option<Origin> {
+        match self.mic.live().get_untracked() {
+            Live::Recording { origin, .. } => Some(origin),
+            _ => None,
+        }
     }
 
     /// When the recording being made started, in ms since the epoch. Untracked.
@@ -349,15 +470,25 @@ fn set(state: &AppState, new: Live) {
     }
 }
 
-/// Whether `entry` belongs to a stopped recording.
+/// Whether `entry` belongs to a stopped recording that is being stopped or
+/// saved.
 fn saving(state: &AppState) -> impl Fn(u64) -> bool {
     let state = *state;
     move |entry| {
-        state
-            .mic
-            .saves()
-            .with_untracked(|saves| saves.iter().any(|s| s.entry == Some(entry)))
+        state.mic.saves().with_untracked(|saves| {
+            saves
+                .iter()
+                .any(|s| s.entry == Some(entry) && (s.stopping || s.to_file))
+        })
     }
+}
+
+/// Whether the save of a stopped recording whose entry is `entry` keeps the
+/// live view of the session `gen` on it.
+fn shows_live_view(saves: &[Save], entry: u64, gen: u32) -> bool {
+    saves
+        .iter()
+        .any(|s| s.entry == Some(entry) && s.live_view == Some(gen))
 }
 
 /// Live sound heard or not. During a recording this is the monitor.
@@ -366,12 +497,13 @@ pub(crate) fn set_hearing(state: &AppState, on: bool) {
     set(state, live.with_heard(on, saving(state)));
 }
 
-/// A recording starts in the live entry, at `started_ms`. Live sound is not
-/// heard until Listen is pressed again.
-pub(crate) fn recording_on(state: &AppState, started_ms: f64) {
+/// A recording starts in the live entry, at `started_ms`, with its first sample
+/// at `origin` in the live view. Live sound is not heard until Listen is pressed
+/// again.
+pub(crate) fn recording_on(state: &AppState, started_ms: f64, origin: Origin) {
     let to_memory = state.mic.last_to_memory().get_untracked();
     let live = state.mic.live().get_untracked();
-    set(state, live.with_recording_on(started_ms, to_memory));
+    set(state, live.with_recording_on(started_ms, to_memory, origin));
 }
 
 /// The recording, if one is made, stops. Its entry stays the live entry.
@@ -386,10 +518,22 @@ pub(crate) fn set_entry(state: &AppState, entry: Option<u64>) {
     set(state, live.with_entry(entry));
 }
 
-/// The file `id` has left the file list: it is no longer the live entry.
+/// The file `id` has left the file list: it is no longer the live entry, and
+/// no stopped recording's live view is kept for it.
 pub(crate) fn forget_entry(state: &AppState, id: u64) {
     if state.live_entry_untracked() == Some(id) {
         set_entry(state, None);
+    }
+    let kept: Vec<(u32, u32)> = state.mic.saves().with_untracked(|saves| {
+        saves
+            .iter()
+            .filter(|s| s.entry == Some(id))
+            .filter_map(|s| Some((s.id, s.live_view?)))
+            .collect()
+    });
+    for (save, gen) in kept {
+        update_save(state, save, |s| s.live_view = None);
+        crate::audio::live_recording::clear_live_picture(state, gen);
     }
 }
 
@@ -411,7 +555,7 @@ fn update_save(state: &AppState, id: u32, change: impl Fn(&mut Save)) {
             if let Some(s) = saves.iter_mut().find(|s| s.id == id) {
                 change(s);
             }
-            saves.retain(|s| s.stopping || s.to_file);
+            saves.retain(|s| s.stopping || s.to_file || s.live_view.is_some());
         });
     }
 }
@@ -442,14 +586,46 @@ impl Drop for BeingSavedMark {
     }
 }
 
+/// Keeps a stopped recording's live view on its entry ([`Save::live_view`])
+/// until the entry has the saved sound, or until it is dropped: then the live
+/// picture is cleared.
+pub(crate) struct LiveViewMark {
+    state: AppState,
+    id: u32,
+    gen: u32,
+}
+
+impl Drop for LiveViewMark {
+    fn drop(&mut self) {
+        // Nothing to do once the app's state is gone.
+        let Some(held) = self.state.mic.saves().try_with_untracked(|saves| {
+            saves
+                .iter()
+                .any(|s| s.id == self.id && s.live_view.is_some())
+        }) else {
+            return;
+        };
+        if held {
+            update_save(&self.state, self.id, |s| s.live_view = None);
+            crate::audio::live_recording::clear_live_picture(&self.state, self.gen);
+        }
+    }
+}
+
+/// What [`start_save`] gives: marks that are dropped as the save goes on.
+pub(crate) struct SaveMarks {
+    pub stop: StopMark,
+    pub being_saved: Option<BeingSavedMark>,
+    pub live_view: Option<LiveViewMark>,
+}
+
 /// Records the save of the recording that stops now, in the live entry.
 /// `length`: of the recording, in seconds. A "To file" recording in the apps
 /// gets a [`BeingSavedMark`] when it has an entry. The entry of a "To memory"
-/// recording, or of one in the browser, has all its sound already.
-pub(crate) fn start_save(
-    state: &AppState,
-    length: Option<f64>,
-) -> (StopMark, Option<BeingSavedMark>) {
+/// recording, or of one in the browser, has all its sound already. An entry
+/// keeps the live view until it has the saved sound ([`LiveViewMark`]), or
+/// until a new live session takes the live view.
+pub(crate) fn start_save(state: &AppState, length: Option<f64>) -> SaveMarks {
     let id = NEXT_SAVE_ID.with(|n| {
         let id = n.get();
         n.set(id.wrapping_add(1));
@@ -465,6 +641,11 @@ pub(crate) fn start_save(
     );
     let entry = live.entry();
     let to_file = state.is_tauri && !to_memory && entry.is_some();
+    let gen = state.mic.processing_gen().get_untracked();
+    // A recording heard while it was made goes on as listening, in a new
+    // session with its own entry: the gen then moves on, and the recording's
+    // entry no longer shows this live view.
+    let live_view = (entry.is_some() && crate::canvas::live_waterfall::is_active()).then_some(gen);
     state.mic.saves().update(|saves| {
         saves.push(Save {
             id,
@@ -472,30 +653,38 @@ pub(crate) fn start_save(
             length,
             to_file,
             stopping: true,
+            live_view,
         })
     });
     let state = *state;
-    let being_saved = to_file.then_some(BeingSavedMark { state, id });
-    (StopMark { state, id }, being_saved)
+    SaveMarks {
+        stop: StopMark { state, id },
+        being_saved: to_file.then_some(BeingSavedMark { state, id }),
+        live_view: live_view.map(|gen| LiveViewMark { state, id, gen }),
+    }
 }
 
-/// The entry `file_id` has the saved sound of its recording.
+/// The entry `file_id` has the saved sound of its recording: it no longer
+/// shows the live view. The caller clears the live picture.
 pub(crate) fn entry_has_sound(state: &AppState, file_id: u64) {
     let ids: Vec<u32> = state.mic.saves().with_untracked(|saves| {
         saves
             .iter()
-            .filter(|s| s.to_file && s.entry == Some(file_id))
+            .filter(|s| (s.to_file || s.live_view.is_some()) && s.entry == Some(file_id))
             .map(|s| s.id)
             .collect()
     });
     for id in ids {
-        update_save(state, id, |s| s.to_file = false);
+        update_save(state, id, |s| {
+            s.to_file = false;
+            s.live_view = None;
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Live;
+    use super::{shows_live_view, Live, Origin, Save};
 
     /// The values the mic's state had before `Live`: listening, recording and
     /// the live entry.
@@ -517,6 +706,7 @@ mod tests {
                     started_ms: 5.0,
                     to_memory: false,
                     monitor,
+                    origin: Origin::Secs(2.5),
                 });
             }
         }
@@ -540,7 +730,7 @@ mod tests {
     fn recording_on_turns_listening_off() {
         for live in all() {
             let (_, _, entry) = fields(live);
-            let new = live.with_recording_on(7.0, true);
+            let new = live.with_recording_on(7.0, true, Origin::Secs(0.0));
             assert_eq!(fields(new), (false, true, entry), "{live:?}");
         }
     }
@@ -575,6 +765,7 @@ mod tests {
             started_ms: 1.0,
             to_memory: false,
             monitor: false,
+            origin: Origin::Secs(0.0),
         };
         assert_eq!(recording.with_recording_off(), Live::Stopped { entry: 4 });
         let monitored = Live::Recording {
@@ -582,6 +773,7 @@ mod tests {
             started_ms: 1.0,
             to_memory: false,
             monitor: true,
+            origin: Origin::Secs(0.0),
         };
         assert_eq!(
             monitored.with_recording_off(),
@@ -591,5 +783,84 @@ mod tests {
             Live::Listening { entry: Some(4) }.with_heard(false, |_| true),
             Live::Stopped { entry: 4 }
         );
+    }
+
+    #[test]
+    fn the_origin_of_a_native_recording_is_known_once_the_live_view_has_a_frame() {
+        let origin = Origin::NativeFrame {
+            first: 96_000,
+            rate: 48_000,
+            preroll: 0,
+            estimate: 9.0,
+        };
+        assert_eq!(origin.secs(None, 10.0), None);
+        // The live view began 0.5 s before the recording.
+        assert_eq!(origin.secs(Some(72_000), 10.0), Some(0.5));
+        // Frames read before the live view's first one were not kept: the
+        // recording began 0.25 s before it.
+        assert_eq!(origin.secs(Some(108_000), 10.0), Some(-0.25));
+        assert_eq!(Origin::Secs(3.0).secs(None, 0.0), Some(3.0));
+    }
+
+    #[test]
+    fn a_native_origin_outside_the_live_buffer_gives_way_to_the_estimate() {
+        let origin = |first| Origin::NativeFrame {
+            first,
+            rate: 48_000,
+            // 1 s of pre-roll.
+            preroll: 48_000,
+            estimate: 4.5,
+        };
+        let start = Some(480_000);
+        // Up to the pre-roll and 2 s before the live view's first frame.
+        assert_eq!(origin(336_000).secs(start, 20.0), Some(-3.0));
+        assert_eq!(origin(335_999).secs(start, 20.0), Some(4.5));
+        // Up to the end of the live buffer.
+        assert_eq!(origin(1_440_000).secs(start, 20.0), Some(20.0));
+        assert_eq!(origin(1_440_048).secs(start, 20.0), Some(4.5));
+        // With no rate there are no seconds.
+        let no_rate = Origin::NativeFrame {
+            first: 0,
+            rate: 0,
+            preroll: 0,
+            estimate: 1.0,
+        };
+        assert_eq!(no_rate.secs(start, 20.0), None);
+    }
+
+    #[test]
+    fn a_hearing_change_keeps_the_recordings_origin() {
+        let recording = Live::Recording {
+            entry: Some(1),
+            started_ms: 1.0,
+            to_memory: false,
+            monitor: false,
+            origin: Origin::Secs(4.0),
+        };
+        for on in [false, true] {
+            let Live::Recording { origin, .. } = recording.with_heard(on, |_| false) else {
+                panic!("still recording");
+            };
+            assert_eq!(origin, Origin::Secs(4.0));
+        }
+    }
+
+    #[test]
+    fn the_live_view_stays_on_its_own_entry_and_session() {
+        let save = |entry, live_view| Save {
+            id: 0,
+            entry: Some(entry),
+            length: None,
+            to_file: false,
+            stopping: false,
+            live_view,
+        };
+        let saves = [save(3, Some(7)), save(4, None)];
+        assert!(shows_live_view(&saves, 3, 7));
+        // A new session has a waterfall of its own.
+        assert!(!shows_live_view(&saves, 3, 8));
+        // Another entry, or an entry whose recording has its sound.
+        assert!(!shows_live_view(&saves, 5, 7));
+        assert!(!shows_live_view(&saves, 4, 7));
     }
 }

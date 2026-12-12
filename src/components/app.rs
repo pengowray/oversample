@@ -74,6 +74,20 @@ fn a2o_hash_target(hash: &str) -> Option<String> {
     crate::a2o::parse_link(rest).map(|_| rest.to_string())
 }
 
+thread_local! {
+    /// The file whose view (scroll, selection, bookmarks, Back/Forward
+    /// history) is in the view signals: `view_file` in [`App`].
+    static VIEW_FILE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The id of the file whose scroll position, selection, bookmarks and
+/// Back/Forward history are in the view signals. Right after another file
+/// becomes the open file, this is still the previous one, until the
+/// file-switch Effect has stored its view and brought back the new file's.
+pub(crate) fn view_file_id() -> Option<u64> {
+    VIEW_FILE.get()
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let state = AppState::new();
@@ -486,8 +500,8 @@ pub fn App() -> impl IntoView {
         // sliding leftward from a from-here offset.
         // Also use the waterfall's total duration (which grows indefinitely) instead
         // of the file's duration (which is capped at ~10s by the circular buffer trim).
-        let is_live = state.sound_in_untracked();
-        let effective_duration = if state.live_view_shown() {
+        let is_live = state.live_view_shown();
+        let effective_duration = if is_live {
             crate::canvas::live_waterfall::total_columns() as f64 * time_res
         } else {
             duration
@@ -1080,6 +1094,7 @@ pub fn App() -> impl IntoView {
 
             // `scroll_offset` now belongs to the incoming file.
             view_file.set(new_id);
+            VIEW_FILE.set(new_id);
         });
     }
 

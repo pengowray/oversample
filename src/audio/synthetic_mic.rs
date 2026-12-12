@@ -120,7 +120,7 @@ pub fn start(state: AppState, signal: SynthSignal, sample_rate: u32) {
     SYNTH_SIGNAL.with(|s| s.set(Some(signal)));
 
     state.mic.sample_rate().set(sample_rate);
-    with_live_samples_mut(state.is_tauri, |b| b.clear());
+    crate::audio::mic_backend::clear_live_ring(state.is_tauri);
     crate::audio::microphone::listening_on(&state);
 
     let file_idx = start_live_listening(&state, sample_rate);
@@ -146,7 +146,7 @@ pub fn stop(state: &AppState) {
 
     crate::live_state::set_hearing(state, false);
     crate::canvas::live_waterfall::clear();
-    with_live_samples_mut(state.is_tauri, |b| b.clear());
+    crate::audio::mic_backend::clear_live_ring(state.is_tauri);
     cleanup_listen_file(state);
     state.log_debug("info", "Synth test: stopped");
 }

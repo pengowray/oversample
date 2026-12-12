@@ -139,10 +139,10 @@ pub fn mic_start_recording(
     to_memory: Option<bool>,
     force_bits: Option<u16>,
     preroll_samples: Option<u32>,
-) -> Result<(), String> {
+) -> Result<oversample_ipc::mic::RecordingStarted, String> {
     let mic = state.lock().map_err(|e| e.to_string())?;
     let m = mic.as_ref().ok_or("Microphone not open")?;
-    let write_format = {
+    let (write_format, first_frame) = {
         let mut buf = m.buffer.lock().unwrap();
         buf.clear();
         buf.shared_fd = shared_fd;
@@ -163,7 +163,7 @@ pub fn mic_start_recording(
                 seeded
             );
         }
-        write_format
+        (write_format, buf.first_recorded_frame())
     };
 
     // The crash-recovery file gets the same mic fields as the finished file
@@ -200,7 +200,9 @@ pub fn mic_start_recording(
     }
 
     // is_recording was set under the buffer lock above (with the pre-roll seed).
-    Ok(())
+    Ok(oversample_ipc::mic::RecordingStarted {
+        first_frame: Some(first_frame),
+    })
 }
 
 #[tauri::command]

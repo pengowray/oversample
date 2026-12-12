@@ -32,6 +32,10 @@ async function desktopWithMic(page: Page) {
       };
       let recorded: number[] = [];
       let recording = false;
+      // Frames queued for the page since the mic opened, and those of them
+      // queued while nothing was recorded (the pre-roll ring).
+      let queued = 0;
+      let ring = 0;
       w.__TAURI_INTERNALS__ = {
         transformCallback: () => 0,
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
@@ -69,6 +73,8 @@ async function desktopWithMic(page: Page) {
                 host_name: "ALSA",
               });
             case "mic_open":
+              queued = 0;
+              ring = 0;
               return Promise.resolve({
                 device_name: "DUO-CAPTURE EX",
                 sample_rate: rate,
@@ -84,6 +90,8 @@ async function desktopWithMic(page: Page) {
               });
             case "mic_pull_audio": {
               const chunk = tone(rate / 10);
+              queued += chunk.length;
+              if (!recording) ring += chunk.length;
               if (recording) recorded.push(...chunk);
               return Promise.resolve(chunk.buffer);
             }
@@ -96,10 +104,13 @@ async function desktopWithMic(page: Page) {
                 sample_rate: rate,
                 effective_bits: null,
               });
-            case "mic_start_recording":
+            case "mic_start_recording": {
               recording = true;
               recorded = [];
-              return Promise.resolve(null);
+              const seeded = Math.min(args?.prerollSamples ?? 0, ring);
+              ring = 0;
+              return Promise.resolve({ first_frame: queued - seeded });
+            }
             case "stop_recording":
               recording = false;
               return Promise.resolve({

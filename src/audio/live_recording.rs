@@ -9,7 +9,7 @@ use crate::dsp::resonators::{
     adaptive_fast_bw, adaptive_tonal_fft, apply_adaptive_blend, apply_clean_gate, warmup_samples,
     ResonatorAlphaMode, ResonatorHybridMode, StreamingResonators,
 };
-use crate::live_state::BeingSavedMark;
+use crate::live_state::{BeingSavedMark, LiveViewMark};
 use crate::state::store_fields::*;
 use crate::state::MainView;
 use crate::state::{AppState, FileSettings, LoadedFile};
@@ -42,9 +42,13 @@ pub(crate) struct StoppedRecording {
     shared_uri: Option<String>,
     /// `MicState::processing_gen` of the recording's live view.
     live_gen: u32,
+    /// The times stored on the entry in its live view's seconds. `None`: the
+    /// recording had no live view, or where it started in it is not known.
+    times: Option<crate::live_times::StoppedTimes>,
     /// Kept until the recording's entry shows the saved recording.
     _saving: Option<SavingMark>,
     _being_saved: Option<BeingSavedMark>,
+    _live_view: Option<LiveViewMark>,
     /// Recovered after the app stopped, not recorded now.
     recovered: bool,
 }
@@ -62,7 +66,12 @@ enum SavedPlace {
 impl StoppedRecording {
     /// The recording in the live entry. Its pre-roll length is taken out of the
     /// state, so that the next recording starts with none.
-    pub(crate) fn take(state: &AppState, being_saved: Option<BeingSavedMark>) -> Self {
+    pub(crate) fn take(
+        state: &AppState,
+        being_saved: Option<BeingSavedMark>,
+        live_view: Option<LiveViewMark>,
+        times: Option<crate::live_times::StoppedTimes>,
+    ) -> Self {
         let entry = state.live_entry_untracked();
         let preroll_samples = state.mic.preroll_samples().get_untracked();
         if preroll_samples > 0 {
@@ -73,8 +82,10 @@ impl StoppedRecording {
             preroll_samples,
             shared_uri: state.mic.pending_shared_uri().get_untracked(),
             live_gen: state.mic.processing_gen().get_untracked(),
+            times,
             _saving: entry.map(|id| SavingMark::new(*state, id)),
             _being_saved: being_saved,
+            _live_view: live_view,
             recovered: false,
         }
     }
@@ -87,8 +98,10 @@ impl StoppedRecording {
             shared_uri: None,
             // That of no live view.
             live_gen: u32::MAX,
+            times: None,
             _saving: None,
             _being_saved: None,
+            _live_view: None,
             recovered: true,
         }
     }
@@ -112,12 +125,23 @@ impl StoppedRecording {
         }
     }
 
-    /// Clears the recording's waterfall. A live session that began since the
-    /// stop has its own waterfall, which is kept.
-    fn clear_waterfall(&self, state: &AppState) {
-        if state.mic.processing_gen().get_untracked() == self.live_gen {
-            crate::canvas::live_waterfall::clear();
+    /// The entry has just been given the saved sound, `duration` seconds long:
+    /// the times stored on it in its live view's seconds are moved to the
+    /// file's ([`crate::live_times`]), and its live picture is cleared. Run in
+    /// the same task step as the entry's update. Returns whether it has
+    /// annotations, to be saved again.
+    fn entry_has_sound(&self, state: &AppState, duration: f64) -> bool {
+        if let Some(times) = &self.times {
+            times.entry_has_sound(*state, duration);
         }
+        clear_live_picture(state, self.live_gen);
+        self.entry.is_some_and(|id| {
+            state.file_idx_for_id(id).is_some()
+                && state
+                    .annotations
+                    .store()
+                    .with_untracked(|store| store.get(id).is_some())
+        })
     }
 
     /// Takes the recording's entry out of the file list, if it is still there.
@@ -126,6 +150,34 @@ impl StoppedRecording {
             crate::components::file_sidebar::files_panel::remove_file_at(state, idx);
         }
     }
+}
+
+/// Clears the live picture of the session `gen`: its waterfall, the number of
+/// its columns the main view draws, its scroll target and, when no sound comes
+/// in, the live ring. A session that began since keeps its own.
+pub(crate) fn clear_live_picture(state: &AppState, gen: u32) {
+    if state.mic.processing_gen().get_untracked() != gen {
+        return;
+    }
+    crate::canvas::live_waterfall::clear();
+    if !state.sound_in_untracked() {
+        crate::audio::mic_backend::clear_live_ring(state.is_tauri);
+    }
+    state.mic.live_data_cols().set(0);
+    state.mic.recording_target_scroll().set(0.0);
+    state
+        .viewmode
+        .tile_ready_signal()
+        .update(|n| *n = n.wrapping_add(1));
+}
+
+/// Opens the live entry at `idx` in the views. An open timeline is closed, as
+/// when the entry is clicked in the Files list.
+pub(crate) fn open_live_entry(state: &AppState, idx: usize) {
+    if state.timeline.active().with_untracked(Option::is_some) {
+        crate::timeline::close(state);
+    }
+    state.library.current_index().set(Some(idx));
 }
 
 /// Marks a file as being saved (its Save button is busy) until it is dropped.
@@ -267,7 +319,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
         });
     });
 
-    state.library.current_index().set(Some(file_index));
+    open_live_entry(state, file_index);
     crate::live_state::set_entry(state, state.file_id_at(file_index));
 
     // Set zoom for comfortable live recording scroll speed.
@@ -373,7 +425,7 @@ pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
         });
     });
 
-    state.library.current_index().set(Some(file_index));
+    open_live_entry(state, file_index);
     crate::live_state::set_entry(state, state.file_id_at(file_index));
     // Reset display so the gutter immediately picks up the mic Nyquist.
     state.view.min_display_freq().set(None);
@@ -486,7 +538,7 @@ pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
             f.is_recording = true;
         }
     });
-    state.library.current_index().set(Some(idx));
+    open_live_entry(state, idx);
     let sr = state.library.files().with_untracked(|files| {
         files
             .get(idx)
@@ -522,7 +574,7 @@ pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
             f.audio.metadata.format = AudioFormat::Rec;
         }
     });
-    state.library.current_index().set(Some(idx));
+    open_live_entry(state, idx);
 }
 
 /// Roll back a recording-promoted file to its armed state. Used when
@@ -626,7 +678,7 @@ pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize 
         });
     });
 
-    state.library.current_index().set(Some(file_index));
+    open_live_entry(state, file_index);
     crate::live_state::set_entry(state, state.file_id_at(file_index));
 
     // Set zoom for comfortable waterfall viewing.
@@ -796,11 +848,12 @@ pub(crate) fn rename_listen_to_recording(state: &AppState, sample_rate: u32) {
 /// last ≤10 s of listened audio becomes pre-roll in the recording.
 ///
 /// Assumes `rename_listen_to_recording` has already run — this only flips the
-/// listening-state flags and updates metadata.
-pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -> usize {
-    let file_index = state
-        .live_index_untracked()
-        .expect("convert_listen_to_recording: no live file");
+/// listening-state flags and updates metadata. `None` when the listening entry
+/// was closed while the recording started: the recording then has no entry,
+/// as when its entry is closed during a recording, and gets a new one at the
+/// stop.
+pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -> Option<usize> {
+    let file_index = state.live_index_untracked()?;
 
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
@@ -811,13 +864,13 @@ pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -
         }
     });
 
-    state.library.current_index().set(Some(file_index));
+    open_live_entry(state, file_index);
 
     // Don't reset scroll_offset — the smooth scroll animation is already
     // running from the listen phase and will keep the view at the right edge.
     // Resetting to 0 causes a visible jump to the beginning.
 
-    file_index
+    Some(file_index)
 }
 
 /// Spawns an async processing loop that incrementally computes STFT columns
@@ -851,6 +904,9 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
         .library
         .files()
         .with_untracked(|f| f.get(file_index).map(|x| x.id));
+    // Stopped recordings whose entries showed the old live view now show their
+    // own sound: their times move to their files' seconds.
+    crate::live_times::session_begins(state, gen, live_id);
 
     wasm_bindgen_futures::spawn_local(async move {
         let mut last_processed_col: usize = 0;
@@ -1421,7 +1477,9 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
         // would push columns into a destroyed waterfall and render nothing.
         let superseded = state.mic.processing_gen().get_untracked() != gen;
         state.mic.peak_level().set(0.0);
-        if !superseded {
+        // A stopped recording's entry shows this session's picture until it has
+        // the saved sound (`live_state::LiveViewMark`).
+        if !superseded && !state.live_picture_kept() {
             if !state.recording_now_untracked() {
                 // Only clear waterfall when fully done (not when switching from listen to record)
                 live_waterfall::clear();
@@ -1433,6 +1491,8 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // creates a duplicate file.
             state.mic.live_data_cols().set(0);
             state.mic.recording_target_scroll().set(0.0);
+        }
+        if !superseded {
             state.mic.scroll_user_pan_until().set(0.0);
         }
     });
@@ -1458,7 +1518,8 @@ pub(crate) fn spawn_smooth_scroll_animation(state: AppState) {
         // material without fighting the auto-scroll.
         let pan_until = state.mic.scroll_user_pan_until().get_untracked();
         let suspended = pan_until > 0.0 && js_sys::Date::now() < pan_until;
-        if !suspended {
+        // Another open file keeps its own scroll position.
+        if !suspended && state.live_view_shown() {
             let target = state.mic.recording_target_scroll().get_untracked();
             let current = state.view.scroll_offset().get_untracked();
             let diff = target - current;
@@ -1909,7 +1970,6 @@ pub(crate) fn finalize_recording(
     // recordings.
     let shared = params.saved_path.starts_with("shared://");
     if params.samples.is_empty() && !params.saved_path.is_empty() {
-        stopped.clear_waterfall(&state);
         let (handle, name) = if shared {
             // Shared storage (Android MediaStore): the file lives only under a
             // content:// URI in public storage. Read it back via the media-store
@@ -2004,9 +2064,14 @@ pub(crate) fn shared_handle(uri: String) -> crate::audio::streaming_source::File
     }
 }
 
-/// Fit the view to a finished recording, if it is the file on screen. After a
-/// recording stops while listening, the new listening session is on screen
+/// Fit the view to a finished recording, if it is the open file. After a
+/// recording stops while listening, the new listening session is open
 /// instead, and the view follows its newest sound.
+///
+/// The zoom is the same for every file. The scroll is the recording's own: in
+/// the view signals when its view is there
+/// ([`crate::components::app::view_file_id`]), and otherwise stored for it,
+/// for the file-switch Effect to bring back.
 fn fit_view_to_recording(
     state: &AppState,
     file_index: usize,
@@ -2016,13 +2081,22 @@ fn fit_view_to_recording(
     if state.library.current_index().get_untracked() != Some(file_index) {
         return;
     }
+    let Some(file_id) = state.file_id_at(file_index) else {
+        return;
+    };
     let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    state.view.zoom_level().set(crate::viewport::fit_zoom(
-        canvas_w,
-        time_resolution,
-        duration_secs,
-    ));
-    state.view.scroll_offset().set(0.0);
+    let zoom = crate::viewport::fit_zoom(canvas_w, time_resolution, duration_secs);
+    state.view.zoom_level().set(zoom);
+    if crate::components::app::view_file_id() == Some(file_id) {
+        state.view.scroll_offset().set(0.0);
+    } else {
+        state.library.per_file_view().update(|m| {
+            m.entry(file_id).or_default().view = Some(crate::state::ViewPos {
+                scroll_offset: 0.0,
+                zoom_level: zoom,
+            });
+        });
+    }
 }
 
 /// Heavy tail of `finalize_recording`: WAV encode + preview + file update +
@@ -2155,7 +2229,7 @@ async fn finalize_in_memory_recording(
     // The entry moves in the list when another file is closed.
     let file_id = state.file_id_at(file_index);
 
-    stopped.clear_waterfall(&state);
+    let save_shifted = stopped.entry_has_sound(&state, duration_secs);
 
     // Wire up the file handle to the on-disk file so identity hashing (and any
     // later re-open) read from disk. A real path → TauriPath; an Android shared
@@ -2197,6 +2271,9 @@ async fn finalize_in_memory_recording(
         exact_file_size,
         audio_data_size,
     );
+    if save_shifted {
+        save_shifted_annotations(state, file_id);
+    }
 
     // ── Phase 5: Zoom + spectrogram ─────────────────────────────────────
     let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
@@ -2335,6 +2412,7 @@ async fn finalize_streaming_tauri_recording(
         Vec::new(),
         header.sample_rate,
     );
+    let save_shifted = stopped.entry_has_sound(&state, duration_secs);
 
     // Display the FULL recording straight from the on-disk .wav — no 30 s cap.
     // Size the spectrogram + spectral store for the whole file and let the tile
@@ -2456,8 +2534,43 @@ async fn finalize_streaming_tauri_recording(
         Some(header.data_size),
         None,
     );
+    if save_shifted {
+        save_shifted_annotations(state, file_id);
+    }
 
     Ok(())
+}
+
+/// Saves the annotations of a recording's entry, made while it showed the live
+/// view, with their times moved to the file's
+/// ([`StoppedRecording::entry_has_sound`]) and the saved file's audio details.
+/// Called after its identity computation has begun, which holds the save until
+/// the file's hash is known, so the set is saved under the key of the file.
+fn save_shifted_annotations(state: AppState, file_id: Option<u64>) {
+    let Some(id) = file_id else { return };
+    let Some(idx) = state.file_idx_for_id(id) else {
+        return;
+    };
+    let meta = state.library.files().with_untracked(|files| {
+        files.get(idx).map(|f| {
+            crate::annotations::AudioFileMetadata::from_audio(
+                &f.audio,
+                f.cached_peak_db,
+                f.cached_full_peak_db,
+            )
+        })
+    });
+    if let Some(mut meta) = meta {
+        state.annotations.store().update(|store| {
+            if let Some(set) = store.get_mut(id) {
+                if let Some(old) = set.audio_metadata.take() {
+                    meta.unknown = old.unknown;
+                }
+                set.audio_metadata = Some(meta);
+            }
+        });
+    }
+    crate::opfs::save_annotations(state, idx);
 }
 
 fn generate_recording_name() -> String {

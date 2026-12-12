@@ -276,6 +276,17 @@ pub struct StartRecordingArgs {
     pub preroll_samples: Option<u32>,
 }
 
+/// Answer of `mic_start_recording` and `usb_start_recording`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecordingStarted {
+    /// The place of the recording's first frame (pre-roll included) among the
+    /// frames queued for the page (`mic_pull_audio`) since the mic opened,
+    /// counted from 0. One frame is one sample per channel. `None` when the
+    /// native side does not say.
+    #[serde(default)]
+    pub first_frame: Option<u64>,
+}
+
 /// The native mic that records: one opened with cpal, or a USB mic that the app
 /// reads by itself (Android).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,6 +377,14 @@ mod tests {
         assert_eq!(rate_used(&[48000], 384000), Some(48000));
         assert_eq!(rate_used(&[48000], 44100), Some(48000));
         assert_eq!(rate_used(&[], 48000), None);
+    }
+
+    #[test]
+    fn recording_started_without_a_first_frame_parses() {
+        let r: RecordingStarted = serde_json::from_str("{}").unwrap();
+        assert_eq!(r.first_frame, None);
+        let r: RecordingStarted = serde_json::from_str(r#"{"first_frame":96000}"#).unwrap();
+        assert_eq!(r.first_frame, Some(96_000));
     }
 
     #[test]

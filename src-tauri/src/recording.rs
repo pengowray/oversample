@@ -197,6 +197,10 @@ pub struct RecordingBuffer {
     pub samples_f32: Vec<f32>, // for F32 format (native)
     // f32 copies for streaming to the frontend.
     pub pending_f32: Vec<f32>,
+    /// Frames put in `pending_f32` since the buffer was made. Nothing is taken
+    /// out of `pending_f32` but by the page's pulls, so the page can count the
+    /// same frames.
+    pub queued_frames: u64,
     pub total_samples: usize,
     /// Raw POSIX fd for writing directly to shared storage (Android ContentResolver).
     /// Set before recording starts, consumed on stop.
@@ -251,6 +255,7 @@ impl RecordingBuffer {
             samples_i32: Vec::new(),
             samples_f32: Vec::new(),
             pending_f32: Vec::new(),
+            queued_frames: 0,
             total_samples: 0,
             shared_fd: None,
             to_memory: false,
@@ -305,6 +310,7 @@ impl RecordingBuffer {
         }
         self.pending_f32
             .extend(data.iter().map(|&s| s as f32 / 32768.0));
+        self.count_queued(data.len());
     }
     pub fn push_i32(&mut self, data: &[i32], recording: bool) {
         if recording {
@@ -315,6 +321,7 @@ impl RecordingBuffer {
         }
         self.pending_f32
             .extend(data.iter().map(|&s| s as f32 / 2147483648.0));
+        self.count_queued(data.len());
     }
     pub fn push_f32(&mut self, data: &[f32], recording: bool) {
         if recording {
@@ -324,6 +331,21 @@ impl RecordingBuffer {
             self.push_preroll_f32(data);
         }
         self.pending_f32.extend_from_slice(data);
+        self.count_queued(data.len());
+    }
+
+    /// Counts `samples` interleaved samples queued for the page.
+    fn count_queued(&mut self, samples: usize) {
+        self.queued_frames += (samples / self.channels.max(1) as usize) as u64;
+    }
+
+    /// The place of the recording's first frame among the frames queued for
+    /// the page ([`Self::queued_frames`]), right after [`Self::seed_preroll`]:
+    /// the seeded pre-roll is the newest frames of the ring, which were queued
+    /// last.
+    pub fn first_recorded_frame(&self) -> u64 {
+        self.queued_frames
+            .saturating_sub(self.preroll_seeded as u64)
     }
 
     /// Drop all pre-roll rings (e.g. when a fresh listen session starts).
@@ -385,13 +407,13 @@ impl RecordingBuffer {
         self.samples_i16.clear();
         self.samples_i32.clear();
         self.samples_f32.clear();
-        self.pending_f32.clear();
         self.total_samples = 0;
         self.preroll_seeded = 0;
         // Note: shared_fd is NOT cleared here — it persists across clear()
         // because it's set before recording starts and consumed on stop.
         // Note: the pre-roll rings are NOT cleared here — clear() runs at record
         // start, immediately before `seed_preroll` reads them; seed clears them.
+        // Nor is `pending_f32`: the page reads those frames, and counts them.
     }
 
     /// Moves the recording into a buffer of its own. This one keeps what belongs
@@ -2206,6 +2228,40 @@ mod tests {
         assert_eq!(buf.preroll_seeded, 2);
         assert_eq!(buf.samples_i16, stereo_frames(3, 2));
         assert!(buf.preroll_i16.is_empty());
+    }
+
+    #[test]
+    fn the_first_recorded_frame_is_where_the_page_reads_it() {
+        // Stereo: frames are counted, not samples.
+        let mut buf = RecordingBuffer::new(NativeSampleFormat::I16, 48_000, 2);
+        // Listening: 7 frames queued for the page, all in the pre-roll ring.
+        buf.push_i16(&stereo_frames(0, 7), false);
+        let pulled = buf.drain_pending().len() / 2;
+        buf.push_i16(&stereo_frames(7, 3), false);
+        assert_eq!(buf.queued_frames, 10);
+        // Record with 4 frames of pre-roll: the frames 6 to 9.
+        buf.clear();
+        assert_eq!(buf.seed_preroll(4), 4);
+        assert_eq!(buf.first_recorded_frame(), 6);
+        assert_eq!(buf.samples_i16, stereo_frames(6, 4));
+        // The frames not yet pulled at the start still reach the page.
+        let still_queued = buf.drain_pending().len() / 2;
+        assert_eq!(pulled + still_queued, 10);
+        // Recorded frames are queued too, after the pre-roll.
+        buf.push_i16(&stereo_frames(10, 5), true);
+        assert_eq!(buf.queued_frames, 15);
+        assert_eq!(buf.total_samples, 9);
+        assert_eq!(buf.drain_pending().len() / 2, 5);
+    }
+
+    #[test]
+    fn a_fresh_recording_starts_at_the_next_queued_frame() {
+        let mut buf = RecordingBuffer::new(NativeSampleFormat::F32, 48_000, 1);
+        buf.push_f32(&[0.1; 12], true);
+        let _ = buf.take_recording();
+        buf.clear();
+        assert_eq!(buf.seed_preroll(0), 0);
+        assert_eq!(buf.first_recorded_frame(), 12);
     }
 
     #[test]
