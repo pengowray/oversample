@@ -303,7 +303,10 @@ fn form_facts(form: Form<'static>) -> Vec<String> {
     }
     let several = kinds.len() > 1;
     let prefix = |c: &SketchCall| {
-        if several {
+        if several && c.name.contains(' ') {
+            // A name that says what it is: "First element".
+            format!("{}: ", capitalize(&c.name))
+        } else if several {
             format!("{} call: ", capitalize(&c.name))
         } else {
             String::new()
@@ -374,6 +377,22 @@ fn form_facts(form: Form<'static>) -> Vec<String> {
                 fmt(b),
                 one("interval_ms")
             ));
+        }
+    } else if let (Some(_), Some(train), Some(apart)) = (
+        form.group_interval_s(),
+        form.train,
+        iv.and_then(Range::label),
+    ) {
+        let size = train
+            .group_size
+            .as_ref()
+            .and_then(Range::label)
+            .unwrap_or_else(|| form.sequence().len().to_string());
+        let between = train.group_interval_ms.as_ref().and_then(Range::label);
+        let one = one("interval_ms");
+        facts.push(format!("Groups of {size} calls, {apart} ms apart{one}"));
+        if let Some(between) = between {
+            facts.push(format!("{between} ms between groups{one}"));
         }
     } else if let Some(t) = range_text(iv, "ms") {
         let rate = match (form.kind, form.interval_s()) {

@@ -84,6 +84,14 @@ pub struct SketchTrain {
     /// How long a whole approach or buzz lasts.
     #[serde(default)]
     pub length_ms: Option<Range>,
+    /// When calls come in groups: start of a group's last call to the start
+    /// of the next group. `sequence` is then one group, and `interval_ms`
+    /// the interval inside a group.
+    #[serde(default)]
+    pub group_interval_ms: Option<Range>,
+    /// How many calls a group has, when that varies.
+    #[serde(default)]
+    pub group_size: Option<Range>,
 }
 
 impl SketchTrain {
@@ -222,6 +230,13 @@ impl<'a> Form<'a> {
             .map(|ms| ms / 1000.0)
     }
 
+    /// For calls that come in groups: start of a group's last call to the
+    /// start of the next group, seconds.
+    pub fn group_interval_s(&self) -> Option<f64> {
+        let ms = self.train?.group_interval_ms.as_ref()?.value()?;
+        (ms > 0.0 && self.sequence().len() > 1).then_some(ms / 1000.0)
+    }
+
     /// How long the whole sequence lasts, seconds.
     pub fn length_s(&self) -> Option<f64> {
         self.train?
@@ -238,11 +253,12 @@ impl<'a> Form<'a> {
     /// True for a kind of call that is a sequence by nature, which one call
     /// cannot show: an approach, a feeding buzz, a social trill (one element
     /// repeated over a known length) or a phrase of different elements.
-    /// Search calls are not, even when they alternate.
+    /// Search calls are not, even when they alternate, unless they come in
+    /// groups.
     pub fn is_sequence(&self) -> bool {
         let repeats = self.interval_s().is_some_and(|s| s > 0.0);
         match self.kind {
-            FormKind::Search => false,
+            FormKind::Search => repeats && self.group_interval_s().is_some(),
             FormKind::Approach | FormKind::Buzz => self.is_ramp() || repeats,
             FormKind::Social => repeats && (self.length_s().is_some() || self.sequence().len() > 1),
         }
@@ -250,20 +266,33 @@ impl<'a> Form<'a> {
 
     /// How many calls a drawing beside the recording always has: one, or
     /// for a sequence ([`Self::is_sequence`]) its first [`SEQUENCE_CALLS`]
-    /// calls, or every element of its phrase when it has more.
+    /// calls, or every element of its phrase when it has more. For calls in
+    /// groups, one group.
     pub fn core_calls(&self) -> usize {
-        if self.is_sequence() {
+        if self.group_interval_s().is_some() {
+            self.sequence().len()
+        } else if self.is_sequence() {
             SEQUENCE_CALLS.max(self.sequence().len())
         } else {
             1
         }
     }
 
-    /// The sources that support a number of this form.
+    /// The sources that support a number of this form. A labelled approach or
+    /// buzz can have fields of its own (`approach.Flower approach.interval_ms`);
+    /// without any, it takes every source of its kind.
     pub fn sources<'s>(&self, all: &'s [Source]) -> Vec<&'s Source> {
         let prefix = match (self.kind.field_prefix(), self.label) {
             (None, _) => None,
             (Some(p), Some(l)) if self.kind == FormKind::Social => Some(format!("{p}.{l}.")),
+            (Some(p), Some(l))
+                if all
+                    .iter()
+                    .flat_map(|s| &s.fields)
+                    .any(|f| f.starts_with(&format!("{p}.{l}."))) =>
+            {
+                Some(format!("{p}.{l}."))
+            }
             (Some(p), _) => Some(format!("{p}.")),
         };
         all.iter()
@@ -545,6 +574,7 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
         }
     } else if !seq.is_empty() {
         let interval = form.interval_s();
+        let group_interval = form.group_interval_s();
         let limit = match (form.kind, form.length_s(), interval) {
             // A sequence of known length: all its calls (a social call's
             // elements, an approach, a buzz).
@@ -554,13 +584,16 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
                 ((len / iv).floor() as usize + 1).clamp(1, MAX_SEQUENCE_CALLS)
             }
             (FormKind::Approach | FormKind::Buzz, None, Some(_)) => MAX_SEQUENCE_CALLS,
+            // Two groups show the spacing in a group and between groups.
+            (_, _, Some(_)) if group_interval.is_some() => 2 * seq.len(),
             _ => MAX_REPEATS,
         };
         for k in 0..limit {
             let call = seq[k % seq.len()];
             let w = dur(call) * px_per_s;
             if k > 0 && x + w - STRIP_PAD > room(k) {
-                cut_off = limit > MAX_REPEATS;
+                let part_of_group = group_interval.is_some() && k < seq.len();
+                cut_off = limit > MAX_REPEATS || part_of_group;
                 break;
             }
             calls.push(PlacedCall {
@@ -569,7 +602,8 @@ pub fn layout_in<'a>(form: Form<'a>, px_per_s: f64, size: StripWidth) -> StripLa
                 x,
                 width: w,
             });
-            match interval {
+            let group_ends = (k + 1) % seq.len() == 0;
+            match group_interval.filter(|_| group_ends).or(interval) {
                 Some(iv) => x += iv * px_per_s,
                 None => break,
             }
@@ -686,7 +720,7 @@ mod tests {
                     ..Default::default()
                 }),
                 sequence: vec!["search".into()],
-                length_ms: None,
+                ..Default::default()
             }),
             notes: None,
             sources: vec![],
@@ -834,6 +868,54 @@ mod tests {
         // of its start than the first three calls.
         let l = layout_one(buzz, 1000.0, 48.0);
         assert!(l.calls.len() > SEQUENCE_CALLS);
+    }
+
+    #[test]
+    fn calls_in_groups_have_two_spacings() {
+        let mut s = sketch(Some(50.0), 10.0);
+        let train = s.train.as_mut().unwrap();
+        train.sequence = vec!["search".into(), "search".into()];
+        train.group_interval_ms = Some(Range {
+            min: Some(140.0),
+            max: Some(160.0),
+            ..Default::default()
+        });
+        let f = s.search();
+        // 1000 px/s: two groups of two, 50 px inside a group, 150 px between.
+        let l = layout(f, 1000.0, 400.0);
+        let x: Vec<f64> = l.calls.iter().map(|c| c.x - STRIP_PAD).collect();
+        assert_eq!(x, [0.0, 50.0, 200.0, 250.0]);
+        // Beside the recording: one group, and more only if the width allows.
+        assert_eq!(f.core_calls(), 2);
+        let pair = 50.0 + 10.0 + 2.0 * STRIP_PAD;
+        assert!((needed_width(f, 1000.0, 48.0, 300.0) - pair).abs() < 1e-9);
+        let l = layout_one(f, 1000.0, pair);
+        assert_eq!((l.calls.len(), l.cut_off), (2, false));
+        // Too narrow for a whole group: the first call, marked as cut off.
+        let l = layout_one(f, 1000.0, 60.0);
+        assert_eq!((l.calls.len(), l.cut_off), (1, true));
+    }
+
+    #[test]
+    fn labelled_approaches_can_have_their_own_sources() {
+        let mut s: CallSketch = serde_json::from_str(FORMS).unwrap();
+        s.forms[0].label = Some("On water".into());
+        let cites = |s: &CallSketch| -> Vec<String> {
+            let f = s.forms()[1];
+            f.sources(&s.sources)
+                .iter()
+                .map(|x| x.citation.clone())
+                .collect()
+        };
+        assert_eq!(
+            cites(&s),
+            ["C"],
+            "shared fields when it has none of its own"
+        );
+        s.sources[0]
+            .fields
+            .push("approach.On water.interval_ms".into());
+        assert_eq!(cites(&s), ["A"]);
     }
 
     #[test]
