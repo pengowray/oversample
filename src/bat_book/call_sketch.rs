@@ -395,8 +395,10 @@ pub fn for_species(id: &str) -> Option<&'static CallSketch> {
     all().iter().find(|s| s.id == id)
 }
 
-/// A point on a smooth curve through the shape points (Catmull-Rom), at time
-/// `t` from 0 to 1. Returns kHz.
+/// A point on a smooth curve through the shape points (a cubic through each
+/// pair), at time `t` from 0 to 1. Returns kHz. Between two points the curve
+/// stays between their frequencies, so the flat part of a constant-frequency
+/// call is drawn flat.
 pub fn shape_at(shape: &[[f64; 2]], t: f64) -> f64 {
     match shape.len() {
         0 => 0.0,
@@ -406,21 +408,10 @@ pub fn shape_at(shape: &[[f64; 2]], t: f64) -> f64 {
             let i = shape.windows(2).position(|w| t <= w[1][0]).unwrap_or(n - 2);
             let p1 = shape[i];
             let p2 = shape[i + 1];
-            let p0 = if i > 0 { shape[i - 1] } else { p1 };
-            let p3 = if i + 2 < n { shape[i + 2] } else { p2 };
             let span = (p2[0] - p1[0]).max(1e-9);
             let u = ((t - p1[0]) / span).clamp(0.0, 1.0);
-            // Tangents scaled to the segment, so uneven time steps don't overshoot.
-            let m1 = if i > 0 {
-                (p2[1] - p0[1]) / (p2[0] - p0[0]).max(1e-9) * span
-            } else {
-                p2[1] - p1[1]
-            };
-            let m2 = if i + 2 < n {
-                (p3[1] - p1[1]) / (p3[0] - p1[0]).max(1e-9) * span
-            } else {
-                p2[1] - p1[1]
-            };
+            let m1 = shape_slope(shape, i) * span;
+            let m2 = shape_slope(shape, i + 1) * span;
             let u2 = u * u;
             let u3 = u2 * u;
             (2.0 * u3 - 3.0 * u2 + 1.0) * p1[1]
@@ -429,6 +420,27 @@ pub fn shape_at(shape: &[[f64; 2]], t: f64) -> f64 {
                 + (u3 - u2) * m2
         }
     }
+}
+
+/// The curve's slope at shape point `i`, kHz per unit of time: the slope
+/// between the points on each side of it, limited (Fritsch and Carlson) so the
+/// curve does not go past a point. 0 where the call turns or is flat on one side.
+fn shape_slope(shape: &[[f64; 2]], i: usize) -> f64 {
+    let between = |a: [f64; 2], b: [f64; 2]| (b[1] - a[1]) / (b[0] - a[0]).max(1e-9);
+    let last = shape.len() - 1;
+    if i == 0 {
+        return between(shape[0], shape[1]);
+    }
+    if i == last {
+        return between(shape[last - 1], shape[last]);
+    }
+    let before = between(shape[i - 1], shape[i]);
+    let after = between(shape[i], shape[i + 1]);
+    if before * after <= 0.0 {
+        return 0.0;
+    }
+    let limit = 3.0 * before.abs().min(after.abs());
+    between(shape[i - 1], shape[i + 1]).clamp(-limit, limit)
 }
 
 /// One call placed in the strip.
@@ -649,6 +661,30 @@ pub fn layout_one(form: Form<'_>, px_per_s: f64, width: f64) -> StripLayout<'_> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cubic that overshoots draws the flat part of a horseshoe bat's call
+    /// as a hump, at frequencies that no source gives.
+    #[test]
+    fn the_drawn_curve_stays_between_its_points() {
+        for s in all() {
+            let forms = s.forms.iter().flat_map(|f| f.calls.iter());
+            for c in s.calls.iter().chain(forms) {
+                for w in c.shape.windows(2) {
+                    let (lo, hi) = (w[0][1].min(w[1][1]), w[0][1].max(w[1][1]));
+                    for k in 0..=20 {
+                        let t = w[0][0] + (w[1][0] - w[0][0]) * k as f64 / 20.0;
+                        let f = shape_at(&c.shape, t);
+                        assert!(
+                            f >= lo - 1e-6 && f <= hi + 1e-6,
+                            "{} {}: {f} kHz at {t} is outside {lo} to {hi}",
+                            s.id,
+                            c.name
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn bundle_parses_and_ids_are_unique() {
