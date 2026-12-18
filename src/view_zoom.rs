@@ -168,9 +168,44 @@ pub fn live_edge_scroll(visible_time: f64) -> f64 {
 /// gesture began. In the live view, a view that was following the newest
 /// sound goes on following it, as a pinch does.
 pub fn set_time_zoom(state: AppState, tv: TimeView, new_zoom: f64, centre: f64) {
+    set_time_zoom_at(state, tv, new_zoom, centre, 0.5);
+}
+
+/// The share of the way across the element under the pointer, 0 at its left
+/// edge and 1 at its right edge. 0.5 when the element has no width.
+pub fn pointer_x_frac(ev: &web_sys::MouseEvent) -> f64 {
+    use wasm_bindgen::JsCast;
+    let Some(el) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
+        return 0.5;
+    };
+    let rect = el.get_bounding_client_rect();
+    if rect.width() <= 0.0 {
+        return 0.5;
+    }
+    ((ev.client_x() as f64 - rect.left()) / rect.width()).clamp(0.0, 1.0)
+}
+
+/// Ctrl+wheel over a view: zooms time by one wheel step, and the time under
+/// the pointer stays under the pointer.
+pub fn wheel_zoom_time(state: AppState, ev: &web_sys::WheelEvent) {
+    let Some(tv) = time_view(state) else {
+        return;
+    };
+    let factor = if ev.delta_y() > 0.0 { 0.9 } else { 1.1 };
+    let frac = pointer_x_frac(ev);
+    let time = tv.scroll + frac * tv.visible();
+    set_time_zoom_at(state, tv, tv.zoom * factor, time, frac);
+}
+
+/// As [`set_time_zoom`], with `time` seconds placed `frac` of the way across
+/// the view (0 at the left edge, 1 at the right edge).
+pub fn set_time_zoom_at(state: AppState, tv: TimeView, new_zoom: f64, time: f64, frac: f64) {
     let new_zoom = new_zoom.clamp(viewport::MIN_ZOOM, viewport::MAX_ZOOM);
     let visible = viewport::visible_time(tv.canvas_w, new_zoom, tv.time_res);
-    let scroll = centre - visible / 2.0;
+    let scroll = time - visible * frac;
     if tv.live {
         let edge = live_edge_scroll(visible);
         state.view.zoom_level().set(new_zoom);

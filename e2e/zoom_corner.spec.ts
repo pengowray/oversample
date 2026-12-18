@@ -233,3 +233,34 @@ test("Zoom beside a selection fits the view to it", async ({ page }) => {
   expect(freqCentre(s)).toBeCloseTo((sel.freqLow! + sel.freqHigh!) / 2, -1);
   expect(errors).toEqual([]);
 });
+
+test("Ctrl+wheel zooms time around the pointer", async ({ page }) => {
+  const errors = await open(page);
+  // Zoom in first, so the view can move either way.
+  for (let i = 0; i < 12; i++) await wheel(page, timeHalf(page), -100);
+  const before = await snap(page);
+  expect(before.visibleTime).toBeLessThan(before.duration / 2);
+
+  const box = (await main(page).boundingBox())!;
+  const frac = 0.25;
+  const timeAtPointer = (s: Snap) => s.scrollOffset + frac * s.visibleTime;
+  const ctrlWheel = (dy: number) =>
+    main(page).evaluate(
+      (el, { x, y, dy }) => {
+        el.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: dy, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true }),
+        );
+      },
+      { x: box.x + box.width * frac, y: box.y + box.height / 2, dy },
+    );
+
+  for (let i = 0; i < 5; i++) await ctrlWheel(-100);
+  await expect.poll(async () => (await snap(page)).zoom).toBeGreaterThan(before.zoom * 1.5);
+  const zoomedIn = await snap(page);
+  expect(timeAtPointer(zoomedIn)).toBeCloseTo(timeAtPointer(before), 2);
+
+  for (let i = 0; i < 3; i++) await ctrlWheel(100);
+  await expect.poll(async () => (await snap(page)).zoom).toBeLessThan(zoomedIn.zoom);
+  expect(timeAtPointer(await snap(page))).toBeCloseTo(timeAtPointer(before), 2);
+  expect(errors).toEqual([]);
+});

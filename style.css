@@ -3733,6 +3733,27 @@ a.open-link-btn {
     white-space: nowrap;
     padding: 2px 10px;
 }
+/* "Full range" and "Whole recording" are actions, not choices in a list, so
+   they look like buttons. #ccc on #1e1e1e is 10:1. Green while the view
+   already shows the whole range (.sel). */
+.layer-panel-opt.zoom-popup-btn {
+    display: inline-block;
+    width: auto;
+    margin: 2px 8px 4px 10px;
+    padding: 4px 10px;
+    background: #1e1e1e;
+    border: 1px solid #3a3a3a;
+    color: #ccc;
+    text-align: center;
+}
+.layer-panel-opt.zoom-popup-btn:hover {
+    background: #2a2a2a;
+    border-color: #555;
+    color: #fff;
+}
+.layer-panel-opt.zoom-popup-btn.sel {
+    color: #6da;
+}
 .zoom-popup-time input[type="range"] {
     width: 220px;
     flex: 1 1 auto;

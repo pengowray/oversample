@@ -23,8 +23,8 @@ const PX_PER_DOUBLING: f64 = 100.0;
 /// makes an arrow key step about 2% on the kHz slider and 7% on the time one.
 const SLIDER_STEPS: f64 = 200.0;
 
-const KHZ_TIP: &str = "Zoom kHz: drag up or down, or use the mouse wheel. Click for a slider.";
-const TIME_TIP: &str = "Zoom time: drag left or right, or use the mouse wheel. Click for a slider.";
+const KHZ_TIP: &str = "Zoom kHz (drag, wheel or click)";
+const TIME_TIP: &str = "Zoom time (drag, wheel or click)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Axis {
@@ -342,7 +342,7 @@ fn FreqPopup(slider_ref: NodeRef<leptos::html::Input>) -> impl IntoView {
             <div class="zoom-popup-side">
                 <span class="zoom-popup-value">"Showing " {range_text}</span>
                 <button
-                    class=move || layer_opt_class(full.get())
+                    class=move || format!("{} zoom-popup-btn", layer_opt_class(full.get()))
                     title=move || shown.get().map(|(_, _, top)| full_range_tip(top))
                     on:click=move |_| view_zoom::show_full_freq(state)
                 >
@@ -388,7 +388,7 @@ fn TimePopup(slider_ref: NodeRef<leptos::html::Input>) -> impl IntoView {
         <div class="zoom-popup-value zoom-popup-time-value">{span}</div>
         {move || (!state.live_view_shown()).then(|| view! {
             <button
-                class="layer-panel-opt"
+                class="layer-panel-opt zoom-popup-btn"
                 title="Fit the whole recording in the view"
                 on:click=move |_| view_zoom::show_whole_recording(state)
             >

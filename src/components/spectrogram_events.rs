@@ -2094,21 +2094,9 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
         state.view.min_display_freq().set(Some(new_min));
         state.view.max_display_freq().set(Some(new_max));
     } else if ev.ctrl_key() {
-        let delta = if ev.delta_y() > 0.0 { 0.9 } else { 1.1 };
-        let new_zoom = (state.view.zoom_level().get_untracked() * delta)
-            .clamp(viewport::MIN_ZOOM, viewport::MAX_ZOOM);
-        state.view.zoom_level().set(new_zoom);
-        // Live: if we were already following the live edge, stay butted against
-        // it as we zoom (clamped inside the retained buffer) instead of drifting
-        // off the right or showing empty space.
-        if wf_active && crate::view_zoom::live_following(state) {
-            let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-            let time_res = crate::canvas::live_waterfall::time_resolution();
-            let visible_time = viewport::visible_time(canvas_w, new_zoom, time_res);
-            let edge = crate::view_zoom::live_edge_scroll(visible_time);
-            state.mic.recording_target_scroll().set(edge);
-            state.view.scroll_offset().set(edge);
-        }
+        // Ctrl+wheel: time zoom around the pointer. In the live view, a view
+        // that follows the newest sound keeps following it.
+        crate::view_zoom::wheel_zoom_time(state, &ev);
     } else {
         let raw_delta = ev.delta_y() + ev.delta_x();
         let files = state.library.files().get_untracked();

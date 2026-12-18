@@ -1114,10 +1114,7 @@ pub fn Waveform() -> impl IntoView {
     let on_wheel = move |ev: web_sys::WheelEvent| {
         ev.prevent_default();
         if ev.ctrl_key() {
-            let delta = if ev.delta_y() > 0.0 { 0.9 } else { 1.1 };
-            state.view.zoom_level().update(|z| {
-                *z = (*z * delta).clamp(viewport::MIN_ZOOM, viewport::MAX_ZOOM);
-            });
+            crate::view_zoom::wheel_zoom_time(state, &ev);
         } else {
             let raw_delta = ev.delta_y() + ev.delta_x();
             let files = state.library.files().get_untracked();
