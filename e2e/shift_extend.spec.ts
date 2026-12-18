@@ -188,6 +188,23 @@ test("Shift+click on the frequency strip moves one edge of the band", async ({ p
   expect(errors).toEqual([]);
 });
 
+test("with nothing selected, Shift+click on the spectrogram moves an edge of the focused band", async ({ page }) => {
+  const errors = await open(page);
+  // Dragging on the strip sets the band and gives it the focus.
+  await drag(page, bandStrip(page), [0.6, 0.7], [0.6, 0.45]);
+  const first = await snap(page);
+  await shiftClick(page, main(page), 0.5, 0.2);
+  const higher = await snap(page);
+  expect(higher.hfrBandLo).toBe(first.hfrBandLo);
+  expect(Math.abs(higher.hfrBandHi - (await point(page, 0, 0.2)).f)).toBeLessThan(300);
+  await shiftClick(page, main(page), 0.5, 0.6);
+  const shrunk = await snap(page);
+  expect(shrunk.hfrBandHi).toBe(higher.hfrBandHi);
+  expect(Math.abs(shrunk.hfrBandLo - (await point(page, 0, 0.6)).f)).toBeLessThan(300);
+  expect(shrunk.selection).toBeNull();
+  expect(errors).toEqual([]);
+});
+
 test("Shift+click on the waveform moves a time edge", async ({ page }, info) => {
   const errors = await open(page);
   await useSelectionTool(page);
