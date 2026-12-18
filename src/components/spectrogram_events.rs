@@ -131,14 +131,51 @@ pub struct PendingAnnotationHit {
     pub ctrl: bool,
 }
 
+/// What a press on the spectrogram is dragging. A drag of a band or HET
+/// handle and a resize of an annotation are in `AppState`
+/// (`spec_drag_handle`, `annotations.drag_handle`), because the picture and
+/// other views read them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drag {
+    None,
+    /// Hand tool: the view scrolls. `client_x` and `scroll` are from the
+    /// press, or from the end of a pinch.
+    Pan { client_x: f64, scroll: f64 },
+    /// Selection tool: a new selection from this corner.
+    Select { t: f64, f: f64 },
+    /// Shift+drag in 3D: `tilt` is the tilt at the press.
+    Tilt {
+        client_x: f64,
+        client_y: f64,
+        tilt: f64,
+    },
+    /// Shift+press: these edges of the selection follow the pointer.
+    Extend(SelectionExtend),
+}
+
+impl Drag {
+    /// The x of the press, for telling a click from a drag of the Hand tool.
+    fn press_x(self) -> Option<f64> {
+        match self {
+            Drag::Pan { client_x, .. } | Drag::Tilt { client_x, .. } => Some(client_x),
+            _ => None,
+        }
+    }
+
+    fn pan(client_x: f64, state: AppState) -> Self {
+        Drag::Pan {
+            client_x,
+            scroll: state.view.scroll_offset().get_untracked(),
+        }
+    }
+}
+
 /// Local interaction state for the spectrogram component.
 /// These signals are only used by event handlers, not by rendering.
 #[derive(Copy, Clone)]
 pub struct SpectInteraction {
-    /// Drag start for selection tool: (time, freq)
-    pub drag_start: RwSignal<(f64, f64)>,
-    /// Hand-tool drag state: (initial_client_x, initial_scroll_offset)
-    pub hand_drag_start: RwSignal<(f64, f64)>,
+    /// What the current press is dragging
+    pub drag: RwSignal<Drag>,
     /// Pinch-to-zoom state (two-finger touch)
     pub pinch_state: RwSignal<Option<crate::components::pinch::PinchState>>,
     /// Locked pinch axis (time vs frequency) — set once per gesture from the
@@ -167,10 +204,6 @@ pub struct SpectInteraction {
     pub pending_strip_window: RwSignal<Option<f64>>,
     /// Pointer is over a window's label on the strip: shows a pointer cursor
     pub strip_hover: RwSignal<bool>,
-    /// Shift+drag in 3D: (client y, tilt) where it started
-    pub tilt_drag: RwSignal<Option<(f64, f64)>>,
-    /// The edges of the selection that a Shift+press is moving
-    pub extend: RwSignal<Option<SelectionExtend>>,
 }
 
 impl Default for SpectInteraction {
@@ -182,8 +215,7 @@ impl Default for SpectInteraction {
 impl SpectInteraction {
     pub fn new() -> Self {
         Self {
-            drag_start: RwSignal::new((0.0f64, 0.0f64)),
-            hand_drag_start: RwSignal::new((0.0f64, 0.0f64)),
+            drag: RwSignal::new(Drag::None),
             pinch_state: RwSignal::new(None),
             pinch_axis: RwSignal::new(None),
             label_hover_target: RwSignal::new(0.0f64),
@@ -197,8 +229,6 @@ impl SpectInteraction {
             pending_selection_hit: RwSignal::new(false),
             pending_strip_window: RwSignal::new(None),
             strip_hover: RwSignal::new(false),
-            tilt_drag: RwSignal::new(None),
-            extend: RwSignal::new(None),
         }
     }
 }
@@ -566,8 +596,7 @@ pub fn on_pointerdown(
     }
 
     state.interaction.pointer_is_down().set(true);
-    ix.tilt_drag.set(None);
-    ix.extend.set(None);
+    ix.drag.set(Drag::None);
 
     // Shift+press moves the nearest edge of the selection, or of the band
     // when the band has the focus, with either tool. In 3D a Shift+drag
@@ -784,14 +813,11 @@ pub fn on_pointerdown(
 
     // Shift+drag tilts the 3D picture, with either tool.
     if ev.shift_key() && untrack(|| crate::view_3d::shown(state)) {
-        ix.tilt_drag.set(Some((
-            ev.client_y() as f64,
-            state.spect.tilt_3d().get_untracked(),
-        )));
-        ix.hand_drag_start.set((
-            ev.client_x() as f64,
-            state.view.scroll_offset().get_untracked(),
-        ));
+        ix.drag.set(Drag::Tilt {
+            client_x: ev.client_x() as f64,
+            client_y: ev.client_y() as f64,
+            tilt: state.spect.tilt_3d().get_untracked(),
+        });
         state.interaction.is_dragging().set(true);
         capture_pointer(&ev);
         return;
@@ -800,10 +826,7 @@ pub fn on_pointerdown(
     match state.interaction.canvas_tool().get_untracked() {
         CanvasTool::Hand => {
             state.interaction.is_dragging().set(true);
-            ix.hand_drag_start.set((
-                ev.client_x() as f64,
-                state.view.scroll_offset().get_untracked(),
-            ));
+            ix.drag.set(Drag::pan(ev.client_x() as f64, state));
         }
         CanvasTool::Selection => {
             if let Some((_, _, t, f)) = pointer_to_xtf(
@@ -813,7 +836,7 @@ pub fn on_pointerdown(
                 &state,
             ) {
                 state.interaction.is_dragging().set(true);
-                ix.drag_start.set((t, f));
+                ix.drag.set(Drag::Select { t, f });
                 state.interaction.selection().set(None);
             }
         }
@@ -831,8 +854,9 @@ pub fn on_pointermove(
     canvas_ref: &NodeRef<leptos::html::Canvas>,
     state: AppState,
 ) {
-    if let Some((start_y, start_tilt)) = ix.tilt_drag.get_untracked() {
-        crate::view_3d::drag_tilt(state, start_tilt, ev.client_y() as f64 - start_y);
+    let drag = ix.drag.get_untracked();
+    if let Drag::Tilt { client_y, tilt, .. } = drag {
+        crate::view_3d::drag_tilt(state, tilt, ev.client_y() as f64 - client_y);
         return;
     }
     if let Some((px_x, px_y, t, f)) = pointer_to_xtf(
@@ -873,7 +897,7 @@ pub fn on_pointermove(
         }
 
         if state.interaction.is_dragging().get_untracked() {
-            if let Some(extend) = ix.extend.get_untracked() {
+            if let Drag::Extend(extend) = drag {
                 shift_extend::show(state, extend.to(t, f));
                 return;
             }
@@ -895,17 +919,11 @@ pub fn on_pointermove(
                 return;
             }
 
-            match state.interaction.canvas_tool().get_untracked() {
-                CanvasTool::Hand => {
-                    apply_hand_pan(
-                        state,
-                        ev.client_x() as f64,
-                        canvas_ref,
-                        ix.hand_drag_start.get_untracked(),
-                    );
+            match (state.interaction.canvas_tool().get_untracked(), drag) {
+                (CanvasTool::Hand, Drag::Pan { client_x, scroll }) => {
+                    apply_hand_pan(state, ev.client_x() as f64, canvas_ref, (client_x, scroll));
                 }
-                CanvasTool::Selection => {
-                    let (t0, f0) = ix.drag_start.get_untracked();
+                (CanvasTool::Selection, Drag::Select { t: t0, f: f0 }) => {
                     state.interaction.selection().set(Some(Selection {
                         time_start: t0.min(t),
                         time_end: t0.max(t),
@@ -913,6 +931,7 @@ pub fn on_pointermove(
                         freq_high: Some(f0.max(f)),
                     }));
                 }
+                _ => {}
             }
         } else {
             // Not dragging — do spec handle hover detection (BandFF + HET)
@@ -1026,16 +1045,17 @@ pub fn on_pointerup(
         return;
     }
 
-    if let Some((start_y, _)) = ix.tilt_drag.get_untracked() {
-        ix.tilt_drag.set(None);
-        let moved = (ev.client_y() as f64 - start_y).abs() >= 3.0;
+    let drag = ix.drag.get_untracked();
+    if let Drag::Tilt { client_y, .. } = drag {
+        ix.drag.set(Drag::None);
+        let moved = (ev.client_y() as f64 - client_y).abs() >= 3.0;
         crate::view_3d::save_tilt(state);
         // Shift+click without moving moves an edge, as in the flat view. With
         // nothing to extend it is a click of the Hand tool, below.
         let extended = !moved && shift_press(&ev, ix, canvas_ref, state);
         if extended {
-            if ix.extend.get_untracked().is_some() {
-                ix.extend.set(None);
+            if matches!(ix.drag.get_untracked(), Drag::Extend(_)) {
+                ix.drag.set(Drag::None);
                 follow_selection_with_band(state);
             }
             state.interaction.spec_drag_handle().set(None);
@@ -1050,8 +1070,8 @@ pub fn on_pointerup(
         }
     }
 
-    if ix.extend.get_untracked().is_some() {
-        ix.extend.set(None);
+    if matches!(drag, Drag::Extend(_)) {
+        ix.drag.set(Drag::None);
         state.interaction.is_dragging().set(false);
         follow_selection_with_band(state);
         return;
@@ -1094,8 +1114,10 @@ pub fn on_pointerup(
     state.interaction.is_dragging().set(false);
 
     if state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand {
-        let (start_x, _) = ix.hand_drag_start.get_untracked();
-        let dx = (ev.client_x() as f64 - start_x).abs();
+        // A press that started no pan is not a click.
+        let dx = drag
+            .press_x()
+            .map_or(f64::INFINITY, |x| (ev.client_x() as f64 - x).abs());
         let was_click = dx < 3.0;
         let strip_tap = ix
             .pending_strip_window
@@ -1191,7 +1213,9 @@ pub fn on_pointerup(
         canvas_ref,
         &state,
     ) {
-        let (t0, f0) = ix.drag_start.get_untracked();
+        let Drag::Select { t: t0, f: f0 } = drag else {
+            return;
+        };
         let sel = Selection {
             time_start: t0.min(t),
             time_end: t0.max(t),
@@ -1226,7 +1250,7 @@ fn follow_selection_with_band(state: AppState) {
 }
 
 /// Starts a Shift+press and moves the edge nearest the pointer: of the
-/// selection (the drag goes on through `ix.extend`), or with nothing
+/// selection (the drag goes on as `Drag::Extend`), or with nothing
 /// selected, of the band that has the focus (through its drag handle).
 /// `false` when there is neither, or for a finger.
 fn shift_press(
@@ -1253,7 +1277,7 @@ fn shift_press(
         };
         let extend = SelectionExtend::at_point(sel, t, f, per_sec, per_hz);
         shift_extend::show(state, extend.to(t, f));
-        ix.extend.set(Some(extend));
+        ix.drag.set(Drag::Extend(extend));
         return true;
     }
     if state.interaction.active_focus().get_untracked() != Some(ActiveFocus::FrequencyFocus) {
@@ -1506,11 +1530,8 @@ pub fn on_touchstart(
         ix.pinch_state.set(None);
         ix.pinch_axis.set(None);
         if let Some(touch) = touches.get(0) {
-            ix.hand_drag_start.set((
-                touch.client_x() as f64,
-                state.view.scroll_offset().get_untracked(),
-            ));
             if state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand {
+                ix.drag.set(Drag::pan(touch.client_x() as f64, state));
                 state.interaction.is_dragging().set(true);
             }
         }
@@ -1670,10 +1691,7 @@ pub fn on_touchstart(
         CanvasTool::Hand => {
             ev.prevent_default();
             state.interaction.is_dragging().set(true);
-            ix.hand_drag_start.set((
-                touch.client_x() as f64,
-                state.view.scroll_offset().get_untracked(),
-            ));
+            ix.drag.set(Drag::pan(touch.client_x() as f64, state));
         }
         CanvasTool::Selection => {
             ev.prevent_default();
@@ -1686,7 +1704,7 @@ pub fn on_touchstart(
                 &state,
             ) {
                 state.interaction.is_dragging().set(true);
-                ix.drag_start.set((t, f));
+                ix.drag.set(Drag::Select { t, f });
                 state.interaction.selection().set(None);
             }
         }
@@ -1847,12 +1865,10 @@ pub fn on_touchmove(
 
     match state.interaction.canvas_tool().get_untracked() {
         CanvasTool::Hand => {
-            apply_hand_pan(
-                state,
-                touch.client_x() as f64,
-                canvas_ref,
-                ix.hand_drag_start.get_untracked(),
-            );
+            let Drag::Pan { client_x, scroll } = ix.drag.get_untracked() else {
+                return;
+            };
+            apply_hand_pan(state, touch.client_x() as f64, canvas_ref, (client_x, scroll));
             // Record velocity sample for inertia
             let now = web_sys::window().unwrap().performance().unwrap().now();
             ix.velocity_tracker
@@ -1866,7 +1882,9 @@ pub fn on_touchmove(
                 canvas_ref,
                 &state,
             ) {
-                let (t0, f0) = ix.drag_start.get_untracked();
+                let Drag::Select { t: t0, f: f0 } = ix.drag.get_untracked() else {
+                    return;
+                };
                 state.interaction.selection().set(Some(Selection {
                     time_start: t0.min(t),
                     time_end: t0.max(t),
@@ -1894,11 +1912,8 @@ pub fn on_touchend(
     // One finger remains after pinch — re-anchor pan to avoid jump
     if remaining == 1 {
         if let Some(touch) = ev.touches().get(0) {
-            ix.hand_drag_start.set((
-                touch.client_x() as f64,
-                state.view.scroll_offset().get_untracked(),
-            ));
             if state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand {
+                ix.drag.set(Drag::pan(touch.client_x() as f64, state));
                 state.interaction.is_dragging().set(true);
             }
         }
@@ -1941,8 +1956,8 @@ pub fn on_touchend(
 
         // Hand tool: bookmark on tap (no significant drag) while playing, or launch inertia
         if state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand {
-            if let Some(touch) = ev.changed_touches().get(0) {
-                let (start_x, _) = ix.hand_drag_start.get_untracked();
+            let press_x = ix.drag.get_untracked().press_x();
+            if let Some((touch, start_x)) = ev.changed_touches().get(0).zip(press_x) {
                 let dx = (touch.client_x() as f64 - start_x).abs();
                 if dx < 5.0 && state.playback.is_playing().get_untracked() {
                     let t = state.playback.playhead_time().get_untracked();
