@@ -341,6 +341,8 @@ pub fn listings() -> Vec<Listing> {
             status => PLAYING,
             cancel => PLAYING,
             video_resolution => In(&["export.video_resolution"]),
+            video_fps => In(&["export.video_fps"]),
+            video_3d => In(&["export.video_3d"]),
             video_codec => In(&["export.video_codec"]),
             video_audio_codec => In(&["export.video_audio_codec"]),
             video_view_mode => In(&["export.video_view"]),

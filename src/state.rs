@@ -487,6 +487,23 @@ impl VideoResolution {
     }
 }
 
+/// Frames per second of an MP4 export.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum VideoFps {
+    #[default]
+    Fps30,
+    Fps60,
+}
+
+impl VideoFps {
+    pub fn per_second(self) -> f64 {
+        match self {
+            Self::Fps30 => 30.0,
+            Self::Fps60 => 60.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum VideoCodec {
     #[default]
@@ -2565,6 +2582,11 @@ pub struct ExportState {
     /// Set to true to ask the running export to stop.
     pub cancel: bool,
     pub video_resolution: VideoResolution,
+    pub video_fps: VideoFps,
+    /// The user's own tick or untick of "3D". `None` until they change it:
+    /// the video is then in 3D when the main view is
+    /// (`video_export::in_3d`).
+    pub video_3d: Option<bool>,
     pub video_codec: VideoCodec,
     /// Selected audio codec for video export.
     pub video_audio_codec: AudioCodecOption,
@@ -3997,6 +4019,8 @@ impl AppState {
                 status: None,
                 cancel: false,
                 video_resolution: VideoResolution::default(),
+                video_fps: VideoFps::default(),
+                video_3d: None,
                 video_codec: VideoCodec::default(),
                 video_audio_codec: AudioCodecOption::default(),
                 video_view_mode: VideoViewMode::default(),

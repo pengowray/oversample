@@ -4,8 +4,8 @@ use super::{plain, Entry, Stage, Unit};
 use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
-    AudioCodecOption, ExportFormat, VideoAnnotations, VideoCodec, VideoFreqRange, VideoResolution,
-    VideoViewMode, WavExportDepth,
+    AudioCodecOption, ExportFormat, VideoAnnotations, VideoCodec, VideoFps, VideoFreqRange,
+    VideoResolution, VideoViewMode, WavExportDepth,
 };
 use leptos::prelude::*;
 
@@ -78,6 +78,18 @@ pub(super) fn entries() -> Vec<Entry> {
             ),
         )
         .unit(Unit::Screen),
+        Entry::new(
+            "export.video_fps",
+            "Frame rate: 30 fps, 60 fps",
+            Stage::Other,
+            plain!(export.video_fps, VideoFps::Fps30, VideoFps::Fps60),
+        ),
+        Entry::new(
+            "export.video_3d",
+            "3D",
+            Stage::Other,
+            plain!(export.video_3d, None, Some(true)),
+        ),
         Entry::new(
             "export.video_codec",
             "Video: H.264, AV1",

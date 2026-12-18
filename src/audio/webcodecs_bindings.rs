@@ -26,7 +26,12 @@ pub fn has_audio_encoder() -> bool {
 }
 
 /// Check whether a video codec configuration is supported.
-pub async fn is_video_config_supported(codec: &str, width: u32, height: u32) -> bool {
+pub async fn is_video_config_supported(
+    codec: &str,
+    width: u32,
+    height: u32,
+    framerate: f64,
+) -> bool {
     let code = format!(
         r#"(async () => {{
             if (typeof VideoEncoder === 'undefined') return false;
@@ -36,6 +41,7 @@ pub async fn is_video_config_supported(codec: &str, width: u32, height: u32) -> 
                     width: {width},
                     height: {height},
                     bitrate: 1000000,
+                    framerate: {framerate},
                 }});
                 return !!support.supported;
             }} catch(e) {{ console.warn('isConfigSupported error:', e); return false; }}
@@ -60,6 +66,21 @@ pub async fn is_video_config_supported(codec: &str, width: u32, height: u32) -> 
 
 /// H.264 Baseline Level 3.1 — maximum compatibility (Discord, most players).
 pub const H264_CODEC: &str = "avc1.42001f";
+
+/// H.264 Baseline at the lowest of levels 3.1, 4.0 and 4.2 that allows this
+/// picture size and frame rate (720p at 30 fps is 3.1, 1080p at 60 fps is
+/// 4.2). Level 4.2 for anything larger.
+pub fn h264_codec(width: u32, height: u32, framerate: f64) -> &'static str {
+    let macroblocks = f64::from(width.div_ceil(16) * height.div_ceil(16));
+    let per_second = macroblocks * framerate;
+    if macroblocks <= 3600.0 && per_second <= 108_000.0 {
+        H264_CODEC
+    } else if macroblocks <= 8192.0 && per_second <= 245_760.0 {
+        "avc1.420028"
+    } else {
+        "avc1.42002a"
+    }
+}
 
 /// H.264 Main Level 4.0 — better quality at same bitrate, still widely supported.
 pub const H264_MAIN_CODEC: &str = "avc1.4d0028";

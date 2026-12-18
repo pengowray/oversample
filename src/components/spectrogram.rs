@@ -642,6 +642,7 @@ pub fn Spectrogram() -> impl IntoView {
             let level_ctx =
                 floor_3d.and_then(|_| crate::view_3d::level_context(display_w, display_h));
             let in_3d = level_ctx.is_some();
+            let _height_picture = in_3d.then(spectrogram_renderer::height_picture);
             let base_ctx = level_ctx.unwrap_or_else(|| ctx.clone());
             if in_3d {
                 ctx.clear_rect(0.0, 0.0, display_w as f64, display_h as f64);
@@ -684,6 +685,12 @@ pub fn Spectrogram() -> impl IntoView {
                     .map(|f| f.spectrogram.max_freq)
                     .unwrap_or(96_000.0);
                 (tr, mf)
+            };
+            // A 3D picture scrolls by whole pixels: `view_3d::whole_px_scroll`.
+            let scroll = if in_3d {
+                crate::view_3d::whole_px_scroll(scroll, zoom / time_res)
+            } else {
+                scroll
             };
             let scroll_col = scroll / time_res;
             let decim_effective = state.display.decimate_effective().get_untracked();

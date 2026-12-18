@@ -11,26 +11,56 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::audio::export::{
-    build_export_params, export_output_rate, get_selected_regions,
-    not_loaded_text, save_export_bytes, show_export_failed, video_file_name, RegionError,
-    RegionProcessor,
+    build_export_params, export_output_rate, get_selected_regions, not_loaded_text,
+    save_export_bytes, show_export_failed, video_file_name, RegionError, RegionProcessor,
 };
 use crate::audio::webcodecs_bindings as wc;
 use crate::canvas::spectrogram_renderer::{self, ColormapMode, SpectDisplaySettings, TileSource};
 use crate::state::{AppState, AudioCodecOption, VideoCodec, VideoFreqRange, VideoViewMode};
 use crate::web_util::yield_now;
 
-/// Frames per second for exported video.
-const FPS: f64 = 30.0;
-
-/// Default video bitrate (bits per second).
+/// Video bitrate (bits per second) of a flat picture at 30 fps.
 const DEFAULT_VIDEO_BITRATE: u32 = 2_000_000;
+
+/// Bits per second for the video. A 3D picture has shading that changes
+/// across every call, and 60 fps has twice the frames.
+fn video_bitrate(fps: f64, in_3d: bool) -> u32 {
+    let mut rate = f64::from(DEFAULT_VIDEO_BITRATE);
+    if in_3d {
+        rate *= 2.0;
+    }
+    if fps > 30.0 {
+        rate *= 1.5;
+    }
+    rate as u32
+}
+
+/// Whether an MP4 export is in 3D: the user's own tick of "3D", else what
+/// the main view shows. Tracked.
+pub fn in_3d(state: AppState) -> bool {
+    state
+        .export
+        .video_3d()
+        .get()
+        .unwrap_or_else(|| crate::view_3d::shown(state))
+}
+
+/// The 3D picture of a video and how it is set.
+struct ThreeD {
+    surface: crate::view_3d::ExportSurface,
+    floor: crate::view_3d::Floor,
+    /// Height of the loudest sound, in percent of the picture's height.
+    height_pct: f64,
+}
 
 /// Default audio bitrate (bits per second).
 const DEFAULT_AUDIO_BITRATE: u32 = 128_000;
 
-/// Keyframe interval in frames.
-const KEYFRAME_INTERVAL: u32 = 60;
+/// Seconds between keyframes of a fixed picture.
+const KEYFRAME_SECS: f64 = 2.0;
+/// Seconds between keyframes of a scrolling picture, where every pixel
+/// changes.
+const SCROLLING_KEYFRAME_SECS: f64 = 0.5;
 
 /// Snapshot of all rendering parameters captured at export start.
 struct RenderParams {
@@ -310,9 +340,12 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let vid_w = ((vid_w + 1) & !1).max(2);
     let vid_h = ((vid_h + 1) & !1).max(2);
 
+    let fps = state.export.video_fps().get_untracked().per_second();
+    let wants_3d = untrack(|| in_3d(*state));
+
     // Codec
     let codec_str = match state.export.video_codec().get_untracked() {
-        VideoCodec::H264 => wc::H264_CODEC,
+        VideoCodec::H264 => wc::h264_codec(vid_w, vid_h, fps),
         VideoCodec::Av1 => wc::AV1_CODEC,
     };
 
@@ -325,10 +358,10 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     );
 
     // Check codec support
-    if !wc::is_video_config_supported(codec_str, vid_w, vid_h).await {
+    if !wc::is_video_config_supported(codec_str, vid_w, vid_h, fps).await {
         return Err(JsValue::from_str(&format!(
-            "Video codec {} not supported at {}x{}",
-            codec_str, vid_w, vid_h
+            "Video codec {} not supported at {}x{}, {} fps",
+            codec_str, vid_w, vid_h, fps
         )));
     }
     log::info!("Video export: codec supported");
@@ -590,6 +623,30 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         None => None,
     };
 
+    // Made after the waits above and kept to the end: browsers allow only
+    // a few WebGL pictures at once.
+    let three = if wants_3d {
+        let surface = crate::view_3d::ExportSurface::new(vid_w, vid_h);
+        if surface.is_none() {
+            let flat = "The video is not in 3D: that needs WebGL 2, which is turned off or unavailable here.";
+            note = Some(match note {
+                Some(other) => format!("{other} {flat}"),
+                None => flat.to_string(),
+            });
+        }
+        surface.map(|surface| ThreeD {
+            surface,
+            floor: crate::view_3d::Floor::new(
+                f64::from(vid_w),
+                f64::from(vid_h),
+                state.spect.tilt_3d().get_untracked(),
+            ),
+            height_pct: state.spect.height_3d().get_untracked(),
+        })
+    } else {
+        None
+    };
+
     log::info!("Video export: creating muxer target...");
     let target = wc::create_array_buffer_target()?;
     log::info!(
@@ -628,8 +685,8 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         codec_str,
         vid_w,
         vid_h,
-        DEFAULT_VIDEO_BITRATE,
-        FPS,
+        video_bitrate(fps, three.is_some()),
+        fps,
     )?;
     log::info!("Video export: video encoder configured");
 
@@ -757,9 +814,9 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     }
 
     // ── Encode video frames ──────────────────────────────────────────────────
-    let total_frames = (audio_duration * FPS).ceil() as u32;
+    let total_frames = (audio_duration * fps).ceil() as u32;
     log::info!(
-        "Video export: encoding {total_frames} video frames ({audio_duration:.2}s at {FPS}fps)..."
+        "Video export: encoding {total_frames} video frames ({audio_duration:.2}s at {fps}fps)..."
     );
     state
         .export
@@ -787,10 +844,22 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             let bg_ctx: CanvasRenderingContext2d =
                 bg_canvas.get_context("2d")?.unwrap().dyn_into()?;
             ensure_tiles(state, &render, scroll_col, zoom).await;
-            render_frame(&bg_ctx, &render, scroll_col, zoom, visible_time, scroll);
+            match &three {
+                Some(three) => render_frame_3d(
+                    three,
+                    &render,
+                    scroll_col,
+                    zoom,
+                    visible_time,
+                    scroll,
+                    NO_PLAYHEAD,
+                ),
+                None => render_frame(&bg_ctx, &render, scroll_col, zoom, visible_time, scroll),
+            }
             // Drawn into the background once: free the layers' tiles and
             // canvases while the frames are encoded.
             render.layers = None;
+            let keyframe_interval = ((KEYFRAME_SECS * fps) as u32).max(1);
 
             log::info!("Video export: static playhead mode, {total_frames} frames");
 
@@ -802,24 +871,24 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                     return Err(JsValue::from_str(e));
                 }
 
-                // Blit cached background
-                ctx.draw_image_with_html_canvas_element(&bg_canvas, 0.0, 0.0)
-                    .map_err(|e| JsValue::from_str(&format!("draw_image failed: {:?}", e)))?;
-
-                // Draw playhead line
-                let t = frame_idx as f64 / FPS;
+                let t = frame_idx as f64 / fps;
                 let playhead_x = (t * playback_speed / export_duration) * vid_w as f64;
-                ctx.set_stroke_style_str("#ffffff");
-                ctx.set_line_width(2.0);
-                ctx.begin_path();
-                ctx.move_to(playhead_x, 0.0);
-                ctx.line_to(playhead_x, vid_h as f64);
-                ctx.stroke();
+                if let Some(three) = &three {
+                    // Only the playhead moves: the surface is drawn again
+                    // from the same pictures.
+                    three.surface.move_playhead(playhead_x);
+                    copy_3d(three, &ctx, &render, visible_time, scroll);
+                } else {
+                    // Blit cached background
+                    ctx.draw_image_with_html_canvas_element(&bg_canvas, 0.0, 0.0)
+                        .map_err(|e| JsValue::from_str(&format!("draw_image failed: {:?}", e)))?;
+                    draw_playhead(&ctx, playhead_x, vid_h as f64);
+                }
 
                 // Encode frame (every frame is nearly identical → P-frames compress well)
                 let timestamp_us = (t * 1_000_000.0) as i64;
                 let frame = wc::create_video_frame(&canvas, timestamp_us)?;
-                let is_key = frame_idx % KEYFRAME_INTERVAL == 0;
+                let is_key = frame_idx % keyframe_interval == 0;
                 wc::encode_video_frame(&video_encoder, &frame, is_key)?;
                 wc::close_video_frame(&frame)?;
 
@@ -836,7 +905,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         }
         VideoViewMode::ScrollingView => {
             // More frequent keyframes for scrolling (every pixel changes)
-            let scrolling_keyframe_interval = 15u32;
+            let scrolling_keyframe_interval = ((SCROLLING_KEYFRAME_SECS * fps) as u32).max(1);
 
             for frame_idx in 0..total_frames {
                 if state.export.cancel().get_untracked() {
@@ -846,24 +915,33 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                     return Err(JsValue::from_str(e));
                 }
 
-                let t = frame_idx as f64 / FPS;
+                let t = frame_idx as f64 / fps;
                 let spect_t = t * playback_speed; // position in original timeline
                 let scroll = scroll_at(render.start_time + spect_t, visible_time, render.duration);
+                let scroll = if three.is_some() {
+                    crate::view_3d::whole_px_scroll(scroll, zoom / render.time_res)
+                } else {
+                    scroll
+                };
                 let scroll_col = scroll / render.time_res;
-
-                ensure_tiles(state, &render, scroll_col, zoom).await;
-                render_frame(&ctx, &render, scroll_col, zoom, visible_time, scroll);
-
-                // Draw playhead line
                 let playhead_x =
                     ((render.start_time + spect_t - scroll) / visible_time) * vid_w as f64;
-                if playhead_x >= 0.0 && playhead_x <= vid_w as f64 {
-                    ctx.set_stroke_style_str("#ffffff");
-                    ctx.set_line_width(2.0);
-                    ctx.begin_path();
-                    ctx.move_to(playhead_x, 0.0);
-                    ctx.line_to(playhead_x, vid_h as f64);
-                    ctx.stroke();
+                let playhead_shown = playhead_x >= 0.0 && playhead_x <= vid_w as f64;
+
+                ensure_tiles(state, &render, scroll_col, zoom).await;
+                if let Some(three) = &three {
+                    let x = if playhead_shown {
+                        playhead_x
+                    } else {
+                        NO_PLAYHEAD
+                    };
+                    render_frame_3d(three, &render, scroll_col, zoom, visible_time, scroll, x);
+                    copy_3d(three, &ctx, &render, visible_time, scroll);
+                } else {
+                    render_frame(&ctx, &render, scroll_col, zoom, visible_time, scroll);
+                    if playhead_shown {
+                        draw_playhead(&ctx, playhead_x, vid_h as f64);
+                    }
                 }
 
                 let timestamp_us = (t * 1_000_000.0) as i64;
@@ -928,10 +1006,134 @@ fn shown_annotations(state: &AppState) -> Option<crate::annotations::AnnotationS
     (!set.annotations.is_empty()).then_some(set)
 }
 
-/// Render a single spectrogram frame to the offscreen canvas.
+/// The flat picture's playhead line.
+fn draw_playhead(ctx: &CanvasRenderingContext2d, x: f64, height: f64) {
+    ctx.set_stroke_style_str("#ffffff");
+    ctx.set_line_width(2.0);
+    ctx.begin_path();
+    ctx.move_to(x, 0.0);
+    ctx.line_to(x, height);
+    ctx.stroke();
+}
+
+/// A playhead position that draws no playhead on the 3D surface.
+const NO_PLAYHEAD: f64 = -1e6;
+
+/// Render a single flat frame to the offscreen canvas.
 fn render_frame(
     ctx: &CanvasRenderingContext2d,
     r: &RenderParams,
+    scroll_col: f64,
+    zoom: f64,
+    visible_time: f64,
+    scroll_offset: f64,
+) {
+    // Under the source layers the spectrogram is grey and dimmed, as on
+    // screen (`.source-layers-canvas` in style.css), so the only colours in
+    // the picture are the layers' own.
+    draw_spectrogram(
+        ctx,
+        r,
+        r.colormap,
+        r.layers.is_some(),
+        scroll_col,
+        zoom,
+        visible_time,
+        scroll_offset,
+    );
+    // Over the spectrogram, under the axes and annotations.
+    if let Some(layers) = &r.layers {
+        layers.draw(ctx, scroll_offset, visible_time);
+    }
+    draw_time_markers(ctx, r, visible_time, scroll_offset);
+    draw_marks(ctx, r, zoom, scroll_offset);
+}
+
+/// Draws a 3D frame's surface, with the playhead at `playhead_x` px
+/// ([`NO_PLAYHEAD`] for none). [`copy_3d`] then copies it to the video's
+/// canvas. No `await` in here: see `view_3d::ExportSurface::labels`.
+fn render_frame_3d(
+    three: &ThreeD,
+    r: &RenderParams,
+    scroll_col: f64,
+    zoom: f64,
+    visible_time: f64,
+    scroll_offset: f64,
+    playhead_x: f64,
+) {
+    use crate::canvas::spectrogram_renderer::Colormap;
+    let (w, h) = (r.canvas_w as f64, r.canvas_h as f64);
+    // Grey and not dimmed: the brightness is the height. The surface takes
+    // its colours from `r.colormap` and is dimmed under the source layers.
+    let _height_picture = spectrogram_renderer::height_picture();
+    draw_spectrogram(
+        three.surface.level_ctx(),
+        r,
+        ColormapMode::Uniform(Colormap::Greyscale),
+        false,
+        scroll_col,
+        zoom,
+        visible_time,
+        scroll_offset,
+    );
+    let marks = three.surface.marks_ctx();
+    marks.clear_rect(0.0, 0.0, w, h);
+    {
+        let _labels = three.surface.labels(three.floor);
+        if let Some(layers) = &r.layers {
+            layers.draw(marks, scroll_offset, visible_time);
+        }
+        // The time labels are right for the front edge only, so their
+        // ticks go on as lines to the back, as in the main view.
+        marks.set_fill_style_str("rgba(255, 255, 255, 0.22)");
+        for x in crate::canvas::time_markers::labelled_ticks_x(
+            scroll_offset,
+            visible_time,
+            w,
+            r.duration,
+            1.0,
+        ) {
+            marks.fill_rect(x - 0.75, 0.0, 1.5, h);
+        }
+        draw_marks(marks, r, zoom, scroll_offset);
+    }
+    let px_per_sec = w / visible_time;
+    three.surface.draw(
+        &crate::view_3d::Frame {
+            floor: three.floor,
+            start_px: -scroll_offset * px_per_sec,
+            end_px: (r.duration - scroll_offset) * px_per_sec,
+            height_pct: three.height_pct,
+            colormap: r.colormap,
+            dimmed: r.layers.is_some(),
+            crop_lo: r.freq_crop_lo,
+            crop_hi: r.freq_crop_hi,
+            mobile: false,
+        },
+        playhead_x,
+    );
+}
+
+/// Copies the 3D picture drawn last to the video's canvas and adds the
+/// time labels, which are flat along the front edge.
+fn copy_3d(
+    three: &ThreeD,
+    ctx: &CanvasRenderingContext2d,
+    r: &RenderParams,
+    visible_time: f64,
+    scroll_offset: f64,
+) {
+    three.surface.copy_to(ctx);
+    draw_time_markers(ctx, r, visible_time, scroll_offset);
+}
+
+/// The spectrogram on a black background, in `colormap`'s colours.
+#[allow(clippy::too_many_arguments)]
+fn draw_spectrogram(
+    ctx: &CanvasRenderingContext2d,
+    r: &RenderParams,
+    colormap: ColormapMode,
+    dimmed: bool,
     scroll_col: f64,
     zoom: f64,
     visible_time: f64,
@@ -941,10 +1143,7 @@ fn render_frame(
     ctx.set_fill_style_str("#000");
     ctx.fill_rect(0.0, 0.0, r.canvas_w as f64, r.canvas_h as f64);
 
-    // Under the source layers the spectrogram is grey and dimmed, as on
-    // screen (`.source-layers-canvas` in style.css), so the only colours in
-    // the picture are the layers' own.
-    let grey = r.layers.is_some();
+    let grey = dimmed;
     if grey {
         ctx.set_filter("grayscale(1) brightness(0.55)");
     }
@@ -960,7 +1159,7 @@ fn render_frame(
         zoom,
         r.freq_crop_lo,
         r.freq_crop_hi,
-        spectrogram_renderer::TileRenderMode::Spectrogram(r.colormap),
+        spectrogram_renderer::TileRenderMode::Spectrogram(colormap),
         &r.display_settings,
         None, // freq_adjustments — skip for simplicity in video export
         None, // preview fallback — not needed, tiles should be cached
@@ -973,13 +1172,14 @@ fn render_frame(
     if grey {
         ctx.set_filter("none");
     }
+}
 
-    // Over the spectrogram, under the axes and annotations.
-    if let Some(layers) = &r.layers {
-        layers.draw(ctx, scroll_offset, visible_time);
-    }
-
-    // Draw time markers
+fn draw_time_markers(
+    ctx: &CanvasRenderingContext2d,
+    r: &RenderParams,
+    visible_time: f64,
+    scroll_offset: f64,
+) {
     crate::canvas::time_markers::draw_time_markers(
         ctx,
         scroll_offset,
@@ -991,7 +1191,10 @@ fn render_frame(
         false, // don't show clock time
         1.0,   // time_scale = 1.0 (normal)
     );
+}
 
+/// The frequency markers and the annotations.
+fn draw_marks(ctx: &CanvasRenderingContext2d, r: &RenderParams, zoom: f64, scroll_offset: f64) {
     // Draw frequency markers
     use crate::canvas::overlays::{FreqMarkerState, FreqShiftMode};
     let ms = FreqMarkerState {

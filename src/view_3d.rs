@@ -151,7 +151,7 @@ extern "C" {
     type View;
 
     #[wasm_bindgen(js_namespace = ["window", "oversampleSpectrogram3d"], js_name = create, catch)]
-    fn create(canvas: &HtmlCanvasElement) -> Result<Option<View>, JsValue>;
+    fn create(canvas: &HtmlCanvasElement, fixed_scale: f64) -> Result<Option<View>, JsValue>;
     #[wasm_bindgen(method)]
     fn draw(
         this: &View,
@@ -162,6 +162,8 @@ extern "C" {
     );
     #[wasm_bindgen(method)]
     fn playhead(this: &View, x: f64);
+    #[wasm_bindgen(method)]
+    fn repaint(this: &View, x: f64);
     #[wasm_bindgen(method)]
     fn pick(this: &View, x: f64, y: f64) -> Option<Vec<f64>>;
     #[wasm_bindgen(method)]
@@ -229,6 +231,18 @@ impl Drop for FlatLabelsFrame {
 /// on the page.
 pub fn flat_labels(floor: Floor, width: u32, height: u32) -> Option<FlatLabelsFrame> {
     let canvas = LABELS.with(|l| l.borrow().clone())?;
+    flat_labels_on(&canvas, floor, width, height)
+}
+
+/// [`flat_labels`] on a given canvas. Keep the result only while drawing,
+/// with no `await`: there is one set of labels at a time, and the main view
+/// starts its own at each draw.
+fn flat_labels_on(
+    canvas: &HtmlCanvasElement,
+    floor: Floor,
+    width: u32,
+    height: u32,
+) -> Option<FlatLabelsFrame> {
     let ctx = canvas
         .get_context("2d")
         .ok()??
@@ -334,21 +348,49 @@ pub struct Frame {
     pub mobile: bool,
 }
 
+/// How far the picture has scrolled, moved to a whole pixel. A 3D picture is
+/// drawn at such a scroll, so that each point of the surface keeps its
+/// height while the picture scrolls (see `level` in the vertex shader).
+pub fn whole_px_scroll(scroll: f64, px_per_sec: f64) -> f64 {
+    if px_per_sec > 0.0 {
+        (scroll * px_per_sec).round() / px_per_sec
+    } else {
+        scroll
+    }
+}
+
 /// Draws the surface from [`level_context`]'s canvas, with `marks` (the
 /// source layers and the overlays, on a clear background) laid over it.
 pub fn draw(marks: &HtmlCanvasElement, frame: &Frame) {
+    VIEW.with(|v| {
+        let v = v.borrow();
+        let Some(view) = v.as_ref() else { return };
+        LEVEL.with(|l| {
+            if let Some((level, _)) = l.borrow().as_ref() {
+                draw_on(view, level, marks, frame);
+            }
+        });
+    });
+}
+
+fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, frame: &Frame) {
     let floor = &frame.floor;
     let max_points = if frame.mobile {
         MAX_POINTS_MOBILE
     } else {
         MAX_POINTS
     };
-    let cell = (floor.width * floor.height / max_points).sqrt().max(2.0);
+    // Whole pixels, as are the start and the phase: see `whole_px_scroll`.
+    let cell = (floor.width * floor.height / max_points)
+        .sqrt()
+        .round()
+        .max(2.0);
     // One column more than fills the width, because the grid is moved left
     // by up to one cell. One row more for the cut face at the front.
     let nx = (floor.width / cell).ceil() + 2.0;
     let ny = (floor.height / cell).ceil() + 2.0;
-    let phase = (-frame.start_px / cell).rem_euclid(1.0);
+    let start_px = frame.start_px.round();
+    let phase = (-start_px).rem_euclid(cell);
 
     let (colormap, band) = match frame.colormap {
         ColormapMode::Uniform(c) => (c, (-1.0, 2.0)),
@@ -367,37 +409,122 @@ pub fn draw(marks: &HtmlCanvasElement, frame: &Frame) {
             )
         }
     };
-    VIEW.with(|v| {
-        let v = v.borrow();
-        let Some(view) = v.as_ref() else { return };
-        LEVEL.with(|l| {
-            if let Some((level, _)) = l.borrow().as_ref() {
-                view.draw(
-                    level,
-                    marks,
-                    &colours(colormap),
-                    &[
-                        floor.width,
-                        floor.height,
-                        floor.cos,
-                        floor.sin,
-                        floor.distance,
-                        floor.depth,
-                        floor.height * frame.height_pct / 100.0,
-                        nx,
-                        ny,
-                        cell,
-                        phase,
-                        band.0,
-                        band.1,
-                        frame.start_px,
-                        frame.end_px,
-                        f64::from(u8::from(frame.dimmed)),
-                    ],
-                );
-            }
-        });
-    });
+    view.draw(
+        level,
+        marks,
+        &colours(colormap),
+        &[
+            floor.width,
+            floor.height,
+            floor.cos,
+            floor.sin,
+            floor.distance,
+            floor.depth,
+            floor.height * frame.height_pct / 100.0,
+            nx,
+            ny,
+            cell,
+            phase,
+            band.0,
+            band.1,
+            start_px,
+            frame.end_px,
+            f64::from(u8::from(frame.dimmed)),
+        ],
+    );
+}
+
+/// A 3D picture of its own, for a video export: the surface, the grey
+/// spectrogram its heights come from, the marks laid over it and the labels
+/// in front. All are `width` by `height` px. The main view's picture is not
+/// touched.
+pub struct ExportSurface {
+    view: View,
+    surface: HtmlCanvasElement,
+    level: (HtmlCanvasElement, CanvasRenderingContext2d),
+    marks: (HtmlCanvasElement, CanvasRenderingContext2d),
+    labels: HtmlCanvasElement,
+    width: u32,
+    height: u32,
+}
+
+impl ExportSurface {
+    /// `None` where WebGL 2 is unavailable.
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        let document = web_sys::window()?.document()?;
+        let canvas = || -> Option<HtmlCanvasElement> {
+            let c = document
+                .create_element("canvas")
+                .ok()?
+                .dyn_into::<HtmlCanvasElement>()
+                .ok()?;
+            c.set_width(width);
+            c.set_height(height);
+            Some(c)
+        };
+        let with_ctx = || -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+            let c = canvas()?;
+            let ctx = c
+                .get_context("2d")
+                .ok()??
+                .dyn_into::<CanvasRenderingContext2d>()
+                .ok()?;
+            Some((c, ctx))
+        };
+        let surface = canvas()?;
+        let view = create(&surface, 1.0).ok()??;
+        Some(Self {
+            view,
+            surface,
+            level: with_ctx()?,
+            marks: with_ctx()?,
+            labels: canvas()?,
+            width,
+            height,
+        })
+    }
+
+    /// Where the spectrogram is drawn, in grey.
+    pub fn level_ctx(&self) -> &CanvasRenderingContext2d {
+        &self.level.1
+    }
+
+    /// Where the marks are drawn. Clear it before each frame's marks.
+    pub fn marks_ctx(&self) -> &CanvasRenderingContext2d {
+        &self.marks.1
+    }
+
+    /// Starts a frame's labels: see [`flat_labels_on`].
+    pub fn labels(&self, floor: Floor) -> Option<FlatLabelsFrame> {
+        flat_labels_on(&self.labels, floor, self.width, self.height)
+    }
+
+    /// Draws the surface from the level and marks canvases, with the
+    /// playhead at `playhead_x` px (below -1e5 for none).
+    pub fn draw(&self, frame: &Frame, playhead_x: f64) {
+        // `draw_on` paints at once, with this playhead.
+        self.view.playhead(playhead_x);
+        draw_on(&self.view, &self.level.0, &self.marks.0, frame);
+    }
+
+    /// Draws the last surface again with the playhead moved.
+    pub fn move_playhead(&self, playhead_x: f64) {
+        self.view.repaint(playhead_x);
+    }
+
+    /// Copies the picture to `ctx`. Call it straight after [`Self::draw`]
+    /// or [`Self::move_playhead`], with no `await` between: the browser
+    /// clears a WebGL canvas once it has been shown.
+    pub fn copy_to(&self, ctx: &CanvasRenderingContext2d) {
+        let _ = ctx.draw_image_with_html_canvas_element(&self.surface, 0.0, 0.0);
+        let _ = ctx.draw_image_with_html_canvas_element(&self.labels, 0.0, 0.0);
+    }
+}
+
+impl Drop for ExportSurface {
+    fn drop(&mut self) {
+        self.view.dispose();
+    }
 }
 
 fn colours(colormap: Colormap) -> js_sys::Uint8Array {
@@ -468,7 +595,7 @@ pub fn View3dCanvas(redraw: RwSignal<u32>) -> impl IntoView {
         let Some(canvas) = canvas_ref.get() else {
             return;
         };
-        match create(&canvas) {
+        match create(&canvas, 0.0) {
             Ok(Some(view)) => {
                 VIEW.with(|v| *v.borrow_mut() = Some(view));
                 LABELS.with(|l| *l.borrow_mut() = labels_ref.get_untracked().map(|c| c.into()));

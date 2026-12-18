@@ -11,7 +11,7 @@ use crate::audio::export;
 use crate::audio::video_export;
 use crate::audio::webcodecs_bindings as wc;
 use crate::state::{
-    AppState, AudioCodecOption, ExportFormat, RightSidebarTab, VideoAnnotations, VideoCodec,
+    AppState, AudioCodecOption, ExportFormat, RightSidebarTab, VideoAnnotations, VideoCodec, VideoFps,
     VideoFreqRange, VideoResolution, VideoViewMode, WavExportDepth,
 };
 
@@ -289,6 +289,18 @@ pub fn ExportPanel() -> impl IntoView {
                                         </option>
                                     </select>
                                 </div>
+                                <div class="setting-row">
+                                    <label class="export-radio">
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=move || video_export::in_3d(state)
+                                            on:change=move |ev| {
+                                                state.export.video_3d().set(Some(event_target_checked(&ev)));
+                                            }
+                                        />
+                                        " 3D"
+                                    </label>
+                                </div>
                                 {move || {
                                     let (total, tags) = annotation_counts();
                                     let chosen = state.export.video_annotations().get();
@@ -431,6 +443,26 @@ pub fn ExportPanel() -> impl IntoView {
                                         </option>
                                         <option value="canvas" selected=move || state.export.video_resolution().get() == VideoResolution::MatchCanvas>
                                             "Match canvas"
+                                        </option>
+                                    </select>
+                                </div>
+                                <div class="setting-row" style="gap: 4px; align-items: center;">
+                                    <span class="export-option-label">"Frame rate:"</span>
+                                    <select
+                                        class="sidebar-select"
+                                        on:change=move |ev| {
+                                            let fps = match event_target_value(&ev).as_str() {
+                                                "60" => VideoFps::Fps60,
+                                                _ => VideoFps::Fps30,
+                                            };
+                                            state.export.video_fps().set(fps);
+                                        }
+                                    >
+                                        <option value="30" selected=move || state.export.video_fps().get() == VideoFps::Fps30>
+                                            "30 fps"
+                                        </option>
+                                        <option value="60" selected=move || state.export.video_fps().get() == VideoFps::Fps60>
+                                            "60 fps"
                                         </option>
                                     </select>
                                 </div>

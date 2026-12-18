@@ -26,7 +26,8 @@ uniform float uDepth;    // length of the surface from front to back, px
 uniform float uHeight;   // height of the loudest sound, px
 uniform ivec2 uGrid;     // points across, points front to back
 uniform float uCell;     // px between points on the flat picture
-uniform float uPhase;    // how far the grid's columns are moved left, in cells
+uniform float uPhase;    // how far the grid's columns are moved left, px
+uniform float uTap;      // px between the pixels read for one point
 out vec2 vFlat;
 out vec3 vNormal;
 out float vCut;          // 1 at the bottom of the cut face, 0 on the surface
@@ -34,14 +35,19 @@ out float vCut;          // 1 at the bottom of the cut face, 0 on the surface
 // Height of a point, 0 to 1. It comes from the loudness around the point:
 // halfway between the loudest pixel and the mean of one cell. The mean alone
 // flattens short calls, the maximum alone makes noise spiky.
+//
+// Across, every point and every pixel read is on a whole pixel (uCell, uPhase
+// and uTap are whole numbers, and the picture scrolls by whole pixels). So a
+// point reads the same pixels of the recording wherever it is on the screen,
+// and its height stays the same while the picture scrolls.
 float level(vec2 p) {
     ivec2 last = ivec2(uSize) - 1;
     float top = 0.0;
     float sum = 0.0;
     for (int j = -1; j <= 1; j++) {
         for (int i = -1; i <= 1; i++) {
-            vec2 q = p + vec2(i, j) * uCell * 0.4;
-            ivec2 t = clamp(ivec2(q.x, uSize.y - q.y), ivec2(0), last);
+            vec2 q = p + vec2(i, j) * uTap;
+            ivec2 t = clamp(ivec2(floor(q.x + 0.5), uSize.y - q.y), ivec2(0), last);
             float v = texelFetch(uLevel, t, 0).r;
             top = max(top, v);
             sum += v;
@@ -60,7 +66,7 @@ void main() {
     // the surface moves as one piece. Row 0 repeats the front edge at height
     // 0: the cut face under the front edge.
     vec2 p = vec2(
-        (float(col) - uPhase) * uCell,
+        float(col) * uCell - uPhase,
         float(max(row - 1, 0)) / float(uGrid.y - 2) * uSize.y);
     p.x = clamp(p.x, 0.0, uSize.x);
     float h = row == 0 ? 0.0 : level(p) * uHeight;
@@ -156,7 +162,9 @@ void main() {
         return { program: program, at: at };
     }
 
-    function create(canvas) {
+    // fixedScale: canvas pixels for each px of the flat picture. Left out, it
+    // follows the screen (2 at most). A video export gives 1.
+    function create(canvas, fixedScale) {
         var gl = canvas.getContext('webgl2', { alpha: false, antialias: true });
         if (!gl) return null;
 
@@ -252,6 +260,7 @@ void main() {
             gl.uniform2i(at.uGrid, s.nx, s.ny);
             gl.uniform1f(at.uCell, s.cell);
             gl.uniform1f(at.uPhase, s.phase);
+            gl.uniform1f(at.uTap, Math.max(1, Math.round(s.cell * 0.4)));
             gl.uniform2f(at.uBand, s.bandLo, s.bandHi);
             gl.uniform2f(at.uData, s.start, s.end);
             gl.uniform1f(at.uPlayhead, playhead);
@@ -264,7 +273,7 @@ void main() {
             if (frame) cancelAnimationFrame(frame);
             frame = 0;
             if (disposed || !last || gl.isContextLost()) return;
-            var scale = Math.min(window.devicePixelRatio || 1, 2);
+            var scale = fixedScale || Math.min(window.devicePixelRatio || 1, 2);
             var w = Math.round(last.view.width * scale);
             var h = Math.round(last.view.height * scale);
             if (canvas.width !== w || canvas.height !== h) {
@@ -316,6 +325,12 @@ void main() {
                 if (x === playhead) return;
                 playhead = x;
                 if (!frame) frame = requestAnimationFrame(paint);
+            },
+            // Moves the playhead and draws now, not at the next animation
+            // frame: a video export copies the canvas straight after.
+            repaint: function (x) {
+                playhead = x;
+                paint();
             },
             // The flat position [x, y up from the bottom], each 0 to 1, of the
             // point of the surface seen at x, y (CSS px from the top left).
