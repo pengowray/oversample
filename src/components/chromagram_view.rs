@@ -474,7 +474,8 @@ pub fn ChromagramView() -> impl IntoView {
             </div>
             <div class="view-bottom-row">
                 <TimeGutter/>
-                <div class="view-bottom-corner"></div>
+                // The chromagram's rows are pitch classes: time zoom only.
+                <crate::components::zoom_corner::ZoomCorner khz=false/>
             </div>
         </div>
     }

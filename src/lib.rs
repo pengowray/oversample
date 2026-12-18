@@ -64,6 +64,7 @@ pub mod timeline;
 pub mod types;
 pub mod unknown_fields;
 pub mod view_3d;
+pub mod view_zoom;
 pub mod viewport;
 pub mod voice;
 pub mod web_util;

@@ -13,8 +13,9 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, PlayingItem, Selection};
 use leptos::prelude::*;
 
-/// Width of the "..." and play buttons, in CSS pixels (`button.canvas-overflow-btn`,
-/// `button.canvas-item-play`).
+/// Width of the "...", play and Zoom buttons, in CSS pixels
+/// (`button.canvas-overflow-btn`, `button.canvas-item-play`,
+/// `button.canvas-item-zoom`).
 pub(crate) const BTN_SIZE: f64 = 22.0;
 /// Space between the "..." and play buttons (`.canvas-overflow-anchor` gap).
 pub(crate) const BTN_GAP: f64 = 4.0;
@@ -143,6 +144,27 @@ pub(crate) fn ItemPlayButton(
                 view! { <Icon kind=Icon::Play /> }
             }}
             {label.map(|l| view! { <span class="canvas-item-play-label">{l}</span> })}
+        </button>
+    }
+}
+
+/// The Zoom button after the play button: fits the view to `range`, its
+/// time span across the view's width and its frequency band (when it has
+/// one) up the view's height.
+#[component]
+pub(crate) fn ItemZoomButton(range: Selection, title: &'static str) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    view! {
+        <button
+            class="canvas-item-zoom"
+            title=title
+            aria-label=title
+            on:click=move |ev: web_sys::MouseEvent| {
+                ev.stop_propagation();
+                crate::view_zoom::zoom_to_selection(state, range);
+            }
+        >
+            <Icon kind=Icon::ZoomIn />
         </button>
     }
 }

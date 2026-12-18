@@ -81,3 +81,4 @@ pub mod webusb_mic_section;
 pub mod xc_browser;
 pub mod xform_button;
 pub mod zc_chart;
+pub mod zoom_corner;

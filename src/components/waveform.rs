@@ -1538,7 +1538,8 @@ pub fn Waveform() -> impl IntoView {
             </div>
             </div>
             <div class="view-bottom-row">
-                <div class="view-bottom-corner"></div>
+                // The waveform has no frequency scale: time zoom only.
+                <crate::components::zoom_corner::ZoomCorner khz=false/>
                 <TimeGutter/>
             </div>
         </div>

@@ -2174,6 +2174,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
             <crate::components::species_panel::SpeciesFloat model=sketch/>
             <crate::components::timeline_rows::TimelineRowLabels/>
+            <crate::components::zoom_corner::FullRangeButton/>
             <Playhead/>
             </div>
             </div>
@@ -2182,7 +2183,7 @@ pub fn Spectrogram() -> impl IntoView {
             // its height from the chart row above, so the time axis stays put.
             <crate::components::pitch_strip::PitchStrip/>
             <div class="view-bottom-row">
-                <div class="view-bottom-corner"></div>
+                <crate::components::zoom_corner::ZoomCorner/>
                 <TimeGutter/>
             </div>
         </div>

@@ -3652,6 +3652,89 @@ a.open-link-btn {
     border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+/* The zoom corner (src/components/zoom_corner.rs): the square under the kHz
+   strip. Its left half zooms kHz and its right half zooms time, by drag or
+   mouse wheel; a click opens a slider. Quiet until hovered, as the corner
+   was an empty square before. The arrows are #6a6a6a on #0a0a0a, 3.6:1,
+   above the 3:1 that a control needs. */
+.zoom-corner {
+    display: flex;
+    flex-direction: row;
+}
+.zoom-half,
+.zoom-half-empty {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+}
+.zoom-half-khz {
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+.zoom-half-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    margin: 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+    color: #6a6a6a;
+    font-size: 14px;
+    cursor: ns-resize;
+    touch-action: none;
+}
+.zoom-half-time .zoom-half-btn {
+    cursor: ew-resize;
+}
+.zoom-half-btn:hover,
+.zoom-half-btn:focus-visible,
+.zoom-half-btn.open {
+    color: #ddd;
+    background: #1e1e1e;
+}
+.app.mobile .zoom-half-btn {
+    font-size: 18px;
+}
+
+/* The zoom corner's sliders. The kHz slider stands upright: up zooms in, as
+   a drag up on the corner does. */
+.layer-panel.zoom-popup {
+    min-width: 0;
+}
+.zoom-popup-freq {
+    display: flex;
+    gap: 6px;
+    align-items: stretch;
+    padding: 0 4px 2px 8px;
+}
+.zoom-slider-vertical {
+    writing-mode: vertical-lr;
+    direction: rtl;
+    width: 24px;
+    height: 150px;
+    margin: 0;
+}
+.zoom-popup-side {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+}
+.zoom-popup-value {
+    font-size: 12px;
+    color: #ccc;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    padding: 2px 10px;
+}
+.zoom-popup-time input[type="range"] {
+    width: 220px;
+    flex: 1 1 auto;
+}
+
 /* Rows above the spectrogram (score_strips.rs): one 18 px row per picked
    species or component, over the spectrogram's own columns. The corner
    spacer is a .view-bottom-corner, so it keeps the band gutter's width on
@@ -11220,7 +11303,9 @@ body.viewport-zoomed .bottom-toolbar-drag-handle {
 }
 
 button.canvas-overflow-btn,
-button.canvas-item-play {
+button.canvas-item-play,
+button.canvas-item-zoom,
+button.full-range-btn {
     width: 22px;
     height: 22px;
     background: rgba(30, 30, 30, 0.85);
@@ -11238,10 +11323,29 @@ button.canvas-item-play {
 }
 
 button.canvas-overflow-btn:hover,
-button.canvas-item-play:hover:not(.disabled) {
+button.canvas-item-play:hover:not(.disabled),
+button.canvas-item-zoom:hover,
+button.full-range-btn:hover {
     color: #ddd;
     background: rgba(50, 50, 50, 0.9);
     border-color: rgba(255, 255, 255, 0.3);
+}
+
+/* "Full range" over the top-left of the spectrogram while its kHz scale is
+   zoomed in (zoom_corner.rs). Styled as the selection's buttons, which also
+   float over the picture; under their z-index 25, so a selection's buttons
+   near the corner stay on top. */
+button.full-range-btn {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 22;
+    width: auto;
+    padding: 0 8px;
+    font-family: inherit;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.75);
+    white-space: nowrap;
 }
 
 /* Off while listening live (item_play.rs); the tooltip says why. */

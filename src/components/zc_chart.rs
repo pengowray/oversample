@@ -1488,11 +1488,12 @@ pub fn ZcDotChart() -> impl IntoView {
                 />
                 {empty_view}
                 <crate::components::timeline_rows::TimelineRowLabels/>
+                <crate::components::zoom_corner::FullRangeButton/>
                 <Playhead/>
             </div>
             </div>
             <div class="view-bottom-row">
-                <div class="view-bottom-corner"></div>
+                <crate::components::zoom_corner::ZoomCorner/>
                 <TimeGutter/>
             </div>
         </div>

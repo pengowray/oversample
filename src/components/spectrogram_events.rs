@@ -2081,12 +2081,15 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
             0.5
         };
 
-        let factor = if ev.delta_y() > 0.0 { 1.15 } else { 1.0 / 1.15 };
-        let new_range = (range * factor).clamp(500.0, file_max_freq);
-        let anchor_freq = cur_min + anchor_frac * range;
-        let new_min = (anchor_freq - anchor_frac * new_range).max(0.0);
-        let new_max = (new_min + new_range).min(file_max_freq);
-        let new_min = (new_max - new_range).max(0.0);
+        let step = crate::view_zoom::FREQ_WHEEL_STEP;
+        let factor = if ev.delta_y() > 0.0 { step } else { 1.0 / step };
+        let (new_min, new_max) = crate::view_zoom::zoomed_freq_range(
+            cur_min,
+            cur_max,
+            anchor_frac,
+            range * factor,
+            file_max_freq,
+        );
 
         state.view.min_display_freq().set(Some(new_min));
         state.view.max_display_freq().set(Some(new_max));
@@ -2098,14 +2101,11 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
         // Live: if we were already following the live edge, stay butted against
         // it as we zoom (clamped inside the retained buffer) instead of drifting
         // off the right or showing empty space.
-        let following = state.mic.scroll_user_pan_until().get_untracked() <= js_sys::Date::now();
-        if wf_active && following {
+        if wf_active && crate::view_zoom::live_following(state) {
             let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
             let time_res = crate::canvas::live_waterfall::time_resolution();
-            let now = crate::canvas::live_waterfall::total_time();
-            let oldest = crate::canvas::live_waterfall::oldest_time();
             let visible_time = viewport::visible_time(canvas_w, new_zoom, time_res);
-            let edge = (now - visible_time).max(oldest).max(0.0);
+            let edge = crate::view_zoom::live_edge_scroll(visible_time);
             state.mic.recording_target_scroll().set(edge);
             state.view.scroll_offset().set(edge);
         }

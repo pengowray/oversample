@@ -8,8 +8,8 @@ use crate::components::file_sidebar::export_section::open_export_panel;
 use crate::components::file_sidebar::settings_panel::{delete_annotation, toggle_annotation_lock};
 use crate::components::icons::Icon;
 use crate::components::item_play::{
-    play_button_width, selected_annotations_play, ItemPlayButton, PlaySettingRow, BTN_GAP,
-    BTN_SIZE,
+    play_button_width, selected_annotations_play, ItemPlayButton, ItemZoomButton, PlaySettingRow,
+    BTN_GAP, BTN_SIZE,
 };
 use crate::components::off_button::OffButton;
 use crate::components::surface_3d::open_surface_3d;
@@ -397,7 +397,8 @@ const MENU_FLIP_UP_DISTANCE: f64 = 360.0;
 /// corner is near its right edge.
 fn overflow_anchor(x: f64, y: f64, canvas_w: f64, play_w: f64) -> (String, &'static str) {
     let chart = chart_canvas_box();
-    let buttons_w = BTN_SIZE + BTN_GAP + play_w;
+    // "...", play and Zoom.
+    let buttons_w = BTN_SIZE + BTN_GAP + play_w + BTN_GAP + BTN_SIZE;
     let left = (x + BTN_MARGIN)
         .min((canvas_w - buttons_w - BTN_MARGIN).max(0.0))
         .max(0.0);
@@ -647,6 +648,7 @@ fn SelectionOverflowMenu() -> impl IntoView {
                     </button>
                     {move || play_range.get().map(|range| view! {
                         <ItemPlayButton range=range annotation=None setting=None />
+                        <ItemZoomButton range=range title="Zoom to the selection" />
                     })}
 
                     {move || is_open.get().then(|| {
@@ -1005,8 +1007,16 @@ fn AnnotationOverflowMenu() -> impl IntoView {
                     >
                         "\u{22EF}"
                     </button>
-                    {move || play_target.get().map(|(range, id, setting)| view! {
-                        <ItemPlayButton range=range annotation=Some(id) setting=setting />
+                    {move || play_target.get().map(|(range, id, setting)| {
+                        let zoom_title = if state.annotations.selected_ids().with(|ids| ids.len() > 1) {
+                            "Zoom to the selected annotations"
+                        } else {
+                            "Zoom to the annotation"
+                        };
+                        view! {
+                            <ItemPlayButton range=range annotation=Some(id) setting=setting />
+                            <ItemZoomButton range=range title=zoom_title />
+                        }
                     })}
 
                     {move || is_open.get().then(|| {

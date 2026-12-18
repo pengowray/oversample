@@ -35,7 +35,7 @@ const DBLTAP_WINDOW_MS: f64 = 400.0;
 /// File Nyquist (Hz) — ceiling for display-freq clamping. Mirrors
 /// `spectrogram_events::file_nyquist` but duplicated here to keep the
 /// gutter self-contained.
-fn gutter_nyquist(state: AppState) -> f64 {
+pub(crate) fn gutter_nyquist(state: AppState) -> f64 {
     if state.live_view_shown() {
         crate::canvas::live_waterfall::max_freq()
     } else {
@@ -53,6 +53,34 @@ fn gutter_nyquist(state: AppState) -> f64 {
             .map(|f| f.spectrogram.max_freq)
             .unwrap_or(96_000.0)
     }
+}
+
+/// The top of the recording's whole frequency range as the kHz strip shows
+/// it (Nyquist, or the resampled Nyquist under XForm's Resam), tracked. 0
+/// with no file.
+pub(crate) fn strip_whole_top(state: AppState) -> f64 {
+    let files = state.library.files().get();
+    // On a timeline the strip covers the range of the file with the
+    // highest sample rate, as the spectrogram does.
+    let idx = state
+        .timeline
+        .active()
+        .with(|t| {
+            t.as_ref()
+                .and_then(|tl| tl.primary_segment().map(|s| s.file_index))
+        })
+        .or_else(|| state.library.current_index().get());
+    let decim = state.display.decimate_effective().get();
+    idx.and_then(|i| files.get(i))
+        .map(|f| {
+            let rate = f.audio.sample_rate;
+            if decim > 0 && decim < rate {
+                crate::dsp::filters::decimated_rate(rate, decim) as f64 / 2.0
+            } else {
+                rate as f64 / 2.0
+            }
+        })
+        .unwrap_or(0.0)
 }
 
 /// Hover text for the two drag strips. The HFR tutorial calls them the
@@ -147,32 +175,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
     let canvas_size_tick: RwSignal<u32> = RwSignal::new(0);
 
     // The recording's whole range, 0..Nyquist.
-    let whole_range = move || -> (f64, f64) {
-        let files = state.library.files().get();
-        // On a timeline the strip covers the range of the file with the
-        // highest sample rate, as the spectrogram does.
-        let idx = state
-            .timeline
-            .active()
-            .with(|t| {
-                t.as_ref()
-                    .and_then(|tl| tl.primary_segment().map(|s| s.file_index))
-            })
-            .or_else(|| state.library.current_index().get());
-        let decim = state.display.decimate_effective().get();
-        let nyquist = idx
-            .and_then(|i| files.get(i))
-            .map(|f| {
-                let rate = f.audio.sample_rate;
-                if decim > 0 && decim < rate {
-                    crate::dsp::filters::decimated_rate(rate, decim) as f64 / 2.0
-                } else {
-                    rate as f64 / 2.0
-                }
-            })
-            .unwrap_or(0.0);
-        (0.0, nyquist)
-    };
+    let whole_range = move || -> (f64, f64) { (0.0, strip_whole_top(state)) };
 
     // The strip's numbers give the picture's scale: when the view is zoomed
     // in frequency they give the zoomed range, at the picture's own heights,
@@ -687,20 +690,16 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         if ev.shift_key() || ev.ctrl_key() || ev.meta_key() {
             // Zoom around pointer y. delta_y > 0 (wheel down) → zoom out.
             let local_y = ev.client_y() as f64 - rect.top();
-            let anchor_frac = (local_y / h).clamp(0.0, 1.0);
-            let anchor_freq = cur_max - anchor_frac * range;
-            let factor = if ev.delta_y() > 0.0 { 1.15 } else { 1.0 / 1.15 };
-            let new_range = (range * factor).clamp(500.0_f64.min(nyquist), nyquist);
-            let mut new_max = anchor_freq + anchor_frac * new_range;
-            let mut new_min = new_max - new_range;
-            if new_min < 0.0 {
-                new_min = 0.0;
-                new_max = new_range.min(nyquist);
-            }
-            if new_max > nyquist {
-                new_max = nyquist;
-                new_min = (new_max - new_range).max(0.0);
-            }
+            let from_bottom = 1.0 - (local_y / h).clamp(0.0, 1.0);
+            let step = crate::view_zoom::FREQ_WHEEL_STEP;
+            let factor = if ev.delta_y() > 0.0 { step } else { 1.0 / step };
+            let (new_min, new_max) = crate::view_zoom::zoomed_freq_range(
+                cur_min,
+                cur_min + range,
+                from_bottom,
+                range * factor,
+                nyquist,
+            );
             state.view.min_display_freq().set(Some(new_min));
             state.view.max_display_freq().set(Some(new_max));
         } else {

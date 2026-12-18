@@ -74,6 +74,12 @@ pub enum Icon {
     /// Three stacked sheets (the Overlays menu: marks drawn over the
     /// spectrogram).
     Layers,
+    /// Line with an arrowhead at each end, up and down (the kHz zoom).
+    ArrowsVertical,
+    /// Line with an arrowhead at each end, left and right (the time zoom).
+    ArrowsHorizontal,
+    /// Magnifying glass with a plus (zoom in on something).
+    ZoomIn,
 }
 
 const STAR: &str =
@@ -157,6 +163,15 @@ impl Icon {
                 r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
             }
             Icon::Window => r#"<rect x="3" y="6" width="18" height="12" rx="2"/>"#,
+            Icon::ArrowsVertical => {
+                r#"<path d="M12 3v18"/><path d="M8 7l4-4 4 4"/><path d="M8 17l4 4 4-4"/>"#
+            }
+            Icon::ArrowsHorizontal => {
+                r#"<path d="M3 12h18"/><path d="M7 8l-4 4 4 4"/><path d="M17 8l4 4-4 4"/>"#
+            }
+            Icon::ZoomIn => {
+                r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/><path d="M11 8v6"/><path d="M8 11h6"/>"#
+            }
             Icon::ChevronRight => r#"<path d="M9 6l6 6-6 6"/>"#,
             Icon::Document => {
                 r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h6"/>"#

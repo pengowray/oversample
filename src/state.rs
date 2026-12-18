@@ -1402,6 +1402,10 @@ pub enum LayerPanel {
     Mic,
     /// How the files of the open timeline are placed (Transport bar).
     TimelineFiles,
+    /// The kHz zoom slider, from the zoom corner under the kHz strip.
+    ZoomFreq,
+    /// The time zoom slider, from the zoom corner under the kHz strip.
+    ZoomTime,
 }
 
 impl LayerPanel {
@@ -1430,7 +1434,7 @@ impl LayerPanel {
             | LayerPanel::TimelineFiles
             | LayerPanel::Mic => Bar::Transport,
             // FreqRange floats over the canvas — not anchored to a bar.
-            LayerPanel::FreqRange => Bar::Floating,
+            LayerPanel::FreqRange | LayerPanel::ZoomFreq | LayerPanel::ZoomTime => Bar::Floating,
         }
     }
 }
