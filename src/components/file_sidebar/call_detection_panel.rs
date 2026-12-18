@@ -491,9 +491,6 @@ fn InbuiltDetection() -> impl IntoView {
         if list_filter.get() == ListFilter::BatCalls {
             f.push("Listed: bat calls".to_string());
         }
-        if !state.boxes_on() {
-            f.push("Results hidden".to_string());
-        }
         f
     };
 
@@ -958,7 +955,7 @@ fn InbuiltDetection() -> impl IntoView {
                 None => view! { <div class="cd-no-file">"No file selected"</div> }.into_any(),
                 Some(_) => view! {
                     <div class="cd-action-row">
-                        <div class="cd-action">{in_force_line(settings_open, facts)}</div>
+                        <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>
                         {settings_button(settings_open)}
                     </div>
                 }

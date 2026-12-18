@@ -132,12 +132,12 @@ test("the settings open beside Analyse, inside the sidebar", async ({ page }) =>
     };
   });
   expect(fits).toEqual({ inside: true, onTop: true });
-  // With results, turning the boxes off shows in the line of settings in force.
+  // With results, turning the results off puts a note under the settings in force.
   await seed(page);
   await settings.getByRole("switch", { name: /^Call detection results/ }).check();
-  await expect(page.locator(".cd-in-force")).not.toContainText("Results hidden");
+  await expect(page.locator(".cd-hidden-note")).toHaveCount(0);
   await settings.getByRole("switch", { name: /^Call detection results/ }).uncheck();
-  await expect(page.locator(".cd-in-force")).toContainText("Results hidden");
+  await expect(page.locator(".cd-hidden-note")).toContainText("Results hidden");
   await page.locator(".cd-in-force").click();
   await expect(settings).toBeHidden();
 });
@@ -152,19 +152,27 @@ test("the rows above the spectrogram follow the Call detection results switch, a
   const sw = page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ });
   await sw.uncheck();
   await expect(strips).toBeHidden();
-  await expect(page.locator(".cd-in-force")).toContainText("Results hidden");
-  // The pins are off, and say why.
+  const note = page.locator(".cd-hidden-note");
+  await expect(note).toContainText("Results hidden");
+  // The pins and the search box are off, and say why.
   await page.locator(".cd-in-force").click();
+  const search = page.locator(".strip-search-input");
+  await expect(search).toHaveAttribute("aria-disabled", "true");
+  await expect(search).toHaveAttribute("title", '"Call detection results" is off.');
+  await search.click({ force: true });
+  await page.keyboard.type("engine");
+  await expect(search).toHaveValue("");
   const pin = page.locator(".cd-list tr", { hasText: "Common Blackbird" }).locator(".cd-pin");
   await expect(pin).toHaveAttribute("aria-disabled", "true");
-  await expect(pin).toHaveAttribute("title", /"Call detection results" is off\. Turn it on in this tab's settings\./);
+  await expect(pin).toHaveAttribute("title", /"Call detection results" is off\.$/);
   await pin.click({ force: true });
   await expect(pin).toHaveAttribute("aria-pressed", "true");
-  await page.locator(".cd-gear").click();
-  await sw.check();
+  // Show, beside the note, turns the results on again.
+  await note.getByRole("button", { name: "Show" }).click();
+  await expect(note).toHaveCount(0);
   await expect(strips).toBeVisible();
   await expect(pin).not.toHaveAttribute("aria-disabled", "true");
-  await page.locator(".cd-in-force").click();
+  await expect(search).not.toHaveAttribute("aria-disabled", "true");
   // None: no rows, no list of results, and no row in the Overlays menu.
   await pickMethod(page, "None");
   await expect(strips).toBeHidden();

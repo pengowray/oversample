@@ -606,9 +606,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             ));
         }
         f.push(format!("Min confidence {:.2}", min_conf()));
-        if !state.boxes_on() {
-            f.push("Results hidden".to_string());
-        }
         if let Some(p) = place_fact(state, method, current_file.get()) {
             f.push(p);
         }
@@ -752,7 +749,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 {settings_button(settings_open)}
             </div>
             {action_notes}
-            {move || current_file.get().is_some().then(|| in_force_line(settings_open, facts))}
+            {move || current_file.get().is_some().then(|| in_force_line(state, settings_open, facts))}
             {settings}
             {live}
             {in_recording}

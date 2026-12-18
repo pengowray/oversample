@@ -241,6 +241,14 @@ pub(super) fn strip_search(
                         <input
                             type="text"
                             class="strip-search-input"
+                            // Off with the pins: the rows it adds are hidden.
+                            class:disabled=move || crate::off::pin(state).is_some()
+                            aria-disabled=move || crate::off::aria(crate::off::pin(state))
+                            prop:readOnly=move || crate::off::pin(state).is_some()
+                            title=move || crate::off::title(state, "", crate::off::pin(state))
+                            on:click=move |ev: web_sys::MouseEvent| {
+                                crate::off::refused(state, &ev, || crate::off::pin(state));
+                            }
                             placeholder=placeholder
                             aria-label="Add a row above the spectrogram"
                             role="combobox"

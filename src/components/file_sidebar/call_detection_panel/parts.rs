@@ -28,8 +28,11 @@ pub(super) fn settings_button(open: RwSignal<bool>) -> impl IntoView {
 
 /// The line listing the settings in force: facts separated by middle dots,
 /// each kept on one line so the line wraps between facts. A press on it
-/// opens or closes the settings, like the gear.
+/// opens or closes the settings, like the gear. Under it, while the "Call
+/// detection results" overlay is switched off: a note that says so, with the
+/// button that switches it on.
 pub(super) fn in_force_line(
+    state: AppState,
     open: RwSignal<bool>,
     facts: impl Fn() -> Vec<String> + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -47,6 +50,19 @@ pub(super) fn in_force_line(
                     .collect::<Vec<_>>()
             }}
         </button>
+        {move || {
+            (!state.boxes_on()).then(|| view! {
+                <div class="cd-hidden-note">
+                    <span>"Results hidden"</span>
+                    <button
+                        class="psd-btn cd-show-results"
+                        on:click=move |_| crate::overlays::Overlay::Detections.set_shown(state, true)
+                    >
+                        "Show"
+                    </button>
+                </div>
+            })
+        }}
     }
 }
 

@@ -198,9 +198,7 @@ impl Off {
             Off::NoLowGain => "No low-gain ADC stretches in this recording.".into(),
             Off::Detecting => "Call detection is still running.".into(),
             Off::NothingToKeep => "No results to keep.".into(),
-            Off::ResultsHidden => {
-                "\"Call detection results\" is off. Turn it on in this tab's settings.".into()
-            }
+            Off::ResultsHidden => "\"Call detection results\" is off.".into(),
             Off::TooHighToHear => "The heard range is above 20 kHz, too high to hear.".into(),
             Off::TooLowToHear => {
                 "The heard range is below 100 Hz, too low for these sounds.".into()

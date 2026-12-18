@@ -839,7 +839,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             </div>
             {move || current_file.get().is_some().then(|| view! {
                 <div class="cd-action-row">
-                    <div class="cd-action">{in_force_line(settings_open, facts)}</div>
+                    <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>
                 </div>
             })}
             {error}

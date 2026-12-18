@@ -1580,6 +1580,16 @@ details.da-row > summary:focus-visible {
     border-color: #666;
 }
 
+/* Off while the rows it adds are hidden (off::pin). */
+.strip-search-input.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.strip-search-input.disabled:hover,
+.strip-search-input.disabled:focus {
+    border-color: #444;
+}
+
 .strip-search-input:focus {
     border-color: #6ea8fe;
 }
@@ -13446,6 +13456,22 @@ body.hfr-nudge-on .hfr-switch {
 }
 .cd-action .cd-in-force {
     padding: 3px 0;
+}
+/* Under that line while the "Call detection results" overlay is off. */
+.cd-hidden-note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 16px 4px;
+    color: #888;
+    font-size: 11px;
+}
+.cd-action .cd-hidden-note {
+    padding: 0 0 4px;
+}
+.cd-show-results {
+    min-height: 24px;
+    font-size: 11px;
 }
 .cd-fact {
     white-space: nowrap;
