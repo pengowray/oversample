@@ -2186,13 +2186,17 @@ pub enum DetectionMethod {
     /// Birds and bats stays an option until its bat boxes improve).
     #[default]
     BirdNetV3,
+    /// "None" in the method menu: nothing is detected, and no results are
+    /// listed or drawn. Results the other methods have for the file are held.
+    Off,
 }
 
 impl DetectionMethod {
-    /// The classifier method, `None` for the in-built detector.
+    /// The classifier method, `None` for the in-built detector, Birds and
+    /// bats, and "None" ([`DetectionMethod::Off`]).
     pub fn classifier(self) -> Option<Method> {
         match self {
-            DetectionMethod::Combined | DetectionMethod::Inbuilt => None,
+            DetectionMethod::Combined | DetectionMethod::Inbuilt | DetectionMethod::Off => None,
             DetectionMethod::BirdNet => Some(Method::BirdNet),
             DetectionMethod::Bats => Some(Method::Bats),
             DetectionMethod::Perch => Some(Method::Perch),
@@ -4461,12 +4465,16 @@ impl AppState {
     /// True when the "Call detection" overlay is shown for the method picked
     /// in the Call detection tab. Until the user uses its switch, the
     /// in-built detector's boxes are off and the classifiers' (and Birds and
-    /// bats') are on, as they were when each had its own switch. Reactive.
+    /// bats') are on, as they were when each had its own switch. Always
+    /// false while the method is "None". Reactive.
     pub fn boxes_on(&self) -> bool {
-        self.call_detection
-            .boxes_shown()
-            .get()
-            .unwrap_or_else(|| self.call_detection.method().get() != DetectionMethod::Inbuilt)
+        let method = self.call_detection.method().get();
+        method != DetectionMethod::Off
+            && self
+                .call_detection
+                .boxes_shown()
+                .get()
+                .unwrap_or(method != DetectionMethod::Inbuilt)
     }
 
     /// [`Self::boxes_on`] without tracking.

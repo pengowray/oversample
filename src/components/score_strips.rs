@@ -91,6 +91,10 @@ fn build(state: AppState) -> Option<ScoreStrips> {
     if state.timeline.active().with(|t| t.is_some()) {
         return None;
     }
+    // The rows are part of the "Call detection results" overlay.
+    if !state.boxes_on() {
+        return None;
+    }
     let method = state.call_detection.method().get().classifier()?;
     let file = state.current_file_id_tracked()?;
     let species: Vec<String> = state.call_detection.strip_species().with(|v| {

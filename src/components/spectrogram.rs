@@ -1413,6 +1413,7 @@ pub fn Spectrogram() -> impl IntoView {
                 // The call hovered in the list is drawn also with the boxes
                 // switched off.
                 if (detection_overlay || hovered_detection.is_some())
+                    && detection_method != crate::state::DetectionMethod::Off
                     && detection_method.classifier().is_none_or(|m| {
                         use crate::classifier::MethodFacts;
                         m.info().call_boxes

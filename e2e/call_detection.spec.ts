@@ -142,6 +142,33 @@ test("the settings open beside Analyse, inside the sidebar", async ({ page }) =>
   await expect(settings).toBeHidden();
 });
 
+test("the rows above the spectrogram follow the Call detection results switch, and the method None hides them", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "BirdNET V2.4");
+  await seed(page);
+  const strips = page.locator(".score-strips-row");
+  await expect(strips).toBeVisible();
+  await page.locator(".cd-gear").click();
+  const sw = page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ });
+  await sw.uncheck();
+  await expect(strips).toBeHidden();
+  await sw.check();
+  await expect(strips).toBeVisible();
+  await page.locator(".cd-in-force").click();
+  // None: no rows, no list of results, and no row in the Overlays menu.
+  await pickMethod(page, "None");
+  await expect(strips).toBeHidden();
+  await expect(page.locator(".cd-recording")).toHaveCount(0);
+  await expect(page.locator(".cd-action-row")).toHaveCount(0);
+  await page.locator(".overlays-btn").click();
+  await expect(page.locator(".layer-panel .overlay-list")).toBeVisible();
+  await expect(page.locator('.layer-panel .overlay-row[data-overlay="Detections"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // The results are held: they are back with the method.
+  await pickMethod(page, "BirdNET V2.4");
+  await expect(strips).toBeVisible();
+});
+
 test("species found get rows above the spectrogram, and a pin removes or adds one", async ({ page }) => {
   await openFile(page);
   await pickMethod(page, "BirdNET V2.4");

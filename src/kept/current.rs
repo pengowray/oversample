@@ -459,16 +459,18 @@ pub enum DetectionsMaker {
     Combined,
 }
 
-/// The maker of the Call detection results row's marks. Reactive.
-pub fn detections_maker(state: AppState) -> DetectionsMaker {
-    match state.call_detection.method().get() {
+/// The maker of the Call detection results row's marks: `None` while the
+/// method is "None". Reactive.
+pub fn detections_maker(state: AppState) -> Option<DetectionsMaker> {
+    Some(match state.call_detection.method().get() {
+        DetectionMethod::Off => return None,
         DetectionMethod::Inbuilt => DetectionsMaker::Calls,
         DetectionMethod::Combined => DetectionsMaker::Combined,
         DetectionMethod::BirdNet => DetectionsMaker::Classifier(Method::BirdNet),
         DetectionMethod::Bats => DetectionsMaker::Classifier(Method::Bats),
         DetectionMethod::Perch => DetectionsMaker::Classifier(Method::Perch),
         DetectionMethod::BirdNetV3 => DetectionsMaker::Classifier(Method::BirdNetV3),
-    }
+    })
 }
 
 /// How many annotations Keep makes for `maker`, and which annotations it

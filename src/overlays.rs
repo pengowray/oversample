@@ -22,8 +22,9 @@ pub enum Overlay {
     /// Cue points (WAV) or chapters (M4A) read from the audio file.
     CuePoints,
     /// What the method picked in the Call detection tab found: call and
-    /// train boxes, bird boxes, the species strip, and under Birds and bats
-    /// the noise and digital-signal boxes.
+    /// train boxes, bird boxes, the species strip, the rows of pinned
+    /// species above the spectrogram (`components::score_strips`), and under
+    /// Birds and bats the noise and digital-signal boxes.
     Detections,
     /// Where a dual-ADC recorder was on its low-gain ADC (`low_gain_scan`).
     LowGain,
@@ -262,6 +263,7 @@ impl Overlay {
 pub fn method_name(method: DetectionMethod) -> &'static str {
     match method.classifier() {
         None if method == DetectionMethod::Combined => "Birds and bats",
+        None if method == DetectionMethod::Off => "None",
         None => "In-built bat call detection",
         Some(m) => {
             use crate::classifier::MethodFacts;
@@ -354,6 +356,7 @@ fn detections_available(state: AppState) -> bool {
             .with(|r| r.get(&key).is_some_and(|run| !run.windows.is_empty()))
     };
     match state.call_detection.method().get() {
+        DetectionMethod::Off => false,
         DetectionMethod::Inbuilt => calls(),
         DetectionMethod::Combined => {
             calls()

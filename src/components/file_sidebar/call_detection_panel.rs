@@ -979,13 +979,14 @@ fn InbuiltDetection() -> impl IntoView {
 }
 
 /// The methods, in the order the drop-down lists them.
-const METHODS: [DetectionMethod; 6] = [
+const METHODS: [DetectionMethod; 7] = [
     DetectionMethod::BirdNetV3,
     DetectionMethod::Combined,
     DetectionMethod::Inbuilt,
     DetectionMethod::BirdNet,
     DetectionMethod::Perch,
     DetectionMethod::Bats,
+    DetectionMethod::Off,
 ];
 
 /// The name the method drop-down shows. The classifiers' names are in
@@ -1001,6 +1002,7 @@ fn method_description(method: DetectionMethod) -> &'static str {
             // The models it uses are listed under its action button.
             "Finds bird, bat and other animal calls, and marks noise."
         }
+        None if method == DetectionMethod::Off => "Turns call detection off.",
         None => "Finds bat calls. Runs automatically.",
         Some(m) => m.info().description,
     }
@@ -1170,6 +1172,8 @@ pub(crate) fn CallDetectionPanel() -> impl IntoView {
                 None if method() == DetectionMethod::Combined => {
                     view! { <combined::CombinedSection /> }.into_any()
                 }
+                // "None": only the method menu.
+                None if method() == DetectionMethod::Off => ().into_any(),
                 None => view! { <InbuiltDetection /> }.into_any(),
                 Some(m) => view! { <ClassifierSection method=m /> }.into_any(),
             }}

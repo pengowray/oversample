@@ -120,7 +120,9 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
                 None => what,
             });
         }
-        let maker = current::detections_maker(state);
+        let Some(maker) = current::detections_maker(state) else {
+            return Err(Off::NothingToKeep);
+        };
         if maker == DetectionsMaker::Calls
             && state.call_detection.scanning().with(Option::is_some)
         {
@@ -155,7 +157,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
                 let kept = if overlay == Overlay::LowGain {
                     current::keep_low_gain(state)
                 } else {
-                    current::keep_maker(state, current::detections_maker(state))
+                    current::detections_maker(state).and_then(|m| current::keep_maker(state, m))
                 };
                 if let Some(kept) = kept {
                     state.show_info_toast(kept.toast(state, "kept"));
