@@ -253,7 +253,8 @@ fn time_slider_zoom(value: f64) -> f64 {
     MIN_ZOOM * (MAX_ZOOM / MIN_ZOOM).powf(value / SLIDER_STEPS)
 }
 
-/// The view's width in time: "35 ms", "2.5 s", "4m10s".
+/// The view's width in time: "35 ms", "2.50 s", "4 min 10 s". With a space
+/// before each unit, as the app writes lengths of time.
 fn span_text(secs: f64) -> String {
     if secs < 0.01 {
         format!("{:.1}\u{a0}ms", secs * 1000.0)
@@ -264,7 +265,8 @@ fn span_text(secs: f64) -> String {
     } else if secs < 90.0 {
         format!("{:.1}\u{a0}s", secs)
     } else {
-        crate::format_time::format_duration_compact(secs)
+        let whole = secs.round() as u64;
+        format!("{}\u{a0}min {}\u{a0}s", whole / 60, whole % 60)
     }
 }
 
@@ -274,7 +276,12 @@ fn whole_top(state: AppState) -> Option<f64> {
     if state.no_recording_open() && !state.live_view_shown() {
         return None;
     }
-    let top = crate::components::gutter::strip_whole_top(state);
+    // The live view has no file to take the rate from.
+    let top = if state.live_view_shown() {
+        crate::canvas::live_waterfall::max_freq()
+    } else {
+        crate::components::gutter::strip_whole_top(state)
+    };
     (top > 0.0).then_some(top)
 }
 
@@ -315,7 +322,8 @@ fn FreqPopup(slider_ref: NodeRef<leptos::html::Input>) -> impl IntoView {
         })
     };
     view! {
-        <div class="layer-panel-title">"Zoom kHz"</div>
+        // The title is in capitals; the unit keeps its own case.
+        <div class="layer-panel-title">"Zoom "<span class="unit">"kHz"</span></div>
         <div class="zoom-popup-freq">
             <input
                 type="range"
@@ -442,6 +450,6 @@ mod tests {
         assert_eq!(span_text(0.35), "350\u{a0}ms");
         assert_eq!(span_text(2.5), "2.50\u{a0}s");
         assert_eq!(span_text(42.0), "42.0\u{a0}s");
-        assert_eq!(span_text(250.0), "4m10s");
+        assert_eq!(span_text(250.0), "4\u{a0}min 10\u{a0}s");
     }
 }

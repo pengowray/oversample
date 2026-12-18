@@ -3704,6 +3704,9 @@ a.open-link-btn {
 .layer-panel.zoom-popup {
     min-width: 0;
 }
+.layer-panel-title .unit {
+    text-transform: none;
+}
 .zoom-popup-freq {
     display: flex;
     gap: 6px;
@@ -11331,13 +11334,14 @@ button.full-range-btn:hover {
     border-color: rgba(255, 255, 255, 0.3);
 }
 
-/* "Full range" over the top-left of the spectrogram while its kHz scale is
-   zoomed in (zoom_corner.rs). Styled as the selection's buttons, which also
-   float over the picture; under their z-index 25, so a selection's buttons
-   near the corner stay on top. */
+/* "Full range" over the bottom-left of the spectrogram while its kHz scale is
+   zoomed in (zoom_corner.rs), above the zoom corner. The top-left has the
+   timeline's row labels, and the "...", play and Zoom buttons of a selection
+   that the view was zoomed to. Styled as those buttons, which also float over
+   the picture, and under their z-index 25. */
 button.full-range-btn {
     position: absolute;
-    top: 6px;
+    bottom: 6px;
     left: 6px;
     z-index: 22;
     width: auto;
