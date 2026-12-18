@@ -628,7 +628,8 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let three = if wants_3d {
         let surface = crate::view_3d::ExportSurface::new(vid_w, vid_h);
         if surface.is_none() {
-            let flat = "The video is not in 3D: that needs WebGL 2, which is turned off or unavailable here.";
+            let flat =
+                "The video is flat: 3D needs WebGL 2, which is turned off or unavailable here.";
             note = Some(match note {
                 Some(other) => format!("{other} {flat}"),
                 None => flat.to_string(),

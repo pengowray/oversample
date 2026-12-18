@@ -932,13 +932,15 @@ thread_local! {
     static HEIGHT_PICTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// While this is kept, [`blit_tiles_viewport`] draws every tile smoothed.
+/// While this is kept, [`blit_tiles_viewport`] smooths every tile that has
+/// more columns than the pixels it is drawn on.
 pub struct HeightPicture(bool);
 
 /// Call it before drawing the picture that a 3D surface takes its heights
 /// from. A tile has up to 2 columns for each pixel. Unsmoothed, every second
 /// column is left out, and which ones changes as the picture scrolls, so a
-/// short call's height would change from frame to frame.
+/// short call's height would change from frame to frame. A tile with fewer
+/// columns than pixels loses no column, so its cells keep their sharp edges.
 pub fn height_picture() -> HeightPicture {
     HeightPicture(HEIGHT_PICTURE.replace(true))
 }
@@ -951,8 +953,10 @@ impl Drop for HeightPicture {
 
 /// Fallback tiles and coarse overview LODs are smoothed: they are scaled a
 /// lot and would look glittery.
-fn smooth_tile(tile_lod: u8, ideal_lod: u8) -> bool {
-    tile_lod != ideal_lod || ideal_lod < tile_cache::LOD_BASELINE || HEIGHT_PICTURE.get()
+fn smooth_tile(tile_lod: u8, ideal_lod: u8, more_columns_than_px: bool) -> bool {
+    tile_lod != ideal_lod
+        || ideal_lod < tile_cache::LOD_BASELINE
+        || (more_columns_than_px && HEIGHT_PICTURE.get())
 }
 
 /// Composite spectrogram or flow tiles from the tile cache onto the canvas.
@@ -1182,7 +1186,7 @@ pub fn blit_tiles_viewport(
                     // Enable smoothing for fallback tiles and for coarse overview LODs
                     // (which downscale significantly and would otherwise look glittery)
                     ctx.set_image_smoothing_enabled(
-                        smooth_tile(tile_lod, vg.ideal_lod),
+                        smooth_tile(tile_lod, vg.ideal_lod, coords.src_w > coords.dst_w),
                     );
                     let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
                         &tmp,
@@ -1198,7 +1202,7 @@ pub fn blit_tiles_viewport(
                 .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok());
             let Some(tc) = tc else {
                 ctx.set_image_smoothing_enabled(
-                    smooth_tile(tile_lod, vg.ideal_lod),
+                    smooth_tile(tile_lod, vg.ideal_lod, coords.src_w > coords.dst_w),
                 );
                 let _ = ctx
                     .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
@@ -1234,7 +1238,7 @@ pub fn blit_tiles_viewport(
 
         // Enable smoothing for fallback tiles and for coarse overview LODs
         // (which downscale significantly and would otherwise look glittery)
-        let smooth = smooth_tile(tile_lod, vg.ideal_lod);
+        let smooth = smooth_tile(tile_lod, vg.ideal_lod, coords.src_w > coords.dst_w);
         ctx.set_image_smoothing_enabled(smooth);
         let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
             &tile_canvas,
