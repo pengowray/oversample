@@ -1030,24 +1030,25 @@ fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::Ove
         return None;
     }
     let file = state.current_file_id_tracked()?;
-    let method = state.call_detection.method().get();
-    if method == crate::state::DetectionMethod::Combined {
-        let scanned = state.detected_on();
-        let boxes = crate::classifier::boxes::drawn(state);
-        let as_noise = crate::classifier::combined::calls_in_modulated(state, file);
-        let birds = boxes.iter().map(|b| (b.t0, b.t1));
-        if scanned != Some(file) {
-            return Some(combined_marks(&[], &[], &[], birds));
+    use crate::state::MethodKind;
+    match state.call_detection.method().get().kind() {
+        MethodKind::Off => None,
+        MethodKind::Combined => {
+            let scanned = state.detected_on();
+            let boxes = crate::classifier::boxes::drawn(state);
+            let as_noise = crate::classifier::combined::calls_in_modulated(state, file);
+            let birds = boxes.iter().map(|b| (b.t0, b.t1));
+            if scanned != Some(file) {
+                return Some(combined_marks(&[], &[], &[], birds));
+            }
+            Some(state.call_detection.detected().with(|calls| {
+                state
+                    .call_detection
+                    .trains()
+                    .with(|trains| combined_marks(calls, trains, &as_noise, birds))
+            }))
         }
-        return Some(state.call_detection.detected().with(|calls| {
-            state
-                .call_detection
-                .trains()
-                .with(|trains| combined_marks(calls, trains, &as_noise, birds))
-        }));
-    }
-    match method.classifier() {
-        None => {
+        MethodKind::Inbuilt => {
             // Only results from this file and its chosen channels; others
             // may still be held.
             if state.detected_on() != Some(file) {
@@ -1060,7 +1061,7 @@ fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::Ove
                     .with(|trains| inbuilt_marks(calls, trains))
             }))
         }
-        Some(m) => {
+        MethodKind::Classifier(m) => {
             use crate::classifier::kept_order::colour_order;
             use crate::classifier::summary::spans;
             let min = crate::classifier::min_confidence(state, m);

@@ -95,6 +95,9 @@ pub enum Off {
     NoLowGain,
     Detecting,
     NothingToKeep,
+    /// A pin in the Call detection tab: the "Call detection results" overlay,
+    /// which has the rows above the spectrogram, is switched off.
+    ResultsHidden,
     /// Test sounds: the heard band is above or below what they can play.
     TooHighToHear,
     TooLowToHear,
@@ -195,6 +198,9 @@ impl Off {
             Off::NoLowGain => "No low-gain ADC stretches in this recording.".into(),
             Off::Detecting => "Call detection is still running.".into(),
             Off::NothingToKeep => "No results to keep.".into(),
+            Off::ResultsHidden => {
+                "\"Call detection results\" is off. Turn it on in this tab's settings.".into()
+            }
             Off::TooHighToHear => "The heard range is above 20 kHz, too high to hear.".into(),
             Off::TooLowToHear => {
                 "The heard range is below 100 Hz, too low for these sounds.".into()
@@ -399,6 +405,12 @@ fn being_made(state: AppState) -> Option<Off> {
 /// recording, not from a timeline.
 pub fn copy_recording(state: AppState) -> Option<Off> {
     one_recording(state).or_else(|| being_made(state))
+}
+
+/// A pin in the Call detection tab, which shows or removes a row above the
+/// spectrogram. The rows are part of the "Call detection results" overlay.
+pub fn pin(state: AppState) -> Option<Off> {
+    (!state.boxes_on()).then_some(Off::ResultsHidden)
 }
 
 /// Analyse in the Call detection tab, which reads the whole open recording.
@@ -724,6 +736,7 @@ mod tests {
             | Off::NoLowGain
             | Off::Detecting
             | Off::NothingToKeep
+            | Off::ResultsHidden
             | Off::TooHighToHear
             | Off::TooLowToHear
             | Off::NothingToUndo
@@ -773,6 +786,7 @@ mod tests {
             Off::NoLowGain,
             Off::Detecting,
             Off::NothingToKeep,
+            Off::ResultsHidden,
             Off::TooHighToHear,
             Off::TooLowToHear,
             Off::NothingToUndo,

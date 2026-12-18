@@ -35,7 +35,7 @@ use crate::dsp::call_detect::{
     group_trains, CallKind, CallScanParams, DetectedCall, TrainParams,
 };
 use crate::state::store_fields::*;
-use crate::state::{AppState, DetectionMethod, RightSidebarTab};
+use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -492,7 +492,7 @@ fn InbuiltDetection() -> impl IntoView {
             f.push("Listed: bat calls".to_string());
         }
         if !state.boxes_on() {
-            f.push("Boxes hidden".to_string());
+            f.push("Results hidden".to_string());
         }
         f
     };
@@ -997,14 +997,15 @@ fn method_name(method: DetectionMethod) -> &'static str {
 
 /// The line under the method's name in the drop-down.
 fn method_description(method: DetectionMethod) -> &'static str {
-    match method.classifier() {
-        None if method == DetectionMethod::Combined => {
+    match method.kind() {
+        MethodKind::Combined => {
             // The models it uses are listed under its action button.
             "Finds bird, bat and other animal calls, and marks noise."
         }
-        None if method == DetectionMethod::Off => "Turns call detection off.",
-        None => "Finds bat calls. Runs automatically.",
-        Some(m) => m.info().description,
+        // Also the line under the menu's button while "None" is picked.
+        MethodKind::Off => "Call detection is off.",
+        MethodKind::Inbuilt => "Finds bat calls. Runs automatically.",
+        MethodKind::Classifier(m) => m.info().description,
     }
 }
 
@@ -1168,14 +1169,12 @@ pub(crate) fn CallDetectionPanel() -> impl IntoView {
                 <MethodPicker />
                 {region_select}
             </div>
-            {move || match method().classifier() {
-                None if method() == DetectionMethod::Combined => {
-                    view! { <combined::CombinedSection /> }.into_any()
-                }
+            {move || match method().kind() {
+                MethodKind::Combined => view! { <combined::CombinedSection /> }.into_any(),
                 // "None": only the method menu.
-                None if method() == DetectionMethod::Off => ().into_any(),
-                None => view! { <InbuiltDetection /> }.into_any(),
-                Some(m) => view! { <ClassifierSection method=m /> }.into_any(),
+                MethodKind::Off => ().into_any(),
+                MethodKind::Inbuilt => view! { <InbuiltDetection /> }.into_any(),
+                MethodKind::Classifier(m) => view! { <ClassifierSection method=m /> }.into_any(),
             }}
         </div>
     }

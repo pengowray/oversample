@@ -52,8 +52,10 @@ pub(super) fn in_force_line(
 
 /// The pin on a row: shows the row's species (or component, or the sound
 /// clusters) in a row above the spectrogram, or removes it. A press on it
-/// leaves the row's own click alone.
+/// leaves the row's own click alone. Off while the "Call detection results"
+/// overlay, which has those rows, is switched off (`off::pin`).
 pub(super) fn pin_button(
+    state: AppState,
     name: String,
     pinned: impl Fn() -> bool + Clone + Send + Sync + 'static,
     toggle: impl Fn() + 'static,
@@ -73,11 +75,16 @@ pub(super) fn pin_button(
         <button
             class="cd-pin"
             class:on=move || p1()
+            class:disabled=move || crate::off::pin(state).is_some()
+            aria-disabled=move || crate::off::aria(crate::off::pin(state))
             aria-pressed=move || p2().to_string()
             aria-label=label.clone()
-            title=label
+            title=move || crate::off::title(state, label(), crate::off::pin(state))
             on:click=move |ev: web_sys::MouseEvent| {
                 ev.stop_propagation();
+                if crate::off::refused(state, &ev, || crate::off::pin(state)) {
+                    return;
+                }
                 toggle();
             }
         >

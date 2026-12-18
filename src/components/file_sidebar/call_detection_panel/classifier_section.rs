@@ -607,7 +607,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         }
         f.push(format!("Min confidence {:.2}", min_conf()));
         if !state.boxes_on() {
-            f.push("Boxes hidden".to_string());
+            f.push("Results hidden".to_string());
         }
         if let Some(p) = place_fact(state, method, current_file.get()) {
             f.push(p);

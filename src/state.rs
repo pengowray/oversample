@@ -2191,16 +2191,39 @@ pub enum DetectionMethod {
     Off,
 }
 
+/// What a [`DetectionMethod`] runs. Code that treats the kinds differently
+/// matches on this, so a new kind does not compile until it has a case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodKind {
+    /// "None": nothing runs.
+    Off,
+    /// The call detector.
+    Inbuilt,
+    /// Birds and bats: the call detector and two classifiers.
+    Combined,
+    /// One classifier.
+    Classifier(Method),
+}
+
 impl DetectionMethod {
-    /// The classifier method, `None` for the in-built detector, Birds and
-    /// bats, and "None" ([`DetectionMethod::Off`]).
-    pub fn classifier(self) -> Option<Method> {
+    pub fn kind(self) -> MethodKind {
         match self {
-            DetectionMethod::Combined | DetectionMethod::Inbuilt | DetectionMethod::Off => None,
-            DetectionMethod::BirdNet => Some(Method::BirdNet),
-            DetectionMethod::Bats => Some(Method::Bats),
-            DetectionMethod::Perch => Some(Method::Perch),
-            DetectionMethod::BirdNetV3 => Some(Method::BirdNetV3),
+            DetectionMethod::Off => MethodKind::Off,
+            DetectionMethod::Inbuilt => MethodKind::Inbuilt,
+            DetectionMethod::Combined => MethodKind::Combined,
+            DetectionMethod::BirdNet => MethodKind::Classifier(Method::BirdNet),
+            DetectionMethod::Bats => MethodKind::Classifier(Method::Bats),
+            DetectionMethod::Perch => MethodKind::Classifier(Method::Perch),
+            DetectionMethod::BirdNetV3 => MethodKind::Classifier(Method::BirdNetV3),
+        }
+    }
+
+    /// The classifier, for a method that is one classifier
+    /// ([`MethodKind::Classifier`]).
+    pub fn classifier(self) -> Option<Method> {
+        match self.kind() {
+            MethodKind::Classifier(m) => Some(m),
+            MethodKind::Off | MethodKind::Inbuilt | MethodKind::Combined => None,
         }
     }
 }

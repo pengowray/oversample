@@ -13594,7 +13594,18 @@ body.hfr-nudge-on .hfr-switch {
     background: #2a2a2a;
     color: #ccc;
 }
-.cd-pin.on {
+/* Off while the rows it adds are hidden (off::pin). Keeps the pointer for
+   its tooltip: see .layer-btn.disabled. */
+.cd-pin.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.cd-pin.disabled:hover {
+    background: none;
+    color: #808080;
+}
+.cd-pin.on,
+.cd-pin.on.disabled:hover {
     color: #8cf;
 }
 .cd-pin.on .icon-pin-head {

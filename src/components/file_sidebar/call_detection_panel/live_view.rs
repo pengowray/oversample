@@ -242,6 +242,7 @@ pub(super) fn LiveView(
                     let sci = c.scientific.clone();
                     let sci2 = sci.clone();
                     pin_button(
+                        state,
                         c.common.clone(),
                         move || strip_picked(state, method, &sci),
                         move || toggle_strip(state, method, sci2.clone()),

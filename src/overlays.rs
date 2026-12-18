@@ -11,7 +11,9 @@
 //! playhead, bookmarks and the frequency focus dimming.
 
 use crate::state::store_fields::*;
-use crate::state::{ActiveFocus, AppState, DetectionMethod, LayerPanel, MainView, RightSidebarTab};
+use crate::state::{
+    ActiveFocus, AppState, DetectionMethod, LayerPanel, MainView, MethodKind, RightSidebarTab,
+};
 use leptos::prelude::*;
 
 /// Every overlay, in the order the Overlays menu lists them.
@@ -261,11 +263,11 @@ impl Overlay {
 
 /// The name the Call detection tab's method menu shows.
 pub fn method_name(method: DetectionMethod) -> &'static str {
-    match method.classifier() {
-        None if method == DetectionMethod::Combined => "Birds and bats",
-        None if method == DetectionMethod::Off => "None",
-        None => "In-built bat call detection",
-        Some(m) => {
+    match method.kind() {
+        MethodKind::Combined => "Birds and bats",
+        MethodKind::Off => "None",
+        MethodKind::Inbuilt => "In-built bat call detection",
+        MethodKind::Classifier(m) => {
             use crate::classifier::MethodFacts;
             m.info().name
         }

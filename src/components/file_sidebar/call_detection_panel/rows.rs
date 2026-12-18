@@ -124,7 +124,7 @@ pub(super) fn species_pin(
     let picked = move || strip_picked(state, method, &sci);
     view! {
         <td class="cd-col-pin">
-            {pin_button(name, picked, move || toggle_strip(state, method, scientific.clone()))}
+            {pin_button(state, name, picked, move || toggle_strip(state, method, scientific.clone()))}
         </td>
     }
 }

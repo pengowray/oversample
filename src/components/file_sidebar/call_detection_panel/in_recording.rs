@@ -322,7 +322,7 @@ pub(super) fn in_recording_section(
                             </span>
                         </td>
                         <td class="cd-col-pin">
-                            {pin_button(name, move || component_picked(state, k), move || toggle_component(state, k))}
+                            {pin_button(state, name, move || component_picked(state, k), move || toggle_component(state, k))}
                         </td>
                     </tr>
                 }
@@ -331,6 +331,7 @@ pub(super) fn in_recording_section(
     };
 
     let clusters_pin = pin_button(
+        state,
         "Sound clusters".to_string(),
         move || state.call_detection.sound_groups().get(),
         move || {

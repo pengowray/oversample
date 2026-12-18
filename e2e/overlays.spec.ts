@@ -231,7 +231,7 @@ test("detector results: the switch in the menu and in the Call detection tab agr
   await expect(tabSwitch).toHaveAttribute("aria-checked", "true");
   await tabSwitch.click();
   await expect.poll(async () => differing(off, await pixels(page))).toBe(0);
-  await expect(page.locator(".cd-in-force")).toContainText("Boxes hidden");
+  await expect(page.locator(".cd-in-force")).toContainText("Results hidden");
   await openMenu(page);
   await expect(menuSwitch).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
