@@ -887,6 +887,7 @@ pub fn Spectrogram() -> impl IntoView {
                         &wf_display_settings,
                         colormap,
                         live_data_cols,
+                        !in_3d,
                     );
                     if !rendered {
                         // No waterfall data yet — clear to black so the old file's
@@ -932,6 +933,7 @@ pub fn Spectrogram() -> impl IntoView {
                             display_settings: &display_settings,
                             freq_adjustments: freq_adjustments.as_deref(),
                             disposed: &disposed,
+                            cell_edges: !in_3d,
                         },
                     )
                 } else if flow_on && total_cols > 0 {
@@ -970,6 +972,7 @@ pub fn Spectrogram() -> impl IntoView {
                         visible_time,
                         preview_duration,
                         spectrogram_renderer::TileSource::Flow,
+                        !in_3d,
                     );
 
                     // Schedule missing flow tiles
@@ -1027,6 +1030,8 @@ pub fn Spectrogram() -> impl IntoView {
                         visible_time,
                         preview_duration,
                         tile_source,
+                        // In 3D the picture is the surface's heights.
+                        !in_3d,
                     );
 
                     // Reassignment: the main-frequency line over the plain

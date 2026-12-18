@@ -5,6 +5,7 @@ use crate::canvas::hit_test::{
     hit_test_spec_handles, is_in_band_ff_drag_zone,
 };
 use crate::canvas::spectrogram_renderer;
+use crate::components::shift_extend::{self, SelectionExtend};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, CanvasTool, Selection, SpectrogramHandle, UndoEntry};
 use crate::viewport;
@@ -168,6 +169,8 @@ pub struct SpectInteraction {
     pub strip_hover: RwSignal<bool>,
     /// Shift+drag in 3D: (client y, tilt) where it started
     pub tilt_drag: RwSignal<Option<(f64, f64)>>,
+    /// The edges of the selection that a Shift+press is moving
+    pub extend: RwSignal<Option<SelectionExtend>>,
 }
 
 impl Default for SpectInteraction {
@@ -195,6 +198,7 @@ impl SpectInteraction {
             pending_strip_window: RwSignal::new(None),
             strip_hover: RwSignal::new(false),
             tilt_drag: RwSignal::new(None),
+            extend: RwSignal::new(None),
         }
     }
 }
@@ -563,6 +567,17 @@ pub fn on_pointerdown(
 
     state.interaction.pointer_is_down().set(true);
     ix.tilt_drag.set(None);
+    ix.extend.set(None);
+
+    // Shift+press moves the nearest edge of the selection, or of the band
+    // when the band has the focus, with either tool. In 3D a Shift+drag
+    // tilts the picture, so there the edge moves at the end of a click.
+    if !untrack(|| crate::view_3d::shown(state)) && shift_press(&ev, ix, canvas_ref, state) {
+        state.interaction.is_dragging().set(true);
+        capture_pointer(&ev);
+        ev.prevent_default();
+        return;
+    }
 
     // Check for annotation resize handle drag first (selected annotations take
     // priority over BandFF/HET handles when they overlap). Skipped when annotations are hidden.
@@ -858,6 +873,11 @@ pub fn on_pointermove(
         }
 
         if state.interaction.is_dragging().get_untracked() {
+            if let Some(extend) = ix.extend.get_untracked() {
+                shift_extend::show(state, extend.to(t, f));
+                return;
+            }
+
             // Spec handle drag takes priority
             if let Some(handle) = state.interaction.spec_drag_handle().get_untracked() {
                 if let Some((freq_at_mouse, file_max_freq)) =
@@ -1010,8 +1030,17 @@ pub fn on_pointerup(
         ix.tilt_drag.set(None);
         let moved = (ev.client_y() as f64 - start_y).abs() >= 3.0;
         crate::view_3d::save_tilt(state);
-        // Shift+click without moving is a click of the Hand tool, below.
-        if moved || state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
+        // Shift+click without moving moves an edge, as in the flat view. With
+        // nothing to extend it is a click of the Hand tool, below.
+        let extended = !moved && shift_press(&ev, ix, canvas_ref, state);
+        if extended {
+            if ix.extend.get_untracked().is_some() {
+                ix.extend.set(None);
+                follow_selection_with_band(state);
+            }
+            state.interaction.spec_drag_handle().set(None);
+        }
+        if moved || extended || state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
             state.interaction.is_dragging().set(false);
             ix.pending_annotation_hit.set(None);
             ix.pending_band_ff_hit.set(false);
@@ -1019,6 +1048,13 @@ pub fn on_pointerup(
             ix.pending_strip_window.set(None);
             return;
         }
+    }
+
+    if ix.extend.get_untracked().is_some() {
+        ix.extend.set(None);
+        state.interaction.is_dragging().set(false);
+        follow_selection_with_band(state);
+        return;
     }
 
     // End HET/BandFF handle drag
@@ -1168,20 +1204,82 @@ pub fn on_pointerup(
                 .interaction
                 .active_focus()
                 .set(Some(ActiveFocus::TransientSelection));
-            if state.annotations.selection_auto_focus().get_untracked() {
-                if let (Some(lo), Some(hi)) = (sel.freq_low, sel.freq_high) {
-                    if hi - lo > 100.0 {
-                        state.set_band_ff_range(lo, hi);
-                    }
-                }
-            }
+            follow_selection_with_band(state);
         } else {
             state.interaction.selection().set(None);
         }
     }
 }
 
+/// Sets the HFR band to the selection's frequencies, when the setting for it
+/// is on.
+fn follow_selection_with_band(state: AppState) {
+    if !state.annotations.selection_auto_focus().get_untracked() {
+        return;
+    }
+    let sel = state.interaction.selection().get_untracked();
+    if let Some((lo, hi)) = sel.and_then(|s| s.freq_low.zip(s.freq_high)) {
+        if hi - lo > 100.0 {
+            state.set_band_ff_range(lo, hi);
+        }
+    }
+}
+
+/// Starts a Shift+press and moves the edge nearest the pointer: of the
+/// selection (the drag goes on through `ix.extend`), or with nothing
+/// selected, of the band that has the focus (through its drag handle).
+/// `false` when there is neither, or for a finger.
+fn shift_press(
+    ev: &PointerEvent,
+    ix: SpectInteraction,
+    canvas_ref: &NodeRef<leptos::html::Canvas>,
+    state: AppState,
+) -> bool {
+    if !ev.shift_key() || ev.pointer_type() == "touch" {
+        return false;
+    }
+    let Some((_, px_y, t, f)) = pointer_to_xtf(
+        ev.client_x() as f64,
+        ev.client_y() as f64,
+        canvas_ref,
+        &state,
+    ) else {
+        return false;
+    };
+    if let Some(sel) = shift_extend::selection_for_press(state, ev) {
+        let Some((per_sec, per_hz)) = crate::canvas::coord::px_per_sec_and_hz(canvas_ref, &state)
+        else {
+            return false;
+        };
+        let extend = SelectionExtend::at_point(sel, t, f, per_sec, per_hz);
+        shift_extend::show(state, extend.to(t, f));
+        ix.extend.set(Some(extend));
+        return true;
+    }
+    if state.interaction.active_focus().get_untracked() != Some(ActiveFocus::FrequencyFocus) {
+        return false;
+    }
+    let (Some((lo, hi)), Some((freq, file_max_freq))) = (
+        state.band_ff_range_untracked(),
+        resolve_freq_at_pointer(px_y, canvas_ref, state),
+    ) else {
+        return false;
+    };
+    let handle = if shift_extend::far_edge(lo, hi, freq) == lo {
+        SpectrogramHandle::BandFfUpper
+    } else {
+        SpectrogramHandle::BandFfLower
+    };
+    state.interaction.spec_drag_handle().set(Some(handle));
+    apply_handle_drag(state, handle, freq, file_max_freq);
+    true
+}
+
 pub fn on_dblclick(ev: MouseEvent, canvas_ref: &NodeRef<leptos::html::Canvas>, state: AppState) {
+    // Two quick Shift+clicks are two moves of an edge.
+    if ev.shift_key() {
+        return;
+    }
     // Double-click on y-axis: reset the frequency display range to
     // 0..Nyquist (same as a tap). The band gutter owns "select all
     // frequencies" (HFR) now; this axis is a viewport control.

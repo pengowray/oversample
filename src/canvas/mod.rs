@@ -2,6 +2,7 @@
 pub use oversample_core::canvas::{colormap_2d, colors, spectral_store};
 
 pub mod box_class;
+pub mod cell_edges;
 pub mod coord;
 pub mod display_dc;
 pub mod flow;

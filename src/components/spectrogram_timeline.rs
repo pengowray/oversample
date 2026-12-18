@@ -45,6 +45,8 @@ pub(crate) struct TimelineDraw<'a> {
     pub display_settings: &'a SpectDisplaySettings,
     pub freq_adjustments: Option<&'a [f32]>,
     pub disposed: &'a Arc<AtomicBool>,
+    /// Show the edges of large cells.
+    pub cell_edges: bool,
 }
 
 /// Where a timeline's clips are on a canvas. The spectrogram and the Dots
@@ -155,6 +157,7 @@ fn draw_clips(
         display_settings,
         freq_adjustments,
         disposed,
+        cell_edges,
         ..
     } = *args;
     let visible_start = scroll;
@@ -264,6 +267,7 @@ fn draw_clips(
             // A streamed file's preview covers only its first 30 s or so.
             seg_file.preview_secs().unwrap_or(seg.duration_secs),
             tile_source,
+            cell_edges,
         );
 
         // Reassignment line for this segment, as in single-file view.

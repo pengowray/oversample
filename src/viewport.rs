@@ -6,8 +6,10 @@ pub const PLAYHEAD_CENTRE_FRACTION: f64 = 0.50;
 pub const PLAYHEAD_RIGHT_FRACTION: f64 = 0.90;
 
 /// Maximum zoom level (pixels per baseline column).
-/// At zoom=512 the waveform shows ~1 pixel per sample; 2000 gives headroom.
-pub const MAX_ZOOM: f64 = 2000.0;
+/// At zoom=512 one sample is 1 px wide, and so is a column of the finest
+/// spectrogram tiles (hop 1). Here both are 24 px wide, so that the single
+/// cells of the spectrogram can be seen.
+pub const MAX_ZOOM: f64 = 24.0 * 512.0;
 pub const MIN_ZOOM: f64 = 0.02;
 
 pub fn visible_time(canvas_width: f64, zoom: f64, time_resolution: f64) -> f64 {

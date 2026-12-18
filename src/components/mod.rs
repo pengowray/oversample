@@ -57,6 +57,7 @@ pub mod popup;
 pub mod privacy_settings;
 pub mod score_strips;
 pub mod settings_modal;
+pub mod shift_extend;
 pub mod sound_groups;
 pub mod recording_folder;
 pub mod right_sidebar;

@@ -930,6 +930,8 @@ fn tile_to_rgba(
 
 /// Composite spectrogram or flow tiles from the tile cache onto the canvas.
 /// Falls back to a preview image for tiles not yet cached.
+/// With `cell_edges`, the edges of the spectrogram's cells are drawn where
+/// the cells are large enough ([`crate::canvas::cell_edges`]).
 /// Returns true if at least one tile was drawn, false if nothing was available.
 pub fn blit_tiles_viewport(
     ctx: &CanvasRenderingContext2d,
@@ -949,6 +951,7 @@ pub fn blit_tiles_viewport(
     visible_time: f64,
     total_duration: f64,
     tile_source: TileSource,
+    cell_edges: bool,
 ) -> bool {
     use crate::canvas::tile_blit::{
         compute_tile_blit_coords, for_each_visible_tile, ViewportGeometry,
@@ -1204,9 +1207,8 @@ pub fn blit_tiles_viewport(
 
         // Enable smoothing for fallback tiles and for coarse overview LODs
         // (which downscale significantly and would otherwise look glittery)
-        ctx.set_image_smoothing_enabled(
-            tile_lod != vg.ideal_lod || vg.ideal_lod < tile_cache::LOD_BASELINE,
-        );
+        let smooth = tile_lod != vg.ideal_lod || vg.ideal_lod < tile_cache::LOD_BASELINE;
+        ctx.set_image_smoothing_enabled(smooth);
         let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
             &tile_canvas,
             coords.src_x,
@@ -1218,6 +1220,10 @@ pub fn blit_tiles_viewport(
             coords.dst_w,
             coords.dst_h,
         );
+        // Smoothed cells have no edges to show.
+        if cell_edges && !smooth {
+            crate::canvas::cell_edges::draw(ctx, &tile_canvas, &coords);
+        }
     };
 
     let any_drawn = for_each_visible_tile(

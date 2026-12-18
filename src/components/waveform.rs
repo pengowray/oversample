@@ -3,6 +3,7 @@ use crate::audio::streaming_source::is_streaming;
 use crate::canvas::waveform_renderer;
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
+use crate::components::shift_extend::{self, SelectionExtend};
 use crate::dsp::filters::{apply_eq_filter, apply_eq_filter_fast, split_three_bands_fft};
 use crate::dsp::zc_divide::zc_rate_per_bin;
 use crate::state::store_fields::*;
@@ -1146,12 +1147,53 @@ pub fn Waveform() -> impl IntoView {
         }
     };
 
+    // The time edge that a Shift+press is moving. None for any other press.
+    let extending: StoredValue<Option<SelectionExtend>> = StoredValue::new(None);
+    let shown_time_res = move || {
+        if state.live_view_shown() {
+            return crate::canvas::live_waterfall::time_resolution();
+        }
+        let files = state.library.files().get_untracked();
+        let idx = state.library.current_index().get_untracked();
+        idx.and_then(|i| files.get(i))
+            .map(|f| f.spectrogram.time_resolution)
+            .unwrap_or(1.0)
+    };
+    let pointer_time = move |ev: &web_sys::PointerEvent| -> Option<f64> {
+        let canvas_el = canvas_ref.get_untracked()?;
+        let canvas: &HtmlCanvasElement = canvas_el.as_ref();
+        let rect = canvas.get_bounding_client_rect();
+        let zoom = state.view.zoom_level().get_untracked();
+        let x = (ev.client_x() as f64 - rect.left()).clamp(0.0, rect.width());
+        Some(state.view.scroll_offset().get_untracked() + x / zoom * shown_time_res())
+    };
+    // Captures the pointer so a drag continues when it leaves the canvas.
+    let capture = |ev: &web_sys::PointerEvent| {
+        if let Some(target) = ev.target() {
+            if let Ok(el) = target.dyn_into::<web_sys::Element>() {
+                let _ = el.set_pointer_capture(ev.pointer_id());
+            }
+        }
+    };
+
     let on_pointerdown = move |ev: web_sys::PointerEvent| {
         if ev.button() != 0 {
             return;
         }
         if state.status.viewport_zoomed().get_untracked() {
             return;
+        }
+
+        // Shift+press moves the nearest time edge of the selection.
+        if let Some(sel) = shift_extend::selection_for_press(state, &ev) {
+            if let Some(t) = pointer_time(&ev) {
+                let extend = SelectionExtend::time_only(sel, t);
+                extending.set_value(Some(extend));
+                shift_extend::show(state, extend.to(t, 0.0));
+                state.interaction.is_dragging().set(true);
+                capture(&ev);
+                return;
+            }
         }
 
         if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
@@ -1163,16 +1205,17 @@ pub fn Waveform() -> impl IntoView {
             ev.client_x() as f64,
             state.view.scroll_offset().get_untracked(),
         ));
-        // Capture pointer so drag continues when cursor leaves the canvas
-        if let Some(target) = ev.target() {
-            if let Ok(el) = target.dyn_into::<web_sys::Element>() {
-                let _ = el.set_pointer_capture(ev.pointer_id());
-            }
-        }
+        capture(&ev);
     };
 
     let on_pointermove = move |ev: web_sys::PointerEvent| {
         if !state.interaction.is_dragging().get_untracked() {
+            return;
+        }
+        if let Some(extend) = extending.get_value() {
+            if let Some(t) = pointer_time(&ev) {
+                shift_extend::show(state, extend.to(t, 0.0));
+            }
             return;
         }
         if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
@@ -1219,6 +1262,11 @@ pub fn Waveform() -> impl IntoView {
     };
 
     let on_pointerup = move |ev: web_sys::PointerEvent| {
+        if extending.get_value().is_some() {
+            extending.set_value(None);
+            state.interaction.is_dragging().set(false);
+            return;
+        }
         if state.interaction.is_dragging().get_untracked()
             && state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand
         {

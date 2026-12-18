@@ -968,6 +968,7 @@ fn render_frame(
         visible_time,
         r.duration,
         TileSource::Normal,
+        false, // no cell edges in a video
     );
     if grey {
         ctx.set_filter("none");

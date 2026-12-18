@@ -138,7 +138,12 @@ pub fn finalize_axis_drag(state: AppState) {
         (Some(s), Some(c)) => (s - c).abs() < 1.0, // start == end means no drag movement
         _ => true,
     };
+    finish_axis_drag(state, was_tap);
+}
 
+/// Ends a press on the frequency strip: `was_tap` turns HFR off, anything
+/// else turns it on for the band that was set.
+pub fn finish_axis_drag(state: AppState, was_tap: bool) {
     if was_tap {
         // Tap on the gutter: toggle HFR off (if on)
         let stack = state.viewmode.focus_stack().get_untracked();

@@ -412,6 +412,7 @@ pub fn render_viewport(
     settings: &SpectDisplaySettings,
     colormap: ColormapMode,
     live_data_cols: usize,
+    cell_edges: bool,
 ) -> bool {
     WATERFALL.with(|w| {
         let wf = w.borrow();
@@ -514,6 +515,31 @@ pub fn render_viewport(
                             pixels[idx + 1] = g;
                             pixels[idx + 2] = b;
                         }
+                    }
+
+                    if cell_edges {
+                        let first = scroll_col.max(oldest_available as f64);
+                        let last = (scroll_col + iw as f64 * cols_per_px).min(data_end as f64);
+                        let bins = total_bins as f64;
+                        let lo = freq_crop_lo.max(0.0);
+                        let hi = freq_crop_hi.min(1.0);
+                        let y = |share: f64| {
+                            viewport_h * (freq_crop_hi - share) / (freq_crop_hi - freq_crop_lo)
+                        };
+                        crate::canvas::cell_edges::draw_into(
+                            &mut pixels[..need],
+                            iw,
+                            &crate::canvas::tile_blit::TileBlitCoords {
+                                src_x: first,
+                                src_y: bins * (1.0 - hi),
+                                src_w: last - first,
+                                src_h: bins * (hi - lo),
+                                dst_x: (first - scroll_col) * zoom,
+                                dst_y: y(hi),
+                                dst_w: (last - first) * zoom,
+                                dst_h: y(lo) - y(hi),
+                            },
+                        );
                     }
 
                     // Put pixels on canvas.

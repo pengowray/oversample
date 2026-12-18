@@ -8,8 +8,10 @@
 
 use crate::canvas::gutter_renderer;
 use crate::components::axis_drag::{
-    apply_axis_drag, finalize_axis_drag, freq_snap, select_all_frequencies, select_all_time,
+    apply_axis_drag, finalize_axis_drag, finish_axis_drag, freq_snap, select_all_frequencies,
+    select_all_time,
 };
+use crate::components::shift_extend::{self, SelectionExtend};
 use crate::components::pinch::{apply_freq_pinch, two_finger_y_geometry, FreqPinchState};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, Selection};
@@ -57,10 +59,11 @@ fn gutter_nyquist(state: AppState) -> f64 {
 /// "frequency strip" and "time strip"; UI text uses those names, not
 /// "gutter". Gestures listed most common first.
 const BAND_STRIP_TIP: &str = "Drag up or down: select a frequency band and turn on HFR\n\
-Shift+drag: extend the band\n\
+Shift+click or Shift+drag: move the nearest edge of the band\n\
 Click: turn off HFR, keep the band\n\
 Double-click: select all frequencies";
 const TIME_STRIP_TIP: &str = "Drag left or right: select a time range\n\
+Shift+click or Shift+drag: move the nearest edge of the selection\n\
 Click: clear the time selection\n\
 Double-click: select the whole recording";
 
@@ -108,6 +111,17 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     // Start-of-drag anchor in Hz; None when not dragging.
     let drag_anchor: StoredValue<Option<f64>> = StoredValue::new(None);
+    // True while a Shift+press moves one edge of the band, with the other
+    // edge in `drag_anchor`.
+    let extending: StoredValue<bool> = StoredValue::new(false);
+    let extend_band = move |anchor: f64, freq: f64| {
+        if let Some((lo, hi)) = shift_extend::strip_band(anchor, freq, gutter_nyquist(state)) {
+            let edge = if lo == anchor { hi } else { lo };
+            state.interaction.axis_drag_start_freq().set(Some(anchor));
+            state.interaction.axis_drag_current_freq().set(Some(edge));
+            state.set_band_ff_range(lo, hi);
+        }
+    };
     // Canvas-local y at pointerdown — used with TAP_SLOP_PX to block
     // apply_axis_drag firings until the pointer has moved far enough for
     // the press to count as a drag (stops taps from creating tiny bands).
@@ -424,14 +438,12 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         let band_hi = state.filter.band_ff_freq_hi().get_untracked();
         let has_range = band_hi > band_lo;
 
-        // Shift+click extend: anchor at the edge of the existing range
-        // farthest from the click, so dragging grows the band from there.
-        let raw_start = if shift && has_range {
-            if (freq - band_lo).abs() < (freq - band_hi).abs() {
-                band_hi
-            } else {
-                band_lo
-            }
+        // Shift+click moves the nearest edge of the band to the click. The
+        // other edge is the anchor, and keeps its exact frequency.
+        let extend = shift && has_range;
+        extending.set_value(extend);
+        let raw_start = if extend {
+            shift_extend::far_edge(band_lo, band_hi, freq)
         } else {
             freq
         };
@@ -462,12 +474,8 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         // Shift-extend should update the band immediately; a fresh drag
         // waits for pointermove so a pure tap leaves the existing band
         // intact (tap = toggle HFR, handled in finalize_axis_drag).
-        if shift && has_range {
-            let lo = raw_start.min(freq);
-            let hi = raw_start.max(freq);
-            if hi - lo > 500.0 {
-                state.set_band_ff_range(lo, hi);
-            }
+        if extend {
+            extend_band(raw_start, freq);
             drag_active.set_value(true);
         }
 
@@ -504,7 +512,11 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         }
 
         let freq = gutter_renderer::y_to_freq(flat_y(y, h), min_freq, max_freq, h);
-        apply_axis_drag(state, raw_start, freq, ev.shift_key());
+        if extending.get_value() {
+            extend_band(raw_start, freq);
+        } else {
+            apply_axis_drag(state, raw_start, freq, ev.shift_key());
+        }
     };
 
     let on_pointerup = move |ev: web_sys::PointerEvent| {
@@ -518,7 +530,9 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         tooltip_y.set(None);
         state.filter.band_ff_dragging().set(false);
 
-        if was_active {
+        if extending.get_value() {
+            finish_axis_drag(state, false);
+        } else if was_active {
             // Shared finalize: meaningful drag auto-enables HFR and
             // promotes focus to FrequencyFocus.
             finalize_axis_drag(state);
@@ -551,6 +565,10 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         if now - last_tap_time.get_value() < DBLTAP_WINDOW_MS + 50.0 {
             last_tap_time.set_value(0.0);
             ev.prevent_default();
+            return;
+        }
+        // Two quick Shift+clicks are two moves of an edge.
+        if ev.shift_key() {
             return;
         }
         select_all_frequencies(state);
@@ -853,6 +871,8 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     // Anchor time (seconds) at pointerdown. None when no drag is active.
     let drag_anchor: StoredValue<Option<f64>> = StoredValue::new(None);
+    // The edges a Shift+press moves. None for any other press.
+    let extending: StoredValue<Option<SelectionExtend>> = StoredValue::new(None);
     // Client-space start so we can detect a "tap" (no meaningful drag).
     let drag_start_client: StoredValue<(f64, f64)> = StoredValue::new((0.0, 0.0));
     // Last tap timestamp / client-x for explicit double-tap on touch.
@@ -1092,6 +1112,9 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
             }
         }
 
+        let extend =
+            shift_extend::selection_for_press(state, &ev).map(|s| SelectionExtend::time_only(s, t));
+        extending.set_value(extend);
         drag_anchor.set_value(Some(t));
         drag_start_client.set_value((ev.client_x() as f64, ev.client_y() as f64));
         // Seed a zero-width selection so the highlight starts drawing; the
@@ -1106,12 +1129,15 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         } else {
             (None, None)
         };
-        state.interaction.selection().set(Some(Selection {
-            time_start: t,
-            time_end: t,
-            freq_low: fl,
-            freq_high: fh,
-        }));
+        match extend {
+            Some(extend) => shift_extend::show(state, extend.to(t, 0.0)),
+            None => state.interaction.selection().set(Some(Selection {
+                time_start: t,
+                time_end: t,
+                freq_low: fl,
+                freq_high: fh,
+            })),
+        }
         state.interaction.is_dragging().set(true);
         if let Some(target) = ev.target() {
             if let Ok(el) = target.dyn_into::<web_sys::Element>() {
@@ -1127,6 +1153,10 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         let Some(t) = x_to_time(ev.client_x() as f64) else {
             return;
         };
+        if let Some(extend) = extending.get_value() {
+            shift_extend::show(state, extend.to(t, 0.0));
+            return;
+        }
         let (ts, te) = if t < anchor { (t, anchor) } else { (anchor, t) };
         let ff = state
             .viewmode
@@ -1164,6 +1194,10 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         let was_tap = dx < slop && dy < slop;
         drag_anchor.set_value(None);
         state.interaction.is_dragging().set(false);
+        // A Shift+click has already moved the edge.
+        if extending.get_value().is_some() {
+            return;
+        }
         if was_tap {
             // Tap on the time gutter clears any existing selection — same
             // "fog returns" metaphor the waveform's old in-canvas strip had.
@@ -1213,6 +1247,10 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         if now - last_tap_time.get_value() < DBLTAP_WINDOW_MS + 50.0 {
             last_tap_time.set_value(0.0);
             ev.prevent_default();
+            return;
+        }
+        // Two quick Shift+clicks are two moves of an edge.
+        if ev.shift_key() {
             return;
         }
         select_all_time(state);
