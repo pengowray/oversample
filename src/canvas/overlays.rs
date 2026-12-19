@@ -273,6 +273,11 @@ pub fn draw_freq_markers(
     labels_on_right: bool,
 ) {
     let cutoff = het_cutoff;
+    // On the 3D surface the labels are drawn flat in front of it, with an
+    // outline of their own. A box behind each label would be on the surface,
+    // away from its label, and the colour bar would lie along the surface's
+    // left edge, where it leans away from the labels.
+    let on_surface = crate::view_3d::drawing_marks();
     let color_bar_w = 10.0;
     let (color_bar_x, label_x, tick_len, right_tick_len) = if labels_on_right {
         (
@@ -386,6 +391,7 @@ pub fn draw_freq_markers(
                 let bar_y_bot = freq_to_y(clamped_lo, min_freq, max_freq, canvas_height);
                 let bar_h = bar_y_bot - bar_y_top;
                 match ms.shield_style {
+                    _ if on_surface => {}
                     ShieldStyle::Resistor => {
                         let bands = freq_resistor_bands(freq);
                         draw_bend_shield(
@@ -459,8 +465,10 @@ pub fn draw_freq_markers(
                 label_x
             };
             let bg_x = text_x - 2.0;
-            ctx.set_fill_style_str("rgba(0,0,0,0.6)");
-            ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+            if !on_surface {
+                ctx.set_fill_style_str("rgba(0,0,0,0.6)");
+                ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+            }
 
             ctx.set_fill_style_str(&format!("rgba({label_rgb},{:.2})", label_alpha));
             crate::view_3d::fill_text(ctx, &base_label, text_x, label_y);
@@ -481,8 +489,10 @@ pub fn draw_freq_markers(
                 label_x
             };
             let bg_x = text_x - 2.0;
-            ctx.set_fill_style_str("rgba(0,0,0,0.6)");
-            ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+            if !on_surface {
+                ctx.set_fill_style_str("rgba(0,0,0,0.6)");
+                ctx.fill_rect(bg_x, label_y - bg_h, bg_w, bg_h);
+            }
 
             ctx.set_fill_style_str(&format!("rgba({label_rgb},{:.2})", label_alpha));
             crate::view_3d::fill_text(ctx, &label, text_x, label_y);
@@ -614,6 +624,7 @@ pub fn draw_freq_markers(
                     let by_bot = freq_to_y(clamped_lo, min_freq, max_freq, canvas_height);
                     let bar_h = by_bot - by_top;
                     match ms.shield_style {
+                        _ if on_surface => {}
                         ShieldStyle::Resistor => {
                             let bands = freq_resistor_bands(mf);
                             draw_bend_shield(
