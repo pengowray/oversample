@@ -10,7 +10,20 @@
 //! 1. Each size's black dots are raised: a short cell to half the mean of
 //!    itself and its neighbours in time ([`fill_cols`] columns), a 2048 cell
 //!    to half the mean of itself and the rows above and below. A cell that is
-//!    already brighter is left alone.
+//!    already brighter is left alone. The short size gets two more raises:
+//!    - Each of its bins is first raised to half the mean of itself and the
+//!      bins above and below ([`fill_bin_nulls`]). A tone leaks into far bins
+//!      of a Hann window with a null at every whole bin from it, and the
+//!      padded transform has bins half way between, which are not null. Left
+//!      alone, a sweep draws a checkerboard, and the nulls pull the click
+//!      rule's mean down so that the rule shows the short size between them.
+//!    - Each bin is raised to 3 dB under the mean level in dB of the 9 bins
+//!      around it ([`dip_floor`]; the level is the bin's power, averaged
+//!      over [`fill_cols`] columns when zoomed in). Noise in the short size has dips 10 to
+//!      20 dB deep and about a window long, too long for the fill along
+//!      time. They show as dark blobs wherever the 2048 size is smeared
+//!      (around a steep sweep). The mean is over frequency only, so a gap
+//!      between two pulses stays as deep as it was.
 //! 2. The lower of the two raised values is kept, so a tone takes the 2048's
 //!    narrow peak and a click takes the short size's narrow column.
 //! 3. The click rule: where the short size is much brighter than the same
@@ -93,6 +106,14 @@ const FILL_MIN: usize = 3;
 const SIGMOID_CUT: f32 = 6.906_755;
 /// A dot is raised to this fraction of its neighbourhood mean.
 const DIP_FILL: f32 = 0.5;
+/// Bins of the short size in the mean that its dips are raised towards
+/// (centred on the bin): 4.5 times the window's own bin width, a little more
+/// than a tone's main lobe.
+const FLOOR_BINS: usize = 9;
+/// The short size's dips are raised to this many dB under that mean.
+const FLOOR_UNDER_DB: f32 = 3.0;
+/// Added to power before the logs of that mean: 300 dB under full scale.
+const FLOOR_EPS: f32 = 1e-30;
 /// Added to power before taking logs.
 const EPS: f32 = 1e-9;
 /// The short size's FFT is this many times its window, zero-padded.
@@ -384,7 +405,8 @@ impl Transforms {
 
     /// Short-size power of `frame` (2048 samples) on the short size's own
     /// bins, amplitude-normalised: `(|X| / (short/4))^2`, the brightest
-    /// sub-frame kept for each bin.
+    /// sub-frame kept for each bin, then the nulls filled
+    /// ([`fill_bin_nulls`]).
     fn short(&mut self, frame: &[f32], bins: &mut [f32]) {
         let short = self.short;
         let norm_a = self.norm_a;
@@ -415,6 +437,46 @@ impl Transforms {
                 }
             }
         }
+        fill_bin_nulls(bins);
+    }
+}
+
+/// Raise each of the short size's bins to `DIP_FILL` of the mean of itself
+/// and the bins above and below (fewer at the ends). The bins are half a
+/// window's bin apart, so where one is at a null of a tone's leakage its
+/// neighbours are not.
+fn fill_bin_nulls(bins: &mut [f32]) {
+    let n = bins.len();
+    // The bin below, as it was before it was raised.
+    let mut below = 0.0f32;
+    for j in 0..n {
+        let p = bins[j];
+        let above = if j + 1 < n { bins[j + 1] } else { 0.0 };
+        let count = 1 + (j > 0) as usize + (j + 1 < n) as usize;
+        bins[j] = p.max(DIP_FILL * (below + p + above) / count as f32);
+        below = p;
+    }
+}
+
+/// The power that the short size's dips are raised to, for each bin:
+/// `FLOOR_UNDER_DB` under the mean in dB of `level` (the short size's power
+/// on its bins) over the `FLOOR_BINS` bins centred on it, fewer at the ends.
+/// The logs add `FLOOR_EPS`, not `EPS`, so a quiet recording gets the same
+/// floor under its level as a loud one. `prefix` is a buffer one longer than
+/// the bins.
+fn dip_floor(level: &[f32], prefix: &mut [f32], floor: &mut [f32]) {
+    let n = level.len();
+    let half = FLOOR_BINS / 2;
+    prefix[0] = 0.0;
+    for (j, &v) in level.iter().enumerate() {
+        prefix[j + 1] = prefix[j] + fast_log2(v + FLOOR_EPS);
+    }
+    let under = FLOOR_UNDER_DB / DB_PER_OCTAVE;
+    for (j, f) in floor.iter_mut().enumerate() {
+        let lo = j.saturating_sub(half);
+        let hi = (j + half + 1).min(n);
+        let mean = (prefix[hi] - prefix[lo]) / (hi - lo) as f32;
+        *f = fast_exp2(mean - under);
     }
 }
 
@@ -427,6 +489,9 @@ struct Frame {
     /// `10 log10(power + EPS)` of the short size on its own bins. The click
     /// rule's sums use these and spread the result over the rows.
     a_db: Vec<f32>,
+    /// The power the short size's dips are raised to ([`dip_floor`]), on the
+    /// 1025 rows.
+    floor: Vec<f32>,
 }
 
 /// Spread values on the short size's bins over the 1025 rows by linear
@@ -693,6 +758,8 @@ struct Wide<'a> {
     d_prefix: Vec<f32>,
     x_rows: Vec<f32>,
     fa_rows: Vec<f32>,
+    floor_bins: Vec<f32>,
+    floor_prefix: Vec<f32>,
     combine: Combine,
 }
 
@@ -724,6 +791,7 @@ impl<'a> Wide<'a> {
                 pa: vec![0.0; ROWS],
                 pb: vec![0.0; ROWS],
                 a_db: vec![0.0; n_bins],
+                floor: vec![0.0; ROWS],
             })
             .collect();
         // The 3-row and 31-row means hold fewer rows at the ends.
@@ -756,6 +824,8 @@ impl<'a> Wide<'a> {
             d_prefix: vec![0.0f32; ROWS + 1],
             x_rows: vec![0.0f32; ROWS],
             fa_rows: vec![0.0f32; ROWS],
+            floor_bins: vec![0.0f32; n_bins],
+            floor_prefix: vec![0.0f32; n_bins + 1],
             combine: Combine::new(),
         }
     }
@@ -772,6 +842,12 @@ impl<'a> Wide<'a> {
         for (a, &p) in f.a_db.iter_mut().zip(&self.short_bins) {
             *a = fast_db(p + EPS);
         }
+        dip_floor(
+            &self.short_bins,
+            &mut self.floor_prefix,
+            &mut self.floor_bins,
+        );
+        spread_bins(&self.floor_bins, &self.interp, &mut f.floor);
     }
 
     fn next_column(&mut self) -> Option<SpectrogramColumn> {
@@ -854,10 +930,14 @@ impl<'a> Wide<'a> {
             x_rows[r] = x_edge(r);
         }
 
-        // Step 1 for the short size: raise its dots.
+        // Step 1 for the short size: raise its dots, to half the mean of
+        // the columns beside them and to the floor from the bins around them.
+        let floor_rows = &cur.floor[..ROWS];
         for (r, fa) in self.fa_rows.iter_mut().enumerate() {
             let a = pa[r];
-            *fa = a.max(side_fill * (prev_pa[r] + a + after_pa[r]));
+            *fa = a
+                .max(side_fill * (prev_pa[r] + a + after_pa[r]))
+                .max(floor_rows[r]);
         }
         let magnitudes = self
             .combine
@@ -974,6 +1054,9 @@ struct Zoomed<'a> {
     pb: Vec<f32>,
     shown: Vec<f32>,
     xs: Vec<f32>,
+    floor_bins: Vec<f32>,
+    floor_prefix: Vec<f32>,
+    floor_rows: Vec<f32>,
 }
 
 impl<'a> Zoomed<'a> {
@@ -1027,6 +1110,9 @@ impl<'a> Zoomed<'a> {
             pb: vec![0.0f32; ROWS],
             shown: vec![0.0f32; ROWS],
             xs: vec![0.0f32; ROWS],
+            floor_bins: vec![0.0f32; n],
+            floor_prefix: vec![0.0f32; n + 1],
+            floor_rows: vec![0.0f32; ROWS],
         }
     }
 
@@ -1111,16 +1197,20 @@ impl<'a> Zoomed<'a> {
         self.tr.long(&self.samples[pos..pos + LONG], &mut self.pb);
         let at = |first: usize| (c - first) * n..(c - first + 1) * n;
         spread_bins(&self.power[at(self.s0)], &self.interp, &mut self.pa);
-        spread_bins(&level[at(self.a0)], &self.interp, &mut self.shown);
+        let level = &level[at(self.a0)];
+        spread_bins(level, &self.interp, &mut self.shown);
+        dip_floor(level, &mut self.floor_prefix, &mut self.floor_bins);
+        spread_bins(&self.floor_bins, &self.interp, &mut self.floor_rows);
         let cell = &mut cell[at(self.col_start)];
         for x in cell.iter_mut() {
             *x -= CELL_OVER_DB;
         }
         spread_bins(cell, &self.interp, &mut self.xs);
         on_excess(&self.xs);
-        // Step 1 for the short size: raise its dots to half the short level.
-        for (p, &a) in self.pa.iter_mut().zip(&self.shown) {
-            *p = p.max(DIP_FILL * a);
+        // Step 1 for the short size: raise its dots to half the short level
+        // and to the floor from the bins around them.
+        for ((p, &a), &f) in self.pa.iter_mut().zip(&self.shown).zip(&self.floor_rows) {
+            *p = p.max(DIP_FILL * a).max(f);
         }
         Advance::Column(SpectrogramColumn {
             magnitudes: self.combine.column(
@@ -1520,9 +1610,10 @@ mod tests {
         assert_tiles_match_whole(2, 300);
     }
 
-    /// Columns 30 to 69 of `busy_signal` at hops 512 and 128, from the code
-    /// before the zoomed-in rules were added (v0.5.434): the mean and the
-    /// highest level of every fourth column, and 16 cells, in dB.
+    /// Columns 30 to 69 of `busy_signal` at hops 512 and 128, as they were
+    /// when the short size's bins got their null fill and dip floor
+    /// (v0.5.552): the mean and the highest level of every fourth column, and
+    /// 16 cells, in dB.
     #[test]
     fn hops_from_128_keep_their_picture() {
         type Golden = ([(f64, f32); 10], [(usize, usize, f32); 16]);
@@ -1531,22 +1622,22 @@ mod tests {
                 512,
                 (
                     [
-                        (-42.8513, -10.4268),
-                        (-41.1739, -10.5320),
-                        (-43.9778, -10.4368),
+                        (-42.9590, -10.4361),
+                        (-41.1757, -10.5320),
+                        (-43.9866, -10.4384),
                         (-41.2404, -10.4724),
-                        (-42.2802, -10.4714),
+                        (-42.3881, -10.4821),
                         (-41.2312, -10.4721),
-                        (-42.8730, -10.4285),
-                        (-41.2272, -10.4916),
-                        (-44.0459, -10.4337),
-                        (-41.7426, -10.4743),
+                        (-42.9796, -10.4379),
+                        (-41.2277, -10.4916),
+                        (-44.0662, -10.4360),
+                        (-41.7432, -10.4743),
                     ],
                     [
                         (38, 625, -42.1150),
                         (28, 813, -46.7376),
                         (28, 443, -38.2432),
-                        (31, 738, -42.1146),
+                        (31, 738, -42.1315),
                         (39, 325, -46.3190),
                         (28, 562, -40.2112),
                         (26, 676, -47.9488),
@@ -1556,7 +1647,7 @@ mod tests {
                         (12, 640, -41.2124),
                         (22, 388, -45.3009),
                         (2, 651, -47.3909),
-                        (30, 311, -39.3951),
+                        (30, 311, -39.4088),
                         (16, 546, -46.5850),
                         (14, 238, -38.7805),
                     ],
@@ -1566,32 +1657,32 @@ mod tests {
                 128,
                 (
                     [
-                        (-39.7198, -10.5097),
-                        (-41.1377, -10.4733),
-                        (-44.6203, -10.8546),
-                        (-40.7061, -10.4257),
-                        (-54.9391, -10.5866),
-                        (-53.3665, -10.4767),
-                        (-43.5515, -10.1087),
-                        (-41.8550, -10.4590),
-                        (-39.6476, -10.5097),
-                        (-38.8198, -10.5415),
+                        (-39.7164, -10.5097),
+                        (-41.1207, -10.4733),
+                        (-44.8416, -10.8546),
+                        (-40.6881, -10.4255),
+                        (-55.0708, -10.5866),
+                        (-52.9557, -10.4767),
+                        (-43.7458, -10.3467),
+                        (-41.8760, -10.4647),
+                        (-39.6372, -10.5097),
+                        (-38.7599, -10.5415),
                     ],
                     [
                         (38, 625, -45.8298),
                         (28, 813, -42.7221),
                         (28, 443, -31.7179),
                         (31, 738, -45.2771),
-                        (39, 325, -40.2627),
-                        (28, 562, -34.4586),
+                        (39, 325, -40.2658),
+                        (28, 562, -34.4587),
                         (26, 676, -34.4919),
-                        (25, 261, -35.7529),
+                        (25, 261, -35.7198),
                         (3, 503, -40.8561),
                         (8, 48, -35.9600),
-                        (12, 640, -36.4476),
-                        (22, 388, -39.5215),
-                        (2, 651, -46.9849),
-                        (30, 311, -39.0592),
+                        (12, 640, -36.4478),
+                        (22, 388, -39.5393),
+                        (2, 651, -47.0057),
+                        (30, 311, -39.0663),
                         (16, 546, -47.5619),
                         (14, 238, -35.4062),
                     ],
@@ -1789,5 +1880,101 @@ mod tests {
                 both / plain
             );
         }
+    }
+
+    #[test]
+    fn bin_nulls_are_raised_and_nothing_is_lowered() {
+        let mut bins = [4.0, 0.0, 2.0, 2.0, 0.0];
+        fill_bin_nulls(&mut bins);
+        assert_eq!(bins, [4.0, 1.0, 2.0, 2.0, 0.5]);
+    }
+
+    /// A quiet recording gets the same floor under its level as a loud one.
+    #[test]
+    fn dip_floor_is_3_db_under_a_flat_level_at_any_loudness() {
+        for level in [1e-2f32, 1e-9, 1e-16, 1e-22] {
+            let bins = [level; 40];
+            let mut prefix = [0.0f32; 41];
+            let mut floor = [0.0f32; 40];
+            dip_floor(&bins, &mut prefix, &mut floor);
+            for f in floor {
+                let under = 10.0 * (level / f).log10();
+                assert!((under - FLOOR_UNDER_DB).abs() < 0.02, "{level}: {under} dB");
+            }
+        }
+    }
+
+    /// A clean sweep's leakage is as bright all along the sweep. The short
+    /// size's leakage has nulls, which made the click rule show the short
+    /// size between them: stripes and a checkerboard beside the line.
+    #[test]
+    fn clean_sweep_has_even_leakage_along_its_line() {
+        let hop = 128;
+        let len = LONG + hop * 400;
+        let mut x = noise(len, 1e-6, 5);
+        // 5 kHz up to 7 kHz over the signal: the line crosses a bin of the
+        // 512 size every 19 columns.
+        let rate = 2000.0 / (len as f64 / SR as f64);
+        for (i, s) in x.iter_mut().enumerate() {
+            let t = i as f64 / SR as f64;
+            let phase = 2.0 * std::f64::consts::PI * (5000.0 * t + 0.5 * rate * t * t);
+            *s += 0.5 * phase.sin() as f32;
+        }
+        let (first, count) = (100, 200);
+        let both = two_size(&x, hop, first, count);
+        let plain = compute_stft_columns(&x, SR, LONG, hop, first, count);
+        // The level 40 rows above the line (10 bins of the 512 size), in
+        // every column.
+        let lv: Vec<f32> = (0..count)
+            .map(|i| {
+                let m = &plain[i].magnitudes;
+                let line = (0..ROWS)
+                    .max_by(|&a, &b| m[a].partial_cmp(&m[b]).unwrap())
+                    .unwrap();
+                db(both[i].magnitudes[line + 40], LONG)
+            })
+            .collect();
+        let hi = lv.iter().cloned().fold(f32::MIN, f32::max);
+        let lo = lv.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(hi - lo < 10.0, "{} dB between columns", hi - lo);
+    }
+
+    /// Around a steep sweep the 2048 size is smeared and the picture shows
+    /// the short size's noise. Its dips, left alone, are dark blobs.
+    #[test]
+    fn noise_beside_a_steep_sweep_has_shallow_dips() {
+        let sr = 384_000u32;
+        let hop = 8;
+        let start = 6000;
+        let len = start + 6000;
+        let mut depths = vec![];
+        for seed in 1..=6 {
+            let mut x = noise(len, 1e-3, seed);
+            // 100 kHz down to 60 kHz in 2 ms.
+            let (f0, rate, dur) = (100_000.0f64, 40_000.0 / 0.002, 0.002);
+            for (i, s) in x.iter_mut().enumerate().skip(start) {
+                let t = (i - start) as f64 / sr as f64;
+                if t > dur {
+                    break;
+                }
+                let phase = 2.0 * std::f64::consts::PI * (f0 * t - 0.5 * rate * t * t);
+                *s += 0.5 * phase.sin() as f32;
+            }
+            // Columns centred 600 to 300 samples before the sweep starts: the
+            // 2048 window reaches the sweep, the 256 window does not. Rows
+            // from 85 to 98 kHz, which the sweep crosses in its first 0.6 ms.
+            let c0 = (start - 600 - LONG / 2) / hop;
+            let c1 = (start - 300 - LONG / 2) / hop;
+            let cols = compute_two_size_columns(&x, sr, hop, 256, c0, c1 - c0);
+            let (r0, r1) = (85_000 * LONG / sr as usize, 98_000 * LONG / sr as usize);
+            let mut lv: Vec<f32> = cols
+                .iter()
+                .flat_map(|c| c.magnitudes[r0..r1].iter().map(|&m| db(m, LONG)))
+                .collect();
+            lv.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            depths.push(lv[lv.len() / 2] - lv[lv.len() / 50]);
+        }
+        let mean = depths.iter().sum::<f32>() / depths.len() as f32;
+        assert!(mean < 9.0, "dips {mean} dB under the median: {depths:?}");
     }
 }
