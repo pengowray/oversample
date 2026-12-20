@@ -10,6 +10,9 @@
 //!   window (a slider drag, a text selection) and came up over the backdrop,
 //!   the window stays open.
 //!
+//! - the phone's Back gesture or button, and the browser's Back
+//!   ([`close_on_back`], [`back_pressed`]).
+//!
 //! While a `Modal` is open the app's keyboard shortcuts do nothing
 //! ([`any_open`], checked in `app.rs`).
 //!
@@ -28,6 +31,39 @@ thread_local! {
     /// The open modals, in the order they opened. The last one is on top.
     static OPEN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static NEXT_ID: Cell<u32> = const { Cell::new(0) };
+    /// What Back closes, in the order the dialogs opened. The last one goes
+    /// first.
+    static ON_BACK: RefCell<Vec<(u32, Callback<()>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn next_id() -> u32 {
+    NEXT_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1));
+        id
+    })
+}
+
+/// Makes Back (the phone's Back gesture or button, the browser's Back) run
+/// `close` while the calling component is mounted. Call it in the component
+/// of a dialog that is not a [`Modal`]; a `Modal` calls it itself. With
+/// several open, Back closes the one mounted last.
+pub fn close_on_back(close: Callback<()>) {
+    let id = next_id();
+    ON_BACK.with(|on_back| on_back.borrow_mut().push((id, close)));
+    on_cleanup(move || {
+        ON_BACK.with(|on_back| on_back.borrow_mut().retain(|(other, _)| *other != id));
+    });
+}
+
+/// For the `popstate` listener in `app.rs`: closes the dialog opened last and
+/// returns true, or returns false when no dialog is open.
+pub fn back_pressed() -> bool {
+    let Some(close) = ON_BACK.with(|on_back| on_back.borrow().last().map(|(_, c)| *c)) else {
+        return false;
+    };
+    close.run(());
+    true
 }
 
 /// True while at least one [`Modal`] is open.
@@ -50,12 +86,9 @@ pub fn Modal(
     #[prop(optional)] overlay_class: &'static str,
     children: Children,
 ) -> impl IntoView {
-    let id = NEXT_ID.with(|next| {
-        let id = next.get();
-        next.set(id.wrapping_add(1));
-        id
-    });
+    let id = next_id();
     OPEN.with(|open| open.borrow_mut().push(id));
+    close_on_back(on_close);
 
     // Escape. The listener is on the window in the bubble phase, so a control
     // inside the modal that uses Escape itself (the Xeno-canto search box

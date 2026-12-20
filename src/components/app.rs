@@ -1710,12 +1710,21 @@ pub fn App() -> impl IntoView {
         stop_cb.forget();
     }
 
-    // Back button (Android/browser): close sidebar when open.
+    // Back button (Android/browser): close the dialog on top, or in the phone
+    // layout the species card or a sidebar.
     // Registered unconditionally — harmless on desktop, needed if layout switches to mobile.
     {
         let state_back = state;
         let on_popstate = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::Event)>::new(
             move |_: web_sys::Event| {
+                if crate::components::modal::back_pressed() {
+                    let _ = web_sys::window()
+                        .unwrap()
+                        .history()
+                        .unwrap()
+                        .push_state_with_url(&wasm_bindgen::JsValue::NULL, "", None);
+                    return;
+                }
                 if !state_back.status.is_mobile().get_untracked() {
                     return;
                 }

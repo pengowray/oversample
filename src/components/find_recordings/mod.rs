@@ -666,6 +666,8 @@ pub fn FindRecordings() -> impl IntoView {
         });
     });
 
+    crate::components::modal::close_on_back(Callback::new(move |_| f.close()));
+
     view! {
         <div class="modal-overlay" on:click=move |_| f.close()>
             <div class="modal-dialog find-modal" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>

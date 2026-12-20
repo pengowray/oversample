@@ -105,6 +105,8 @@ pub fn WikiBrowser() -> impl IntoView {
         submit();
     }
 
+    crate::components::modal::close_on_back(Callback::new(move |_| close()));
+
     view! {
         <div class="modal-overlay" on:click=move |_| close()>
             <div class="modal-dialog" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>

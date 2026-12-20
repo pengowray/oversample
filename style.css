@@ -4674,6 +4674,10 @@ a.open-link-btn {
     align-items: center;
     justify-content: center;
     z-index: 1000;
+    /* Windows stay clear of the phone's status bar, gesture bar and notch,
+       as the toolbar does (safe-area-inset). */
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+        env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .modal-dialog {
@@ -10532,9 +10536,10 @@ button.find-fav-toggle:hover {
 }
 
 @media (max-width: 760px) {
+    /* The whole screen inside the overlay's safe-area padding. */
     .find-modal {
-        width: 100vw;
-        height: 100dvh;
+        width: 100%;
+        height: 100%;
         border-radius: 0;
     }
 
@@ -14381,6 +14386,8 @@ body.hfr-nudge-on .hfr-switch {
     align-items: center;
     justify-content: center;
     z-index: 1100;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+        env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .map-pick-dialog {
@@ -14588,8 +14595,8 @@ body.hfr-nudge-on .hfr-switch {
 
 @media (max-width: 600px) {
     .map-pick-dialog {
-        width: 100vw;
-        height: 100dvh;
+        width: 100%;
+        height: 100%;
         border-radius: 0;
         border: none;
     }

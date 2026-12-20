@@ -10,7 +10,7 @@
 //!
 //! The dialog is portalled to `<body>`, so clicks on it never reach the
 //! dialog it opens from, and its z-index (`.map-pick-overlay` in style.css)
-//! puts it above `.modal-overlay`. Escape closes only this dialog.
+//! puts it above `.modal-overlay`. Escape and Back close only this dialog.
 //!
 //! The chosen point is rounded with `search_client::round_point` before it
 //! is shown, drawn or returned, so all of them agree.
@@ -167,6 +167,7 @@ pub fn MapPick(
     let pressed_on_backdrop = StoredValue::new(false);
 
     let cancel = move || on_cancel.run(());
+    crate::components::modal::close_on_back(on_cancel);
     let pick = move || {
         if let Some(p) = point.get_untracked() {
             on_pick.run(p);
