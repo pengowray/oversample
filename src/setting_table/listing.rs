@@ -69,7 +69,7 @@ pub fn listings() -> Vec<Listing> {
             debug_tiles => In(&["view.debug_tiles"]),
             fft_mode => In(&["view.fft"]),
             loudest_freq_line => In(&["overlays.loudest_line"]),
-            smear_tint => In(&["view.smear_grey"]),
+            smear_tint => In(&["view.smear_colour"]),
             view_3d => In(&["view.three_d"]),
             tilt_3d => In(&["view.three_d_tilt_deg"]),
             height_3d => In(&["view.three_d_height_pct"]),

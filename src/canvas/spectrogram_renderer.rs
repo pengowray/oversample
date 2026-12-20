@@ -874,38 +874,39 @@ fn tile_to_rgba(
             });
             let grey_lut: [[u8; 4]; 256] =
                 std::array::from_fn(|g| [g as u8, g as u8, g as u8, 255]);
-            // Smeared cells of a Dual FFT tile are mixed towards grey, by
-            // their smear amount. Where the cell is grey already (a grey
-            // colormap, or outside the HFR band) they are mixed towards rose.
+            // Smeared cells of a Dual FFT tile are mixed towards a colour the
+            // colormap does not use, by their smear amount: red, or blue-green
+            // on the maps that run through red, or grey on Turbo, which has
+            // every hue. Cells drawn in grey (outside the HFR band) get red.
             let smear = (settings.smear_tint && rendered.smear.len() == total)
                 .then_some(&rendered.smear[..]);
-            let rose_lut: [[u8; 4]; 256] = std::array::from_fn(|g| {
-                let g = g as u32;
-                [
-                    (20 + g * 235 / 255) as u8,
-                    (10 + g * 120 / 255) as u8,
-                    (40 + g * 150 / 255) as u8,
-                    255,
-                ]
-            });
-            // The grey starts lighter than black: the dark end of a colour
-            // map is near black, and a smeared cell has to differ from it.
-            let smear_grey_lut: [[u8; 4]; 256] = std::array::from_fn(|g| {
-                let v = (48 + g as u32 * 190 / 255) as u8;
-                [v, v, v, 255]
-            });
+            // Each tint goes from dark to light with the cell's level, and
+            // starts above black so that a quiet smeared cell still shows.
+            let tint_lut = |from: [u32; 3], to: [u32; 3]| -> [[u8; 4]; 256] {
+                std::array::from_fn(|g| {
+                    let c = |i: usize| (from[i] + (to[i] - from[i]) * g as u32 / 255) as u8;
+                    [c(0), c(1), c(2), 255]
+                })
+            };
+            let red_lut = tint_lut([70, 0, 10], [255, 80, 70]);
+            let map_tint_lut = match cm {
+                Colormap::Inferno | Colormap::Magma | Colormap::Plasma => {
+                    tint_lut([0, 55, 60], [70, 245, 255])
+                }
+                Colormap::Turbo => tint_lut([48, 48, 48], [238, 238, 238]),
+                _ => red_lut,
+            };
             let mut rgba = Vec::with_capacity(total * 4);
             if w > 0 {
                 for (row, dbs) in db_data.chunks(w).enumerate() {
                     let gain = row_gain[row];
-                    let in_colour = cm != Colormap::Greyscale
-                        && focus.as_ref().is_none_or(|f| f.contains(&row));
+                    let in_band = focus.as_ref().is_none_or(|f| f.contains(&row));
                     let colours = if focus.as_ref().is_none_or(|f| f.contains(&row)) {
                         &lut
                     } else {
                         &grey_lut
                     };
-                    let tints = if in_colour { &smear_grey_lut } else { &rose_lut };
+                    let tints = if in_band { &map_tint_lut } else { &red_lut };
                     let amounts = smear.map(|s| &s[row * w..row * w + dbs.len()]);
                     for (i, &db) in dbs.iter().enumerate() {
                         let grey = db_to_greyscale(
