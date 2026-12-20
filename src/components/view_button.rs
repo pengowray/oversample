@@ -628,24 +628,27 @@ pub fn MainViewButton() -> impl IntoView {
                             }).collect::<Vec<_>>()
                         }}
                     </select>
+                    // A switch row like the overlay rows above it.
                     {move || state.spect.fft_mode().get().is_two_size().then(|| view! {
-                        <label
-                            style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 8px;font-size:12px;"
-                            title="Cells next to a click or steep call, where the 2048 window is blurred, are drawn in grey (rose on a greyscale colour map). They use a shorter window, so they look a little brighter and grainier. Only colours change. Not used in 3D or the live view."
-                        >
-                            <input
-                                type="checkbox"
-                                prop:checked=move || state.spect.smear_tint().get()
-                                on:change=move |ev: web_sys::Event| {
-                                    let target = ev.target().unwrap();
-                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                    let on = input.checked();
+                        <div class="overlay-row" class:on=move || state.spect.smear_tint().get()>
+                            <button
+                                class="overlay-row-switch"
+                                role="switch"
+                                aria-checked=move || state.spect.smear_tint().get().to_string()
+                                title="Cells next to a click or steep call, where the 2048 window is blurred, are drawn in grey (rose on a greyscale colour map). Only colours change."
+                                on:click=move |ev: web_sys::MouseEvent| {
+                                    ev.stop_propagation();
+                                    let on = !state.spect.smear_tint().get_untracked();
                                     state.spect.smear_tint().set(on);
                                     crate::settings::set_bool(crate::settings::keys::SMEAR_TINT, on);
                                 }
-                            />
-                            "Show smear in grey"
-                        </label>
+                            >
+                                <span class="overlay-row-text">
+                                    <span class="overlay-row-name">"Show smear in grey"</span>
+                                </span>
+                                <span class="switch-mark"></span>
+                            </button>
+                        </div>
                     })}
                 }
             })}

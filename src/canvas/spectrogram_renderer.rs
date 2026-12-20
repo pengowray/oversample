@@ -888,6 +888,12 @@ fn tile_to_rgba(
                     255,
                 ]
             });
+            // The grey starts lighter than black: the dark end of a colour
+            // map is near black, and a smeared cell has to differ from it.
+            let smear_grey_lut: [[u8; 4]; 256] = std::array::from_fn(|g| {
+                let v = (48 + g as u32 * 190 / 255) as u8;
+                [v, v, v, 255]
+            });
             let mut rgba = Vec::with_capacity(total * 4);
             if w > 0 {
                 for (row, dbs) in db_data.chunks(w).enumerate() {
@@ -899,7 +905,7 @@ fn tile_to_rgba(
                     } else {
                         &grey_lut
                     };
-                    let tints = if in_colour { &grey_lut } else { &rose_lut };
+                    let tints = if in_colour { &smear_grey_lut } else { &rose_lut };
                     let amounts = smear.map(|s| &s[row * w..row * w + dbs.len()]);
                     for (i, &db) in dbs.iter().enumerate() {
                         let grey = db_to_greyscale(
