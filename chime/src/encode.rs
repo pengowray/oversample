@@ -1,5 +1,5 @@
 //! The chime encoder, for tests and test files (feature `std`): a Rust port of the encoder in
-//! `audiomothchime.js` in the `batchi-chime` repository and of the payload and tune code in
+//! `audiomothchime.js` in the `bat-remote` repository and of the payload and tune code in
 //! `audiomothchime_connector.js`, by Open Acoustic Devices (MIT licence).
 //!
 //! The port keeps the JavaScript's f64 expressions and their order, because the

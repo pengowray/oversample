@@ -49,7 +49,7 @@
 //! (<https://www.openacousticdevices.info>), published under the MIT licence in
 //! the AudioMoth-Chime and AudioMoth-Firmware-Basic repositories, Copyright (c)
 //! 2020 OpenAcousticDevices. Their JavaScript encoder is copied unchanged into the
-//! `batchi-chime` repository, which holds the phone page, with its licence in
+//! `bat-remote` repository, which holds the phone page, with its licence in
 //! `LICENSE-audiomoth.txt`.
 //! The format constants and the Hamming codewords in [`format`] are taken from
 //! that encoder.
