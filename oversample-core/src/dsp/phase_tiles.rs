@@ -110,6 +110,7 @@ pub fn compute_tile_phase_data(
         pixels: Vec::new(),
         db_data,
         flow_shifts,
+        smear: Vec::new(),
     }
 }
 
@@ -193,6 +194,7 @@ pub fn compute_tile_phase_angle_data(
         pixels: Vec::new(),
         db_data,
         flow_shifts,
+        smear: Vec::new(),
     }
 }
 

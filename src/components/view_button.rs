@@ -628,6 +628,25 @@ pub fn MainViewButton() -> impl IntoView {
                             }).collect::<Vec<_>>()
                         }}
                     </select>
+                    {move || state.spect.fft_mode().get().is_two_size().then(|| view! {
+                        <label
+                            style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 8px;font-size:12px;"
+                            title="Cells next to a click or steep call, where the 2048 window is blurred, are drawn in grey (rose on a greyscale colour map). They use a shorter window, so they look a little brighter and grainier. Only colours change. Not used in 3D or the live view."
+                        >
+                            <input
+                                type="checkbox"
+                                prop:checked=move || state.spect.smear_tint().get()
+                                on:change=move |ev: web_sys::Event| {
+                                    let target = ev.target().unwrap();
+                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
+                                    let on = input.checked();
+                                    state.spect.smear_tint().set(on);
+                                    crate::settings::set_bool(crate::settings::keys::SMEAR_TINT, on);
+                                }
+                            />
+                            "Show smear in grey"
+                        </label>
+                    })}
                 }
             })}
 

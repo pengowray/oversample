@@ -2908,6 +2908,9 @@ pub struct SpectState {
     /// Draw the loudest-frequency line over the spectrogram (placed by the
     /// reassignment method; see `canvas::reassign_line`).
     pub loudest_freq_line: bool,
+    /// "Show smear in grey": with the Dual FFT, cells beside a click or a
+    /// steep call, where the 2048 window is smeared, are drawn in grey.
+    pub smear_tint: bool,
     /// The 3D switch. [`crate::view_3d::shown`] says whether the picture is
     /// in 3D now.
     pub view_3d: bool,
@@ -3533,6 +3536,7 @@ impl AppState {
                     .and_then(|k| FftMode::from_key(&k))
                     .unwrap_or(FftMode::TwoSize),
                 loudest_freq_line: false,
+                smear_tint: crate::settings::get_bool(crate::settings::keys::SMEAR_TINT, false),
                 view_3d: crate::settings::get_bool(crate::settings::keys::VIEW_3D, false),
                 tilt_3d: crate::settings::get_f64(
                     crate::settings::keys::TILT_3D,

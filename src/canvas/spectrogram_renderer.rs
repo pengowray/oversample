@@ -48,6 +48,7 @@ pub fn pre_render(data: &SpectrogramData) -> PreRendered {
             pixels: Vec::new(),
             db_data: Vec::new(),
             flow_shifts: Vec::new(),
+            smear: Vec::new(),
         };
     }
 
@@ -83,6 +84,7 @@ pub fn pre_render(data: &SpectrogramData) -> PreRendered {
         pixels,
         db_data: Vec::new(),
         flow_shifts: Vec::new(),
+        smear: Vec::new(),
     }
 }
 
@@ -101,6 +103,7 @@ pub fn pre_render_columns<C: std::borrow::Borrow<crate::types::SpectrogramColumn
             pixels: Vec::new(),
             db_data: Vec::new(),
             flow_shifts: Vec::new(),
+            smear: Vec::new(),
         };
     }
     let width = columns.len() as u32;
@@ -123,6 +126,7 @@ pub fn pre_render_columns<C: std::borrow::Borrow<crate::types::SpectrogramColumn
         pixels: Vec::new(),
         db_data,
         flow_shifts: Vec::new(),
+        smear: Vec::new(),
     }
 }
 
@@ -133,6 +137,9 @@ pub struct DbTileBuilder {
     height: usize,
     pushed: usize,
     db_data: Vec<f32>,
+    /// The smear amounts of the columns pushed, in column order (not the
+    /// tile's layout), when the columns come with them.
+    smear: Vec<u8>,
 }
 
 impl DbTileBuilder {
@@ -143,6 +150,7 @@ impl DbTileBuilder {
             height: 0,
             pushed: 0,
             db_data: Vec::new(),
+            smear: Vec::new(),
         }
     }
 
@@ -151,10 +159,15 @@ impl DbTileBuilder {
         self.pushed
     }
 
-    /// Adds the next column. Columns past `width` are dropped.
-    pub fn push(&mut self, col: &crate::types::SpectrogramColumn) {
+    /// Adds the next column. Columns past `width` are dropped. `smear` is
+    /// the column's smear amounts, one for each magnitude, or empty; either
+    /// every column of a tile has them or none.
+    pub fn push(&mut self, col: &crate::types::SpectrogramColumn, smear: &[u8]) {
         if self.pushed >= self.width {
             return;
+        }
+        if smear.len() == col.magnitudes.len() {
+            self.smear.extend_from_slice(smear);
         }
         if self.pushed == 0 {
             self.height = col.magnitudes.len();
@@ -179,12 +192,25 @@ impl DbTileBuilder {
             }
             out
         };
+        // Into the tile's layout: row 0 is the highest frequency.
+        let smear = if n > 0 && self.smear.len() == n * h {
+            let mut out = vec![0u8; n * h];
+            for (c, col) in self.smear.chunks_exact(h).enumerate() {
+                for (bin, &v) in col.iter().enumerate() {
+                    out[(h - 1 - bin) * n + c] = v;
+                }
+            }
+            out
+        } else {
+            Vec::new()
+        };
         PreRendered {
             width: n as u32,
             height: if n == 0 { 0 } else { h as u32 },
             pixels: Vec::new(),
             db_data,
             flow_shifts: Vec::new(),
+            smear,
         }
     }
 }
@@ -625,6 +651,7 @@ fn tile_render_fingerprint(
     mix(&mut h, settings.range_db.to_bits() as u64);
     mix(&mut h, settings.gamma.to_bits() as u64);
     mix(&mut h, settings.gain_db.to_bits() as u64);
+    mix(&mut h, settings.smear_tint as u64);
     match render_mode {
         TileRenderMode::Spectrogram(colormap) => match colormap {
             ColormapMode::Uniform(cm) => {
@@ -847,16 +874,34 @@ fn tile_to_rgba(
             });
             let grey_lut: [[u8; 4]; 256] =
                 std::array::from_fn(|g| [g as u8, g as u8, g as u8, 255]);
+            // Smeared cells of a Dual FFT tile are mixed towards grey, by
+            // their smear amount. Where the cell is grey already (a grey
+            // colormap, or outside the HFR band) they are mixed towards rose.
+            let smear = (settings.smear_tint && rendered.smear.len() == total)
+                .then_some(&rendered.smear[..]);
+            let rose_lut: [[u8; 4]; 256] = std::array::from_fn(|g| {
+                let g = g as u32;
+                [
+                    (20 + g * 235 / 255) as u8,
+                    (10 + g * 120 / 255) as u8,
+                    (40 + g * 150 / 255) as u8,
+                    255,
+                ]
+            });
             let mut rgba = Vec::with_capacity(total * 4);
             if w > 0 {
                 for (row, dbs) in db_data.chunks(w).enumerate() {
                     let gain = row_gain[row];
+                    let in_colour = cm != Colormap::Greyscale
+                        && focus.as_ref().is_none_or(|f| f.contains(&row));
                     let colours = if focus.as_ref().is_none_or(|f| f.contains(&row)) {
                         &lut
                     } else {
                         &grey_lut
                     };
-                    for &db in dbs {
+                    let tints = if in_colour { &grey_lut } else { &rose_lut };
+                    let amounts = smear.map(|s| &s[row * w..row * w + dbs.len()]);
+                    for (i, &db) in dbs.iter().enumerate() {
                         let grey = db_to_greyscale(
                             db,
                             settings.floor_db,
@@ -864,7 +909,22 @@ fn tile_to_rgba(
                             settings.gamma,
                             gain,
                         );
-                        rgba.extend_from_slice(&colours[grey as usize]);
+                        let colour = colours[grey as usize];
+                        match amounts.map(|a| a[i] as u32) {
+                            Some(a) if a > 0 => {
+                                let tint = tints[grey as usize];
+                                let mix = |c: u8, t: u8| {
+                                    ((c as u32 * (255 - a) + t as u32 * a + 127) / 255) as u8
+                                };
+                                rgba.extend_from_slice(&[
+                                    mix(colour[0], tint[0]),
+                                    mix(colour[1], tint[1]),
+                                    mix(colour[2], tint[2]),
+                                    255,
+                                ]);
+                            }
+                            _ => rgba.extend_from_slice(&colour),
+                        }
                     }
                 }
             }
@@ -1092,6 +1152,11 @@ pub fn blit_tiles_viewport(
 
     // Compute fingerprint for tile canvas cache invalidation.
     let adj_hash = hash_freq_adjustments(freq_adjustments);
+    // The 3D heights picture stays plain: its brightness is the height.
+    let display_settings = &SpectDisplaySettings {
+        smear_tint: display_settings.smear_tint && !HEIGHT_PICTURE.get(),
+        ..*display_settings
+    };
     let fingerprint =
         tile_render_fingerprint(display_settings, &render_mode, adj_hash, tile_source);
 

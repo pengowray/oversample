@@ -340,6 +340,7 @@ mod tests {
             pixels: vec![0u8; bytes],
             db_data: Vec::new(),
             flow_shifts: Vec::new(),
+            smear: Vec::new(),
         }
     }
 

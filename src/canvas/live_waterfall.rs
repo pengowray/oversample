@@ -639,6 +639,7 @@ mod tests {
             range_db: 90.0,
             gamma: 1.0,
             gain_db: 6.0,
+            smear_tint: false,
         });
     }
 
@@ -649,12 +650,14 @@ mod tests {
             range_db: 120.0,
             gamma: 2.2,
             gain_db: 0.0,
+            smear_tint: false,
         });
         check_lut(&SpectDisplaySettings {
             floor_db: -60.0,
             range_db: 60.0,
             gamma: 0.5,
             gain_db: -10.0,
+            smear_tint: false,
         });
     }
 }

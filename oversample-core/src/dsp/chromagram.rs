@@ -255,6 +255,7 @@ pub fn pre_render_chroma_from_columns(
             pixels: Vec::new(),
             db_data: Vec::new(),
             flow_shifts: Vec::new(),
+            smear: Vec::new(),
         };
     }
 
@@ -269,6 +270,7 @@ pub fn pre_render_chroma_from_columns(
             pixels,
             db_data: Vec::new(),
             flow_shifts: Vec::new(),
+            smear: Vec::new(),
         };
     }
 
@@ -401,6 +403,7 @@ pub fn pre_render_chroma_from_columns(
         pixels,
         db_data: Vec::new(),
         flow_shifts: Vec::new(),
+        smear: Vec::new(),
     }
 }
 

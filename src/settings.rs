@@ -79,6 +79,8 @@ pub mod keys {
     /// Where the playhead belongs across the main view
     /// ([`crate::state::PlayheadPosition::key`]). Unset means left.
     pub const PLAYHEAD_POSITION: &str = "oversample_playhead_position";
+    /// "true" while "Show smear in grey" (under FFT Size, with Dual FFT) is on.
+    pub const SMEAR_TINT: &str = "oversample_smear_tint";
     /// "true" while the View bar's 3D switch is on.
     pub const VIEW_3D: &str = "oversample_view_3d";
     /// The 3D menu's Tilt, in degrees.

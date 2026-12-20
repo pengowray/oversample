@@ -131,6 +131,7 @@ pub fn composite_flow(
         pixels,
         db_data: Vec::new(),
         flow_shifts: Vec::new(),
+        smear: Vec::new(),
     }
 }
 
@@ -269,6 +270,7 @@ pub fn pre_render_flow_columns(
             pixels: Vec::new(),
             db_data: Vec::new(),
             flow_shifts: Vec::new(),
+            smear: Vec::new(),
         };
     }
 
@@ -312,5 +314,6 @@ pub fn pre_render_flow_columns(
         pixels: Vec::new(),
         db_data,
         flow_shifts: shifts,
+        smear: Vec::new(),
     }
 }

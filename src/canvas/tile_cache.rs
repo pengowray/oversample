@@ -844,17 +844,19 @@ async fn build_tile_sliced(
     key: &TileKey,
     gen: u64,
     width: usize,
-    mut step: impl FnMut() -> Advance,
+    mut step: impl FnMut(&mut Vec<u8>) -> Advance,
     mut keep: Option<&mut Vec<crate::types::SpectrogramColumn>>,
 ) -> Option<PreRendered> {
     let mut tile = spectrogram_renderer::DbTileBuilder::new(width);
+    // The smear amounts of the column the step gave, when it has them.
+    let mut smear = Vec::new();
     loop {
         if !tile_still_wanted(key, gen) {
             return None;
         }
-        match step() {
+        match step(&mut smear) {
             Advance::Column(col) => {
-                tile.push(&col);
+                tile.push(&col, &smear);
                 if let Some(k) = keep.as_mut() {
                     k.push(col);
                 }
@@ -870,8 +872,8 @@ async fn build_tile_sliced(
 /// The steps of an iterator of columns, one column per step.
 fn column_steps(
     mut cols: impl Iterator<Item = crate::types::SpectrogramColumn>,
-) -> impl FnMut() -> Advance {
-    move || match cols.next() {
+) -> impl FnMut(&mut Vec<u8>) -> Advance {
+    move |_| match cols.next() {
         Some(c) => Advance::Column(c),
         None => Advance::Done,
     }
@@ -1018,6 +1020,8 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
     let fft_mode = state.spect.fft_mode().get_untracked();
     let actual_fft = fft_mode.fft_for_lod(lod);
     let two_size = fft_mode.is_two_size();
+    // Tiles are made again when the switch changes (`tile_scheduler`).
+    let with_smear = two_size && state.spect.smear_tint().get_untracked();
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -1240,11 +1244,28 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
                 two_pre_cols,
                 TILE_COLS * oversample,
             );
+            if with_smear {
+                dense = dense.with_smear();
+            }
+            // The smear amounts of a group's columns, added up. A group's
+            // smear amount is the mean of its columns'.
+            let mut smear_sum: Vec<u32> = Vec::new();
+            fn mean_smear(sum: &mut [u32], n: usize, out: &mut Vec<u8>) {
+                out.clear();
+                out.extend(sum.iter().map(|&s| (s / n.max(1) as u32) as u8));
+                sum.fill(0);
+            }
             let width = dense.remaining().div_ceil(oversample);
             let mut acc = None::<oversample_core::dsp::column_pool::PoolAcc>;
             let mut group = (0usize, 0.0f64);
-            let step = move || match dense.advance() {
+            let step = move |smear: &mut Vec<u8>| match dense.advance() {
                 Advance::Column(c) => {
+                    if with_smear {
+                        smear_sum.resize(c.magnitudes.len(), 0);
+                        for (s, &v) in smear_sum.iter_mut().zip(dense.smear()) {
+                            *s += v as u32;
+                        }
+                    }
                     let acc = acc.get_or_insert_with(|| PoolAcc::new(c.magnitudes.len()));
                     if group.0 == 0 {
                         group.1 = c.time_offset;
@@ -1254,6 +1275,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
                     if group.0 < oversample {
                         return Advance::Working;
                     }
+                    mean_smear(&mut smear_sum, group.0, smear);
                     group.0 = 0;
                     Advance::Column(crate::types::SpectrogramColumn {
                         magnitudes: acc.finish(),
@@ -1264,6 +1286,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
                 Advance::Done => match acc.as_mut() {
                     // A shorter last group (the end of the recording).
                     Some(acc) if group.0 > 0 => {
+                        mean_smear(&mut smear_sum, group.0, smear);
                         group.0 = 0;
                         Advance::Column(crate::types::SpectrogramColumn {
                             magnitudes: acc.finish(),
@@ -1283,8 +1306,19 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
                 two_pre_cols,
                 TILE_COLS,
             );
+            if with_smear {
+                cols = cols.with_smear();
+            }
             let width = cols.remaining();
-            build_tile_sliced(&mut turn, &key, gen, width, move || cols.advance(), None).await
+            let step = move |smear: &mut Vec<u8>| {
+                let step = cols.advance();
+                if with_smear && matches!(step, Advance::Column(_)) {
+                    smear.clear();
+                    smear.extend_from_slice(cols.smear());
+                }
+                step
+            };
+            build_tile_sliced(&mut turn, &key, gen, width, step, None).await
         };
         drop(turn);
         let Some(rendered) = rendered else {
@@ -1512,6 +1546,7 @@ pub fn render_live_tile_sync(
                 pixels: Vec::new(),
                 db_data: full_db,
                 flow_shifts: Vec::new(),
+                smear: Vec::new(),
             }
         } else {
             let mut full_pixels = vec![0u8; (full_width * height * 4) as usize];
@@ -1531,6 +1566,7 @@ pub fn render_live_tile_sync(
                 pixels: full_pixels,
                 db_data: Vec::new(),
                 flow_shifts: Vec::new(),
+                smear: Vec::new(),
             }
         }
     });
@@ -1623,7 +1659,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
                 let mut turn = tile_work::take_turn(key).await;
                 let mut next = col_start;
                 let mut missing = false;
-                let step = || {
+                let step = |_: &mut Vec<u8>| {
                     if next >= col_start + width {
                         return Advance::Done;
                     }

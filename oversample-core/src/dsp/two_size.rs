@@ -134,6 +134,12 @@ const EPS: f32 = 1e-9;
 const SHORT_PAD: usize = 2;
 /// The 2048 size's FFT is this many times its window, zero-padded.
 const LONG_PAD: usize = 2;
+/// A cell counts as inside the 2048 size's smear from this many dB of the
+/// raised 2048 power over the cell's own. In plain noise 1.5% of cells are
+/// over it, by chance.
+const SMEAR_FROM_DB: f32 = 6.0;
+/// The smear amount is full (255) at this many dB over.
+const SMEAR_FULL_DB: f32 = 18.0;
 
 /// The short window for an output hop: 512 at hop 128 and above, 256 below.
 /// Callers that resample the audio for display pass the level's hop before
@@ -634,6 +640,10 @@ struct Combine {
     bases: Vec<f32>,
     /// Rows to blend, listed in order; one spare for the unconditional write.
     band: Vec<u16>,
+    /// The raised 2048 power of the last column.
+    long_raised: Vec<f32>,
+    /// The smear amounts of the last column, when they are wanted.
+    smear: Option<Vec<u8>>,
 }
 
 impl Combine {
@@ -641,6 +651,22 @@ impl Combine {
         Self {
             bases: vec![0.0; ROWS],
             band: vec![0; ROWS + 1],
+            long_raised: vec![0.0; ROWS],
+            smear: None,
+        }
+    }
+
+    /// The smear amount of each cell of a column, from its power `shown`
+    /// and the raised 2048 power: 0 up to [`SMEAR_FROM_DB`] of the 2048 size
+    /// over the cell, 255 from [`SMEAR_FULL_DB`]. The 2048 size is over the
+    /// cell where its window reaches a sound that a shorter window does not,
+    /// so the cell was taken from the shorter window.
+    fn smear_amounts(long_raised: &[f32], shown: &[f32], out: &mut [u8]) {
+        let scale = 255.0 * DB_PER_OCTAVE / (SMEAR_FULL_DB - SMEAR_FROM_DB);
+        let from = SMEAR_FROM_DB / DB_PER_OCTAVE;
+        for ((o, &l), &p) in out.iter_mut().zip(long_raised).zip(shown) {
+            let over = fast_log2((l + FLOOR_EPS) / (p.max(0.0) + FLOOR_EPS)) - from;
+            *o = (over * scale).clamp(0.0, 255.0) as u8;
         }
     }
 
@@ -663,6 +689,7 @@ impl Combine {
         let mags = &mut magnitudes[..ROWS];
         let bases = &mut self.bases[..ROWS];
         let band = &mut self.band[..ROWS + 1];
+        let long_raised = &mut self.long_raised[..ROWS];
         let (fa, pb, shown, xs, fb_fill) = (
             &fa[..ROWS],
             &pb[..ROWS],
@@ -681,7 +708,9 @@ impl Combine {
             if r + 1 < ROWS {
                 sb += pb[r + 1];
             }
-            let base = fa[r].min(b.max(fb_fill[r] * sb));
+            let raised = b.max(fb_fill[r] * sb);
+            long_raised[r] = raised;
+            let base = fa[r].min(raised);
             bases[r] = base;
             // Far from the threshold (`SIGMOID_CUT`) one side is taken as it is;
             // where both sides are equal the blend changes nothing. Other
@@ -701,6 +730,9 @@ impl Combine {
             let b = bases[r] + EPS;
             let ratio = fast_log2((shown[r] + EPS) / b);
             mags[r] = b * fast_exp2(w * ratio) - EPS;
+        }
+        if let Some(smear) = &mut self.smear {
+            Self::smear_amounts(long_raised, &magnitudes, smear);
         }
         let out_scale = LONG as f32 / 4.0;
         for m in magnitudes.iter_mut() {
@@ -798,6 +830,32 @@ impl<'a> TwoSizeColumns<'a> {
             )))
         };
         TwoSizeColumns { state }
+    }
+
+    /// Also work out each cell's smear amount (see [`TwoSizeColumns::smear`]).
+    pub fn with_smear(mut self) -> Self {
+        match &mut self.state {
+            TwoSizeState::Empty => {}
+            TwoSizeState::Wide(w) => w.combine.smear = Some(vec![0; ROWS]),
+            TwoSizeState::Zoomed(z) => z.combine.smear = Some(vec![0; ROWS]),
+        }
+        self
+    }
+
+    /// The smear amounts of the column that [`TwoSizeColumns::advance`] gave
+    /// last, one for each of the 1025 rows: 0 where the 2048 size is no
+    /// brighter than the cell, up to 255 where it is 18 dB brighter or more.
+    /// There the 2048 window reaches a sound that a shorter window does not
+    /// (the time around a click or a steep sweep), and the cell shows the
+    /// shorter window. Empty before the first column and without
+    /// [`TwoSizeColumns::with_smear`].
+    pub fn smear(&self) -> &[u8] {
+        let combine = match &self.state {
+            TwoSizeState::Empty => return &[],
+            TwoSizeState::Wide(w) => &w.combine,
+            TwoSizeState::Zoomed(z) => &z.combine,
+        };
+        combine.smear.as_deref().unwrap_or(&[])
     }
 
     /// Columns still to come.
@@ -2052,6 +2110,45 @@ mod tests {
         let hi = lv.iter().cloned().fold(f32::MIN, f32::max);
         let lo = lv.iter().cloned().fold(f32::MAX, f32::min);
         assert!(hi - lo < 10.0, "{} dB between columns", hi - lo);
+    }
+
+    /// A click in noise: the cells just before and after it, which the 2048
+    /// window smears the click over, have a high smear amount; cells far
+    /// from it and the click's own cells have a low one.
+    #[test]
+    fn smear_amount_is_high_beside_a_click_and_low_elsewhere() {
+        for hop in [128usize, 8] {
+            let at = 20_000;
+            let mut x = noise(40_000, 1e-3, 5);
+            for (i, s) in x[at..at + 8].iter_mut().enumerate() {
+                *s += if i % 2 == 0 { 0.8 } else { -0.8 };
+            }
+            let col_of = |sample: usize| (sample - LONG / 2) / hop;
+            let mean_smear = |from: usize, to: usize| {
+                let (c0, c1) = (col_of(from), col_of(to).max(col_of(from) + 1));
+                let mut cols =
+                    TwoSizeColumns::new(&x, SR, hop, short_size_for_hop(hop), c0, c1 - c0)
+                        .with_smear();
+                let (mut sum, mut n) = (0u64, 0u64);
+                loop {
+                    match cols.advance() {
+                        Advance::Column(_) => {
+                            sum += cols.smear().iter().map(|&v| v as u64).sum::<u64>();
+                            n += ROWS as u64;
+                        }
+                        Advance::Working => {}
+                        Advance::Done => break,
+                    }
+                }
+                sum as f64 / n as f64
+            };
+            let beside = mean_smear(at - 800, at - 600);
+            let far = mean_smear(at - 6000, at - 4000);
+            let on = mean_smear(at, at + 8);
+            assert!(beside > 100.0, "hop {hop}: beside the click {beside}");
+            assert!(far < 8.0, "hop {hop}: far from the click {far}");
+            assert!(on < 40.0, "hop {hop}: on the click {on}");
+        }
     }
 
     /// Where the 2048 window reaches a steep sweep and the 1024 window does

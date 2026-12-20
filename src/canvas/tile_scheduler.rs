@@ -363,9 +363,11 @@ pub fn setup_cache_clearing_effects(state: AppState) {
         crate::canvas::tile_cache::clear_flow_cache();
     });
 
-    // Clear all tiles when FFT mode changes
+    // Clear all tiles when FFT mode changes, or "Show smear in grey": a
+    // Dual FFT tile holds smear amounts only while that is on.
     Effect::new(move || {
         let _fft = state.spect.fft_mode().get();
+        let _smear = state.spect.smear_tint().get();
         crate::canvas::tile_cache::clear_all_tiles();
         crate::canvas::tile_cache::clear_flow_cache();
         crate::canvas::reassign_line::clear_all();

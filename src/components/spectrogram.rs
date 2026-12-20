@@ -842,6 +842,7 @@ pub fn Spectrogram() -> impl IntoView {
                 range_db: spect_range,
                 gamma: spect_gamma,
                 gain_db: spect_gain - ref_db + display_boost,
+                smear_tint: state.spect.smear_tint().get(),
             };
 
             // ── Live waterfall rendering (recording / listening) ──
@@ -880,6 +881,7 @@ pub fn Spectrogram() -> impl IntoView {
                     range_db: spect_range,
                     gamma: spect_gamma,
                     gain_db: spect_gain - wf_ref_db + display_boost,
+                    smear_tint: false,
                 };
 
                 {

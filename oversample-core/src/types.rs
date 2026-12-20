@@ -502,6 +502,10 @@ pub struct PreRendered {
     /// Per-pixel frequency shift values (same layout as db_data).
     /// Non-empty only for flow tiles.  Used with `db_data` for deferred flow compositing.
     pub flow_shifts: Vec<f32>,
+    /// For a Dual FFT tile made with the smear amounts: one for each cell,
+    /// laid out like `db_data` (see `two_size::TwoSizeColumns::smear`).
+    /// Empty for every other tile.
+    pub smear: Vec<u8>,
 }
 
 impl PreRendered {
@@ -510,6 +514,7 @@ impl PreRendered {
         self.pixels.len()
             + self.db_data.len() * std::mem::size_of::<f32>()
             + self.flow_shifts.len() * std::mem::size_of::<f32>()
+            + self.smear.len()
     }
 }
 
@@ -524,6 +529,8 @@ pub struct SpectDisplaySettings {
     pub gamma: f32,
     /// Additive dB gain offset applied before floor/range mapping.
     pub gain_db: f32,
+    /// Draw a Dual FFT tile's smeared cells in grey (`PreRendered::smear`).
+    pub smear_tint: bool,
 }
 
 impl Default for SpectDisplaySettings {
@@ -533,6 +540,7 @@ impl Default for SpectDisplaySettings {
             range_db: 80.0,
             gamma: 1.0,
             gain_db: 0.0,
+            smear_tint: false,
         }
     }
 }

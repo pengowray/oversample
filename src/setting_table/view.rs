@@ -216,6 +216,13 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(spect.debug_tiles, false, true),
         )
         .role(Role::OutsideScenes),
+        Entry::new(
+            "view.smear_grey",
+            "Show smear in grey",
+            Stage::Picture,
+            plain!(spect.smear_tint, false, true),
+        )
+        .stored(keys::SMEAR_TINT),
         // 3D, overview strip, Wave view.
         Entry::new(
             "view.three_d",
