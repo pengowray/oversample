@@ -1384,6 +1384,8 @@ details.da-row > summary:focus-visible {
     display: flex;
     align-items: center;
     gap: 8px;
+    margin-left: auto;
+    margin-right: 8px;
 }
 
 .species-map-actions .psd-btn {
@@ -4578,7 +4580,8 @@ a.open-link-btn {
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 1000;
+    z-index: 1000;    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+        env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .about-dialog {
@@ -4743,11 +4746,42 @@ a.open-link-btn {
 .modal-close:hover {
     color: #fff;
 }
+/* The licence dialog is inside the toolbar: no `.toolbar button` border. */
+.modal-header .modal-close {
+    border: none;
+}
 
 .modal-body {
     padding: 16px 18px 18px;
     overflow-y: auto;
     flex: 1;
+}
+
+/* A short message with buttons under it: Allow notifications?,
+   Background audio was interrupted. */
+.modal-dialog.modal-prompt {
+    width: min(92vw, 380px);
+}
+.modal-prompt .modal-body {
+    font-size: 13px;
+    color: #bbb;
+    line-height: 1.5;
+    padding-bottom: 8px;
+}
+.modal-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    padding: 8px 16px 16px;
+    flex-shrink: 0;
+}
+.modal-actions .setting-btn {
+    padding: 6px 16px;
+}
+.modal-actions .modal-primary {
+    background: #46c;
+    color: #fff;
+    font-weight: 600;
 }
 
 /* ── CC license modal ──────────────────────────────────────────────── */

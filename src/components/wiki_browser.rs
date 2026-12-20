@@ -9,6 +9,7 @@
 //! search Commons with. Files declaring a time expansion factor (P14424) are
 //! flagged in the list and corrected on load.
 
+use crate::components::modal::Modal;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::wikimedia::{self, WikiFile, WikiTarget};
@@ -105,15 +106,8 @@ pub fn WikiBrowser() -> impl IntoView {
         submit();
     }
 
-    crate::components::modal::close_on_back(Callback::new(move |_| close()));
-
     view! {
-        <div class="modal-overlay" on:click=move |_| close()>
-            <div class="modal-dialog" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
-                <div class="modal-header">
-                    <span class="modal-title">"Import from Wikipedia"</span>
-                    <button class="modal-close" on:click=move |_| close()>{"\u{00D7}"}</button>
-                </div>
+        <Modal title="Import from Wikipedia" on_close=move |_| close()>
 
                 <div class="xc-section">
                     <p class="xc-info">
@@ -215,7 +209,6 @@ pub fn WikiBrowser() -> impl IntoView {
                     && error_msg.get().is_none()).then(|| view! {
                     <div class="xc-info">"Nothing to show yet."</div>
                 })}
-            </div>
-        </div>
+        </Modal>
     }
 }

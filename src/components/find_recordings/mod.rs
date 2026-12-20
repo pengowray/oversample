@@ -55,6 +55,7 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::components::modal::Modal;
 use crate::search_client::{
     self as search, Facets, Filter, RecSort, RecordingItem, SearchError, SpeciesHit, SpeciesSort,
     DEFAULT_KM,
@@ -666,15 +667,8 @@ pub fn FindRecordings() -> impl IntoView {
         });
     });
 
-    crate::components::modal::close_on_back(Callback::new(move |_| f.close()));
-
     view! {
-        <div class="modal-overlay" on:click=move |_| f.close()>
-            <div class="modal-dialog find-modal" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
-                <div class="modal-header">
-                    <span class="modal-title">{TITLE}</span>
-                    <button class="modal-close" title="Close" on:click=move |_| f.close()>{"\u{00D7}"}</button>
-                </div>
+        <Modal title=TITLE on_close=move |_| f.close() class="find-modal">
 
                 <div class="find-controls">
                     <input
@@ -727,8 +721,7 @@ pub fn FindRecordings() -> impl IntoView {
                     on:ended=move |_| f.on_audio_ended()
                     on:error=move |_| f.on_preview_error()
                 ></audio>
-            </div>
-        </div>
+        </Modal>
     }
 }
 

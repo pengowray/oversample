@@ -8,6 +8,7 @@ use crate::components::chromagram_view::ChromagramView;
 use crate::components::file_sidebar::FileSidebar;
 use crate::components::file_sidebar::{fetch_demo_index, load_single_demo};
 use crate::components::hearing_bar::HearingBar;
+use crate::components::modal::Modal;
 use crate::components::overflow_menu::CanvasOverflowMenus;
 use crate::components::overview::{OverviewPanel, OverviewToolbar};
 use crate::components::play_controls::{BookmarkPopup, ToastDisplay};
@@ -1138,8 +1139,7 @@ pub fn App() -> impl IntoView {
             if crate::page_zoom::handle_key(&ev) {
                 return;
             }
-            // While a Modal is open (Settings, Explore Xeno-canto, Choose
-            // Microphone, Privacy Settings) the shortcuts below do nothing.
+            // While a dialog (a Modal) is open the shortcuts below do nothing.
             // The Modal closes itself on Escape (components/modal.rs).
             if crate::components::modal::any_open() {
                 return;
@@ -1165,11 +1165,6 @@ pub fn App() -> impl IntoView {
                         return;
                     }
                 }
-            }
-            // While Find recordings is open, Space plays its preview (its own
-            // listener), not the recording behind the dialog.
-            if ev.key() == " " && state_kb.dialogs.find_recordings_open().get_untracked() {
-                return;
             }
             // While recording or listening live, Space stops the recording, or
             // else the listening, and never starts playback (one sound at a
@@ -1371,14 +1366,6 @@ pub fn App() -> impl IntoView {
                 }
                 if state_kb.bat_book.info_open().get_untracked() {
                     state_kb.bat_book.info_open().set(false);
-                    return;
-                }
-                if state_kb.dialogs.find_recordings_open().get_untracked() {
-                    state_kb.dialogs.find_recordings_open().set(false);
-                    return;
-                }
-                if state_kb.dialogs.wiki_browser_open().get_untracked() {
-                    state_kb.dialogs.wiki_browser_open().set(false);
                     return;
                 }
                 if state_kb.sound_in_untracked() {
@@ -2171,6 +2158,12 @@ fn MainArea() -> impl IntoView {
                 let on_cancel = move |_: web_sys::MouseEvent| {
                     crate::audio::microphone::cancel_record_start(&state);
                 };
+                // Not a Modal: the R, L and Space keys still work while it
+                // shows, and Escape closes the mic (app.rs key handler).
+                // Back is Cancel.
+                crate::components::modal::close_on_back(Callback::new(move |_| {
+                    crate::audio::microphone::cancel_record_start(&state)
+                }));
                 view! {
                     <div class="modal-overlay" on:click=on_cancel>
                         <div class="modal-dialog" style="width: min(90vw, 340px); text-align: center;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
@@ -2202,20 +2195,15 @@ fn MainArea() -> impl IntoView {
                     dismiss_background_hint(&state);
                 };
                 view! {
-                    <div class="modal-overlay" on:click=move |_: web_sys::MouseEvent| dismiss_background_hint(&state)>
-                        <div class="modal-dialog" style="width: min(92vw, 380px);" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
-                            <div style="padding: 20px 18px 8px;">
-                                <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">"Background audio was interrupted"</div>
-                                <div style="font-size: 13px; color: #bbb; line-height: 1.5;">
-                                    "Android paused audio while the app was in the background. To keep listening and recording running when you switch apps or the screen turns off, allow unrestricted background activity for Oversample."
-                                </div>
-                            </div>
-                            <div style="display: flex; gap: 8px; justify-content: flex-end; padding: 8px 16px 16px;">
-                                <button class="setting-btn" style="padding: 6px 16px;" on:click=move |_: web_sys::MouseEvent| dismiss_background_hint(&state)>"Not now"</button>
-                                <button class="setting-btn" style="padding: 6px 16px; background: #46c; color: #fff; font-weight: 600;" on:click=on_settings>"Open settings"</button>
-                            </div>
+                    <Modal title="Background audio was interrupted" on_close=move |_| dismiss_background_hint(&state) class="modal-prompt">
+                        <div class="modal-body">
+                            "Android paused audio while the app was in the background. To keep listening and recording running when you switch apps or the screen turns off, allow unrestricted background activity for Oversample."
                         </div>
-                    </div>
+                        <div class="modal-actions">
+                            <button class="setting-btn" on:click=move |_: web_sys::MouseEvent| dismiss_background_hint(&state)>"Not now"</button>
+                            <button class="setting-btn modal-primary" on:click=on_settings>"Open settings"</button>
+                        </div>
+                    </Modal>
                 }
             })}
 
@@ -2223,20 +2211,15 @@ fn MainArea() -> impl IntoView {
             // before the OS POST_NOTIFICATIONS prompt so the user understands why).
             {move || state.dialogs.notif_rationale().get().then(|| {
                 view! {
-                    <div class="modal-overlay" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, false)>
-                        <div class="modal-dialog" style="width: min(92vw, 380px);" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
-                            <div style="padding: 20px 18px 8px;">
-                                <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">"Allow notifications?"</div>
-                                <div style="font-size: 13px; color: #bbb; line-height: 1.5;">
-                                    "While listening or recording, Oversample shows an ongoing notification so Android keeps capturing audio when the app is in the background or the screen is off. Next, Android will ask permission to show it — this app never sends promotional messages."
-                                </div>
-                            </div>
-                            <div style="display: flex; gap: 8px; justify-content: flex-end; padding: 8px 16px 16px;">
-                                <button class="setting-btn" style="padding: 6px 16px;" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, false)>"Not now"</button>
-                                <button class="setting-btn" style="padding: 6px 16px; background: #46c; color: #fff; font-weight: 600;" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, true)>"Continue"</button>
-                            </div>
+                    <Modal title="Allow notifications?" on_close=move |_| dismiss_notif_rationale(&state, false) class="modal-prompt">
+                        <div class="modal-body">
+                            "While listening or recording, Oversample shows an ongoing notification so Android keeps capturing audio when the app is in the background or the screen is off. Next, Android will ask permission to show it — this app never sends promotional messages."
                         </div>
-                    </div>
+                        <div class="modal-actions">
+                            <button class="setting-btn" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, false)>"Not now"</button>
+                            <button class="setting-btn modal-primary" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, true)>"Continue"</button>
+                        </div>
+                    </Modal>
                 }
             })}
         </div>

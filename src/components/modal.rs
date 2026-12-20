@@ -1,6 +1,9 @@
 //! The app's dialog window: a backdrop, a title row with a close button, and
-//! one set of rules for closing. Settings, Explore Xeno-canto, Choose
-//! Microphone and Privacy Settings use it.
+//! one set of rules for closing. Every dialog window of the app uses it but
+//! these, which call [`close_on_back`] themselves:
+//! - the map picker (`map_pick.rs`), which opens over the Recordings library;
+//! - "Ready to record" (`app.rs`), where the R, L and Space keys still work;
+//! - About (`toolbar.rs`), which has no title row.
 //!
 //! A `Modal` closes (it calls `on_close`) on:
 //! - its close button;
@@ -8,8 +11,7 @@
 //!   the one opened last closes;
 //! - a click on the backdrop. When the mouse button went down inside the
 //!   window (a slider drag, a text selection) and came up over the backdrop,
-//!   the window stays open.
-//!
+//!   the window stays open;
 //! - the phone's Back gesture or button, and the browser's Back
 //!   ([`close_on_back`], [`back_pressed`]).
 //!
@@ -18,9 +20,8 @@
 //!
 //! CSS (style.css, "Modal"): `.modal-overlay`, `.modal-dialog`,
 //! `.modal-header`, `.modal-title`, `.modal-close`, and `.modal-body` for
-//! padded content that scrolls. Dialogs that do not use this component yet
-//! (Recordings library, Import from Wikipedia, the licence, species map and
-//! 3D dialogs) use the same classes.
+//! padded content that scrolls, `.modal-actions` for a row of buttons at the
+//! foot of a short message.
 
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -74,16 +75,20 @@ pub fn any_open() -> bool {
 /// A dialog window over the page.
 ///
 /// - `title`: text of the title row, and the dialog's accessible name.
-/// - `on_close`: called for the close button, Escape and a backdrop click.
-///   It must hide the modal (unmount this component).
+/// - `on_close`: called for the close button, Escape, Back and a backdrop
+///   click. It must hide the modal (unmount this component).
 /// - `class`: extra classes for the window, for its size.
 /// - `overlay_class`: extra classes for the backdrop, for where the window sits.
+/// - `icon`: drawn before the title, in the title row.
+/// - `header`: more of the title row, between the title and the close button.
 #[component]
 pub fn Modal(
-    title: &'static str,
+    #[prop(into)] title: TextProp,
     #[prop(into)] on_close: Callback<()>,
     #[prop(optional)] class: &'static str,
     #[prop(optional)] overlay_class: &'static str,
+    #[prop(optional, into)] icon: Option<ViewFn>,
+    #[prop(optional, into)] header: Option<ViewFn>,
     children: Children,
 ) -> impl IntoView {
     let id = next_id();
@@ -139,6 +144,7 @@ pub fn Modal(
         }
     });
 
+    let label = title.clone();
     view! {
         <div
             class=format!("modal-overlay {overlay_class}")
@@ -153,12 +159,16 @@ pub fn Modal(
                 class=format!("modal-dialog {class}")
                 role="dialog"
                 aria-modal="true"
-                aria-label=title
+                aria-label=move || label.get().to_string()
                 tabindex="-1"
                 node_ref=window_ref
             >
                 <div class="modal-header">
-                    <span class="modal-title">{title}</span>
+                    <span class="modal-title">
+                        {icon.map(|icon| icon.run())}
+                        {move || title.get().to_string()}
+                    </span>
+                    {header.map(|header| header.run())}
                     <button
                         class="modal-close"
                         title="Close"

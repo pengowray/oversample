@@ -4,6 +4,7 @@
 
 use crate::audio::streaming_source::read_region_ready;
 use crate::canvas::spectrogram_renderer::Colormap;
+use crate::components::modal::Modal;
 use crate::dsp::surface_grid::{surface_grid, SurfaceFft, SurfaceGrid};
 use crate::format_time::{format_relative_label, format_time_display, offset_axis_ticks};
 use crate::state::store_fields::*;
@@ -177,10 +178,9 @@ fn Surface3dBody(region: Selection) -> impl IntoView {
     let plot_el: StoredValue<Option<web_sys::HtmlElement>, LocalStorage> =
         StoredValue::new_local(None);
 
-    let close = move || state.dialogs.surface_3d().set(None);
     // A rotation drag that ends outside the dialog fires a click on the
-    // backdrop; only a press that also started on the backdrop closes it.
-    let pressed_on_backdrop = StoredValue::new(false);
+    // backdrop; Modal closes only for a press that also started there.
+    let close = move || state.dialogs.surface_3d().set(None);
 
     let (file_name, file_secs) = state
         .library
@@ -316,37 +316,18 @@ fn Surface3dBody(region: Selection) -> impl IntoView {
         }
     });
 
-    let key_handle = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.key() == "Escape" {
-            close();
-        }
-    });
-    on_cleanup(move || key_handle.remove());
-
     view! {
-        <div
-            class="modal-overlay"
-            on:mousedown=move |ev: web_sys::MouseEvent| {
-                let on_backdrop = ev.target() == ev.current_target();
-                pressed_on_backdrop.set_value(on_backdrop);
-            }
-            on:click=move |ev: web_sys::MouseEvent| {
-                if ev.target() == ev.current_target() && pressed_on_backdrop.get_value() {
-                    close();
-                }
+        <Modal
+            title="3D spectrogram"
+            on_close=move |_| close()
+            class="surface-3d-dialog"
+            header=move || view! {
+                <span class="surface-3d-summary">
+                    {file_name.clone().map(|n| view! { <span class="surface-3d-file">{n}</span> })}
+                    <span class="surface-3d-range">{summary.clone()}</span>
+                </span>
             }
         >
-            <div class="modal-dialog surface-3d-dialog">
-                <div class="modal-header">
-                    <span class="modal-title">"3D spectrogram"</span>
-                    <span class="surface-3d-summary">
-                        {file_name.map(|n| view! { <span class="surface-3d-file">{n}</span> })}
-                        <span class="surface-3d-range">{summary}</span>
-                    </span>
-                    <button class="modal-close" title="Close (Esc)" on:click=move |_| close()>
-                        "\u{00D7}"
-                    </button>
-                </div>
                 <div class="surface-3d-controls">
                     <label class="surface-3d-floor" title="Levels under this are drawn flat.">
                         <span>"Floor"</span>
@@ -395,7 +376,6 @@ fn Surface3dBody(region: Selection) -> impl IntoView {
                         Some(view! { <div class=class>{text}</div> })
                     }}
                 </div>
-            </div>
-        </div>
+        </Modal>
     }
 }

@@ -4,6 +4,7 @@ use crate::components::file_sidebar::file_badges::{
 };
 use crate::components::file_sidebar::file_groups;
 use crate::components::icons::Icon;
+use crate::components::modal::Modal;
 use crate::components::off_button::OffButton;
 use crate::license::{license_dialog_title, license_label, license_name_row, parse_cc_license};
 use crate::off::Off;
@@ -878,22 +879,15 @@ pub fn Toolbar() -> impl IntoView {
                     (url, label)
                 });
 
+                let icon = move || if is_cc {
+                    view! {
+                        <span class="toolbar-cc-icon" style="width: 16px; height: 16px; margin-right: 6px;"></span>
+                    }.into_any()
+                } else {
+                    view! { <Icon kind=Icon::Document class="cc-modal-license-icon" /> }.into_any()
+                };
                 view! {
-                    <div class="modal-overlay" on:click=move |_| show_cc_modal.set(false)>
-                        <div class="modal-dialog cc-modal" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
-                            <div class="modal-header">
-                                <span class="modal-title">
-                                    {if is_cc {
-                                        view! {
-                                            <span class="toolbar-cc-icon" style="width: 16px; height: 16px; margin-right: 6px;"></span>
-                                        }.into_any()
-                                    } else {
-                                        view! { <Icon kind=Icon::Document class="cc-modal-license-icon" /> }.into_any()
-                                    }}
-                                    {title}
-                                </span>
-                                <button class="modal-close" on:click=move |_| show_cc_modal.set(false)>{"\u{00D7}"}</button>
-                            </div>
+                    <Modal title=title on_close=move |_| show_cc_modal.set(false) class="cc-modal" icon=icon>
                             <div class="modal-body">
                                 // Species heading
                                 {(!species.is_empty()).then(|| view! {
@@ -991,12 +985,13 @@ pub fn Toolbar() -> impl IntoView {
                                     </div>
                                 })}
                             </div>
-                        </div>
-                    </div>
+                    </Modal>
                 }
             })}
 
-            {move || show_about.get().then(|| view! {
+            {move || show_about.get().then(|| {
+                crate::components::modal::close_on_back(Callback::new(move |_| show_about.set(false)));
+                view! {
                 <div class="about-overlay" on:click=move |_| show_about.set(false)>
                     <div class="about-dialog" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
                         <img src="about-icon.png" alt="Oversample" style="width: 200px; height: 200px; display: block; margin: 0 auto 12px auto;"/>
@@ -1036,6 +1031,7 @@ pub fn Toolbar() -> impl IntoView {
                         <button class="about-close" on:click=move |_| show_about.set(false)>"Close"</button>
                     </div>
                 </div>
+            }
             })}
         </div>
     }

@@ -9,6 +9,7 @@ use super::rows::show_window;
 use crate::classifier::species_map::{map_spec, parse_map, place_windows, MapSpec};
 use crate::classifier::summary::{window_kind, WindowKind};
 use crate::classifier::{self, location, ClassifierRun, Method};
+use crate::components::modal::Modal;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -232,12 +233,6 @@ pub(super) fn SpeciesMapDialog(
     });
 
     let close = move || open.set(false);
-    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.key() == "Escape" {
-            close();
-        }
-    });
-    on_cleanup(move || keys.remove());
 
     // Legend numbers from this run: how many windows are drawn, and whether
     // the selected window is one of them (only then is an amber dot shown).
@@ -275,29 +270,23 @@ pub(super) fn SpeciesMapDialog(
     };
 
     view! {
-        <div
-            class="modal-overlay"
-            on:click=move |ev| {
-                if ev.target() == ev.current_target() {
-                    close();
-                }
+        <Modal
+            title="Species map"
+            on_close=move |_| close()
+            class="species-map-dialog"
+            header=move || view! {
+                <span class="species-map-actions">
+                    <button
+                        class="psd-btn"
+                        on:click=move |_| {
+                            if let Some(el) = drawn.get_value() {
+                                call("resetZoom", &[&el]);
+                            }
+                        }
+                    >"Reset zoom"</button>
+                </span>
             }
         >
-            <div class="modal-dialog species-map-dialog" role="dialog" aria-label="Species map">
-                <div class="modal-header">
-                    <span class="modal-title">"Species map"</span>
-                    <span class="species-map-actions">
-                        <button
-                            class="psd-btn"
-                            on:click=move |_| {
-                                if let Some(el) = drawn.get_value() {
-                                    call("resetZoom", &[&el]);
-                                }
-                            }
-                        >"Reset zoom"</button>
-                        <button class="modal-close" title="Close (Esc)" aria-label="Close" on:click=move |_| close()>"\u{00D7}"</button>
-                    </span>
-                </div>
                 <div class="species-map-body">
                     <div class="species-map-chart" node_ref=chart_ref></div>
                     {move || status().map(|s| view! { <div class="species-map-status">{s}</div> })}
@@ -317,7 +306,6 @@ pub(super) fn SpeciesMapDialog(
                     <p>{format!("Species that {} hears as alike sit close together. Scroll or pinch to zoom. Click a window to select it.", spec.model)}</p>
                     <p class="detection-status-note">{spec.source}</p>
                 </div>
-            </div>
-        </div>
+        </Modal>
     }
 }

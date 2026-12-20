@@ -3,7 +3,7 @@ import { openSettings, settingsWindow } from "./settings";
 
 /**
  * The shared dialog window (src/components/modal.rs): how Explore Xeno-canto,
- * Choose Microphone and Privacy Settings close. The same checks for Settings
+ * Choose Microphone, Privacy Settings and the Recordings library close. The same checks for Settings
  * are in ui.spec.ts.
  */
 
@@ -162,5 +162,67 @@ test.describe("Privacy Settings over Settings (Android app)", () => {
     // With Privacy Settings closed, Escape closes Settings.
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
+  });
+});
+
+test.describe("Back on a phone", () => {
+  test.use({
+    viewport: { width: 375, height: 812 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+  });
+
+  const back = (page: Page) => page.evaluate(() => history.back());
+
+  test("closes the Recordings library every time and stays in the app", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    const url = page.url();
+    const library = dialog(page, "Recordings library");
+    const openLibrary = async () => {
+      await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
+      await expect(library).toBeVisible();
+    };
+
+    await openLibrary();
+    // The close button is on the screen, not above it.
+    const box = (await library.getByRole("button", { name: "Close" }).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    await back(page);
+    await expect(library).toHaveCount(0);
+
+    // A second time: Back still closes it (each close puts back the history
+    // entry that Back takes away).
+    await openLibrary();
+    await back(page);
+    await expect(library).toHaveCount(0);
+
+    expect(page.url()).toBe(url);
+  });
+
+  test("closes Privacy Settings before the Settings window under it", async ({ page }) => {
+    await fakeApp(page);
+    await openSettings(page);
+    const settings = settingsWindow(page);
+    const privacy = dialog(page, "Privacy Settings");
+    await settings.getByRole("button", { name: /Privacy settings/ }).click();
+    await expect(privacy).toBeVisible();
+    await back(page);
+    await expect(privacy).toHaveCount(0);
+    await expect(settings).toBeVisible();
+    await back(page);
+    await expect(settings).toHaveCount(0);
+  });
+
+  test("Escape closes the Recordings library", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
+    const library = dialog(page, "Recordings library");
+    await expect(library).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(library).toHaveCount(0);
   });
 });
