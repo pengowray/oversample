@@ -875,9 +875,10 @@ fn tile_to_rgba(
             let grey_lut: [[u8; 4]; 256] =
                 std::array::from_fn(|g| [g as u8, g as u8, g as u8, 255]);
             // Smeared cells of a Dual FFT tile are mixed towards a colour the
-            // colormap does not use, by their smear amount: red, or blue-green
-            // on the maps that run through red, or grey on Turbo, which has
-            // every hue. Cells drawn in grey (outside the HFR band) get red.
+            // colormap does not use, by their smear amount: rose, or blue-green
+            // on the maps that run through red and pink, or grey on Turbo,
+            // which has every hue. Cells drawn in grey (outside the HFR band)
+            // get rose.
             let smear = (settings.smear_tint && rendered.smear.len() == total)
                 .then_some(&rendered.smear[..]);
             // Each tint goes from dark to light with the cell's level, and
@@ -888,13 +889,13 @@ fn tile_to_rgba(
                     [c(0), c(1), c(2), 255]
                 })
             };
-            let red_lut = tint_lut([70, 0, 10], [255, 80, 70]);
+            let rose_lut = tint_lut([20, 10, 40], [255, 130, 190]);
             let map_tint_lut = match cm {
                 Colormap::Inferno | Colormap::Magma | Colormap::Plasma => {
                     tint_lut([0, 55, 60], [70, 245, 255])
                 }
                 Colormap::Turbo => tint_lut([48, 48, 48], [238, 238, 238]),
-                _ => red_lut,
+                _ => rose_lut,
             };
             let mut rgba = Vec::with_capacity(total * 4);
             if w > 0 {
@@ -906,7 +907,7 @@ fn tile_to_rgba(
                     } else {
                         &grey_lut
                     };
-                    let tints = if in_band { &map_tint_lut } else { &red_lut };
+                    let tints = if in_band { &map_tint_lut } else { &rose_lut };
                     let amounts = smear.map(|s| &s[row * w..row * w + dbs.len()]);
                     for (i, &db) in dbs.iter().enumerate() {
                         let grey = db_to_greyscale(

@@ -635,7 +635,7 @@ pub fn MainViewButton() -> impl IntoView {
                                 class="overlay-row-switch"
                                 role="switch"
                                 aria-checked=move || state.spect.smear_tint().get().to_string()
-                                title="Cells next to a click or steep call, where the 2048 window is blurred, are drawn in red (blue-green or grey on colour maps that have red). Only colours change."
+                                title="Cells next to a click or steep call, where the 2048 window is blurred, are drawn in rose (blue-green or grey on colour maps that have red or pink). Only colours change."
                                 on:click=move |ev: web_sys::MouseEvent| {
                                     ev.stop_propagation();
                                     let on = !state.spect.smear_tint().get_untracked();
@@ -644,7 +644,7 @@ pub fn MainViewButton() -> impl IntoView {
                                 }
                             >
                                 <span class="overlay-row-text">
-                                    <span class="overlay-row-name">"Show smear in red"</span>
+                                    <span class="overlay-row-name">"Show smear in rose"</span>
                                 </span>
                                 <span class="switch-mark"></span>
                             </button>

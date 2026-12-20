@@ -2908,8 +2908,8 @@ pub struct SpectState {
     /// Draw the loudest-frequency line over the spectrogram (placed by the
     /// reassignment method; see `canvas::reassign_line`).
     pub loudest_freq_line: bool,
-    /// "Show smear in red": with the Dual FFT, cells beside a click or a
-    /// steep call, where the 2048 window is smeared, are drawn in red.
+    /// "Show smear in rose": with the Dual FFT, cells beside a click or a
+    /// steep call, where the 2048 window is smeared, are drawn in rose.
     pub smear_tint: bool,
     /// The 3D switch. [`crate::view_3d::shown`] says whether the picture is
     /// in 3D now.

@@ -58,7 +58,7 @@ Findings:
 | "Auto" beside Range (`src/components/view_button.rs:721`) | `spect.auto_range` `src/state.rs:2845` | bool | true | memory (app-wide) | `show.range_db: auto` | Auto computes the range from each file's measured noise floor (`src/state.rs:4030`). |
 | "Contrast" (`src/components/view_button.rs:745`) | `spect.gamma` `src/state.rs:2820` | f32, 0.2 to 3.0, step 0.05 | 1.0 | memory (app-wide) | `show.contrast` | |
 | "FFT Size": Dual FFT, Adaptive XS, S, M, L, 32 to 8192 (`src/components/view_button.rs:568`) | `spect.fft_mode` `src/state.rs:2826` | `FftMode` `src/state.rs:1044`; sizes `src/state.rs:1081` | Dual FFT | LS `oversample_fft_mode` | `show.fft`: `dual`, `adaptive_xs` to `adaptive_l`, or a size | The draft's `auto` has no matching value. Spectrogram and Flow views only. |
-| "Show smear in red" (`src/components/view_button.rs`, under "FFT Size" while it is Dual FFT) | `spect.smear_tint` `src/state.rs` | bool | false | LS `oversample_smear_tint` | none yet | Files only, flat view and flat video. Changes colours only. |
+| "Show smear in rose" (`src/components/view_button.rs`, under "FFT Size" while it is Dual FFT) | `spect.smear_tint` `src/state.rs` | bool | false | LS `oversample_smear_tint` | none yet | Files only, flat view and flat video. Changes colours only. |
 | "Freq flags": Solid, Resistor bands, Off (`src/components/settings_modal.rs:181`) | `viewmode.shield_style` `src/state.rs:3133` | `ShieldStyle` `src/state.rs:1577` | Solid | LS `oversample_shield_style` | `show.freq_flags` | |
 | "Debug tiles" (Debug Log tab, `src/components/debug_panel.rs:77`) | `spect.debug_tiles` `src/state.rs:2824` | bool | false | memory (app-wide) | not in a scene | Developer aid. |
 

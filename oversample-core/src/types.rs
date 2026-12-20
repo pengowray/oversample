@@ -529,7 +529,7 @@ pub struct SpectDisplaySettings {
     pub gamma: f32,
     /// Additive dB gain offset applied before floor/range mapping.
     pub gain_db: f32,
-    /// Draw a Dual FFT tile's smeared cells in red (`PreRendered::smear`).
+    /// Draw a Dual FFT tile's smeared cells in rose (`PreRendered::smear`).
     pub smear_tint: bool,
 }
 

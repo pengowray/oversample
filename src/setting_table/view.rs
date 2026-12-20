@@ -218,7 +218,7 @@ pub(super) fn entries() -> Vec<Entry> {
         .role(Role::OutsideScenes),
         Entry::new(
             "view.smear_colour",
-            "Show smear in red",
+            "Show smear in rose",
             Stage::Picture,
             plain!(spect.smear_tint, false, true),
         )
