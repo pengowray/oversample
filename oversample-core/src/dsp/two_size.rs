@@ -1,4 +1,5 @@
-//! One spectrogram picture made from two FFT sizes (the "Dual FFT" FFT size).
+//! One spectrogram picture made from several FFT sizes (the "Dual FFT" FFT
+//! size; it began with two, and the two outer sizes still decide most cells).
 //!
 //! A 2048-sample window shows flat tones sharply but smears clicks and steep
 //! sweeps along time; a short window does the opposite. The short window is
@@ -24,8 +25,21 @@
 //!      time. They show as dark blobs wherever the 2048 size is smeared
 //!      (around a steep sweep). The mean is over frequency only, so a gap
 //!      between two pulses stays as deep as it was.
+//!
+//!    The 2048 size is transformed at twice its length, and each of its rows
+//!    is first raised to half the mean of itself and the half rows above and
+//!    below ([`Transforms::long`]). That fills the nulls of a tone's leakage
+//!    in the 2048 size, which drew thin stripes beside a sweep.
 //! 2. The lower of the two raised values is kept, so a tone takes the 2048's
-//!    narrow peak and a click takes the short size's narrow column.
+//!    narrow peak and a click takes the short size's narrow column. The
+//!    sizes between the two (512 and 1024 with the 256 window, 1024 with the
+//!    512 window) join in: each is transformed like the short size, its
+//!    bins raised to their [`dip_floor`], and the cell takes it where it is
+//!    lower ([`Transforms::lower_to_middle_sizes`]). Around a steep sweep
+//!    the 2048 window is smeared for 1024 samples each way and the picture
+//!    there shows a shorter size's noise, which is brighter the shorter the
+//!    window (3 dB for each halving). With the middle sizes the 256 size's
+//!    noise shows only within 256 samples of the sweep, not 1024.
 //! 3. The click rule: where the short size is much brighter than the same
 //!    row over the columns around it (about 8 short windows, see
 //!    [`click_span_cols`]), the short size is shown instead, blended in by a
@@ -118,6 +132,8 @@ const FLOOR_EPS: f32 = 1e-30;
 const EPS: f32 = 1e-9;
 /// The short size's FFT is this many times its window, zero-padded.
 const SHORT_PAD: usize = 2;
+/// The 2048 size's FFT is this many times its window, zero-padded.
+const LONG_PAD: usize = 2;
 
 /// The short window for an output hop: 512 at hop 128 and above, 256 below.
 /// Callers that resample the audio for display pass the level's hop before
@@ -315,67 +331,55 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + fast_exp2(-x * std::f32::consts::LOG2_E))
 }
 
-/// The two FFTs of one column, with their buffers.
-struct Transforms {
-    fft_long: Arc<dyn RealToComplex<f32>>,
-    win_long: Vec<f32>,
-    in_long: Vec<f32>,
-    spec_long: Vec<Complex<f32>>,
-    scratch_long: Vec<Complex<f32>>,
-    norm_b: f32,
-    short: usize,
-    fft_short: Arc<dyn RealToComplex<f32>>,
-    win_short: Vec<f32>,
-    in_short: Vec<f32>,
-    spec_short: Vec<Complex<f32>>,
-    scratch_short: Vec<Complex<f32>>,
-    norm_a: f32,
-    /// Starts of the short sub-frames within the 2048 frame.
+/// One window shorter than 2048 with its FFT, which is `SHORT_PAD` times the
+/// window, zero-padded.
+struct SizeFft {
+    size: usize,
+    fft: Arc<dyn RealToComplex<f32>>,
+    win: Vec<f32>,
+    input: Vec<f32>,
+    spec: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    norm: f32,
+    /// Starts of the sub-frames within the 2048 frame.
     sub_starts: Vec<usize>,
 }
 
-impl Transforms {
-    fn new(hop: usize, short: usize) -> Self {
-        let fft_long = plan_fft_forward(LONG);
-        let fft_short = plan_fft_forward(short * SHORT_PAD);
-        let sub = short_sub_hop(hop, short);
+impl SizeFft {
+    fn new(hop: usize, size: usize) -> Self {
+        let fft = plan_fft_forward(size * SHORT_PAD);
+        let sub = short_sub_hop(hop, size);
         let n_sub = hop / sub;
         // Offsets of the sub-frames' starts from the column's start, centred
         // on the 2048 window's centre and kept inside it.
-        let centre_start = (LONG - short) as isize / 2;
+        let centre_start = (LONG - size) as isize / 2;
         let spread = ((n_sub - 1) * sub) as isize;
         let sub_starts = (0..n_sub)
             .map(|j| {
-                (centre_start - spread / 2 + (j * sub) as isize).clamp(0, (LONG - short) as isize)
+                (centre_start - spread / 2 + (j * sub) as isize).clamp(0, (LONG - size) as isize)
                     as usize
             })
             .collect();
         Self {
-            win_long: hann_window(LONG),
-            in_long: fft_long.make_input_vec(),
-            spec_long: fft_long.make_output_vec(),
-            scratch_long: fft_long.make_scratch_vec(),
-            norm_b: 1.0 / (LONG as f32 / 4.0).powi(2),
-            fft_long,
-            short,
-            win_short: hann_window(short),
-            in_short: fft_short.make_input_vec(),
-            spec_short: fft_short.make_output_vec(),
-            scratch_short: fft_short.make_scratch_vec(),
-            norm_a: 1.0 / (short as f32 / 4.0).powi(2),
-            fft_short,
+            size,
+            win: hann_window(size),
+            input: fft.make_input_vec(),
+            spec: fft.make_output_vec(),
+            scratch: fft.make_scratch_vec(),
+            norm: 1.0 / (size as f32 / 4.0).powi(2),
+            fft,
             sub_starts,
         }
     }
 
-    /// Bins of the short size's FFT.
+    /// Bins of this size's FFT.
     fn n_bins(&self) -> usize {
-        self.short * SHORT_PAD / 2 + 1
+        self.size * SHORT_PAD / 2 + 1
     }
 
-    /// Output rows per short bin.
+    /// Output rows per bin.
     fn rows_per_bin(&self) -> usize {
-        LONG / (self.short * SHORT_PAD)
+        LONG / (self.size * SHORT_PAD)
     }
 
     /// The fractions `j / rows_per_bin` that [`spread_bins`] takes.
@@ -384,13 +388,118 @@ impl Transforms {
         (0..per).map(|j| j as f32 / per as f32).collect()
     }
 
+    /// This size's power of `frame` (2048 samples) on its own bins,
+    /// amplitude-normalised: `(|X| / (size/4))^2`, the brightest sub-frame
+    /// kept for each bin, then the nulls filled ([`fill_bin_nulls`]).
+    fn power(&mut self, frame: &[f32], bins: &mut [f32]) {
+        let size = self.size;
+        let norm = self.norm;
+        for (j, &off) in self.sub_starts.iter().enumerate() {
+            for ((inp, &s), &w) in self
+                .input
+                .iter_mut()
+                .zip(&frame[off..off + size])
+                .zip(&self.win)
+            {
+                *inp = s * w;
+            }
+            self.input[size..].fill(0.0);
+            self.fft
+                .process_with_scratch(&mut self.input, &mut self.spec, &mut self.scratch)
+                .expect("FFT failed");
+            if j == 0 {
+                for (p, c) in bins.iter_mut().zip(&self.spec) {
+                    *p = c.norm_sqr() * norm;
+                }
+            } else {
+                for (p, c) in bins.iter_mut().zip(&self.spec) {
+                    *p = p.max(c.norm_sqr() * norm);
+                }
+            }
+        }
+        fill_bin_nulls(bins);
+    }
+}
+
+/// A size between the short one and 2048, with its buffers.
+struct MiddleSize {
+    fft: SizeFft,
+    interp: Vec<f32>,
+    bins: Vec<f32>,
+    floor: Vec<f32>,
+    prefix: Vec<f32>,
+}
+
+/// The FFTs of one column, with their buffers.
+struct Transforms {
+    fft_long: Arc<dyn RealToComplex<f32>>,
+    win_long: Vec<f32>,
+    in_long: Vec<f32>,
+    spec_long: Vec<Complex<f32>>,
+    scratch_long: Vec<Complex<f32>>,
+    /// The 2048 size's power on its half rows.
+    half_rows: Vec<f32>,
+    norm_b: f32,
+    short: SizeFft,
+    /// The sizes between the short one and 2048, each twice the one before.
+    middle: Vec<MiddleSize>,
+}
+
+impl Transforms {
+    fn new(hop: usize, short: usize) -> Self {
+        let fft_long = plan_fft_forward(LONG * LONG_PAD);
+        let mut middle = Vec::new();
+        let mut size = short * 2;
+        while size < LONG {
+            let fft = SizeFft::new(hop, size);
+            let n = fft.n_bins();
+            middle.push(MiddleSize {
+                interp: fft.interp(),
+                bins: vec![0.0; n],
+                floor: vec![0.0; n],
+                prefix: vec![0.0; n + 1],
+                fft,
+            });
+            size *= 2;
+        }
+        Self {
+            win_long: hann_window(LONG),
+            in_long: fft_long.make_input_vec(),
+            spec_long: fft_long.make_output_vec(),
+            scratch_long: fft_long.make_scratch_vec(),
+            half_rows: vec![0.0; LONG * LONG_PAD / 2 + 1],
+            norm_b: 1.0 / (LONG as f32 / 4.0).powi(2),
+            fft_long,
+            short: SizeFft::new(hop, short),
+            middle,
+        }
+    }
+
+    /// Bins of the short size's FFT.
+    fn n_bins(&self) -> usize {
+        self.short.n_bins()
+    }
+
+    /// Output rows per short bin.
+    fn rows_per_bin(&self) -> usize {
+        self.short.rows_per_bin()
+    }
+
+    /// The fractions `j / rows_per_bin` that [`spread_bins`] takes.
+    fn interp(&self) -> Vec<f32> {
+        self.short.interp()
+    }
+
     /// 2048 power of `frame` (2048 samples) on the 1025 rows,
-    /// amplitude-normalised: `(|X| / (2048/4))^2`.
+    /// amplitude-normalised: `(|X| / (2048/4))^2`, each row raised to
+    /// `DIP_FILL` of the mean of itself and the half rows above and below
+    /// (the transform is `LONG_PAD` times the window, so it has them).
     fn long(&mut self, frame: &[f32], pb: &mut [f32]) {
         // realfft uses the input as scratch, so it is refilled every time.
         for ((inp, &s), &w) in self.in_long.iter_mut().zip(frame).zip(&self.win_long) {
             *inp = s * w;
         }
+        self.in_long[LONG..].fill(0.0);
         self.fft_long
             .process_with_scratch(
                 &mut self.in_long,
@@ -398,46 +507,47 @@ impl Transforms {
                 &mut self.scratch_long,
             )
             .expect("FFT failed");
-        for (p, c) in pb.iter_mut().zip(&self.spec_long) {
+        for (p, c) in self.half_rows.iter_mut().zip(&self.spec_long) {
             *p = c.norm_sqr() * self.norm_b;
         }
+        let half = &self.half_rows;
+        let third = DIP_FILL / 3.0;
+        for (r, p) in pb[1..ROWS - 1].iter_mut().enumerate() {
+            let at = 2 * (r + 1);
+            let own = half[at];
+            *p = own.max(third * (half[at - 1] + own + half[at + 1]));
+        }
+        let top = half.len() - 1;
+        pb[0] = half[0].max(DIP_FILL / 2.0 * (half[0] + half[1]));
+        pb[ROWS - 1] = half[top].max(DIP_FILL / 2.0 * (half[top] + half[top - 1]));
     }
 
     /// Short-size power of `frame` (2048 samples) on the short size's own
-    /// bins, amplitude-normalised: `(|X| / (short/4))^2`, the brightest
-    /// sub-frame kept for each bin, then the nulls filled
-    /// ([`fill_bin_nulls`]).
+    /// bins (see [`SizeFft::power`]).
     fn short(&mut self, frame: &[f32], bins: &mut [f32]) {
-        let short = self.short;
-        let norm_a = self.norm_a;
-        for (j, &off) in self.sub_starts.iter().enumerate() {
-            for ((inp, &s), &w) in self
-                .in_short
-                .iter_mut()
-                .zip(&frame[off..off + short])
-                .zip(&self.win_short)
-            {
-                *inp = s * w;
+        self.short.power(frame, bins);
+    }
+
+    /// Lower `fa` (the short size's raised power on the 1025 rows) to each
+    /// middle size's power of `frame` where that is lower. A middle size's
+    /// bins are raised to their [`dip_floor`] first, and spread over the rows
+    /// like the short size's.
+    fn lower_to_middle_sizes(&mut self, frame: &[f32], fa: &mut [f32]) {
+        for m in &mut self.middle {
+            m.fft.power(frame, &mut m.bins);
+            dip_floor(&m.bins, &mut m.prefix, &mut m.floor);
+            for (b, &f) in m.bins.iter_mut().zip(&m.floor) {
+                *b = b.max(f);
             }
-            self.in_short[short..].fill(0.0);
-            self.fft_short
-                .process_with_scratch(
-                    &mut self.in_short,
-                    &mut self.spec_short,
-                    &mut self.scratch_short,
-                )
-                .expect("FFT failed");
-            if j == 0 {
-                for (p, c) in bins.iter_mut().zip(&self.spec_short) {
-                    *p = c.norm_sqr() * norm_a;
-                }
-            } else {
-                for (p, c) in bins.iter_mut().zip(&self.spec_short) {
-                    *p = p.max(c.norm_sqr() * norm_a);
+            let per = m.interp.len();
+            for (pair, out) in m.bins.windows(2).zip(fa.chunks_exact_mut(per)) {
+                let (v0, d) = (pair[0], pair[1] - pair[0]);
+                for (o, &t) in out.iter_mut().zip(&m.interp) {
+                    *o = o.min(v0 + d * t);
                 }
             }
+            fa[ROWS - 1] = fa[ROWS - 1].min(m.bins[m.bins.len() - 1]);
         }
-        fill_bin_nulls(bins);
     }
 }
 
@@ -939,6 +1049,9 @@ impl<'a> Wide<'a> {
                 .max(side_fill * (prev_pa[r] + a + after_pa[r]))
                 .max(floor_rows[r]);
         }
+        let pos = c * self.hop;
+        self.tr
+            .lower_to_middle_sizes(&self.samples[pos..pos + LONG], &mut self.fa_rows);
         let magnitudes = self
             .combine
             .column(&self.fa_rows, pb, pa, x_rows, &self.fb_fill);
@@ -1212,6 +1325,8 @@ impl<'a> Zoomed<'a> {
         for ((p, &a), &f) in self.pa.iter_mut().zip(&self.shown).zip(&self.floor_rows) {
             *p = p.max(DIP_FILL * a).max(f);
         }
+        self.tr
+            .lower_to_middle_sizes(&self.samples[pos..pos + LONG], &mut self.pa);
         Advance::Column(SpectrogramColumn {
             magnitudes: self.combine.column(
                 &self.pa,
@@ -1611,8 +1726,8 @@ mod tests {
     }
 
     /// Columns 30 to 69 of `busy_signal` at hops 512 and 128, as they were
-    /// when the short size's bins got their null fill and dip floor
-    /// (v0.5.552): the mean and the highest level of every fourth column, and
+    /// when the 2048 size got its null fill and the 1024 size joined the
+    /// lower-of rule (v0.5.553): the mean and the highest level of every fourth column, and
     /// 16 cells, in dB.
     #[test]
     fn hops_from_128_keep_their_picture() {
@@ -1622,31 +1737,31 @@ mod tests {
                 512,
                 (
                     [
-                        (-42.9590, -10.4361),
-                        (-41.1757, -10.5320),
-                        (-43.9866, -10.4384),
-                        (-41.2404, -10.4724),
-                        (-42.3881, -10.4821),
-                        (-41.2312, -10.4721),
-                        (-42.9796, -10.4379),
-                        (-41.2277, -10.4916),
-                        (-44.0662, -10.4360),
-                        (-41.7432, -10.4743),
+                        (-43.2199, -10.4747),
+                        (-41.1574, -10.5350),
+                        (-44.2444, -10.4761),
+                        (-41.2189, -10.4724),
+                        (-42.4439, -10.5396),
+                        (-41.2099, -10.4721),
+                        (-43.2359, -10.4754),
+                        (-41.2191, -10.4916),
+                        (-44.3358, -10.4763),
+                        (-41.7216, -10.4743),
                     ],
                     [
                         (38, 625, -42.1150),
-                        (28, 813, -46.7376),
+                        (28, 813, -46.6211),
                         (28, 443, -38.2432),
                         (31, 738, -42.1315),
-                        (39, 325, -46.3190),
+                        (39, 325, -46.3131),
                         (28, 562, -40.2112),
-                        (26, 676, -47.9488),
+                        (26, 676, -47.7769),
                         (25, 261, -40.2695),
                         (3, 503, -41.2589),
                         (8, 48, -29.3577),
                         (12, 640, -41.2124),
                         (22, 388, -45.3009),
-                        (2, 651, -47.3909),
+                        (2, 651, -47.2418),
                         (30, 311, -39.4088),
                         (16, 546, -46.5850),
                         (14, 238, -38.7805),
@@ -1657,16 +1772,16 @@ mod tests {
                 128,
                 (
                     [
-                        (-39.7164, -10.5097),
-                        (-41.1207, -10.4733),
-                        (-44.8416, -10.8546),
-                        (-40.6881, -10.4255),
-                        (-55.0708, -10.5866),
-                        (-52.9557, -10.4767),
-                        (-43.7458, -10.3467),
-                        (-41.8760, -10.4647),
-                        (-39.6372, -10.5097),
-                        (-38.7599, -10.5415),
+                        (-39.7011, -10.5770),
+                        (-41.1129, -10.4733),
+                        (-44.8282, -10.8546),
+                        (-41.0615, -10.4255),
+                        (-55.0605, -10.5866),
+                        (-53.7871, -10.4767),
+                        (-43.7379, -10.3467),
+                        (-41.8627, -10.4647),
+                        (-39.6251, -10.5776),
+                        (-38.8044, -10.5415),
                     ],
                     [
                         (38, 625, -45.8298),
@@ -1681,7 +1796,7 @@ mod tests {
                         (8, 48, -35.9600),
                         (12, 640, -36.4478),
                         (22, 388, -39.5393),
-                        (2, 651, -47.0057),
+                        (2, 651, -46.8879),
                         (30, 311, -39.0663),
                         (16, 546, -47.5619),
                         (14, 238, -35.4062),
@@ -1939,8 +2054,50 @@ mod tests {
         assert!(hi - lo < 10.0, "{} dB between columns", hi - lo);
     }
 
+    /// Where the 2048 window reaches a steep sweep and the 1024 window does
+    /// not, the picture shows the 1024 size's noise, about 3 dB over the
+    /// 2048 size's. With only the 256 size to fall back on it was 9 dB over.
+    #[test]
+    fn halo_beside_a_steep_sweep_is_near_the_noise_level() {
+        let sr = 384_000u32;
+        let hop = 8;
+        let start = 8000;
+        let len = start + 6000;
+        let mut over = vec![];
+        for seed in 1..=6 {
+            let mut x = noise(len, 1e-3, seed);
+            // 100 kHz down to 60 kHz in 2 ms.
+            let (f0, rate, dur) = (100_000.0f64, 40_000.0 / 0.002, 0.002);
+            for (i, s) in x.iter_mut().enumerate().skip(start) {
+                let t = (i - start) as f64 / sr as f64;
+                if t > dur {
+                    break;
+                }
+                let phase = 2.0 * std::f64::consts::PI * (f0 * t - 0.5 * rate * t * t);
+                *s += 0.5 * phase.sin() as f32;
+            }
+            let (r0, r1) = (85_000 * LONG / sr as usize, 98_000 * LONG / sr as usize);
+            let median = |from: usize, to: usize| {
+                let c0 = (start - from - LONG / 2) / hop;
+                let c1 = (start - to - LONG / 2) / hop;
+                let cols = compute_two_size_columns(&x, sr, hop, 256, c0, c1 - c0);
+                let mut lv: Vec<f32> = cols
+                    .iter()
+                    .flat_map(|c| c.magnitudes[r0..r1].iter().map(|&m| db(m, LONG)))
+                    .collect();
+                lv.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                lv[lv.len() / 2]
+            };
+            // Columns centred 900 to 600 samples before the sweep, against
+            // columns that no window reaches the sweep from.
+            over.push(median(900, 600) - median(3000, 2000));
+        }
+        let mean = over.iter().sum::<f32>() / over.len() as f32;
+        assert!(mean < 5.0, "halo {mean} dB over the noise: {over:?}");
+    }
+
     /// Around a steep sweep the 2048 size is smeared and the picture shows
-    /// the short size's noise. Its dips, left alone, are dark blobs.
+    /// the shorter sizes' noise. Its dips, left alone, are dark blobs.
     #[test]
     fn noise_beside_a_steep_sweep_has_shallow_dips() {
         let sr = 384_000u32;
@@ -1960,10 +2117,11 @@ mod tests {
                 let phase = 2.0 * std::f64::consts::PI * (f0 * t - 0.5 * rate * t * t);
                 *s += 0.5 * phase.sin() as f32;
             }
-            // Columns centred 600 to 300 samples before the sweep starts: the
-            // 2048 window reaches the sweep, the 256 window does not. Rows
-            // from 85 to 98 kHz, which the sweep crosses in its first 0.6 ms.
-            let c0 = (start - 600 - LONG / 2) / hop;
+            // Columns centred 480 to 300 samples before the sweep starts: the
+            // 2048 and 1024 windows reach the sweep, the 512 and 256 windows
+            // do not. Rows from 85 to 98 kHz, which the sweep crosses in its
+            // first 0.6 ms.
+            let c0 = (start - 480 - LONG / 2) / hop;
             let c1 = (start - 300 - LONG / 2) / hop;
             let cols = compute_two_size_columns(&x, sr, hop, 256, c0, c1 - c0);
             let (r0, r1) = (85_000 * LONG / sr as usize, 98_000 * LONG / sr as usize);
