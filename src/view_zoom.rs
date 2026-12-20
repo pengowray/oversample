@@ -73,14 +73,76 @@ pub fn set_freq_span(state: AppState, centre: f64, span: f64) {
     set_freq_range(state, zoomed_freq_range(centre, centre, 0.5, span, ceiling));
 }
 
-/// Zooms the kHz scale by `factor` around the middle of the view: a factor
-/// over 1 shows a wider range.
-pub fn zoom_freq_by(state: AppState, factor: f64) {
-    if let Some((lo, hi, ceiling)) = freq_view(state) {
-        set_freq_range(
-            state,
-            zoomed_freq_range(lo, hi, 0.5, (hi - lo) * factor, ceiling),
-        );
+/// The frequency band the corner's kHz zoom goes to: the selection's band
+/// when it has one, else the HFR band.
+fn zoom_band(state: AppState) -> Option<(f64, f64)> {
+    untrack(|| {
+        state
+            .interaction
+            .selection()
+            .get()
+            .and_then(|sel| sel.freq_low.zip(sel.freq_high))
+            .filter(|(lo, hi)| hi > lo)
+            .or_else(|| state.band_ff_range_untracked())
+    })
+}
+
+/// The point that stays in place when a view showing `lo`..`hi` is zoomed
+/// towards the part `part_lo`..`part_hi` inside it, so that the view shows
+/// exactly that part when its span is the part's span: `(value, share of
+/// the way across the view)`. None when the part is not inside the view or
+/// is not narrower than it.
+fn point_kept_towards(lo: f64, hi: f64, part_lo: f64, part_hi: f64) -> Option<(f64, f64)> {
+    let span = hi - lo;
+    let part = part_hi - part_lo;
+    let slack = span * 1e-9;
+    if part <= 0.0 || part_lo < lo - slack || part_hi > hi + slack || span <= part * (1.0 + 1e-9) {
+        return None;
+    }
+    let x = (part_lo * span - lo * part) / (span - part);
+    Some((x, ((x - lo) / span).clamp(0.0, 1.0)))
+}
+
+/// The new range of a view showing `lo`..`hi` Hz when the zoom corner
+/// changes its span to `new_span`. With no band, the lowest frequency shown
+/// stays. With a `band` inside the view, the view closes in on the band;
+/// narrower than the band, it shows the band's low end.
+pub fn corner_freq_range(
+    lo: f64,
+    hi: f64,
+    new_span: f64,
+    band: Option<(f64, f64)>,
+    ceiling: f64,
+) -> (f64, f64) {
+    if let Some((band_lo, band_hi)) = band {
+        if let Some((_, frac)) = point_kept_towards(lo, hi, band_lo, band_hi) {
+            return if new_span >= band_hi - band_lo {
+                zoomed_freq_range(lo, hi, frac, new_span, ceiling)
+            } else {
+                zoomed_freq_range(band_lo, band_lo, 0.0, new_span, ceiling)
+            };
+        }
+    }
+    zoomed_freq_range(lo, hi, 0.0, new_span, ceiling)
+}
+
+/// The zoom corner sets the kHz span of a view that showed `lo`..`hi` Hz to
+/// `new_span` Hz ([`corner_freq_range`]).
+pub fn corner_set_freq_span(state: AppState, lo: f64, hi: f64, new_span: f64) {
+    let Some((_, _, ceiling)) = freq_view(state) else {
+        return;
+    };
+    set_freq_range(
+        state,
+        corner_freq_range(lo, hi, new_span, zoom_band(state), ceiling),
+    );
+}
+
+/// The zoom corner zooms the kHz scale by `factor`: a factor over 1 shows a
+/// wider range.
+pub fn corner_zoom_freq_by(state: AppState, factor: f64) {
+    if let Some((lo, hi, _)) = freq_view(state) {
+        corner_set_freq_span(state, lo, hi, (hi - lo) * factor);
     }
 }
 
@@ -236,11 +298,57 @@ pub fn set_time_zoom_at(state: AppState, tv: TimeView, new_zoom: f64, time: f64,
     }
 }
 
-/// Zooms time by `factor` around the middle of the view: a factor over 1
-/// zooms in.
-pub fn zoom_time_by(state: AppState, factor: f64) {
+/// The time of the play cursor and its share of the way across the view:
+/// the playhead while playing, else the "play here" mark, else the playhead
+/// where playback stopped. None when it is outside the view.
+fn play_cursor(state: AppState, tv: TimeView) -> Option<(f64, f64)> {
+    let visible = tv.visible();
+    let time = untrack(|| {
+        if state.playback.is_playing().get() || state.here_fraction().is_none() {
+            state.playback.playhead_time().get()
+        } else {
+            state.play_mark_time(tv.scroll, visible)
+        }
+    });
+    let frac = (time - tv.scroll) / visible;
+    (0.0..=1.0).contains(&frac).then_some((time, frac))
+}
+
+/// The zoom corner sets the time zoom of the view `tv` to `new_zoom`. With a
+/// selection inside the view, the view closes in on the selection; zoomed in
+/// further, the play cursor stays in place when it is in the selection, else
+/// the selection's middle. With no selection the play cursor stays in place,
+/// or the middle of the view when the cursor is outside it.
+pub fn corner_set_time_zoom(state: AppState, tv: TimeView, new_zoom: f64) {
+    let new_zoom = new_zoom.clamp(viewport::MIN_ZOOM, viewport::MAX_ZOOM);
+    let visible = tv.visible();
+    let new_visible = viewport::visible_time(tv.canvas_w, new_zoom, tv.time_res);
+    let cursor = play_cursor(state, tv);
+    let selection = untrack(|| state.interaction.selection().get())
+        .map(|sel| (sel.time_start, sel.time_end))
+        .filter(|(start, end)| end > start);
+    if let Some((start, end)) = selection {
+        if let Some((time, frac)) = point_kept_towards(tv.scroll, tv.scroll + visible, start, end) {
+            if new_visible >= end - start {
+                set_time_zoom_at(state, tv, new_zoom, time, frac);
+            } else {
+                let time = cursor
+                    .map(|(t, _)| t)
+                    .filter(|t| (start..=end).contains(t))
+                    .unwrap_or((start + end) / 2.0);
+                set_time_zoom_at(state, tv, new_zoom, time, (time - start) / (end - start));
+            }
+            return;
+        }
+    }
+    let (time, frac) = cursor.unwrap_or((tv.centre(), 0.5));
+    set_time_zoom_at(state, tv, new_zoom, time, frac);
+}
+
+/// The zoom corner zooms time by `factor`: a factor over 1 zooms in.
+pub fn corner_zoom_time_by(state: AppState, factor: f64) {
     if let Some(tv) = time_view(state) {
-        set_time_zoom(state, tv, tv.zoom * factor, tv.centre());
+        corner_set_time_zoom(state, tv, tv.zoom * factor);
     }
 }
 
@@ -287,7 +395,34 @@ pub fn zoom_to_selection(state: AppState, sel: Selection) {
 
 #[cfg(test)]
 mod tests {
-    use super::zoomed_freq_range;
+    use super::{corner_freq_range, zoomed_freq_range};
+
+    #[test]
+    fn the_corner_keeps_the_lowest_frequency_or_goes_to_the_band() {
+        let top = 96_000.0;
+        // No band: the lowest frequency shown stays.
+        assert_eq!(
+            corner_freq_range(10_000.0, 50_000.0, 20_000.0, None, top),
+            (10_000.0, 30_000.0)
+        );
+        // A band inside the view: at the band's span the view is the band.
+        let band = Some((40_000.0, 60_000.0));
+        let (lo, hi) = corner_freq_range(0.0, top, 20_000.0, band, top);
+        assert!((lo - 40_000.0).abs() < 1e-6 && (hi - 60_000.0).abs() < 1e-6);
+        // Wider than the band, the band is inside the view.
+        let (lo, hi) = corner_freq_range(0.0, top, 48_000.0, band, top);
+        assert!(lo < 40_000.0 && hi > 60_000.0 && (hi - lo - 48_000.0).abs() < 1e-6);
+        // Narrower than the band: the band's low end.
+        assert_eq!(
+            corner_freq_range(0.0, top, 5_000.0, band, top),
+            (40_000.0, 45_000.0)
+        );
+        // A band outside the view is not used.
+        assert_eq!(
+            corner_freq_range(0.0, 30_000.0, 15_000.0, band, top),
+            (0.0, 15_000.0)
+        );
+    }
 
     #[test]
     fn the_anchor_stays_and_the_range_stays_inside() {

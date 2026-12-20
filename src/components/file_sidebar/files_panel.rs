@@ -760,7 +760,8 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             // with different sets of actions.
                             <div class="file-actions">
                                 <button class="upload-btn add-files-btn primary-btn" on:click=on_upload_click>
-                                    "+ Open files"
+                                    <Icon kind=Icon::FolderOpen/>
+                                    <span>"Open files"</span>
                                 </button>
                                 {(state.mic.strategy().get() != crate::state::MicStrategy::None).then(|| view! {
                                     <button
@@ -771,12 +772,18 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                                 crate::audio::microphone::arm_live_doc(&state).await;
                                             });
                                         }
-                                    >"+ New live recording"</button>
+                                    >
+                                        <Icon kind=Icon::Mic/>
+                                        <span>"New live recording"</span>
+                                    </button>
                                 })}
                                 <button
                                     class="upload-btn add-files-btn"
                                     on:click=move |_| state.dialogs.find_recordings_open().set(true)
-                                >"Recordings library"</button>
+                                >
+                                    <Icon kind=Icon::Search/>
+                                    <span>"Recordings library"</span>
+                                </button>
                             </div>
                         </div>
                     }.into_any()

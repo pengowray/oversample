@@ -72,6 +72,7 @@ async function open(page: Page): Promise<string[]> {
 const span = (s: Snap) => s.displayFreqHi - s.displayFreqLo;
 const freqCentre = (s: Snap) => (s.displayFreqHi + s.displayFreqLo) / 2;
 const timeCentre = (s: Snap) => s.scrollOffset + s.visibleTime / 2;
+const markTime = (s: Snap) => s.scrollOffset + s.visibleTime * 0.1;
 
 async function centreOf(page: Page, loc: ReturnType<typeof khzHalf>) {
   const box = (await loc.boundingBox())!;
@@ -91,28 +92,29 @@ async function drag(page: Page, loc: ReturnType<typeof khzHalf>, dx: number, dy:
   await page.mouse.up();
 }
 
-test("wheel and drag on the corner halves zoom around the middle of the view", async ({ page }) => {
+test("wheel and drag on the corner halves zoom; the lowest frequency and the play mark stay", async ({ page }) => {
   const errors = await open(page);
   const start = await snap(page);
   expect(start.minFreq).toBeNull();
   await expect(khzHalf(page)).toHaveAttribute("aria-label", "Zoom kHz");
   await expect(timeHalf(page)).toHaveAttribute("aria-label", "Zoom time");
 
-  // kHz: wheel up zooms in around the middle frequency.
+  // kHz: wheel up zooms in, and the lowest frequency shown stays.
   await wheel(page, khzHalf(page), -100);
   await expect.poll(async () => span(await snap(page))).toBeLessThan(span(start) * 0.95);
   let s = await snap(page);
-  expect(freqCentre(s)).toBeCloseTo(freqCentre(start), 0);
+  expect(s.displayFreqLo).toBeCloseTo(start.displayFreqLo, 0);
   // Wheel down zooms back out.
   await wheel(page, khzHalf(page), 100);
   await expect.poll(async () => span(await snap(page))).toBeGreaterThan(span(s));
 
-  // Time: wheel up zooms in, and the middle of the view stays put.
+  // Time: wheel up zooms in, and the "play here" mark stays put. The mark
+  // is 10% of the way across the view.
   const t0 = await snap(page);
   await wheel(page, timeHalf(page), -100);
   await expect.poll(async () => (await snap(page)).zoom).toBeGreaterThan(t0.zoom * 1.05);
   s = await snap(page);
-  expect(timeCentre(s)).toBeCloseTo(timeCentre(t0), 2);
+  expect(markTime(s)).toBeCloseTo(markTime(t0), 2);
   await wheel(page, timeHalf(page), 100);
   await expect.poll(async () => (await snap(page)).zoom).toBeLessThan(s.zoom);
 
@@ -121,17 +123,17 @@ test("wheel and drag on the corner halves zoom around the middle of the view", a
   await drag(page, khzHalf(page), 0, -60);
   const f1 = await snap(page);
   expect(span(f1)).toBeLessThan(span(f0) * 0.75);
-  expect(freqCentre(f1)).toBeCloseTo(freqCentre(f0), 0);
+  expect(f1.displayFreqLo).toBeCloseTo(f0.displayFreqLo, 0);
   await drag(page, khzHalf(page), 0, 30);
   expect(span(await snap(page))).toBeGreaterThan(span(f1));
   await expect(popup(page)).toHaveCount(0);
 
-  // Time drag: right zooms in around the middle.
+  // Time drag: right zooms in, and the "play here" mark stays put.
   const z0 = await snap(page);
   await drag(page, timeHalf(page), 60, 0);
   const z1 = await snap(page);
   expect(z1.zoom).toBeGreaterThan(z0.zoom * 1.3);
-  expect(timeCentre(z1)).toBeCloseTo(timeCentre(z0), 2);
+  expect(markTime(z1)).toBeCloseTo(markTime(z0), 2);
   await drag(page, timeHalf(page), -30, 0);
   expect((await snap(page)).zoom).toBeLessThan(z1.zoom);
   await expect(popup(page)).toHaveCount(0);
@@ -262,5 +264,56 @@ test("Ctrl+wheel zooms time around the pointer", async ({ page }) => {
   for (let i = 0; i < 3; i++) await ctrlWheel(100);
   await expect.poll(async () => (await snap(page)).zoom).toBeLessThan(zoomedIn.zoom);
   expect(timeAtPointer(await snap(page))).toBeCloseTo(timeAtPointer(before), 2);
+  expect(errors).toEqual([]);
+});
+
+test("with a selection, the corner zooms to it; a double-click shows everything again", async ({ page }) => {
+  const errors = await open(page);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  const box = (await main(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.up();
+  const start = await snap(page);
+  const sel = start.selection!;
+  const selSpan = sel.timeEnd - sel.timeStart;
+  const band = sel.freqHigh! - sel.freqLow!;
+
+  // Time: while the view is wider than the selection, the selection stays inside it.
+  for (let i = 0; i < 60; i++) {
+    const s = await snap(page);
+    if (s.visibleTime < selSpan * 1.15) break;
+    await wheel(page, timeHalf(page), -100);
+    await expect.poll(async () => (await snap(page)).zoom).toBeGreaterThan(s.zoom);
+  }
+  let s = await snap(page);
+  expect(s.visibleTime).toBeLessThan(selSpan * 1.15);
+  expect(s.visibleTime).toBeGreaterThanOrEqual(selSpan);
+  expect(s.scrollOffset).toBeLessThanOrEqual(sel.timeStart + 1e-6);
+  expect(s.scrollOffset + s.visibleTime).toBeGreaterThanOrEqual(sel.timeEnd - 1e-6);
+
+  // kHz: the view closes in on the selection's band, then shows the band's low end.
+  for (let i = 0; i < 60; i++) {
+    const f = await snap(page);
+    if (span(f) < band * 1.2) break;
+    await wheel(page, khzHalf(page), -100);
+    await expect.poll(async () => span(await snap(page))).toBeLessThan(span(f));
+  }
+  s = await snap(page);
+  expect(span(s)).toBeGreaterThanOrEqual(band - 1);
+  expect(s.displayFreqLo).toBeLessThanOrEqual(sel.freqLow! + 1);
+  expect(s.displayFreqHi).toBeGreaterThanOrEqual(sel.freqHigh! - 1);
+  for (let i = 0; i < 4; i++) await wheel(page, khzHalf(page), -100);
+  await expect.poll(async () => span(await snap(page))).toBeLessThan(band * 0.8);
+  expect((await snap(page)).displayFreqLo).toBeCloseTo(sel.freqLow!, 0);
+
+  // A double-click on each half shows the whole range and the whole recording.
+  await khzHalf(page).dblclick();
+  await expect.poll(async () => (await snap(page)).minFreq).toBeNull();
+  await timeHalf(page).dblclick();
+  await expect.poll(async () => (await snap(page)).visibleTime).toBeCloseTo(start.duration, 1);
+  await expect(popup(page)).toHaveCount(0);
   expect(errors).toEqual([]);
 });

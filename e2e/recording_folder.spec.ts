@@ -139,7 +139,7 @@ async function desktop(page: Page, audio: Buffer, fake: Fake) {
 async function openFile(page: Page) {
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByText("+ Open files").click();
+  await page.locator("button.add-files-btn", { hasText: "Open files" }).click();
   await expect(page.locator(".file-item:not(.loading)")).toHaveCount(1, { timeout: 30_000 });
   await page.setViewportSize(size);
   await hideSidebar(page);

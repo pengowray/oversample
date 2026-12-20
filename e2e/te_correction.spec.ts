@@ -1663,7 +1663,7 @@ test.describe("the factor in the audio file's GUANO, in the desktop app", () => 
     await page.waitForFunction(
       () => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function",
     );
-    await page.getByText("+ Open files").click();
+    await page.locator("button.add-files-btn", { hasText: "Open files" }).click();
     await expect(page.locator(".file-item:not(.loading)")).toHaveCount(1, { timeout: 30_000 });
     await showInfo(page);
     await expect(row(page, "Sample rate")).toHaveText("25.6 kHz");

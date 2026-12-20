@@ -23,8 +23,8 @@ const PX_PER_DOUBLING: f64 = 100.0;
 /// makes an arrow key step about 2% on the kHz slider and 7% on the time one.
 const SLIDER_STEPS: f64 = 200.0;
 
-const KHZ_TIP: &str = "Zoom kHz (drag, wheel or click)";
-const TIME_TIP: &str = "Zoom time (drag, wheel or click)";
+const KHZ_TIP: &str = "Zoom kHz (drag, wheel or click; double-click to reset)";
+const TIME_TIP: &str = "Zoom time (drag, wheel or click; double-click to reset)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Axis {
@@ -63,7 +63,7 @@ pub fn ZoomCorner(#[prop(default = true)] khz: bool) -> impl IntoView {
 #[component]
 fn ZoomHalf(axis: Axis) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let anchor = NodeRef::<leptos::html::Div>::new();
+    let popup_anchor = NodeRef::<leptos::html::Div>::new();
     let slider_ref = NodeRef::<leptos::html::Input>::new();
     let panel = match axis {
         Axis::Freq => LayerPanel::ZoomFreq,
@@ -111,14 +111,14 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
             Axis::Freq => {
                 if let Some((lo, hi)) = p.freq {
                     let span = (hi - lo) * (dy / PX_PER_DOUBLING).exp2();
-                    view_zoom::set_freq_span(state, (lo + hi) / 2.0, span);
+                    view_zoom::corner_set_freq_span(state, lo, hi, span);
                 }
             }
             // Right zooms in.
             Axis::Time => {
                 if let Some(tv) = p.time {
                     let zoom = tv.zoom * (dx / PX_PER_DOUBLING).exp2();
-                    view_zoom::set_time_zoom(state, tv, zoom, tv.centre());
+                    view_zoom::corner_set_time_zoom(state, tv, zoom);
                 }
             }
         }
@@ -138,6 +138,18 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
         }
         toggle_panel(&state, panel);
     };
+    // A double-click shows the whole kHz range or the whole recording. Its
+    // two clicks have opened and closed the slider, or closed and opened it.
+    let on_dblclick = move |ev: web_sys::MouseEvent| {
+        ev.stop_propagation();
+        if state.panels.layer_panel_open().get_untracked() == Some(panel) {
+            state.panels.layer_panel_open().set(None);
+        }
+        match axis {
+            Axis::Freq => view_zoom::show_full_freq(state),
+            Axis::Time => view_zoom::show_whole_recording(state),
+        }
+    };
     let on_wheel = move |ev: web_sys::WheelEvent| {
         ev.prevent_default();
         let d = ev.delta_y();
@@ -146,7 +158,7 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
         }
         // Wheel up zooms in.
         match axis {
-            Axis::Freq => view_zoom::zoom_freq_by(
+            Axis::Freq => view_zoom::corner_zoom_freq_by(
                 state,
                 if d > 0.0 {
                     FREQ_WHEEL_STEP
@@ -154,7 +166,7 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
                     1.0 / FREQ_WHEEL_STEP
                 },
             ),
-            Axis::Time => view_zoom::zoom_time_by(
+            Axis::Time => view_zoom::corner_zoom_time_by(
                 state,
                 if d > 0.0 {
                     1.0 / TIME_WHEEL_STEP
@@ -195,7 +207,7 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
     };
 
     view! {
-        <div class=class node_ref=anchor>
+        <div class=class>
             <button
                 class="zoom-half-btn"
                 class:open=move || is_open.get()
@@ -207,14 +219,18 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
                 on:pointerup=on_pointerup
                 on:pointercancel=on_pointerup
                 on:click=on_click
+                on:dblclick=on_dblclick
                 on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()
                 on:wheel=on_wheel
             >
                 <Icon kind=icon/>
             </button>
+            // The sliders open from the corner's right edge, over the
+            // spectrogram, so they leave the kHz strip in view.
+            <div class="zoom-popup-anchor" node_ref=popup_anchor></div>
             <PopupPanel
                 is_open=is_open
-                anchor=anchor
+                anchor=popup_anchor
                 preferred_side=Side::Above
                 preferred_align=Align::Start
                 class="layer-panel zoom-popup"
@@ -313,7 +329,7 @@ fn FreqPopup(slider_ref: NodeRef<leptos::html::Input>) -> impl IntoView {
     let on_input = move |ev: web_sys::Event| {
         let value: f64 = event_target_value(&ev).parse().unwrap_or(0.0);
         if let Some((lo, hi, top)) = shown.get_untracked() {
-            view_zoom::set_freq_span(state, (lo + hi) / 2.0, freq_slider_span(value, top));
+            view_zoom::corner_set_freq_span(state, lo, hi, freq_slider_span(value, top));
         }
     };
     let range_text = move || {
@@ -366,7 +382,7 @@ fn TimePopup(slider_ref: NodeRef<leptos::html::Input>) -> impl IntoView {
     let on_input = move |ev: web_sys::Event| {
         let value: f64 = event_target_value(&ev).parse().unwrap_or(0.0);
         if let Some(tv) = view_zoom::time_view(state) {
-            view_zoom::set_time_zoom(state, tv, time_slider_zoom(value), tv.centre());
+            view_zoom::corner_set_time_zoom(state, tv, time_slider_zoom(value));
         }
     };
     let span = move || visible().map_or_else(String::new, |s| format!("Showing {}", span_text(s)));

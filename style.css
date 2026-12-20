@@ -3126,6 +3126,49 @@ a.open-link-btn {
     margin-top: 0;
 }
 
+/* The three buttons each have an icon and a label, 40 px high so a thumb
+   can press them. The two below "Open files" have a solid border and
+   #ddd text on #1c1c1c (12.6:1); they were dashed with #777 text (4:1).
+   A button does not take the app's font by itself. */
+.file-actions .add-files-btn {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    min-height: 40px;
+    padding: 6px 12px;
+    font-family: inherit;
+    font-size: 13px;
+    text-align: left;
+    background: #1c1c1c;
+    border: 1px solid #4a4a4a;
+    border-radius: 6px;
+    color: #ddd;
+}
+.file-actions .add-files-btn .icon {
+    font-size: 18px;
+    color: #9a9a9a;
+}
+.file-actions .add-files-btn:hover {
+    background: #2a2a2a;
+    border-color: #6a6a6a;
+    color: #fff;
+}
+.file-actions .add-files-btn.primary-btn {
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+}
+.file-actions .add-files-btn.primary-btn .icon {
+    color: #c9d4ff;
+}
+.file-actions .add-files-btn.primary-btn:hover {
+    background: #354a85;
+    border-color: #4a5fa0;
+}
+
 /* Mobile: bump padding so touch targets clear ~44px Apple HIG minimum. */
 .app.mobile .file-actions {
     gap: 8px;
@@ -3134,8 +3177,8 @@ a.open-link-btn {
 .app.mobile .file-actions .upload-btn,
 .app.mobile .file-actions .add-files-btn {
     padding: 12px 14px;
-    font-size: 14px;
-    min-height: 44px;
+    font-size: 15px;
+    min-height: 48px;
 }
 
 .file-item {
@@ -3660,6 +3703,16 @@ a.open-link-btn {
 .zoom-corner {
     display: flex;
     flex-direction: row;
+    position: relative;
+}
+/* Where the sliders open from: the corner's right edge, which is the
+   spectrogram's left edge. */
+.zoom-popup-anchor {
+    position: absolute;
+    left: 100%;
+    top: 0;
+    bottom: 0;
+    width: 0;
 }
 .zoom-half,
 .zoom-half-empty {

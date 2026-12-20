@@ -80,6 +80,10 @@ pub enum Icon {
     ArrowsHorizontal,
     /// Magnifying glass with a plus (zoom in on something).
     ZoomIn,
+    /// Open folder (open files from this device).
+    FolderOpen,
+    /// Magnifying glass (find something in a list or library).
+    Search,
 }
 
 const STAR: &str =
@@ -173,6 +177,10 @@ impl Icon {
                 r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/><path d="M11 8v6"/><path d="M8 11h6"/>"#
             }
             Icon::ChevronRight => r#"<path d="M9 6l6 6-6 6"/>"#,
+            Icon::FolderOpen => {
+                r#"<path d="M3 19V6a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v1"/><path d="M3 19l2.6-7.3A2 2 0 0 1 7.5 10H20a1.5 1.5 0 0 1 1.4 2l-2 5.7A2 2 0 0 1 17.5 19z"/>"#
+            }
+            Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>"#,
             Icon::Document => {
                 r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h6"/>"#
             }

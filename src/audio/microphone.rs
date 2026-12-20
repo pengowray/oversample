@@ -1305,7 +1305,7 @@ fn warn_if_te_for_live(state: &AppState) {
 /// press Listen or Record on the armed doc. If a non-empty live doc already
 /// exists, this is a no-op (we don't want to discard in-progress audio).
 ///
-/// Triggered from the file panel's "+ New live recording" button.
+/// Triggered from the file panel's "New live recording" button.
 pub async fn arm_live_doc(state: &AppState) {
     // If we already have a live doc that's currently streaming, refuse — don't
     // step on an in-progress listen or recording session.

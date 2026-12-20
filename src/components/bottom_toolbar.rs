@@ -8,7 +8,7 @@
 // that selecting a mic is a prerequisite for either. Stopping Listen
 // leaves the live document in place as an empty "armed" doc — the user
 // can adjust HFR / band, then press Listen or Record again to reuse
-// it. (The file panel's "+ New live recording" button creates one
+// it. (The file panel's "New live recording" button creates one
 // from scratch.) On mobile the capture group flattens into the grid so
 // each button gets its own cell.
 //

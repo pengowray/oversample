@@ -265,7 +265,7 @@ test("the desktop app reads the project file beside the opened WAV file", async 
   );
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.getByText("+ Open files").click();
+  await page.locator("button.add-files-btn", { hasText: "Open files" }).click();
   await expect(opened(page)).toHaveCount(2, { timeout: 30_000 });
 
   await showInfoOf(page, "261207_0180_MIX.wav");

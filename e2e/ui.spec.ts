@@ -263,10 +263,10 @@ test.describe("Settings window", () => {
     await expect(win.locator(".setting-group-title").first()).toHaveText("Display");
 
     // A click on the page closes Settings and does not reach what is under it:
-    // "+ Open files" would open a file chooser.
+    // "Open files" would open a file chooser.
     let choosers = 0;
     page.on("filechooser", () => choosers++);
-    const open = (await page.getByText("+ Open files").boundingBox())!;
+    const open = (await page.locator("button.add-files-btn", { hasText: "Open files" }).boundingBox())!;
     await page.mouse.click(open.x + open.width / 2, open.y + open.height / 2);
     await expect(win).toHaveCount(0);
     await page.waitForTimeout(300);
