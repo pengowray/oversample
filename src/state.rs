@@ -1606,6 +1606,48 @@ impl ChromaSource {
     pub const ALL: &'static [ChromaSource] = &[Self::Resonators, Self::Fft];
 }
 
+/// "Smear" under FFT Size: how the Dual FFT draws the cells beside a click
+/// or a steep call, where the 2048 window is smeared and a shorter window
+/// is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum SmearShown {
+    /// As the Dual FFT gives them.
+    Plain,
+    /// In rose (`spectrogram_renderer::tile_to_rgba`).
+    Rose,
+    /// Smoothed (`oversample_core::dsp::smear_blur`).
+    #[default]
+    Smooth,
+}
+
+impl SmearShown {
+    pub const ALL: [SmearShown; 3] = [Self::Plain, Self::Rose, Self::Smooth];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain",
+            Self::Rose => "Rose",
+            Self::Smooth => "Smooth",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Rose => "rose",
+            Self::Smooth => "smooth",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "plain" => Self::Plain,
+            "rose" => Self::Rose,
+            _ => Self::Smooth,
+        }
+    }
+}
+
 /// Style for frequency shield/flag color bars on the spectrogram edge.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ShieldStyle {
@@ -2908,9 +2950,8 @@ pub struct SpectState {
     /// Draw the loudest-frequency line over the spectrogram (placed by the
     /// reassignment method; see `canvas::reassign_line`).
     pub loudest_freq_line: bool,
-    /// "Show smear in rose": with the Dual FFT, cells beside a click or a
-    /// steep call, where the 2048 window is smeared, are drawn in rose.
-    pub smear_tint: bool,
+    /// "Smear" under FFT Size, for the Dual FFT.
+    pub smear: SmearShown,
     /// The 3D switch. [`crate::view_3d::shown`] says whether the picture is
     /// in 3D now.
     pub view_3d: bool,
@@ -3536,7 +3577,9 @@ impl AppState {
                     .and_then(|k| FftMode::from_key(&k))
                     .unwrap_or(FftMode::TwoSize),
                 loudest_freq_line: false,
-                smear_tint: crate::settings::get_bool(crate::settings::keys::SMEAR_TINT, false),
+                smear: crate::settings::get_raw(crate::settings::keys::SMEAR)
+                    .map(|v| SmearShown::from_key(&v))
+                    .unwrap_or_default(),
                 view_3d: crate::settings::get_bool(crate::settings::keys::VIEW_3D, false),
                 tilt_3d: crate::settings::get_f64(
                     crate::settings::keys::TILT_3D,

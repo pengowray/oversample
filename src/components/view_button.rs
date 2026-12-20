@@ -628,26 +628,31 @@ pub fn MainViewButton() -> impl IntoView {
                             }).collect::<Vec<_>>()
                         }}
                     </select>
-                    // A switch row like the overlay rows above it.
+                    // One choice of three, as joined buttons.
                     {move || state.spect.fft_mode().get().is_two_size().then(|| view! {
-                        <div class="overlay-row" class:on=move || state.spect.smear_tint().get()>
-                            <button
-                                class="overlay-row-switch"
-                                role="switch"
-                                aria-checked=move || state.spect.smear_tint().get().to_string()
-                                title="Cells next to a click or steep call, where the 2048 window is blurred, are drawn in rose (blue-green or grey on colour maps that have red or pink). Only colours change."
-                                on:click=move |ev: web_sys::MouseEvent| {
-                                    ev.stop_propagation();
-                                    let on = !state.spect.smear_tint().get_untracked();
-                                    state.spect.smear_tint().set(on);
-                                    crate::settings::set_bool(crate::settings::keys::SMEAR_TINT, on);
-                                }
-                            >
-                                <span class="overlay-row-text">
-                                    <span class="overlay-row-name">"Show smear in rose"</span>
-                                </span>
-                                <span class="switch-mark"></span>
-                            </button>
+                        <div style="display:flex;align-items:center;gap:8px;padding:6px 6px 2px">
+                            <span
+                                class="overlay-row-name"
+                                title="The cells next to a click or steep call, where the 2048 window is smeared. Dual FFT shows a shorter window there."
+                            >"Smear"</span>
+                            <div class="psd-btn-group" role="group" aria-label="Smear" style="margin-left:auto">
+                                {crate::state::SmearShown::ALL.into_iter().map(|choice| view! {
+                                    <button
+                                        class=move || if state.spect.smear().get() == choice { "psd-btn psd-btn-active" } else { "psd-btn" }
+                                        aria-pressed=move || (state.spect.smear().get() == choice).to_string()
+                                        title=match choice {
+                                            crate::state::SmearShown::Plain => "Drawn as Dual FFT gives them",
+                                            crate::state::SmearShown::Rose => "Drawn in rose (blue-green or grey on colour maps that have red or pink)",
+                                            crate::state::SmearShown::Smooth => "Drawn at the average level of the cells around them, so the smear is less grainy. Calls stay sharp.",
+                                        }
+                                        on:click=move |ev: web_sys::MouseEvent| {
+                                            ev.stop_propagation();
+                                            state.spect.smear().set(choice);
+                                            crate::settings::set_raw(crate::settings::keys::SMEAR, choice.key());
+                                        }
+                                    >{choice.label()}</button>
+                                }).collect::<Vec<_>>()}
+                            </div>
                         </div>
                     })}
                 }

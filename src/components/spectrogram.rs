@@ -842,7 +842,7 @@ pub fn Spectrogram() -> impl IntoView {
                 range_db: spect_range,
                 gamma: spect_gamma,
                 gain_db: spect_gain - ref_db + display_boost,
-                smear_tint: state.spect.smear_tint().get(),
+                smear_tint: state.spect.smear().get() == crate::state::SmearShown::Rose,
             };
 
             // ── Live waterfall rendering (recording / listening) ──

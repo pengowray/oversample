@@ -432,7 +432,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         range_db: spect_range,
         gamma: spect_gamma,
         gain_db: spect_gain - ref_db + display_boost,
-        smear_tint: state.spect.smear_tint().get_untracked(),
+        smear_tint: state.spect.smear().get_untracked() == crate::state::SmearShown::Rose,
     };
 
     // The view of each kind of video: its zoom (pixels per spectrogram

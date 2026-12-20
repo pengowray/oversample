@@ -953,8 +953,14 @@ pub fn tiles_ready(file_idx: usize, n_tiles: usize) -> usize {
 /// XForm the margin is also a whole number of 256-sample blocks, so the read
 /// still starts on a multiple of 256 and the pitch shifter's grains fall on
 /// the same samples in every tile.
-fn two_size_margin_cols(short: usize, hop: usize, step: usize, align_256: bool) -> usize {
-    let margin = crate::dsp::two_size::margin_cols(short, hop);
+fn two_size_margin_cols(
+    short: usize,
+    hop: usize,
+    step: usize,
+    align_256: bool,
+    more: usize,
+) -> usize {
+    let margin = crate::dsp::two_size::margin_cols(short, hop) + more;
     if !align_256 || step == 0 {
         return margin;
     }
@@ -1021,7 +1027,9 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
     let actual_fft = fft_mode.fft_for_lod(lod);
     let two_size = fft_mode.is_two_size();
     // Tiles are made again when the switch changes (`tile_scheduler`).
-    let with_smear = two_size && state.spect.smear_tint().get_untracked();
+    let smear_shown = state.spect.smear().get_untracked();
+    let with_smear = two_size && smear_shown == crate::state::SmearShown::Rose;
+    let blur_smear = two_size && smear_shown == crate::state::SmearShown::Smooth;
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -1105,7 +1113,14 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
         let step = two_hop * decim_m;
         let two_short = short_size_for_hop(compute_hop);
         let (two_pre_cols, two_post_cols) = if two_size {
-            let margin = two_size_margin_cols(two_short, two_hop, step, needs_padding);
+            // "Smooth" also reads the columns its means are taken over.
+            let blur_cols = if blur_smear {
+                crate::dsp::smear_blur::half_cols(two_hop)
+            } else {
+                0
+            };
+            let margin =
+                two_size_margin_cols(two_short, two_hop, step, needs_padding, blur_cols);
             (margin.min(col_start * config_hop / step), margin)
         } else {
             (0, 0)
@@ -1236,17 +1251,16 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             build_tile_sliced(&mut turn, &key, gen, width, column_steps(cols), None).await
         } else if coarse {
             let oversample = config_hop / BASELINE_HOP;
-            let mut dense = crate::dsp::two_size::TwoSizeColumns::new(
+            let mut dense = crate::dsp::smear_blur::SmearColumns::new(
                 &samples,
                 effective_rate,
                 baseline_dec_hop,
                 two_short,
                 two_pre_cols,
                 TILE_COLS * oversample,
+                with_smear,
+                blur_smear,
             );
-            if with_smear {
-                dense = dense.with_smear();
-            }
             // The smear amounts of a group's columns, added up. A group's
             // smear amount is the mean of its columns'.
             let mut smear_sum: Vec<u32> = Vec::new();
@@ -1298,17 +1312,16 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             };
             build_tile_sliced(&mut turn, &key, gen, width, step, None).await
         } else {
-            let mut cols = crate::dsp::two_size::TwoSizeColumns::new(
+            let mut cols = crate::dsp::smear_blur::SmearColumns::new(
                 &samples,
                 effective_rate,
                 tile_dec_hop,
                 two_short,
                 two_pre_cols,
                 TILE_COLS,
+                with_smear,
+                blur_smear,
             );
-            if with_smear {
-                cols = cols.with_smear();
-            }
             let width = cols.remaining();
             let step = move |smear: &mut Vec<u8>| {
                 let step = cols.advance();

@@ -9,7 +9,7 @@ use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, CanvasTool, ChromaColormap, ChromaRange, ChromaSource, DisplayFilterMode, FftMode,
-    MainView, OverviewView, PlayheadPosition, ResonatorFftMode, ShieldStyle, SpectrogramDisplay,
+    MainView, OverviewView, PlayheadPosition, ResonatorFftMode, ShieldStyle, SmearShown, SpectrogramDisplay,
     WaveformView,
 };
 use crate::types::FlowColorScheme;
@@ -217,12 +217,12 @@ pub(super) fn entries() -> Vec<Entry> {
         )
         .role(Role::OutsideScenes),
         Entry::new(
-            "view.smear_colour",
-            "Show smear in rose",
+            "view.smear",
+            "Smear",
             Stage::Picture,
-            plain!(spect.smear_tint, false, true),
+            plain!(spect.smear, SmearShown::Smooth, SmearShown::Rose),
         )
-        .stored(keys::SMEAR_TINT),
+        .stored(keys::SMEAR),
         // 3D, overview strip, Wave view.
         Entry::new(
             "view.three_d",
