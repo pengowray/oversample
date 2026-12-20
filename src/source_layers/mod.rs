@@ -35,7 +35,8 @@
 //! tiles gets only the middle ones, with a note to zoom in.
 //!
 //! Zoomed in, where a network column is several pixels wide, the layers take
-//! their detail from the spectrogram's own tiles ([`detail`]).
+//! their detail from the spectrogram's own tiles ([`detail`]), unless "Detail"
+//! in the View menu is set to Model ([`DetailFrom`]).
 //!
 //! An MP4 export can draw the layers too ([`export`]): it computes every
 //! tile its frames need, with no limit, through the same workers and ahead of
@@ -45,6 +46,7 @@ pub mod cache;
 pub mod detail;
 pub mod export;
 pub mod menu;
+mod moving;
 pub mod overlay;
 mod worker;
 
@@ -145,6 +147,52 @@ pub enum Status {
     ZoomedOut(f64),
 }
 
+/// "Detail" under the layers' checkboxes: what the layers are drawn from when
+/// they are zoomed in so far that the spectrogram's columns are finer than the
+/// network's. Further out the two choices look the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DetailFrom {
+    /// The network's pictures as they are.
+    Model,
+    /// The network's pictures and the spectrogram's tiles ([`detail`]).
+    #[default]
+    Spectrogram,
+}
+
+impl DetailFrom {
+    pub const ALL: [DetailFrom; 2] = [Self::Model, Self::Spectrogram];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::Spectrogram => "Spectrogram",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Spectrogram => "spectrogram",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "model" => Self::Model,
+            _ => Self::Spectrogram,
+        }
+    }
+
+    /// The level of detail of the spectrogram tiles that the layers are drawn
+    /// with at `zoom`. `None`: the network's pictures are used as they are.
+    pub fn lod(self, zoom: f64) -> Option<u8> {
+        match self {
+            Self::Model => None,
+            Self::Spectrogram => detail::lod(zoom),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Store)]
 pub struct SourceLayersState {
     /// The switch can be offered here (a desktop web browser). `None` until
@@ -164,6 +212,8 @@ pub struct SourceLayersState {
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
+    /// "Detail": kept from one visit to the next.
+    pub detail_from: DetailFrom,
     pub status: Status,
     /// Why the model could not be loaded, after the switch turned itself
     /// off for that. Cleared when the switch is turned on again.
@@ -188,6 +238,9 @@ impl Default for SourceLayersState {
             model_stored: false,
             enabled: false,
             shown: [true; SOURCE_LAYERS_COUNT],
+            detail_from: crate::settings::get_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL)
+                .map(|v| DetailFrom::from_key(&v))
+                .unwrap_or_default(),
             status: Status::Idle,
             load_error: None,
             tiles_ready: 0,

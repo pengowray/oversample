@@ -14,14 +14,20 @@
 //!   way. Where a row has no clear peak in that time ([`PEAK_DB`]), as in a
 //!   steady tone, noise, or an FFT size that smears the call, the network's
 //!   picture is used as it is.
+//! - That is done only for the network's lines that move on to other
+//!   frequencies from column to column ([`super::moving`]). Clicks and very
+//!   short calls have no stairs, so they stay as the network gives them.
 //! - Echo: not brighter just before a louder peak than it was 2 network
 //!   columns earlier. The network's echo starts about a column before the
 //!   sound it belongs to, and the thinner line no longer hides that.
 //!
+//! "Detail" in the View menu ([`super::DetailFrom`]) turns all of it off.
+//!
 //! The numbers were chosen on pictures of bat calls of 5 species.
 
 use super::cache::{self, rgba_canvas};
-use super::overlay::{compose, Placement};
+use super::moving;
+use super::overlay::{compose, strength, Placement};
 use super::{HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS, TILE_SAMPLES};
 use crate::audio::source::ChannelView;
 use crate::canvas::tile_cache::{self, LOD_CONFIGS, TILE_COLS};
@@ -137,9 +143,19 @@ struct Columns {
 }
 
 impl Columns {
-    /// The columns that a tile of `samples` samples from `first` needs.
+    /// The columns that a tile of `samples` samples from `first` needs:
+    /// those [`Columns::near`] gives, and [`moving::CONTEXT`] more each side.
     fn range(first: u64, samples: usize) -> (i64, usize) {
-        ((first / HOP) as i64 - 3, samples.div_ceil(HOP as usize) + 7)
+        (
+            (first / HOP) as i64 - 3 - moving::CONTEXT as i64,
+            samples.div_ceil(HOP as usize) + 7 + 2 * moving::CONTEXT,
+        )
+    }
+
+    /// The part of `row` (one value for each column) that the tile's cells
+    /// are between: from 3 columns before the tile to 4 after it.
+    fn near<'a>(&self, row: &'a [u8]) -> &'a [u8] {
+        &row[moving::CONTEXT..self.count - moving::CONTEXT]
     }
 
     /// Copies in network tile `tile` from its packed pictures.
@@ -190,9 +206,14 @@ impl Columns {
     }
 }
 
-/// Each shown layer's brightness for the cells of a tile that starts at
-/// sample `first`, top row first, with the brightest of `row_pool` rows in
-/// each row.
+/// Each shown layer's strength ([`strength`]) for the cells of a tile that
+/// starts at sample `first`, top row first, with the strongest of `row_pool`
+/// rows in each row.
+///
+/// Between two network columns it is the strength that is blended, as the
+/// browser does when it draws the network's own pictures. The brightness
+/// would give faint areas hard edges: its step from 0 to 1 of 255 can be
+/// seen.
 fn refine(
     levels: &Levels,
     columns: &Columns,
@@ -209,26 +230,46 @@ fn refine(
             *out = vec![0u8; width * (SOURCE_LAYERS_ROWS / row_pool)];
         }
     }
-    // Each cell's place between two network columns. Column j is centred on
-    // sample j * HOP.
+    // Each cell's place between two of the near network columns. Column j is
+    // centred on sample j * HOP.
+    let near_from = columns.from + moving::CONTEXT as i64;
     let places: Vec<(usize, f32)> = (0..width)
         .map(|c| {
             let sample = first as f64 + (c as f64 + 0.5) * hop as f64;
-            let at = sample / HOP as f64 - columns.from as f64;
+            let at = sample / HOP as f64 - near_from as f64;
             (at as usize, at.fract() as f32)
         })
         .collect();
-    let between =
-        |row: &[u8], i: usize, f: f32| f32::from(row[i]) * (1.0 - f) + f32::from(row[i + 1]) * f;
+    let strengths: [[f32; 256]; SOURCE_LAYERS_COUNT] = std::array::from_fn(|layer| {
+        std::array::from_fn(|v| 255.0 * strength(layer, v as f32 / 255.0))
+    });
+    let between = |layer: usize, row: &[u8], i: usize, f: f32| {
+        let of = |v: u8| strengths[layer][usize::from(v)];
+        of(row[i]) * (1.0 - f) + of(row[i + 1]) * f
+    };
     let reach = REACH / hop;
     let (mut top, mut mean, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
     let (mut over, mut peaked) = (Vec::new(), Vec::new());
     let (mut order, mut sums) = (Vec::new(), Vec::new());
-    let mut wide = vec![0u8; columns.count];
+    let mut wide = vec![0u8; columns.near(columns.row(0, 0)).len()];
+    let moving = moving::weights(&columns.data, columns.count);
     for row in 0..SOURCE_LAYERS_ROWS {
-        let used: [bool; SOURCE_LAYERS_COUNT] =
-            std::array::from_fn(|i| shown[i] && columns.row(i, row).iter().any(|&v| v > 0));
+        let used: [bool; SOURCE_LAYERS_COUNT] = std::array::from_fn(|i| {
+            shown[i] && columns.near(columns.row(i, row)).iter().any(|&v| v > 0)
+        });
         if !used.contains(&true) {
+            continue;
+        }
+        let at = (SOURCE_LAYERS_ROWS - 1 - row) / row_pool * width;
+        let moving = columns.near(&moving[row * columns.count..][..columns.count]);
+        if moving.iter().all(|&v| v == 0) {
+            for layer in (0..SOURCE_LAYERS_COUNT).filter(|&i| used[i]) {
+                let own = columns.near(columns.row(layer, row));
+                let cells = &mut out[layer][at..at + width];
+                for (cell, &(i, f)) in cells.iter_mut().zip(&places) {
+                    *cell = (*cell).max((between(layer, own, i, f) + 0.5) as u8);
+                }
+            }
             continue;
         }
         let level_row = (row * (levels.rows - 1) + SOURCE_LAYERS_ROWS / 2) / SOURCE_LAYERS_ROWS;
@@ -241,12 +282,11 @@ fn refine(
         if used[ECHO] {
             sliding_max(db, 0, 2 * reach, &mut order, &mut ahead);
         }
-        let at = (SOURCE_LAYERS_ROWS - 1 - row) / row_pool * width;
         for layer in 0..SOURCE_LAYERS_COUNT {
             if !used[layer] {
                 continue;
             }
-            let own = columns.row(layer, row);
+            let own = columns.near(columns.row(layer, row));
             for (j, w) in wide.iter_mut().enumerate() {
                 let near = &own[j.saturating_sub(1)..(j + 2).min(own.len())];
                 *w = near.iter().copied().max().unwrap_or(0);
@@ -254,15 +294,16 @@ fn refine(
             let cells = &mut out[layer][at..at + width];
             for (c, (cell, &(i, f))) in cells.iter_mut().zip(&places).enumerate() {
                 let at = levels.start + c;
-                let plain = between(own, i, f);
-                let detail = step(peaked[at], PEAK_DB.0, PEAK_DB.1);
+                let plain = between(layer, own, i, f);
+                let moves = f32::from(moving[i]) * (1.0 - f) + f32::from(moving[i + 1]) * f;
+                let detail = step(peaked[at], PEAK_DB.0, PEAK_DB.1) * moves / 255.0;
                 let v = if layer == ECHO {
                     let under = step(ahead[at] - db[at], BEFORE_PEAK_DB.0, BEFORE_PEAK_DB.1);
-                    let held = plain.min(between(own, i - 2, f));
+                    let held = plain.min(between(layer, own, i - 2, f));
                     plain + (held - plain) * detail * under
                 } else {
                     let kept = 1.0 - step(top[at] - db[at], FULL_DB, GONE_DB);
-                    plain + (between(&wide, i, f) * kept - plain) * detail
+                    plain + (between(layer, &wide, i, f) * strength(layer, kept) - plain) * detail
                 };
                 *cell = (*cell).max((v + 0.5) as u8);
             }
@@ -391,9 +432,9 @@ fn picture(
     columns.extend_from(have);
     let levels = levels(&key, before, after).ok_or(false)?;
     let width = levels.width;
-    let brightest = refine(&levels, &columns, first, hop, key.shown, key.row_pool);
+    let strengths = refine(&levels, &columns, first, hop, key.shown, key.row_pool);
     let rows = SOURCE_LAYERS_ROWS / key.row_pool;
-    let rgba = compose(&brightest, key.shown, width * rows);
+    let rgba = compose(&strengths, key.shown, width * rows, |_, v| v);
     let canvas = rgba_canvas(&rgba, width as u32, rows as u32).ok_or(false)?;
     PICTURES.with(|p| {
         let mut p = p.borrow_mut();
@@ -657,6 +698,11 @@ mod tests {
         &out[y * width..(y + 1) * width]
     }
 
+    /// The strength of a brightness of 0 to 255.
+    fn strong(brightness: u8) -> u8 {
+        (255.0 * strength(0, f32::from(brightness) / 255.0) + 0.5) as u8
+    }
+
     #[test]
     fn a_steep_line_follows_the_call_and_a_tone_stays_as_it_was() {
         let width = 1024;
@@ -671,20 +717,67 @@ mod tests {
         assert!(out[1].is_empty());
         for row in [300, 301, 333, 400, 700] {
             let line = row_of(&out[0], width, row);
-            let lit: Vec<usize> = (0..width).filter(|&c| line[c] > 60).collect();
+            let lit: Vec<usize> = (0..width).filter(|&c| line[c] > strong(60)).collect();
             let (a, b) = (lit[0], lit[lit.len() - 1]);
             let middle = (a + b + 1) as f32 / 2.0 * HOP_FINE as f32;
             // The network's bar is 128 samples or more.
             assert!((b + 1 - a) * HOP_FINE <= 96, "row {row}: {a} to {b}");
             assert!((middle - call_at(row)).abs() <= 8.0, "row {row}: {middle}");
-            assert!(line.iter().any(|&v| v >= 190), "row {row}");
+            assert!(line.iter().any(|&v| v >= strong(190)), "row {row}");
             // No echo before the call, and echo after it.
             let echo = row_of(&out[2], width, row);
             let call = call_at(row) as usize / HOP_FINE;
-            assert!(echo[..call - 8].iter().all(|&v| v < 20), "row {row}");
-            assert_eq!(echo[call + 8], 150, "row {row}");
+            assert!(
+                echo[..call - 8].iter().all(|&v| v < strong(20)),
+                "row {row}"
+            );
+            assert_eq!(echo[call + 8], strong(150), "row {row}");
         }
-        assert!(row_of(&out[0], width, 1000).iter().all(|&v| v == 200));
+        assert!(row_of(&out[0], width, 1000)
+            .iter()
+            .all(|&v| v == strong(200)));
+    }
+
+    #[test]
+    fn a_click_stays_as_the_network_gives_it() {
+        // A click that is 20 samples long, at a slightly other time in each
+        // row, and the network's bar over 2 columns.
+        let width = 1024;
+        let click = |row: usize| 4150.0 + (row * 7 % 23) as f32;
+        let mut db = vec![-80.0f32; ROWS * width];
+        for row in 0..ROWS {
+            for c in 0..width {
+                let off = ((c as f32 + 0.5) * HOP_FINE as f32 - click(row)) / 10.0;
+                let v = &mut db[row * width + c];
+                *v = v.max(-20.0 - 3.0 * off * off);
+            }
+        }
+        let levels = Levels {
+            rows: ROWS,
+            cols: width,
+            db,
+            start: 0,
+            width,
+        };
+        let (from, count) = Columns::range(0, width * HOP_FINE);
+        let mut data = vec![0u8; SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * count];
+        for row in 100..800 {
+            for column in [32, 33] {
+                data[(SOURCE_LAYERS_ROWS + row) * count + (column - from) as usize] = 200;
+            }
+        }
+        let columns = Columns { from, count, data };
+        let out = refine(&levels, &columns, 0, HOP_FINE, [true; 3], 1);
+        for row in [100, 301, 450, 799] {
+            let line = row_of(&out[1], width, row);
+            for sample in [4100, 4150, 4220] {
+                assert_eq!(
+                    line[sample / HOP_FINE],
+                    strong(200),
+                    "row {row} at {sample}"
+                );
+            }
+        }
     }
 
     #[test]

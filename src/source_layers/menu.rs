@@ -1,10 +1,10 @@
 //! The overlay's switch in the View menu: "Source layers (beta)", and when
-//! it is on, a checkbox for each layer with its colour, and what the overlay
-//! is doing. Under the switch, until the model is on this device: its size,
+//! it is on, a checkbox for each layer with its colour, the "Detail" choice,
+//! and what the overlay is doing. Under the switch, until the model is on this device: its size,
 //! then the download's progress; once it is stored, a line with Delete. Nothing is shown where the switch is not
 //! offered (see [`super`]).
 
-use super::{overlay, Layer, Status};
+use super::{overlay, DetailFrom, Layer, Status};
 use crate::classifier::store::text as store_text;
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -154,6 +154,28 @@ pub fn SourceLayersOption() -> impl IntoView {
                                 </label>
                             }
                         }).collect_view()}
+                        <div class="source-layers-detail">
+                            <span
+                                title="How detailed the source layers are in time. The two choices look different only when zoomed in."
+                            >"Detail"</span>
+                            <div class="psd-btn-group" role="group" aria-label="Source layers detail">
+                                {DetailFrom::ALL.into_iter().map(|choice| view! {
+                                    <button
+                                        class=move || if sl.detail_from().get() == choice { "psd-btn psd-btn-active" } else { "psd-btn" }
+                                        aria-pressed=move || (sl.detail_from().get() == choice).to_string()
+                                        title=match choice {
+                                            DetailFrom::Model => "Layers as the model gives them. Zoomed in, sweeping calls have visible steps.",
+                                            DetailFrom::Spectrogram => "Zoomed in, sweeping calls in Lines and Transients have the spectrogram's detail. Echo is reduced just before these calls.",
+                                        }
+                                        on:click=move |ev: web_sys::MouseEvent| {
+                                            ev.stop_propagation();
+                                            sl.detail_from().set(choice);
+                                            crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL, choice.key());
+                                        }
+                                    >{choice.label()}</button>
+                                }).collect_view()}
+                            </div>
+                        </div>
                         {move || status_text(sl.status().get()).map(|text| view! {
                             <div class="source-layers-status">{text}</div>
                         })}

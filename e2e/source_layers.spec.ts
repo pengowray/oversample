@@ -260,18 +260,31 @@ function sweepWav() {
   return { ...wav, name: "sweep.wav" };
 }
 
-// Lines at full brightness everywhere.
-const ALL_LINES_WORKER = `
+// Lines: the sweep as the network draws it, in each column a bar over every
+// frequency that the sweep passes in the column's 128 samples. The worker
+// finds the sweep's start in its samples: the first loud one.
+const SWEEP_WORKER = `
 self.onmessage = (ev) => {
   if (ev.data.type === "load") return self.postMessage({ type: "loaded", ms: 1 });
-  const layers = new Uint8Array(3 * 1024 * 384).fill(255, 0, 1024 * 384);
-  self.postMessage({ type: "done", req: ev.data.req, ms: 1, layers }, [layers.buffer]);
+  const { req, samples } = ev.data;
+  const layers = new Uint8Array(3 * 1024 * 384);
+  const start = samples.findIndex((s) => Math.abs(s) > 0.1);
+  // The network's row at a sample of the sweep, which is 576 samples long.
+  const row = (s) => ((80 - (60 * s) / 576) / 96) * 1024;
+  for (let column = 0; start >= 0 && column < 384; column++) {
+    const from = Math.max(0, column * 128 - 64 - start);
+    const to = Math.min(576, column * 128 + 64 - start);
+    if (to <= from) continue;
+    for (let r = Math.floor(row(to)); r <= row(from); r++) layers[r * 384 + column] = 255;
+  }
+  self.postMessage({ type: "done", req, ms: 1, layers }, [layers.buffer]);
 };`;
 
-test("zoomed in, a line is drawn only where the spectrogram has the call", async ({ page }) => {
-  const { errors } = await open(page, sweepWav(), ALL_LINES_WORKER);
+test("zoomed in, a sweep has the spectrogram's detail, or the model's columns with Detail on Model", async ({ page }) => {
+  const { errors } = await open(page, sweepWav(), SWEEP_WORKER);
   // How opaque the layers are, 0 to 1, at samples counted from the moment
-  // the sweep passes 48 kHz, in the middle of the picture's height.
+  // the sweep passes 48 kHz, in the middle of the picture's height. The
+  // network's column there is 51 samples before that moment.
   const opacity = async (samples: number[]) => {
     const view = await timeInView(page);
     const passes = 1 + (0.003 * (80 - 48)) / 60;
@@ -282,9 +295,6 @@ test("zoomed in, a line is drawn only where the spectrogram has the call", async
       return at.map((x) => c.getContext("2d")!.getImageData(Math.round(x * c.width), y, 1, 1).data[3] / 255);
     }, at);
   };
-  // The whole file in view: the network's picture as it is.
-  await expect.poll(async () => Math.min(...(await opacity([-20_000, 0, 20_000])))).toBeGreaterThan(0.8);
-
   const stage = (await page.locator(".main-view .chart-stage").boundingBox())!;
   await page.keyboard.down("Control");
   for (let i = 0; i < 80; i++) {
@@ -298,12 +308,30 @@ test("zoomed in, a line is drawn only where the spectrogram has the call", async
   await page.keyboard.up("Control");
   expect((await timeInView(page)).visibleTime).toBeLessThan(0.02);
 
-  // The sweep passes 48 kHz in about 160 samples. Near it there is no line
-  // before or after, and away from any call the network's picture is kept.
-  await expect
-    .poll(async () => (await opacity([-230, 0, 230, -900, 900])).map((a) => (a > 0.8 ? 1 : a < 0.1 ? 0 : a)), {
-      timeout: 20_000,
-    })
-    .toEqual([0, 1, 0, 1, 1]);
+  // Full at the moment the sweep passes, and none 130 samples before it,
+  // where the network's column is a third as bright as in its middle.
+  const places = [-230, -130, 0, 230];
+  const detailed = async () => {
+    const [before, near, at, after] = await opacity(places);
+    return at > 0.95 && Math.max(before, near, after) < 0.1;
+  };
+  const plain = async () => {
+    const [before, near, at, after] = await opacity(places);
+    return near > 0.3 && near < 0.5 && at > 0.5 && at < 0.7 && Math.max(before, after) < 0.1;
+  };
+  await expect.poll(detailed, { timeout: 20_000 }).toBe(true);
+
+  const choose = async (name: string) => {
+    await specButton(page).click();
+    const choice = page.getByRole("group", { name: "Source layers detail" }).getByRole("button", { name });
+    await choice.click();
+    await expect(choice).toHaveAttribute("aria-pressed", "true");
+    await closeMenu(page);
+  };
+  await choose("Model");
+  await expect.poll(plain).toBe(true);
+  expect(await page.evaluate(() => localStorage.getItem("oversample_source_layers_detail"))).toBe("model");
+  await choose("Spectrogram");
+  await expect.poll(detailed).toBe(true);
   expect(errors).toEqual([]);
 });

@@ -289,6 +289,7 @@ pub async fn prepare(
 ) -> Prepared {
     let rate = f64::from(t.rate);
     let pool = place.pool();
+    let detail_from = state.source_layers.detail_from().get_untracked();
     let mut layers = ExportLayers {
         place,
         pool,
@@ -296,7 +297,7 @@ pub async fn prepare(
         total: t.total,
         tiles: HashMap::new(),
         drawn: RefCell::default(),
-        detail: detail::lod(zoom).map(|lod| Detail {
+        detail: detail_from.lod(zoom).map(|lod| Detail {
             sound: detail::Sound {
                 file_idx,
                 file_id: t.file_id,

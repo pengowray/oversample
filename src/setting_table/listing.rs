@@ -9,7 +9,7 @@
 //! Structs not listed, because none of their fields is a display or playback
 //! setting: `LibraryState`, `MicState`, `RecordingMetaState`, `PanelsState`,
 //! `StatusState`, `ClassifierState`, `PsdState`, `ProjectState`,
-//! `DriveState`, `SourceLayersState` (its one setting is left out: see
+//! `DriveState`, `SourceLayersState` (its settings are left out: see
 //! [`LEFT_OUT_ELSEWHERE`]). `FocusStack` and `AfterModes` have private
 //! fields, so their listings are the `focus_stack` and `after` fields of the
 //! structs that hold them.
@@ -428,6 +428,10 @@ pub const LEFT_OUT_ELSEWHERE: &[(&str, &str)] = &[
     (
         "source_layers.enabled (Source layers overlay)",
         "an Effect saves it in localStorage whenever it changes, so a write from the table would replace the user's saved choice; it also starts a model download. Development builds only",
+    ),
+    (
+        "source_layers.shown, source_layers.detail_from (its layers, and Detail)",
+        "settings of the Source layers overlay, which the table leaves out",
     ),
     (
         "noise Sensitivity",

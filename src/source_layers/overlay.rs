@@ -5,7 +5,7 @@
 //! the surface, with the same scroll and zoom as the surface.
 
 use super::{cache, detail, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS};
-use super::{tiles_for, Target, TILE_SAMPLES};
+use super::{tiles_for, DetailFrom, Target, TILE_SAMPLES};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -203,7 +203,7 @@ pub fn blend_rows(
             }
         }
     }
-    compose(&brightest, shown, w * h)
+    compose(&brightest, shown, w * h, strength)
 }
 
 /// [`blend`] of the pictures packed by [`cache::pack_zeros`], without
@@ -244,22 +244,28 @@ pub fn blend_packed(packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Poo
             rest = tail;
         }
     }
-    compose(&brightest, shown, w * h)
+    compose(&brightest, shown, w * h, strength)
 }
 
-/// RGBA pixels from each shown layer's brightest value in each of `pixels`
-/// pixels: echo underneath, then transients, then lines, each layer's
-/// opacity from its brightness and its [`STYLE`], with the colours mixed as
-/// [`OVER_ECHO`] says.
+/// The part of layer `i`'s full opacity (0 to 1) that a brightness of 0 to 1
+/// has.
+pub(super) fn strength(i: usize, brightness: f32) -> f32 {
+    brightness.powf(STYLE[i].2)
+}
+
+/// RGBA pixels from each shown layer's value in each of `pixels` pixels:
+/// echo underneath, then transients, then lines, each layer's opacity from
+/// its value (`strength`, with values of 0 to 1) and its [`STYLE`], with the
+/// colours mixed as [`OVER_ECHO`] says.
 pub(super) fn compose(
-    brightest: &[Vec<u8>; SOURCE_LAYERS_COUNT],
+    values: &[Vec<u8>; SOURCE_LAYERS_COUNT],
     shown: [bool; SOURCE_LAYERS_COUNT],
     pixels: usize,
+    strength: fn(usize, f32) -> f32,
 ) -> Vec<u8> {
-    // Each layer's opacity for each brightness.
+    // Each layer's opacity for each value.
     let opacity: [[f32; 256]; SOURCE_LAYERS_COUNT] = std::array::from_fn(|i| {
-        let (_, opacity, power) = STYLE[i];
-        std::array::from_fn(|v| opacity * (v as f32 / 255.0).powf(power))
+        std::array::from_fn(|v| STYLE[i].1 * strength(i, v as f32 / 255.0))
     });
     let mut out = vec![0u8; pixels * 4];
     for p in 0..pixels {
@@ -273,7 +279,7 @@ pub(super) fn compose(
             if !shown[i] {
                 continue;
             }
-            let v = brightest[i][p];
+            let v = values[i][p];
             if v == 0 {
                 continue;
             }
@@ -313,6 +319,7 @@ pub fn on(state: AppState) -> bool {
 pub struct Wanted {
     target: Target,
     shown: [bool; SOURCE_LAYERS_COUNT],
+    detail_from: DetailFrom,
 }
 
 /// What [`draw`] would draw, or `None` when the switch is off, every layer is
@@ -327,8 +334,13 @@ pub fn wanted(state: AppState) -> Option<Wanted> {
     sl.tiles_ready().track();
     sl.pictures_left().track();
     let shown = sl.shown().get();
+    let detail_from = sl.detail_from().get();
     let target = target(state)?;
-    shown.iter().any(|&s| s).then_some(Wanted { target, shown })
+    shown.iter().any(|&s| s).then_some(Wanted {
+        target,
+        shown,
+        detail_from,
+    })
 }
 
 /// The part of the recording on a canvas `width` by `height` px, with
@@ -361,7 +373,11 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     if width <= 0.0 || height <= 0.0 || time_res <= 0.0 || zoom <= 0.0 {
         return;
     }
-    let Wanted { target: t, shown } = wanted;
+    let Wanted {
+        target: t,
+        shown,
+        detail_from,
+    } = wanted;
     let rate = f64::from(t.rate);
     let nyquist = rate / 2.0;
     let max_freq = max_display.unwrap_or(nyquist).min(nyquist);
@@ -386,7 +402,7 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     // and the network's are computed, and the network's own pictures in the
     // rest of the view.
     let file_idx = state.library.current_index().get_untracked();
-    let rest = match (detail::lod(zoom), file_idx) {
+    let rest = match (detail_from.lod(zoom), file_idx) {
         (Some(lod), Some(file_idx)) => {
             let stretch = detail::Stretch {
                 sound: detail::Sound {
@@ -486,7 +502,7 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
         let note = note(state);
         // Zoomed in, the layers take their detail from the spectrogram's
         // tiles, so they are drawn again when more tiles are computed.
-        if on(state) && detail::lod(zoom).is_some() {
+        if on(state) && state.source_layers.detail_from().get().lod(zoom).is_some() {
             state.viewmode.tile_ready_signal().track();
         }
         // In 3D the spectrogram's draw Effect draws the layers, on the canvas

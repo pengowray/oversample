@@ -14613,6 +14613,16 @@ body.hfr-nudge-on .hfr-switch {
 .source-layers-layer {
     padding-left: 22px;
 }
+/* "Detail", with its two joined buttons at the right edge, as in the Smear
+   row. Its name looks like the layers' names, since it is about them. */
+.source-layers-detail {
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px 4px 22px;
+}
 /* A square the colour of the layer, with a dark edge as on the spectrogram's
    dark colour maps. */
 .source-layers-swatch {

@@ -89,6 +89,9 @@ pub mod keys {
     pub const HEIGHT_3D: &str = "oversample_height_3d";
     /// The View menu's "Source layers (beta)" switch, "true" or "false".
     pub const SOURCE_LAYERS_ON: &str = "oversample_source_layers_on";
+    /// "Detail" under the source layers' checkboxes
+    /// (`source_layers::DetailFrom::key`). Unset means spectrogram.
+    pub const SOURCE_LAYERS_DETAIL: &str = "oversample_source_layers_detail";
     /// The Noise menu's Denoised copy Strength: "normal" or "heavy".
     pub const DENOISE_STRENGTH: &str = "oversample_denoise_strength";
     /// Xeno-Canto API key saved in the browser (web build only; the desktop app
