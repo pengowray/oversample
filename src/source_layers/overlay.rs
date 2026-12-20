@@ -4,7 +4,7 @@
 //! that render Effect draws them ([`draw`]) on the canvas that is laid over
 //! the surface, with the same scroll and zoom as the surface.
 
-use super::{cache, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS};
+use super::{cache, detail, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS};
 use super::{tiles_for, Target, TILE_SAMPLES};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -115,6 +115,25 @@ impl Placement {
         lo.min(hi - step)..hi
     }
 
+    /// The top and the bottom of a picture of every row, in pixels.
+    pub fn y_range(&self) -> (f64, f64) {
+        self.y_of_rows(&(0..SOURCE_LAYERS_ROWS))
+    }
+
+    /// The top edge of the last of `rows` and the bottom edge of the first.
+    fn y_of_rows(&self, rows: &std::ops::Range<usize>) -> (f64, f64) {
+        let row_hz = self.row_hz();
+        let y_of = |row: usize| {
+            crate::canvas::spectrogram_renderer::freq_to_y(
+                row as f64 * row_hz - row_hz / 2.0,
+                self.min_freq,
+                self.max_freq,
+                self.height,
+            )
+        };
+        (y_of(rows.end), y_of(rows.start))
+    }
+
     /// Draws `img`, tile `tile`'s picture of `rows` (from [`blend_rows`]),
     /// with `scroll` seconds at the left edge.
     pub fn draw(
@@ -125,18 +144,7 @@ impl Placement {
         rows: std::ops::Range<usize>,
         scroll: f64,
     ) {
-        let row_hz = self.row_hz();
-        let y_of = |f: f64| {
-            crate::canvas::spectrogram_renderer::freq_to_y(
-                f,
-                self.min_freq,
-                self.max_freq,
-                self.height,
-            )
-        };
-        // The top edge of row hi - 1 and the bottom edge of row lo.
-        let y_top = y_of(rows.end as f64 * row_hz - row_hz / 2.0);
-        let y_bottom = y_of(rows.start as f64 * row_hz - row_hz / 2.0);
+        let (y_top, y_bottom) = self.y_of_rows(&rows);
         // Column j is centred on sample tile * TILE_SAMPLES + j * HOP and is
         // HOP samples wide.
         let start_s = (tile as f64 * TILE_SAMPLES as f64 - HOP as f64 / 2.0) / self.rate;
@@ -243,7 +251,7 @@ pub fn blend_packed(packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Poo
 /// pixels: echo underneath, then transients, then lines, each layer's
 /// opacity from its brightness and its [`STYLE`], with the colours mixed as
 /// [`OVER_ECHO`] says.
-fn compose(
+pub(super) fn compose(
     brightest: &[Vec<u8>; SOURCE_LAYERS_COUNT],
     shown: [bool; SOURCE_LAYERS_COUNT],
     pixels: usize,
@@ -373,23 +381,59 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     let pool = place.pool();
     cache::begin_frame();
     let t0 = js_sys::Date::now();
+    let mut waiting = false;
+    // Zoomed in, the layers have the spectrogram's detail wherever its tiles
+    // and the network's are computed, and the network's own pictures in the
+    // rest of the view.
+    let file_idx = state.library.current_index().get_untracked();
+    let rest = match (detail::lod(zoom), file_idx) {
+        (Some(lod), Some(file_idx)) => {
+            let stretch = detail::Stretch {
+                sound: detail::Sound {
+                    file_idx,
+                    file_id: t.file_id,
+                    view: t.view,
+                    total: t.total,
+                },
+                lod,
+                scroll,
+                visible,
+                shown: *shown,
+            };
+            let (without, left) = detail::draw(
+                ctx,
+                &place,
+                &stretch,
+                &|tile, f| cache::with_packed(&cache::key(t, tile), f),
+                &|| js_sys::Date::now() - t0 < MAKING_MS,
+            );
+            waiting = left;
+            Some(without)
+        }
+        _ => None,
+    };
     // Tiles from the middle outwards. A tile whose picture waits is drawn
     // with its picture at its old pooling.
-    let mut waiting = false;
-    for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
-        let key = cache::key(t, tile);
-        let make = js_sys::Date::now() - t0 < MAKING_MS;
-        let img = cache::canvas(&key, *shown, pool, make).or_else(|| {
-            if make || !cache::contains(&key) {
-                return None;
-            }
-            waiting = true;
-            cache::canvas_any_pool(&key, *shown)
-        });
-        let Some(img) = img else {
-            continue;
-        };
-        place.draw(ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
+    let mut draw_rest = || {
+        for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
+            let key = cache::key(t, tile);
+            let make = js_sys::Date::now() - t0 < MAKING_MS;
+            let img = cache::canvas(&key, *shown, pool, make).or_else(|| {
+                if make || !cache::contains(&key) {
+                    return None;
+                }
+                waiting = true;
+                cache::canvas_any_pool(&key, *shown)
+            });
+            let Some(img) = img else {
+                continue;
+            };
+            place.draw(ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
+        }
+    };
+    match rest {
+        Some(parts) => detail::draw_in_parts(ctx, &parts, height, draw_rest),
+        None => draw_rest(),
     }
     if waiting {
         request_animation_frame(move || {
@@ -440,6 +484,11 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
         let max_display = state.view.max_display_freq().get();
         let _ = state.viewmode.spectrogram_canvas_width().get();
         let note = note(state);
+        // Zoomed in, the layers take their detail from the spectrogram's
+        // tiles, so they are drawn again when more tiles are computed.
+        if on(state) && detail::lod(zoom).is_some() {
+            state.viewmode.tile_ready_signal().track();
+        }
         // In 3D the spectrogram's draw Effect draws the layers, on the canvas
         // that is laid over the surface, and only the note is drawn here.
         let wanted = if crate::view_3d::shown(state) {

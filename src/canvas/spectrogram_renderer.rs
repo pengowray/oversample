@@ -715,6 +715,7 @@ fn hash_freq_adjustments(adj: Option<&[f32]>) -> u64 {
 
 /// Invalidate all cached tile canvases (e.g. on file change or cache clear).
 pub fn clear_tile_canvas_cache() {
+    crate::source_layers::detail::clear();
     TILE_CANVAS_CACHE.with(|c| c.borrow_mut().clear());
 }
 

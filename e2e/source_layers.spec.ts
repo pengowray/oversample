@@ -68,8 +68,10 @@ async function closeMenu(page: Page) {
   await expect(page.locator(".source-layers-switch")).toHaveCount(0);
 }
 
-/** Opens the file with Source layers on and gives the two layers' colours. */
-async function open(page: Page) {
+/**
+ * Opens the file with Source layers on and gives the two layers' colours.
+ */
+async function open(page: Page, wav = silentWav(12), worker = FAKE_WORKER) {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => {
@@ -82,11 +84,11 @@ async function open(page: Page) {
     }),
   );
   await page.route("**/source-layers-worker.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: FAKE_WORKER }),
+    route.fulfill({ contentType: "text/javascript", body: worker }),
   );
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(silentWav(12));
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(wav);
   await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
   await specButton(page).click();
   await page.locator(".source-layers-switch [role=switch]").check();
@@ -236,5 +238,72 @@ test("in 3D, ticking a layer and turning Source layers off take effect at once",
   await expect.poll(() => off({ lines })).toBe(Infinity);
   expect(await off({ transients })).toBe(Infinity);
   await expect(page.locator("canvas.source-layers-canvas")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+/** Quiet noise with a sweep from 80 to 20 kHz in 3 ms, 1 s from the start. */
+function sweepWav() {
+  const wav = silentWav(2);
+  const from = RATE;
+  const n = RATE * 0.003;
+  let x = 1;
+  for (let i = 0; i < RATE * 2; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+    let s = ((x >> 16) % 9) - 4;
+    const at = i - from;
+    if (at >= 0 && at < n) {
+      const t = at / RATE;
+      s += 12_000 * Math.sin(2 * Math.PI * (80_000 * t - (60_000 / 0.003) * (t * t) / 2));
+    }
+    wav.buffer.writeInt16LE(Math.round(s), 44 + i * 2);
+  }
+  return { ...wav, name: "sweep.wav" };
+}
+
+// Lines at full brightness everywhere.
+const ALL_LINES_WORKER = `
+self.onmessage = (ev) => {
+  if (ev.data.type === "load") return self.postMessage({ type: "loaded", ms: 1 });
+  const layers = new Uint8Array(3 * 1024 * 384).fill(255, 0, 1024 * 384);
+  self.postMessage({ type: "done", req: ev.data.req, ms: 1, layers }, [layers.buffer]);
+};`;
+
+test("zoomed in, a line is drawn only where the spectrogram has the call", async ({ page }) => {
+  const { errors } = await open(page, sweepWav(), ALL_LINES_WORKER);
+  // How opaque the layers are, 0 to 1, at samples counted from the moment
+  // the sweep passes 48 kHz, in the middle of the picture's height.
+  const opacity = async (samples: number[]) => {
+    const view = await timeInView(page);
+    const passes = 1 + (0.003 * (80 - 48)) / 60;
+    const at = samples.map((s) => (passes + s / RATE - view.scrollOffset) / view.visibleTime);
+    return page.locator("canvas.source-layers-canvas").evaluate((el, at) => {
+      const c = el as HTMLCanvasElement;
+      const y = Math.round(c.height / 2);
+      return at.map((x) => c.getContext("2d")!.getImageData(Math.round(x * c.width), y, 1, 1).data[3] / 255);
+    }, at);
+  };
+  // The whole file in view: the network's picture as it is.
+  await expect.poll(async () => Math.min(...(await opacity([-20_000, 0, 20_000])))).toBeGreaterThan(0.8);
+
+  const stage = (await page.locator(".main-view .chart-stage").boundingBox())!;
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 80; i++) {
+    const view = await timeInView(page);
+    if (view.visibleTime < 0.02) break;
+    const x = (1.0016 - view.scrollOffset) / view.visibleTime;
+    await page.mouse.move(stage.x + x * stage.width, stage.y + stage.height / 2);
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(30);
+  }
+  await page.keyboard.up("Control");
+  expect((await timeInView(page)).visibleTime).toBeLessThan(0.02);
+
+  // The sweep passes 48 kHz in about 160 samples. Near it there is no line
+  // before or after, and away from any call the network's picture is kept.
+  await expect
+    .poll(async () => (await opacity([-230, 0, 230, -900, 900])).map((a) => (a > 0.8 ? 1 : a < 0.1 ? 0 : a)), {
+      timeout: 20_000,
+    })
+    .toEqual([0, 1, 0, 1, 1]);
   expect(errors).toEqual([]);
 });

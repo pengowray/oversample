@@ -143,6 +143,7 @@ pub fn contains(key: &Key) -> bool {
 
 pub fn clear() {
     CACHE.with(|c| *c.borrow_mut() = Cache::default());
+    super::detail::clear();
 }
 
 /// Tiles kept, bytes of packed pictures and bytes of canvases, for the
@@ -178,6 +179,12 @@ pub fn with_layers<R>(key: &Key, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
         c.touch(key).map(|t| unpack_zeros(&t.packed, LAYERS_BYTES))
     })?;
     Some(f(&layers))
+}
+
+/// Runs `f` on a computed tile's pictures, packed by [`pack_zeros`]. False
+/// when the tile is not computed.
+pub fn with_packed(key: &Key, f: &mut dyn FnMut(&[u8])) -> bool {
+    CACHE.with(|c| c.borrow_mut().touch(key).map(|t| f(&t.packed)).is_some())
 }
 
 /// Keeps the middle [`TILE_COLUMNS`] columns of the network's output.

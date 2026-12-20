@@ -34,11 +34,15 @@
 //! while the user pans and zooms. A view of more than [`VIEW_TILE_LIMIT`]
 //! tiles gets only the middle ones, with a note to zoom in.
 //!
+//! Zoomed in, where a network column is several pixels wide, the layers take
+//! their detail from the spectrogram's own tiles ([`detail`]).
+//!
 //! An MP4 export can draw the layers too ([`export`]): it computes every
 //! tile its frames need, with no limit, through the same workers and ahead of
 //! the view's tiles, and keeps them in a store of its own.
 
 pub mod cache;
+pub mod detail;
 pub mod export;
 pub mod menu;
 pub mod overlay;

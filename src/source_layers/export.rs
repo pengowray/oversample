@@ -14,8 +14,8 @@
 
 use super::overlay::{blend_rows, Placement, Pool};
 use super::{
-    begin_export_job, cache, end_export_job, file_target, take_export_results, tiles_for, worker,
-    ExportFailure, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
+    begin_export_job, cache, detail, end_export_job, file_target, take_export_results, tiles_for,
+    worker, ExportFailure, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
 };
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -177,6 +177,17 @@ pub struct ExportLayers {
     tiles: HashMap<u64, Vec<u8>>,
     /// Canvases of the tiles drawn last, least recently used first.
     drawn: RefCell<VecDeque<(u64, HtmlCanvasElement)>>,
+    detail: Option<Detail>,
+}
+
+/// What a zoomed-in video draws its layers from, with the spectrogram's
+/// detail (`detail.rs`).
+struct Detail {
+    sound: detail::Sound,
+    lod: u8,
+    shown: [bool; SOURCE_LAYERS_COUNT],
+    /// Each tile's pictures, packed by [`cache::pack_zeros`].
+    packed: HashMap<u64, Vec<u8>>,
 }
 
 impl ExportLayers {
@@ -188,6 +199,9 @@ impl ExportLayers {
     }
 
     fn add(&mut self, tile: u64, layers: &[u8], shown: [bool; SOURCE_LAYERS_COUNT]) {
+        if let Some(detail) = &mut self.detail {
+            detail.packed.insert(tile, cache::pack_zeros(layers));
+        }
         let rgba = blend_rows(layers, shown, self.pool, self.rows.clone());
         self.tiles.insert(tile, pack(&rgba));
     }
@@ -214,9 +228,33 @@ impl ExportLayers {
     /// Draws the layers of `scroll` to `scroll + visible` seconds, in the
     /// place the export's [`Placement`] gives.
     pub fn draw(&self, ctx: &CanvasRenderingContext2d, scroll: f64, visible: f64) {
-        let rate = self.place.rate;
         ctx.save();
         ctx.set_image_smoothing_enabled(true);
+        match &self.detail {
+            Some(d) => {
+                let stretch = detail::Stretch {
+                    sound: d.sound,
+                    lod: d.lod,
+                    scroll,
+                    visible,
+                    shown: d.shown,
+                };
+                let with_packed = |tile: u64, f: &mut dyn FnMut(&[u8])| {
+                    d.packed.get(&tile).map(|p| f(p)).is_some()
+                };
+                let (rest, _) = detail::draw(ctx, &self.place, &stretch, &with_packed, &|| true);
+                detail::draw_in_parts(ctx, &rest, self.place.height, || {
+                    self.draw_own(ctx, scroll, visible)
+                });
+            }
+            None => self.draw_own(ctx, scroll, visible),
+        }
+        ctx.restore();
+    }
+
+    /// Draws the network's own pictures.
+    fn draw_own(&self, ctx: &CanvasRenderingContext2d, scroll: f64, visible: f64) {
+        let rate = self.place.rate;
         let tiles = tiles_for(scroll * rate, (scroll + visible) * rate, self.total);
         // Enough for a whole frame, so the next frame finds them.
         let keep = DRAWN_CANVASES.max(tiles.len() + 8);
@@ -225,16 +263,25 @@ impl ExportLayers {
                 self.place.draw(ctx, &img, tile, self.rows.clone(), scroll);
             }
         }
-        ctx.restore();
+    }
+
+    /// Spectrogram tiles on each side of the frame that its layers depend on.
+    pub fn spectrogram_tiles_beside(&self) -> usize {
+        self.detail
+            .as_ref()
+            .map_or(0, |d| detail::tiles_beside(d.lod))
     }
 }
 
 /// Computes every tile of `t` that `from` to `to` seconds touch, for an
 /// export drawn at `place`, with the progress in the export's status line.
-/// Tiles already in the view's cache are taken from it.
+/// Tiles already in the view's cache are taken from it. `file_idx` is the
+/// file's place in the file list, and `zoom` is the video's.
 pub async fn prepare(
     state: AppState,
     t: Target,
+    file_idx: usize,
+    zoom: f64,
     from: f64,
     to: f64,
     place: Placement,
@@ -249,6 +296,17 @@ pub async fn prepare(
         total: t.total,
         tiles: HashMap::new(),
         drawn: RefCell::default(),
+        detail: detail::lod(zoom).map(|lod| Detail {
+            sound: detail::Sound {
+                file_idx,
+                file_id: t.file_id,
+                view: t.view,
+                total: t.total,
+            },
+            lod,
+            shown,
+            packed: HashMap::new(),
+        }),
     };
     let mut missing = Vec::new();
     for (n, tile) in tiles_for(from * rate, to * rate, t.total)

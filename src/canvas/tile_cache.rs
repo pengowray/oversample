@@ -574,6 +574,7 @@ pub fn borrow_tile<R>(
 
 pub fn clear_file(file_idx: usize) {
     magnitude_ctx().clear_file(file_idx);
+    crate::source_layers::detail::clear();
 }
 
 /// Clear all magnitude tiles (all files, all LODs). Used when global
