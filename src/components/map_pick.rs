@@ -8,9 +8,9 @@
 //! tile server, because a tile server would see every map view, and the
 //! search rounds positions to 0.1 degree for privacy.
 //!
-//! The dialog is portalled to `<body>`, so clicks on it never reach the
-//! dialog it opens from, and its z-index (`.map-pick-overlay` in style.css)
-//! puts it above `.modal-overlay`. Escape and Back close only this dialog.
+//! The dialog is a `Modal`, portalled to `<body>` so that it is not inside the
+//! dialog it opens from. Its z-index (`.map-pick-overlay` in style.css) puts it
+//! above that dialog. Escape and Back close only the map.
 //!
 //! The chosen point is rounded with `search_client::round_point` before it
 //! is shown, drawn or returned, so all of them agree.
@@ -23,6 +23,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::components::modal::Modal;
 use crate::recording_place::{countries, country_code};
 use crate::search_client::round_point;
 
@@ -147,7 +148,8 @@ struct Handlers {
 /// - `km`: the radius of the circle drawn round the point, or None for no circle.
 /// - `on_pick`: runs with the chosen point, already rounded to 0.1 degree,
 ///   when "Use this location" is pressed.
-/// - `on_cancel`: runs on Cancel, the close button, Escape or a click outside.
+/// - `on_cancel`: runs on Cancel, the close button, Escape, Back or a click
+///   outside.
 ///
 /// The caller unmounts the component in both cases.
 #[component]
@@ -160,14 +162,10 @@ pub fn MapPick(
     let point = RwSignal::new(initial.map(|(lat, lon)| round_point(lat, lon)));
     let status = RwSignal::new(Status::Loading);
     let map_ref = NodeRef::<leptos::html::Div>::new();
-    let root_ref = NodeRef::<leptos::html::Div>::new();
     let map_el: StoredValue<Option<web_sys::HtmlElement>, LocalStorage> =
         StoredValue::new_local(None);
     let handlers: StoredValue<Option<Handlers>, LocalStorage> = StoredValue::new_local(None);
-    let pressed_on_backdrop = StoredValue::new(false);
 
-    let cancel = move || on_cancel.run(());
-    crate::components::modal::close_on_back(on_cancel);
     let pick = move || {
         if let Some(p) = point.get_untracked() {
             on_pick.run(p);
@@ -237,55 +235,11 @@ pub fn MapPick(
         });
     });
 
-    // Keys pressed inside the dialog stop here, so the app's own shortcuts
-    // (Space plays, arrows scroll the spectrogram) do not run underneath.
-    // Leaflet's keyboard handler is on the map element, so it sees them first.
-    let stop_keys = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(|ev: web_sys::KeyboardEvent| {
-        // Ctrl or Cmd with = - 0 still reaches the desktop app's page zoom.
-        if !(ev.ctrl_key() || ev.meta_key()) {
-            ev.stop_propagation();
-        }
-    });
-    let stop_keys_fn: Function = stop_keys.as_ref().clone().unchecked_into();
-    let stop_keys = StoredValue::new_local(Some(stop_keys));
-    Effect::new({
-        let f = stop_keys_fn.clone();
-        move || {
-            if let Some(root) = root_ref.get() {
-                let _ = root.add_event_listener_with_callback("keydown", &f);
-                // Focus inside the dialog, so these keys reach this listener.
-                // Tab then reaches the map (arrow keys pan, + and - zoom) and
-                // the buttons.
-                let _ = root.focus();
-            }
-        }
-    });
-
-    // Escape, caught before the app's window listener (which would close the
-    // dialog underneath) wherever the focus is.
-    let escape =
-        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
-            if ev.key() == "Escape" {
-                ev.stop_propagation();
-                ev.prevent_default();
-                cancel();
-            }
-        });
-    let escape_fn: Function = escape.as_ref().clone().unchecked_into();
-    let _ = window().add_event_listener_with_callback_and_bool("keydown", &escape_fn, true);
-    let escape = StoredValue::new_local(Some(escape));
-
     on_cleanup(move || {
-        let _ = window().remove_event_listener_with_callback_and_bool("keydown", &escape_fn, true);
         if let Some(Some(el)) = map_el.try_get_value() {
             destroy_js(&el);
         }
-        if let Some(Some(root)) = root_ref.try_get_untracked() {
-            let _ = root.remove_event_listener_with_callback("keydown", &stop_keys_fn);
-        }
         handlers.try_update_value(|h| h.take());
-        escape.try_update_value(|e| e.take());
-        stop_keys.try_update_value(|s| s.take());
     });
 
     let line = move || match point.get() {
@@ -298,64 +252,44 @@ pub fn MapPick(
 
     view! {
         <Portal>
-            <div
-                class="map-pick-overlay"
-                on:mousedown=move |ev: web_sys::MouseEvent| {
-                    pressed_on_backdrop.set_value(ev.target() == ev.current_target());
-                }
-                on:click=move |ev: web_sys::MouseEvent| {
-                    if ev.target() == ev.current_target() && pressed_on_backdrop.get_value() {
-                        cancel();
-                    }
-                }
+            <Modal
+                title=TITLE
+                on_close=on_cancel
+                class="map-pick-dialog"
+                overlay_class="map-pick-overlay"
             >
-                <div
-                    class="map-pick-dialog"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="map-pick-title"
-                    tabindex="-1"
-                    node_ref=root_ref
-                >
-                    <div class="map-pick-header">
-                        <span class="map-pick-title" id="map-pick-title">{TITLE}</span>
-                        <button class="map-pick-close" title="Close" on:click=move |_| cancel()>
-                            {"\u{00D7}"}
-                        </button>
-                    </div>
-                    <div class="map-pick-map-wrap">
-                        <div class="map-pick-map" node_ref=map_ref aria-label=MAP_LABEL></div>
-                        {move || match status.get() {
-                            Status::Loading => Some(view! {
-                                <div class="map-pick-status">{LOADING}</div>
-                            }.into_any()),
-                            Status::Failed(e) => Some(view! {
-                                <div class="map-pick-status error">{format!("{LOAD_FAILED}: {e}")}</div>
-                            }.into_any()),
-                            Status::Ready => None,
-                        }}
-                    </div>
-                    <div class="map-pick-footer">
-                        <span
-                            class="map-pick-point"
-                            class:chosen=move || point.with(|p| p.is_some())
-                            title=move || point.with(|p| p.is_some().then_some(ROUNDED))
-                        >
-                            {line}
-                        </span>
-                        <span class="map-pick-buttons">
-                            <button class="xc-btn" on:click=move |_| cancel()>{CANCEL}</button>
-                            <button
-                                class="xc-btn map-pick-use"
-                                disabled=move || point.with(|p| p.is_none())
-                                on:click=move |_| pick()
-                            >
-                                {USE}
-                            </button>
-                        </span>
-                    </div>
+                <div class="map-pick-map-wrap">
+                    <div class="map-pick-map" node_ref=map_ref aria-label=MAP_LABEL></div>
+                    {move || match status.get() {
+                        Status::Loading => Some(view! {
+                            <div class="map-pick-status">{LOADING}</div>
+                        }.into_any()),
+                        Status::Failed(e) => Some(view! {
+                            <div class="map-pick-status error">{format!("{LOAD_FAILED}: {e}")}</div>
+                        }.into_any()),
+                        Status::Ready => None,
+                    }}
                 </div>
-            </div>
+                <div class="map-pick-footer">
+                    <span
+                        class="map-pick-point"
+                        class:chosen=move || point.with(|p| p.is_some())
+                        title=move || point.with(|p| p.is_some().then_some(ROUNDED))
+                    >
+                        {line}
+                    </span>
+                    <span class="map-pick-buttons">
+                        <button class="xc-btn" on:click=move |_| on_cancel.run(())>{CANCEL}</button>
+                        <button
+                            class="xc-btn map-pick-use"
+                            disabled=move || point.with(|p| p.is_none())
+                            on:click=move |_| pick()
+                        >
+                            {USE}
+                        </button>
+                    </span>
+                </div>
+            </Modal>
         </Portal>
     }
 }

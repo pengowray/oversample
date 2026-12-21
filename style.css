@@ -4730,8 +4730,10 @@ a.open-link-btn {
     align-items: center;
 }
 
-/* 28px square: 24px is the smallest click target the UI checks allow. */
-.modal-close {
+/* 28px square: 24px is the smallest click target the UI checks allow.
+   Two classes, to win over `.toolbar button`: the licence dialog is inside the
+   toolbar. */
+.modal-header .modal-close {
     background: none;
     border: none;
     color: #888;
@@ -4743,12 +4745,9 @@ a.open-link-btn {
     min-height: 28px;
 }
 
-.modal-close:hover {
+.modal-header .modal-close:hover {
+    background: none;
     color: #fff;
-}
-/* The licence dialog is inside the toolbar: no `.toolbar button` border. */
-.modal-header .modal-close {
-    border: none;
 }
 
 .modal-body {
@@ -14412,58 +14411,16 @@ body.hfr-nudge-on .hfr-switch {
 
 /* Above .modal-overlay (1000), which the map opens from, and below the
    zoom-out button (10000) and the tour hand (100000). */
+/* Over the Recordings library, which is a .modal-overlay too. */
 .map-pick-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
     z-index: 1100;
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-        env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .map-pick-dialog {
-    background: #1e1e2e;
-    border: 1px solid #444;
-    border-radius: 8px;
     width: min(96vw, 960px);
     height: min(88vh, 720px);
-    display: flex;
-    flex-direction: column;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+    max-height: none;
     overflow: hidden;
-}
-
-.map-pick-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 12px 10px 16px;
-    border-bottom: 1px solid #333;
-    flex-shrink: 0;
-}
-
-.map-pick-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #e0e0e0;
-}
-
-.map-pick-close {
-    background: none;
-    border: none;
-    color: #888;
-    font-size: 20px;
-    line-height: 1;
-    cursor: pointer;
-    min-width: 32px;
-    min-height: 32px;
-}
-
-.map-pick-close:hover {
-    color: #fff;
 }
 
 .map-pick-map-wrap {
@@ -14479,10 +14436,6 @@ body.hfr-nudge-on .hfr-switch {
     inset: 0;
     background: #141a22;
     font: 12px "Segoe UI", system-ui, -apple-system, sans-serif;
-}
-
-.map-pick-dialog:focus {
-    outline: none;
 }
 
 /* Leaflet focuses the map on every press, so the ring is drawn only for

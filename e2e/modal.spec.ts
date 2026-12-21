@@ -216,6 +216,39 @@ test.describe("Back on a phone", () => {
     await expect(settings).toHaveCount(0);
   });
 
+  test("closes the location map before the Recordings library under it", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
+    const library = dialog(page, "Recordings library");
+    const map = dialog(page, "Choose a location");
+    const where = library.locator("select.find-where-select");
+    const openMap = async () => {
+      await where.selectOption("choose");
+      await expect(map.locator(".leaflet-container")).toBeVisible({ timeout: 15_000 });
+    };
+
+    await openMap();
+    // On a phone the map dialog fills the screen.
+    expect(await map.boundingBox()).toEqual({ x: 0, y: 0, width: 375, height: 812 });
+    await back(page);
+    await expect(map).toHaveCount(0);
+    await expect(library).toBeVisible();
+
+    // Escape and the close button also close only the map.
+    await openMap();
+    await page.keyboard.press("Escape");
+    await expect(map).toHaveCount(0);
+    await expect(library).toBeVisible();
+    await openMap();
+    await map.getByRole("button", { name: "Close" }).click();
+    await expect(map).toHaveCount(0);
+    await expect(library).toBeVisible();
+
+    await back(page);
+    await expect(library).toHaveCount(0);
+  });
+
   test("Escape closes the Recordings library", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });

@@ -491,9 +491,13 @@ fn load_status(f: Find) -> impl IntoView {
 }
 
 /// Space plays or stops the preview while the dialog is open, unless a text box, a
-/// menu, a button or a link has the focus: those keep their own use of Space.
+/// menu, a button or a link has the focus: those keep their own use of Space. It
+/// does nothing while the location map is open over the dialog.
 fn on_space(f: Find, ev: &web_sys::KeyboardEvent) {
     if ev.key() != " " || ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
+        return;
+    }
+    if f.map_open.get_untracked() {
         return;
     }
     if let Some(el) = ev
