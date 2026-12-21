@@ -15,6 +15,13 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const ZC_BIN_DURATION: f64 = crate::canvas::wave_cells::ZC_BIN_SECS;
 
+/// Longest in-memory file, in samples, whose band split (Band wave with HFR,
+/// Triple) is made for the whole file in one go: about 0.4 s of work. For a
+/// longer one the part in view is split in slices, as for a streamed file. The
+/// whole split of a 340 s file at 384 kHz froze the page for 13 s and then
+/// ran out of memory.
+const WHOLE_SPLIT_MAX: usize = 1 << 22;
+
 /// Length of the Stacked bands animation between per-lane and shared scale,
 /// in ms: long enough to follow a lane changing size, short enough that the
 /// switch still feels immediate.
@@ -391,11 +398,23 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         };
         let waveform_view = state.viewmode.waveform_view().get();
         let overlay_lr = state.viewmode.wave_overlay_lr().get();
+        let hfr_on = state.viewmode.focus_stack().get().hfr_enabled();
+        // Whether the wave is drawn split at the HFR band.
+        let split_shown = mode != PlaybackMode::ZeroCrossing
+            && (waveform_view == WaveformView::Triple
+                || (waveform_view == WaveformView::Frequency && hfr_on));
         // A streamed file (not held in memory) draws from what has been read
-        // of it (canvas::wave_streamed); a live recording never is one.
+        // of it (canvas::wave_streamed); a live recording never is one. The
+        // split of a long file held in memory is drawn the same way, also of a
+        // finished recording that is not saved yet (`is_recording`).
+        let live = state.live_view_shown_tracked();
         let streamed = !timeline_on
             && idx.and_then(|i| files.get(i)).is_some_and(|f| {
-                is_streaming(f.audio.source.as_ref()) && !(f.is_live_listen || f.is_recording)
+                if is_streaming(f.audio.source.as_ref()) {
+                    !(f.is_live_listen || f.is_recording)
+                } else {
+                    split_shown && !live && f.audio.samples.len() > WHOLE_SPLIT_MAX
+                }
             });
         // Stacked bands, the left/right overlay and a streamed file draw from
         // cells filled by a task (canvas::wave_cells); redraw when it reports
@@ -437,8 +456,6 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         let _rsidebar = state.panels.right_collapsed().get();
         let _rsidebar_width = state.panels.right_width().get();
         let clean_view = state.viewmode.clean_view().get();
-        let focus = state.viewmode.focus_stack().get();
-        let hfr_on = focus.hfr_enabled();
         // Only the band-split views actually consume the FFT split: Triple always,
         // and Frequency only when HFR routes audio through the band. Simple and
         // Frequency-without-HFR draw a single full-band wave, so reading band_split
@@ -450,7 +467,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         // The pane shows the plain wave of live input in every mode. The band
         // split is made from a copy of the input that is up to 1 s old, so its
         // sounds would not be under the same sounds in the spectrogram.
-        let live_pane = pane && state.live_view_shown_tracked();
+        let live_pane = pane && live;
         let needs_band = !live_pane
             && (matches!(waveform_view, WaveformView::Triple)
                 || (waveform_view == WaveformView::Frequency && hfr_on));
@@ -541,8 +558,6 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     None => continue,
                 };
                 let sr = seg_file.audio.sample_rate;
-                let seg_time_res = seg_file.spectrogram.time_resolution;
-
                 // Canvas pixel range for this segment
                 let seg_canvas_start = (seg.timeline_offset_secs - scroll) * px_per_sec;
                 let seg_canvas_end =
@@ -643,10 +658,15 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     sr,
                     file_scroll,
                     zoom,
-                    seg_time_res,
+                    // The timeline's scale, not the clip's own: the two differ
+                    // for a clip with another sample rate.
+                    time_res,
                     clip_right - clip_left,
                     wave_h,
-                    sel_time,
+                    // The selection is in the timeline's seconds.
+                    sel_time.map(|(a, b)| {
+                        (a - seg.timeline_offset_secs, b - seg.timeline_offset_secs)
+                    }),
                     gain_db,
                     seg.duration_secs,
                     region_start,
