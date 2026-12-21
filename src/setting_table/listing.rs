@@ -96,6 +96,8 @@ pub fn listings() -> Vec<Listing> {
             waveform_view => In(&["view.wave.mode"]),
             wave_overlay_lr => In(&["view.wave.overlay_lr"]),
             wave_lanes_shared => In(&["view.wave.same_gain"]),
+            wave_below => In(&["view.wave_below"]),
+            wave_below_pct => In(&["view.wave_below_height_pct"]),
             overview_view => In(&["view.overview"]),
             nav_history => NotSetting("navigation history"),
             nav_index => NotSetting("navigation history"),

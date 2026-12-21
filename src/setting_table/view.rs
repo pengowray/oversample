@@ -283,6 +283,25 @@ pub(super) fn entries() -> Vec<Entry> {
         )
         .stored(keys::WAVE_LANES_SHARED),
         Entry::new(
+            "view.wave_below",
+            "Waveform below",
+            Stage::Picture,
+            plain!(viewmode.wave_below, false, true),
+        )
+        .stored(keys::WAVE_BELOW),
+        Entry::new(
+            "view.wave_below_height_pct",
+            "Waveform below: height",
+            Stage::Picture,
+            plain!(
+                viewmode.wave_below_pct,
+                crate::components::wave_below::DEFAULT_PCT,
+                50.0
+            ),
+        )
+        .stored(keys::WAVE_BELOW_PCT)
+        .unit(Unit::Screen),
+        Entry::new(
             "view.wave.gain_db",
             "Waveform Gain",
             Stage::Picture,

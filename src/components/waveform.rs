@@ -130,8 +130,12 @@ fn whole_buffer<'a>(
     }
 }
 
+/// The waveform: the Wave view, or with `pane` the canvas alone, for the pane
+/// under the spectrogram (`wave_below`). The spectrogram around the pane has
+/// the kHz strip, the time axis and the zoom corner for both, writes the
+/// shared canvas width, and scrolls to follow the playhead.
 #[component]
-pub fn Waveform() -> impl IntoView {
+pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let hand_drag_start = RwSignal::new((0.0f64, 0.0f64));
@@ -334,7 +338,37 @@ pub fn Waveform() -> impl IntoView {
         shared
     });
 
+    // Bumped when the canvas's box changes size (window, sidebars, the
+    // divider over the pane), so the Effect below redraws.
+    let size_tick = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        let Some(canvas) = canvas_ref.get() else {
+            return;
+        };
+        let canvas: &HtmlCanvasElement = canvas.as_ref();
+        let Some(parent) = canvas.parent_element() else {
+            return;
+        };
+        let cb = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(move |_| {
+            // None once the component is gone.
+            if let Some(v) = size_tick.try_get_untracked() {
+                size_tick.set(v.wrapping_add(1));
+            }
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
+            observer.observe(&parent);
+            // Keeps the observer alive as long as the element.
+            let _ = js_sys::Reflect::set(
+                &parent,
+                &wasm_bindgen::JsValue::from_str("__waveform_obs"),
+                &observer,
+            );
+        }
+        cb.forget();
+    });
+
     Effect::new(move || {
+        size_tick.track();
         // Diagnostic: time the WHOLE Effect body, incl. the top signal reads and
         // band_split (which is above the canvas draw), recorded at the end.
         let _eperf = web_sys::window().and_then(|w| w.performance());
@@ -348,7 +382,13 @@ pub fn Waveform() -> impl IntoView {
         let files = state.library.files().get_untracked();
         let timeline_on = state.timeline.active().with(|t| t.is_some()); // trigger redraw on timeline change
         let idx = state.library.current_index().get();
-        let mode = state.playback.mode().get();
+        // ZC playback turns the Wave view into the zero-crossing chart. The
+        // pane keeps the waveform: the spectrogram above it has the frequencies.
+        let mode = if pane {
+            PlaybackMode::Normal
+        } else {
+            state.playback.mode().get()
+        };
         let waveform_view = state.viewmode.waveform_view().get();
         let overlay_lr = state.viewmode.wave_overlay_lr().get();
         // A streamed file (not held in memory) draws from what has been read
@@ -406,8 +446,14 @@ pub fn Waveform() -> impl IntoView {
         // recompute — a waveform-only cost the spectrogram never pays. Gate it.
         // Switching INTO a band view re-runs this Effect (it reads waveform_view +
         // hfr), which then subscribes to band_split, so reactivity is preserved.
-        let needs_band = matches!(waveform_view, WaveformView::Triple)
-            || (waveform_view == WaveformView::Frequency && hfr_on);
+        //
+        // The pane shows the plain wave of live input in every mode. The band
+        // split is made from a copy of the input that is up to 1 s old, so its
+        // sounds would not be under the same sounds in the spectrogram.
+        let live_pane = pane && state.live_view_shown_tracked();
+        let needs_band = !live_pane
+            && (matches!(waveform_view, WaveformView::Triple)
+                || (waveform_view == WaveformView::Frequency && hfr_on));
         let band_data = if needs_band && !streamed {
             band_split.get()
         } else {
@@ -452,7 +498,7 @@ pub fn Waveform() -> impl IntoView {
             canvas.set_height(display_h);
         }
         // Guarded so a redraw doesn't churn canvas_width subscribers every frame.
-        if state.viewmode.spectrogram_canvas_width().get_untracked() != display_w as f64 {
+        if !pane && state.viewmode.spectrogram_canvas_width().get_untracked() != display_w as f64 {
             state
                 .viewmode
                 .spectrogram_canvas_width()
@@ -810,7 +856,7 @@ pub fn Waveform() -> impl IntoView {
                     // between updates). The ring slides every tick; the mip folds the
                     // new samples incrementally (abs-anchored) so it stays cheap and
                     // refreshes at frame rate.
-                    let live_drew = if is_live && spp >= mip_d {
+                    let live_drew = if is_live {
                         let cap_cells = ((crate::canvas::live_waterfall::capacity_time()
                             * sr as f64) as usize
                             / waveform_renderer::MIP_D)
@@ -826,7 +872,39 @@ pub fn Waveform() -> impl IntoView {
                             }
                             let ring_dur = ring.len() as f64 / sr as f64;
                             let ring_offset = abs_offset as f64 / sr as f64; // abs time of ring[0]
-                            let ring_scroll = (scroll - ring_offset).clamp(0.0, ring_dur);
+                            // Below 0 when the view starts before the ring's
+                            // oldest sample: that part stays empty, and the rest
+                            // is under the same times of the live waterfall.
+                            let ring_scroll = scroll - ring_offset;
+                            // The selection is in live seconds.
+                            let sel_time =
+                                sel_time.map(|(a, b)| (a - ring_offset, b - ring_offset));
+                            if spp < mip_d {
+                                let (t0, t1) =
+                                    viewport::data_window(ring_scroll, visible_time, ring_dur)
+                                        .unwrap_or((0.0, 0.0));
+                                let start = ((t0 * sr as f64) as usize)
+                                    .saturating_sub(margin_samples)
+                                    .min(ring.len());
+                                let end = ((t1 * sr as f64) as usize + margin_samples)
+                                    .clamp(start, ring.len());
+                                waveform_renderer::draw_waveform(
+                                    &ctx,
+                                    &ring[start..end],
+                                    sr,
+                                    ring_scroll,
+                                    zoom,
+                                    file.spectrogram.time_resolution,
+                                    display_w as f64,
+                                    wave_h,
+                                    sel_time,
+                                    gain_db,
+                                    ring_dur,
+                                    start,
+                                    color,
+                                );
+                                return true;
+                            }
                             waveform_renderer::draw_waveform_mipped_live(
                                 &ctx,
                                 ring,
@@ -849,7 +927,7 @@ pub fn Waveform() -> impl IntoView {
                         false
                     };
                     if live_drew {
-                        used_mip = true;
+                        used_mip = spp >= mip_d;
                     } else {
                         match mip_buf {
                             // Static file (or live with a too-small window): the whole
@@ -964,7 +1042,7 @@ pub fn Waveform() -> impl IntoView {
                         // has no text to query).
                         let _ = canvas.set_attribute("data-lane-db", &boosts.join(","));
                     }
-                    WaveformView::Frequency if !hfr_on => {
+                    WaveformView::Frequency if !hfr_on || live_pane => {
                         draw_full_wave(waveform_renderer::WAVEFORM_BLUE);
                     }
                     WaveformView::Frequency => {
@@ -1035,7 +1113,7 @@ pub fn Waveform() -> impl IntoView {
                         &ctx,
                         &markers,
                         crate::canvas::overlays::TimeMarkerStyle::FileEmbedded,
-                        buf_scroll,
+                        scroll,
                         file.spectrogram.time_resolution,
                         zoom,
                         display_w as f64,
@@ -1064,7 +1142,7 @@ pub fn Waveform() -> impl IntoView {
                                 &ctx,
                                 &ann_markers,
                                 crate::canvas::overlays::TimeMarkerStyle::Annotation,
-                                buf_scroll,
+                                scroll,
                                 file.spectrogram.time_resolution,
                                 zoom,
                                 display_w as f64,
@@ -1104,9 +1182,11 @@ pub fn Waveform() -> impl IntoView {
     });
 
     // Auto-scroll to follow playhead during playback (with suspension support)
-    Effect::new(move || {
-        crate::components::spectrogram_events::follow_playhead(&state, canvas_ref);
-    });
+    if !pane {
+        Effect::new(move || {
+            crate::components::spectrogram_events::follow_playhead(&state, canvas_ref);
+        });
+    }
 
     // Time-selection drags / taps now live on the sibling <TimeGutter/>
     // strip — this component's canvas only handles hand-pan + inertia.
@@ -1497,6 +1577,24 @@ pub fn Waveform() -> impl IntoView {
         }
     };
 
+    let canvas = view! {
+        <canvas
+            node_ref=canvas_ref
+            style:pointer-events=move || if state.status.viewport_zoomed().get() { "none" } else { "auto" }
+            on:wheel=on_wheel
+            on:pointerdown=on_pointerdown
+            on:pointermove=on_pointermove
+            on:pointerup=on_pointerup
+            on:pointerleave=on_pointerleave
+            on:touchstart=on_touchstart
+            on:touchmove=on_touchmove
+            on:touchend=on_touchend
+        />
+    };
+    if pane {
+        return canvas.into_any();
+    }
+
     view! {
         <div class="waveform-container"
             style=move || {
@@ -1518,18 +1616,7 @@ pub fn Waveform() -> impl IntoView {
             // whole range whatever the spectrogram's zoom.
             <BandGutter follow_view=false/>
             <div class="chart-stage">
-                <canvas
-                    node_ref=canvas_ref
-                    style:pointer-events=move || if state.status.viewport_zoomed().get() { "none" } else { "auto" }
-                    on:wheel=on_wheel
-                    on:pointerdown=on_pointerdown
-                    on:pointermove=on_pointermove
-                    on:pointerup=on_pointerup
-                    on:pointerleave=on_pointerleave
-                    on:touchstart=on_touchstart
-                    on:touchmove=on_touchmove
-                    on:touchend=on_touchend
-                />
+                {canvas}
                 <crate::components::timeline_rows::TimelineRowLabels/>
                 <Playhead/>
             </div>
@@ -1541,4 +1628,5 @@ pub fn Waveform() -> impl IntoView {
             </div>
         </div>
     }
+    .into_any()
 }

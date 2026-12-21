@@ -75,6 +75,7 @@ mod typed_number;
 pub mod view_3d_button;
 pub mod view_bar;
 pub mod view_button;
+pub mod wave_below;
 pub mod waveform;
 pub mod wiki_browser;
 pub mod webusb_mic_section;

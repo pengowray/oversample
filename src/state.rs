@@ -3232,6 +3232,12 @@ pub struct ViewModeState {
     /// scale, so loudness can be compared between bands. Off: each lane is
     /// scaled on its own and shows how many dB it is magnified.
     pub wave_lanes_shared: bool,
+    /// Show the waveform under the spectrogram. `wave_below::shown` says
+    /// whether it is shown now.
+    pub wave_below: bool,
+    /// Height of the waveform under the spectrogram, in percent of the
+    /// view's height.
+    pub wave_below_pct: f64,
     pub overview_view: OverviewView,
     pub nav_history: VecDeque<NavEntry>,
     pub nav_index: usize,
@@ -4012,6 +4018,15 @@ impl AppState {
                 wave_lanes_shared: crate::settings::get_bool(
                     crate::settings::keys::WAVE_LANES_SHARED,
                     false,
+                ),
+                wave_below: crate::settings::get_bool(crate::settings::keys::WAVE_BELOW, false),
+                wave_below_pct: crate::settings::get_f64(
+                    crate::settings::keys::WAVE_BELOW_PCT,
+                    crate::components::wave_below::DEFAULT_PCT,
+                )
+                .clamp(
+                    crate::components::wave_below::MIN_PCT,
+                    crate::components::wave_below::MAX_PCT,
                 ),
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),

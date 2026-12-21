@@ -45,6 +45,10 @@ pub mod keys {
     pub const WAVE_OVERLAY_LR: &str = "oversample_wave_overlay_lr";
     /// "true" while Stacked bands' "Same gain for all bands" is on.
     pub const WAVE_LANES_SHARED: &str = "oversample_wave_lanes_shared";
+    /// "true" while the waveform is shown under the spectrogram.
+    pub const WAVE_BELOW: &str = "oversample_wave_below";
+    /// Height of the waveform under the spectrogram, in percent of the view's.
+    pub const WAVE_BELOW_PCT: &str = "oversample_wave_below_pct";
     /// JSON map of mic device name -> auto-detected effective bit depth, so a
     /// device seen in a prior session is known ahead of time.
     pub const MIC_BIT_DEPTHS: &str = "oversample_mic_bit_depths";

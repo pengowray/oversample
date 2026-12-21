@@ -256,71 +256,14 @@ pub fn MainViewButton() -> impl IntoView {
                 }
             }}
 
-            // Waveform sub-view (when Waveform is the active main view)
-            {move || (state.viewmode.main_view().get() == MainView::Waveform).then(|| {
-                view! {
-                    <hr />
-                    <div class="layer-panel-title">"Waveform Mode"</div>
-                    {WaveformView::ALL.iter().map(|&wv| {
-                        view! {
-                            <button
-                                class=move || layer_opt_class(state.viewmode.waveform_view().get() == wv)
-                                on:click=move |_: web_sys::MouseEvent| {
-                                    state.viewmode.waveform_view().set(wv);
-                                    crate::settings::set_raw(crate::settings::keys::WAVE_MODE, wv.key());
-                                }
-                            >
-                                {wv.label()}
-                            </button>
-                            // Left/right overlay: an option of Simple, so it
-                            // sits indented under Simple. 2-channel files only.
-                            {(wv == WaveformView::Simple).then(|| move || {
-                                let stereo = state.library.current_index().get().is_some_and(|i| {
-                                    state.library.files().with(|fs| {
-                                        fs.get(i).is_some_and(|f| f.audio.source.channel_count() == 2)
-                                    })
-                                });
-                                (stereo && state.viewmode.waveform_view().get() == WaveformView::Simple).then(|| view! {
-                                    <label style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
-                                        title="Draws left in blue (filled) and right in orange (outline) on one waveform. Playback is unchanged.">
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || state.viewmode.wave_overlay_lr().get()
-                                            on:change=move |ev: web_sys::Event| {
-                                                let target = ev.target().unwrap();
-                                                let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                                state.viewmode.wave_overlay_lr().set(input.checked());
-                                                crate::settings::set_bool(crate::settings::keys::WAVE_OVERLAY_LR, input.checked());
-                                            }
-                                        />
-                                        "Overlay left and right channels"
-                                    </label>
-                                })
-                            })}
-                            // Lane scale: an option of Stacked bands, indented
-                            // under it like the overlay checkbox under Simple.
-                            {(wv == WaveformView::Lanes).then(|| move || {
-                                (state.viewmode.waveform_view().get() == WaveformView::Lanes).then(|| view! {
-                                    <label class="wave-lanes-shared" style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
-                                        // "Gain", the word the lane figures use ("+24 dB gain").
-                                        title="Draws every band with the same gain, so you can compare loudness between bands.">
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || state.viewmode.wave_lanes_shared().get()
-                                            on:change=move |ev: web_sys::Event| {
-                                                let target = ev.target().unwrap();
-                                                let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                                state.viewmode.wave_lanes_shared().set(input.checked());
-                                                crate::settings::set_bool(crate::settings::keys::WAVE_LANES_SHARED, input.checked());
-                                            }
-                                        />
-                                        "Same gain for all bands"
-                                    </label>
-                                })
-                            })}
-                        }
-                    }).collect_view()}
-                }
+            // The Wave view's settings, and in the views that can have the
+            // waveform below them, its switch with the same settings under it.
+            {move || (state.viewmode.main_view().get() == MainView::Waveform)
+                .then(|| view! { <hr /> <WaveformSettings/> })}
+            {move || crate::components::wave_below::offered(state).then(|| view! {
+                <hr />
+                <crate::components::wave_below::WaveBelowSwitch/>
+                {move || state.viewmode.wave_below().get().then(|| view! { <WaveformSettings/> })}
             })}
 
             // Loudest-frequency line checkbox (spectrogram view), drawn with the
@@ -828,65 +771,6 @@ pub fn MainViewButton() -> impl IntoView {
                 }
             })}
 
-            // Waveform view gain (when Waveform is active)
-            {move || (state.viewmode.main_view().get() == MainView::Waveform).then(|| {
-                let wave_gain_db = move || if state.gain.wave_view_auto().get() {
-                    state.compute_auto_gain()
-                } else {
-                    state.gain.wave_view_db().get()
-                };
-                view! {
-                    <hr />
-                    <div class="dsp-custom-section">
-                        <div class="dsp-custom-title">"Waveform Gain"</div>
-                        <div class="dsp-custom-slider-row">
-                            <span class="dsp-slider-label">"Gain"</span>
-                            <input
-                                type="range"
-                                class="setting-range"
-                                min="-12" max="60" step="1"
-                                prop:value=move || wave_gain_db().to_string()
-                                on:input=move |ev: web_sys::Event| {
-                                    let target = ev.target().unwrap();
-                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
-                                    if let Ok(v) = input.value().parse::<f64>() {
-                                        state.gain.wave_view_db().set(v);
-                                        state.gain.wave_view_auto().set(false);
-                                    }
-                                }
-                                on:dblclick=move |_| {
-                                    state.gain.wave_view_db().set(0.0);
-                                    state.gain.wave_view_auto().set(false);
-                                }
-                            />
-                            <span class="dsp-custom-value">{move || format!("{:+.0} dB", wave_gain_db())}</span>
-                            <button
-                                class=move || opt_toggle_class(state.gain.wave_view_auto().get())
-                                aria-pressed=move || state.gain.wave_view_auto().get().to_string()
-                                title=move || wave_auto_title(
-                                    state.gain.wave_view_auto().get(),
-                                    state.gain.peak_source().get(),
-                                )
-                                on:click=move |_| {
-                                    let auto = state.gain.wave_view_auto();
-                                    if auto.get_untracked() {
-                                        // Keep the gain Auto chose, so turning Auto
-                                        // off doesn't change the waveform.
-                                        state.gain.wave_view_db().set(state.compute_auto_gain_untracked());
-                                        auto.set(false);
-                                    } else {
-                                        auto.set(true);
-                                    }
-                                }
-                            >"Auto"</button>
-                        </div>
-                        {move || state.gain.wave_view_auto().get().then(|| view! {
-                            <crate::components::hearing_bar::PeakSourceRow />
-                        })}
-                    </div>
-                }
-            })}
-
             // Flow algorithm options (when Flow is active)
             {move || (state.viewmode.main_view().get() == MainView::Flow).then(|| {
                 view! {
@@ -1171,6 +1055,127 @@ pub fn MainViewButton() -> impl IntoView {
                 }
             })}
             </PopupPanel>
+        </div>
+    }
+}
+
+/// Waveform Mode and Waveform Gain: the Wave view's settings, also used by
+/// the waveform below the spectrogram.
+#[component]
+fn WaveformSettings() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let wave_gain_db = move || if state.gain.wave_view_auto().get() {
+        state.compute_auto_gain()
+    } else {
+        state.gain.wave_view_db().get()
+    };
+    view! {
+        <div class="layer-panel-title">"Waveform Mode"</div>
+        {WaveformView::ALL.iter().map(|&wv| {
+            view! {
+                <button
+                    class=move || layer_opt_class(state.viewmode.waveform_view().get() == wv)
+                    on:click=move |_: web_sys::MouseEvent| {
+                        state.viewmode.waveform_view().set(wv);
+                        crate::settings::set_raw(crate::settings::keys::WAVE_MODE, wv.key());
+                    }
+                >
+                    {wv.label()}
+                </button>
+                // Left/right overlay: an option of Simple, so it
+                // sits indented under Simple. 2-channel files only.
+                {(wv == WaveformView::Simple).then(|| move || {
+                    let stereo = state.library.current_index().get().is_some_and(|i| {
+                        state.library.files().with(|fs| {
+                            fs.get(i).is_some_and(|f| f.audio.source.channel_count() == 2)
+                        })
+                    });
+                    (stereo && state.viewmode.waveform_view().get() == WaveformView::Simple).then(|| view! {
+                        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
+                            title="Draws left in blue (filled) and right in orange (outline) on one waveform. Playback is unchanged.">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || state.viewmode.wave_overlay_lr().get()
+                                on:change=move |ev: web_sys::Event| {
+                                    let target = ev.target().unwrap();
+                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
+                                    state.viewmode.wave_overlay_lr().set(input.checked());
+                                    crate::settings::set_bool(crate::settings::keys::WAVE_OVERLAY_LR, input.checked());
+                                }
+                            />
+                            "Overlay left and right channels"
+                        </label>
+                    })
+                })}
+                // Lane scale: an option of Stacked bands, indented
+                // under it like the overlay checkbox under Simple.
+                {(wv == WaveformView::Lanes).then(|| move || {
+                    (state.viewmode.waveform_view().get() == WaveformView::Lanes).then(|| view! {
+                        <label class="wave-lanes-shared" style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
+                            // "Gain", the word the lane figures use ("+24 dB gain").
+                            title="Draws every band with the same gain, so you can compare loudness between bands.">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || state.viewmode.wave_lanes_shared().get()
+                                on:change=move |ev: web_sys::Event| {
+                                    let target = ev.target().unwrap();
+                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
+                                    state.viewmode.wave_lanes_shared().set(input.checked());
+                                    crate::settings::set_bool(crate::settings::keys::WAVE_LANES_SHARED, input.checked());
+                                }
+                            />
+                            "Same gain for all bands"
+                        </label>
+                    })
+                })}
+            }
+        }).collect_view()}
+        <div class="dsp-custom-section">
+            <div class="dsp-custom-title">"Waveform Gain"</div>
+            <div class="dsp-custom-slider-row">
+                <span class="dsp-slider-label">"Gain"</span>
+                <input
+                    type="range"
+                    class="setting-range"
+                    min="-12" max="60" step="1"
+                    prop:value=move || wave_gain_db().to_string()
+                    on:input=move |ev: web_sys::Event| {
+                        let target = ev.target().unwrap();
+                        let input: web_sys::HtmlInputElement = target.unchecked_into();
+                        if let Ok(v) = input.value().parse::<f64>() {
+                            state.gain.wave_view_db().set(v);
+                            state.gain.wave_view_auto().set(false);
+                        }
+                    }
+                    on:dblclick=move |_| {
+                        state.gain.wave_view_db().set(0.0);
+                        state.gain.wave_view_auto().set(false);
+                    }
+                />
+                <span class="dsp-custom-value">{move || format!("{:+.0} dB", wave_gain_db())}</span>
+                <button
+                    class=move || opt_toggle_class(state.gain.wave_view_auto().get())
+                    aria-pressed=move || state.gain.wave_view_auto().get().to_string()
+                    title=move || wave_auto_title(
+                        state.gain.wave_view_auto().get(),
+                        state.gain.peak_source().get(),
+                    )
+                    on:click=move |_| {
+                        let auto = state.gain.wave_view_auto();
+                        if auto.get_untracked() {
+                            // Keep the gain Auto chose, so turning Auto
+                            // off doesn't change the waveform.
+                            state.gain.wave_view_db().set(state.compute_auto_gain_untracked());
+                            auto.set(false);
+                        } else {
+                            auto.set(true);
+                        }
+                    }
+                >"Auto"</button>
+            </div>
+            {move || state.gain.wave_view_auto().get().then(|| view! {
+                <crate::components::hearing_bar::PeakSourceRow />
+            })}
         </div>
     }
 }

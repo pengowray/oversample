@@ -2191,6 +2191,7 @@ pub fn Spectrogram() -> impl IntoView {
             // The Voice tab's pitch, on the spectrogram's time scale. Takes
             // its height from the chart row above, so the time axis stays put.
             <crate::components::pitch_strip::PitchStrip/>
+            <crate::components::wave_below::WaveBelow/>
             <div class="view-bottom-row">
                 <crate::components::zoom_corner::ZoomCorner/>
                 <TimeGutter/>

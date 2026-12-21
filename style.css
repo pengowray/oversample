@@ -3917,6 +3917,78 @@ a.open-link-btn {
     white-space: nowrap;
 }
 
+/* The waveform below the spectrogram (wave_below.rs): a divider, then a row
+   on the spectrogram's time scale. Like the pitch strip, the row's height
+   comes out of the chart row above, so the time axis does not move. */
+.wave-below-divider {
+    flex: 0 0 7px;
+    position: relative;
+    background: #222;
+    cursor: ns-resize;
+    touch-action: none;
+    z-index: 5;
+}
+/* The grip, as on the bottom toolbar's edge. */
+.wave-below-divider::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: calc(50% - 20px);
+    width: 40px;
+    height: 3px;
+    border-radius: 2px;
+    background: #777;
+    pointer-events: none;
+}
+/* A larger area to press than the 7 px drawn: 17 px, and 26 px by touch. */
+.wave-below-divider::before {
+    content: '';
+    position: absolute;
+    inset: -5px 0;
+}
+@media (pointer: coarse) {
+    .wave-below-divider::before {
+        inset: -10px 0 -9px;
+    }
+}
+.wave-below-divider:hover,
+.wave-below-divider.dragging {
+    background: #333;
+}
+.wave-below-divider:hover::after,
+.wave-below-divider.dragging::after {
+    background: #6da;
+}
+/* The basis is set by the component, in percent of the view. No shrinking:
+   the chart row's content is as high as its canvas was last drawn, so the
+   pane would give up a few pixels until the next redraw. */
+.wave-below-row {
+    flex-grow: 0;
+    flex-shrink: 0;
+    min-height: 48px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+}
+.wave-below-row > .view-bottom-corner {
+    border-top: none;
+}
+.wave-below-stage {
+    flex: 1 1 auto;
+    min-width: 0;
+    position: relative;
+    overflow: hidden;
+    background: #0a0a0a;
+}
+.wave-below-stage > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
 .time-gutter {
     flex: 1 1 auto;
     min-width: 0;
