@@ -4,6 +4,7 @@
 // Called from src/components/pip/:
 //   oversamplePipCharts.spectrum(el, json)
 //   oversamplePipCharts.formants(el, json)
+//   oversamplePipCharts.picture(el, ratio): the chart as a canvas, for a video
 //   oversamplePipCharts.dispose(el)
 // `json` for the spectrum: { now: [[kHz, dB]...], recent: [[kHz, dB]...],
 //   names: [of recent, of now], khz: [lowest, highest],
@@ -192,6 +193,18 @@
           ],
         };
       });
+    },
+    // Call after the promise of `spectrum` or `formants`. `ratio`: canvas
+    // pixels for each CSS px.
+    picture(el, ratio) {
+      const chart = window.echarts && window.echarts.getInstanceByDom(el);
+      if (!chart || !el.__draw) return null;
+      // The observers that follow a new size run later.
+      if (chart.getWidth() !== el.clientWidth || chart.getHeight() !== el.clientHeight) {
+        chart.resize();
+        el.__draw();
+      }
+      return chart.renderToCanvas({ pixelRatio: ratio });
     },
     dispose(el) {
       if (el.__resize) el.__resize.disconnect();

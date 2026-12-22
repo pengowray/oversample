@@ -1,6 +1,8 @@
 //! MP4 video export: render spectrogram frames + DSP-processed audio into an MP4 file
 //! using the WebCodecs API and mp4-muxer JS library.
 
+pub mod wave_pane;
+
 use crate::state::store_fields::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,6 +18,7 @@ use crate::audio::export::{
 };
 use crate::audio::webcodecs_bindings as wc;
 use crate::canvas::spectrogram_renderer::{self, ColormapMode, SpectDisplaySettings, TileSource};
+use crate::components::pip::video as pip_video;
 use crate::state::{AppState, AudioCodecOption, VideoCodec, VideoFreqRange, VideoViewMode};
 use crate::web_util::yield_now;
 
@@ -77,7 +80,13 @@ struct RenderParams {
     min_freq: f64,
     max_freq: f64,
     canvas_w: u32,
+    /// Height of the spectrogram.
     canvas_h: u32,
+    /// Height of the whole picture: more than `canvas_h` with a waveform
+    /// under the spectrogram.
+    frame_h: u32,
+    /// The waveform under the spectrogram.
+    pane: Option<wave_pane::WavePane>,
     shield_style: crate::state::ShieldStyle,
     /// The annotations to draw, already filtered. `None` draws none.
     annotations: Option<crate::annotations::AnnotationSet>,
@@ -340,6 +349,14 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let vid_w = ((vid_w + 1) & !1).max(2);
     let vid_h = ((vid_h + 1) & !1).max(2);
 
+    // The spectrogram's part of the height, above the waveform.
+    let wants_wave = untrack(|| wave_pane::wanted(*state));
+    let spec_h = if wants_wave {
+        vid_h - wave_pane::height(*state, vid_h)
+    } else {
+        vid_h
+    };
+
     let fps = state.export.video_fps().get_untracked().per_second();
     let wants_3d = untrack(|| in_3d(*state));
 
@@ -453,6 +470,18 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         ),
     };
 
+    let annotations = shown_annotations(state);
+    let pane = wants_wave
+        .then(|| {
+            wave_pane::WavePane::new(
+                *state,
+                file.clone(),
+                vid_w,
+                vid_h - spec_h,
+                annotations.as_ref(),
+            )
+        })
+        .transpose()?;
     let mut render = RenderParams {
         file_idx,
         total_cols,
@@ -467,9 +496,11 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         min_freq,
         max_freq,
         canvas_w: vid_w,
-        canvas_h: vid_h,
+        canvas_h: spec_h,
+        frame_h: vid_h,
+        pane,
         shield_style: state.viewmode.shield_style().get_untracked(),
-        annotations: shown_annotations(state),
+        annotations,
         layers: None,
     };
 
@@ -606,7 +637,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 rate: f64::from(target.rate),
                 min_freq,
                 max_freq,
-                height: f64::from(vid_h),
+                height: f64::from(spec_h),
                 px_per_sec: zoom / time_res,
             };
             use crate::source_layers::export::Prepared;
@@ -627,23 +658,50 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         None => None,
     };
 
+    if let Some(pane) = &render.pane {
+        pane.read_file(|done| {
+            state.export.status().set(Some(format!(
+                "Reading the waveform... {}%",
+                (done * 100.0) as u32
+            )));
+        })
+        .await;
+        if state.export.cancel().get_untracked() {
+            return Ok(None);
+        }
+    }
+
+    let mut boxes = if untrack(|| pip_video::wanted(*state)) {
+        let size = (f64::from(vid_w), f64::from(vid_h));
+        let made =
+            pip_video::VideoBoxes::new(*state, file.clone(), size, (min_freq, max_freq)).await;
+        let Some((boxes, left_out)) = made else {
+            return Ok(None);
+        };
+        if let Some(text) = left_out {
+            add_note(&mut note, text);
+        }
+        Some(boxes)
+    } else {
+        None
+    };
+
     // Made after the waits above and kept to the end: browsers allow only
     // a few WebGL pictures at once.
     let three = if wants_3d {
-        let surface = crate::view_3d::ExportSurface::new(vid_w, vid_h);
+        let surface = crate::view_3d::ExportSurface::new(vid_w, spec_h);
         if surface.is_none() {
-            let flat =
-                "The video is flat: 3D needs WebGL 2, which is turned off or unavailable here.";
-            note = Some(match note {
-                Some(other) => format!("{other} {flat}"),
-                None => flat.to_string(),
-            });
+            add_note(
+                &mut note,
+                "The video is flat: 3D needs WebGL 2, which is turned off or unavailable here."
+                    .to_string(),
+            );
         }
         surface.map(|surface| ThreeD {
             surface,
             floor: crate::view_3d::Floor::new(
                 f64::from(vid_w),
-                f64::from(vid_h),
+                f64::from(spec_h),
                 state.spect.tilt_3d().get_untracked(),
             ),
             height_pct: state.spect.height_3d().get_untracked(),
@@ -849,6 +907,9 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             let bg_ctx: CanvasRenderingContext2d =
                 bg_canvas.get_context("2d")?.unwrap().dyn_into()?;
             ensure_tiles(state, &render, scroll_col, zoom).await;
+            if let Some(pane) = &render.pane {
+                pane.draw(scroll, zoom).await;
+            }
             match &three {
                 Some(three) => render_frame_3d(
                     three,
@@ -878,16 +939,28 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
                 let t = frame_idx as f64 / fps;
                 let playhead_x = (t * playback_speed / export_duration) * vid_w as f64;
+                // Before the 3D surface is drawn: no wait between that and
+                // copying it.
+                if let Some(boxes) = &mut boxes {
+                    let at_s = render.start_time + t * playback_speed;
+                    boxes.step(t * 1000.0, at_s).await;
+                }
                 if let Some(three) = &three {
                     // Only the playhead moves: the surface is drawn again
                     // from the same pictures.
                     three.surface.move_playhead(playhead_x);
                     copy_3d(three, &ctx, &render, visible_time, scroll);
+                    draw_pulse_mark(&ctx, &render, &boxes, scroll, visible_time, Some(three));
+                    draw_pane_playhead(&ctx, &render, playhead_x);
                 } else {
                     // Blit cached background
                     ctx.draw_image_with_html_canvas_element(&bg_canvas, 0.0, 0.0)
                         .map_err(|e| JsValue::from_str(&format!("draw_image failed: {:?}", e)))?;
+                    draw_pulse_mark(&ctx, &render, &boxes, scroll, visible_time, None);
                     draw_playhead(&ctx, playhead_x, vid_h as f64);
+                }
+                if let Some(boxes) = &boxes {
+                    boxes.draw(&ctx);
                 }
 
                 // Encode frame (every frame is nearly identical → P-frames compress well)
@@ -934,6 +1007,12 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 let playhead_shown = playhead_x >= 0.0 && playhead_x <= vid_w as f64;
 
                 ensure_tiles(state, &render, scroll_col, zoom).await;
+                if let Some(pane) = &render.pane {
+                    pane.draw(scroll, zoom).await;
+                }
+                if let Some(boxes) = &mut boxes {
+                    boxes.step(t * 1000.0, render.start_time + spect_t).await;
+                }
                 if let Some(three) = &three {
                     let x = if playhead_shown {
                         playhead_x
@@ -942,11 +1021,19 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                     };
                     render_frame_3d(three, &render, scroll_col, zoom, visible_time, scroll, x);
                     copy_3d(three, &ctx, &render, visible_time, scroll);
+                    draw_pulse_mark(&ctx, &render, &boxes, scroll, visible_time, Some(three));
+                    if playhead_shown {
+                        draw_pane_playhead(&ctx, &render, playhead_x);
+                    }
                 } else {
                     render_frame(&ctx, &render, scroll_col, zoom, visible_time, scroll);
+                    draw_pulse_mark(&ctx, &render, &boxes, scroll, visible_time, None);
                     if playhead_shown {
                         draw_playhead(&ctx, playhead_x, vid_h as f64);
                     }
+                }
+                if let Some(boxes) = &boxes {
+                    boxes.draw(&ctx);
                 }
 
                 let timestamp_us = (t * 1_000_000.0) as i64;
@@ -998,6 +1085,33 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     Ok(note)
 }
 
+/// Adds a sentence to the note shown when the video is saved.
+fn add_note(note: &mut Option<String>, text: String) {
+    *note = Some(match note.take() {
+        Some(other) => format!("{other} {text}"),
+        None => text,
+    });
+}
+
+/// The outline of the pulse in the pulse box, over the spectrogram.
+fn draw_pulse_mark(
+    ctx: &CanvasRenderingContext2d,
+    r: &RenderParams,
+    boxes: &Option<pip_video::VideoBoxes>,
+    scroll: f64,
+    visible_time: f64,
+    three: Option<&ThreeD>,
+) {
+    if let Some(boxes) = boxes {
+        boxes.draw_pulse_mark(
+            ctx,
+            (f64::from(r.canvas_w), f64::from(r.canvas_h)),
+            (scroll, scroll + visible_time),
+            three.map(|t| &t.floor),
+        );
+    }
+}
+
 /// The current file's annotations that the "Annotations" export option
 /// shows, or `None` when it shows none.
 fn shown_annotations(state: &AppState) -> Option<crate::annotations::AnnotationSet> {
@@ -1019,6 +1133,15 @@ fn draw_playhead(ctx: &CanvasRenderingContext2d, x: f64, height: f64) {
     ctx.move_to(x, 0.0);
     ctx.line_to(x, height);
     ctx.stroke();
+}
+
+/// The playhead over the waveform under a 3D spectrogram. The spectrogram's
+/// own part is on the surface, in this colour (`js/spectrogram-3d.js`).
+fn draw_pane_playhead(ctx: &CanvasRenderingContext2d, r: &RenderParams, x: f64) {
+    if let Some(pane) = &r.pane {
+        ctx.set_fill_style_str("rgb(255, 80, 80)");
+        ctx.fill_rect(x - 1.0, f64::from(r.canvas_h), 2.0, pane.height());
+    }
 }
 
 /// A playhead position that draws no playhead on the 3D surface.
@@ -1050,8 +1173,21 @@ fn render_frame(
     if let Some(layers) = &r.layers {
         layers.draw(ctx, scroll_offset, visible_time);
     }
+    if let Some(pane) = &r.pane {
+        pane.copy_to(ctx, f64::from(r.canvas_h));
+    }
     draw_time_markers(ctx, r, visible_time, scroll_offset);
-    draw_marks(ctx, r, zoom, scroll_offset);
+    if r.pane.is_some() {
+        // A label at the spectrogram's lower edge stays off the waveform.
+        ctx.save();
+        ctx.begin_path();
+        ctx.rect(0.0, 0.0, f64::from(r.canvas_w), f64::from(r.canvas_h));
+        ctx.clip();
+        draw_marks(ctx, r, zoom, scroll_offset);
+        ctx.restore();
+    } else {
+        draw_marks(ctx, r, zoom, scroll_offset);
+    }
 }
 
 /// Draws a 3D frame's surface, with the playhead at `playhead_x` px
@@ -1120,7 +1256,7 @@ fn render_frame_3d(
 }
 
 /// Copies the 3D picture drawn last to the video's canvas and adds the
-/// time labels, which are flat along the front edge.
+/// waveform under it and the time labels, which are flat along the front edge.
 fn copy_3d(
     three: &ThreeD,
     ctx: &CanvasRenderingContext2d,
@@ -1129,6 +1265,9 @@ fn copy_3d(
     scroll_offset: f64,
 ) {
     three.surface.copy_to(ctx);
+    if let Some(pane) = &r.pane {
+        pane.copy_to(ctx, f64::from(r.canvas_h));
+    }
     draw_time_markers(ctx, r, visible_time, scroll_offset);
 }
 
@@ -1190,7 +1329,7 @@ fn draw_time_markers(
         scroll_offset,
         visible_time,
         r.canvas_w as f64,
-        r.canvas_h as f64,
+        r.frame_h as f64,
         r.duration,
         None,  // no clock time config
         false, // don't show clock time

@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use crate::audio::export;
 use crate::audio::video_export;
 use crate::audio::webcodecs_bindings as wc;
+use crate::components::pip::video as pip_video;
 use crate::state::{
     AppState, AudioCodecOption, ExportFormat, RightSidebarTab, VideoAnnotations, VideoCodec, VideoFps,
     VideoFreqRange, VideoResolution, VideoViewMode, WavExportDepth,
@@ -301,6 +302,34 @@ pub fn ExportPanel() -> impl IntoView {
                                         " 3D"
                                     </label>
                                 </div>
+                                <Show when=move || video_export::wave_pane::offered(state)>
+                                    <div class="setting-row">
+                                        <label class="export-radio">
+                                            <input
+                                                type="checkbox"
+                                                prop:checked=move || video_export::wave_pane::wanted(state)
+                                                on:change=move |ev| {
+                                                    state.export.video_wave_below().set(Some(event_target_checked(&ev)));
+                                                }
+                                            />
+                                            " Waveform below"
+                                        </label>
+                                    </div>
+                                </Show>
+                                <Show when=move || pip_video::offered(state)>
+                                    <div class="setting-row">
+                                        <label class="export-radio">
+                                            <input
+                                                type="checkbox"
+                                                prop:checked=move || pip_video::wanted(state)
+                                                on:change=move |ev| {
+                                                    state.export.video_pip().set(Some(event_target_checked(&ev)));
+                                                }
+                                            />
+                                            " Picture in picture"
+                                        </label>
+                                    </div>
+                                </Show>
                                 {move || {
                                     let (total, tags) = annotation_counts();
                                     let chosen = state.export.video_annotations().get();

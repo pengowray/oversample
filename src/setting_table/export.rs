@@ -91,6 +91,18 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(export.video_3d, None, Some(true)),
         ),
         Entry::new(
+            "export.video_wave_below",
+            "Waveform below",
+            Stage::Other,
+            plain!(export.video_wave_below, None, Some(false)),
+        ),
+        Entry::new(
+            "export.video_pip",
+            "Picture in picture",
+            Stage::Other,
+            plain!(export.video_pip, None, Some(false)),
+        ),
+        Entry::new(
             "export.video_codec",
             "Video: H.264, AV1",
             Stage::Other,

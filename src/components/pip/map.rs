@@ -94,15 +94,8 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
     let facts = move || {
         let r = readout2.get()?;
         let min = classifier::min_confidence(state, live_embedding::active().method);
-        Some(match r.top.first() {
-            Some(top) if top.score >= min => {
-                format!("Best match: {}, {:.2}", top.common, top.score)
-            }
-            _ if r.ultrasonic => {
-                "No bird sounds. BirdNET uses sound up to 15\u{a0}kHz only.".to_string()
-            }
-            _ => format!("No species at {min:.2} or above"),
-        })
+        let best = r.top.first().map(|top| (top.common.as_str(), top.score));
+        Some(live_embedding::facts_text(best, r.ultrasonic, min))
     };
     view! {
         <PipFrame frame=frame>
