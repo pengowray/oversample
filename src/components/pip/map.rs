@@ -1,4 +1,4 @@
-//! The bird sound map box: where BirdNET places the last 3 s of sound among the
+//! The latent space box: where BirdNET places the last 3 s of sound among the
 //! species it knows. `crate::live_embedding` runs the model and draws the
 //! map, as it does for the Call detection tab. While that tab shows its own
 //! live view, both show the model picked there.

@@ -1,4 +1,4 @@
-//! The species map dialog: a model's classes (BirdNET's or Perch's) as faint
+//! The latent space dialog: a model's classes (BirdNET's or Perch's) as faint
 //! points, placed so that classes the model hears as alike sit together
 //! (`research/species-map`),
 //! with this file's windows as highlighted dots. Drawn by `species-map.js`
@@ -271,7 +271,7 @@ pub(super) fn SpeciesMapDialog(
 
     view! {
         <Modal
-            title="Species map"
+            title="Latent space"
             on_close=move |_| close()
             class="species-map-dialog"
             header=move || view! {

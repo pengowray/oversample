@@ -409,7 +409,7 @@ test("the formants box measures a vowel, and says when there is no voice", async
   expect(errors).toEqual([]);
 });
 
-test("the bird sound map box offers the model, then shows the best match while playing", async ({ page }) => {
+test("the latent space box offers the model, then shows the best match while playing", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const map = box(page, "map");
@@ -438,7 +438,7 @@ test("the bird sound map box offers the model, then shows the best match while p
   await page.screenshot({ path: "test-results/pip-map.png" });
 
   // Closing the box stops the model's readings.
-  await map.getByRole("button", { name: "Close Bird sound map" }).click();
+  await map.getByRole("button", { name: "Close Latent space" }).click();
   await expect(map).toHaveCount(0);
   expect(errors).toEqual([]);
 });

@@ -22,7 +22,7 @@ pub(crate) fn name(b: PipBox) -> &'static str {
     match b {
         PipBox::Pulse => "Pulse close-up",
         PipBox::Spectrum => "Power spectrum",
-        PipBox::Map => "Bird sound map",
+        PipBox::Map => "Latent space",
         PipBox::Formants => "Formants",
     }
 }

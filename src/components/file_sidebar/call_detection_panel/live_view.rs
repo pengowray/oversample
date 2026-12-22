@@ -47,9 +47,9 @@ pub(super) fn LiveView(
     /// (`MethodInfo::live_model`).
     method: Method,
     current_file: Memo<Option<u64>>,
-    /// The file has results for this method (for the Species map button).
+    /// The file has results for this method (for the Latent space button).
     has_results: Memo<bool>,
-    /// Opens the Species map dialog (drawn by the classifier section).
+    /// Opens the Latent space dialog (drawn by the classifier section).
     map_open: RwSignal<bool>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -313,7 +313,7 @@ pub(super) fn LiveView(
                 <div class="live-emb-maphost" node_ref=map_ref></div>
                 {move || (has_results.get() && crate::classifier::species_map::map_spec(method).is_some()).then(|| view! {
                     <div class="cd-map-btn-row">
-                        <button class="psd-btn" on:click=move |_| map_open.set(true)>"Species map"</button>
+                        <button class="psd-btn" on:click=move |_| map_open.set(true)>"Latent space"</button>
                     </div>
                 })}
             </Fold>

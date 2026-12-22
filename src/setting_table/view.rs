@@ -9,8 +9,8 @@ use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, CanvasTool, ChromaColormap, ChromaRange, ChromaSource, DisplayFilterMode, FftMode,
-    MainView, OverviewView, PlayheadPosition, ResonatorFftMode, ShieldStyle, SmearShown, SpectrogramDisplay,
-    WaveformView,
+    MainView, OverviewView, PlayheadPosition, ResonatorFftMode, ShieldStyle, SmearShown,
+    SpectrogramDisplay, WaveformView,
 };
 use crate::types::FlowColorScheme;
 use leptos::prelude::*;
@@ -317,7 +317,7 @@ pub(super) fn entries() -> Vec<Entry> {
         .stored(keys::PIP_SPECTRUM),
         Entry::new(
             "view.pip.map",
-            "Picture in picture: Bird sound map",
+            "Picture in picture: Latent space",
             Stage::Picture,
             plain!(viewmode.pip_map, false, true),
         )
