@@ -54,6 +54,8 @@ pub mod keys {
     pub const PIP_SPECTRUM: &str = "oversample_pip_spectrum";
     pub const PIP_MAP: &str = "oversample_pip_map";
     pub const PIP_FORMANTS: &str = "oversample_pip_formants";
+    /// "true" to draw the typical call on top of the pulse in the pulse box.
+    pub const PIP_CALL_ON_PULSE: &str = "oversample_pip_call_on_pulse";
     /// JSON map of a box's name to its place and size (`crate::pip::place`).
     pub const PIP_PLACES: &str = "oversample_pip_places";
     /// JSON map of mic device name -> auto-detected effective bit depth, so a

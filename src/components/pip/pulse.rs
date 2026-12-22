@@ -1,6 +1,6 @@
-//! The pulse box: the newest pulse of the sound, enlarged, and beside it the
-//! typical call of the species chosen in the Bat book, on the same ms and
-//! kHz scale.
+//! The pulse box: the newest pulse of the sound, enlarged, and beside it or
+//! on top of it the typical call of the species chosen in the Bat book, on
+//! the same ms and kHz scale.
 //!
 //! `dsp::pulse_find` finds the pulses in the stretch round the moment shown
 //! (`pip::focus`). The picture is computed from the samples, not taken from
@@ -17,12 +17,14 @@ use crate::components::species_panel::{
     draw_calls, drawn_form, khz_step, lower_first, scale_bar_ms, sized_context, sketch_colormap,
 };
 use crate::dsp::pulse_find::{
-    matched_window_s, measure, picture, Frame as PictureFrame, Measured, Pulse, PulseColumns,
+    matched_window_s, measure, picture, start_along, Frame as PictureFrame, Measured, Pulse,
+    PulseColumns,
 };
 use crate::format_time::format_time_display;
 use crate::format_units::{khz, khz_range};
 use crate::pip::focus::{band, view_scales, visible_range, Focus, SoundKey, Why};
 use crate::pip::Marked;
+use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -59,6 +61,13 @@ fn stretch_s(rate: u32) -> f64 {
     } else {
         LONGEST_S
     }
+}
+
+/// The band searched for pulses: a tenth wider at each end than `band`. The
+/// Bat book can set a band of a few kHz for a horseshoe bat, and of a call
+/// just outside it only the loudest part would be found and measured.
+fn with_margin((lo, hi): (f32, f32), rate: u32) -> (f32, f32) {
+    ((lo * 0.9).max(300.0), (hi * 1.1).min(rate as f32 / 2.0))
 }
 
 /// The pulse shown, with the samples round it.
@@ -126,7 +135,7 @@ impl Scales {
     }
 }
 
-/// The typical call drawn beside the pulse.
+/// The typical call drawn with the pulse.
 #[derive(Clone, PartialEq)]
 struct Typical {
     species: String,
@@ -140,6 +149,44 @@ impl Typical {
         let end = one.calls.last().map_or(0.0, |c| c.x + c.width);
         (end - call_sketch::STRIP_PAD).max(0.0) / 1000.0
     }
+
+    /// The first call's line: seconds from its start, and Hz.
+    fn line(&self) -> Vec<(f64, f64)> {
+        const POINTS: usize = 48;
+        let one = call_sketch::layout_one(self.form, 1000.0, 0.0);
+        let Some(call) = one.calls.first() else {
+            return Vec::new();
+        };
+        (0..=POINTS)
+            .map(|i| i as f64 / POINTS as f64)
+            .map(|t| (t * call.width / 1000.0, call.khz_at(t) * 1000.0))
+            .collect()
+    }
+}
+
+/// Where the typical call goes when it is drawn on top of the pulse `s`: its
+/// line, with times from the first of the shot's samples.
+fn line_on_pulse(s: &Shot, typical: &Typical, window_s: f64) -> Vec<(f64, f64)> {
+    let p = s.pulse;
+    let line = typical.line();
+    let (from, to) = (p.start_s - s.from_s, p.end_s - s.from_s);
+    let pad = (to - from) * 0.15;
+    // Small: it only says which way to move the line.
+    let frame = PictureFrame {
+        start_s: from - pad,
+        span_s: to - from + 2.0 * pad,
+        lo_hz: (f64::from(p.lo_hz) - 3000.0).max(0.0),
+        hi_hz: f64::from(p.hi_hz) + 3000.0,
+    };
+    let pic = picture(&s.samples, s.key.rate, frame, (96, 72), window_s);
+    let m = measure(
+        &pic,
+        frame,
+        (from - 0.001, to + 0.001),
+        (frame.lo_hz, frame.hi_hz),
+    );
+    let start = start_along(&pic, frame, &m, &line);
+    line.into_iter().map(|(t, hz)| (t + start, hz)).collect()
 }
 
 /// A finished picture, for the pointer's readout.
@@ -170,6 +217,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let frozen = RwSignal::new(false);
     // Whether the search has looked at the present sound at least once.
     let searched = RwSignal::new(false);
+    let on_top = state.viewmode.pip_call_on_pulse();
     let sound_on = Memo::new(move |_| state.playback.is_playing().get() || state.sound_in());
 
     let typical =
@@ -225,6 +273,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         let (w, h) = size.get();
         let current = shot.get();
         let typical = typical.get();
+        let on_top = on_top.get();
         let colormap = if state.viewmode.hfr_enabled().get() {
             state.spect.hfr_colormap_preference().get()
         } else {
@@ -248,13 +297,27 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         };
         let p = s.pulse;
         let pulse_s = (p.end_s - p.start_s).max(0.001);
-        let typical_s = typical.as_ref().map_or(0.0, Typical::length_s);
-        let pads = if typical.is_some() {
+        let window_s = matched_window_s(pulse_s, f64::from(p.hi_hz - p.lo_hz));
+        let beside = typical.as_ref().filter(|_| !on_top);
+        let line = typical
+            .as_ref()
+            .filter(|_| on_top)
+            .map(|t| line_on_pulse(&s, t, window_s));
+        let typical_s = beside.map_or(0.0, Typical::length_s);
+        let pads = if beside.is_some() {
             2.0 * call_sketch::STRIP_PAD
         } else {
             0.0
         };
-        let need_s = (pulse_s * 1.3 + typical_s) * plot_w / (plot_w - pads);
+        // What the pulse's part has to show: the pulse, and a line on it.
+        let (first_s, last_s) = line
+            .as_ref()
+            .and_then(|l| Some((l.first()?.0 + s.from_s, l.last()?.0 + s.from_s)))
+            .map_or((p.start_s, p.end_s), |(a, b)| {
+                (a.min(p.start_s), b.max(p.end_s))
+            });
+        let shown_s = (last_s - first_s).max(pulse_s);
+        let need_s = ((pulse_s * 1.3).max(shown_s * 1.1) + typical_s) * plot_w / (plot_w - pads);
         let (mut lo, mut hi) = (f64::from(p.lo_hz), f64::from(p.hi_hz));
         if let Some((a, b)) = typical.as_ref().and_then(|t| t.form.khz_extent()) {
             lo = lo.min(a * 1000.0);
@@ -270,7 +333,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         scales.set_value(Some(sc));
 
         let px_per_s = plot_w / sc.span_s;
-        let typical_w = if typical.is_some() {
+        let typical_w = if beside.is_some() {
             typical_s * px_per_s + pads
         } else {
             0.0
@@ -278,8 +341,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         let pulse_w = plot_w - typical_w;
         let part_s = pulse_w / px_per_s;
         // The pulse in the middle; of one longer than the picture, its end.
-        let left_s = if pulse_s <= part_s {
-            (p.start_s + p.end_s - part_s) / 2.0
+        let left_s = if shown_s <= part_s {
+            (first_s + last_s - part_s) / 2.0
         } else {
             p.end_s - part_s
         };
@@ -289,7 +352,6 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             lo_hz: sc.lo_hz,
             hi_hz: sc.hi_hz,
         };
-        let window_s = matched_window_s(pulse_s, f64::from(p.hi_hz - p.lo_hz));
         // Columns closer than an eighth of the window are all but equal: the
         // canvas fills in between, and playback keeps its frame rate.
         let apart = (part_s / (window_s / 8.0)).ceil();
@@ -314,7 +376,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         draw_pixels(&ctx, &pixels, dims, (AXIS_W, 0.0, pulse_w, plot_h));
 
         let y_of = move |khz: f64| (sc.hi_hz - khz * 1000.0) / (sc.hi_hz - sc.lo_hz) * plot_h;
-        let typical_x = typical.as_ref().map(|t| {
+        let typical_x = beside.map(|t| {
             let x = AXIS_W + pulse_w;
             let [r, g, b] = line_colours.apply(16);
             ctx.save();
@@ -333,6 +395,21 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         });
         // Over both parts, so the calls can be compared.
         draw_khz_axis(&ctx, sc, (plot_w, plot_h), y_of);
+        if let Some(line) = &line {
+            let points: Vec<_> = line
+                .iter()
+                .map(|&(t, hz)| {
+                    let x = AXIS_W + (t + s.from_s - left_s) * px_per_s;
+                    (x, y_of(hz / 1000.0))
+                })
+                .collect();
+            draw_line_on_pulse(
+                &ctx,
+                &points,
+                (AXIS_W, 0.0, plot_w, plot_h),
+                line_colours.apply(240),
+            );
+        }
         draw_time_scale(&ctx, sc.span_s, px_per_s, (w, h));
         measured.set(Some(m));
         drawn.set(Some(Drawn {
@@ -405,10 +482,16 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let typical_line = move || {
         measured.get()?;
         typical.get().map(|t| {
-            format!(
-                "Right: {}, typical {}",
-                t.species,
-                lower_first(t.form.name())
+            let place = if on_top.get() { "Line" } else { "Right" };
+            // On top there is room for one call of a sequence.
+            let first = if on_top.get() && t.form.is_sequence() {
+                ", first call"
+            } else {
+                ""
+            };
+            (
+                format!("{place}: {}", t.species),
+                format!(", typical {}{first}", lower_first(t.form.name())),
             )
         })
     };
@@ -433,7 +516,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
 
     let freeze_button = view! {
         <button
-            class="pip-freeze"
+            class="pip-toggle"
             class:on=move || frozen.get()
             aria-pressed=move || frozen.get().to_string()
             title=move || {
@@ -461,7 +544,31 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             </div>
             <div class="pip-text">
                 <div class="pip-facts">{move || readout().or_else(facts)}</div>
-                {move || typical_line().map(|t| view! { <div class="pip-typical">{t}</div> })}
+                <Show when=move || typical_line().is_some()>
+                    <div class="pip-typical">
+                        <span class="pip-typical-name">
+                            {move || typical_line().map(|t| t.0)}
+                            <span class="pip-typical-kind">{move || typical_line().map(|t| t.1)}</span>
+                        </span>
+                        <button
+                            class="pip-toggle"
+                            class:on=move || on_top.get()
+                            aria-pressed=move || on_top.get().to_string()
+                            title=move || {
+                                if on_top.get() {
+                                    "Draw the typical call beside the pulse"
+                                } else {
+                                    "Draw the typical call on top of the pulse"
+                                }
+                            }
+                            on:click=move |_| {
+                                let on = !on_top.get_untracked();
+                                on_top.set(on);
+                                settings::set_bool(keys::PIP_CALL_ON_PULSE, on);
+                            }
+                        >"Overlay"</button>
+                    </div>
+                </Show>
             </div>
         </PipFrame>
     }
@@ -508,7 +615,7 @@ impl Search {
             }
         }
         let rate = focus.key.rate;
-        let band = band(state, rate);
+        let band = with_margin(band(state, rate), rate);
         if !going && self.last == Some((focus.key, focus.at_s, band)) {
             return Found::NotYet;
         }
@@ -628,6 +735,36 @@ fn draw_pixels(
     if let Some(el) = made {
         let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&el, x, y, w, h);
     }
+}
+
+/// The typical call as a thin line with a dark edge, so it shows on the
+/// bright pulse and on the dark background. Thinner than the pulse, whose
+/// shape stays visible round it.
+fn draw_line_on_pulse(
+    ctx: &CanvasRenderingContext2d,
+    points: &[(f64, f64)],
+    (x, y, w, h): (f64, f64, f64, f64),
+    [r, g, b]: [u8; 3],
+) {
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.set_line_cap("round");
+    ctx.set_line_join("round");
+    ctx.begin_path();
+    for &(x, y) in points {
+        ctx.line_to(x, y);
+    }
+    for (width, colour) in [
+        (4.0, "rgba(0,0,0,0.75)".to_string()),
+        (1.75, format!("rgb({r},{g},{b})")),
+    ] {
+        ctx.set_line_width(width);
+        ctx.set_stroke_style_str(&colour);
+        ctx.stroke();
+    }
+    ctx.restore();
 }
 
 fn draw_khz_axis(
@@ -784,6 +921,13 @@ mod tests {
         assert!(s.hi_hz - s.lo_hz >= 20_000.0, "{s:?}");
         let s = Scales::fit(None, 0.05, (500.0, 600.0), 192_000.0);
         assert!(s.lo_hz >= 0.0 && s.hi_hz - s.lo_hz >= 2_000.0, "{s:?}");
+    }
+
+    #[test]
+    fn the_search_goes_a_tenth_past_the_band() {
+        let (lo, hi) = with_margin((78_000.0, 84_000.0), 384_000);
+        assert!((lo - 70_200.0).abs() < 1.0 && (hi - 92_400.0).abs() < 1.0);
+        assert_eq!(with_margin((300.0, 96_000.0), 192_000), (300.0, 96_000.0));
     }
 
     #[test]

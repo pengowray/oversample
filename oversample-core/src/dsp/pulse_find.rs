@@ -524,6 +524,53 @@ pub fn measure(pic: &Picture, frame: Frame, pulse: (f64, f64), hz: (f64, f64)) -
     }
 }
 
+/// Part of a curve's points that have to be on the pulse to make up for moving
+/// the curve as far from the middle as it can go.
+const OFF_CENTRE_COST: f64 = 0.2;
+
+/// When a curve starts that lies along the pulse as well as it can: the start
+/// at which the picture is brightest under the curve, within the pulse `m`.
+/// `curve` is a drawn call as seconds from its start and Hz. A start that
+/// moves the curve's middle away from the pulse's must gain by it
+/// ([`OFF_CENTRE_COST`]), so a call at other frequencies, or one that only
+/// crosses the pulse with its short tail, stays in the middle.
+/// Times from the same start as [`Frame::start_s`].
+pub fn start_along(pic: &Picture, frame: Frame, m: &Measured, curve: &[(f64, f64)]) -> f64 {
+    let length = curve.last().map_or(0.0, |c| c.0);
+    let centred = (m.start_s + m.end_s - length) / 2.0;
+    if pic.cols == 0 || pic.rows == 0 || curve.is_empty() {
+        return centred;
+    }
+    let col_s = frame.span_s / pic.cols as f64;
+    let row_hz = (frame.hi_hz - frame.lo_hz) / pic.rows as f64;
+    let floor = m.quiet_db.max(m.peak_db - RANGE_DB * 2.0);
+    let depth = (m.peak_db - floor).max(1.0);
+    let light = |t: f64, hz: f64| {
+        if t < m.start_s || t > m.end_s {
+            return 0.0;
+        }
+        let (x, y) = ((t - frame.start_s) / col_s, (frame.hi_hz - hz) / row_hz);
+        if x < 0.0 || y < 0.0 || x >= pic.cols as f64 || y >= pic.rows as f64 {
+            return 0.0;
+        }
+        let db = pic.db[y as usize * pic.cols + x as usize];
+        f64::from(((db - floor) / depth).clamp(0.0, 1.0))
+    };
+    let reach = (m.end_s - m.start_s + length) / 2.0;
+    let steps = (reach / col_s).ceil() as i64;
+    let mut best = (f64::MIN, centred);
+    for k in -steps..=steps {
+        let start = centred + k as f64 * col_s;
+        let sum: f64 = curve.iter().map(|&(t, hz)| light(start + t, hz)).sum();
+        let away = k.unsigned_abs() as f64 / steps.max(1) as f64;
+        let off = OFF_CENTRE_COST * curve.len() as f64 * away;
+        if sum - off > best.0 {
+            best = (sum - off, start);
+        }
+    }
+    best.1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,5 +700,82 @@ mod tests {
         assert!((m.end_s - 0.0133).abs() < 0.0007, "{m:?}");
         assert!((m.peak_hz - 60_000.0).abs() < 4_000.0, "{m:?}");
         assert!(m.quiet_db < m.peak_db - 30.0, "{m:?}");
+    }
+
+    /// A sweep from 80 to 40 kHz in 4 ms that starts at 10 ms, its picture
+    /// and what is measured in it.
+    fn sweep_picture() -> (Picture, Frame, Measured) {
+        let rate = 384_000;
+        let mut x = noise(0.001, at(rate, 0.03), 4);
+        let call = faded_chirp(rate as f32, 80_000.0, 40_000.0, 0.3, at(rate, 0.004));
+        add(&mut x, at(rate, 0.01), &call);
+        let frame = Frame {
+            start_s: 0.005,
+            span_s: 0.015,
+            lo_hz: 20_000.0,
+            hi_hz: 100_000.0,
+        };
+        let window_s = matched_window_s(0.004, 40_000.0);
+        let pic = picture(&x, rate, frame, (300, 160), window_s);
+        let m = measure(&pic, frame, (0.008, 0.016), (30_000.0, 90_000.0));
+        (pic, frame, m)
+    }
+
+    fn line(from_hz: f64, to_hz: f64, length_s: f64) -> Vec<(f64, f64)> {
+        (0..=32)
+            .map(|i| f64::from(i) / 32.0)
+            .map(|t| (t * length_s, from_hz + (to_hz - from_hz) * t))
+            .collect()
+    }
+
+    #[test]
+    fn a_curve_is_laid_along_the_pulse() {
+        let (pic, frame, m) = sweep_picture();
+        // The same sweep, then only its lower half, which starts 2 ms later.
+        let same = start_along(&pic, frame, &m, &line(80_000.0, 40_000.0, 0.004));
+        assert!((same - 0.010).abs() < 0.0003, "{same}");
+        let half = start_along(&pic, frame, &m, &line(60_000.0, 40_000.0, 0.002));
+        assert!((half - 0.012).abs() < 0.0003, "{half}");
+        // A slower sweep crosses it where both have the same frequency.
+        let slow = start_along(&pic, frame, &m, &line(65_000.0, 55_000.0, 0.008));
+        assert!((slow + 0.004 - 0.012).abs() < 0.0007, "{slow}");
+    }
+
+    #[test]
+    fn a_tail_that_crosses_the_pulse_does_not_move_the_curve() {
+        // A horseshoe bat's flat call at 60 kHz, and a drawn one at 64 kHz
+        // that ends with a drop to 54 kHz.
+        let rate = 384_000;
+        let mut x = noise(0.001, at(rate, 0.06), 4);
+        let call = faded_chirp(rate as f32, 60_000.0, 60_000.0, 0.3, at(rate, 0.03));
+        add(&mut x, at(rate, 0.015), &call);
+        let frame = Frame {
+            start_s: 0.0,
+            span_s: 0.06,
+            lo_hz: 45_000.0,
+            hi_hz: 75_000.0,
+        };
+        let pic = picture(&x, rate, frame, (300, 120), 0.003);
+        let m = measure(&pic, frame, (0.013, 0.047), (55_000.0, 65_000.0));
+        let mut drawn = line(64_000.0, 64_000.0, 0.027);
+        drawn.extend(
+            line(64_000.0, 54_000.0, 0.003)
+                .iter()
+                .step_by(8)
+                .map(|&(t, hz)| (0.027 + t, hz)),
+        );
+        let start = start_along(&pic, frame, &m, &drawn);
+        assert!((start - 0.015).abs() < 0.002, "{start}");
+    }
+
+    #[test]
+    fn a_curve_at_other_frequencies_is_centred() {
+        let (pic, frame, m) = sweep_picture();
+        let mid = (m.start_s + m.end_s) / 2.0;
+        for hz in [25_000.0, 150_000.0] {
+            let start = start_along(&pic, frame, &m, &line(hz, hz, 0.006));
+            assert!((start + 0.003 - mid).abs() < 0.0002, "{hz}: {start}");
+        }
+        assert!((start_along(&pic, frame, &m, &[]) - mid).abs() < 1e-9);
     }
 }

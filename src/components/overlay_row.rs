@@ -13,8 +13,9 @@
 use crate::components::icons::Icon;
 use crate::components::layer_panel::toggle_panel;
 use crate::components::popup::{Align, PopupPanel, Side};
-use crate::overlays::Overlay;
 use crate::off::{self, Off};
+use crate::overlays::Overlay;
+use crate::pip::PipBox;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel};
 use leptos::prelude::*;
@@ -167,13 +168,28 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
     })
 }
 
+/// The names of the rows in the Overlays menu that are switched on. Reactive.
+fn switched_on(state: AppState) -> Vec<&'static str> {
+    let overlays = Overlay::ALL
+        .into_iter()
+        .filter(|o| o.shown(state) && o.available(state))
+        .map(|o| o.name(state));
+    let boxes = PipBox::ALL
+        .into_iter()
+        .filter(|b| b.shown(state))
+        .map(crate::components::pip::name);
+    overlays.chain(boxes).collect()
+}
+
 /// The View bar's Overlays control: an icon button that opens a menu with a
-/// row for each overlay that has something to show for the open file.
+/// row for each overlay that has something to show for the open file. Lit
+/// while anything in the menu is on; its tooltip says what.
 #[component]
 pub fn OverlaysButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let anchor = NodeRef::<leptos::html::Div>::new();
     let off = move || off::no_recording(state);
+    let on = Memo::new(move |_| switched_on(state));
     let is_open =
         Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Overlays));
     view! {
@@ -181,11 +197,19 @@ pub fn OverlaysButton() -> impl IntoView {
             <button
                 class="layer-btn overlays-btn"
                 class:open=move || is_open.get()
+                class:active=move || off().is_none() && on.with(|n| !n.is_empty())
                 class:disabled=move || off().is_some()
                 aria-haspopup="true"
                 aria-expanded=move || is_open.get().to_string()
                 aria-label="Overlays"
-                title=move || off::title(state, "Show or hide overlays on the spectrogram", off())
+                title=move || {
+                    let mut title = "Show or hide overlays on the spectrogram".to_string();
+                    let off = off();
+                    on.with(|n| if off.is_none() && !n.is_empty() {
+                        title.push_str(&format!("\nOn: {}", n.join(", ")));
+                    });
+                    off::title(state, title, off)
+                }
                 aria-disabled=move || off::aria(off())
                 on:click=move |ev| {
                     if !off::refused(state, &ev, off) {

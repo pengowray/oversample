@@ -3243,6 +3243,9 @@ pub struct ViewModeState {
     pub pip_spectrum: bool,
     pub pip_map: bool,
     pub pip_formants: bool,
+    /// The pulse box draws the Bat book's typical call on top of the pulse,
+    /// not beside it.
+    pub pip_call_on_pulse: bool,
     /// Where each picture-in-picture box is and how large.
     pub pip_places: crate::pip::place::PipPlaces,
     /// Where the pulse shown in the pulse box is on the spectrogram.
@@ -4041,6 +4044,7 @@ impl AppState {
                 pip_spectrum: crate::settings::get_bool(crate::settings::keys::PIP_SPECTRUM, false),
                 pip_map: crate::settings::get_bool(crate::settings::keys::PIP_MAP, false),
                 pip_formants: crate::settings::get_bool(crate::settings::keys::PIP_FORMANTS, false),
+                pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
                 pip_places: crate::pip::place::PipPlaces::load(),
                 pip_pulse_mark: None,
                 overview_view: OverviewView::Waveform,

@@ -18,7 +18,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 /// The name in the menu and in the box's title bar.
-fn name(b: PipBox) -> &'static str {
+pub(crate) fn name(b: PipBox) -> &'static str {
     match b {
         PipBox::Pulse => "Pulse close-up",
         PipBox::Spectrum => "Power spectrum",
@@ -180,7 +180,10 @@ fn PipFrame(
     };
     let on_move = move |ev: web_sys::PointerEvent| {
         let Some(d) = drag.get_value() else { return };
-        let (dx, dy) = (f64::from(ev.client_x()) - d.x, f64::from(ev.client_y()) - d.y);
+        let (dx, dy) = (
+            f64::from(ev.client_x()) - d.x,
+            f64::from(ev.client_y()) - d.y,
+        );
         let area = area.get_untracked();
         let to = match d.corner {
             None => place
@@ -201,22 +204,23 @@ fn PipFrame(
     // a box against an edge can only grow away from it.
     let grip_left = Memo::new(move |_| place.get().x > 0.5);
     let grip_top = Memo::new(move |_| place.get().y > 0.5);
-    let corners = [(true, true), (false, true), (true, false), (false, false)].map(|(left, top)| {
-        let grip = move || left == grip_left.get() && top == grip_top.get();
-        view! {
-            <div
-                class="pip-corner"
-                class:left=left
-                class:top=top
-                class:grip=grip
-                title="Drag to resize"
-                on:pointerdown=move |ev| start(ev, Some(Corner { left, top }))
-                on:pointermove=on_move
-                on:pointerup=on_end
-                on:pointercancel=on_end
-            ></div>
-        }
-    });
+    let corners =
+        [(true, true), (false, true), (true, false), (false, false)].map(|(left, top)| {
+            let grip = move || left == grip_left.get() && top == grip_top.get();
+            view! {
+                <div
+                    class="pip-corner"
+                    class:left=left
+                    class:top=top
+                    class:grip=grip
+                    title="Drag to resize"
+                    on:pointerdown=move |ev| start(ev, Some(Corner { left, top }))
+                    on:pointermove=on_move
+                    on:pointerup=on_end
+                    on:pointercancel=on_end
+                ></div>
+            }
+        });
 
     view! {
         <section

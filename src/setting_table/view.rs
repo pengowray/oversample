@@ -330,6 +330,13 @@ pub(super) fn entries() -> Vec<Entry> {
         )
         .stored(keys::PIP_FORMANTS),
         Entry::new(
+            "view.pip.call_on_pulse",
+            "Pulse close-up: typical call on top of the pulse",
+            Stage::Picture,
+            plain!(viewmode.pip_call_on_pulse, false, true),
+        )
+        .stored(keys::PIP_CALL_ON_PULSE),
+        Entry::new(
             "view.wave.gain_db",
             "Waveform Gain",
             Stage::Picture,

@@ -210,6 +210,76 @@ test("in a timeline the pulse box has the timeline's times", async ({ page }) =>
   }
 });
 
+/** Opens the bursts as demo XC815138, a Greater Mouse-eared Bat. */
+async function openMyotis(page: Page) {
+  const meta = { id: "815138", en: "Greater Mouse-eared Bat", gen: "Myotis", sp: "myotis", cnt: "Netherlands" };
+  const files = { filename: "XC815138 demo.wav", metadata: "XC815138 demo.xc.json" };
+  const sounds = [{ en: meta.en, ...files, source: "xeno-canto", species: "Myotis myotis", xc_id: 815138 }];
+  await page.route(/archive\.oversample\.com|cdn\.jsdelivr\.net\/gh\/pengowray/, (route) => {
+    const url = route.request().url();
+    if (url.endsWith("/index.json")) return route.fulfill({ json: { version: 1, sounds } });
+    if (url.endsWith(".xc.json")) return route.fulfill({ json: meta });
+    if (url.endsWith(".wav")) return route.fulfill({ contentType: "audio/wav", body: bursts(6) });
+    return route.fulfill({ status: 404, body: "" });
+  });
+  await page.goto("/#XC815138");
+  await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toBeVisible({ timeout: 30_000 });
+}
+
+test("the typical call is drawn beside the pulse, or on top of it with Overlay", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await openMyotis(page);
+  await toggle(page, "pulse");
+  await pointAt(page, 0.755, 6);
+  const pulse = box(page, "pulse");
+  await expect(facts(page, "pulse")).toContainText("long");
+  // Nothing to overlay without the Bat book.
+  const overlay = pulse.getByRole("button", { name: "Overlay" });
+  await expect(overlay).toHaveCount(0);
+
+  await page.locator(".bat-book-switch .switch-btn-top").click();
+  await pointAt(page, 0.755, 6);
+  await expect(pulse.locator(".pip-typical-name")).toHaveText(/^Right: Greater .*, typical search calls$/);
+  await expect(overlay).toHaveAttribute("aria-pressed", "false");
+  // At the picture's right end: the typical call has no place in time there.
+  const atRightEnd = async () => {
+    const r = (await pulse.locator("canvas").boundingBox())!;
+    await page.mouse.move(r.x + r.width - 8, r.y + 30);
+    return facts(page, "pulse").innerText();
+  };
+  expect(await atRightEnd()).toMatch(/^Pointer: [\d.]+\s*kHz$/);
+
+  await overlay.click();
+  await expect(pulse.locator(".pip-typical-name")).toHaveText(/^Line: Greater .*, typical search calls$/);
+  await expect(overlay).toHaveAttribute("aria-pressed", "true");
+  expect(await atRightEnd()).toMatch(/^Pointer: [\d.]+\s*ms, [\d.]+\s*kHz$/);
+
+  // Kept.
+  await page.reload();
+  await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toBeVisible({ timeout: 30_000 });
+  if (!(await page.locator(".species-lane").first().isVisible())) {
+    await page.locator(".bat-book-switch .switch-btn-top").click();
+  }
+  await pointAt(page, 0.755, 6);
+  await expect(overlay).toHaveAttribute("aria-pressed", "true");
+  expect(errors).toEqual([]);
+});
+
+test("the Overlays button is lit while something in its menu is on", async ({ page }) => {
+  await open(page);
+  const button = page.locator(".overlays-btn");
+  await expect(button).not.toHaveClass(/active/);
+  await expect(button).toHaveAttribute("title", "Show or hide overlays on the spectrogram");
+  await toggle(page, "pulse", "spectrum");
+  await expect(button).toHaveClass(/active/);
+  await expect(button).toHaveAttribute("title", /\nOn: Pulse close-up, Power spectrum$/);
+  for (const name of ["Pulse close-up", "Power spectrum"]) {
+    await page.getByRole("button", { name: `Close ${name}` }).click();
+  }
+  await expect(button).not.toHaveClass(/active/);
+});
+
 test("a box moves and resizes without touching the spectrogram", async ({ page }) => {
   await open(page);
   await toggle(page, "pulse");

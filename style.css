@@ -14793,8 +14793,9 @@ body.hfr-nudge-on .hfr-switch {
 .pip-box.grip-left:not(.grip-top) .pip-text {
     padding-left: 9px;
 }
-/* The app's grey box button; green while on, like a switch. */
-.pip-freeze {
+/* Freeze and Overlay. The app's grey box button; green while on, like a
+   switch. */
+.pip-toggle {
     flex: none;
     height: 20px;
     padding: 0 7px;
@@ -14805,11 +14806,11 @@ body.hfr-nudge-on .hfr-switch {
     font: inherit;
     cursor: pointer;
 }
-.pip-freeze:hover {
+.pip-toggle:hover {
     background: #252525;
     color: #fff;
 }
-.pip-freeze.on {
+.pip-toggle.on {
     background: #3a8;
     border-color: #3a8;
     color: #04130d;
@@ -14868,7 +14869,20 @@ body.hfr-nudge-on .hfr-switch {
     color: #ccc;
 }
 .pip-typical {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 1px;
     color: #999;
+}
+.pip-typical-name {
+    min-width: 0;
+}
+@container (max-width: 235px) {
+    .pip-typical-kind {
+        display: none;
+    }
 }
 /* Corners to resize by. The one facing the middle of the view has a grip. */
 .pip-corner {
@@ -14921,7 +14935,7 @@ body.hfr-nudge-on .hfr-switch {
     .pip-head {
         height: 34px;
     }
-    .pip-freeze {
+    .pip-toggle {
         height: 30px;
         padding: 0 10px;
     }

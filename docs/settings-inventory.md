@@ -11,9 +11,9 @@ Sequential (takes in a sequence) and DenoisedPair (a recording and its denoised 
 
 ## 1. Summary
 
-Rows in section 2: View 65, Overlays 19, Hear: mode and values 19, band and filters 12, gain 7,
-noise 8, channels 2, Play range and transport 7, Export 12, Per-file corrections 6; 157 in all, 3
-of them not settings. Kept today: 25 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
+Rows in section 2: View 66, Overlays 19, Hear: mode and values 19, band and filters 12, gain 7,
+noise 8, channels 2, Play range and transport 7, Export 12, Per-file corrections 6; 158 in all, 3
+of them not settings. Kept today: 26 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
 per file, 100 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
 Findings:
 - The mode and HFR are one choice held in two fields, and setting one sets the other (4.1).
@@ -79,6 +79,7 @@ Findings:
 | "Power spectrum" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_spectrum` `src/state.rs` | bool | false | LS `oversample_pip_spectrum` | none yet | Level at each frequency for 50 ms of sound, and the peaks of the last 2 s. |
 | "Formants" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_formants` `src/state.rs` | bool | false | LS `oversample_pip_formants` | none yet | F1 against F2 of the voice at the play position. Uses the Voice tab's "Formants up to". |
 | "Species map" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_map` `src/state.rs` | bool | false | LS `oversample_pip_map` | none yet | Where BirdNET places the last 3 s of sound. BirdNET runs while it is on. |
+| "Overlay" in the Pulse close-up box (`src/components/pip/pulse.rs`) | `viewmode.pip_call_on_pulse` `src/state.rs` | bool | false | LS `oversample_pip_call_on_pulse` | none yet | Draws the Bat book's typical call on top of the pulse. Off: beside it. Shown only while the Bat book has a call for the species. |
 | "Gain" under "Waveform Gain" (`src/components/view_button.rs:794`) | `gain.wave_view_db` `src/state.rs:2651` | f64 dB, −12 to 60, step 1 | 0 | memory (app-wide) | `show.wave.gain_db: auto` | Also sets `wave_view_auto` false. |
 | "Auto" beside it (`src/components/view_button.rs:813`) | `gain.wave_view_auto` `src/state.rs:2652` | bool | false | memory (app-wide) | `show.wave.gain_db: auto` | Turning it off copies the computed auto gain into `wave_view_db`. While on, the value depends on `gain.peak_source`. |
 
