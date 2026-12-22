@@ -21,7 +21,7 @@ use crate::dsp::pulse_find::{
 };
 use crate::format_time::format_time_display;
 use crate::format_units::{khz, khz_range};
-use crate::pip::focus::{band, visible_range, Focus, SoundKey, Why};
+use crate::pip::focus::{band, view_scales, visible_range, Focus, SoundKey, Why};
 use crate::pip::Marked;
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -183,6 +183,10 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 return;
             }
             let Some(focus) = Focus::now(state) else {
+                // Between two clips of a timeline, or nothing open.
+                if searched.try_get_untracked() == Some(false) {
+                    searched.set(true);
+                }
                 return;
             };
             let old = shot.try_get_untracked().flatten();
@@ -694,14 +698,7 @@ pub fn PulseMark() -> impl IntoView {
         let (x0, x1) = (x(m.from_s) - 3.0, x(m.to_s) + 3.0);
         let grow = (8.0 - (x1 - x0)).max(0.0) / 2.0;
         let (x0, x1) = (x0 - grow, x1 + grow);
-        let top_hz = state.library.files().with(|files| {
-            state
-                .library
-                .current_index()
-                .get()
-                .and_then(|i| files.get(i))
-                .map(|f| f.spectrogram.max_freq)
-        })?;
+        let (_, top_hz) = view_scales(state)?;
         let lo = state.view.min_display_freq().get().unwrap_or(0.0);
         let hi = state.view.max_display_freq().get().unwrap_or(top_hz);
         let y = |hz: f64| ((hi - hz) / (hi - lo)).clamp(0.0, 1.0) * 100.0;

@@ -156,9 +156,10 @@ fn length_s(state: AppState) -> Option<f64> {
         .with_untracked(|files| files.get(index).map(|f| f.audio.duration_secs))
 }
 
-/// The times at the main view's left and right edge.
-pub fn visible_range(state: AppState) -> Option<(f64, f64)> {
-    let time_res = state.library.files().with_untracked(|files| {
+/// Seconds per column and the highest frequency of the main view's axes: the
+/// open file's, or of a timeline's clip with the highest sample rate.
+pub fn view_scales(state: AppState) -> Option<(f64, f64)> {
+    state.library.files().with_untracked(|files| {
         let index = state
             .timeline
             .active()
@@ -167,8 +168,15 @@ pub fn visible_range(state: AppState) -> Option<(f64, f64)> {
                     .and_then(|tl| tl.primary_segment().map(|s| s.file_index))
             })
             .or(state.library.current_index().get_untracked())?;
-        files.get(index).map(|f| f.spectrogram.time_resolution)
-    })?;
+        files
+            .get(index)
+            .map(|f| (f.spectrogram.time_resolution, f.spectrogram.max_freq))
+    })
+}
+
+/// The times at the main view's left and right edge.
+pub fn visible_range(state: AppState) -> Option<(f64, f64)> {
+    let (time_res, _) = view_scales(state)?;
     let from = state.view.scroll_offset().get_untracked();
     let shown = crate::viewport::visible_time(
         state.viewmode.spectrogram_canvas_width().get_untracked(),

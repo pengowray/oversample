@@ -1,4 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { LEFT, RIGHT, storeModels, wav as toneWav } from "./fake_classifier";
 
@@ -50,14 +52,14 @@ const noise = (() => {
   };
 })();
 
-/** A 10 ms burst at 0.25 s, 0.75 s, ...: 30 kHz and 50 kHz in turn. */
-const bursts = (seconds: number) =>
+/** A 10 ms burst at 0.25 s, 0.75 s, ...: `low` and `high` Hz in turn. */
+const bursts = (seconds: number, low = 30_000, high = 50_000) =>
   wav(seconds, RATE, (t) => {
     const k = Math.floor(t / 0.5);
     const at = (t % 0.5) - 0.25;
     if (at < 0 || at >= 0.01) return noise();
     const edge = Math.min(1, at / 0.001, (0.01 - at) / 0.001);
-    return noise() + 0.6 * edge * Math.sin(2 * Math.PI * (k % 2 ? 50_000 : 30_000) * t);
+    return noise() + 0.6 * edge * Math.sin(2 * Math.PI * (k % 2 ? high : low) * t);
   });
 
 type Snap = { currentFile: string | null; playheadTime: number; isPlaying: boolean };
@@ -161,6 +163,48 @@ test("the pulse box follows playback, and Freeze keeps one pulse", async ({ page
   await expect.poll(time).not.toBe(kept);
   // Not a pulse the play position has yet to reach.
   expect(parseFloat(await time())).toBeLessThanOrEqual((await snap(page)).playheadTime + 0.05);
+});
+
+test("in a timeline the pulse box has the timeline's times", async ({ page }) => {
+  // Two recordings of 2 s that started 3 s apart: the app takes the times
+  // from the files' modified times.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-pip-"));
+  const files = [bursts(2), bursts(2, 40_000, 70_000)].map((b, i) => {
+    const file = path.join(dir, `26040${i + 1}_clip.wav`);
+    fs.writeFileSync(file, b);
+    const end = Date.UTC(2026, 3, 1, 20) / 1000 + i * 3 + 2;
+    fs.utimesSync(file, end, end);
+    return file;
+  });
+  await page.goto("/");
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(files);
+  await expect(page.locator(".file-item:not(.loading)")).toHaveCount(2, { timeout: 30_000 });
+  await page.getByRole("button", { name: /^Project/ }).first().click();
+  await page.getByRole("button", { name: "Create project" }).click();
+  const item = (name: string) => page.locator(".project-file-item", { hasText: name });
+  await item("260401_clip.wav").click();
+  await item("260402_clip.wav").click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: "Create Timeline" }).click();
+  await expect(spec(page)).toBeVisible();
+  await toggle(page, "pulse");
+  // The middle of the view is between the recordings.
+  await expect(box(page, "pulse").locator(".pip-empty")).toHaveText("No pulse found. Point at a pulse in the spectrogram.");
+
+  for (const [t, khz] of [
+    [0.755, /loudest at (49\.9|50)/],
+    [3.255, /loudest at (39\.9|40)/],
+  ] as const) {
+    // The timeline, 5 s long, fills the view.
+    const canvas = (await spec(page).boundingBox())!;
+    const x = canvas.x + (t / 5) * canvas.width;
+    await page.mouse.move(x - 2, canvas.y + canvas.height * 0.6);
+    await page.mouse.move(x, canvas.y + canvas.height * 0.6);
+    await expect(facts(page, "pulse")).toContainText(khz);
+    await expect(box(page, "pulse").locator(".pip-detail")).toHaveText(`${(t - 0.005).toFixed(2)}s`);
+    // The outline is round the pointer.
+    const mark = (await page.locator(".pip-pulse-mark").boundingBox())!;
+    expect(Math.abs(mark.x + mark.width / 2 - x)).toBeLessThan(6);
+  }
 });
 
 test("a box moves and resizes without touching the spectrogram", async ({ page }) => {
