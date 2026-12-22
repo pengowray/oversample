@@ -302,6 +302,34 @@ pub(super) fn entries() -> Vec<Entry> {
         .stored(keys::WAVE_BELOW_PCT)
         .unit(Unit::Screen),
         Entry::new(
+            "view.pip.pulse",
+            "Picture in picture: Pulse close-up",
+            Stage::Picture,
+            plain!(viewmode.pip_pulse, false, true),
+        )
+        .stored(keys::PIP_PULSE),
+        Entry::new(
+            "view.pip.spectrum",
+            "Picture in picture: Power spectrum",
+            Stage::Picture,
+            plain!(viewmode.pip_spectrum, false, true),
+        )
+        .stored(keys::PIP_SPECTRUM),
+        Entry::new(
+            "view.pip.map",
+            "Picture in picture: Species map",
+            Stage::Picture,
+            plain!(viewmode.pip_map, false, true),
+        )
+        .stored(keys::PIP_MAP),
+        Entry::new(
+            "view.pip.formants",
+            "Picture in picture: Formants",
+            Stage::Picture,
+            plain!(viewmode.pip_formants, false, true),
+        )
+        .stored(keys::PIP_FORMANTS),
+        Entry::new(
             "view.wave.gain_db",
             "Waveform Gain",
             Stage::Picture,

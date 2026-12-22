@@ -2184,6 +2184,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::components::species_panel::SpeciesFloat model=sketch/>
             <crate::components::timeline_rows::TimelineRowLabels/>
             <crate::components::zoom_corner::FullRangeButton/>
+            <crate::components::pip::PulseMark/>
             <Playhead/>
             </div>
             </div>

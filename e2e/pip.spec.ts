@@ -1,0 +1,318 @@
+import { test, expect, type Page } from "@playwright/test";
+import path from "path";
+import { LEFT, RIGHT, storeModels, wav as toneWav } from "./fake_classifier";
+
+/**
+ * The picture-in-picture boxes over the main view (src/components/pip/):
+ * their switches in the Overlays menu, moving, resizing and closing them,
+ * and what the pulse, power spectrum and formants boxes measure.
+ */
+
+// Fake audio capture, for the test that listens.
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      `--use-file-for-fake-audio-capture=${path.resolve(process.cwd(), "e2e", "fixtures", "fake-audio.wav")}`,
+    ],
+  },
+});
+
+const RATE = 192_000;
+
+/** 16-bit mono: the samples of `at(seconds)`, -1 to 1. */
+function wav(seconds: number, rate: number, at: (t: number, i: number) => number): Buffer {
+  const n = Math.round(rate * seconds);
+  const h = Buffer.alloc(44 + n * 2);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + n * 2, 4);
+  h.write("WAVEfmt ", 8);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) h.writeInt16LE(Math.round(at(i / rate, i) * 32767), 44 + i * 2);
+  return h;
+}
+
+/** Quiet white noise, the same on every run. */
+const noise = (() => {
+  let s = 1;
+  return () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return 0.002 * (s / 1073741824 - 1);
+  };
+})();
+
+/** A 10 ms burst at 0.25 s, 0.75 s, ...: 30 kHz and 50 kHz in turn. */
+const bursts = (seconds: number) =>
+  wav(seconds, RATE, (t) => {
+    const k = Math.floor(t / 0.5);
+    const at = (t % 0.5) - 0.25;
+    if (at < 0 || at >= 0.01) return noise();
+    const edge = Math.min(1, at / 0.001, (0.01 - at) / 0.001);
+    return noise() + 0.6 * edge * Math.sin(2 * Math.PI * (k % 2 ? 50_000 : 30_000) * t);
+  });
+
+type Snap = { currentFile: string | null; playheadTime: number; isPlaying: boolean };
+const snap = (page: Page): Promise<Snap> =>
+  page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
+
+const spec = (page: Page) => page.locator(".main-view .chart-stage > canvas").first();
+const box = (page: Page, key: string) => page.locator(`.pip-box[data-pip="${key}"]`);
+const row = (page: Page, key: string) => page.locator(`[data-pip-row="${key}"] [role="switch"]`);
+const facts = (page: Page, key: string) => box(page, key).locator(".pip-facts");
+
+async function open(page: Page, name = "bursts.wav", buffer = bursts(6)): Promise<string[]> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto("/");
+  await load(page, name, buffer);
+  return errors;
+}
+
+async function load(page: Page, name = "bursts.wav", buffer = bursts(6)) {
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name, mimeType: "audio/wav", buffer });
+  await expect.poll(async () => (await snap(page)).currentFile).toBe(name);
+  await expect(spec(page)).toBeVisible({ timeout: 30_000 });
+}
+
+/** Presses the boxes' switches in the Overlays menu. */
+async function toggle(page: Page, ...keys: string[]) {
+  await page.locator(".overlays-btn").click();
+  for (const key of keys) await row(page, key).click();
+  await page.keyboard.press("Escape");
+}
+
+/** Puts the pointer on the spectrogram at `t` seconds of a file `seconds` long. */
+async function pointAt(page: Page, t: number, seconds: number) {
+  const r = (await spec(page).boundingBox())!;
+  const x = await page.evaluate(
+    ({ t, w }) => {
+      const s = (window as any).__oversample_test();
+      return ((t - s.scrollOffset) * s.zoom) / s.timeRes < w ? ((t - s.scrollOffset) * s.zoom) / s.timeRes : -1;
+    },
+    { t, w: r.width },
+  );
+  expect(x, `${t} s of ${seconds} s is in view`).toBeGreaterThanOrEqual(0);
+  // Between the boxes at the top and the ones at the bottom.
+  await page.mouse.move(r.x + x - 2, r.y + r.height * 0.5);
+  await page.mouse.move(r.x + x, r.y + r.height * 0.5);
+}
+
+test("a box opens from the Overlays menu, closes with its button and is kept", async ({ page }) => {
+  const errors = await open(page);
+  await expect(box(page, "pulse")).toHaveCount(0);
+  await toggle(page, "pulse", "spectrum");
+  await expect(box(page, "pulse")).toBeVisible();
+  await expect(box(page, "spectrum")).toBeVisible();
+
+  await box(page, "pulse").getByRole("button", { name: "Close Pulse close-up" }).click();
+  await expect(box(page, "pulse")).toHaveCount(0);
+  await page.locator(".overlays-btn").click();
+  await expect(row(page, "pulse")).toHaveAttribute("aria-checked", "false");
+  await expect(row(page, "spectrum")).toHaveAttribute("aria-checked", "true");
+
+  await page.reload();
+  await load(page);
+  await expect(box(page, "spectrum")).toBeVisible();
+  await expect(box(page, "pulse")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the pulse box shows the pulse at the pointer and marks it", async ({ page }) => {
+  const errors = await open(page);
+  await toggle(page, "pulse");
+  await pointAt(page, 1.25, 6);
+  await expect(facts(page, "pulse")).toContainText(/loudest at (29\.9|30)/);
+  await expect(facts(page, "pulse")).toContainText(/(9|10|11)(\.\d)?\sms long/);
+  await expect(page.locator(".pip-pulse-mark")).toBeVisible();
+  await pointAt(page, 0.8, 6);
+  await expect(facts(page, "pulse")).toContainText(/loudest at (49\.9|50)/);
+  // The pointer gone, the pulse stays.
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(600);
+  await expect(facts(page, "pulse")).toContainText(/loudest at (49\.9|50)/);
+  expect(errors).toEqual([]);
+});
+
+test("the pulse box follows playback, and Freeze keeps one pulse", async ({ page }) => {
+  await open(page);
+  await toggle(page, "pulse");
+  await page.mouse.move(2, 2);
+  await page.keyboard.press("Space");
+  const time = () => box(page, "pulse").locator(".pip-detail").innerText();
+  await expect.poll(time).toBe("0.75s");
+  await box(page, "pulse").getByRole("button", { name: "Freeze" }).click();
+  const kept = await time();
+  await page.waitForTimeout(1200);
+  expect(await time()).toBe(kept);
+  await box(page, "pulse").getByRole("button", { name: "Freeze" }).click();
+  await expect.poll(time).not.toBe(kept);
+  // Not a pulse the play position has yet to reach.
+  expect(parseFloat(await time())).toBeLessThanOrEqual((await snap(page)).playheadTime + 0.05);
+});
+
+test("a box moves and resizes without touching the spectrogram", async ({ page }) => {
+  await open(page);
+  await toggle(page, "pulse");
+  const before = (await box(page, "pulse").boundingBox())!;
+  await page.mouse.move(before.x + 40, before.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(before.x - 160, before.y + 112, { steps: 5 });
+  await page.mouse.up();
+  const moved = (await box(page, "pulse").boundingBox())!;
+  expect(moved.x).toBeCloseTo(before.x - 200, 0);
+  expect(moved.y).toBeCloseTo(before.y + 100, 0);
+
+  // The bottom left corner: the top right one stays.
+  await page.mouse.move(moved.x + 2, moved.y + moved.height - 2);
+  await page.mouse.down();
+  await page.mouse.move(moved.x - 58, moved.y + moved.height + 38, { steps: 5 });
+  await page.mouse.up();
+  const sized = (await box(page, "pulse").boundingBox())!;
+  expect(sized.width).toBeCloseTo(moved.width + 60, 0);
+  expect(sized.height).toBeCloseTo(moved.height + 40, 0);
+  expect(sized.x + sized.width).toBeCloseTo(moved.x + moved.width, 0);
+  expect(sized.y).toBeCloseTo(moved.y, 0);
+
+  const selection = await page.evaluate(() => (window as any).__oversample_test().selection ?? null);
+  expect(selection).toBeNull();
+  await page.reload();
+  await load(page);
+  const again = (await box(page, "pulse").boundingBox())!;
+  expect(again.width).toBeCloseTo(sized.width, 0);
+});
+
+test("the power spectrum box gives the loudest frequency at the pointer", async ({ page }) => {
+  const errors = await open(page);
+  await toggle(page, "spectrum");
+  await pointAt(page, 1.255, 6);
+  await expect(facts(page, "spectrum")).toContainText(/Loudest at (29\.9|30)/);
+  await expect(box(page, "spectrum").locator(".pip-chart canvas")).toBeVisible();
+  // With HFR on, the loudest frequency of its band: 16 kHz up to 96 kHz here.
+  await pointAt(page, 1, 6);
+  await expect(facts(page, "spectrum")).toContainText("Loudest at");
+  await page.locator(".hfr-switch .switch-btn-top").click();
+  await pointAt(page, 0.755, 6);
+  await expect(facts(page, "spectrum")).toContainText(/Loudest in the HFR band: (49\.9|50)/);
+  expect(errors).toEqual([]);
+});
+
+test("the formants box measures a vowel, and says when there is no voice", async ({ page }) => {
+  // A buzz of 120 Hz through resonances at 700, 1200 and 2600 Hz for the
+  // first 1.5 s, then noise.
+  const rate = 48_000;
+  const y = [0, 0, 0].map(() => [0, 0]);
+  const poles = [
+    [700, 80],
+    [1200, 90],
+    [2600, 120],
+  ].map(([f, b]) => {
+    const r = Math.exp((-Math.PI * b) / rate);
+    return [2 * r * Math.cos((2 * Math.PI * f) / rate), -r * r, 1 - r];
+  });
+  const vowel = wav(3, rate, (t, i) => {
+    let v = t < 1.5 && i % 400 === 0 ? 1 : 0;
+    poles.forEach(([a, b, g], k) => {
+      v = g * v * 4 + a * y[k][0] + b * y[k][1];
+      y[k] = [v, y[k][0]];
+    });
+    return Math.max(-0.9, Math.min(0.9, v * 0.8)) + noise();
+  });
+  const errors = await open(page, "vowel.wav", vowel);
+  await toggle(page, "formants");
+  await pointAt(page, 1, 3);
+  await expect(facts(page, "formants")).toContainText(/F1 (6[5-9]\d|7[0-4]\d)/);
+  await expect(facts(page, "formants")).toContainText(/F2 1[12]\d\d/);
+  await pointAt(page, 2.6, 3);
+  await expect(facts(page, "formants")).toHaveText("No voice detected");
+
+  // The same while playing, where only the new sound is measured each time.
+  await page.mouse.move(2, 2);
+  await page.keyboard.press("Space");
+  const time = async () => parseFloat(await box(page, "formants").locator(".pip-detail").innerText());
+  await expect.poll(time, { intervals: [50] }).toBeGreaterThan(0.7);
+  await expect(facts(page, "formants")).toContainText(/F1 (6[5-9]\d|7[0-4]\d)/);
+  await expect(facts(page, "formants")).toHaveText("No voice detected");
+  expect(errors).toEqual([]);
+});
+
+test("the species map box offers the model, then shows the best match while playing", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const map = box(page, "map");
+  const tones = toneWav([LEFT], 0x4);
+
+  // Without the model: what it is and a button. Nothing is downloaded.
+  const classes = 6522;
+  await storeModels(page, { analyse: false, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes }, []);
+  await load(page, "tones.wav", tones);
+  await toggle(page, "map");
+  await expect(map.getByRole("button", { name: "Download BirdNET (67 MB)" })).toBeVisible();
+
+  // With stand-in files the size of the real ones, and a stand-in worker.
+  const names = Array.from({ length: classes }, (_, i) => `Genus species${i}_Species ${i}`).join("\n");
+  await storeModels(page, { analyse: false, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes, embedding: 1024 }, [
+    { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+    { name: "birdnet-v2.4-labels.txt", bytes: 259_894, text: names },
+  ]);
+  await page.goto("/");
+  await load(page, "tones.wav", tones);
+  await expect(map).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(facts(page, "map")).toHaveText(/^Best match: Species 0, 0\.90$/, { timeout: 20_000 });
+  await expect(map.locator("canvas").first()).toBeVisible();
+  await expect(map.locator(".pip-empty")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/pip-map.png" });
+
+  // Closing the box stops the model's readings.
+  await map.getByRole("button", { name: "Close Species map" }).click();
+  await expect(map).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("clean view hides the boxes, and menus open over them", async ({ page }) => {
+  await open(page);
+  await toggle(page, "map", "formants", "pulse");
+  await page.mouse.move(2, 2);
+  await page.keyboard.down("Backquote");
+  await expect(box(page, "pulse")).toBeHidden();
+  await page.keyboard.up("Backquote");
+  await expect(box(page, "pulse")).toBeVisible();
+
+  await page.locator(".view-radio-group button").first().click();
+  const panel = page.locator(".layer-panel").first();
+  await expect(panel).toBeVisible();
+  const covered = await page.evaluate(() => {
+    const p = document.querySelector(".layer-panel")!.getBoundingClientRect();
+    const b = document.querySelector('.pip-box[data-pip="map"]')!.getBoundingClientRect();
+    const x = (Math.max(p.left, b.left) + Math.min(p.right, b.right)) / 2;
+    const y = (Math.max(p.top, b.top) + Math.min(p.bottom, b.bottom)) / 2;
+    const meet = Math.min(p.right, b.right) > Math.max(p.left, b.left) && Math.min(p.bottom, b.bottom) > Math.max(p.top, b.top);
+    return { meet, inPanel: !!document.elementFromPoint(x, y)?.closest(".layer-panel") };
+  });
+  expect(covered).toEqual({ meet: true, inPanel: true });
+});
+
+test("the boxes follow the microphone", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await expect(page.locator(".overlays-btn")).not.toHaveClass(/disabled/, { timeout: 20_000 });
+  await toggle(page, "spectrum", "pulse");
+  await expect(facts(page, "spectrum")).toContainText("Loudest at");
+  const time = () => box(page, "spectrum").locator(".pip-detail").innerText();
+  const first = await time();
+  await expect.poll(time).not.toBe(first);
+});

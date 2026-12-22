@@ -100,7 +100,7 @@ async function openTab(page: Page, name: string) {
 }
 
 const menuButton = (page: Page) => page.locator(".overlays-btn");
-const menu = (page: Page) => page.locator(".layer-panel .overlay-list");
+const menu = (page: Page) => page.locator(".layer-panel .overlay-list").first();
 const row = (scope: Locator | Page, overlay: string) => scope.locator(`.overlay-row[data-overlay="${overlay}"]`);
 const rowSwitch = (scope: Locator | Page, overlay: string) => row(scope, overlay).locator(".overlay-row-switch");
 

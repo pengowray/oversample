@@ -49,6 +49,13 @@ pub mod keys {
     pub const WAVE_BELOW: &str = "oversample_wave_below";
     /// Height of the waveform under the spectrogram, in percent of the view's.
     pub const WAVE_BELOW_PCT: &str = "oversample_wave_below_pct";
+    /// "true" while each picture-in-picture box is switched on (`crate::pip`).
+    pub const PIP_PULSE: &str = "oversample_pip_pulse";
+    pub const PIP_SPECTRUM: &str = "oversample_pip_spectrum";
+    pub const PIP_MAP: &str = "oversample_pip_map";
+    pub const PIP_FORMANTS: &str = "oversample_pip_formants";
+    /// JSON map of a box's name to its place and size (`crate::pip::place`).
+    pub const PIP_PLACES: &str = "oversample_pip_places";
     /// JSON map of mic device name -> auto-detected effective bit depth, so a
     /// device seen in a prior session is known ahead of time.
     pub const MIC_BIT_DEPTHS: &str = "oversample_mic_bit_depths";

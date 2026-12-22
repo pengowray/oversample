@@ -179,7 +179,7 @@ test("the rows above the spectrogram follow the Call detection results switch, a
   await expect(page.locator(".cd-recording")).toHaveCount(0);
   await expect(page.locator(".cd-action-row")).toHaveCount(0);
   await page.locator(".overlays-btn").click();
-  await expect(page.locator(".layer-panel .overlay-list")).toBeVisible();
+  await expect(page.locator(".layer-panel .overlay-list").first()).toBeVisible();
   await expect(page.locator('.layer-panel .overlay-row[data-overlay="Detections"]')).toHaveCount(0);
   await page.keyboard.press("Escape");
   // The results are held: they are back with the method.

@@ -411,6 +411,9 @@ thread_local! {
     static NEXT_REQ: Cell<u32> = const { Cell::new(1) };
     /// The chart element, while the view is shown.
     static CHART: RefCell<Option<web_sys::HtmlElement>> = const { RefCell::new(None) };
+    /// The species map box over the main view (`components::pip::map`): the
+    /// chart's map without the component maps.
+    static MAP_BOX_EL: RefCell<Option<web_sys::HtmlElement>> = const { RefCell::new(None) };
     static LABELS: RefCell<Option<Arc<Vec<SpeciesLabel>>>> = const { RefCell::new(None) };
     static MAP: RefCell<Option<Arc<Vec<Option<(f32, f32)>>>>> = const { RefCell::new(None) };
     /// Principal components of the class rows, for the component maps.
@@ -523,6 +526,8 @@ fn preview_window(start: f64, duration: f64, window: f64) -> (f64, f64) {
 pub const LIVE_VIEW: u8 = 1;
 /// The Live explorer tab.
 pub const EXPLORER: u8 = 2;
+/// View bit for [`set_user`]: the species map box over the main view.
+pub const MAP_BOX: u8 = 4;
 /// Readings kept for the explorer: 5 minutes at 4 a second.
 pub const SESSION_MAX: usize = 1200;
 /// Shortest gap between two spectra.
@@ -726,7 +731,8 @@ pub fn component_pins_apply(method: Method) -> bool {
     method.info().component_rows && pc_rows(model_for(method))
 }
 
-/// Say whether view `who` ([`LIVE_VIEW`] or [`EXPLORER`]) wants readings. The
+/// Say whether view `who` ([`LIVE_VIEW`], [`EXPLORER`] or [`MAP_BOX`]) wants
+/// readings. The
 /// worker starts with the first view and stops with the last; readings are
 /// cleared when it stops. It restarts when the model it should run changes
 /// (see [`wanted`]).
@@ -757,8 +763,8 @@ pub fn set_model(state: AppState, method: Method) {
 }
 
 /// The model the worker should run: the one picked in the Call detection
-/// tab while its live view is shown, else BirdNET (the Live explorer on its
-/// own).
+/// tab while its live view is shown, else BirdNET (the Live explorer or the
+/// map box on its own).
 fn wanted() -> Method {
     if USERS.with(|u| u.get()) & LIVE_VIEW != 0 {
         model_for(PICKED.with(|p| p.get())).method
@@ -780,7 +786,7 @@ pub fn restart(state: AppState) {
     };
     if MODEL.with(|m| m.replace(model)) != model {
         // Another model: the chart starts again with its species.
-        if let Some(el) = CHART.with(|c| c.borrow().clone()) {
+        for el in charts() {
             call("dispose", &[&el]);
         }
         PAUSED_DRAWN.with(|p| p.set(None));
@@ -869,6 +875,19 @@ pub fn set_chart(el: Option<web_sys::HtmlElement>) {
     CHART.with(|c| *c.borrow_mut() = el);
     // A new element shows nothing yet, so the paused reading is drawn again.
     PAUSED_DRAWN.with(|p| p.set(None));
+}
+
+/// Register the species map box's element (`None` when the box closes).
+pub fn set_map_box(el: Option<web_sys::HtmlElement>) {
+    MAP_BOX_EL.with(|c| *c.borrow_mut() = el);
+}
+
+/// The elements each reading is drawn into.
+fn charts() -> impl Iterator<Item = web_sys::HtmlElement> {
+    let chart = CHART.with(|c| c.borrow().clone());
+    chart
+        .into_iter()
+        .chain(MAP_BOX_EL.with(|c| c.borrow().clone()))
 }
 
 async fn start(state: AppState, gen: u32) -> Result<(), LiveStatus> {
@@ -1885,9 +1904,10 @@ fn draw(state: AppState) {
 
 /// Draw, with `view` the pause's part of the chart (see [`PausedView`]).
 fn draw_view(state: AppState, view: PausedView) {
-    let Some(el) = CHART.with(|c| c.borrow().clone()) else {
+    if charts().next().is_none() {
         return;
-    };
+    }
+    let with_components = CHART.with(|c| c.borrow().is_some());
     let model = active();
     let min = classifier::min_confidence_untracked(state, model.method);
     if let Some(fresh) = classifier::cached_method_labels(model.method) {
@@ -1902,7 +1922,9 @@ fn draw_view(state: AppState, view: PausedView) {
         if replaced {
             // English names came in after the start (Perch's labels): send
             // the map's species again, with the new names.
-            let _ = js_sys::Reflect::set(&el, &"__liveSpecies".into(), &JsValue::FALSE);
+            for el in charts() {
+                let _ = js_sys::Reflect::set(&el, &"__liveSpecies".into(), &JsValue::FALSE);
+            }
         }
     }
     let labels = LABELS.with(|l| l.borrow().clone());
@@ -2023,7 +2045,7 @@ fn draw_view(state: AppState, view: PausedView) {
         // next: [secondsAgo, p1, p2, ...].
         let readings: Vec<&Reading> = h.iter().collect();
         let pc_hist: Vec<Vec<f32>> = (0..readings.len())
-            .filter(|&i| !readings[i].pc.is_empty())
+            .filter(|&i| with_components && !readings[i].pc.is_empty())
             .map(|i| {
                 let from = (i + 1).saturating_sub(model.pc_smooth);
                 let group: Vec<&Reading> = readings[from..=i]
@@ -2066,7 +2088,7 @@ fn draw_view(state: AppState, view: PausedView) {
         // The graphs' time range and the place shown on it, in the rows'
         // seconds: the recording and a time in it, or the history and now.
         let (pc_hist, pc_span, pc_at) = match (file_at, file_len) {
-            (Some((channels, at)), Some(len)) if len > 0.0 => (
+            (Some((channels, at)), Some(len)) if with_components && len > 0.0 => (
                 stored_pc_hist(state, (channels, model.method)),
                 (0.0, len),
                 at,
@@ -2112,13 +2134,17 @@ fn draw_view(state: AppState, view: PausedView) {
     });
     set_readout(shown_readout);
     let Some(json) = json else { return };
-    let species = MAP.with(|m| m.borrow().clone()).filter(|_| {
-        !js_sys::Reflect::get(&el, &"__liveSpecies".into())
-            .map(|v| v.is_truthy())
-            .unwrap_or(false)
-    });
+    // The species are sent to an element once.
+    let has_species = |el: &web_sys::HtmlElement| {
+        js_sys::Reflect::get(el, &"__liveSpecies".into()).is_ok_and(|v| v.is_truthy())
+    };
+    let species = MAP
+        .with(|m| m.borrow().clone())
+        .filter(|_| charts().any(|el| !has_species(&el)));
     let pcs = PCS.with(|p| p.borrow().clone());
     let mut pc_json = None;
+    // For the map box: the species' places without the components.
+    let mut places_json = None;
     let species_json = species.map(|m| {
         let kept: Vec<usize> = (0..m.len()).filter(|&i| m[i].is_some()).collect();
         let s: Vec<_> = kept
@@ -2157,6 +2183,10 @@ fn draw_view(state: AppState, view: PausedView) {
             (p.variance.clone(), ranks)
         });
         let rows = pc_rows(model);
+        places_json = Some(
+            serde_json::json!({ "variance": [], "ranks": [], "basis": "rows", "umap": umap, "ends": [] })
+                .to_string(),
+        );
         pc_json = Some(
             serde_json::json!({
                 "variance": variance,
@@ -2170,15 +2200,20 @@ fn draw_view(state: AppState, view: PausedView) {
         serde_json::json!(s).to_string()
     });
     let str_or_null = |s: Option<String>| s.map_or(JsValue::NULL, |s| JsValue::from_str(&s));
-    call(
-        "update",
-        &[
-            &el,
-            &JsValue::from_str(&json.to_string()),
-            &str_or_null(species_json),
-            &str_or_null(pc_json),
-        ],
-    );
+    let json = JsValue::from_str(&json.to_string());
+    let species_json = str_or_null(species_json);
+    let (pc_json, places_json) = (str_or_null(pc_json), str_or_null(places_json));
+    let main = CHART.with(|c| c.borrow().clone());
+    for el in charts() {
+        let (species, pcs) = if has_species(&el) {
+            (&JsValue::NULL, &JsValue::NULL)
+        } else if main.as_ref() == Some(&el) {
+            (&species_json, &pc_json)
+        } else {
+            (&species_json, &places_json)
+        };
+        call("update", &[&el, &json, species, pcs]);
+    }
 }
 
 fn round3(v: f32) -> f32 {
@@ -2187,16 +2222,7 @@ fn round3(v: f32) -> f32 {
 
 /// Call `oversampleLiveEmbedding.<name>(args...)`.
 pub fn call(name: &str, args: &[&JsValue]) -> Option<JsValue> {
-    let api = js_sys::Reflect::get(&js_sys::global(), &"oversampleLiveEmbedding".into()).ok()?;
-    let f: js_sys::Function = js_sys::Reflect::get(&api, &name.into())
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let a = js_sys::Array::new();
-    for v in args {
-        a.push(v);
-    }
-    f.apply(&api, &a).ok()
+    crate::web_util::call_js("oversampleLiveEmbedding", name, args)
 }
 
 /// Labels for the view's text, shared so the status line and the chart agree.

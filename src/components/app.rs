@@ -1979,6 +1979,8 @@ fn MainArea() -> impl IntoView {
                                 })
                             }}
 
+                            <crate::components::pip::PipLayer/>
+
                             // Floating overlay layer
                             <div class="main-overlays"
                                 style:display=move || if state.viewmode.clean_view().get() { "none" } else { "" }

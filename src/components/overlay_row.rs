@@ -214,6 +214,7 @@ pub fn OverlaysButton() -> impl IntoView {
                         children=move |o| view! { <OverlayRow overlay=o /> }
                     />
                 </div>
+                <crate::components::pip::PipMenu/>
             </PopupPanel>
         </div>
     }

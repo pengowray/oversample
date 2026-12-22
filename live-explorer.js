@@ -421,6 +421,9 @@
     }
   }
 
+  // For the picture-in-picture boxes' charts (js/pip-charts.js).
+  window.oversampleCharts = { loadEcharts, chartFor, INK, MUTED, GRID, HIT, TOOLTIP, axisText };
+
   window.oversampleLiveExplorer = {
     async update(el, json) {
       const d = JSON.parse(json);

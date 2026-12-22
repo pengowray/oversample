@@ -1,0 +1,94 @@
+//! Picture-in-picture boxes: small floating boxes over the main view, each
+//! with its own picture of the sound at one moment ([`focus`]). They are
+//! switched on and off in the Overlays menu (`components::pip::PipMenu`) and
+//! closed with their own close button.
+//!
+//! They are not `crate::overlays`: an overlay is marks on the spectrogram
+//! from data the app has, listed only when there is something to draw. A box
+//! is always offered.
+
+pub mod focus;
+pub mod place;
+
+use crate::settings::{self, keys};
+use crate::state::store_fields::*;
+use crate::state::AppState;
+use leptos::prelude::*;
+
+/// Where the pulse in the pulse box is in the main view: its seconds there,
+/// and Hz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marked {
+    pub from_s: f64,
+    pub to_s: f64,
+    pub lo_hz: f64,
+    pub hi_hz: f64,
+}
+
+/// Every box, in menu order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PipBox {
+    /// The newest pulse, enlarged, beside the Bat book's typical call.
+    Pulse,
+    /// Level against frequency at the play position.
+    Spectrum,
+    /// Where BirdNET places the last 3 s of sound among its species.
+    Map,
+    /// First against second formant of a voice.
+    Formants,
+}
+
+impl PipBox {
+    pub const ALL: [PipBox; 4] = [
+        PipBox::Pulse,
+        PipBox::Spectrum,
+        PipBox::Formants,
+        PipBox::Map,
+    ];
+
+    /// The box's place in `PipPlaces`.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The box's name in saved places and in the page.
+    pub fn key(self) -> &'static str {
+        match self {
+            PipBox::Pulse => "pulse",
+            PipBox::Spectrum => "spectrum",
+            PipBox::Map => "map",
+            PipBox::Formants => "formants",
+        }
+    }
+
+    /// Whether the box is switched on. Reactive.
+    pub fn shown(self, state: AppState) -> bool {
+        match self {
+            PipBox::Pulse => state.viewmode.pip_pulse().get(),
+            PipBox::Spectrum => state.viewmode.pip_spectrum().get(),
+            PipBox::Map => state.viewmode.pip_map().get(),
+            PipBox::Formants => state.viewmode.pip_formants().get(),
+        }
+    }
+
+    pub fn set_shown(self, state: AppState, on: bool) {
+        match self {
+            PipBox::Pulse => {
+                state.viewmode.pip_pulse().set(on);
+                settings::set_bool(keys::PIP_PULSE, on);
+            }
+            PipBox::Spectrum => {
+                state.viewmode.pip_spectrum().set(on);
+                settings::set_bool(keys::PIP_SPECTRUM, on);
+            }
+            PipBox::Map => {
+                state.viewmode.pip_map().set(on);
+                settings::set_bool(keys::PIP_MAP, on);
+            }
+            PipBox::Formants => {
+                state.viewmode.pip_formants().set(on);
+                settings::set_bool(keys::PIP_FORMANTS, on);
+            }
+        }
+    }
+}

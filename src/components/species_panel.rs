@@ -214,8 +214,22 @@ fn chosen_form(sketch: &'static CallSketch, state: AppState) -> Form<'static> {
         .unwrap_or_else(|| sketch.search())
 }
 
+/// The name of the species chosen in the Bat book and the call drawn for it,
+/// or `None` when no call is drawn: the Bat book is off, no species is
+/// chosen, or it has no drawing.
+pub(crate) fn drawn_form(state: AppState) -> Option<(String, Form<'static>)> {
+    if !(state.bat_book.open().get() && state.bat_book.ref_open().get()) {
+        return None;
+    }
+    let id = shown_id(state)?;
+    let form = chosen_form(call_sketch::for_species(&id)?, state);
+    form.drawable()
+        .then(|| entry_for(state, &id))?
+        .map(|e| (e.name.to_string(), form))
+}
+
 /// Lowest and highest frequency drawn, kHz: the calls and their harmonics.
-fn drawn_khz_extent(form: Form<'static>) -> Option<(f64, f64)> {
+pub(crate) fn drawn_khz_extent(form: Form<'static>) -> Option<(f64, f64)> {
     let (lo, hi) = form.khz_extent()?;
     let multiples = || {
         form.sequence()
@@ -229,7 +243,7 @@ fn drawn_khz_extent(form: Form<'static>) -> Option<(f64, f64)> {
 }
 
 /// Colour scheme for the drawing: one the recording isn't using.
-fn sketch_colormap(state: AppState) -> Colormap {
+pub(crate) fn sketch_colormap(state: AppState) -> Colormap {
     let main = state.spect.colormap_preference().get();
     let hfr = state.spect.hfr_colormap_preference().get();
     if main == Colormap::Greyscale || hfr == Colormap::Greyscale {
@@ -708,7 +722,7 @@ fn body(
 
 /// Draws the calls of `lay` with a soft glow, harmonics fainter by their
 /// level. `y_of` maps kHz to a y position, CSS px.
-fn draw_calls(
+pub(crate) fn draw_calls(
     ctx: &web_sys::CanvasRenderingContext2d,
     lay: &StripLayout<'_>,
     y_of: impl Fn(f64) -> f64,
@@ -763,7 +777,7 @@ fn draw_calls(
 
 /// A canvas's 2D context, scaled for the device's pixel ratio, after sizing
 /// the canvas to `w` by `h` CSS px.
-fn sized_context(
+pub(crate) fn sized_context(
     el: &web_sys::HtmlCanvasElement,
     w: f64,
     h: f64,
@@ -821,7 +835,7 @@ fn card_layout(form: Form<'static>, w: f64) -> Option<(StripLayout<'static>, f64
 
 /// Gap between kHz gridlines: the smallest round step that gives at most
 /// `max_lines` lines over `range_khz`.
-fn khz_step(range_khz: f64, max_lines: f64) -> f64 {
+pub(crate) fn khz_step(range_khz: f64, max_lines: f64) -> f64 {
     [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]
         .into_iter()
         .find(|s| range_khz / s <= max_lines)
@@ -830,7 +844,7 @@ fn khz_step(range_khz: f64, max_lines: f64) -> f64 {
 
 /// Length of the time scale bar, ms: the longest round length up to a third
 /// of `span_ms`.
-fn scale_bar_ms(span_ms: f64) -> f64 {
+pub(crate) fn scale_bar_ms(span_ms: f64) -> f64 {
     [
         1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0,
     ]
@@ -903,7 +917,7 @@ fn draw_card_sketch(el: &web_sys::HtmlCanvasElement, form: Form<'static>, w: f64
 
 /// The text with its first letter in lower case: "Search calls" written
 /// inside a line, after the species' name.
-fn lower_first(s: &str) -> String {
+pub(crate) fn lower_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) => c.to_lowercase().chain(chars).collect(),

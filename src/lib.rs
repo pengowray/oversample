@@ -43,6 +43,7 @@ pub mod opfs_audio;
 pub mod overlays;
 pub mod page_zoom;
 pub mod pca;
+pub mod pip;
 pub mod project;
 pub mod project_store;
 pub mod rate_notes;

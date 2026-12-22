@@ -128,6 +128,9 @@ export type WorkerOptions = {
   waitMs: number;
   tones: number[];
   classes: number;
+  /** Length of a live answer's embedding: 1280 for BirdNET+ V3.0 (the
+   * default), 1024 for BirdNET V2.4. */
+  embedding?: number;
   /** Answer the bird box passes (`boxes_only`): a box round each tone in
    * each 3 s clip, one clip every 1.5 s, as BirdBox's Just-Bird sends them. */
   boxes?: boolean;
@@ -257,8 +260,9 @@ export function fakeWorker(options: WorkerOptions) {
     } else if (msg.cmd === "Live") {
       log("live");
       const scores = top(samples!, msg.source_rate!);
-      const payload = new Float32Array(1280 + options.classes).fill(0.1, 0, 1280);
-      for (const s of scores) payload[1280 + s.class] = s.confidence;
+      const len = options.embedding ?? 1280;
+      const payload = new Float32Array(len + options.classes).fill(0.1, 0, len);
+      for (const s of scores) payload[len + s.class] = s.confidence;
       post({ type: "Live", req: msg.req, ms: 1, top: scores }, payload);
     }
   };

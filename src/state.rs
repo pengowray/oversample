@@ -3238,6 +3238,15 @@ pub struct ViewModeState {
     /// Height of the waveform under the spectrogram, in percent of the
     /// view's height.
     pub wave_below_pct: f64,
+    /// The picture-in-picture boxes that are switched on (`crate::pip`).
+    pub pip_pulse: bool,
+    pub pip_spectrum: bool,
+    pub pip_map: bool,
+    pub pip_formants: bool,
+    /// Where each picture-in-picture box is and how large.
+    pub pip_places: crate::pip::place::PipPlaces,
+    /// Where the pulse shown in the pulse box is on the spectrogram.
+    pub pip_pulse_mark: Option<crate::pip::Marked>,
     pub overview_view: OverviewView,
     pub nav_history: VecDeque<NavEntry>,
     pub nav_index: usize,
@@ -4028,6 +4037,12 @@ impl AppState {
                     crate::components::wave_below::MIN_PCT,
                     crate::components::wave_below::MAX_PCT,
                 ),
+                pip_pulse: crate::settings::get_bool(crate::settings::keys::PIP_PULSE, false),
+                pip_spectrum: crate::settings::get_bool(crate::settings::keys::PIP_SPECTRUM, false),
+                pip_map: crate::settings::get_bool(crate::settings::keys::PIP_MAP, false),
+                pip_formants: crate::settings::get_bool(crate::settings::keys::PIP_FORMANTS, false),
+                pip_places: crate::pip::place::PipPlaces::load(),
+                pip_pulse_mark: None,
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),
                 nav_index: 0,

@@ -718,7 +718,7 @@ opens OpenTimelineIO directly since 25.04.
 In the order each one blocks the next.
 
 1. **The list of settings.** The inventory is written:
-   `docs/settings-inventory.md` (153 rows, with each setting's name on
+   `docs/settings-inventory.md` (157 rows, with each setting's name on
    screen, allowed values, default, where it is kept today, and a proposed
    scene key). What it changes here:
    - **Seven keys in sections 5.1 and 5.2 do not match the app** and need

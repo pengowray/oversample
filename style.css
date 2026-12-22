@@ -14711,3 +14711,306 @@ body.hfr-nudge-on .hfr-switch {
     color: #999;
     font-variant-numeric: tabular-nums;
 }
+
+/* ── Picture-in-picture boxes (src/components/pip/) ──────────────────────
+   The area they move in: the main view without its kHz scale (the width of
+   .view-bottom-corner) and time scale (the height of .view-bottom-row).
+   Above the Bat book's floating call (6), and under the bars' menus (25) and
+   the selection menus (20). */
+.pip-layer {
+    position: absolute;
+    inset: 0 0 24px 57px;
+    z-index: 7;
+    pointer-events: none;
+}
+.app.mobile .pip-layer {
+    inset: 0 0 40px 77px;
+}
+@media (pointer: fine) {
+    .app.mobile .pip-layer {
+        left: 57px;
+    }
+}
+/* Clear of .unsaved-banner. */
+.pip-layer.under-banner {
+    top: 22px;
+}
+.pip-menu-title {
+    margin-top: 10px;
+}
+.pip-box {
+    position: absolute;
+    container-type: inline-size;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    pointer-events: auto;
+    background: #101010;
+    border: 1px solid #4a4a4a;
+    border-radius: 6px;
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
+    color: #ddd;
+    font-size: 11px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.pip-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding-left: 8px;
+    cursor: move;
+    touch-action: none;
+}
+.pip-name {
+    flex: none;
+    font-weight: 600;
+}
+.pip-detail {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    color: #999;
+}
+/* So the time fits beside Freeze. */
+@container (max-width: 235px) {
+    .pip-name-more {
+        display: none;
+    }
+}
+/* Clear of the corner's grip. */
+.pip-box.grip-top.grip-left .pip-head {
+    padding-left: 15px;
+}
+.pip-box.grip-top:not(.grip-left) .pip-close {
+    margin-right: 12px;
+}
+.pip-box.grip-left:not(.grip-top) .pip-text {
+    padding-left: 9px;
+}
+/* The app's grey box button; green while on, like a switch. */
+.pip-freeze {
+    flex: none;
+    height: 20px;
+    padding: 0 7px;
+    background: #1a1a1a;
+    border: 1px solid #444;
+    border-radius: 3px;
+    color: #ccc;
+    font: inherit;
+    cursor: pointer;
+}
+.pip-freeze:hover {
+    background: #252525;
+    color: #fff;
+}
+.pip-freeze.on {
+    background: #3a8;
+    border-color: #3a8;
+    color: #04130d;
+}
+.pip-close {
+    flex: none;
+    width: 26px;
+    height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: #aaa;
+    font-size: 16px;
+    line-height: 24px;
+    cursor: pointer;
+}
+.pip-close:hover {
+    background: #333;
+    color: #fff;
+}
+.pip-body {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0 6px 5px;
+}
+.pip-picture,
+.pip-chart {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+}
+.pip-picture canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+}
+.pip-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 16px;
+    text-align: center;
+    color: #999;
+}
+.pip-text {
+    flex: none;
+    min-height: 15px;
+    padding: 2px 10px 0 2px;
+    color: #ccc;
+}
+.pip-typical {
+    color: #999;
+}
+/* Corners to resize by. The one facing the middle of the view has a grip. */
+.pip-corner {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    width: 16px;
+    height: 16px;
+    cursor: nwse-resize;
+    touch-action: none;
+}
+.pip-corner.left {
+    right: auto;
+    left: -4px;
+    cursor: nesw-resize;
+}
+.pip-corner.top {
+    bottom: auto;
+    top: -4px;
+    cursor: nesw-resize;
+}
+.pip-corner.left.top {
+    cursor: nwse-resize;
+}
+.pip-corner.grip::after {
+    content: '';
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    width: 7px;
+    height: 7px;
+    border: solid #888;
+    border-width: 0 2px 2px 0;
+}
+.pip-corner.grip.left::after {
+    right: auto;
+    left: 6px;
+    border-width: 0 0 2px 2px;
+}
+.pip-corner.grip.top::after {
+    bottom: auto;
+    top: 6px;
+    border-width: 2px 2px 0 0;
+}
+.pip-corner.grip.left.top::after {
+    border-width: 2px 0 0 2px;
+}
+/* A finger needs more than 24 px. */
+@media (pointer: coarse) {
+    .pip-head {
+        height: 34px;
+    }
+    .pip-freeze {
+        height: 30px;
+        padding: 0 10px;
+    }
+    .pip-close {
+        width: 36px;
+        height: 34px;
+        line-height: 34px;
+        font-size: 20px;
+    }
+    .pip-corner {
+        right: -10px;
+        bottom: -10px;
+        width: 30px;
+        height: 30px;
+    }
+    .pip-corner.left {
+        left: -10px;
+    }
+    .pip-corner.top {
+        top: -10px;
+    }
+    .pip-corner.grip::after {
+        right: 12px;
+        bottom: 12px;
+    }
+    .pip-corner.grip.left::after {
+        left: 12px;
+    }
+    .pip-corner.grip.top::after {
+        top: 12px;
+    }
+}
+/* The outline round the pulse that the pulse box shows: a box, or in 3D a
+   four-sided shape on the surface. */
+svg.pip-pulse-mark-3d {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 4;
+    pointer-events: none;
+    fill: none;
+    stroke: rgba(255, 255, 255, 0.85);
+    stroke-linejoin: round;
+}
+.pip-pulse-mark {
+    position: absolute;
+    z-index: 4;
+    box-sizing: border-box;
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+}
+.pip-values {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 12px;
+}
+.pip-value {
+    white-space: nowrap;
+}
+.pip-value i {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
+}
+.pip-muted {
+    color: #999;
+}
+.pip-map-host {
+    position: absolute;
+    inset: 0;
+}
+.pip-map .pip-empty {
+    flex-direction: column;
+    gap: 8px;
+}
+/* The map alone, filling the box: its layout switch and the component maps
+   are in the Call detection tab. */
+.pip-map .live-emb-tools,
+.pip-map .live-emb-pcs {
+    display: none;
+}
+.pip-map .live-emb-map {
+    height: 100%;
+    max-height: none;
+    aspect-ratio: auto;
+    box-sizing: border-box;
+}

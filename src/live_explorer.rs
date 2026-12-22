@@ -267,17 +267,7 @@ pub fn reset() {
 
 /// Call `oversampleLiveExplorer.<name>(args...)`.
 pub fn call(name: &str, args: &[&JsValue]) -> Option<JsValue> {
-    use wasm_bindgen::JsCast;
-    let api = js_sys::Reflect::get(&js_sys::global(), &"oversampleLiveExplorer".into()).ok()?;
-    let f: js_sys::Function = js_sys::Reflect::get(&api, &name.into())
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let a = js_sys::Array::new();
-    for v in args {
-        a.push(v);
-    }
-    f.apply(&api, &a).ok()
+    crate::web_util::call_js("oversampleLiveExplorer", name, args)
 }
 
 #[cfg(test)]

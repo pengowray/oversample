@@ -1,0 +1,200 @@
+//! The moment the picture-in-picture boxes show: the newest sound while the
+//! microphone is on, the play position while a recording plays, and while it
+//! is paused the mouse pointer's place on the spectrogram.
+
+use crate::audio::source::{AudioSource, ChannelView};
+use crate::audio::streaming_source::read_region_ready;
+use crate::state::store_fields::*;
+use crate::state::AppState;
+use leptos::prelude::*;
+use std::sync::Arc;
+
+/// Why [`Focus::at_s`] is where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The newest sound from the microphone.
+    Live,
+    /// The play position of a playing recording.
+    Playing,
+    /// The mouse pointer on the spectrogram, nothing playing.
+    Pointer,
+    /// Nothing playing and no pointer: the middle of the sound in view.
+    Rest,
+}
+
+/// Which sound is read. Two focuses with the same key read the same samples
+/// for the same times.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundKey {
+    /// `None`: the live buffer.
+    pub file: Option<u64>,
+    /// Counts live sessions, whose buffers all start at time 0.
+    pub session: u32,
+    pub rate: u32,
+    pub view: ChannelView,
+}
+
+/// A moment in a recording or in the live buffer.
+#[derive(Clone)]
+pub struct Focus {
+    pub why: Why,
+    pub key: SoundKey,
+    /// Seconds from the sound's first sample.
+    pub at_s: f64,
+    /// Seconds to add for the main view's time: where the clip starts in a
+    /// timeline, else 0.
+    pub view_offset_s: f64,
+    /// Samples there are, from the sound's first.
+    pub end: u64,
+    source: Option<Arc<dyn AudioSource>>,
+}
+
+impl Focus {
+    /// The focus now, or `None` with no sound to show. Reads no signals
+    /// reactively.
+    pub fn now(state: AppState) -> Option<Self> {
+        if state.sound_in_untracked() && state.live_view_shown() {
+            return Self::live(state);
+        }
+        let playing = state.playback.is_playing().get_untracked();
+        let pointer = state.interaction.cursor_time().get_untracked();
+        let (why, t) = match pointer {
+            _ if playing => (Why::Playing, state.playback.playhead_time().get_untracked()),
+            Some(t) => (Why::Pointer, t),
+            None => {
+                let (from, to) = visible_range(state)?;
+                let to = to.min(length_s(state)?);
+                (Why::Rest, ((from + to) / 2.0).max(0.0))
+            }
+        };
+        let (index, at_s) = match state
+            .timeline
+            .active()
+            .with_untracked(|tl| tl.as_ref().map(|tl| tl.file_at_time(t)))
+        {
+            // Between two clips of a timeline.
+            Some(None) => return None,
+            Some(Some(found)) => found,
+            None => (state.library.current_index().get_untracked()?, t),
+        };
+        let view = state.viewmode.channel_view().get_untracked();
+        state.library.files().with_untracked(|files| {
+            let f = files.get(index)?;
+            let rate = f.audio.sample_rate;
+            let source = f.audio.source.clone();
+            (rate > 0).then(|| Self {
+                why,
+                key: SoundKey {
+                    file: Some(f.id),
+                    session: 0,
+                    rate,
+                    view: source.shown_view(view),
+                },
+                at_s,
+                view_offset_s: t - at_s,
+                end: source.total_samples(),
+                source: Some(source),
+            })
+        })
+    }
+
+    fn live(state: AppState) -> Option<Self> {
+        let rate = state.mic.sample_rate().get_untracked();
+        if rate == 0 {
+            return None;
+        }
+        let end = crate::audio::mic_backend::live_ring_base()
+            + crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| s.len()) as u64;
+        Some(Self {
+            why: Why::Live,
+            key: SoundKey {
+                file: None,
+                session: state.mic.processing_gen().get_untracked(),
+                rate,
+                view: ChannelView::MonoMix,
+            },
+            at_s: end as f64 / f64::from(rate),
+            view_offset_s: 0.0,
+            end,
+            source: None,
+        })
+    }
+
+    /// The sample at `s` seconds, within the sound.
+    pub fn sample(&self, s: f64) -> u64 {
+        ((s.max(0.0) * f64::from(self.key.rate)) as u64).min(self.end)
+    }
+
+    /// Read `len` samples from `start`. `None` when they cannot be read: not
+    /// loaded, or already dropped from the live buffer.
+    pub async fn read(&self, state: AppState, start: u64, len: usize) -> Option<Vec<f32>> {
+        match &self.source {
+            Some(source) => read_region_ready(&**source, self.key.view, start, len).await,
+            None => {
+                let from = start.checked_sub(crate::audio::mic_backend::live_ring_base())? as usize;
+                crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| {
+                    s.get(from..from + len).map(<[f32]>::to_vec)
+                })
+            }
+        }
+    }
+}
+
+/// The length of the open timeline or file, seconds.
+fn length_s(state: AppState) -> Option<f64> {
+    if let Some(s) = state
+        .timeline
+        .active()
+        .with_untracked(|tl| tl.as_ref().map(|tl| tl.total_duration_secs))
+    {
+        return Some(s);
+    }
+    let index = state.library.current_index().get_untracked()?;
+    state
+        .library
+        .files()
+        .with_untracked(|files| files.get(index).map(|f| f.audio.duration_secs))
+}
+
+/// The times at the main view's left and right edge.
+pub fn visible_range(state: AppState) -> Option<(f64, f64)> {
+    let time_res = state.library.files().with_untracked(|files| {
+        let index = state
+            .timeline
+            .active()
+            .with_untracked(|tl| {
+                tl.as_ref()
+                    .and_then(|tl| tl.primary_segment().map(|s| s.file_index))
+            })
+            .or(state.library.current_index().get_untracked())?;
+        files.get(index).map(|f| f.spectrogram.time_resolution)
+    })?;
+    let from = state.view.scroll_offset().get_untracked();
+    let shown = crate::viewport::visible_time(
+        state.viewmode.spectrogram_canvas_width().get_untracked(),
+        state.view.zoom_level().get_untracked(),
+        time_res,
+    );
+    (shown > 0.0).then_some((from, from + shown))
+}
+
+/// The frequencies a sound has to be in to be shown, in Hz: the HFR band
+/// while HFR is on, as those are the sounds being listened to, else what the
+/// frequency axis shows.
+pub fn band(state: AppState, rate: u32) -> (f32, f32) {
+    let top = f64::from(rate) / 2.0;
+    let (lo, hi) = state
+        .viewmode
+        .hfr_enabled()
+        .get_untracked()
+        .then(|| state.band_ff_range_untracked())
+        .flatten()
+        .unwrap_or_else(|| {
+            (
+                state.view.min_display_freq().get_untracked().unwrap_or(0.0),
+                state.view.max_display_freq().get_untracked().unwrap_or(top),
+            )
+        });
+    // Under 300 Hz there is mostly wind and handling noise.
+    (lo.max(300.0) as f32, hi.min(top) as f32)
+}

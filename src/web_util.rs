@@ -7,6 +7,7 @@
 //! single seam if we ever want to switch to e.g. `requestAnimationFrame`
 //! or `queueMicrotask`.
 
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 /// Sleep for approximately `ms` milliseconds, yielding to the browser event
@@ -40,6 +41,18 @@ pub async fn after_next_paint() {
     let _ = JsFuture::from(promise).await;
     // The frame callback runs before the browser draws; the timer runs after.
     sleep_ms(0).await;
+}
+
+/// Call `window.<object>.<name>(args...)`, one of the page's own scripts.
+/// `None` when it is not there or it throws.
+pub fn call_js(object: &str, name: &str, args: &[&JsValue]) -> Option<JsValue> {
+    let api = js_sys::Reflect::get(&js_sys::global(), &object.into()).ok()?;
+    let f: js_sys::Function = js_sys::Reflect::get(&api, &name.into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    f.apply(&api, &args.iter().copied().collect::<js_sys::Array>())
+        .ok()
 }
 
 /// Percent-encode for use as a query-string value. Everything outside the
