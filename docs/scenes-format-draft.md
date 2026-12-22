@@ -1,7 +1,10 @@
 # Scenes in `.batm` and `.batproj` (draft for markup)
 
-Status: draft, 2026-12-08. No code reads or writes any of this yet. The owner
-read it on 2026-12-08: the direction is right, the rules are good guidelines
+Status: draft, written 2026-12-08, updated 2026-12-23 for the features up to
+v0.5.572. Two parts are built: `.batm` and `.batproj` files keep keys the app
+does not know (v0.5.494), and the `generated` list (section 2.1, v0.5.509).
+No code reads or writes `settings`, `scenes` or `open_with` yet. The owner read
+the draft on 2026-12-08: the direction is right, the rules are good guidelines
 for now, and a lot is still to design (section 14).
 
 Working names: **scene** (a saved way to show, play and export a recording),
@@ -26,7 +29,12 @@ A user who only draws a box and labels it never meets a scene. (**D**)
 ```yaml
 version: 4
 file_identity: {...}        # as now
+audio_metadata: {...}       # as now
 annotations: [...]          # as now. Every annotation exists once, here.
+lowest_bat_hz: 16000        # as now. "Lowest bat frequency" for this recording only.
+time_expansion: {...}       # as now. The time expansion correction.
+file_edits: [...]           # as now. Changes the app made to the audio file.
+source: {...}               # as now. The site the recording came from.
 noise_profile: {...}        # as now
 settings: {...}             # P. This recording's own show/hear settings. Optional.
 generated: [...]            # D, built in v0.5.509. One record per kept set of generated annotations (2.1).
@@ -113,7 +121,9 @@ generated:
    ```
 
    The format's defaults are listed in this spec and belong to the `version`
-   number, so a scene gives the same result on every computer.
+   number, so a scene gives the same result on every computer. In version 4
+   they are the app's start values (the Default column of
+   `docs/settings-inventory.md`).
 
 2. **P** A scene never refers to another scene, and a shot never refers to
    another shot. There is no inheritance to define and no cycle can exist. To
@@ -137,11 +147,23 @@ generated:
 6. **P** Opening a file applies a scene's `show` and `hear` at most. Actions
    run only when the user presses them (section 7).
 
-7. **P** A program that does not know a key keeps it and ignores it. (This
-   needs the "keep unknown fields" change, which is being built now.)
+7. **P** A program that does not know a key keeps it and ignores it. (Built in
+   v0.5.494.)
 
 8. **P** Every scene, shot and action has a short `id` that never changes and a
    `name` the user can change. Other parts of the file refer to the `id`.
+
+9. **P** When a later version of the app adds a key, the key's format default
+   is the value that gives the same picture and sound as before the key
+   existed. The app's own start value can be different. Example: Smear was
+   added in v0.5.556 and the app starts with Smooth. If scenes had existed
+   before then, the format default of `smear` would have to be `plain`, or
+   every older scene would look different after the update.
+
+10. **P** No key is named `on` or `off`, and no value is a bare `on`, `off`,
+    `yes` or `no`. Some YAML readers, such as Python's PyYAML, load those
+    words as true or false, also when the word is a key. A switch is written
+    `enabled: true`, and a choice of nothing is written `none`.
 
 ### 3.1 Room to bend the rules later
 
@@ -202,13 +224,13 @@ scenes:
     show:
       view: spectrogram
       freq_hz: [200, 8000]
-      three_d: {on: true, tilt_deg: 45, height: 1.2}
-      overview: false
+      three_d: {enabled: true, tilt_deg: 45, height_pct: 40}
+      overview: none
     hear:
       mode: time_expansion
       factor: 1.4
       channels: stereo
-      noise: {filter: false}
+      noise: {notch: false, reduction: false}
 ```
 
 Every scene can be applied and played without writing an action for it
@@ -221,7 +243,7 @@ nothing above:
         name: YouTube 4K
         do: export
         as: video
-        format: {width: 3840, height: 2160, codec: h264}
+        format: {width: 3840, height: 2160, fps: 60, codec: h264}
         to: "{file}-3d.mp4"
 ```
 
@@ -259,7 +281,7 @@ scenes:
     name: Frog and bat
     show:
       view: spectrogram
-      overlays: {calls: false}
+      overlays: {detections: false}
     hear:
       mode: direct
     shots:
@@ -310,24 +332,66 @@ answers:
 **P** Anything the app can put on screen or play should be savable as a
 scene. So the keys of `show` and `hear` must come from one list of the app's
 settings (name, type, range, default, unit) that the app itself is built on,
-not from a table kept by hand in this document. That list does not exist yet
-(section 14, item 1).
+not from a table kept by hand in this document. That list is
+`src/setting_table`, built in v0.5.508 (section 14, item 1).
 
 ## 5. Keys
+
+`docs/settings-inventory.md` has a proposed key for every setting that can be
+in a scene. Sections 5.1 and 5.2 explain the main ones. The inventory also has
+the keys for picture levels, clock time, the Flow, Chromagram and Resonators
+views, XForm and the band-pass.
 
 ### 5.1 `show`
 
 | Key | Values | Notes |
 |---|---|---|
 | `view` | `spectrogram`, `waveform`, `dots`, `flow`, `chromagram`, `resonators` | the main view |
-| `freq_hz` | `[low, high]` | vertical range |
-| `three_d` | `{on, tilt_deg, height}` | |
-| `overview` | `true`, `false` | the overview strip |
-| `colors` | a colour map name | |
-| `fft` | `auto`, `dual`, or a size | |
+| `freq_hz` | `[low, high]` or `full` | vertical range |
+| `three_d` | `{enabled, tilt_deg, height_pct}` | tilt 20 to 70 degrees; height 5 to 80 % of the picture's height |
+| `overview` | `spectrogram`, `waveform`, `none` | what the overview strip shows. `none` hides the strip, which the app cannot do yet. |
+| `colors`, `colors_hfr` | a colour map name | `colors_hfr` is used while HFR is on |
+| `fft` | `dual`, `adaptive_xs` to `adaptive_l`, or a size from 32 to 8192 | |
+| `smear` | `plain`, `rose`, `smooth` | only with `fft: dual` |
+| `wave` | `{mode, overlay_lr, same_gain, gain_db, below}` | the waveform, in the Wave view and below the spectrogram. `mode` is `simple`, `band`, `triple` or `stacked`. |
+| `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Flow and Resonators views. |
+| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space}`, each `true` or `false`; `typical_call`: `beside`, `on_top` | the small boxes over the main view (5.1.1) |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
-| `overlays` | `{<overlay id>: true or false}` | overlays not named keep their own setting |
+| `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `source_layers`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
+| `detections`, `voice`, `bat_book`, `source_layers` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` and `source_layers: {detail: model or spectrogram}` |
 | `playhead` | `left`, `centre`, `right` | |
+
+Example: the spectrogram with the waveform below it and two boxes over it.
+
+```yaml
+    show:
+      view: spectrogram
+      fft: dual
+      smear: rose
+      wave:
+        mode: band
+        below: {enabled: true, height_pct: 30}
+      picture_in_picture:
+        pulse_close_up: true
+        typical_call: on_top
+        power_spectrum: true
+```
+
+#### 5.1.1 Picture in picture
+
+- **P** The boxes have their own key, separate from `overlays`. An overlay is
+  marks drawn on the spectrogram. A box is a picture of its own.
+- **P** The keys are the names on screen, not the names in the code: the code
+  calls the Latent space box `map`.
+- **P** A scene stores which boxes are shown. It does not store where they are
+  or how big they are, because that depends on the window, and on phones the
+  boxes are in a strip under the time axis.
+- `typical_call` says where the Pulse close-up box draws the Bat book's
+  typical call: beside the pulse or on top of it. The box draws no typical
+  call when the Bat book has none for the species.
+- The Latent space box needs BirdNET (section 7).
+- **N** The Source layers overlay is only in development builds. Its keys stay
+  out of the format until the overlay is in a released version.
 
 ### 5.2 `hear`
 
@@ -335,12 +399,14 @@ not from a table kept by hand in this document. That list does not exist yet
 |---|---|---|
 | `mode` | `direct`, `heterodyne`, `time_expansion`, `pitch_shift`, `zero_crossing` | as `play` today |
 | `freq_hz`, `factor` | number | the mode's main value, as `play` today |
-| `then` | `{pitch_shift: n, time_expansion: n}` | the shift and stretch added after a mode |
+| `het` | `{carriers, range_hz, spacing_hz, comb}` | heterodyne only. `carriers` is 1 to 5 or `comb`. `comb` is `{band_width_hz, edge_hz, heard_low_hz, step_hz, left_to_right}`. |
+| `ps` | `{offset_hz}` | pitch shift only: Hz added after the division |
+| `then` | `{pitch_shift: n, time_expansion: n}` | the pitch shift and time expansion added after the scene's mode |
 | `band_hz` | `[low, high]` | band-pass |
 | `high_pass_hz`, `low_pass_hz` | number | |
-| `channels` | `mono`, `stereo`, `left`, `right`, or a list of channel numbers | |
-| `gain` | `{mode: auto or manual, db: n}` | |
-| `noise` | `{filter: bool, notch: bool, denoise: 0 to 1}` | uses the file's `noise_profile` |
+| `channels` | `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, a pair `[a, b]`, or one channel number | also changes the picture |
+| `gain` | `{mode, db, peak_from}` | `mode` is `none`, `manual`, `peak` or `agc` |
+| `noise` | `{notch, reduction, reduction_strength}` | `notch` and `reduction` are `true` or `false`; strength is 0 to 2. Uses the file's `noise_profile`. |
 | `with_direct` | `true` | **N**: also play the 1:1 sound, averaged with the mode's output |
 
 ### 5.3 `range`
@@ -385,8 +451,17 @@ shot can show two things side by side.
 | `as` | for an export: `audio`, `video`, `page` (a web page with the shots and a player), `annotations` (Annota-JSON), `labels` (13.6), `timeline` (13.8), `upload_pack` (**N**: file plus metadata for iNaturalist, xeno-canto, Wikimedia Commons) |
 | `each` | a pick: one output per matching annotation. Without it, one output for the scene. |
 | `show`, `hear` | changes for this action only |
-| `format` | depends on `as`: for audio `{type, depth, normalize_dbfs}`; for video `{width, height, codec}` |
+| `format` | depends on `as`: for audio `{type, depth, normalize_dbfs}`; for video `{width, height, fps, view, codec, audio_codec}`, where `view` is `fixed` or `scrolling` |
 | `to` | a file name template (section 6) |
+
+A video export in 3D needs no key of its own: the action uses the scene's
+`show.three_d`, or states its own.
+
+**N** The app's MP4 export draws the spectrogram (flat or in 3D), annotations
+and source layers. It does not draw the other overlays, the picture-in-picture
+boxes or the waveform below the spectrogram, so a video of a scene can be
+missing things the scene shows. Either the export learns to draw them, or the
+app lists what the video leaves out before the export starts.
 
 **D** Every scene has the actions Apply and Play without writing them. A
 written action with `do: apply` or `do: play` is a variant with its own name
@@ -458,6 +533,11 @@ Formats: `snake` (`Litoria ewingii` becomes `litoria_ewingii`), `kebab`,
   no formulas.
 - Nothing is fetched when a file opens. Pictures are files in the project
   folder, never web addresses.
+- **P** Applying a scene never downloads an AI model. When a scene shows
+  something that needs a model that is not on the device, the app shows a
+  download button in its place. The Latent space box already works this way
+  (BirdNET, 67 MB). The Source layers switch does not: turning it on starts a
+  55 MB download, so applying a scene must not use that switch.
 - Actions never run by themselves. The first time an action from a file runs,
   the app shows the folder it will write to and the list of files.
 - A template is a relative path with `/` between folders. A template that
@@ -510,7 +590,7 @@ shots third.
 | Not repeating 50 boxes | Rule 3. An export format is one action. |
 | Cycles | Rule 2: nothing refers sideways. |
 | Copy-on-write questions | None, because nothing is copied (rule 3). |
-| Future uses | Unknown keys are kept (rule 7); new kinds of export and new `show`/`hear` keys can be added without a new structure; section 3.1 reserves the syntax for reuse. |
+| Future uses | Unknown keys are kept (rule 7); new kinds of export and new `show`/`hear` keys can be added without a new structure; section 3.1 reserves the syntax for reuse; a new key does not change how older scenes look (rule 9). |
 | Git and merge conflicts | Section 8. |
 | Simple start | No scene is needed for anything the app does today. |
 | Redundant data | Scenes store settings, never results. Defaults are left out. |
@@ -531,6 +611,8 @@ shots third.
 4. The **N** items in sections 5 and 9.
 5. File name templates: A (braces, home-made) or B (Jinja expressions)?
 6. Section 13: which outside formats are worth building an export for first?
+7. Should a video of a scene draw the picture-in-picture boxes and the
+   waveform below the spectrogram (5.6)?
 
 ## 13. Outside formats and libraries
 
@@ -648,7 +730,7 @@ about 7 MB to download): possible, and a large thing to take on.
 
 | Rive has | Scenes could have | Mark |
 |---|---|---|
-| Named properties (text, number, colour, picture, switch) that the host sets while the file plays | **Controls**: a scene lists the settings a viewer of the exported page may change, each tied to one `show` or `hear` key. Example: a switch "Noise filter" tied to `hear.noise.filter`, a choice "Speed" tied to `hear.factor` with the values 1 and 10. Everything not listed is fixed. | **P** |
+| Named properties (text, number, colour, picture, switch) that the host sets while the file plays | **Controls**: a scene lists the settings a viewer of the exported page may change, each tied to one `show` or `hear` key. Example: a switch "Noise reduction" tied to `hear.noise.reduction`, a choice "Speed" tied to `hear.factor` with the values 1 and 10. Everything not listed is fixed. | **P** |
 | The same properties feeding text in the design | **Fields in captions**: a caption can use the recording's own values, such as `{{ species }}` or `{{ recordist }}`, with the same expressions as file names (13.1). | **P** |
 | State machines: states, and transitions fired by a press or a value | Shots are the states and play in order. A caption or an annotation can carry a link to another shot ("Hear the bat"). No general state diagram. | **N** |
 | Keyframes with easing between them | Already the plan: a shot is a keyframe of the view, with `move` between shots (13.2). | **P** |
@@ -664,7 +746,7 @@ scenes:
   - id: fb01
     name: Frog and bat
     controls:
-      - {id: nf, name: Noise filter, sets: hear.noise.filter, type: switch}
+      - {id: nr, name: Noise reduction, sets: hear.noise.reduction, type: switch}
       - {id: sp, name: Speed, sets: hear.factor, choices: [1, 10]}
 ```
 
@@ -718,14 +800,14 @@ opens OpenTimelineIO directly since 25.04.
 In the order each one blocks the next.
 
 1. **The list of settings.** The inventory is written:
-   `docs/settings-inventory.md` (158 rows, with each setting's name on
+   `docs/settings-inventory.md` (164 rows, with each setting's name on
    screen, allowed values, default, where it is kept today, and a proposed
    scene key). What it changes here:
-   - **Seven keys in sections 5.1 and 5.2 do not match the app** and need
-     rewriting from the inventory: the overview has no on/off, 3D height is
-     5 to 80 %, FFT has no `auto`, the band-pass is one band with two edges,
-     noise reduction is 0 to 2, gain has four modes, and each mode has its
-     own value and its own Auto.
+   - **Some keys in section 5.2 still do not match the app.** The app has one
+     band-pass with two edges, not a high-pass and a low-pass. Each mode has
+     its own `freq_hz` or `factor`, and HET, TE and PS each have an Auto for
+     it. How a scene stores an Auto value is not decided (inventory 4.2).
+     The other mismatches were corrected on 2026-12-23.
    - **Applying by writing the app's state is fragile.** The mode and HFR
      are one choice in two fields, nine kinds of Auto value are recomputed by
      Effects, and a correct apply is a 14-step order (inventory, 5.1).
@@ -737,7 +819,7 @@ In the order each one blocks the next.
    - **Per-file and app-wide settings are mixed.** A value a scene writes
      becomes the open file's own, and its linked files', at the next file
      switch. Another reason not to write state when applying.
-   - **Built in v0.5.508: `src/setting_table`**, 149 settings, each with
+   - **Built in v0.5.508: `src/setting_table`**, 159 settings in v0.5.572, each with
      how to read and write it, its start value, per file or app-wide, its
      unit and its place in the apply order, and `snapshot` and `apply` on
      top. Its keys are working names, not this format's keys. What running

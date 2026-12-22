@@ -1,7 +1,9 @@
 # Settings inventory for scenes
 
 Status: research for `docs/scenes-format-draft.md` section 14, item 1, written 2026-12-08
-against v0.5.504. No code reads this file. Line numbers are of that version and will drift.
+against v0.5.504. The rows and their scene keys were brought up to date for v0.5.572 on
+2026-12-23. No code reads this file. Line numbers are of v0.5.504 and will drift; a row added
+later has no line numbers.
 
 Abbreviations in the tables: "memory (app-wide)" is a signal that one value serves every file
 and is lost on reload; "memory (per file)" is held per loaded file and lost on reload; link
@@ -11,17 +13,17 @@ Sequential (takes in a sequence) and DenoisedPair (a recording and its denoised 
 
 ## 1. Summary
 
-Rows in section 2: View 66, Overlays 19, Hear: mode and values 19, band and filters 12, gain 7,
-noise 8, channels 2, Play range and transport 7, Export 12, Per-file corrections 6; 158 in all, 3
-of them not settings. Kept today: 26 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
-per file, 100 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
+Rows in section 2: View 69, Overlays 20, Hear: mode and values 19, band and filters 12, gain 7,
+noise 8, channels 2, Play range and transport 7, Export 14, Per-file corrections 6; 164 in all, 3
+of them not settings. Kept today: 30 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
+per file, 102 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
 Findings:
 - The mode and HFR are one choice held in two fields, and setting one sets the other (4.1).
 - Nine kinds of Auto value are recomputed from the HFR band, rate or file; PASS Auto rewrites the band-pass (4.2).
 - Per-file and app-wide settings are mixed; a scene's values become the file's own on a file switch (4.4).
 - A file starts with PASS Off (`src/state.rs:60`), on purpose: Auto is offered only while HFR is on. The app's own start value, Auto (`src/state.rs:3430`), applies only before a file is open.
 - Gain is held in `gain.db` and `gain.db_stash`, which `toggle_hfr` swaps (4.5).
-- Seven draft keys have no matching state, among them `fft: auto` and `high_pass_hz` (5.3).
+- Six of the draft's keys do not match the app yet (5.3).
 - A time-expansion correction converts a HET carrier set by hand only when the user makes or removes the correction; opening a file with a saved correction leaves the carrier as it is (4.6).
 - Two export settings copy view settings for the MP4 (4.12).
 - The annotation "Play with" setting writes no state: the nearest model for a scene (5.2).
@@ -57,8 +59,8 @@ Findings:
 | none | `spect.floor_db` `src/state.rs:2816` | f32 dB | −120 | memory (app-wide) | not in a scene | Always −`range_db` (set by the Range slider). |
 | "Auto" beside Range (`src/components/view_button.rs:721`) | `spect.auto_range` `src/state.rs:2845` | bool | true | memory (app-wide) | `show.range_db: auto` | Auto computes the range from each file's measured noise floor (`src/state.rs:4030`). |
 | "Contrast" (`src/components/view_button.rs:745`) | `spect.gamma` `src/state.rs:2820` | f32, 0.2 to 3.0, step 0.05 | 1.0 | memory (app-wide) | `show.contrast` | |
-| "FFT Size": Dual FFT, Adaptive XS, S, M, L, 32 to 8192 (`src/components/view_button.rs:568`) | `spect.fft_mode` `src/state.rs:2826` | `FftMode` `src/state.rs:1044`; sizes `src/state.rs:1081` | Dual FFT | LS `oversample_fft_mode` | `show.fft`: `dual`, `adaptive_xs` to `adaptive_l`, or a size | The draft's `auto` has no matching value. Spectrogram and Flow views only. |
-| "Smear": Plain, Rose, Smooth (`src/components/view_button.rs`, under "FFT Size" while it is Dual FFT) | `spect.smear` `src/state.rs` | `SmearShown` `src/state.rs` | Smooth | LS `oversample_smear` | none yet | Files only. Rose changes colours only (flat view and flat video). Smooth changes the levels drawn. |
+| "FFT Size": Dual FFT, Adaptive XS, S, M, L, 32 to 8192 (`src/components/view_button.rs:568`) | `spect.fft_mode` `src/state.rs:2826` | `FftMode` `src/state.rs:1044`; sizes `src/state.rs:1081` | Dual FFT | LS `oversample_fft_mode` | `show.fft`: `dual`, `adaptive_xs` to `adaptive_l`, or a size | Spectrogram and Flow views only. |
+| "Smear": Plain, Rose, Smooth (`src/components/view_button.rs`, under "FFT Size" while it is Dual FFT) | `spect.smear` `src/state.rs` | `SmearShown` `src/state.rs` | Smooth | LS `oversample_smear` | `show.smear`: `plain`, `rose`, `smooth` | Files only. Rose changes colours only (flat view and flat video). Smooth changes the levels drawn. |
 | "Freq flags": Solid, Resistor bands, Off (`src/components/settings_modal.rs:181`) | `viewmode.shield_style` `src/state.rs:3133` | `ShieldStyle` `src/state.rs:1577` | Solid | LS `oversample_shield_style` | `show.freq_flags` | |
 | "Debug tiles" (Debug Log tab, `src/components/debug_panel.rs:77`) | `spect.debug_tiles` `src/state.rs:2824` | bool | false | memory (app-wide) | not in a scene | Developer aid. |
 
@@ -66,20 +68,20 @@ Findings:
 
 | Name on screen | State | Type and allowed values | Default | Kept today | Proposed scene key | Notes |
 |---|---|---|---|---|---|---|
-| "3D" switch (`src/components/view_3d_button.rs:68`) | `spect.view_3d` `src/state.rs:2832` | bool | false | LS `oversample_view_3d` | `show.three_d.on` | Shown only in Spectrogram and Resonators with one row (`src/view_3d.rs:139`). Set false, with an LS write, when WebGL 2 fails (`src/view_3d.rs:481`). |
+| "3D" switch (`src/components/view_3d_button.rs:68`) | `spect.view_3d` `src/state.rs:2832` | bool | false | LS `oversample_view_3d` | `show.three_d.enabled` | Shown only in Spectrogram and Resonators with one row (`src/view_3d.rs:139`). Set false, with an LS write, when WebGL 2 fails (`src/view_3d.rs:481`). |
 | "Tilt" (`src/components/view_3d_button.rs:89`) | `spect.tilt_3d` `src/state.rs:2835` | f64 degrees, 20 to 70, step 1 (`src/view_3d.rs:24`, `:26`) | 45 | LS `oversample_tilt_3d` | `show.three_d.tilt_deg` | |
-| "Height" (`src/components/view_3d_button.rs:98`) | `spect.height_3d` `src/state.rs:2838` | f64 percent of the picture's height, 5 to 80, step 1 (`src/view_3d.rs:28`, `:29`) | 30 | LS `oversample_height_3d` | `show.three_d.height_pct` | The draft's `height: 1.2` does not match the state's unit. |
-| button in the overview strip, named for the view it switches to: "Spectrogram" or "Waveform" (`src/components/overview.rs:1010`) | `viewmode.overview_view` `src/state.rs:3108` | `OverviewView`: Spectrogram, Waveform | Waveform | memory (app-wide) | `show.overview`: `spectrogram`, `waveform` | No state hides the strip, so the draft's `overview: true/false` has nothing to set. |
+| "Height" (`src/components/view_3d_button.rs:98`) | `spect.height_3d` `src/state.rs:2838` | f64 percent of the picture's height, 5 to 80, step 1 (`src/view_3d.rs:28`, `:29`) | 30 | LS `oversample_height_3d` | `show.three_d.height_pct` | |
+| button in the overview strip, named for the view it switches to: "Spectrogram" or "Waveform" (`src/components/overview.rs:1010`) | `viewmode.overview_view` `src/state.rs:3108` | `OverviewView`: Spectrogram, Waveform | Waveform | memory (app-wide) | `show.overview`: `spectrogram`, `waveform`, `none` | `none` hides the strip. The app has no state for that yet. |
 | "Waveform Mode": Simple, Band wave, Triple, Stacked bands (`src/components/view_button.rs:243`) | `viewmode.waveform_view` `src/state.rs:3099` | `WaveformView` `src/state.rs:857` | Band wave (`src/state.rs:3861`; the enum's default is Simple) | LS `oversample_wave_mode` | `show.wave.mode`: `simple`, `band`, `triple`, `stacked` | Band wave and Triple draw the HFR band, so they depend on `hear.hfr_band_hz`. |
 | "Overlay left and right channels" (`src/components/view_button.rs:263`) | `viewmode.wave_overlay_lr` `src/state.rs:3103` | bool | false | LS `oversample_wave_overlay_lr` | `show.wave.overlay_lr` | 2-channel files in Simple mode only. |
 | "Same gain for all bands" (`src/components/view_button.rs:284`) | `viewmode.wave_lanes_shared` `src/state.rs:3107` | bool | false | LS `oversample_wave_lanes_shared` | `show.wave.same_gain` | Stacked bands only. |
-| "Waveform below" (View menu of Spectrogram, Flow and Resonators, `src/components/wave_below.rs`) | `viewmode.wave_below` `src/state.rs` | bool | false | LS `oversample_wave_below` | none yet | Shows the Wave view's waveform under the spectrogram, with the same Waveform Mode and Waveform Gain. |
-| divider over that waveform (`src/components/wave_below.rs`) | `viewmode.wave_below_pct` `src/state.rs` | f64 percent of the view's height, 10 to 75 | 30 | LS `oversample_wave_below_pct` | none yet | Double-click sets the default. |
-| "Pulse close-up" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_pulse` `src/state.rs` | bool | false | LS `oversample_pip_pulse` | none yet | The latest pulse, or the one at the pointer, enlarged, with the Bat book's typical call beside it. |
-| "Power spectrum" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_spectrum` `src/state.rs` | bool | false | LS `oversample_pip_spectrum` | none yet | Level at each frequency for 50 ms of sound, and the peaks of the last 2 s. |
-| "Formants" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_formants` `src/state.rs` | bool | false | LS `oversample_pip_formants` | none yet | F1 against F2 of the voice at the play position. Uses the Voice tab's "Formants up to". |
-| "Latent space" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_map` `src/state.rs` | bool | false | LS `oversample_pip_map` | none yet | Where BirdNET places the last 3 s of sound. BirdNET runs while it is on. |
-| "Overlay" in the Pulse close-up box (`src/components/pip/pulse.rs`) | `viewmode.pip_call_on_pulse` `src/state.rs` | bool | false | LS `oversample_pip_call_on_pulse` | none yet | Draws the Bat book's typical call on top of the pulse. Off: beside it. Shown only while the Bat book has a call for the species. |
+| "Waveform below" (View menu of Spectrogram, Flow and Resonators, `src/components/wave_below.rs`) | `viewmode.wave_below` `src/state.rs` | bool | false | LS `oversample_wave_below` | `show.wave.below.enabled` | Shows the Wave view's waveform under the spectrogram, with the same Waveform Mode and Waveform Gain. |
+| divider over that waveform (`src/components/wave_below.rs`) | `viewmode.wave_below_pct` `src/state.rs` | f64 percent of the view's height, 10 to 75 | 30 | LS `oversample_wave_below_pct` | `show.wave.below.height_pct` | Double-click sets the default. |
+| "Pulse close-up" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_pulse` `src/state.rs` | bool | false | LS `oversample_pip_pulse` | `show.picture_in_picture.pulse_close_up` | The latest pulse, or the one at the pointer, enlarged, with the Bat book's typical call beside it. |
+| "Power spectrum" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_spectrum` `src/state.rs` | bool | false | LS `oversample_pip_spectrum` | `show.picture_in_picture.power_spectrum` | Level at each frequency for 50 ms of sound, and the peaks of the last 2 s. |
+| "Formants" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_formants` `src/state.rs` | bool | false | LS `oversample_pip_formants` | `show.picture_in_picture.formants` | F1 against F2 of the voice at the play position. Uses the Voice tab's "Formants up to". |
+| "Latent space" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_map` `src/state.rs` | bool | false | LS `oversample_pip_map` | `show.picture_in_picture.latent_space` | Where BirdNET places the last 3 s of sound. BirdNET runs while it is on. |
+| "Overlay" in the Pulse close-up box (`src/components/pip/pulse.rs`) | `viewmode.pip_call_on_pulse` `src/state.rs` | bool | false | LS `oversample_pip_call_on_pulse` | `show.picture_in_picture.typical_call`: `beside`, `on_top` | Draws the Bat book's typical call on top of the pulse. Off: beside it. Shown only while the Bat book has a call for the species. |
 | "Gain" under "Waveform Gain" (`src/components/view_button.rs:794`) | `gain.wave_view_db` `src/state.rs:2651` | f64 dB, −12 to 60, step 1 | 0 | memory (app-wide) | `show.wave.gain_db: auto` | Also sets `wave_view_auto` false. |
 | "Auto" beside it (`src/components/view_button.rs:813`) | `gain.wave_view_auto` `src/state.rs:2652` | bool | false | memory (app-wide) | `show.wave.gain_db: auto` | Turning it off copies the computed auto gain into `wave_view_db`. While on, the value depends on `gain.peak_source`. |
 
@@ -115,7 +117,7 @@ Findings:
 
 | Name on screen | State | Type and allowed values | Default | Kept today | Proposed scene key | Notes |
 |---|---|---|---|---|---|---|
-| "XForm" switch (`src/components/xform_button.rs:225`) | `display.xform_enabled` `src/state.rs:2917` | bool | false | memory (app-wide) | `show.xform.on` | Turning it on or off also sets `display.eq`, `noise_filter`, `transform`, `auto_gain`, `gain_boost` (`src/components/app.rs:2341`, `:2352`). |
+| "XForm" switch (`src/components/xform_button.rs:225`) | `display.xform_enabled` `src/state.rs:2917` | bool | false | memory (app-wide) | `show.xform.enabled` | Turning it on or off also sets `display.eq`, `noise_filter`, `transform`, `auto_gain`, `gain_boost` (`src/components/app.rs:2341`, `:2352`). |
 | "PASS filter": Off, As heard (`src/components/xform_button.rs:243`) | `display.filter_eq` `src/state.rs:2918` | `DisplayFilterMode` `src/state.rs:1275` | As heard | memory (app-wide) | `show.xform.pass` | "As heard" copies a `hear` setting into the picture. |
 | "Notch filter": Off, As heard | `display.filter_notch` `src/state.rs:2919` | same | As heard | memory (app-wide) | `show.xform.notch` | |
 | "Noise reduction": Off, Auto, As heard | `display.filter_nr` `src/state.rs:2920` | same | As heard | memory (app-wide) | `show.xform.noise_reduction` | |
@@ -146,7 +148,7 @@ for all of them. The Overlays menu row is `src/components/overlay_row.rs:121`.
 | "Notch filter bands" | `notch.shown` `src/state.rs:1982` | bool | true | memory (app-wide) | `show.overlays.notch_bands` | |
 | "Loudest-frequency line" (also View menu, `src/components/view_button.rs:309`) | `spect.loudest_freq_line` `src/state.rs:2829` | bool | false | memory (app-wide) | `show.overlays.loudest_line` | Spectrogram view only. |
 | "Source layers (beta)" | `source_layers.enabled` `src/source_layers/mod.rs:160` | bool; plus `shown` per layer `src/source_layers/mod.rs:162` | false | LS `oversample_source_layers_on` (`src/source_layers/mod.rs:589`) | `show.overlays.source_layers` | Development builds only. |
-| "Detail" under the source layers | `source_layers.detail_from` `src/source_layers/mod.rs` | `DetailFrom`: Model, Spectrogram | Spectrogram | LS `oversample_source_layers_detail` | `show.overlays.source_layers_detail` | Shows only while the overlay is on. The choices look different only when a spectrogram hop is under 128 samples. |
+| "Detail" under the source layers | `source_layers.detail_from` `src/source_layers/mod.rs` | `DetailFrom`: Model, Spectrogram | Spectrogram | LS `oversample_source_layers_detail` | `show.source_layers.detail`: `model`, `spectrogram` | Shows only while the overlay is on. The choices look different only when a spectrogram hop is under 128 samples. |
 | "Bat book" switch (`src/components/bat_book_menu.rs:331`) | `bat_book.open` `src/state.rs:2452` | bool | false | memory (app-wide) | `show.overlays.bat_book` | Turning it on can open the species menu (`src/components/bat_book_menu.rs:271`). |
 | species chosen in the Bat book menu | `bat_book.selected_ids` `src/state.rs:2462` | list of species ids | none | memory (app-wide) | `show.bat_book.species` | Choosing one also sets `open` and can push an HFR band override (section 4.3). |
 | Region submenu: Auto, 23 regions (`src/components/bat_book_menu.rs:774`) | `bat_book.mode` `src/state.rs:2454` | `BatBookMode`: Auto or Manual(region) | Auto | LS `oversample_bat_book_mode` | not in a scene | Narrows the species list; the user's region, not the recording's. `bat_book.region` is derived from it by an Effect. |
@@ -204,7 +206,7 @@ The draft's `high_pass_hz` and `low_pass_hz` have no state: the app has one band
 
 | Name on screen | State | Type and allowed values | Default | Kept today | Proposed scene key | Notes |
 |---|---|---|---|---|---|---|
-| "Gain" switch; menu "Manual", "Peak", "AGC" (`src/components/hearing_bar.rs:142`, `:168`) | `gain.mode` `src/state.rs:2633` | `GainMode` `src/state.rs:1307`: Off, Manual, Peak, AGC | Off | memory (per file, `FileSettings.gain_mode` `src/state.rs:70`); shared Sequential, DenoisedPair | `hear.gain.mode`: `off`, `manual`, `peak`, `agc` | The draft's `auto` or `manual` has two of the four. Set through `set_gain_mode` (`src/state.rs:5133`), which also sets `gain.auto` and `gain.mode_last_auto`. |
+| "Gain" switch; menu "Manual", "Peak", "AGC" (`src/components/hearing_bar.rs:142`, `:168`) | `gain.mode` `src/state.rs:2633` | `GainMode` `src/state.rs:1307`: Off, Manual, Peak, AGC | Off | memory (per file, `FileSettings.gain_mode` `src/state.rs:70`); shared Sequential, DenoisedPair | `hear.gain.mode`: `none`, `manual`, `peak`, `agc` | The app's Off is written `none` (draft rule 10). Set through `set_gain_mode` (`src/state.rs:5133`), which also sets `gain.auto` and `gain.mode_last_auto`. |
 | "Boost" (`src/components/hearing_bar.rs:189`) | `gain.db` `src/state.rs:2627` | f64 dB, −12 to 60, step 1 | 0 | memory (per file); shared Sequential, DenoisedPair | `hear.gain.db` | Added to Peak and AGC. Moving it above 0 while Off sets Manual. Held in two fields by HFR state (section 4.5). |
 | none | `gain.db_stash` `src/state.rs:2629` | f64 dB | 0 | memory (per file) | not in a scene | The gain for the other HFR state. |
 | same slider, labelled "Live" while listening | `gain.live_db` `src/state.rs:2631` | f64 dB, −12 to 60 | 0 | memory (app-wide) | not in a scene | Live input only. |
@@ -221,7 +223,7 @@ The draft's `high_pass_hz` and `low_pass_hz` have no state: the app has one band
 | band checkboxes "N kHz" (`src/components/noise_button.rs:484`) | `notch.bands` `src/state.rs:1976` | list of `NoiseBand`, each with an on/off flag | empty | `.batm` `noise_profile` (`src/annotations.rs:753`), and memory per file | not in a scene | Part of the recording's noise profile (section 2.10). Hz: converted by a time-expansion correction (`src/te_correction.rs:715`). |
 | "Sensitivity" (`src/components/noise_button.rs:538`) | none (a local signal) | 30 to 120, step 5 | 90 | not kept | not in a scene | Detection setting. |
 | "Noise reduction" (`src/components/noise_button.rs:365`) | `noise_reduce.enabled` `src/state.rs:1988` | bool | false | memory (per file); shared Sequential | `hear.noise.reduction` | Turning it on with no learned floor runs Learn first. Opening a `.batm` with a floor turns it on (`src/opfs.rs:1080`). |
-| "Strength" (`src/components/noise_button.rs:579`) | `noise_reduce.strength` `src/state.rs:1989` | f64 0 to 2, slider 0 to 200 % step 5 | 1.0 | memory (per file); shared Sequential | `hear.noise.reduction_strength` | The draft's `denoise: 0 to 1` does not match this range. |
+| "Strength" (`src/components/noise_button.rs:579`) | `noise_reduce.strength` `src/state.rs:1989` | f64 0 to 2, slider 0 to 200 % step 5 | 1.0 | memory (per file); shared Sequential | `hear.noise.reduction_strength` | |
 | none (Learn, Clear) | `noise_reduce.floor` `src/state.rs:1990` | `NoiseFloor` | none | `.batm` `noise_profile` | not in a scene | Part of the noise profile. |
 | "Strength": Normal, Heavy, under the denoised copy (`src/components/noise_button.rs:806`) | `denoise.strength` `src/state.rs:2002` | `DenoiseStrength` `src/state.rs:2007` | Normal | LS `oversample_denoise_strength` | action (makes a new file) | Used to make a denoised copy, not to play. |
 
@@ -257,7 +259,7 @@ Audio export takes its sound from the live `hear` settings through `snapshot_par
 | "Normalize peak to −3 dBFS" (`src/components/file_sidebar/export_section.rs:523`) | `export.normalize` `src/state.rs:2516` | bool | false | LS `oversample_export_normalize` | action `format.normalize_dbfs` | Also used by MP4 audio. The level is fixed at −3 dBFS. |
 | none | `annotations.export_use_region_focus` `src/state.rs:2873` | bool | true | memory | not in a scene | No control; always true. Each selected region's frequencies set the band of its export. |
 | "View:" Fixed, Scrolling (`src/components/file_sidebar/export_section.rs:274`) | `export.video_view_mode` `src/state.rs:2528` | `VideoViewMode` `src/state.rs:507` | Fixed | memory (app-wide) | action `format.view`: `fixed`, `scrolling` | |
-| "3D" (`src/components/file_sidebar/export_section.rs`) | `export.video_3d` `src/state.rs` | the user's tick, or none | none: ticked when the main view is in 3D | memory (app-wide) | action `show.view_3d` | Tilt and height come from the main view's 3D settings. |
+| "3D" (`src/components/file_sidebar/export_section.rs`) | `export.video_3d` `src/state.rs` | the user's tick, or none | none: ticked when the main view is in 3D | memory (app-wide) | action `show.three_d.enabled` | Tilt and height come from the main view's 3D settings. |
 | "Annotations:" None, All (N), Tagged tag (n) (`src/components/file_sidebar/export_section.rs:306`) | `export.video_annotations` `src/state.rs:2530` | `VideoAnnotations` `src/state.rs:582` | All | LS `oversample_export_video_annotations` | action `show.annotations` | A second copy of what `annotations.visible` does, with a tag pick the view lacks. |
 | "Source layers" (`src/components/file_sidebar/export_section.rs:348`) | `export.video_source_layers` `src/state.rs:2539` | the tick and the export it was made for | none | memory | action `show.overlays.source_layers` | Development builds. |
 | "Frequency range:" Same as the view, Up to N kHz, Selection or Annotation, 0 to its top (`src/components/file_sidebar/export_section.rs:396`) | `export.video_freq_range` `src/state.rs:2534` | `VideoFreqRange` `src/state.rs:519` | Same as the view | LS `oversample_export_video_freq_range` | action `show.freq_hz` | Overlaps `show.freq_hz`. |
@@ -458,8 +460,12 @@ states:
 - Entering and leaving ZC swaps three display switches (Effect C, `src/components/mode_button.rs:417`).
 - The PASS quality, band count and dB controls switch Auto to On; the Gain slider sets Manual; the
   Noise switches run Detect or Learn first (`src/components/noise_button.rs:257`, `:269`).
-- The 3D, FFT, Wave and playhead handlers write localStorage. A scene applied through them would
-  replace the user's saved preferences (`src/view_3d.rs:447`).
+- The controls for 3D, FFT Size, Smear, the Wave view, "Waveform below", the picture-in-picture
+  boxes, the source layers' "Detail" and the playhead position write localStorage. A scene applied
+  through them would replace the user's saved preferences (`src/view_3d.rs:447`,
+  `PipBox::set_shown` in `src/pip/mod.rs`).
+- Turning on the source layers downloads their model (55 MB) when it is not on the device. Turning
+  on the Latent space box downloads nothing: the box shows a "Download BirdNET" button.
 - Every field read by `track_replay_params` (`src/state.rs:4289`) restarts playback while it plays
   (`src/components/app.rs:313`).
 
@@ -519,8 +525,8 @@ overwritten by Effects B, B2, B3 or D afterwards.
     `src/components/app.rs:502` clamps the scroll for the zoom in force. The 3D switch can come at any
     point, because the 3D picture shows only when the switch is on and the view allows it
     (`src/view_3d.rs:139`).
-13. **Picture settings**: colours, levels, FFT; XForm on (`enable_xform`, `src/components/app.rs:2341`)
-    before its rows.
+13. **Picture settings**: colours, levels, FFT, Smear, "Waveform below", the picture-in-picture
+    boxes; XForm on (`enable_xform`, `src/components/app.rs:2341`) before its rows.
 14. **The other overlays.** Turning the Bat book on can open its species menu (4.10).
 
 Fields in `track_replay_params` (`src/state.rs:4289`) restart playback each time one changes while
@@ -576,15 +582,12 @@ for more changes before it restarts.
 ### 5.3 What this means for the draft
 
 `track_replay_params` (`src/state.rs:4289`) and `FileSettings` (`src/state.rs:69`) already list
-most of what `hear` needs; nothing lists what `show` needs. The draft's `show` and `hear` keys
-that do not match the state:
+most of what `hear` needs. The setting table (`src/setting_table`) lists both `show` and `hear`.
+The draft's keys that do not match the app:
 
 | Draft key | What the app has |
 |---|---|
-| `show.overview: true/false` | no on/off for the strip; `overview_view` is Spectrogram or Waveform |
-| `show.three_d.height: 1.2` | percent of the picture's height, 5 to 80 |
-| `show.fft: auto` | Dual FFT, Adaptive XS to L, or a size |
 | `hear.high_pass_hz`, `hear.low_pass_hz` | one band-pass with two edges (`filter.freq_low`, `freq_high`) |
-| `hear.noise.denoise: 0 to 1` | noise reduction strength 0 to 2; the denoised copy is a new file at Normal or Heavy |
-| `hear.gain: {mode: auto or manual}` | Off, Manual, Peak, AGC, plus the Peak's source |
-| `hear.freq_hz`, `hear.factor` | separate fields per mode, each with an Auto |
+| `hear.freq_hz`, `hear.factor` | separate fields per mode; HET's, TE's and PS's have an Auto |
+| `show.overview: none` | no setting hides the overview strip |
+| `hear.with_direct` | no way to play 1:1 and another mode at the same time |
