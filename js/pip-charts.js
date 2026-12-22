@@ -114,9 +114,18 @@
     },
     spectrum(el, json) {
       const d = JSON.parse(json);
+      const [low, high] = d.db;
+      const step = high - low > 60 ? 20 : 10;
       return show(el, spectrumBase, {
         xAxis: { min: d.khz[0], max: d.khz[1] },
-        yAxis: { min: d.db[0], max: d.db[1] },
+        yAxis: {
+          min: low,
+          max: high,
+          interval: step,
+          // The steps count from the bottom. A top between two steps is too
+          // close to the label below it.
+          axisLabel: { showMinLabel: true, showMaxLabel: (high - low) % step === 0 },
+        },
         series: [
           { id: 'recent', name: d.names[0], data: d.recent },
           { id: 'now', name: d.names[1], data: d.now },

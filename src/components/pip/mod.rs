@@ -56,6 +56,14 @@ pub fn PipLayer() -> impl IntoView {
     let front = RwSignal::new(None::<PipBox>);
     track_size(area_ref, area);
     let frame = move |kind| Frame { kind, area, front };
+    // With nothing open the boxes would be empty, and lie over the start
+    // screen.
+    let open = Memo::new(move |_| {
+        state.library.current_index().get().is_some()
+            || state.timeline.active().with(Option::is_some)
+            || state.sound_in()
+    });
+    let on = move |b: PipBox| open.get() && b.shown(state);
     // The browser's "Unsaved recording" banner is at the top of the view.
     let banner = Memo::new(move |_| {
         !state.is_tauri
@@ -75,16 +83,16 @@ pub fn PipLayer() -> impl IntoView {
             node_ref=area_ref
             style:display=move || if state.viewmode.clean_view().get() { "none" } else { "" }
         >
-            <Show when=move || PipBox::Pulse.shown(state)>
+            <Show when=move || on(PipBox::Pulse)>
                 <pulse::PulseBox frame=frame(PipBox::Pulse)/>
             </Show>
-            <Show when=move || PipBox::Spectrum.shown(state)>
+            <Show when=move || on(PipBox::Spectrum)>
                 <spectrum::SpectrumBox frame=frame(PipBox::Spectrum)/>
             </Show>
-            <Show when=move || PipBox::Map.shown(state)>
+            <Show when=move || on(PipBox::Map)>
                 <map::MapBox frame=frame(PipBox::Map)/>
             </Show>
-            <Show when=move || PipBox::Formants.shown(state)>
+            <Show when=move || on(PipBox::Formants)>
                 <formants::FormantsBox frame=frame(PipBox::Formants)/>
             </Show>
         </div>

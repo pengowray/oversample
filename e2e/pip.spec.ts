@@ -126,6 +126,9 @@ test("a box opens from the Overlays menu, closes with its button and is kept", a
   await expect(row(page, "spectrum")).toHaveAttribute("aria-checked", "true");
 
   await page.reload();
+  // Not over the start screen.
+  await expect(page.locator(".overlays-btn")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".pip-box")).toHaveCount(0);
   await load(page);
   await expect(box(page, "spectrum")).toBeVisible();
   await expect(box(page, "pulse")).toHaveCount(0);

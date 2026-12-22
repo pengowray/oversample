@@ -101,7 +101,7 @@ async function openBursts(page: Page) {
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
 }
 
-const menu = (page: Page) => page.locator(".layer-panel .overlay-list");
+const menu = (page: Page) => page.locator(".layer-panel .overlay-list").first();
 const detectionsRow = (page: Page) => menu(page).locator('.overlay-row[data-overlay="Detections"]');
 const keptSet = (page: Page, id = "calls-4") => page.locator(`.kept-set[data-kept="${id}"]`);
 

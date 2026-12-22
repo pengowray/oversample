@@ -184,7 +184,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 return;
             }
             let Some(focus) = Focus::now(state) else {
-                // Between two clips of a timeline, or nothing open.
+                // Between two clips of a timeline.
                 if searched.try_get_untracked() == Some(false) {
                     searched.set(true);
                 }
