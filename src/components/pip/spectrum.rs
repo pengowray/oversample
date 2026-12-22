@@ -6,8 +6,7 @@ use super::{every, Frame, PipFrame};
 use crate::dsp::moment_spectrum::{self, MomentSpectrum};
 use crate::format_time::format_time_display;
 use crate::format_units::khz;
-use crate::pip::focus::{band, visible_range, Focus, SoundKey, Why};
-use crate::state::store_fields::*;
+use crate::pip::focus::{visible_range, Bands, Focus, SoundKey, Why};
 use crate::state::AppState;
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -31,7 +30,7 @@ const POINTS: usize = 400;
 
 /// What the box remembers between pictures.
 #[derive(Default)]
-struct Shown {
+pub(super) struct Shown {
     key: Option<SoundKey>,
     /// The time of the last picture, in the sound and in the main view.
     at_s: f64,
@@ -51,9 +50,8 @@ struct Shown {
 pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
     let state = expect_context::<AppState>();
     let chart_ref = NodeRef::<leptos::html::Div>::new();
-    // Hz, dB, and whether it is the loudest of the HFR band only.
-    let peak = RwSignal::new(None::<(f64, f32, bool)>);
-    let at = RwSignal::new(None::<f64>);
+    let facts = RwSignal::new(None::<String>);
+    let when = RwSignal::new(String::new());
     let shown = Rc::new(RefCell::new(Shown::default()));
     every(TICK_MS, move || {
         let shown = shown.clone();
@@ -62,7 +60,7 @@ pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
                 return;
             };
             let mut s = shown.take();
-            let new = s.step(state, &focus).await;
+            let new = s.step(state, &focus, Bands::now(state)).await;
             if let (Some(new), Some(el)) = (new, chart_ref.try_get_untracked().flatten()) {
                 let json = s.chart(&new);
                 crate::web_util::call_js(
@@ -70,9 +68,8 @@ pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
                     "spectrum",
                     &[&JsValue::from(el), &JsValue::from_str(&json)],
                 );
-                let (band, hfr) = s.band;
-                let _ = peak.try_set(loudest(&new, band).map(|(hz, db)| (hz, db, hfr)));
-                let _ = at.try_set(Some(s.view_at_s));
+                let _ = facts.try_set(s.facts_text(&new));
+                let _ = when.try_set(s.when());
             }
             shown.replace(s);
         }
@@ -82,23 +79,11 @@ pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
             crate::web_util::call_js("oversamplePipCharts", "dispose", &[&JsValue::from(el)]);
         }
     });
-    let when = Signal::derive(move || {
-        at.get()
-            .map_or(String::new(), |t| format_time_display(t, 2))
-    });
     view! {
         <PipFrame frame=frame detail=when>
             <div class="pip-chart" node_ref=chart_ref></div>
             <div class="pip-text">
-                <div class="pip-facts">{move || peak.get().map(|(hz, db, hfr)| {
-                    // Every sample 0: no frequency is the loudest.
-                    if db <= moment_spectrum::SILENT_DB {
-                        let text = if hfr { "No sound in the HFR band" } else { "No sound" };
-                        return text.to_string();
-                    }
-                    let what = if hfr { "Loudest in the HFR band:" } else { "Loudest at" };
-                    format!("{what} {}, {}\u{a0}dB", khz(hz as i64, 1), minus(db))
-                })}</div>
+                <div class="pip-facts">{move || facts.get()}</div>
             </div>
         </PipFrame>
     }
@@ -133,16 +118,48 @@ fn db_range(before: Option<(f64, f64)>, low: f64, high: f64) -> (f64, f64) {
 }
 
 impl Shown {
+    /// The time of the last picture.
+    pub(super) fn when(&self) -> String {
+        format_time_display(self.view_at_s, 2)
+    }
+
+    /// The loudest frequency of `new`, the spectrum last given.
+    pub(super) fn facts_text(&self, new: &MomentSpectrum) -> Option<String> {
+        let (band, hfr) = self.band;
+        let (hz, db) = loudest(new, band)?;
+        // Every sample 0: no frequency is the loudest.
+        if db <= moment_spectrum::SILENT_DB {
+            let text = if hfr {
+                "No sound in the HFR band"
+            } else {
+                "No sound"
+            };
+            return Some(text.to_string());
+        }
+        let what = if hfr {
+            "Loudest in the HFR band:"
+        } else {
+            "Loudest at"
+        };
+        Some(format!(
+            "{what} {}, {}\u{a0}dB",
+            khz(hz as i64, 1),
+            minus(db)
+        ))
+    }
+
     /// The spectrum at the focus, or `None` when the picture stays.
-    async fn step(&mut self, state: AppState, focus: &Focus) -> Option<MomentSpectrum> {
+    pub(super) async fn step(
+        &mut self,
+        state: AppState,
+        focus: &Focus,
+        bands: Bands,
+    ) -> Option<MomentSpectrum> {
         let going = matches!(focus.why, Why::Playing | Why::Live);
         let rate = focus.key.rate;
         let same_sound = self.key == Some(focus.key);
-        let khz = view_khz(state, rate);
-        let band = (
-            band(state, rate),
-            state.viewmode.hfr_enabled().get_untracked(),
-        );
+        let khz = bands.axis_khz(rate);
+        let band = (bands.sought(rate), bands.hfr.is_some());
         // With no pointer the moment last shown stays while it is in view.
         let kept = same_sound
             && focus.why == Why::Rest
@@ -188,7 +205,7 @@ impl Shown {
     }
 
     /// What `js/pip-charts.js` draws.
-    fn chart(&mut self, new: &MomentSpectrum) -> String {
+    pub(super) fn chart(&mut self, new: &MomentSpectrum) -> String {
         let (lo, hi) = self.khz;
         let bin = |khz: f64| (khz * 1000.0 / new.step_hz).round() as usize;
         let first = bin(lo).max((LOWEST_HZ / new.step_hz).ceil() as usize);
@@ -232,18 +249,6 @@ impl Shown {
         })
         .to_string()
     }
-}
-
-/// The main view's frequency range, kHz.
-fn view_khz(state: AppState, rate: u32) -> (f64, f64) {
-    let top = f64::from(rate) / 2.0;
-    let lo = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
-    let hi = state.view.max_display_freq().get_untracked().unwrap_or(top);
-    let hi = hi.min(top);
-    if hi - lo < 100.0 {
-        return (0.0, top / 1000.0);
-    }
-    (lo / 1000.0, hi / 1000.0)
 }
 
 #[cfg(test)]

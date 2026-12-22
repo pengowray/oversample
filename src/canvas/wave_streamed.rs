@@ -384,8 +384,11 @@ thread_local! {
     static DRAWS: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Keep what was drawn, for the test hook.
+/// Keep what was drawn on screen, for the test hook.
 pub fn record(file_id: u64, mode: &'static str, v: &WaveView, cols: &wave_cells::Columns) {
+    if wave_cells::exporting() {
+        return;
+    }
     let vp = viewport(v);
     let first_x = cols.spans.first().map_or(0.0, |s| s.0);
     let (first_time, secs_per_px) = if vp.px_per_sec > 0.0 {
