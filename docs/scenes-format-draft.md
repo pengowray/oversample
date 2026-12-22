@@ -120,10 +120,13 @@ generated:
    the format's defaults  →  settings  →  scene  →  shot or action
    ```
 
-   The format's defaults are listed in this spec and belong to the `version`
-   number, so a scene gives the same result on every computer. In version 4
-   they are the app's start values (the Default column of
-   `docs/settings-inventory.md`).
+   The format's defaults belong to the `version` number, so a scene gives the
+   same result on every computer. For version 4 they are the values in the
+   Default column of `docs/settings-inventory.md` at the time version 4 is
+   released, and they do not change after that.
+
+   **N** When an action and a shot of the same scene both state the same key,
+   which one is used is not decided.
 
 2. **P** A scene never refers to another scene, and a shot never refers to
    another shot. There is no inheritance to define and no cycle can exist. To
@@ -155,15 +158,16 @@ generated:
 
 9. **P** When a later version of the app adds a key, the key's format default
    is the value that gives the same picture and sound as before the key
-   existed. The app's own start value can be different. Example: Smear was
-   added in v0.5.556 and the app starts with Smooth. If scenes had existed
-   before then, the format default of `smear` would have to be `plain`, or
+   existed. The app's own start value can be different. Example: version 4
+   will include `smear`, with the default `smooth`. If Smear had been added to
+   the app after version 4, its format default would have to be `plain`, or
    every older scene would look different after the update.
 
 10. **P** No key is named `on` or `off`, and no value is a bare `on`, `off`,
     `yes` or `no`. Some YAML readers, such as Python's PyYAML, load those
-    words as true or false, also when the word is a key. A switch is written
-    `enabled: true`, and a choice of nothing is written `none`.
+    words as true or false, also when the word is a key. A switch has the value
+    `true` or `false`. When a block of settings has a switch for the whole
+    block, that switch's key is `enabled`. A choice of nothing is `none`.
 
 ### 3.1 Room to bend the rules later
 
@@ -348,17 +352,17 @@ views, XForm and the band-pass.
 |---|---|---|
 | `view` | `spectrogram`, `waveform`, `dots`, `flow`, `chromagram`, `resonators` | the main view |
 | `freq_hz` | `[low, high]` or `full` | vertical range |
-| `three_d` | `{enabled, tilt_deg, height_pct}` | tilt 20 to 70 degrees; height 5 to 80 % of the picture's height |
+| `three_d` | `{enabled, tilt_deg, height_pct}` | tilt 20 to 70 degrees. `height_pct` is how high the loudest sound stands, 5 to 80 % of the spectrogram's height. |
 | `overview` | `spectrogram`, `waveform`, `none` | what the overview strip shows. `none` hides the strip, which the app cannot do yet. |
 | `colors`, `colors_hfr` | a colour map name | `colors_hfr` is used while HFR is on |
-| `fft` | `dual`, `adaptive_xs` to `adaptive_l`, or a size from 32 to 8192 | |
+| `fft` | `dual`, `adaptive_xs`, `adaptive_s`, `adaptive_m`, `adaptive_l`, or a size | the size is in samples, a power of two from 32 to 8192 |
 | `smear` | `plain`, `rose`, `smooth` | only with `fft: dual` |
 | `wave` | `{mode, overlay_lr, same_gain, gain_db, below}` | the waveform, in the Wave view and below the spectrogram. `mode` is `simple`, `band`, `triple` or `stacked`. |
 | `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Flow and Resonators views. |
-| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space}`, each `true` or `false`; `typical_call`: `beside`, `on_top` | the small boxes over the main view (5.1.1) |
+| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, typical_call}` | the small boxes over the main view (5.1.1). The first four are `true` or `false`. |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
-| `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `source_layers`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
-| `detections`, `voice`, `bat_book`, `source_layers` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` and `source_layers: {detail: model or spectrogram}` |
+| `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
+| `detections`, `voice`, `bat_book` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` |
 | `playhead` | `left`, `centre`, `right` | |
 
 Example: the spectrogram with the waveform below it and two boxes over it.
@@ -386,12 +390,16 @@ Example: the spectrogram with the waveform below it and two boxes over it.
 - **P** A scene stores which boxes are shown. It does not store where they are
   or how big they are, because that depends on the window, and on phones the
   boxes are in a strip under the time axis.
-- `typical_call` says where the Pulse close-up box draws the Bat book's
-  typical call: beside the pulse or on top of it. The box draws no typical
-  call when the Bat book has none for the species.
+- `typical_call` is `beside` or `on_top`: where the Pulse close-up box draws
+  the Bat book's typical call. The box draws no typical call when the Bat book
+  has none for the species. The app has no setting that hides the typical
+  call.
 - The Latent space box needs BirdNET (section 7).
-- **N** The Source layers overlay is only in development builds. Its keys stay
-  out of the format until the overlay is in a released version.
+
+**P** The Source layers overlay is only in development builds, so its keys
+(`show.overlays.source_layers`, `show.source_layers.detail`) are in the
+inventory but are not part of the format until the overlay is in a released
+version.
 
 ### 5.2 `hear`
 
@@ -399,12 +407,12 @@ Example: the spectrogram with the waveform below it and two boxes over it.
 |---|---|---|
 | `mode` | `direct`, `heterodyne`, `time_expansion`, `pitch_shift`, `zero_crossing` | as `play` today |
 | `freq_hz`, `factor` | number | the mode's main value, as `play` today |
-| `het` | `{carriers, range_hz, spacing_hz, comb}` | heterodyne only. `carriers` is 1 to 5 or `comb`. `comb` is `{band_width_hz, edge_hz, heard_low_hz, step_hz, left_to_right}`. |
+| `het` | `{carriers, range_hz, spacing_hz, comb}` | heterodyne only. `carriers` is 1 to 5 or `comb`. `range_hz` is one number, the range either side of a carrier. `comb` is `{band_width_hz, edge_hz, heard_low_hz, step_hz, left_to_right}`. |
 | `ps` | `{offset_hz}` | pitch shift only: Hz added after the division |
-| `then` | `{pitch_shift: n, time_expansion: n}` | the pitch shift and time expansion added after the scene's mode |
+| `then` | `{pitch_shift: n, time_expansion: n}` | the pitch shift and time expansion added after the scene's mode. Both are factors; 1 is no change. |
 | `band_hz` | `[low, high]` | band-pass |
 | `high_pass_hz`, `low_pass_hz` | number | |
-| `channels` | `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, a pair `[a, b]`, or one channel number | also changes the picture |
+| `channels` | `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, a pair `[a, b]`, or one channel number | channel numbers start at 1, as in `generated`. Also changes the picture. |
 | `gain` | `{mode, db, peak_from}` | `mode` is `none`, `manual`, `peak` or `agc` |
 | `noise` | `{notch, reduction, reduction_strength}` | `notch` and `reduction` are `true` or `false`; strength is 0 to 2. Uses the file's `noise_profile`. |
 | `with_direct` | `true` | **N**: also play the 1:1 sound, averaged with the mode's output |
@@ -611,8 +619,10 @@ shots third.
 4. The **N** items in sections 5 and 9.
 5. File name templates: A (braces, home-made) or B (Jinja expressions)?
 6. Section 13: which outside formats are worth building an export for first?
-7. Should a video of a scene draw the picture-in-picture boxes and the
-   waveform below the spectrogram (5.6)?
+7. A video leaves out some of what a scene shows: the picture-in-picture
+   boxes, the waveform below the spectrogram, and overlays other than
+   annotations and source layers (5.6). Should the export draw them, or list
+   what is left out?
 
 ## 13. Outside formats and libraries
 
@@ -804,10 +814,13 @@ In the order each one blocks the next.
    screen, allowed values, default, where it is kept today, and a proposed
    scene key). What it changes here:
    - **Some keys in section 5.2 still do not match the app.** The app has one
-     band-pass with two edges, not a high-pass and a low-pass. Each mode has
-     its own `freq_hz` or `factor`, and HET, TE and PS each have an Auto for
-     it. How a scene stores an Auto value is not decided (inventory 4.2).
-     The other mismatches were corrected on 2026-12-23.
+     band-pass with two edges (`band_hz`), so `high_pass_hz` and `low_pass_hz`
+     have nothing to set. The app keeps a separate value for each mode (HET's
+     carrier frequency, and the factors of TE, PS and ZC), while the draft has
+     one `freq_hz` and one `factor` for the scene's mode. HET, TE and PS can
+     also set their value automatically (Auto), and how a scene stores Auto is
+     not decided (inventory 4.2). The other mismatches were corrected on
+     2026-12-23.
    - **Applying by writing the app's state is fragile.** The mode and HFR
      are one choice in two fields, nine kinds of Auto value are recomputed by
      Effects, and a correct apply is a 14-step order (inventory, 5.1).
