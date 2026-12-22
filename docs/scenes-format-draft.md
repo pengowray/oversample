@@ -518,7 +518,7 @@ ends or is stopped. None of this is in the file: it is how the app behaves.
 - At most one scene is applied. Applying another replaces it. There is no
   stack of scenes.
 - An applied scene ends in one of two ways: **Close scene** (the user's own
-  settings come back) or **Close scene, keep its settings** (what is on screen
+  settings come back) or **Close scene and keep these settings** (what is on screen
   becomes the user's own settings). **Save change** writes a change into the
   scene and the scene stays applied.
 - Applying and leaving are each one step of Undo.
@@ -542,16 +542,20 @@ were a player with the controls hidden, and one tab per scene) The scene bar:
 **P** The rest of the screens, from a second mockup:
 
 - With no scene applied, the "Overview" label is a **Scenes** button. Its menu
-  lists the recording's scenes and has "Save this view as a scene", which
+  lists the recording's scenes and has "Save view and sound as a scene", which
   saves at once, applies the new scene and puts the cursor in its name in the
   bar.
-- The scene's name in the bar opens the same menu, with rename, delete and
-  "Close scene, keep its settings" added.
+- The scene's name in the bar opens the same list, with "Rename scene",
+  "Delete scene", "Save as a new scene" and "Close scene and keep these
+  settings" below it.
 - **Play scene** in the bar plays the scene's shots from the first one. The
   app's own Play button still plays the recording from the play position, with
-  the scene's settings.
-- Closing a scene with an unsaved change shows a notice with **Undo**, which
-  applies the scene again with the change in it.
+  the scene's settings. While a scene plays, both buttons stop it.
+- On screen a shot is called a part ("Part 1 of 3").
+- The first shot's caption is under the picture as soon as the scene is
+  applied, so the picture keeps its size when Play starts.
+- Closing a scene with an unsaved change shows a notice with **Reopen scene**,
+  which applies the scene again with the change in it.
 - A shared file opens with its scene applied (rule 6), so it opens with the
   bar on screen.
 
