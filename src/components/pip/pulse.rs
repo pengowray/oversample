@@ -85,8 +85,9 @@ const SPANS_S: [f64; 9] = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.5];
 
 impl Scales {
     /// Scales for `need_s` of picture and the frequencies `lo` to `hi`:
-    /// `before` when they still fit and fill enough of it.
-    fn fit(before: Option<Self>, need_s: f64, (lo, hi): (f64, f64)) -> Self {
+    /// `before` when they still fit and fill enough of it. `top_hz` is the
+    /// highest frequency the sound can have.
+    fn fit(before: Option<Self>, need_s: f64, (lo, hi): (f64, f64), top_hz: f64) -> Self {
         let span_s = before
             .map(|b| b.span_s)
             .filter(|&s| need_s <= s && need_s >= 0.3 * s)
@@ -112,7 +113,7 @@ impl Scales {
                 };
                 (
                     (((lo - pad) / step).floor() * step).max(0.0),
-                    ((hi + pad) / step).ceil() * step,
+                    (((hi + pad) / step).ceil() * step).min(top_hz.max(hi)),
                 )
             },
             |b| (b.lo_hz, b.hi_hz),
@@ -259,7 +260,13 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             lo = lo.min(a * 1000.0);
             hi = hi.max(b * 1000.0);
         }
-        let sc = Scales::fit(scales.get_value(), need_s, (lo, hi));
+        let top_hz = f64::from(s.key.rate) / 2.0;
+        let sc = Scales::fit(
+            scales.get_value().filter(|b| b.hi_hz <= top_hz.max(hi)),
+            need_s,
+            (lo, hi),
+            top_hz,
+        );
         scales.set_value(Some(sc));
 
         let px_per_s = plot_w / sc.span_s;
@@ -748,28 +755,34 @@ mod tests {
 
     #[test]
     fn scales_stay_while_pulses_of_like_length_and_range_come() {
-        let a = Scales::fit(None, 0.012, (40_000.0, 80_000.0));
+        let a = Scales::fit(None, 0.012, (40_000.0, 80_000.0), 192_000.0);
         assert_eq!(a.span_s, 0.02);
         assert_eq!((a.lo_hz, a.hi_hz), (30_000.0, 90_000.0));
-        assert_eq!(Scales::fit(Some(a), 0.008, (42_000.0, 70_000.0)), a);
+        assert_eq!(
+            Scales::fit(Some(a), 0.008, (42_000.0, 70_000.0), 192_000.0),
+            a
+        );
         // Too long, then too short, for the scale.
         assert_eq!(
-            Scales::fit(Some(a), 0.03, (40_000.0, 80_000.0)).span_s,
+            Scales::fit(Some(a), 0.03, (40_000.0, 80_000.0), 192_000.0).span_s,
             0.05
         );
         assert_eq!(
-            Scales::fit(Some(a), 0.004, (40_000.0, 80_000.0)).span_s,
+            Scales::fit(Some(a), 0.004, (40_000.0, 80_000.0), 192_000.0).span_s,
             0.005
         );
+        // Nothing above what the recording can have.
+        let c = Scales::fit(None, 0.012, (2_000.0, 20_000.0), 22_050.0);
+        assert_eq!(c.hi_hz, 22_050.0);
         // Outside the frequencies shown.
-        assert!(Scales::fit(Some(a), 0.012, (20_000.0, 60_000.0)).lo_hz <= 20_000.0);
+        assert!(Scales::fit(Some(a), 0.012, (20_000.0, 60_000.0), 192_000.0).lo_hz <= 20_000.0);
     }
 
     #[test]
     fn a_steady_tone_gets_room_round_it() {
-        let s = Scales::fit(None, 0.05, (109_000.0, 110_000.0));
+        let s = Scales::fit(None, 0.05, (109_000.0, 110_000.0), 192_000.0);
         assert!(s.hi_hz - s.lo_hz >= 20_000.0, "{s:?}");
-        let s = Scales::fit(None, 0.05, (500.0, 600.0));
+        let s = Scales::fit(None, 0.05, (500.0, 600.0), 192_000.0);
         assert!(s.lo_hz >= 0.0 && s.hi_hz - s.lo_hz >= 2_000.0, "{s:?}");
     }
 

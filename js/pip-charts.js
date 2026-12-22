@@ -35,7 +35,8 @@
       nameTextStyle: axisText,
       axisLabel: { ...axisText, hideOverlap: true, formatter: (v) => String(v).replace('-', '\u2212') },
       splitLine: { lineStyle: { color: GRID } },
-      axisLine: { show: false },
+      // Not at 0 dB, where the axis's name would go too.
+      axisLine: { show: false, onZero: false },
       axisTick: { show: false },
     };
   }
