@@ -542,7 +542,7 @@ were a player with the controls hidden, and one tab per scene) The scene bar:
 **P** The rest of the screens, from a second mockup:
 
 - With no scene applied, the "Overview" label is a **Scenes** button. Its menu
-  lists the recording's scenes and has "Save view and sound as a scene", which
+  lists the recording's scenes and has "Save these settings as a scene", which
   saves at once, applies the new scene and puts the cursor in its name in the
   bar.
 - The scene's name in the bar opens the same list, with "Rename scene",
@@ -648,12 +648,32 @@ reported, and its export does not start.
 - **N** A new extension for project files. `.oversample` is taken (the
   per-folder settings file). Old `.batproj` files would always still open.
 
-## 10. The smallest first version
+## 10. The first version
 
-"Save this view as a scene" in a Scenes menu, a list of scenes, press one to
-apply it, rename, delete, "Update from the current view". That is case 3, and
-it needs `scenes` with `show`, `hear` and `range` only. Actions come second,
-shots third.
+**D** (2026-12-23) Save, open, change, rename, delete and close a scene, with
+the scene bar (5.7). That is case 3. It needs `scenes` with `show`, `hear` and
+`range`, and `open_with`. Play scene, captions, shots and actions come later.
+
+**P** What it does where the rules above leave a choice:
+
+- **Version.** A file gets `version: 4` when it gets its first scene. Files
+  without scenes stay at version 3.
+- **Only differences are written.** A setting equal to the format's default is
+  left out of the scene.
+- **The position is not a setting.** The position is the time shown
+  (`show.time_secs`) and the selection (`range`). Moving the view, zooming in
+  time or selecting does not count as a change, and **Save change** leaves the
+  scene's position as it was. A menu item saves the position on screen in the
+  scene.
+- **`open_with`** is set with a menu item on the scene, "Open the file with
+  this scene".
+- **A scene belongs to its file.** Opening another file, a timeline or the
+  mic, and a time-expansion correction, close the scene first.
+- **Stored preferences.** Some settings are remembered between sessions. A
+  scene does not change the remembered values, unless the user chooses "Close
+  scene and keep these settings".
+- **Undo.** Saving a change, renaming and deleting are each one step of Undo
+  (Ctrl+Z), as changes to annotations are.
 
 ## 11. How this answers the list of concerns
 
