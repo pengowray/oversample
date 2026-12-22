@@ -517,26 +517,46 @@ ends or is stopped. None of this is in the file: it is how the app behaves.
   user's own settings are not changed while it is there.
 - At most one scene is applied. Applying another replaces it. There is no
   stack of scenes.
-- An applied scene ends in one of three ways: **Leave** (the user's own
-  settings come back), **Keep** (what is on screen becomes the user's own
-  settings), or **Update scene** (changes made while it was applied are saved
-  into the scene).
+- An applied scene ends in one of two ways: **Close scene** (the user's own
+  settings come back) or **Close scene, keep its settings** (what is on screen
+  becomes the user's own settings). **Save change** writes a change into the
+  scene and the scene stays applied.
 - Applying and leaving are each one step of Undo.
 - The app already does a small version of this: an annotation's "Play with"
   setting changes how that one annotation plays and nothing else.
 
-**N** The hard part is the screen, not the file: the user must be able to see,
-without reading anything, that a scene is applied, which controls it has set,
-and how to get back. This needs mockups before code. Questions for them:
+**D** (picked by the owner on 2026-12-23 from three mockups; the other two
+were a player with the controls hidden, and one tab per scene) The scene bar:
 
-- How does the app look different while a scene is applied, and different
-  again while a Play action is running, compared with the ordinary Play
-  button?
-- How is a control that the scene has set told apart from one it has left
-  alone?
-- What happens when the user changes a control while a scene is applied: is
-  that an edit to the scene, or a change that is lost on leaving?
-- Where do Leave, Keep and Update scene live?
+- While a scene is applied, a violet bar with the scene's name and **Close
+  scene** replaces the "Overview" row above the View and Hear controls, and
+  the backgrounds of the View and Hear bars are violet too.
+- All controls stay on screen. A scene sets every control (rule 1), so no mark
+  separates controls that the scene set from others.
+- A control that the user changes gets a violet outline, and the bar shows
+  **Save change** and **Undo**. The change is lost if the scene is closed
+  without saving it.
+- While the scene plays, the bar shows which shot is playing, and the shot's
+  caption is under the picture.
+
+**P** The rest of the screens, from a second mockup:
+
+- With no scene applied, the "Overview" label is a **Scenes** button. Its menu
+  lists the recording's scenes and has "Save this view as a scene", which
+  saves at once, applies the new scene and puts the cursor in its name in the
+  bar.
+- The scene's name in the bar opens the same menu, with rename, delete and
+  "Close scene, keep its settings" added.
+- **Play scene** in the bar plays the scene's shots from the first one. The
+  app's own Play button still plays the recording from the play position, with
+  the scene's settings.
+- Closing a scene with an unsaved change shows a notice with **Undo**, which
+  applies the scene again with the change in it.
+- A shared file opens with its scene applied (rule 6), so it opens with the
+  bar on screen.
+
+**N** A phone held sideways has no "Overview" row, so the bar needs another
+place there.
 
 ## 6. Fields in file names and captions
 
@@ -658,6 +678,8 @@ Answered by the owner on 2026-12-23:
 - A shared file opens on the scene its author named (`open_with`, rule 6).
 - The MP4 export should draw the picture-in-picture boxes and the waveform
   below the spectrogram (5.6).
+- An applied scene is shown by a violet bar above the controls, and the controls
+  stay on screen (5.7).
 
 Open:
 
@@ -895,7 +917,8 @@ In the order each one blocks the next.
      (`src/setting_table/file_fields.rs`).
    - Still to do: decide which other lists of the app the table replaces
      (the file-switch Effect, the Reset buttons).
-2. **Applying and leaving a scene on screen** (5.7). Mockups first.
+2. **Applying and leaving a scene on screen** (5.7). The scene bar is decided;
+   its menu, naming and notices are drawn and wait for the owner's markup.
 3. **The Scenes menu**: save the current view as a scene, apply, play,
    rename, duplicate, delete, update.
 4. **Actions on screen**: where they are pressed, where an export writes on
