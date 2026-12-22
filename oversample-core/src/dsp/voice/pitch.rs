@@ -230,12 +230,51 @@ fn sinc_interp(r: &[f64], x: f64) -> f64 {
     if frac == 0.0 {
         return at(i0);
     }
+    // The terms' distances are `frac + n` for whole `n`, so one sine gives
+    // all of them: sin(π(frac + n)) = ±sin(π frac), and the taper's cosine
+    // turns by the same angle from each term to the next. This runs 170
+    // times for each pitch candidate.
+    let step = PI / SINC_DEPTH as f64;
+    let (turn_sin, turn_cos) = step.sin_cos();
+    let first = frac + (SINC_DEPTH - 1) as f64;
+    let (mut taper_sin, mut taper_cos) = (step * first).sin_cos();
+    // SINC_DEPTH - 1 is odd.
+    let mut sin = -(PI * frac).sin();
     let mut sum = 0.0;
-    for k in (i0 - SINC_DEPTH + 1)..=(i0 + SINC_DEPTH) {
-        let d = x - k as f64;
-        let sinc = (PI * d).sin() / (PI * d);
-        let taper = 0.5 + 0.5 * (PI * d / SINC_DEPTH as f64).cos();
-        sum += at(k) * sinc * taper;
+    for n in 0..2 * SINC_DEPTH {
+        let d = first - n as f64;
+        sum += at(i0 - SINC_DEPTH + 1 + n) * sin / (PI * d) * (0.5 + 0.5 * taper_cos);
+        sin = -sin;
+        (taper_sin, taper_cos) = (
+            taper_sin * turn_cos - taper_cos * turn_sin,
+            taper_cos * turn_cos + taper_sin * turn_sin,
+        );
     }
     sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_interpolation_is_the_tapered_sinc_sum() {
+        const { assert!(SINC_DEPTH % 2 == 0) };
+        let r: Vec<f64> = (0..200)
+            .map(|i| (i as f64 * 0.31).cos() * (-(i as f64) / 90.0).exp())
+            .collect();
+        for x in [0.4, 7.013, 23.999, 88.5, 150.0001, 199.7] {
+            let i0 = f64::floor(x) as isize;
+            let direct: f64 = ((i0 - SINC_DEPTH + 1)..=(i0 + SINC_DEPTH))
+                .map(|k| {
+                    let d = x - k as f64;
+                    let v = r.get(k.unsigned_abs()).copied().unwrap_or(0.0);
+                    let taper = 0.5 + 0.5 * (PI * d / SINC_DEPTH as f64).cos();
+                    v * (PI * d).sin() / (PI * d) * taper
+                })
+                .sum();
+            let fast = sinc_interp(&r, x);
+            assert!((fast - direct).abs() < 1e-12, "{x}: {fast} {direct}");
+        }
+    }
 }
