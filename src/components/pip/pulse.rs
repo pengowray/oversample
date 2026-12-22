@@ -215,7 +215,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let body_ref = NodeRef::<leptos::html::Div>::new();
     let size = RwSignal::new((0.0, 0.0));
     super::track_size(move || body_ref.get().map(Into::into), size);
-    let strip = frame.strip;
+    let compact = frame.compact;
     let shot = RwSignal::new_local(None::<Arc<Shot>>);
     let frozen = RwSignal::new(false);
     // Whether the search has looked at the present sound at least once.
@@ -541,9 +541,9 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             >"Overlay"</button>
         }
     };
-    // In the strip Overlay is here too: there is no line for it below.
+    // In a low box Overlay is here too: there is no line for it below.
     let head_buttons = view! {
-        {move || (strip.get() && typical_line().is_some()).then(overlay_button)}
+        {move || (compact.get() && typical_line().is_some()).then(overlay_button)}
         <button
             class="pip-toggle"
             class:on=move || frozen.get()
@@ -579,7 +579,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                             {move || typical_line().map(|t| t.0)}
                             <span class="pip-typical-kind">{move || typical_line().map(|t| t.1)}</span>
                         </span>
-                        {move || (!strip.get()).then(overlay_button)}
+                        {move || (!compact.get()).then(overlay_button)}
                     </div>
                 </Show>
             </div>

@@ -1406,14 +1406,19 @@ pub fn App() -> impl IntoView {
     let _ = window.add_event_listener_with_callback("blur", blur_handler.as_ref().unchecked_ref());
     blur_handler.forget();
 
-    // Update is_mobile reactively on window resize.
-    // On resize, layout is driven purely by viewport width — the UA-based mobile
-    // detection only matters for the initial load (before any resize events).
+    // Update is_mobile and sideways reactively on window resize.
+    // On resize, layout is driven by the viewport's width, or its height on a
+    // phone held sideways — the UA-based mobile detection only matters for the
+    // initial load (before any resize events).
     {
         let state_resize = state;
         let on_resize = Closure::<dyn Fn()>::new(move || {
             let mobile = crate::state::is_mobile_viewport();
             let was_mobile = state_resize.status.is_mobile().get_untracked();
+            let sideways = crate::state::is_sideways_phone();
+            if sideways != state_resize.status.sideways().get_untracked() {
+                state_resize.status.sideways().set(sideways);
+            }
             if mobile != was_mobile {
                 state_resize.status.is_mobile().set(mobile);
                 if mobile {
@@ -1464,7 +1469,11 @@ pub fn App() -> impl IntoView {
     });
 
     let grid_style = move || {
-        if state.status.is_mobile().get() {
+        if state.status.sideways().get() {
+            // The column of buttons (style.css: .app.sideways), then the rest.
+            "grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr)"
+                .to_string()
+        } else if state.status.is_mobile().get() {
             // Sidebars are position:fixed overlays, so single column for main content
             "grid-template-columns: 1fr; grid-template-rows: auto 1fr".to_string()
         } else {
@@ -1860,7 +1869,9 @@ pub fn App() -> impl IntoView {
     }
 
     let app_class = move || {
-        if state.status.is_mobile().get() {
+        if state.status.sideways().get() {
+            "app mobile sideways"
+        } else if state.status.is_mobile().get() {
             "app mobile"
         } else {
             "app"

@@ -107,6 +107,29 @@ pub fn compute_placement(
     }
 }
 
+/// Placement beside a column of buttons that ends at `column_right`: to the
+/// right of it, level with the anchor's top and moved up as far as the panel
+/// needs. Above and below a button in the middle of a sideways phone's column
+/// there is room for a few rows only.
+fn placement_beside(
+    column_right: f64,
+    anchor_top: f64,
+    panel_h: f64,
+    (v_w, v_h): (f64, f64),
+    margin: f64,
+    edge_pad: f64,
+) -> Placement {
+    let max_height = (v_h - 2.0 * edge_pad).max(0.0);
+    let lowest_top = (v_h - edge_pad - panel_h.min(max_height)).max(edge_pad);
+    let left = column_right + margin;
+    Placement {
+        left,
+        top: anchor_top.clamp(edge_pad, lowest_top),
+        max_width: (v_w - left - edge_pad).max(0.0),
+        max_height,
+    }
+}
+
 /// The observer of an open panel's size, with the callback it calls, kept
 /// until the panel closes.
 type PanelObserver =
@@ -188,15 +211,30 @@ pub fn PopupPanel(
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
 
-        let resolved = compute_placement(
-            (a.left(), a.top(), a.right(), a.bottom()),
-            (p.width(), p.height()),
-            (v_w, v_h),
-            preferred_side,
-            preferred_align,
-            4.0,
-            4.0,
-        );
+        // On a phone held sideways the bottom toolbar is a column at the left.
+        let column = anchor_el
+            .closest(".app.sideways .bottom-toolbar")
+            .ok()
+            .flatten();
+        let resolved = match column {
+            Some(column) => placement_beside(
+                column.get_bounding_client_rect().right(),
+                a.top(),
+                p.height(),
+                (v_w, v_h),
+                4.0,
+                4.0,
+            ),
+            None => compute_placement(
+                (a.left(), a.top(), a.right(), a.bottom()),
+                (p.width(), p.height()),
+                (v_w, v_h),
+                preferred_side,
+                preferred_align,
+                4.0,
+                4.0,
+            ),
+        };
         placement.set(Some(resolved));
     };
 
@@ -287,6 +325,19 @@ pub fn PopupPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_beside_a_column_has_the_whole_height() {
+        // An 800 x 336 phone, a 108 px column, the lowest button.
+        let p = placement_beside(108.0, 280.0, 240.0, (800.0, 336.0), 4.0, 4.0);
+        assert_eq!((p.left, p.top), (112.0, 92.0));
+        assert_eq!((p.max_width, p.max_height), (684.0, 328.0));
+        // A panel higher than the window starts at the top.
+        assert_eq!(
+            placement_beside(108.0, 100.0, 700.0, (800.0, 336.0), 4.0, 4.0).top,
+            4.0
+        );
+    }
 
     #[test]
     fn a_panel_above_an_off_screen_anchor_stays_on_screen() {

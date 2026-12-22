@@ -78,21 +78,25 @@ pub fn encode_component(s: &str) -> String {
 pub fn touch_device(state: crate::state::AppState) -> bool {
     use crate::state::store_fields::*;
     use leptos::prelude::GetUntracked;
+    state.status.is_mobile().get_untracked() || media_matches("(pointer: coarse)")
+}
+
+/// `window.matchMedia(query).matches`, through Reflect: web-sys's
+/// MediaQueryList feature is not turned on.
+pub fn media_matches(query: &str) -> bool {
     use wasm_bindgen::JsCast;
-    // `window.matchMedia("(pointer: coarse)").matches`, through Reflect:
-    // web-sys's MediaQueryList feature is not turned on.
-    let coarse = || -> Option<bool> {
+    let matches = || -> Option<bool> {
         let win = web_sys::window()?;
         let f = js_sys::Reflect::get(&win, &"matchMedia".into())
             .ok()?
             .dyn_into::<js_sys::Function>()
             .ok()?;
-        let list = f.call1(&win, &"(pointer: coarse)".into()).ok()?;
+        let list = f.call1(&win, &query.into()).ok()?;
         js_sys::Reflect::get(&list, &"matches".into())
             .ok()?
             .as_bool()
     };
-    state.status.is_mobile().get_untracked() || coarse().unwrap_or(false)
+    matches().unwrap_or(false)
 }
 
 #[cfg(test)]

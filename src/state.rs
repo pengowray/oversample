@@ -3185,6 +3185,9 @@ pub struct StatusState {
     /// Debug log entries: (timestamp_ms, level, message).
     pub debug_log: Vec<(f64, String, String)>,
     pub is_mobile: bool,
+    /// A phone held sideways (`is_sideways_phone`). `is_mobile` is then true
+    /// too. The buttons of the bottom toolbar are in a column at the left.
+    pub sideways: bool,
     /// True when the browser viewport is pinch-zoomed in.
     pub viewport_zoomed: bool,
     /// (offset_top, offset_left, vp_width, scale) for placing the zoom-out button.
@@ -3405,17 +3408,51 @@ fn detect_mobile_ua() -> bool {
     false
 }
 
-/// Returns true if the viewport width is below the mobile breakpoint.
-pub fn is_mobile_viewport() -> bool {
-    let Some(window) = web_sys::window() else {
-        return false;
+/// The window's width and height, CSS px.
+fn window_size() -> (f64, f64) {
+    let px = |v: Option<Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>>| {
+        v.and_then(Result::ok)
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
     };
-    if let Ok(w) = window.inner_width() {
-        if let Some(w) = w.as_f64() {
-            return w < 768.0;
-        }
+    let window = web_sys::window();
+    (
+        px(window.as_ref().map(|w| w.inner_width())),
+        px(window.as_ref().map(|w| w.inner_height())),
+    )
+}
+
+/// Returns true if the window should have the phone layout: narrower than the
+/// mobile breakpoint, or a phone held sideways, which can be 900 px wide.
+pub fn is_mobile_viewport() -> bool {
+    let (w, _) = window_size();
+    (w > 0.0 && w < 768.0) || is_sideways_phone()
+}
+
+/// A phone held sideways: a touch screen, wider than high, and under 500 px
+/// high. Tablets are higher. The bars above and below the spectrogram need
+/// about 380 px, so this has a layout of its own (`.app.sideways` in
+/// style.css).
+pub fn is_sideways_phone() -> bool {
+    let (w, h) = window_size();
+    if h <= 0.0 || h >= 500.0 || w <= h {
+        return false;
     }
-    false
+    let touch = detect_mobile_ua() || crate::web_util::media_matches("(pointer: coarse)");
+    touch && !screen_is_upright()
+}
+
+/// The screen itself is higher than wide. An open on-screen keyboard can make
+/// the window of an upright phone wider than high.
+fn screen_is_upright() -> bool {
+    let get = |of: &wasm_bindgen::JsValue, key: &str| js_sys::Reflect::get(of, &key.into()).ok();
+    web_sys::window()
+        .and_then(|w| get(&w, "screen"))
+        .and_then(|s| get(&s, "orientation"))
+        .filter(|o| o.is_object())
+        .and_then(|o| get(&o, "type"))
+        .and_then(|t| t.as_string())
+        .is_some_and(|t| t.starts_with("portrait"))
 }
 
 fn detect_mobile() -> bool {
@@ -3710,6 +3747,7 @@ impl AppState {
                 level: StatusLevel::Error,
                 debug_log: Vec::new(),
                 is_mobile: detect_mobile(),
+                sideways: is_sideways_phone(),
                 viewport_zoomed: false,
                 visual_viewport_rect: (0.0, 0.0, 0.0, 1.0),
                 hash_computing: false,

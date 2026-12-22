@@ -14731,8 +14731,8 @@ body.hfr-nudge-on .hfr-switch {
         left: 57px;
     }
 }
-/* Clear of .unsaved-banner. */
-.pip-layer.under-banner {
+/* Clear of .unsaved-banner, on phones too. */
+.app .pip-layer.under-banner {
     top: 22px;
 }
 .pip-menu-title {
@@ -15002,56 +15002,59 @@ body.hfr-nudge-on .hfr-switch {
     display: none;
 }
 .pip-layer.strip .pip-head {
-    height: 26px;
-    gap: 4px;
-    padding-left: 6px;
     cursor: default;
     touch-action: pan-x;
 }
-.pip-layer.strip .pip-toggle {
+/* A low box: every box in the strip, and one under pip::COMPACT_UNDER. */
+.pip-box.compact .pip-head {
+    height: 26px;
+    gap: 4px;
+    padding-left: 6px;
+}
+.pip-box.compact .pip-toggle {
     height: 24px;
     padding: 0 6px;
 }
-.pip-layer.strip .pip-close {
+.pip-box.compact .pip-close {
     width: 28px;
     height: 26px;
     line-height: 26px;
     font-size: 18px;
 }
-.pip-layer.strip .pip-body {
+.pip-box.compact .pip-body {
     padding: 0 5px 3px;
 }
-.pip-layer.strip .pip-text {
+.pip-box.compact .pip-text {
     padding: 1px 0 0;
     line-height: 13px;
 }
 /* Two lines always, so the picture's height does not change with the text.
    The power spectrum's text stays the same length. */
-.pip-layer.strip .pip-box:not([data-pip="spectrum"]) .pip-text {
+.pip-box.compact:not([data-pip="spectrum"]) .pip-text {
     height: 26px;
     overflow: hidden;
 }
 /* The map's own text (its download, for one) takes the whole box. */
-.pip-layer.strip .pip-body:has(.pip-map > .pip-empty) .pip-text {
+.pip-box.compact .pip-body:has(.pip-map > .pip-empty) .pip-text {
     display: none;
 }
-.pip-layer.strip .pip-empty {
+.pip-box.compact .pip-empty {
     padding: 0 4px;
     gap: 4px;
     line-height: 13px;
 }
-.pip-layer.strip .pip-empty .psd-btn {
+.pip-box.compact .pip-empty .psd-btn {
     flex: none;
     min-height: 32px;
 }
 @container (max-width: 235px) {
     /* The Bat book's button has the species. */
-    .pip-layer.strip .pip-typical {
+    .pip-box.compact .pip-typical {
         display: none;
     }
     /* No room for the time beside Overlay and Freeze. The outline on the
        spectrogram shows where the pulse is. */
-    .pip-layer.strip .pip-head:has(.pip-toggle + .pip-toggle) .pip-detail {
+    .pip-box.compact .pip-head:has(.pip-toggle + .pip-toggle) .pip-detail {
         visibility: hidden;
     }
 }
@@ -15114,4 +15117,251 @@ svg.pip-pulse-mark-3d {
     max-height: none;
     aspect-ratio: auto;
     box-sizing: border-box;
+}
+
+/* ── Phones held sideways ─────────────────────────────────────────────────
+   state::is_sideways_phone: a touch screen wider than high and under 500 px
+   high. Upright, the bars above and below the spectrogram need about 380 px,
+   which is more than the whole screen here. So the buttons of the bottom
+   toolbar are in a column at the left, with Files, "…" and Info above them,
+   and VIEW and HEAR share one line that scrolls sideways. The file name and
+   the overview strip are left out.
+   The grid's columns are set in app.rs. Menus of the column's buttons open
+   beside it (popup.rs: placement_beside). */
+.app.sideways {
+    --side-w: calc(108px + env(safe-area-inset-left, 0px));
+}
+.app.sideways > .main {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    padding-right: env(safe-area-inset-right, 0px);
+}
+.app.sideways .overview-strip,
+.app.sideways .overview-toolbar {
+    display: none;
+}
+
+/* The top of the column. The names without the icons, as on an upright
+   phone. */
+.app.sideways > .toolbar {
+    grid-column: 1;
+    gap: 3px;
+    padding: calc(5px + env(safe-area-inset-top, 0px)) 5px 5px calc(5px + env(safe-area-inset-left, 0px));
+    background: #1a1a1a;
+    border-bottom: none;
+}
+.app.sideways .toolbar-title-center,
+.app.sideways button.toolbar-settings-btn,
+.app.sideways .toolbar-sidebar-tab svg {
+    display: none;
+}
+.app.sideways .toolbar-right-group {
+    flex: 1;
+    gap: 3px;
+}
+.app.sideways .toolbar-sidebar-tab {
+    height: 34px;
+    padding: 0 3px;
+}
+.app.sideways .toolbar-sidebar-tab-right {
+    flex: 1;
+    min-width: 0;
+}
+.app.sideways .toolbar-sidebar-tab-label {
+    font-size: 12px;
+}
+.app.sideways button.toolbar-overflow-btn {
+    width: 25px;
+    height: 34px;
+    color: #aaa;
+    letter-spacing: 0;
+}
+.app.sideways .toolbar-overflow-menu {
+    right: auto;
+    left: 0;
+}
+.app.sideways button.toolbar-overflow-item.toolbar-overflow-phone-only {
+    display: flex;
+}
+.app.sideways div.toolbar-overflow-separator.toolbar-overflow-phone-only {
+    display: block;
+}
+
+/* The column. More buttons than fit (several Play buttons, a timeline's
+   Order) scroll. */
+.app.sideways .bottom-toolbar {
+    position: fixed;
+    top: var(--toolbar-h, 44px);
+    bottom: 0;
+    left: 0;
+    width: var(--side-w);
+    /* Over a height set by dragging the toolbar's edge on the upright phone. */
+    max-height: none !important;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 5px;
+    padding: 0 5px calc(5px + env(safe-area-inset-bottom, 0px)) calc(5px + env(safe-area-inset-left, 0px));
+    border-top: none;
+    overflow: hidden auto !important;
+    scrollbar-width: none;
+}
+.app.sideways .bottom-toolbar-drag-handle {
+    display: none;
+}
+.app.sideways .bottom-toolbar .combo-btn-row {
+    flex: 1 0 40px;
+    max-height: 64px;
+    min-height: 0;
+}
+.app.sideways .bottom-toolbar .layer-btn {
+    flex-shrink: 0;
+    height: auto;
+    min-height: 40px;
+    padding: 3px 4px 4px;
+}
+.app.sideways .bottom-toolbar .combo-btn-left {
+    flex: 1 1 0;
+}
+.app.sideways .bottom-toolbar .combo-btn-right {
+    flex: 0 0 40px;
+    padding: 3px 2px 4px;
+}
+/* "Listen" fits without the icon: "Mic" is written above it. */
+.app.sideways .bottom-toolbar .listen-btn .layer-btn-value svg {
+    display: none;
+}
+.app.sideways .bottom-toolbar .a2o-add {
+    flex: none;
+    flex-direction: column;
+}
+.app.sideways .bottom-toolbar .a2o-add-btn {
+    flex: none;
+    white-space: normal;
+}
+/* "Rec" and the length on a line each: side by side the length was cut off. */
+.app.sideways .bottom-toolbar .rec-btn.mic-recording .layer-btn-value {
+    white-space: normal;
+    font-size: 12px;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+/* Menus that popup.rs does not place (Mic options, channel, Order). */
+.app.sideways .bottom-toolbar.mobile .layer-panel {
+    left: calc(var(--side-w) + 4px) !important;
+    bottom: 4px !important;
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
+    box-sizing: border-box;
+    overflow-y: auto;
+}
+.app.sideways .bottom-toolbar .ch-btn {
+    width: 100%;
+}
+/* The mic's icon is above its light, so the name has room for two lines. */
+.app.sideways .bottom-toolbar .mic-select-btn {
+    border-radius: 14px 0 0 14px;
+}
+.app.sideways .bottom-toolbar .mic-options-btn {
+    border-radius: 0 14px 14px 0;
+}
+.app.sideways .bottom-toolbar .mic-select-btn {
+    display: grid;
+    grid-template: auto auto / 11px minmax(0, 1fr);
+    align-content: center;
+    align-items: center;
+    justify-items: center;
+    gap: 3px;
+    padding: 3px 1px 4px 4px;
+}
+.app.sideways .bottom-toolbar .mic-select-btn > .mic-icon {
+    width: 12px;
+    height: 12px;
+}
+.app.sideways .bottom-toolbar .mic-select-btn > .mic-led {
+    grid-area: 2 / 1;
+}
+.app.sideways .bottom-toolbar .mic-select-btn > .layer-btn-value {
+    grid-area: 1 / 2 / 3;
+    justify-self: stretch;
+}
+
+/* One line for both bars. The tool is after the HEAR controls, at the end
+   of the line: display: contents puts VIEW's controls in the line itself. */
+.app.sideways .bars-row {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    height: 57px;
+    box-sizing: border-box;
+    /* The end of the line fades, which shows that there is more when a
+       control ends exactly at the edge. The padding keeps the last one clear
+       of the fade. */
+    padding: 0 26px 0 6px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
+    background: #1d1d1d;
+    border-bottom: 1px solid #333;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+}
+.app.sideways .bars-row > .view-bar,
+.app.sideways .bars-row > .view-bar > .bar-controls {
+    display: contents;
+}
+.app.sideways .bars-row > .view-bar > .bar-controls > * {
+    flex: none;
+}
+.app.sideways .bars-row .bar-label,
+.app.sideways .bars-row .bar-spacer {
+    display: none;
+}
+.app.sideways .bars-row > .hearing-bar {
+    flex: none;
+    order: 1;
+    align-items: center;
+    flex-wrap: nowrap;
+    padding: 0;
+    background: none;
+    border: none;
+    overflow: visible;
+}
+.app.sideways .bars-row .hearing-bar .bar-controls {
+    flex: none;
+    flex-wrap: nowrap;
+}
+.app.sideways .bars-row .tool-combo {
+    order: 2;
+}
+/* A drag that begins on a button scrolls the line, as on an upright phone. */
+.app.sideways .bars-row,
+.app.sideways .bars-row :is(div, button) {
+    touch-action: pan-x;
+}
+
+/* Files and Info open beside the column, which stays in reach. */
+.app.sideways .sidebar.mobile-overlay {
+    top: 0;
+    left: var(--side-w);
+    height: 100%;
+}
+.app.sideways .sidebar.mobile-overlay.collapsed {
+    transform: translateX(calc(-100% - var(--side-w)));
+}
+.app.sideways .right-sidebar.mobile-overlay {
+    left: auto;
+    right: 0;
+    /* Clear of a camera at that side. */
+    padding-right: env(safe-area-inset-right, 0px);
+}
+.app.sideways .right-sidebar.mobile-overlay.collapsed {
+    transform: translateX(100%);
+}
+.app.sideways .sidebar-backdrop.open {
+    top: 0;
+    left: var(--side-w);
+    width: calc(100% - var(--side-w));
+    height: 100%;
 }

@@ -37,6 +37,10 @@ fn note(b: PipBox) -> &'static str {
     }
 }
 
+/// A box less than this high, CSS px, has the compact look (`.pip-box.compact`
+/// in style.css). At 130 px the usual text would leave 40 px for the picture.
+const COMPACT_UNDER: f64 = 150.0;
+
 /// What a box is given: the area's size, which box was pressed last, whether
 /// the boxes are in the phone's strip, and itself.
 #[derive(Clone, Copy)]
@@ -45,6 +49,9 @@ struct Frame {
     area: RwSignal<(f64, f64)>,
     front: RwSignal<Option<PipBox>>,
     strip: Memo<bool>,
+    /// The box is low, in the strip or not: a smaller title bar, less text,
+    /// and the text's buttons in the title bar.
+    compact: Memo<bool>,
 }
 
 /// The area the boxes move in, mounted over the main view. It leaves out the
@@ -62,13 +69,24 @@ pub fn PipLayer() -> impl IntoView {
     let main_view = move || area_ref.get()?.parent_element()?.dyn_into().ok();
     track_size(main_view, view);
     let strip = Memo::new(move |_| {
-        crate::pip::place::strip_fits(state.status.is_mobile().get(), view.get().1)
+        // On a phone held sideways the view is wide and low, so the boxes lie
+        // over the spectrogram.
+        let upright = state.status.is_mobile().get() && !state.status.sideways().get();
+        crate::pip::place::strip_fits(upright, view.get().1)
     });
     let frame = move |kind| Frame {
         kind,
         area,
         front,
         strip,
+        compact: Memo::new(move |_| {
+            let area = area.get();
+            strip.get()
+                || state
+                    .viewmode
+                    .pip_places()
+                    .with(|p| p.get_in(kind, area).rect(area).h < COMPACT_UNDER)
+        }),
     };
     // With nothing open the boxes would be empty, and lie over the start
     // screen.
@@ -173,8 +191,12 @@ fn PipFrame(
         area,
         front,
         strip,
+        compact,
     } = frame;
-    let place = Memo::new(move |_| state.viewmode.pip_places().with(|p| p.get(kind)));
+    let place = Memo::new(move |_| {
+        let area = area.get();
+        state.viewmode.pip_places().with(|p| p.get_in(kind, area))
+    });
     let rect = Memo::new(move |_| place.get().rect(area.get()));
     let drag = StoredValue::new(None::<Drag>);
 
@@ -250,6 +272,7 @@ fn PipFrame(
     view! {
         <section
             class="pip-box"
+            class:compact=move || compact.get()
             class:grip-left=move || grip_left.get()
             class:grip-top=move || grip_top.get()
             data-pip=kind.key()

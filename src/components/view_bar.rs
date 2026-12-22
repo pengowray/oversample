@@ -11,22 +11,36 @@ use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
+use crate::components::popup::{Align, PopupPanel, Side};
 use crate::components::view_button::MainViewButton;
 use crate::components::xform_button::XformButton;
 use crate::state::{AppState, Bar, CanvasTool, LayerPanel};
 
-/// Canvas tool selector (Hand / Selection). Dropdown opens downward since
-/// this lives in the top-positioned View Bar (not the bottom toolbar).
+/// Canvas tool selector (Hand / Selection). The menu is a `PopupPanel`: on
+/// phones the bars scroll sideways, which cuts off anything below them.
 #[component]
 fn ToolCombo() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let is_open = move || state.panels.layer_panel_open().get() == Some(LayerPanel::Tool);
+    let is_open: Signal<bool> =
+        Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Tool));
+    let anchor = NodeRef::<leptos::html::Div>::new();
+    let choice = move |tool: CanvasTool, icon: Icon, name: &'static str| {
+        view! {
+            <button
+                class=move || layer_opt_class(state.interaction.canvas_tool().get() == tool)
+                on:click=move |_| {
+                    state.interaction.canvas_tool().set(tool);
+                    state.panels.layer_panel_open().set(None);
+                }
+            ><Icon kind=icon />"\u{00A0}\u{00A0}"{name}</button>
+        }
+    };
 
     view! {
-        <div style="position: relative;">
+        <div class="tool-combo" node_ref=anchor>
             <button
                 class=move || {
-                    if is_open() { "layer-btn tool-combo-btn open" }
+                    if is_open.get() { "layer-btn tool-combo-btn open" }
                     else { "layer-btn tool-combo-btn" }
                 }
                 on:click=move |_| toggle_panel(&state, LayerPanel::Tool)
@@ -41,25 +55,16 @@ fn ToolCombo() -> impl IntoView {
                     CanvasTool::Selection => view! { <Icon kind=Icon::Select /> },
                 }}</span>
             </button>
-            <Show when=move || is_open()>
-                <div class="layer-panel" style="top: calc(100% + 4px); right: 0;">
-                    <div class="layer-panel-title">"Tool"</div>
-                    <button
-                        class=move || layer_opt_class(state.interaction.canvas_tool().get() == CanvasTool::Hand)
-                        on:click=move |_| {
-                            state.interaction.canvas_tool().set(CanvasTool::Hand);
-                            state.panels.layer_panel_open().set(None);
-                        }
-                    ><Icon kind=Icon::Hand />"\u{00A0}\u{00A0}Hand (pan)"</button>
-                    <button
-                        class=move || layer_opt_class(state.interaction.canvas_tool().get() == CanvasTool::Selection)
-                        on:click=move |_| {
-                            state.interaction.canvas_tool().set(CanvasTool::Selection);
-                            state.panels.layer_panel_open().set(None);
-                        }
-                    ><Icon kind=Icon::Select />"\u{00A0}\u{00A0}Selection"</button>
-                </div>
-            </Show>
+            <PopupPanel
+                is_open=is_open
+                anchor=anchor
+                preferred_side=Side::Below
+                preferred_align=Align::End
+            >
+                <div class="layer-panel-title">"Tool"</div>
+                {choice(CanvasTool::Hand, Icon::Hand, "Hand (pan)")}
+                {choice(CanvasTool::Selection, Icon::Select, "Selection")}
+            </PopupPanel>
         </div>
     }
 }

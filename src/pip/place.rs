@@ -16,12 +16,11 @@ pub const STRIP_H: f64 = 132.0;
 /// included.
 const VIEW_ABOVE_STRIP: f64 = 120.0;
 
-/// Whether the boxes are in a strip under the time axis: in the phone layout,
-/// where they would cover most of the spectrogram. A phone on its side has
-/// too little height for a strip, so there they lie over the spectrogram.
-/// `view_h` is the height of the main view with the strip.
-pub fn strip_fits(phone: bool, view_h: f64) -> bool {
-    phone && view_h >= STRIP_H + VIEW_ABOVE_STRIP
+/// Whether the boxes are in a strip under the time axis: on an upright phone,
+/// where they would cover most of the spectrogram. `view_h` is the height of
+/// the main view with the strip.
+pub fn strip_fits(upright_phone: bool, view_h: f64) -> bool {
+    upright_phone && view_h >= STRIP_H + VIEW_ABOVE_STRIP
 }
 
 /// One box's place. `x` and `y` are shares of the free room: 0 is at the left
@@ -35,6 +34,9 @@ pub struct Place {
     /// the size then follows the view's ([`default_size`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<(f64, f64)>,
+    /// The user has moved or resized the box.
+    #[serde(default)]
+    pub by_user: bool,
 }
 
 /// A box in px, from the top left of the area.
@@ -68,6 +70,23 @@ impl PipPlaces {
 
     pub fn get(&self, b: PipBox) -> Place {
         self.0[b.index()]
+    }
+
+    /// The box's place in an area of this size: as [`Self::get`], but in a low
+    /// area the power spectrum box starts at the left of the pulse box, at the
+    /// top. Under it there is too little room, and the lower half of the
+    /// spectrogram stays in sight.
+    pub fn get_in(&self, b: PipBox, area: (f64, f64)) -> Place {
+        let place = self.get(b);
+        if b != PipBox::Spectrum || place != default_place(b) || !is_low(area) {
+            return place;
+        }
+        let pulse = default_place(PipBox::Pulse).rect(area);
+        let beside = place.moved(area, pulse.left - EDGE - place.rect(area).w, EDGE);
+        Place {
+            by_user: false,
+            ..beside
+        }
     }
 
     pub fn set(&mut self, b: PipBox, place: Place) {
@@ -109,14 +128,29 @@ fn default_place(b: PipBox) -> Place {
         PipBox::Map => (0.0, 0.0),
         PipBox::Formants => (0.0, 1.0),
     };
-    Place { x, y, size: None }
+    Place {
+        x,
+        y,
+        size: None,
+        by_user: false,
+    }
+}
+
+/// Too low for one box above another.
+fn is_low((_, area_h): (f64, f64)) -> bool {
+    area_h < 2.0 * MIN_H + 3.0 * EDGE
 }
 
 /// A box's size until the user changes it: 340 by 220 px on a desktop, less
 /// in a small view so most of the spectrogram stays in sight.
 fn default_size((area_w, area_h): (f64, f64)) -> (f64, f64) {
+    let widest = if is_low((area_w, area_h)) {
+        MIN_W
+    } else {
+        340.0
+    };
     (
-        (area_w * 0.6).clamp(MIN_W, 340.0),
+        (area_w * 0.6).clamp(MIN_W, widest),
         (area_h * 0.46).clamp(MIN_H, 220.0),
     )
 }
@@ -150,6 +184,7 @@ impl Place {
             x: share(left, area.0 - 2.0 * EDGE - r.w),
             y: share(top, area.1 - 2.0 * EDGE - r.h),
             size: self.size,
+            by_user: true,
         }
     }
 
@@ -177,6 +212,7 @@ impl Place {
             x: 0.0,
             y: 0.0,
             size: Some((w, h)),
+            by_user: true,
         };
         place.moved(
             area,
@@ -207,6 +243,35 @@ mod tests {
             assert_eq!(r.left + r.w, area.0 - EDGE);
             assert_eq!(r.top, EDGE);
         }
+    }
+
+    #[test]
+    fn in_a_low_view_the_spectrum_starts_beside_the_pulse() {
+        let mut places = PipPlaces::default();
+        // Phones held sideways, 800 and 667 px wide.
+        for area in [(615.0, 239.0), (482.0, 183.0)] {
+            let rect = |p: &PipPlaces, b| p.get_in(b, area).rect(area);
+            let (pulse, spectrum) = (
+                rect(&places, PipBox::Pulse),
+                rect(&places, PipBox::Spectrum),
+            );
+            assert!((spectrum.left + spectrum.w + EDGE - pulse.left).abs() < 1e-9);
+            assert_eq!((spectrum.top, pulse.top), (EDGE, EDGE));
+        }
+        assert_eq!(
+            places.get_in(PipBox::Spectrum, AREA),
+            default_place(PipBox::Spectrum)
+        );
+        // Dragged into its corner, it stays there in a low view too.
+        let area = (615.0, 239.0);
+        places.set(
+            PipBox::Spectrum,
+            places
+                .get_in(PipBox::Spectrum, area)
+                .moved(area, 900.0, 900.0),
+        );
+        let r = places.get_in(PipBox::Spectrum, area).rect(area);
+        assert_eq!((r.left + r.w, r.top + r.h), (area.0 - EDGE, area.1 - EDGE));
     }
 
     #[test]

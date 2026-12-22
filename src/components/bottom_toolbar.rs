@@ -1094,7 +1094,7 @@ pub fn BottomToolbar() -> impl IntoView {
                 >"Listen only"</button>
                 <hr />
                 <div class="layer-panel-hint" style="padding: 4px 8px; font-size: 11px; opacity: 0.65;">
-                    "Mic device + capture format live in the Mic button to the left."
+                    "To change the microphone or its format, use the button with the microphone's name."
                 </div>
             </ComboButton>
 
