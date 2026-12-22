@@ -4,6 +4,9 @@
 
 use crate::dsp::fft::{hann_window, plan_fft_forward};
 
+/// The level given for a frequency with no sound at all, dB.
+pub const SILENT_DB: f32 = -160.0;
+
 /// Levels at each frequency, in dB: 0 dB is a sine at full scale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MomentSpectrum {
@@ -62,7 +65,7 @@ pub fn of(samples: &[f32], rate: u32, mean_len: usize) -> Option<MomentSpectrum>
         }
         end -= n / 2;
     }
-    let db = |p: f32| 10.0 * p.max(1e-16).log10();
+    let db = |p: f32| (10.0 * p.log10()).max(SILENT_DB);
     Some(MomentSpectrum {
         step_hz: f64::from(rate) / n as f64,
         mean_db: mean.iter().map(|&p| db(p / in_mean as f32)).collect(),

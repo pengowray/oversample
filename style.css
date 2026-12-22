@@ -14968,6 +14968,93 @@ body.hfr-nudge-on .hfr-switch {
         top: 12px;
     }
 }
+/* On phones: a strip under the time axis (pip::place::strip_fits), which
+   takes its height from the main view. One box has the whole width, two have
+   half each, and more scroll sideways: a third one is cut off at the edge, so
+   it can be seen that there is more. (.app.mobile: over that rule's inset.) */
+.app.mobile .pip-layer.strip {
+    position: relative;
+    inset: auto;
+    /* pip::place::STRIP_H */
+    flex: 0 0 132px;
+    min-width: 0;
+    box-sizing: border-box;
+    display: flex;
+    gap: 4px;
+    padding: 3px 4px;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 4px;
+    scrollbar-width: none;
+    background: #0a0a0a;
+    pointer-events: auto;
+}
+.pip-layer.strip .pip-box {
+    position: relative;
+    flex: 1 0 max(160px, min(45%, 200px));
+    min-width: 0;
+    height: 100%;
+    scroll-snap-align: start;
+    box-shadow: none;
+}
+.pip-layer.strip .pip-corner {
+    display: none;
+}
+.pip-layer.strip .pip-head {
+    height: 26px;
+    gap: 4px;
+    padding-left: 6px;
+    cursor: default;
+    touch-action: pan-x;
+}
+.pip-layer.strip .pip-toggle {
+    height: 24px;
+    padding: 0 6px;
+}
+.pip-layer.strip .pip-close {
+    width: 28px;
+    height: 26px;
+    line-height: 26px;
+    font-size: 18px;
+}
+.pip-layer.strip .pip-body {
+    padding: 0 5px 3px;
+}
+.pip-layer.strip .pip-text {
+    padding: 1px 0 0;
+    line-height: 13px;
+}
+/* Two lines always, so the picture's height does not change with the text.
+   The power spectrum's text stays the same length. */
+.pip-layer.strip .pip-box:not([data-pip="spectrum"]) .pip-text {
+    height: 26px;
+    overflow: hidden;
+}
+/* The map's own text (its download, for one) takes the whole box. */
+.pip-layer.strip .pip-body:has(.pip-map > .pip-empty) .pip-text {
+    display: none;
+}
+.pip-layer.strip .pip-empty {
+    padding: 0 4px;
+    gap: 4px;
+    line-height: 13px;
+}
+.pip-layer.strip .pip-empty .psd-btn {
+    flex: none;
+    min-height: 32px;
+}
+@container (max-width: 235px) {
+    /* The Bat book's button has the species. */
+    .pip-layer.strip .pip-typical {
+        display: none;
+    }
+    /* No room for the time beside Overlay and Freeze. The outline on the
+       spectrogram shows where the pulse is. */
+    .pip-layer.strip .pip-head:has(.pip-toggle + .pip-toggle) .pip-detail {
+        visibility: hidden;
+    }
+}
 /* The outline round the pulse that the pulse box shows: a box, or in 3D a
    four-sided shape on the surface. */
 svg.pip-pulse-mark-3d {

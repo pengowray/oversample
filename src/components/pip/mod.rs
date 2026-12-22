@@ -22,7 +22,7 @@ pub(crate) fn name(b: PipBox) -> &'static str {
     match b {
         PipBox::Pulse => "Pulse close-up",
         PipBox::Spectrum => "Power spectrum",
-        PipBox::Map => "Species map",
+        PipBox::Map => "Bird sound map",
         PipBox::Formants => "Formants",
     }
 }
@@ -37,25 +37,39 @@ fn note(b: PipBox) -> &'static str {
     }
 }
 
-/// What a box is given: the area's size, which box was pressed last, and
-/// itself.
+/// What a box is given: the area's size, which box was pressed last, whether
+/// the boxes are in the phone's strip, and itself.
 #[derive(Clone, Copy)]
 struct Frame {
     kind: PipBox,
     area: RwSignal<(f64, f64)>,
     front: RwSignal<Option<PipBox>>,
+    strip: Memo<bool>,
 }
 
 /// The area the boxes move in, mounted over the main view. It leaves out the
-/// frequency scale on the left and the time scale at the bottom.
+/// frequency scale on the left and the time scale at the bottom. On phones it
+/// is a strip under the time scale, with the boxes side by side
+/// (`place::strip_fits`), and takes its height from the main view.
 #[component]
 pub fn PipLayer() -> impl IntoView {
     let state = expect_context::<AppState>();
     let area_ref = NodeRef::<leptos::html::Div>::new();
     let area = RwSignal::new((0.0, 0.0));
     let front = RwSignal::new(None::<PipBox>);
-    track_size(area_ref, area);
-    let frame = move |kind| Frame { kind, area, front };
+    track_size(move || area_ref.get().map(Into::into), area);
+    let view = RwSignal::new((0.0, 0.0));
+    let main_view = move || area_ref.get()?.parent_element()?.dyn_into().ok();
+    track_size(main_view, view);
+    let strip = Memo::new(move |_| {
+        crate::pip::place::strip_fits(state.status.is_mobile().get(), view.get().1)
+    });
+    let frame = move |kind| Frame {
+        kind,
+        area,
+        front,
+        strip,
+    };
     // With nothing open the boxes would be empty, and lie over the start
     // screen.
     let open = Memo::new(move |_| {
@@ -64,6 +78,7 @@ pub fn PipLayer() -> impl IntoView {
             || state.sound_in()
     });
     let on = move |b: PipBox| open.get() && b.shown(state);
+    let any = Memo::new(move |_| PipBox::ALL.into_iter().any(on));
     // The browser's "Unsaved recording" banner is at the top of the view.
     let banner = Memo::new(move |_| {
         !state.is_tauri
@@ -79,7 +94,8 @@ pub fn PipLayer() -> impl IntoView {
     view! {
         <div
             class="pip-layer"
-            class:under-banner=move || banner.get()
+            class:strip=move || strip.get() && any.get()
+            class:under-banner=move || banner.get() && !strip.get()
             node_ref=area_ref
             style:display=move || if state.viewmode.clean_view().get() { "none" } else { "" }
         >
@@ -89,22 +105,21 @@ pub fn PipLayer() -> impl IntoView {
             <Show when=move || on(PipBox::Spectrum)>
                 <spectrum::SpectrumBox frame=frame(PipBox::Spectrum)/>
             </Show>
-            <Show when=move || on(PipBox::Map)>
-                <map::MapBox frame=frame(PipBox::Map)/>
-            </Show>
             <Show when=move || on(PipBox::Formants)>
                 <formants::FormantsBox frame=frame(PipBox::Formants)/>
+            </Show>
+            <Show when=move || on(PipBox::Map)>
+                <map::MapBox frame=frame(PipBox::Map)/>
             </Show>
         </div>
     }
 }
 
-/// Keep `size` at the element's size in CSS px.
-fn track_size(el: NodeRef<leptos::html::Div>, size: RwSignal<(f64, f64)>) {
+/// Keep `size` at the element's size in CSS px. `el` is reactive.
+fn track_size(el: impl Fn() -> Option<web_sys::HtmlElement> + 'static, size: RwSignal<(f64, f64)>) {
     let observer = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
     Effect::new(move |_| {
-        let Some(el) = el.get() else { return };
-        let el: web_sys::HtmlElement = el.into();
+        let Some(el) = el() else { return };
         let read = {
             let el = el.clone();
             move || {
@@ -153,13 +168,19 @@ fn PipFrame(
     children: Children,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let Frame { kind, area, front } = frame;
+    let Frame {
+        kind,
+        area,
+        front,
+        strip,
+    } = frame;
     let place = Memo::new(move |_| state.viewmode.pip_places().with(|p| p.get(kind)));
     let rect = Memo::new(move |_| place.get().rect(area.get()));
     let drag = StoredValue::new(None::<Drag>);
 
     let start = move |ev: web_sys::PointerEvent, corner: Option<Corner>| {
-        if ev.button() != 0 {
+        // In the strip a drag scrolls to the other boxes.
+        if ev.button() != 0 || strip.get_untracked() {
             return;
         }
         // The press must not start a selection of the page's text.
@@ -202,8 +223,12 @@ fn PipFrame(
 
     // The visible grip is on the corner that faces the middle of the view, as
     // a box against an edge can only grow away from it.
-    let grip_left = Memo::new(move |_| place.get().x > 0.5);
-    let grip_top = Memo::new(move |_| place.get().y > 0.5);
+    let grip_left = Memo::new(move |_| place.get().x > 0.5 && !strip.get());
+    let grip_top = Memo::new(move |_| place.get().y > 0.5 && !strip.get());
+    // The strip sets the boxes' place and size (style.css).
+    let px = move |of: fn(Rect) -> f64| {
+        move || (!strip.get()).then(|| format!("{:.1}px", of(rect.get())))
+    };
     let corners =
         [(true, true), (false, true), (true, false), (false, false)].map(|(left, top)| {
             let grip = move || left == grip_left.get() && top == grip_top.get();
@@ -229,10 +254,10 @@ fn PipFrame(
             class:grip-top=move || grip_top.get()
             data-pip=kind.key()
             aria-label=name(kind)
-            style:left=move || format!("{:.1}px", rect.get().left)
-            style:top=move || format!("{:.1}px", rect.get().top)
-            style:width=move || format!("{:.1}px", rect.get().w)
-            style:height=move || format!("{:.1}px", rect.get().h)
+            style:left=px(|r| r.left)
+            style:top=px(|r| r.top)
+            style:width=px(|r| r.w)
+            style:height=px(|r| r.h)
             style:z-index=move || if front.get() == Some(kind) { "2" } else { "1" }
             on:pointerdown=move |_| front.set(Some(kind))
         >

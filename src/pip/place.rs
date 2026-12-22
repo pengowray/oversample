@@ -9,6 +9,21 @@ pub const EDGE: f64 = 8.0;
 pub const MIN_W: f64 = 200.0;
 pub const MIN_H: f64 = 130.0;
 
+/// Height of the strip that has the boxes on phones, CSS px. The same number
+/// is in style.css (`.pip-layer.strip`).
+pub const STRIP_H: f64 = 132.0;
+/// Least height left for the main view above the strip, its time axis (40 px)
+/// included.
+const VIEW_ABOVE_STRIP: f64 = 120.0;
+
+/// Whether the boxes are in a strip under the time axis: in the phone layout,
+/// where they would cover most of the spectrogram. A phone on its side has
+/// too little height for a strip, so there they lie over the spectrogram.
+/// `view_h` is the height of the main view with the strip.
+pub fn strip_fits(phone: bool, view_h: f64) -> bool {
+    phone && view_h >= STRIP_H + VIEW_ABOVE_STRIP
+}
+
 /// One box's place. `x` and `y` are shares of the free room: 0 is at the left
 /// or top edge and 1 at the right or bottom edge, so a box in a corner stays
 /// in it when the window changes size.
@@ -192,6 +207,13 @@ mod tests {
             assert_eq!(r.left + r.w, area.0 - EDGE);
             assert_eq!(r.top, EDGE);
         }
+    }
+
+    #[test]
+    fn a_strip_is_for_an_upright_phone() {
+        assert!(strip_fits(true, 411.0));
+        assert!(!strip_fits(true, 180.0));
+        assert!(!strip_fits(false, 600.0));
     }
 
     #[test]

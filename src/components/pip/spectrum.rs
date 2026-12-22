@@ -91,6 +91,11 @@ pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
             <div class="pip-chart" node_ref=chart_ref></div>
             <div class="pip-text">
                 <div class="pip-facts">{move || peak.get().map(|(hz, db, hfr)| {
+                    // Every sample 0: no frequency is the loudest.
+                    if db <= moment_spectrum::SILENT_DB {
+                        let text = if hfr { "No sound in the HFR band" } else { "No sound" };
+                        return text.to_string();
+                    }
                     let what = if hfr { "Loudest in the HFR band:" } else { "Loudest at" };
                     format!("{what} {}, {}\u{a0}dB", khz(hz as i64, 1), minus(db))
                 })}</div>

@@ -311,6 +311,50 @@ test("a box moves and resizes without touching the spectrogram", async ({ page }
   expect(again.width).toBeCloseTo(sized.width, 0);
 });
 
+test("on an upright phone the boxes are in a strip under the time axis", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const errors = await open(page);
+  const layer = page.locator(".pip-layer");
+  const spectrogram = async () => (await spec(page).boundingBox())!;
+  const before = (await spectrogram()).height;
+  await toggle(page, "pulse", "spectrum");
+  await expect(layer).toHaveClass(/strip/);
+
+  // Side by side, inside the window and under the time axis.
+  const [strip, axis] = [(await layer.boundingBox())!, (await page.locator(".view-bottom-row").first().boundingBox())!];
+  expect(strip.x).toBe(0);
+  expect(strip.width).toBe(375);
+  expect(strip.y).toBeGreaterThanOrEqual(axis.y + axis.height - 1);
+  const [a, b] = [(await box(page, "pulse").boundingBox())!, (await box(page, "spectrum").boundingBox())!];
+  expect(a.y).toBe(b.y);
+  expect(b.x).toBeGreaterThanOrEqual(a.x + a.width);
+  expect(b.x + b.width).toBeLessThanOrEqual(375);
+  await expect.poll(async () => before - (await spectrogram()).height).toBeCloseTo(strip.height, 0);
+  await expect(box(page, "pulse").locator(".pip-corner").first()).toBeHidden();
+
+  // Four boxes scroll sideways, to the last one's right end.
+  await toggle(page, "formants", "map");
+  await layer.evaluate((e) => (e.scrollLeft = e.scrollWidth));
+  await expect
+    .poll(async () => {
+      const r = (await box(page, "map").boundingBox())!;
+      return r.x + r.width;
+    })
+    .toBeLessThanOrEqual(375);
+
+  // Too little height for a strip: over the spectrogram, as on a desktop.
+  await page.setViewportSize({ width: 375, height: 600 });
+  await expect(layer).not.toHaveClass(/strip/);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(layer).toHaveClass(/strip/);
+
+  // With the last box closed, the spectrogram has its height back.
+  await toggle(page, "pulse", "spectrum", "formants", "map");
+  await expect(layer).not.toHaveClass(/strip/);
+  await expect.poll(async () => (await spectrogram()).height).toBeCloseTo(before, 0);
+  expect(errors).toEqual([]);
+});
+
 test("the power spectrum box gives the loudest frequency at the pointer", async ({ page }) => {
   const errors = await open(page);
   await toggle(page, "spectrum");
@@ -365,7 +409,7 @@ test("the formants box measures a vowel, and says when there is no voice", async
   expect(errors).toEqual([]);
 });
 
-test("the species map box offers the model, then shows the best match while playing", async ({ page }) => {
+test("the bird sound map box offers the model, then shows the best match while playing", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const map = box(page, "map");
@@ -394,7 +438,7 @@ test("the species map box offers the model, then shows the best match while play
   await page.screenshot({ path: "test-results/pip-map.png" });
 
   // Closing the box stops the model's readings.
-  await map.getByRole("button", { name: "Close Species map" }).click();
+  await map.getByRole("button", { name: "Close Bird sound map" }).click();
   await expect(map).toHaveCount(0);
   expect(errors).toEqual([]);
 });

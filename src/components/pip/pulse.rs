@@ -205,6 +205,8 @@ struct Drawn {
 
 const AXIS_W: f64 = 28.0;
 const FOOT_H: f64 = 16.0;
+/// A picture area lower than this has no room for the ms bar under it.
+const LOW_H: f64 = 90.0;
 
 #[component]
 pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
@@ -212,7 +214,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let body_ref = NodeRef::<leptos::html::Div>::new();
     let size = RwSignal::new((0.0, 0.0));
-    super::track_size(body_ref, size);
+    super::track_size(move || body_ref.get().map(Into::into), size);
+    let strip = frame.strip;
     let shot = RwSignal::new_local(None::<Arc<Shot>>);
     let frozen = RwSignal::new(false);
     // Whether the search has looked at the present sound at least once.
@@ -289,7 +292,9 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         };
         ctx.clear_rect(0.0, 0.0, w, h);
         let plot_w = w - AXIS_W;
-        let plot_h = h - FOOT_H;
+        // A low picture has the ms bar inside it.
+        let bar_inside = h < LOW_H;
+        let plot_h = if bar_inside { h } else { h - FOOT_H };
         let Some(s) = current.filter(|_| plot_w > 40.0 && plot_h > 30.0) else {
             measured.set(None);
             drawn.set(None);
@@ -410,7 +415,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 line_colours.apply(240),
             );
         }
-        draw_time_scale(&ctx, sc.span_s, px_per_s, (w, h));
+        draw_time_scale(&ctx, sc.span_s, px_per_s, (w, h), bar_inside);
         measured.set(Some(m));
         drawn.set(Some(Drawn {
             plot: (AXIS_W, 0.0, plot_w, plot_h),
@@ -514,7 +519,31 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         })
     };
 
-    let freeze_button = view! {
+    let overlay_button = move || {
+        view! {
+            <button
+                class="pip-toggle"
+                class:on=move || on_top.get()
+                aria-pressed=move || on_top.get().to_string()
+                title=move || {
+                    if on_top.get() {
+                        "Draw the typical call beside the pulse"
+                    } else {
+                        "Draw the typical call on top of the pulse"
+                    }
+                }
+                on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
+                on:click=move |_| {
+                    let on = !on_top.get_untracked();
+                    on_top.set(on);
+                    settings::set_bool(keys::PIP_CALL_ON_PULSE, on);
+                }
+            >"Overlay"</button>
+        }
+    };
+    // In the strip Overlay is here too: there is no line for it below.
+    let head_buttons = view! {
+        {move || (strip.get() && typical_line().is_some()).then(overlay_button)}
         <button
             class="pip-toggle"
             class:on=move || frozen.get()
@@ -533,7 +562,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     .into_any();
 
     view! {
-        <PipFrame frame=frame detail=when tools=freeze_button>
+        <PipFrame frame=frame detail=when tools=head_buttons>
             <div class="pip-picture" node_ref=body_ref>
                 <canvas
                     node_ref=canvas_ref
@@ -550,23 +579,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                             {move || typical_line().map(|t| t.0)}
                             <span class="pip-typical-kind">{move || typical_line().map(|t| t.1)}</span>
                         </span>
-                        <button
-                            class="pip-toggle"
-                            class:on=move || on_top.get()
-                            aria-pressed=move || on_top.get().to_string()
-                            title=move || {
-                                if on_top.get() {
-                                    "Draw the typical call beside the pulse"
-                                } else {
-                                    "Draw the typical call on top of the pulse"
-                                }
-                            }
-                            on:click=move |_| {
-                                let on = !on_top.get_untracked();
-                                on_top.set(on);
-                                settings::set_bool(keys::PIP_CALL_ON_PULSE, on);
-                            }
-                        >"Overlay"</button>
+                        {move || (!strip.get()).then(overlay_button)}
                     </div>
                 </Show>
             </div>
@@ -796,14 +809,29 @@ fn draw_khz_axis(
     }
 }
 
-/// A bar with its length, under the picture's right end.
-fn draw_time_scale(ctx: &CanvasRenderingContext2d, span_s: f64, px_per_s: f64, (w, h): (f64, f64)) {
+/// A bar with its length, under the picture's right end, or `inside` it on a
+/// dark patch: at the lower left, as most bat calls end at the lower right.
+fn draw_time_scale(
+    ctx: &CanvasRenderingContext2d,
+    span_s: f64,
+    px_per_s: f64,
+    (w, h): (f64, f64),
+    inside: bool,
+) {
     let ms = scale_bar_ms(span_s * 1000.0);
     let bar = ms / 1000.0 * px_per_s;
-    let (x1, y) = (w - 6.0, h - FOOT_H / 2.0);
-    ctx.set_fill_style_str("#bbb");
-    ctx.fill_rect(x1 - bar, y - 1.0, bar, 2.0);
+    let (mut x1, y) = (w - 6.0, h - FOOT_H / 2.0);
     ctx.set_font("10px sans-serif");
+    if inside {
+        let text = ctx
+            .measure_text(&ms_text(ms / 1000.0))
+            .map_or(30.0, |m| m.width());
+        x1 = AXIS_W + 2.0 + text + 9.0 + bar;
+        ctx.set_fill_style_str("rgba(0,0,0,0.65)");
+        ctx.fill_rect(x1 - bar - text - 9.0, y - 7.0, bar + text + 13.0, 14.0);
+    }
+    ctx.set_fill_style_str(if inside { "#ddd" } else { "#bbb" });
+    ctx.fill_rect(x1 - bar, y - 1.0, bar, 2.0);
     ctx.set_text_align("right");
     ctx.set_text_baseline("middle");
     let _ = ctx.fill_text(&ms_text(ms / 1000.0), x1 - bar - 5.0, y + 0.5);

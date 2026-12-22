@@ -317,7 +317,7 @@ pub(super) fn entries() -> Vec<Entry> {
         .stored(keys::PIP_SPECTRUM),
         Entry::new(
             "view.pip.map",
-            "Picture in picture: Species map",
+            "Picture in picture: Bird sound map",
             Stage::Picture,
             plain!(viewmode.pip_map, false, true),
         )

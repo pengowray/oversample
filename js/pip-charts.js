@@ -13,27 +13,74 @@
 (function () {
   const C = () => window.oversampleCharts;
 
-  // Sets everything the first time, then only what changes, so the readout
-  // under the pointer stays while the sound goes on.
+  // Lower than this, a chart has the compact layout: in the phone's strip.
+  const LOW_PX = 110;
+
+  // Sets everything the first time and when the layout changes, then only
+  // what changes, so the readout under the pointer stays while the sound goes
+  // on. `make` and `change` get whether the layout is compact.
   async function show(el, make, change) {
     await C().loadEcharts();
     // The box can be closed while ECharts loads.
     if (!el.isConnected) return;
     const chart = C().chartFor(el);
-    if (!el.__made) {
-      el.__made = true;
-      chart.setOption(make());
+    el.__draw = () => {
+      const compact = el.clientHeight < LOW_PX;
+      if (el.__compact !== compact) {
+        el.__compact = compact;
+        chart.setOption(make(compact), true);
+      }
+      chart.setOption(change(compact));
+    };
+    el.__draw();
+    if (!el.__layout) {
+      // A finger leaves the readout on the chart, where it covers the lines:
+      // gone at once when the touch became a scroll, after 2 s for a tap.
+      let timer;
+      let scrolled = false;
+      const hide = () => {
+        if (chart.isDisposed()) return;
+        chart.dispatchAction({ type: 'hideTip' });
+        chart.dispatchAction({ type: 'updateAxisPointer', currTrigger: 'leave' });
+      };
+      el.addEventListener('touchstart', () => {
+        clearTimeout(timer);
+        scrolled = false;
+      }, { passive: true });
+      el.addEventListener('pointercancel', () => {
+        scrolled = true;
+      });
+      for (const end of ['touchend', 'touchcancel']) {
+        el.addEventListener(end, () => {
+          timer = setTimeout(hide, scrolled ? 0 : 2000);
+        });
+      }
+      el.__layout = new ResizeObserver(() => {
+        if (el.clientHeight && el.__compact !== el.clientHeight < LOW_PX) el.__draw();
+      });
+      el.__layout.observe(el);
     }
-    chart.setOption(change);
   }
 
-  function axis(name) {
+  // Compact: a small readout, in the upper corner away from the finger.
+  const tooltip = (compact) => ({
+    ...C().TOOLTIP,
+    ...(compact && {
+      padding: [2, 5],
+      textStyle: { ...C().TOOLTIP.textStyle, fontSize: 10, lineHeight: 12 },
+      position: ([x], _p, _el, _rect, size) => ({ top: 0, [x < size.viewSize[0] / 2 ? 'right' : 'left']: 0 }),
+    }),
+  });
+
+  const minus = (text) => String(text).replace('-', '\u2212');
+
+  function axis(name, compact) {
     const { axisText, GRID } = C();
     return {
       type: 'value',
       name,
       nameTextStyle: axisText,
-      axisLabel: { ...axisText, hideOverlap: true, formatter: (v) => String(v).replace('-', '\u2212') },
+      axisLabel: { ...axisText, margin: compact ? 4 : 8, hideOverlap: true, formatter: minus },
       splitLine: { lineStyle: { color: GRID } },
       // Not at 0 dB, where the axis's name would go too.
       axisLine: { show: false, onZero: false },
@@ -41,8 +88,8 @@
     };
   }
 
-  const spectrumBase = () => {
-    const { INK, HIT, TOOLTIP, axisText } = C();
+  const spectrumBase = (compact) => {
+    const { INK, HIT, axisText } = C();
     const line = (id, color, width) => ({
       id,
       type: 'line',
@@ -54,27 +101,30 @@
     });
     return {
       animation: false,
-      grid: { left: 32, right: 12, top: 22, bottom: 20 },
+      grid: compact ? { left: 28, right: 6, top: 17, bottom: 15 } : { left: 32, right: 12, top: 22, bottom: 20 },
       legend: {
         top: 0,
-        right: 6,
-        itemWidth: 14,
+        right: compact ? 0 : 6,
+        // Compact: narrower, to leave room for "dB" on the left.
+        itemWidth: compact ? 8 : 14,
+        itemGap: compact ? 5 : 10,
+        padding: compact ? 2 : 5,
         itemHeight: 2,
         icon: 'rect',
         textStyle: axisText,
         selectedMode: false,
       },
       tooltip: {
-        ...TOOLTIP,
+        ...tooltip(compact),
         trigger: 'axis',
         axisPointer: { lineStyle: { color: '#777' } },
         formatter: (ps) =>
           `${ps[0].value[0].toFixed(1)} kHz<br>` +
-          ps.map((p) => `${p.seriesName}: ${p.value[1].toFixed(0)} dB`).join('<br>'),
+          ps.map((p) => `${p.seriesName}: ${minus(p.value[1].toFixed(0))} dB`).join('<br>'),
       },
       // No label at the end: it can be close to the one before (180 and 192).
-      xAxis: { ...axis('kHz'), axisLabel: { ...axisText, hideOverlap: true, showMaxLabel: false }, nameLocation: 'start', nameGap: 8, nameTextStyle: { ...axisText, verticalAlign: 'top', padding: [7, 0, 0, 0] } },
-      yAxis: { ...axis('dB'), nameGap: 6, nameTextStyle: { ...axisText, align: 'right' } },
+      xAxis: { ...axis('kHz'), axisLabel: { ...axisText, margin: compact ? 4 : 8, hideOverlap: true, showMaxLabel: false }, nameLocation: 'start', nameGap: 8, nameTextStyle: { ...axisText, verticalAlign: 'top', padding: [compact ? 3 : 7, 0, 0, 0] } },
+      yAxis: { ...axis('dB', compact), nameGap: compact ? 5 : 6, nameTextStyle: { ...axisText, align: 'right' } },
       // The fainter line first, so the present one is drawn over it.
       series: [line('recent', '#7d7d7d', 1), line('now', HIT, 1.6)],
       color: ['#7d7d7d', HIT, INK],
@@ -82,19 +132,27 @@
   };
 
   // As vowels are charted: F1 downwards and F2 to the left.
-  const formantsBase = () => {
-    const { HIT, TOOLTIP, axisText } = C();
+  const formantsBase = (compact) => {
+    const { HIT, axisText } = C();
     const mid = { nameLocation: 'middle', nameTextStyle: axisText };
+    // Compact: each name at the end of its axis, in the row or column of the
+    // labels.
+    const x = compact
+      ? { nameLocation: 'end', nameGap: 4, nameTextStyle: { ...axisText, verticalAlign: 'top', padding: [4, 0, 0, 0] } }
+      : { ...mid, nameGap: 21 };
+    const y = compact
+      ? { nameLocation: 'start', nameGap: 7, nameTextStyle: { ...axisText, align: 'right' } }
+      : { ...mid, nameGap: 32 };
     return {
       animation: false,
-      grid: { left: 44, right: 10, top: 8, bottom: 35 },
+      grid: compact ? { left: 36, right: 8, top: 18, bottom: 15 } : { left: 44, right: 10, top: 8, bottom: 35 },
       tooltip: {
-        ...TOOLTIP,
+        ...tooltip(compact),
         trigger: 'item',
         formatter: (p) => `F1 ${Math.round(p.value[1])} Hz<br>F2 ${Math.round(p.value[0])} Hz`,
       },
-      xAxis: { ...axis('F2 (Hz)'), ...mid, nameGap: 21, inverse: true, min: 0 },
-      yAxis: { ...axis('F1 (Hz)'), ...mid, nameGap: 32, inverse: true, min: 0 },
+      xAxis: { ...axis(compact ? 'F2, Hz' : 'F2 (Hz)', compact), ...x, inverse: true, min: 0 },
+      yAxis: { ...axis(compact ? 'F1, Hz' : 'F1 (Hz)', compact), ...y, inverse: true, min: 0, splitNumber: compact ? 2 : 5 },
       series: [
         { type: 'line', symbolSize: 3, itemStyle: { color: '#7d7d7d' }, lineStyle: { color: '#7d7d7d', width: 1 } },
         { type: 'scatter', symbolSize: 13, itemStyle: { color: HIT, borderColor: '#fff', borderWidth: 2 }, z: 3 },
@@ -106,37 +164,41 @@
     formants(el, json) {
       const d = JSON.parse(json);
       const at = ([f1, f2]) => [f2, f1];
-      return show(el, formantsBase, {
+      return show(el, formantsBase, () => ({
         xAxis: { max: d.f2 },
         yAxis: { max: d.f1 },
         series: [{ data: d.trail.map(at) }, { data: d.now ? [at(d.now)] : [] }],
-      });
+      }));
     },
     spectrum(el, json) {
       const d = JSON.parse(json);
       const [low, high] = d.db;
-      const step = high - low > 60 ? 20 : 10;
-      return show(el, spectrumBase, {
-        xAxis: { min: d.khz[0], max: d.khz[1] },
-        yAxis: {
-          min: low,
-          max: high,
-          interval: step,
-          // The steps count from the bottom. A top between two steps is too
-          // close to the label below it.
-          axisLabel: { showMinLabel: true, showMaxLabel: (high - low) % step === 0 },
-        },
-        series: [
-          { id: 'recent', name: d.names[0], data: d.recent },
-          { id: 'now', name: d.names[1], data: d.now },
-        ],
+      return show(el, spectrumBase, (compact) => {
+        const step = (high - low > 60 ? 20 : 10) * (compact ? 2 : 1);
+        return {
+          xAxis: { min: d.khz[0], max: d.khz[1] },
+          yAxis: {
+            min: low,
+            max: high,
+            interval: step,
+            // The steps count from the bottom. A top between two steps is too
+            // close to the label below it. Compact: "kHz" is where the lowest
+            // one would be.
+            axisLabel: { showMinLabel: !compact, showMaxLabel: (high - low) % step === 0 },
+          },
+          series: [
+            { id: 'recent', name: d.names[0], data: d.recent },
+            { id: 'now', name: d.names[1], data: d.now },
+          ],
+        };
       });
     },
     dispose(el) {
       if (el.__resize) el.__resize.disconnect();
+      if (el.__layout) el.__layout.disconnect();
       const chart = window.echarts && window.echarts.getInstanceByDom(el);
       if (chart) chart.dispose();
-      el.__made = false;
+      el.__layout = el.__draw = el.__compact = undefined;
     },
   };
 })();
