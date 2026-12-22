@@ -253,11 +253,10 @@ impl VideoBoxes {
     pub(crate) fn draw(&self, ctx: &CanvasRenderingContext2d) {
         for b in &self.boxes {
             let room = SHADOW * b.scale;
-            let _ = ctx.draw_image_with_html_canvas_element(
-                &b.canvas,
-                (b.rect.left - room).round(),
-                (b.rect.top - room).round(),
-            );
+            let (x, y) = ((b.rect.left - room).round(), (b.rect.top - room).round());
+            for canvas in [&b.back, &b.canvas] {
+                let _ = ctx.draw_image_with_html_canvas_element(canvas, x, y);
+            }
         }
     }
 }
@@ -300,6 +299,39 @@ enum Body {
     Map(Box<MapBody>),
 }
 
+/// A canvas with room for a box and its shadow. Its context is set to the
+/// box's own px, from the box's top left corner.
+fn box_canvas(rect: Rect, scale: f64) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+    let canvas: HtmlCanvasElement = element("canvas")?;
+    canvas.set_width((rect.w + 2.0 * SHADOW * scale).round() as u32);
+    canvas.set_height((rect.h + 2.0 * SHADOW * scale).round() as u32);
+    let ctx: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+    let room = SHADOW * scale;
+    ctx.set_transform(scale, 0.0, 0.0, scale, room, room).ok()?;
+    Some((canvas, ctx))
+}
+
+/// A box's shadow, border and background.
+fn draw_back(ctx: &CanvasRenderingContext2d, (w, h): (f64, f64), scale: f64) {
+    ctx.save();
+    ctx.set_shadow_color("rgba(0, 0, 0, 0.7)");
+    // The canvas does not scale a shadow with the rest.
+    ctx.set_shadow_blur(14.0 * scale);
+    ctx.set_shadow_offset_y(2.0 * scale);
+    ctx.set_fill_style_str("#4a4a4a");
+    rounded(ctx, (0.0, 0.0, w, h), 6.0);
+    ctx.fill();
+    ctx.restore();
+    fill_background(ctx, (w, h));
+}
+
+/// The box inside its border.
+fn fill_background(ctx: &CanvasRenderingContext2d, (w, h): (f64, f64)) {
+    ctx.set_fill_style_str("#101010");
+    rounded(ctx, (1.0, 1.0, w - 2.0, h - 2.0), 5.0);
+    ctx.fill();
+}
+
 /// One box.
 struct VideoBox {
     kind: PipBox,
@@ -307,7 +339,11 @@ struct VideoBox {
     rect: Rect,
     /// Video px for one px of the box.
     scale: f64,
-    /// The box as drawn last, with its shadow.
+    /// The box's background, border and shadow. Drawn once: in Chromium a
+    /// shadow drawn again with each new picture got darker every time, also
+    /// on a canvas that had been cleared.
+    back: HtmlCanvasElement,
+    /// The box as drawn last, the same size as `back`.
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     /// The most lines of text the box has had. Kept, so the picture above the
@@ -325,10 +361,9 @@ impl VideoBox {
         rect: Rect,
         scale: f64,
     ) -> Option<Self> {
-        let canvas: HtmlCanvasElement = element("canvas")?;
-        canvas.set_width((rect.w + 2.0 * SHADOW * scale).round() as u32);
-        canvas.set_height((rect.h + 2.0 * SHADOW * scale).round() as u32);
-        let ctx: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+        let (back, back_ctx) = box_canvas(rect, scale)?;
+        draw_back(&back_ctx, (rect.w / scale, rect.h / scale), scale);
+        let (canvas, ctx) = box_canvas(rect, scale)?;
         let body = match kind {
             PipBox::Pulse => Body::Pulse(Box::new(PulseBody {
                 look: untrack(|| Look::now(state)),
@@ -361,6 +396,7 @@ impl VideoBox {
             kind,
             rect,
             scale,
+            back,
             canvas,
             ctx,
             lines: 1,
@@ -543,32 +579,11 @@ impl VideoBox {
         }
     }
 
-    /// The box without its picture: background, border and title bar. Leaves
-    /// the context at the box's own px, from its top left corner.
+    /// The box without its picture: an empty background and the title bar.
     fn frame(&self, l: &Layout) {
         let ctx = &self.ctx;
-        let s = self.scale;
         let (w, h) = self.size();
-        let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-        ctx.clear_rect(
-            0.0,
-            0.0,
-            f64::from(self.canvas.width()),
-            f64::from(self.canvas.height()),
-        );
-        let _ = ctx.set_transform(s, 0.0, 0.0, s, SHADOW * s, SHADOW * s);
-        ctx.save();
-        ctx.set_shadow_color("rgba(0, 0, 0, 0.7)");
-        // The canvas does not scale a shadow with the rest.
-        ctx.set_shadow_blur(14.0 * s);
-        ctx.set_shadow_offset_y(2.0 * s);
-        ctx.set_fill_style_str("#4a4a4a");
-        rounded(ctx, (0.0, 0.0, w, h), 6.0);
-        ctx.fill();
-        ctx.restore();
-        ctx.set_fill_style_str("#101010");
-        rounded(ctx, (1.0, 1.0, w - 2.0, h - 2.0), 5.0);
-        ctx.fill();
+        fill_background(ctx, (w, h));
 
         ctx.set_text_align("left");
         ctx.set_text_baseline("middle");
