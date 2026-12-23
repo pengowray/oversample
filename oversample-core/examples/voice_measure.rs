@@ -9,6 +9,11 @@
 //! level. A file that cannot be read or decoded gives
 //! `{"path": ..., "error": ...}` and exit code 1.
 //!
+//! The pauses are found by loudness and pitch. With `--speech FILE` (the
+//! weights, `research/silero-vad/silero-vad-6.3-16k.bin`) they come from the
+//! speech network when the voice is speech, as in the app. `pauses_by` in the
+//! output is the one used.
+//!
 //! Not part of the shipping app: for scripts that measure synthetic scenes.
 //!
 //! Build: `cargo build --release -p oversample-core --example voice_measure`
@@ -26,7 +31,8 @@
 
 use oversample_core::audio::loader;
 use oversample_core::dsp::voice::{
-    analyze_voice, summarize_voice, voice_cycles, voice_rhythm, VoiceParams,
+    analyze_voice, summarize_voice, voice_cycles, voice_rhythm, PausesBy, Speech, SpeechModel,
+    VoiceParams,
 };
 use serde_json::{json, Value};
 
@@ -36,18 +42,18 @@ const USAGE: &str = "usage: voice_measure <audio file> [--ceiling HZ] [--f0-min 
                      [--tail-rise DB] [--bridge FRAMES] [--pitch-tail-drop DB] \
                      [--pitch-tail-rise DB] [--above-range-margin R] \
                      [--above-range-multiples N] [--harmonic-min-db DB] \
-                     [--formant-min-harmonics N] [--no-gates] [--scale F]";
+                     [--formant-min-harmonics N] [--no-gates] [--scale F] [--speech FILE]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (path, params) = match parse_args(&args) {
+    let (path, params, speech) = match parse_args(&args) {
         Ok(x) => x,
         Err(msg) => {
             eprintln!("{msg}\n{USAGE}");
             std::process::exit(2);
         }
     };
-    match measure(&path, &params) {
+    match measure(&path, &params, speech.as_deref()) {
         Ok(v) => println!("{v}"),
         Err(e) => {
             println!("{}", json!({ "path": path, "error": e }));
@@ -56,9 +62,10 @@ fn main() {
     }
 }
 
-fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
+fn parse_args(args: &[String]) -> Result<(String, VoiceParams, Option<String>), String> {
     let mut params = VoiceParams::default();
     let mut path = None;
+    let mut speech = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| {
@@ -96,6 +103,7 @@ fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
                 params.above_range_margin = -1.0;
                 params.formant_min_harmonics = 0;
             }
+            "--speech" => speech = Some(it.next().ok_or("--speech needs a file")?.clone()),
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s if path.is_none() => path = Some(s.to_string()),
@@ -103,10 +111,16 @@ fn parse_args(args: &[String]) -> Result<(String, VoiceParams), String> {
         }
     }
     let path = path.ok_or_else(|| "no audio file given".to_string())?;
-    Ok((path, params))
+    Ok((path, params, speech))
 }
 
-fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
+fn measure(path: &str, params: &VoiceParams, speech: Option<&str>) -> Result<Value, String> {
+    let model = speech
+        .map(|file| {
+            let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            SpeechModel::from_bytes(&bytes).ok_or_else(|| format!("{file}: not the weights"))
+        })
+        .transpose()?;
     let bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
     let audio = loader::load_audio(&bytes).map_err(|e| e.to_string())?;
     drop(bytes);
@@ -114,7 +128,8 @@ fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
         return Err("no audio decoded".into());
     }
     let track = analyze_voice(&audio.samples, audio.sample_rate, params);
-    let rhythm = voice_rhythm(&track, None);
+    let speech = model.map(|m| Speech::measure(&m, &audio.samples, audio.sample_rate));
+    let rhythm = voice_rhythm(&track, speech.as_ref());
     let summary = summarize_voice(&track, &rhythm);
     let cycles = voice_cycles(&audio.samples, audio.sample_rate, &track);
     let frames: Vec<Value> = track
@@ -150,9 +165,15 @@ fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
         "cycles": {
             "followed": cycles.followed,
             "measured": cycles.measured,
+            "measured_shimmer": cycles.measured_shimmer,
             "jitter": cycles.jitter,
             "shimmer": cycles.shimmer,
         },
+        "pauses_by": match rhythm.pauses_by {
+            PausesBy::Loudness => "loudness",
+            PausesBy::Speech => "speech",
+        },
+        "span_s": rhythm.span_s,
         "syllables_s": rhythm.syllables_s,
         "pauses_s": rhythm.pauses_s,
         "frames": frames,

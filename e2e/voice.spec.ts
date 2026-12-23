@@ -107,8 +107,12 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await page.locator('.voice-name:text-is("Pitch")').click();
   await expect(bubble).toHaveText(/^Pitch: The median pitch\./);
   await expect(bubble).toHaveText(`Pitch: ${await row(page, "Pitch").getAttribute("title")}`);
+  // With the keyboard, Enter on the name does the same.
+  await page.locator('.voice-name:text-is("F1")').focus();
+  await page.keyboard.press("Enter");
+  await expect(bubble).toHaveText(/^F1: The lowest formant/);
   // A held vowel is not speech to the speech network.
-  await expect(row(page, "Pauses")).toHaveAttribute("title", /because no speech was detected\.$/);
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /because less than half of the voiced sound was detected as speech\.$/);
 
   // The pitch strip under the spectrogram, with its own Hz scale round the
   // 120 Hz pitch, shown only while "Pitch and formants" is on.
@@ -205,4 +209,19 @@ test("voice: without the speech network's file the pauses come from the loudness
   await openVoice(page, vowelWav(2, syllables));
   await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/, { timeout: 30_000 });
   await expect(row(page, "Pauses")).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/);
+});
+
+test("voice: the pauses are found again when the speech network's file arrives late", async ({ page }) => {
+  let arrive = () => {};
+  const arrived = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route("**/silero-vad-*.bin", async (route) => {
+    await arrived;
+    await route.continue();
+  });
+  await openVoice(page, vowelWav(2, syllables));
+  // The app waits 10 s for the file.
+  const pauses = row(page, "Pauses");
+  await expect(pauses).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/, { timeout: 40_000 });
+  arrive();
+  await expect(pauses).toHaveAttribute("title", /Found with the Silero speech detector\.$/, { timeout: 30_000 });
 });

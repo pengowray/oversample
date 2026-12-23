@@ -2367,6 +2367,9 @@ pub struct VoiceState {
     pub progress: Option<f32>,
     /// Why the current stretch was not measured, when it was not.
     pub not_measured: Option<crate::voice::NotMeasured>,
+    /// The speech network's weights are loaded. A result made without them is
+    /// then measured again.
+    pub speech_ready: bool,
 }
 
 impl Default for VoiceState {
@@ -2378,6 +2381,7 @@ impl Default for VoiceState {
             result: None,
             progress: None,
             not_measured: None,
+            speech_ready: false,
         }
     }
 }

@@ -236,14 +236,17 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
         cycle_row(
             "Jitter (RAP)",
             "How much vocal cord cycles vary in duration, measured over three cycles at a time.",
+            "The real jitter can be up to twice as high, depending on the vowel and the pitch.",
             r,
-            |c| c.jitter.map(about_percent),
+            |c| (c.jitter, c.measured),
         ),
         cycle_row(
             "Shimmer (APQ3)",
             "How much vocal cord cycles vary in amplitude, measured over three cycles at a time.",
+            "The real shimmer can be up to 30% lower or up to twice as high, depending on the \
+             vowel and the pitch.",
             r,
-            |c| c.shimmer.map(about_percent),
+            |c| (c.shimmer, c.measured_shimmer),
         ),
     ];
     let formants = [
@@ -284,7 +287,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             "Formant spacing",
             Needs::Formants,
             "The typical distance between neighbouring formants (resonances of the throat and \
-             mouth), fitted to F1, F2, F3 and F4.",
+             mouth), calculated from the formants that were found.",
             get(|s| s.formant_spacing_hz.map(hz)),
         ),
         Row::one(
@@ -335,22 +338,24 @@ fn about_percent(share: f32) -> String {
     }
 }
 
-/// Jitter or shimmer.
+/// Jitter or shimmer. `error` is where the real value can be, from the results
+/// for synthetic vowels in `dsp::voice::cycles`; `measure` gives the value and
+/// how many cycles it is from.
 fn cycle_row(
     name: &'static str,
     about: &'static str,
+    error: &'static str,
     r: Option<&VoiceResult>,
-    value: fn(&VoiceCycles) -> Option<String>,
+    measure: fn(&VoiceCycles) -> (Option<f32>, usize),
 ) -> Row {
     let cycles = r.map(|r| &r.cycles);
-    let value = cycles.and_then(value);
+    let value = cycles.and_then(|c| measure(c).0).map(about_percent);
     let short = cycles.is_some_and(|c| c.followed < MIN_CYCLES);
     let detail = cycles.map(|c| {
         if value.is_some() {
             format!(
-                "The error can be about half of the value, depending on the vowel and the pitch. \
-                 {} of {} cycles were clear enough to measure.",
-                grouped(c.measured as i64),
+                "{error} {} of {} cycles were clear enough to measure.",
+                grouped(measure(c).1 as i64),
                 grouped(c.followed as i64)
             )
         } else if short {
@@ -471,7 +476,10 @@ fn pauses_by_text(r: &VoiceResult) -> &'static str {
         PausesBy::Loudness if r.no_speech_model => {
             "Found by loudness and pitch, because the speech detector couldn't be loaded."
         }
-        PausesBy::Loudness => "Found by loudness and pitch, because no speech was detected.",
+        PausesBy::Loudness => {
+            "Found by loudness and pitch, because less than half of the voiced sound was detected \
+             as speech."
+        }
     }
 }
 
@@ -605,7 +613,12 @@ pub(crate) fn VoicePanel() -> impl IntoView {
 
     let copy = move |_| {
         let result = state.voice.result().get_untracked();
-        let ceiling = state.voice.ceiling().get_untracked();
+        // The setting that the values are from: a measurement with a new one
+        // may still be running.
+        let ceiling = result
+            .as_deref()
+            .map(|r| r.request.ceiling)
+            .unwrap_or_else(|| state.voice.ceiling().get_untracked());
         let mut text = String::from("Voice\n");
         text.push_str(&caption());
         text.push('\n');
@@ -614,8 +627,12 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             text.push_str(&m);
             text.push('\n');
         }
-        let blank = result.as_deref().map_or(Blank::None, Blank::of);
-        let rows = rows(result.as_deref());
+        let Some(result) = result.as_deref() else {
+            super::copy_to_clipboard(text.trim_end());
+            return;
+        };
+        let blank = Blank::of(result);
+        let rows = rows(Some(result));
         // Rows left blank in the table are left out: the line above says why.
         let line = |row: &Row, second_name: &str| {
             let value = match (&row.value, blank.covers(row.needs)) {
@@ -650,8 +667,8 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         for row in &rows.syllables {
             text.push_str(&line(row, ""));
         }
-        if let Some(r) = result.as_deref().filter(|r| r.summary.pauses > 0) {
-            text.push_str(match r.rhythm.pauses_by {
+        if result.summary.pauses > 0 {
+            text.push_str(match result.rhythm.pauses_by {
                 PausesBy::Speech => "Pauses found with: Silero VAD 6.3\n",
                 PausesBy::Loudness => "Pauses found with: loudness and pitch\n",
             });
@@ -697,8 +714,8 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 Some(Mark::Formant(_)) => (mark, None),
                 _ => (None, mark),
             };
-            // A button, so that the keyboard can press it. The press is
-            // handled by the row.
+            // A button, so that Enter can press it (Space plays, as everywhere
+            // in the app). The press is handled by the row.
             view! {
                 <th scope="row">
                     {before}
