@@ -577,6 +577,9 @@ Not done yet: adding the file's classifier windows
 (`state.classifier.embeddings()`) to the session map, which share the same
 space (see the parity test).
 
+Readings every 0.33 s instead of every 3 s are possible with BirdNET+ V3.0 at no
+extra model time: see [../latent-decode](../latent-decode/README.md).
+
 ## Limits
 
 - The paused reading needs the region decoded: for a long file still
