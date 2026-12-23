@@ -12,6 +12,9 @@ use web_sys::CanvasRenderingContext2d;
 /// The pitch line's colour, in the pitch strip: light blue, apart from the
 /// formant dots and from the white line of the Reassignment view.
 pub const PITCH_COLOR: &str = "#8fd8ff";
+/// The pitch strip's syllable ticks and pause bars. They differ in shape too.
+pub const SYLLABLE_COLOR: &str = "#ffffff";
+pub const PAUSE_COLOR: &str = "#a9b0b8";
 /// Dark edge round each dot, so the marks read on every colour of every
 /// colour map.
 const EDGE_COLOR: &str = "rgba(0, 0, 0, 0.7)";

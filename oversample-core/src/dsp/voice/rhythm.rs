@@ -40,6 +40,30 @@ const QUIET_DB: f64 = 25.0;
 const NOISE_MARGIN_DB: f64 = 3.0;
 /// Quiet moments shorter than this are not part of a pause, in seconds.
 const MIN_QUIET_S: f64 = 0.1;
+/// With the background closer to the voice than this, in dB, the syllables and
+/// pauses are likely wrong. Measured on 87 clean recordings of speech, and on
+/// 1,760 made from half of them with 8 kinds of noise 10 to 30 dB below the
+/// voice. This warns of 63% of the noisy recordings with a pause missed or
+/// added, 84% of those with the syllables 20% or more off, 22% of those with
+/// neither, and 2% of the clean recordings. It misses many recordings where the
+/// noise rises and falls (crickets, wind, traffic) 20 dB below the voice: about
+/// 80% of those have a wrong pause, and 11 to 32% are warned of.
+const CLEAR_OVER_BACKGROUND_DB: f64 = 20.0;
+/// The quietest moments between voiced sounds: the level that this share of
+/// the frames there is under.
+const QUIETEST_SHARE: f64 = 0.05;
+/// The background is the level that this share of the frames between voiced
+/// sounds is under. The quietest moments alone are too low when the noise rises
+/// and falls: with them, 39% (not 63%) and 67% (not 84%) were warned of.
+const BACKGROUND_SHARE: f64 = 0.25;
+/// In a shorter stretch, in seconds, much of the time between voiced sounds is
+/// consonants, so its background is the quietest moments. With
+/// [`BACKGROUND_SHARE`], 10% of clean 2 s stretches were warned of, and 5% of
+/// 3 s ones.
+const MIN_BACKGROUND_SHARE_S: f64 = 3.0;
+/// The shortest stretch to warn of, in seconds: a clean one can have no quiet
+/// moment at all (24% of 0.5 s stretches, 6% of 1 s, 2% of 2 s).
+const MIN_BACKGROUND_S: f64 = 1.0;
 /// With fewer syllables than this there is no rate and no average length.
 pub const MIN_SYLLABLES_FOR_RATE: usize = 3;
 
@@ -52,12 +76,23 @@ pub struct VoiceRhythm {
     pub pauses_s: Vec<(f64, f64)>,
     /// Start of the first voiced sound and end of the last.
     pub span_s: Option<(f64, f64)>,
+    /// How far the background is below the voice's loud frames (their 95th
+    /// percentile), in dB. `None` when every frame is voiced, and for a
+    /// stretch too short to tell ([`MIN_BACKGROUND_S`]).
+    pub over_background_db: Option<f64>,
 }
 
 impl VoiceRhythm {
     /// Time from the first voiced sound to the end of the last.
     pub fn span_len_s(&self) -> f64 {
         self.span_s.map_or(0.0, |(a, b)| b - a)
+    }
+
+    /// How far the background is below the voice, in dB, when that is too
+    /// little to trust the syllables and pauses. `None` otherwise.
+    pub fn too_noisy_db(&self) -> Option<f64> {
+        self.over_background_db
+            .filter(|db| *db < CLEAR_OVER_BACKGROUND_DB)
     }
 
     /// Time in pauses.
@@ -108,7 +143,16 @@ pub fn voice_rhythm(track: &VoiceTrack) -> VoiceRhythm {
 
     let smooth = count(SMOOTH_FRAMES);
     let level = smoothed_db(frames, smooth);
-    let quiet_db = quiet_below(&level, &sounds);
+    let (loud, rest) = voice_and_rest(&level, &sounds);
+    let quietest = percentile(&rest, QUIETEST_SHARE);
+    let quiet_db = (loud - QUIET_DB).max(quietest.map_or(f64::MIN, |b| b + NOISE_MARGIN_DB));
+    let background = if track.duration_s < MIN_BACKGROUND_S {
+        None
+    } else if track.duration_s < MIN_BACKGROUND_SHARE_S {
+        quietest
+    } else {
+        percentile(&rest, BACKGROUND_SHARE)
+    };
     let pauses_s = sounds
         .windows(2)
         .filter_map(|w| {
@@ -156,11 +200,13 @@ pub fn voice_rhythm(track: &VoiceTrack) -> VoiceRhythm {
         syllables_s: peaks.iter().map(|&(i, _)| frames[i].time_s).collect(),
         pauses_s,
         span_s,
+        over_background_db: background.map(|b| loud - b),
     }
 }
 
-/// The level below which a frame between two sounds is quiet, in dB.
-fn quiet_below(level: &[f64], sounds: &[(usize, usize)]) -> f64 {
+/// The level of the voice's loud frames (their 95th percentile), and the
+/// levels of the frames outside `sounds`, lowest first.
+fn voice_and_rest(level: &[f64], sounds: &[(usize, usize)]) -> (f64, Vec<f64>) {
     let (mut voice, mut rest) = (Vec::new(), Vec::new());
     let mut next = 0;
     for &(lo, hi) in sounds {
@@ -169,14 +215,15 @@ fn quiet_below(level: &[f64], sounds: &[(usize, usize)]) -> f64 {
         next = hi + 1;
     }
     rest.extend_from_slice(&level[next..]);
-    let at = |v: &mut Vec<f64>, share: f64| {
-        v.sort_by(f64::total_cmp);
-        let i = (share * v.len() as f64) as usize;
-        v.get(i.min(v.len().saturating_sub(1))).copied()
-    };
-    let loud = at(&mut voice, 0.95).unwrap_or(f64::NEG_INFINITY);
-    let noise = at(&mut rest, 0.05).unwrap_or(f64::NEG_INFINITY);
-    (loud - QUIET_DB).max(noise + NOISE_MARGIN_DB)
+    voice.sort_by(f64::total_cmp);
+    rest.sort_by(f64::total_cmp);
+    (percentile(&voice, 0.95).unwrap_or(f64::MIN), rest)
+}
+
+/// The value that `share` of `sorted` is under.
+fn percentile(sorted: &[f64], share: f64) -> Option<f64> {
+    let i = (share * sorted.len() as f64) as usize;
+    sorted.get(i.min(sorted.len().saturating_sub(1))).copied()
 }
 
 /// First and last frame of each run of at least `min_len` voiced frames.

@@ -9,10 +9,15 @@
 //! pitch with some room either side, at least one octave, inside the pitch
 //! range searched. It changes only when a measurement finishes.
 //!
+//! Along the bottom edge, below the lowest pitch, are the syllables and
+//! pauses that the Voice tab counts: a tick at each syllable's loudest moment
+//! and a bar as long as each pause. The tab's table has the same two marks
+//! beside "Syllables" and "Pauses".
+//!
 //! The canvas Effect does not read the playhead; the playhead is the shared
 //! DOM overlay (`Playhead`), mounted in the strip as in the spectrogram.
 
-use crate::canvas::voice_marks::PITCH_COLOR;
+use crate::canvas::voice_marks::{PAUSE_COLOR, PITCH_COLOR, SYLLABLE_COLOR};
 use crate::components::playhead::Playhead;
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -24,9 +29,23 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Room above the highest and below the lowest measured pitch, as a factor.
 const HEADROOM: f64 = 1.15;
-/// Vertical padding inside the strip, so the line and the top and bottom
-/// labels are not cut by its edges.
-const PAD_Y: f64 = 7.0;
+/// Room above the highest value, so the line and the top label are not cut by
+/// the strip's edge.
+const PAD_TOP: f64 = 7.0;
+/// Room below the lowest value, for the syllables and pauses.
+const PAD_BOTTOM: f64 = 11.0;
+/// Height of a syllable's tick and of a pause's bar, and the room under both.
+const TICK_H: f64 = 6.0;
+const TICK_W: f64 = 2.0;
+const PAUSE_H: f64 = 3.0;
+const MARKS_BOTTOM: f64 = 1.0;
+/// Syllables closer than this on average (CSS px) are not drawn: the ticks
+/// would touch and could not be counted.
+const MIN_SYLLABLE_GAP: f64 = 5.0;
+/// The pointer is on a syllable's tick up to this far from it, in CSS px.
+const TICK_REACH: f64 = 4.0;
+/// Room the readout needs beside the pointer; with less it goes on the left.
+const READOUT_W: f64 = 200.0;
 /// Round values the scale labels are chosen from, in Hz.
 const NICE: [f64; 33] = [
     20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 100.0, 120.0, 150.0, 200.0, 250.0, 300.0,
@@ -106,7 +125,7 @@ impl Scale {
     /// Height in the strip (0 at the top) of `hz`.
     fn y(&self, hz: f64, height: f64) -> f64 {
         let t = (hz / self.lo).ln() / (self.hi / self.lo).ln();
-        PAD_Y + (1.0 - t) * (height - 2.0 * PAD_Y)
+        PAD_TOP + (1.0 - t) * (height - PAD_TOP - PAD_BOTTOM)
     }
 }
 
@@ -145,13 +164,68 @@ fn readout(f0: Option<f32>, t: f64) -> String {
     }
 }
 
+/// Whether there is room for the syllables' ticks at this zoom.
+fn syllables_fit(result: &VoiceResult, sec_per_px: f64) -> bool {
+    let at = &result.rhythm.syllables_s;
+    match (at.first(), at.last()) {
+        (Some(a), Some(b)) if at.len() > 1 => {
+            (b - a) / (at.len() - 1) as f64 / sec_per_px >= MIN_SYLLABLE_GAP
+        }
+        _ => true,
+    }
+}
+
+/// The readout at `rel` seconds into the measured stretch: the pause or the
+/// syllable there, or the pitch. `None` where nothing was measured.
+fn readout_at(r: &VoiceResult, rel: f64, sec_per_px: f64) -> Option<String> {
+    if rel < 0.0 || rel > r.track.duration_s {
+        return None;
+    }
+    if let Some((a, b)) = r
+        .rhythm
+        .pauses_s
+        .iter()
+        .find(|(a, b)| (*a..=*b).contains(&rel))
+    {
+        return Some(format!("Pause, {} long", crate::voice::secs_text(b - a)));
+    }
+    let syllable = syllables_fit(r, sec_per_px)
+        .then(|| {
+            r.rhythm
+                .syllables_s
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - rel).abs().total_cmp(&(*b - rel).abs()))
+        })
+        .flatten()
+        .filter(|(_, at)| (*at - rel).abs() <= TICK_REACH * sec_per_px);
+    let rel = syllable.map_or(rel, |(_, at)| *at);
+    let frames = &r.track.frames;
+    let i = frames.partition_point(|f| f.time_s < rel);
+    let near = [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| frames.get(i))
+        .min_by(|a, b| (a.time_s - rel).abs().total_cmp(&(b.time_s - rel).abs()))?;
+    // Past the first or last frame (half a window at each end) there is no
+    // measurement.
+    if (near.time_s - rel).abs() > f64::from(r.track.hop_s) {
+        return None;
+    }
+    let pitch = readout(near.f0_hz, r.stretch.start_s + rel);
+    Some(match syllable {
+        Some((i, _)) => format!("Syllable {}: {pitch}", i + 1),
+        None => pitch,
+    })
+}
+
 #[component]
 pub fn PitchStrip() -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let size_tick = RwSignal::new(0u32);
-    // Text and x position (CSS px from the stage's left) of the readout.
-    let hover: RwSignal<Option<(String, f64)>> = RwSignal::new(None);
+    // Text and position (a CSS declaration) of the readout.
+    let hover: RwSignal<Option<(String, String)>> = RwSignal::new(None);
 
     // The result the strip shows, or None to hide it.
     let shown = Memo::new_with_compare(
@@ -276,29 +350,21 @@ pub fn PitchStrip() -> impl IntoView {
         let found = (|| {
             let canvas = canvas_ref.get_untracked()?;
             let canvas: &HtmlCanvasElement = canvas.as_ref();
-            let x = ev.client_x() as f64 - canvas.get_bounding_client_rect().left();
+            let rect = canvas.get_bounding_client_rect();
+            let x = ev.client_x() as f64 - rect.left();
             let (sec_per_px, scroll) = untrack(time_axis)?;
             let t = scroll + x * sec_per_px;
-            shown.with_untracked(|r| {
+            let text = shown.with_untracked(|r| {
                 let r = r.as_ref()?;
-                let rel = t - r.stretch.start_s;
-                if rel < 0.0 || rel > r.track.duration_s {
-                    return None;
-                }
-                let frames = &r.track.frames;
-                let i = frames.partition_point(|f| f.time_s < rel);
-                let near = [i.checked_sub(1), Some(i)]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|i| frames.get(i))
-                    .min_by(|a, b| (a.time_s - rel).abs().total_cmp(&(b.time_s - rel).abs()))?;
-                // Past the first or last frame (half a window at each end)
-                // there is no measurement.
-                if (near.time_s - rel).abs() > f64::from(r.track.hop_s) {
-                    return None;
-                }
-                Some((readout(near.f0_hz, t), x))
-            })
+                readout_at(r, t - r.stretch.start_s, sec_per_px)
+            })?;
+            let from_right = rect.width() - x;
+            let place = if from_right < READOUT_W && x > from_right {
+                format!("right: {:.0}px", from_right + 10.0)
+            } else {
+                format!("left: {:.0}px", x + 10.0)
+            };
+            Some((text, place))
         })();
         hover.set(found);
     };
@@ -361,9 +427,9 @@ pub fn PitchStrip() -> impl IntoView {
                 {move || {
                     hover
                         .get()
-                        .map(|(text, x)| {
+                        .map(|(text, place)| {
                             view! {
-                                <span class="score-strips-tip pitch-strip-tip" style:left=format!("{:.0}px", x + 10.0)>
+                                <span class="score-strips-tip pitch-strip-tip" style=place>
                                     {text}
                                 </span>
                             }
@@ -427,6 +493,25 @@ fn draw(
         }
         ctx.stroke();
         let _ = ctx.set_line_dash(&js_sys::Array::new());
+    }
+
+    // The pauses and syllables, along the bottom edge.
+    let bottom = h - MARKS_BOTTOM;
+    ctx.set_fill_style_str(PAUSE_COLOR);
+    for (a, b) in &result.rhythm.pauses_s {
+        let (a, b) = (x_of(start + a).max(0.0), x_of(start + b).min(w));
+        if b > a {
+            ctx.fill_rect(a, bottom - PAUSE_H, (b - a).max(1.0), PAUSE_H);
+        }
+    }
+    if syllables_fit(result, sec_per_px) {
+        ctx.set_fill_style_str(SYLLABLE_COLOR);
+        for at in &result.rhythm.syllables_s {
+            let x = x_of(start + at);
+            if (0.0..=w).contains(&x) {
+                ctx.fill_rect((x - TICK_W / 2.0).round(), bottom - TICK_H, TICK_W, TICK_H);
+            }
+        }
     }
 
     // The pitch: 2 px, broken at every unvoiced frame.

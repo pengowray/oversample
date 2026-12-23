@@ -34,7 +34,7 @@ def main():
         x = np.stack([np.resize(lib.read(files[f], a, 3), WIN) for f, a in zip(r.filepath, at)])
         i, _ = targets([name])
         with torch.no_grad():
-            p = torch.cat([net(unit(torch.tensor(c, device="cuda")) * 0.05)[0].sigmoid()[:, i[0]] for c in np.split(x, 4)]).cpu().numpy()
+            p = torch.cat([net(unit(torch.tensor(c, device="cuda")) * 0.05)[0].sigmoid()[:, i[0]] for c in np.array_split(x, 4)]).cpu().numpy()
         k = p.argmax()
         out.append(x[k])
         names.append(name)

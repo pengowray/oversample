@@ -5,7 +5,6 @@ clean-seed2  own species [0.05 0.09 0.23 0.11 0.1  0.05]  others, mean [0.1  0.0
 keep3        own species [0.08 0.14 0.14 0.14 0.14 0.1 ]  others, mean [0.12 0.12 0.1  0.12 0.12 0.1 ]  own is best for 1 of 6  filled 5.1%, above 6 kHz 0.7%
 keep1        own species [0.11 0.14 0.2  0.24 0.17 0.18]  others, mean [0.12 0.11 0.12 0.12 0.12 0.09]  own is best for 3 of 6  filled 1.9%, above 6 kHz 0.1%
 synth        own species [0.08 0.05 0.27 0.13 0.09 0.32]  others, mean [0.1  0.07 0.17 0.17 0.06 0.19]  own is best for 1 of 6  filled 15.1%, above 6 kHz 12.5%
-song         own species [0.08 0.25 0.06 0.19 0.4  0.09]  others, mean [0.15 0.19 0.13 0.15 0.21 0.18]  own is best for 1 of 6  filled 2.9%, above 6 kHz 0.1%
-song-seed1   own species [0.1  0.16 0.07 0.09 0.2  0.21]  others, mean [0.17 0.21 0.1  0.09 0.14 0.19]  own is best for 0 of 6  filled 4.4%, above 6 kHz 0.5%
-song-seed2   own species [0.11 0.18 0.08 0.06 0.25 0.2 ]  others, mean [0.1  0.23 0.12 0.08 0.11 0.18]  own is best for 1 of 6  filled 4.2%, above 6 kHz 0.7%
+song         own species [0.11 0.22 0.3  0.49 0.16 0.23 0.03 0.28 0.09]  others, mean [0.24 0.19 0.17 0.29 0.12 0.18 0.06 0.21 0.14]  own is best for 1 of 9  filled 3.5%, above 6 kHz 0.0%
+song-seed1   own species [0.08 0.25 0.32 0.19 0.3  0.27 0.07 0.36 0.09]  others, mean [0.14 0.19 0.11 0.12 0.15 0.11 0.09 0.15 0.11]  own is best for 4 of 9  filled 4.1%, above 6 kHz 0.7%
 noise        own species [0.07 0.1  0.04 0.03 0.03 0.07]  others, mean [0.06 0.06 0.06 0.07 0.07 0.06]  own is best for 0 of 6  filled 99.9%, above 6 kHz 99.9%

@@ -15,7 +15,8 @@ use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::read_views_ready;
 use crate::dsp::voice::{
     analyze_voice_range, summarize_voice, voice_frame_count, voice_reference_level_range,
-    CycleMeter, VoiceCycles, VoiceParams, VoiceSummary, VoiceTrack, LEVEL_FLOOR_DB, VITERBI_BLOCK,
+    voice_rhythm, CycleMeter, VoiceCycles, VoiceParams, VoiceRhythm, VoiceSummary, VoiceTrack,
+    LEVEL_FLOOR_DB, VITERBI_BLOCK,
 };
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -172,6 +173,8 @@ pub struct VoiceResult {
     /// Frame times are seconds from `stretch.start_s`.
     pub track: VoiceTrack,
     pub summary: VoiceSummary,
+    /// When each syllable and pause is, from `stretch.start_s`.
+    pub rhythm: VoiceRhythm,
     /// Jitter and shimmer.
     pub cycles: VoiceCycles,
 }
@@ -486,6 +489,7 @@ async fn measure(
         params,
     };
     let summary = summarize_voice(&track);
+    let rhythm = voice_rhythm(&track);
     let frames_done = js_sys::Date::now();
 
     // Jitter and shimmer, in pieces.
@@ -530,6 +534,7 @@ async fn measure(
         stretch,
         track,
         summary,
+        rhythm,
         cycles,
     })));
     let _ = state.voice.progress().try_set(None);

@@ -3,7 +3,10 @@ repeated a few times, and the whole phrase repeated until 3 s are full.
 
 A note has a pitch curve and a loudness curve, overtones that a resonance can
 strengthen (as a throat does), trill, tremble, breath and roughness. The song
-can get louder or softer and faster or slower. What it can't make is texture.
+can get louder or softer and faster or slower, up to four voices can sing it a
+little apart, and it can have an echo. BirdNET V2.4 needs the echo for some
+species: a hand-written ovenbird song has 0.00 without and 0.77 with 1 s of it.
+What the synthesizer can't make is texture.
 """
 
 import math
@@ -11,7 +14,7 @@ import math
 import torch
 from dream import DEV, RATE, WIN, unit
 
-KINDS, PITCH, LOUD, OTHER, SONG = 3, 5, 4, 15, 4
+KINDS, PITCH, LOUD, OTHER, SONG = 3, 5, 4, 15, 8
 NOTE = PITCH + LOUD + OTHER
 SIZE = KINDS * NOTE + SONG
 EVENTS = 48  # most notes in a song
@@ -35,15 +38,43 @@ def slow_noise(hz, rng, n=WIN):
     return unit(torch.fft.irfft(X * torch.exp(-((f / hz) ** 2)), n=n)[None])
 
 
+def full_size(z):
+    """Settings from before echo and voices (76) get both, switched off."""
+    return torch.cat([z, z.new_full((*z.shape[:-1], SIZE - z.shape[-1]), -9.0)], -1)
+
+
 class Player:
     def __init__(self, seed=0):
         rng = torch.Generator(DEV).manual_seed(seed)
         self.breath = slow_noise(700, rng)
         self.rough = slow_noise(120, rng)
         self.t = torch.arange(WIN, device=DEV) / RATE
+        self.room = torch.randn(WIN, device=DEV, generator=rng)
 
     def __call__(self, z):
         """Settings z [N, SIZE], about -3 to 3 each -> songs [N, WIN]."""
+        z = full_size(z)
+        o = torch.sigmoid(z[:, -4:])
+        x = self.voice(z)
+        voices, apart = (1 + 3.99 * o[:, 2] ** 4).floor(), o[:, 3]
+        for v in range(1, 4):
+            i = torch.nonzero(voices > v)[:, 0]
+            if len(i):
+                # Each further voice starts later, sings a little higher or
+                # lower and is a little softer.
+                more = self.voice(z[i], (0.0, 0.05, -0.08, 0.13)[v] * 2 * apart[i, None])
+                late = (v * (0.05 + 0.6 * apart[i]) * RATE).long()
+                at = torch.arange(WIN, device=DEV)[None] - late[:, None]
+                x[i] = x[i] + 0.8**v * torch.gather(more, 1, at.clamp(min=0)) * (at >= 0)
+        # Echo: noise that dies away, as loud as the sound itself at `amount` 1.
+        amount, length = 2 * o[:, :1] ** 2, 0.1 * 20 ** o[:, 1:2]
+        h = self.room * torch.exp(-6.9 * self.t / length)
+        h = h / h.norm(dim=1, keepdim=True)
+        x = x + amount * torch.fft.irfft(torch.fft.rfft(x, 2 * WIN) * torch.fft.rfft(h, 2 * WIN), 2 * WIN)[:, :WIN]
+        return unit(x + 1e-6 * self.breath)
+
+    def voice(self, z, higher=0.0):
+        """One voice, `higher` in octaves."""
         N, T, t = len(z), WIN, self.t
         notes = z[:, : KINDS * NOTE].reshape(N, KINDS, NOTE)
         song = torch.sigmoid(z[:, KINDS * NOTE :])
@@ -76,7 +107,7 @@ class Player:
         wob = 0.1 * of(o[:, :, 8]) ** 2 * torch.sin(2 * math.pi * of(span(o[:, :, 9], 6, 80)) * t)
         octaves = of(span(o[:, :, 14], 0.03, 0.6)) * curve(read(0, PITCH), u) + wob
         rough = of(o[:, :, 13]) ** 2
-        f = (of(span(o[:, :, 0], 250, 8000)) * 2 ** (octaves + 0.12 * rough * self.rough)).clamp(80, 14000)
+        f = (of(span(o[:, :, 0], 250, 8000)) * 2 ** (higher + octaves + 0.12 * rough * self.rough)).clamp(80, 14000)
         phase = 2 * math.pi * torch.cumsum(f.double() / RATE, 1).remainder(1.0).float()
         roll = 0.2 + 6 * of(o[:, :, 4])
         peak, force = torch.log2(of(span(o[:, :, 10], 500, 9000))), 4 * of(o[:, :, 11]) ** 2
@@ -93,4 +124,4 @@ class Player:
         edge = torch.minimum(u, 1 - u) * dur / 0.012
         loud = torch.exp(0.8 * curve(read(PITCH, PITCH + LOUD), u)) * 10 ** (1.0 * (of(o[:, :, 12]) - 1))
         ramp = 10 ** ((song[:, 0:1] - 0.5) * 2 * t[None] / 3)
-        return unit(s * trem * edge.clamp(0, 1) * loud * ramp * on + 1e-6 * self.breath)
+        return unit(s * trem * edge.clamp(0, 1) * loud * ramp * on)

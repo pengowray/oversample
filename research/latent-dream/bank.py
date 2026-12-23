@@ -1,0 +1,184 @@
+"""A bank of synthesizer songs spread over V3.0's latent space, for the sliders
+of page/explore.html.
+
+  python bank.py grow       from the pool of sing.py, songs are changed at random
+                            towards places where real sounds are; writes bank.npz
+  python bank.py measure    picks the songs for the page and measures each over
+                            six windows
+  python bank.py near       changed versions of the songs the page starts from
+                            (build_explore.py songs), as the page changes them
+  python bank.py learn      a small network that guesses a song's place from its
+                            settings, for songs changed by hand on the page
+"""
+
+import sys
+import time
+
+import numpy as np
+import torch
+from dream import DEV, OUT, Ears, reading
+from sing import shifted
+from song import KINDS, LOUD, NOTE, PITCH, SIZE, Player
+from spots import load
+
+GROWN, WINDOWS = 24000, 2
+NEAR, NEAR_TEST = 9600, 960
+PAGE_SONGS, PAGE_WINDOWS = 6000, 6
+STEP = np.float32(4.5 / 127)  # the page has settings as whole numbers of -127 to 127
+
+
+def as_stored(z):
+    return np.round(np.clip(z, -4.5, 4.5) / STEP).astype(np.int8)
+
+
+class Meter:
+    """Places of songs on the 12 axes, in standard deviations of real sounds."""
+
+    def __init__(self):
+        v, A, _, mean, _ = load()
+        P = v @ A.T
+        self.sd = P.std(0)
+        self.real = torch.tensor(P / self.sd, device=DEV, dtype=torch.float32)
+        self.A = torch.tensor(A / self.sd[:, None], device=DEV, dtype=torch.float32)
+        self.mean = torch.tensor(mean, device=DEV)
+        self.net, self.play = Ears(), Player()
+
+    def axes(self, r):
+        return (r - self.mean) @ self.A.T
+
+    def __call__(self, z, windows):
+        """z [N, SIZE] -> [N, windows, 12]"""
+        x = torch.cat([shifted(v[None], windows) for v in self.play(z)])
+        return torch.cat([self.axes(reading(self.net(c)[1])) for c in x.split(48)]).reshape(len(z), windows, 12)
+
+
+def grow():
+    t = time.time()
+    m, rng = Meter(), torch.Generator(DEV).manual_seed(0)
+    d = np.load(f"{OUT}/pool.npz")
+    Z = torch.zeros(len(d["z"]) + GROWN, SIZE, device=DEV)
+    P = torch.zeros(len(Z), 12, device=DEV)
+    n = len(d["z"])
+    Z[:n] = torch.tensor(d["z"], device=DEV)
+    P[:n] = m.axes(torch.tensor(d["reading"], device=DEV, dtype=torch.float32))
+    w = torch.tensor([1.0] * 6 + [0.4] * 6, device=DEV)  # the page has sliders for the first six
+    r = lambda *s: torch.rand(*s, device=DEV, generator=rng)
+    reach = lambda: torch.cdist(m.real[::8] * w, P[:n] * w).min(1).values.median().item()
+    print("median distance from a real moment to the nearest song", round(reach(), 2), flush=True)
+    while n < len(Z):
+        # Where real sounds are, pushed outwards a little; the nearest of a
+        # random third of the songs is changed, or crossed with another.
+        goal = m.real[(r(32) * len(m.real)).long()] * (0.8 + 0.6 * r(32, 1))
+        far = torch.cdist(goal * w, P[:n] * w) + 1e6 * (r(1, n) > 0.33)
+        a, b = far.topk(2, 1, largest=False).indices.unbind(1)
+        z = torch.where(r(32, SIZE) < 0.8, Z[a], Z[b]) if n % 64 else Z[a]
+        some = r(32, SIZE) < 0.1 + 0.4 * r(32, 1)
+        z = (z + some * torch.randn(32, SIZE, device=DEV, generator=rng) * 0.8).clamp(-4.5, 4.5)
+        Z[n : n + 32], P[n : n + 32] = z, m(z, WINDOWS).mean(1)
+        n += 32
+        if n % 3200 == 0:
+            print(n, "songs,", round(reach(), 2), f"{time.time() - t:.0f} s", flush=True)
+            np.savez(f"{OUT}/bank.npz", z=Z[:n].cpu().numpy(), p=P[:n].cpu().numpy())
+    np.savez(f"{OUT}/bank.npz", z=Z.cpu().numpy(), p=P.cpu().numpy())
+
+
+def measure():
+    m, d = Meter(), np.load(f"{OUT}/bank.npz")
+    P = torch.tensor(d["p"], device=DEV)[:, :6]
+    # Spread evenly over the six axes: always the song furthest from those taken.
+    take, near = [int(P.norm(dim=1).argmin())], torch.full((len(P),), 1e9, device=DEV)
+    for _ in range(PAGE_SONGS - 1):
+        near = torch.minimum(near, (P - P[take[-1]]).norm(dim=1))
+        take.append(int(near.argmax()))
+    z = torch.tensor(as_stored(d["z"][take]) * STEP, device=DEV)
+    W = torch.cat([m(c, PAGE_WINDOWS) for c in z.split(16)])
+    np.savez(f"{OUT}/bank-page.npz", z=z.cpu().numpy(), p=W.mean(1).cpu().numpy(), take=take, spread=W.std(1).cpu().numpy())
+    print("one song's readings differ by", W.std(1).mean(0).cpu().numpy().round(2), "between windows, songs by", W.mean(1).std(0).cpu().numpy().round(2))
+    q = lambda v: np.quantile(v.cpu().numpy(), [0.02, 0.98], 0).round(1).tolist()
+    print("songs reach", q(W.mean(1)), "real sounds", q(m.real))
+
+
+def near():
+    """A third each: like the page's variations, one or two settings changed as
+    by its synthesizer sliders, and blends of two songs. The last NEAR_TEST are
+    kept out of the training."""
+    from build_explore import start_settings
+
+    t = time.time()
+    m, rng = Meter(), torch.Generator(DEV).manual_seed(1)
+    S = start_settings().to(DEV).clamp(-4.5, 4.5)
+    r = lambda *s: torch.rand(*s, device=DEV, generator=rng)
+    pick = lambda n: (r(n) * len(S)).long()
+    n = NEAR // 3
+    a, b = pick(NEAR), pick(NEAR)
+    far = torch.tensor([0.3, 0.7, 1.5], device=DEV)[(r(NEAR, 1) * 3).long()]
+    noise = torch.randn(NEAR, SIZE, device=DEV, generator=rng)
+    vary = S[a] + (r(NEAR, SIZE) < 0.6) * far * noise
+    one = torch.where(r(NEAR, SIZE) < 1.5 / SIZE, 9 * r(NEAR, SIZE) - 4.5, S[a])
+    f = r(NEAR, 1)
+    blend = S[a] * (1 - f) + S[b] * f
+    kind = torch.arange(NEAR, device=DEV)[:, None] % 3
+    z = torch.where(kind == 0, vary, torch.where(kind == 1, one, blend)).clamp(-4.5, 4.5)
+    P = torch.cat([m(c, WINDOWS).mean(1) for c in z.split(16)])
+    np.savez(f"{OUT}/bank-near.npz", z=z.cpu().numpy(), p=P.cpu().numpy())
+    print(NEAR, "songs near", len(S), "songs of the page,", round(time.time() - t), "s")
+
+
+def features(z):
+    """What the network gets, [N, SIZE] -> [N, 92]. explore.html has the same."""
+    o = z[:, : KINDS * NOTE].reshape(-1, KINDS, NOTE)
+    curves, rest = o[:, :, : PITCH + LOUD] / 3, torch.sigmoid(o[:, :, PITCH + LOUD :])
+    used = rest[:, :, 12] > 0.25
+    used = (used | (~used.any(1, keepdim=True) & (torch.arange(KINDS, device=z.device) == 0))).float()[:, :, None]
+    times = (1 + 7.99 * rest[:, :, 3:4] ** 2).floor() / 8
+    song = torch.sigmoid(z[:, KINDS * NOTE :])
+    voices = (1 + 3.99 * song[:, 6:7] ** 4).floor()
+    # The settings of a kind of note that is left out don't count.
+    return torch.cat([(torch.cat([curves, rest, times, torch.ones_like(times)], 2) * used).flatten(1), song, song[:, 7:] * (voices > 1), voices / 4, song[:, 4:5] ** 2, song[:, 4:5] ** 2 * song[:, 5:6], used.sum(1) / 3, (times * used).sum(1) / 3], 1)
+
+
+def learn():
+    t = time.time()
+    d, q = np.load(f"{OUT}/bank.npz"), np.load(f"{OUT}/bank-page.npz")
+    torch.manual_seed(0)
+    c = np.load(f"{OUT}/bank-near.npz")
+    n = len(d["z"])
+    left = np.zeros(n + NEAR, bool)
+    left[q["take"][:1500]] = True  # never seen in training: the page's most scattered songs
+    left[-NEAR_TEST:] = True
+    Z, P = (torch.tensor(np.concatenate([d[k], c[k]]), device=DEV) for k in "zp")
+    P[torch.tensor(q["take"], device=DEV)] = torch.tensor(q["p"], device=DEV)
+    F, on = features(Z), torch.tensor(~left, device=DEV)
+    mean, sd = F[on].mean(0), F[on].std(0).clamp(min=1e-3)
+    X, Y, XT = ((F - mean) / sd)[on], P[on], ((F - mean) / sd)[~on]
+    YT = P[~on]
+    S = torch.nn.SiLU
+    net = torch.nn.Sequential(torch.nn.Linear(F.shape[1], 192), S(), torch.nn.Linear(192, 192), S(), torch.nn.Linear(192, 12)).to(DEV)
+    steps = 6000
+    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=0.05)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, steps)
+    for _ in range(steps):
+        i = torch.randint(len(X), (512,), device=DEV)
+        loss = torch.nn.functional.smooth_l1_loss(net(X[i] + 0.03 * torch.randn_like(X[i])), Y[i])
+        opt.zero_grad(), loss.backward(), opt.step(), plan.step()
+    with torch.no_grad():
+        G = net(XT)
+    e, all_e = (G - YT)[-NEAR_TEST:, :6].norm(dim=1), (YT - YT[-NEAR_TEST:].mean(0))[-NEAR_TEST:, :6].norm(dim=1)
+    for k, what in enumerate(("variations", "one setting changed", "blends")):
+        some = torch.arange(NEAR - NEAR_TEST, NEAR, device=DEV) % 3 == k
+        print(f"near the page's songs, {what}: median error in the first six axes {e[some].median():.2f}, against {all_e[some].median():.2f} for always guessing the mean")
+    G, YT = G[:-NEAR_TEST], YT[:-NEAR_TEST]
+    r = 1 - ((G - YT) ** 2).mean(0) / YT.var(0)
+    noise = (q["spread"][:1500] ** 2).mean(0) / PAGE_WINDOWS / YT.var(0).cpu().numpy()
+    print("songs not seen in training: share of the variation it explains, axes 1 to 12", r.cpu().numpy().round(2))
+    print("at most possible, because of the noise in one measurement", (1 - noise).round(2))
+    print("median error in the first six axes together", (G - YT)[:, :6].norm(dim=1).median().item(), "against", (YT - YT.mean(0))[:, :6].norm(dim=1).median().item(), "for always guessing the mean;", round(time.time() - t), "s")
+    np.savez(f"{OUT}/guess.npz", mean=mean.cpu().numpy(), sd=sd.cpu().numpy(), r2=r.cpu().numpy(), **{f"{n}{k}": getattr(net[k * 2], n).detach().cpu().numpy() for k in range(3) for n in ("weight", "bias")})
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "learn":
+        learn()
+    else:
+        with torch.no_grad():
+            {"grow": grow, "measure": measure, "near": near}[sys.argv[1]]()

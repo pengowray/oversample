@@ -30,6 +30,27 @@ SPECIES = [
     ("Corvus brachyrhynchos", "amecro"),
     ("Strix aluco", None),
     ("Lithobates catesbeianus", None),
+    # Round 3, chosen before any of them was tried.
+    ("Cardinalis cardinalis", "norcar"),
+    ("Baeolophus bicolor", "tuftit"),
+    ("Contopus virens", None),
+    ("Zonotrichia albicollis", None),
+    ("Turdus migratorius", "amerob"),
+    ("Zenaida macroura", None),
+    ("Cuculus canorus", None),
+    ("Phylloscopus collybita", None),
+    ("Gavia immer", None),
+    ("Dacelo novaeguineae", None),
+    ("Antrostomus vociferus", None),
+    ("Caprimulgus europaeus", None),
+    ("Bubo virginianus", None),
+    ("Pseudacris crucifer", None),
+    ("Lithobates clamitans", None),
+    ("Dryophytes versicolor", None),
+    ("Anaxyrus americanus", None),
+    ("Oecanthus fultoni", None),
+    ("Pterophylla camellifolia", None),
+    ("Canis latrans", None),
 ]
 
 
