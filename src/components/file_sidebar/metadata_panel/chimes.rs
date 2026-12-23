@@ -12,6 +12,7 @@ use oversample_core::audio::source::ChannelView;
 use oversample_core::dsp::chime_scan::{
     self, ChimeScanResult, ChimeScanner, FoundChime, RemoteCommand,
 };
+use std::sync::Arc;
 
 /// Seconds at each end of a file that are searched for chimes. The X8 phone remote's start
 /// chime is in the first few seconds of a take, and its stop chime in the last few.
@@ -21,40 +22,59 @@ const CHIME_PIECE_SECS: f64 = 1.0;
 /// More channels than this are left out of the search.
 const CHIME_MAX_CHANNELS: u32 = 8;
 
+/// Which sound was searched: the file's id, its sample rate and the address of its
+/// source. A recording's entry gets a new source when it is saved, and a
+/// time-expansion correction changes the rate.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Searched {
+    file_id: u64,
+    rate: u32,
+    source: usize,
+}
+
 /// The chime search for one file.
 #[derive(Clone, PartialEq)]
 pub(super) enum ChimeSearch {
     Searching {
-        file_id: u64,
+        of: Searched,
     },
     Done {
-        file_id: u64,
+        of: Searched,
         result: ChimeScanResult,
     },
 }
 
 /// Search the first and last `CHIME_EDGE_SECS` of the current file for chimes, in pieces, with
-/// a yield to the browser after each.
+/// a yield to the browser after each. A recording that is still being made or saved is
+/// searched once it has all of its sound.
 pub(super) fn start_chime_search(
     state: AppState,
     search: RwSignal<Option<ChimeSearch>>,
     generation: RwSignal<u32>,
 ) {
+    // `is_recording` stays set on a recording that has stopped and is not saved.
+    if crate::off::sound_is_partial(state) {
+        return;
+    }
     let current = state.library.current_index().get().and_then(|i| {
         state.library.files().with(|files| {
             files.get(i).map(|f| {
-                let searchable =
-                    f.audio.metadata.zc_data.is_none() && !f.is_live_listen && !f.is_recording;
-                (f.id, searchable, f.audio.source.clone(), f.audio.channels)
+                let of = Searched {
+                    file_id: f.id,
+                    rate: f.audio.source.sample_rate(),
+                    source: Arc::as_ptr(&f.audio.source) as *const () as usize,
+                };
+                let searchable = f.audio.metadata.zc_data.is_none() && !f.is_live_listen;
+                (of, searchable, f.audio.source.clone(), f.audio.channels)
             })
         })
     });
-    let Some((file_id, searchable, source, channels)) = current else {
+    let Some((of, searchable, source, channels)) = current else {
         return;
     };
     let already = search.with_untracked(|s| match s {
-        Some(ChimeSearch::Searching { file_id: id } | ChimeSearch::Done { file_id: id, .. }) => {
-            *id == file_id
+        Some(ChimeSearch::Searching { of: last } | ChimeSearch::Done { of: last, .. }) => {
+            *last == of
         }
         None => false,
     });
@@ -65,12 +85,12 @@ pub(super) fn start_chime_search(
     generation.set(this_run);
     if !searchable {
         search.set(Some(ChimeSearch::Done {
-            file_id,
+            of,
             result: ChimeScanResult::default(),
         }));
         return;
     }
-    search.set(Some(ChimeSearch::Searching { file_id }));
+    search.set(Some(ChimeSearch::Searching { of }));
     spawn_local(async move {
         // The panel can close while this runs, which disposes these signals, so reads use try_*.
         let is_latest = move || generation.try_get_untracked() == Some(this_run);
@@ -115,7 +135,7 @@ pub(super) fn start_chime_search(
             results.push(scanner.finish());
         }
         let _ = search.try_set(Some(ChimeSearch::Done {
-            file_id,
+            of,
             result: chime_scan::merge(results),
         }));
     });
@@ -201,9 +221,9 @@ pub(super) fn chime_section(
     view_mode: MetadataView,
 ) -> impl IntoView {
     let result = match search {
-        Some(ChimeSearch::Done { file_id, result }) if file_id == f.id => result,
-        Some(ChimeSearch::Searching { file_id })
-            if file_id == f.id && f.audio.sample_rate >= 40_000 =>
+        Some(ChimeSearch::Done { of, result }) if of.file_id == f.id => result,
+        Some(ChimeSearch::Searching { of })
+            if of.file_id == f.id && f.audio.sample_rate >= 40_000 =>
         {
             return view! {
                 <div class="setting-group">

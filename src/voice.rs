@@ -169,19 +169,18 @@ pub fn cap_secs(rate: u32, params: &VoiceParams) -> f64 {
     MAX_SECS.min(by_samples).min(by_frames)
 }
 
-/// The current file when Voice can measure it: not in a timeline and not a
-/// file being recorded or listened to. (id, rate, the view it is displayed
-/// in, which is the one measured).
+/// The current file when Voice can measure it: not in a timeline, not live
+/// input, and not a recording that is still being made or saved. (id, rate,
+/// the view it is displayed in, which is the one measured).
 fn current_file(state: AppState) -> Option<(u64, u32, ChannelView)> {
-    if state.timeline.active().get().is_some() {
+    if state.timeline.active().get().is_some() || crate::off::sound_is_partial(state) {
         return None;
     }
     let index = state.library.current_index().get()?;
     let view = state.viewmode.channel_view().get();
     state.library.files().with(|files| {
         let f = files.get(index)?;
-        (!f.is_recording && !f.is_live_listen)
-            .then(|| (f.id, f.audio.sample_rate, f.audio.source.shown_view(view)))
+        (!f.is_live_listen).then(|| (f.id, f.audio.sample_rate, f.audio.source.shown_view(view)))
     })
 }
 

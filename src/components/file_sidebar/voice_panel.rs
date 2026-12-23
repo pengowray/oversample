@@ -661,10 +661,12 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             return FileKind::Timeline;
         }
         let index = state.library.current_index().get();
+        // A recording that has stopped is a file, saved or not.
+        let partial = crate::off::sound_is_partial(state);
         state.library.files().with(|files| {
             match index
                 .and_then(|i| files.get(i))
-                .map(|f| f.is_recording || f.is_live_listen)
+                .map(|f| partial || f.is_live_listen)
             {
                 None => FileKind::NoFile,
                 Some(true) => FileKind::Live,
