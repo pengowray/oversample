@@ -214,10 +214,14 @@ async function sound(browser) {
   });
   await p.evaluate(() => { document.querySelector('#play').click(); document.querySelector('#repeat').click(); });
   await p.waitForTimeout(800);
-  await p.evaluate(i => { T.rec = []; explorer.startFrom(i); }, quick);
-  await p.waitForFunction(() => explorer.sound.live);
-  await p.waitForFunction(() => !explorer.sound.live);
-  await p.waitForTimeout(500);
+  // A busy computer loses blocks of the recording: then once more.
+  for (let n = 0; n < 5; n++) {
+    await p.evaluate(i => { T.rec = []; explorer.startFrom(i); }, quick);
+    await p.waitForFunction(() => explorer.sound.live);
+    await p.waitForFunction(() => !explorer.sound.live);
+    await p.waitForTimeout(500);
+    if (await p.evaluate(() => { const a = T.rec[0], b = T.rec[T.rec.length - 1]; return Math.abs((b[0] - a[0]) * explorer.sound.ctx.sampleRate / a[1].length + 1 - T.rec.length) < 0.5; })) break;
+  }
   l = await levels();
   // Counted in samples, because the times of the recording are rough.
   const on = l.map(v => db(v[1]) > -100), long = (on.lastIndexOf(true) - on.indexOf(true) + 1) * 5;
