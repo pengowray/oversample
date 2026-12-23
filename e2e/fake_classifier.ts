@@ -135,8 +135,10 @@ export type WorkerOptions = {
    * each 3 s clip, one clip every 1.5 s, as BirdBox's Just-Bird sends them. */
   boxes?: boolean;
   /** The class BirdNET+ V3.0 gives every second window with a tone (3 to
-   * 6 s, 9 to 12 s and so on) in place of the tone's, at 0.9. */
+   * 6 s, 9 to 12 s and so on) in place of the tone's, at `extraConfidence`
+   * (0.9). */
   extra?: number;
+  extraConfidence?: number;
 };
 
 /**
@@ -239,7 +241,9 @@ export function fakeWorker(options: WorkerOptions) {
       let at = 0;
       for (; endToEnd && at + len <= all.length; at += len) {
         let found = top(all.subarray(at, at + len), rate);
-        if (v3 && options.extra !== undefined && found.length && index % 2 === 1) found = [{ class: options.extra, confidence: 0.9 }];
+        if (v3 && options.extra !== undefined && found.length && index % 2 === 1) {
+          found = [{ class: options.extra, confidence: options.extraConfidence ?? 0.9 }];
+        }
         post(
           { type: "Window", run: msg.run, index, start_s: index * 3, end_s: index * 3 + 3, top: found },
           new Float32Array(1280).fill(0.1),

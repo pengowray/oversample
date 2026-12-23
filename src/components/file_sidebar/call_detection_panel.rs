@@ -22,6 +22,7 @@ mod live_view;
 mod model_line;
 mod parts;
 mod rows;
+pub(crate) use rows::low_tag;
 mod settings;
 mod species_map;
 mod species_search;

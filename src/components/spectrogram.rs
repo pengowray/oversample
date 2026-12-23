@@ -65,20 +65,22 @@ impl SpeciesStrip {
 /// One row of the label strip for `method`'s results on `file`, the
 /// species' colour windows (for colouring call boxes) and the selected
 /// window. With `colours` off, every span takes its class's colour (lime or
-/// grey) rather than a species colour. `keep` picks the top classes shown.
-/// Reactive.
+/// grey) rather than a species colour. With `low`, windows whose best match
+/// is below the minimum confidence are shown too, in grey. `keep` picks the
+/// top classes shown. Reactive.
 fn strip_row(
     state: AppState,
     file: u64,
     method: crate::classifier::Method,
     colours: bool,
+    low: bool,
     keep: &dyn Fn(&crate::classifier::ClassifierRun, u16, f64) -> bool,
 ) -> Option<(
     Vec<spectrogram_renderer::StripSpan>,
     Vec<spectrogram_renderer::SpeciesWindow>,
     Option<(f64, f64)>,
 )> {
-    use crate::classifier::summary::{window_kind, WindowKind};
+    use crate::classifier::summary::{low_match, window_kind, WindowKind};
     let min = crate::classifier::min_confidence(state, method);
     let selected = state.call_detection.selected_window().get();
     let key = crate::classifier::run_key(state, file, method);
@@ -93,14 +95,19 @@ fn strip_row(
         let ticks = !run.overlapping();
         let mut spans: Vec<spectrogram_renderer::StripSpan> = Vec::new();
         let mut windows = Vec::new();
-        let mut last: Option<(usize, u16)> = None;
+        let mut last: Option<(usize, u16, bool)> = None;
         for (i, w) in run.windows.iter().enumerate() {
             let kind = window_kind(run, i, min);
-            if kind == WindowKind::Below || !keep(run, w.top[0].class, cells[i].0) {
-                continue;
-            }
+            let is_low = kind == WindowKind::Below;
+            let top = if is_low {
+                low_match(run, i, min).filter(|_| low)
+            } else {
+                w.top.first().copied()
+            };
             let (start_s, end_s) = cells[i];
-            let top = w.top[0];
+            let Some(top) = top.filter(|t| keep(run, t.class, start_s)) else {
+                continue;
+            };
             let colour = (colours && kind == WindowKind::Species)
                 .then(|| order.iter().position(|&c| c == top.class))
                 .flatten();
@@ -111,7 +118,9 @@ fn strip_row(
                     slot,
                 });
             }
-            let joins = last.is_some_and(|(j, c)| j + 1 == i && c == top.class);
+            // A low window never joins one at the minimum or above: the label
+            // has the first window's confidence.
+            let joins = last.is_some_and(|(j, c, l)| j + 1 == i && c == top.class && l == is_low);
             match spans.last_mut() {
                 Some(s) if joins => {
                     if ticks {
@@ -125,7 +134,12 @@ fn strip_row(
                     spans.push(spectrogram_renderer::StripSpan {
                         start_s,
                         end_s,
-                        label: format!("{name} {:.2}", top.confidence),
+                        label: format!(
+                            "{name} {:.2}{}",
+                            top.confidence,
+                            if is_low { " low" } else { "" }
+                        ),
+                        low: is_low,
                         colour,
                         noise: kind == WindowKind::NotSpecies || label.is_some_and(|l| l.is_sound),
                         inner_bounds: Vec::new(),
@@ -135,7 +149,7 @@ fn strip_row(
                     });
                 }
             }
-            last = Some((i, top.class));
+            last = Some((i, top.class, is_low));
         }
         // The audio the selected window heard: its whole window, so it can
         // be found in the sound.
@@ -148,21 +162,25 @@ fn strip_row(
 }
 
 /// The label strip for the current file, for the method picked in the Call
-/// detection tab: stretches of neighbouring windows with the same top class
-/// at or above the minimum confidence, each species in its own colour.
+/// detection tab: stretches of neighbouring windows with the same top class,
+/// each species in its own colour, and in grey where the confidence is below
+/// the minimum.
 ///
 /// The combined scan has up to two rows: BattyBirdNET's bats, in species
 /// colours that the bat call boxes share, then BirdNET+ V3.0's insects,
 /// frogs, mammals and named sounds, in their class's colour. Birds have
 /// boxes of their own, so they are left out of the row while the boxes
-/// apply. Reactive: call inside the draw effect.
+/// apply. Its rows have no matches below the minimum confidence, as its list
+/// has none. Reactive: call inside the draw effect.
 fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Option<SpeciesStrip> {
     use crate::classifier::Method;
     let file = state.current_file_id_tracked()?;
     if method == crate::state::DetectionMethod::Combined {
         let mut rows = Vec::new();
         let mut windows = Vec::new();
-        if let Some((spans, w, _)) = strip_row(state, file, Method::Bats, true, &|_, _, _| true) {
+        if let Some((spans, w, _)) =
+            strip_row(state, file, Method::Bats, true, false, &|_, _, _| true)
+        {
             if !spans.is_empty() {
                 rows.push(spans);
                 windows = w;
@@ -176,7 +194,9 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
             (!boxes || !crate::classifier::boxes::bird_test(&run.labels)(class))
                 && !boxed.iter().any(|&(c, s, e)| c == class && s <= t && t < e)
         };
-        if let Some((spans, _, _)) = strip_row(state, file, Method::BirdNetV3, false, &not_birds) {
+        if let Some((spans, _, _)) =
+            strip_row(state, file, Method::BirdNetV3, false, false, &not_birds)
+        {
             if !spans.is_empty() {
                 rows.push(spans);
             }
@@ -188,7 +208,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
         });
     }
     let method = method.classifier()?;
-    let (spans, windows, selected) = strip_row(state, file, method, true, &|_, _, _| true)?;
+    let (spans, windows, selected) = strip_row(state, file, method, true, true, &|_, _, _| true)?;
     Some(SpeciesStrip {
         rows: vec![spans],
         selected,

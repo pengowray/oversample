@@ -1556,6 +1556,25 @@ details.da-row > summary:focus-visible {
     color: #eee;
 }
 
+/* On a match below the minimum confidence, beside its name. The word says it,
+   as the grey of the row alone also marks sounds that are not a species. */
+.low-tag {
+    flex: none;
+    margin-left: 6px;
+    font-size: 10px;
+    font-style: italic;
+    color: #999;
+}
+.cd-name-line > .low-tag {
+    margin-left: 0;
+}
+.cd-more {
+    padding: 4px 6px;
+}
+.detection-row.selected .low-tag {
+    color: #ccc;
+}
+
 /* Species search in "Rows above the spectrogram" (classifier_section.rs,
    strip_search). The matches are listed in the panel under the field, not in
    a popup: the sidebar is about 200 px wide and scrolls, and a popup would be
@@ -13833,7 +13852,7 @@ body.hfr-nudge-on .hfr-switch {
     gap: 6px;
 }
 /* The name wraps beside the swatch, never under it. */
-.cd-name-line > span:not(.map-key):not(.unlikely-flag) {
+.cd-name-line > span:not(.map-key):not(.unlikely-flag):not(.low-tag) {
     min-width: 0;
 }
 .cd-name-line > .map-key {
@@ -14028,7 +14047,7 @@ body.hfr-nudge-on .hfr-switch {
 .cd-live-rows td.detection-col-kind {
     max-width: 0;
 }
-.cd-live-rows .cd-name-line > span:not(.map-key):not(.unlikely-flag) {
+.cd-live-rows .cd-name-line > span:not(.map-key):not(.unlikely-flag):not(.low-tag) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

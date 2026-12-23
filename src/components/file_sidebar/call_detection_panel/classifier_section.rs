@@ -623,7 +623,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             view! {
                 <div class="cd-settings">
                     {step_row(method, step_pick)}
-                    <div class="setting-row" title="Lists only windows whose top species has at least this confidence. Applies to the lists, the annotations and the boxes on the spectrogram.">
+                    <div class="setting-row" title="Matches below this confidence are grey and marked “low” in the lists and above the spectrogram. Annotations are made from the matches at or above it.">
                         <span class="setting-label">"Minimum confidence"</span>
                         <span class="setting-value">{move || format!("{:.2}", min_conf())}</span>
                     </div>

@@ -1879,12 +1879,16 @@ pub fn draw_labelled_boxes(
 }
 
 /// One stretch of the BirdNET / BattyBirdNET label strip: neighbouring windows
-/// with the same top class at or above the minimum confidence.
+/// with the same top class, all at or above the minimum confidence or all
+/// below it (`low`).
 pub struct StripSpan {
     pub start_s: f64,
     pub end_s: f64,
-    /// "Song thrush 0.91"
+    /// "Song thrush 0.91", or "Song thrush 0.12 low"
     pub label: String,
+    /// Below the minimum confidence: drawn in grey, over more of the
+    /// spectrogram showing through.
+    pub low: bool,
     /// The species' colour slot (`species_colour`); None for a span drawn
     /// in its class's colour (`box_class`): lime for an animal, grey for
     /// noise.
@@ -2188,13 +2192,16 @@ pub fn draw_species_strip(
         } else {
             BoxClass::Animal
         };
-        ctx.set_fill_style_str(if span.noise {
+        ctx.set_fill_style_str(if span.low {
+            "rgba(20, 20, 24, 0.70)"
+        } else if span.noise {
             "rgba(50, 50, 50, 0.80)"
         } else {
             "rgba(25, 25, 35, 0.88)"
         });
         ctx.fill_rect(x0, top, w, SPECIES_STRIP_H);
         ctx.set_stroke_style_str(match (span.colour, class) {
+            _ if span.low => "rgba(140, 140, 146, 0.55)",
             (Some(slot), _) => species_colour(slot).0,
             (None, BoxClass::Animal) => bc::ANIMAL_STROKE,
             (None, BoxClass::Noise) => NOT_SPECIES_COLOUR,
@@ -2226,7 +2233,9 @@ pub fn draw_species_strip(
                 draw_unlikely_flag(ctx, text_x, top + 3.0);
                 text_x += 10.0;
             }
-            ctx.set_fill_style_str(if span.noise {
+            ctx.set_fill_style_str(if span.low {
+                "rgba(165, 165, 172, 1)"
+            } else if span.noise {
                 "rgba(200, 200, 200, 0.9)"
             } else {
                 "rgba(240, 240, 245, 0.95)"

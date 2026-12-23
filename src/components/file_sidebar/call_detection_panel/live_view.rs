@@ -258,6 +258,7 @@ pub(super) fn LiveView(
                                 {species_swatch(slot)}
                                 <span>{c.common.clone()}</span>
                                 {c.unlikely.then(super::rows::unlikely_flag)}
+                                {muted.then(|| super::rows::low_tag(min))}
                             </span>
                         </td>
                         <td class="detection-col-num" title="Confidence">{format!("{:.2}", c.score)}</td>
