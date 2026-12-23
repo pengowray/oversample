@@ -63,11 +63,9 @@
         const p = D.partials[s];
         return p ? 0.75 * p.level * lobes(u, p.humps, s * (0.2 + 0.1 * z[1]) + 0.15 * z[0]) : 0;
       } },
-    { id: "rain", colour: "#63b4dc", width: 1.7, strands: 6, dots: 1, wave: 0.15, copies: 2,
-      // Rows of dots, a row for each frequency band, moved by the band's
-      // loudness and by single drops. Trait 1 (loud and splashing to faint
-      // and wide) sets the space between the rows.
-      f: (u, s, D, z) => (s - 2.5) * (0.15 + 0.06 * z[0]) + 1.1 * D.band(s / 5, u) + 0.5 * D.grain(u) },
+    { id: "rain", colour: "#63b4dc", width: 1.2, strands: 1, dots: 0, wave: 0.15, copies: 1,
+      // A thin line with a dot around it for each drop (`dropPaths`).
+      f: (u, s, D) => 0.4 * D.grain(u) },
     { id: "rumble", colour: "#4d79ff", width: 5.5, strands: 1, dots: 0, wave: 0.12, copies: 1,
       // One thick bend: 2 humps for 100 to 200 Hz, 3 for the octave above, 4
       // and 5 for the next ones, each as high as its octave is loud. The
@@ -103,7 +101,9 @@
       f: (u, s, D, z) => 2.2 * D.band(0.4 + s * 0.18, u) + (0.26 + 0.1 * z[1]) * sin(u, 3 + s, 0.25 * z[0] * (s % 2 ? 1 : -1) + s * 0.3) },
     { id: "calls", colour: "#fff4dc", width: 3, strands: 1, dots: 0, wave: 0.7, copies: 1,
       // The call's own pitch curve: higher is further out, and where there is
-      // no call the line is at rest. Trait 2 (clean to noisy) roughens it.
+      // no call the line is at rest. Trait 2 (clean to noisy) roughens it. The
+      // whole figure is drawn twice, as in double vision: the larger this
+      // region's share, the further apart. Trait 1 (close to far) tilts the pair.
       f: (u, s, D, z) => 1.5 * D.tone(u) - 0.1 + (0.25 + 0.2 * z[1]) * D.grain(u) },
     { id: "crowd", colour: "#ff86bd", width: 1.2, strands: 7, dots: 0, wave: 0.35, copies: 3,
       // A tangle: each line follows one band of the voices, every second one
@@ -114,6 +114,8 @@
       // A thin line with a small bump where something is heard.
       f: (u, s, D) => 0.35 * D.tone(u) + 0.12 * D.grain(u) },
   ];
+
+  const [RAIN, CALLS] = ["rain", "calls"].map((id) => REGIONS.findIndex((r) => r.id === id));
 
   // Colour mixing in OKLab, so mixes stay as bright as their parts.
   const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -147,7 +149,11 @@
     const avg = (k) => REGIONS.reduce((x, r, i) => x + r[k] * c[i], 0);
     const on = REGIONS.map((r, i) => [r.f, w[i], traits[i]]).filter((x) => x[1] > 0.03);
     const strands = Math.max(1, Math.round(avg("strands"))), middle = (strands - 1) / 2;
+    const apart = clamp((w[CALLS] - 0.05) / 0.9), tilt = 0.5 * traits[CALLS][0];
     return { rgb: mix(REGIONS.map((r, i) => turned(r.lab, traits[i][0])), c), width: avg("width"), strands, dots: avg("dots"), wave: avg("wave"), copies: Math.max(1, Math.round(avg("copies"))),
+      // Half of the way between the two figures, against the radius.
+      split: [0.5 * apart * Math.cos(tilt), 0.5 * apart * Math.sin(tilt)],
+      rain: { much: smooth(clamp((w[RAIN] - 0.05) / 0.5)), spread: 0.55 + 0.25 * traits[RAIN][0], rgb: toRgb(turned(REGIONS[RAIN].lab, traits[RAIN][0])) },
       // The strands come apart while the reading moves.
       f: (u, s, D) => { let y = 0.16 * D.stir * (s - middle); for (const [f, x, z] of on) y += x * f(u, s, D, z); return y; } };
   }
@@ -357,6 +363,8 @@
   //   lows        share of each of the 4 octaves from 100 Hz
   //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
   //   teeth       12 to 60, by pitch
+  //   drops()     { at, pitch, size } of each sudden sound in one frequency
+  //               band: many at once, where `clicks` has one
   const SLOTS = 160, BANDS = 12;
   function detail(S, t, along) {
     const time = along === "time", span = time ? 1 / 3 : 1 / 9, a = now(S, t);
@@ -448,6 +456,25 @@
     }
     D.clicks.sort((p, q) => q.size - p.size); D.clicks.length = Math.min(24, D.clicks.length);
 
+    // Drops: a peak in time in one of 20 frequency bands, 12% of the levels'
+    // range or more over the 40 ms before. The newest frame has none, since
+    // the one after it may not be measured yet.
+    D.drops = () => {
+      const out = [], GROUP = BINS / 20;
+      const top = (k, g) => { let v = 0, at = g; if (ok(k)) for (let b = g; b < g + GROUP; b++) { const x = S.level(k, b); if (x > v) { v = x; at = b; } } return [v, at]; };
+      for (let g = 0; g < BINS; g += GROUP) {
+        const v = Array.from({ length: frames + 5 }, (_, i) => top(last - frames - 4 + i, g));
+        for (let i = 5; i < frames + 4; i++) {
+          const x = v[i][0], over = x - Math.min(v[i - 1][0], v[i - 2][0], v[i - 3][0], v[i - 4][0]);
+          if (over < 0.12 || x < 0.2 || x <= v[i - 1][0] || x < v[i + 1][0]) continue;
+          const k = last - frames - 4 + i, age = (t - k * STEP) / span, edge = smooth(clamp((1 - age) / 0.1));
+          out.push({ at: time ? frac(3 * k * STEP) : v[i][1] / BINS, pitch: v[i][1] / BINS, size: edge * clamp((over - 0.05) / 0.4) });
+        }
+      }
+      out.sort((p, q) => q.size - p.size); out.length = Math.min(90, out.length);
+      return out;
+    };
+
     // Throb: how well the loudness of the last 0.5 s repeats after 10 to 110 ms.
     const M = 250, e = new Float32Array(M); let avg = 0;
     for (let i = 0; i < M; i++) { e[i] = S.fineLoud(end - M + 1 + i); avg += e[i] / M; }
@@ -467,7 +494,7 @@
 
   // ---- the readings -----------------------------------------------------
   // Not read yet, or digital silence: a plain grey line.
-  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, f: () => 0 };
+  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, f: () => 0 };
 
   // The style at t, between the readings at the middles of the two nearest
   // moments. `null` when neither is there, nor one of the `late` moments
@@ -489,6 +516,8 @@
     rgb: st.rgb.map((c, i) => Math.round(lerp(PLAIN.rgb[i], c, much))),
     width: lerp(PLAIN.width, st.width, much),
     wave: lerp(PLAIN.wave, st.wave, much),
+    split: st.split.map((x) => x * much),
+    rain: { ...st.rain, much: st.rain.much * much },
     f: (u, s, D) => much * st.f(u, s, D),
   });
   const heard = (v) => v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7] + v[8] + v[9] > 0;
@@ -529,7 +558,31 @@
   // it uses and that comes later drops it (`readings`).
   const keep = (v, key, t, c) => { if (v.sound.whole(t)) { c.t = t; v.kept.set(key, c); } };
 
-  // The lines of one ring, as paths of radius about 1.
+  // Calls `one` with where to draw the figure and how strongly: once in the
+  // middle, or twice and fainter, `x`, `y` to either side of it.
+  const twice = ([x, y], one) => { if (Math.hypot(x, y) < 0.01) one(0, 0, 1); else for (const k of [-1, 1]) one(k * x, k * y, lerp(1, 0.75, clamp(8 * Math.hypot(x, y)))); };
+
+  // The dots of the drops, in three sizes. `place` gives a drop's x and y. A
+  // dot is a line of no length with round ends, so it has its size in px.
+  function dropPaths(st, D, place) {
+    const out = [new Path2D(), new Path2D(), new Path2D()];
+    if (st.rain.much > 0) for (const d of D.drops()) {
+      const [x, y] = place(d), p = out[Math.min(2, Math.floor(d.size * 3))];
+      p.moveTo(x, y); p.lineTo(x + 1e-4, y);
+    }
+    return out;
+  }
+  function drawDrops(g, st, drops, alpha, z) {
+    if (!(st.rain.much > 0)) return;
+    g.save(); g.setLineDash([]); g.lineCap = 'round'; g.strokeStyle = css(st.rain.rgb, alpha * st.rain.much);
+    drops.forEach((p, i) => { g.lineWidth = [2.6, 4.2, 6.4][i] * z; g.stroke(p); });
+    g.restore();
+  }
+  // Around a figure of radius 1: at the drop's own time, further out the
+  // higher it is. Trait 1 (loud and splashing to faint and wide) spreads them.
+  const dropsAround = (st) => (d) => { const q = TAU * d.at + Math.PI / 2, r = 1.14 + st.rain.spread * d.pitch; return [Math.cos(q) * r, Math.sin(q) * r]; };
+
+  // The lines of one ring, as paths of radius about 1, and its dots.
   function ringPaths(v, st, t, points) {
     const D = details(v, t, "time"), w = wave(v.sound, t), out = [];
     for (let s = 0; s < st.strands; s++) {
@@ -540,6 +593,7 @@
       }
       out.push(p);
     }
+    out.drops = dropPaths(st, D, dropsAround(st));
     return out;
   }
 
@@ -547,11 +601,12 @@
   // around it. A ring lies to the side by how far the reading has moved since.
   function rings(g, W, H, v, t, z) {
     const R = Math.min(W, H) * 0.165, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
-    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0]) => {
-      g.save(); g.translate(W / 2 + dx * R * 0.9, H / 2 - dy * R * 0.9); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
-      paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, alpha * (s ? 0.75 : 1)); g.stroke(p); });
+    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true) => twice(st.split, (sx, sy, faint) => {
+      g.save(); g.translate(W / 2 + (dx * 0.9 + sx) * R, H / 2 - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
+      paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
+      if (dots) drawDrops(g, st, paths.drops, faint * alpha, z / r);
       g.restore();
-    };
+    });
     for (let j = KEEP; j >= 1; j--) {
       const m = m0 - j, end = (m + 1) / 3 - 0.001, age = t - end;
       if (m < 0 || age > 3) continue;
@@ -561,12 +616,14 @@
       ring(c.paths, c.st, R * (1 + 1.45 * k ** 0.8), 0.72 * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t));
     }
     const st = styleAt(v, t) || PLAIN, a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
-    g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3); g.globalCompositeOperation = 'source-over';
+    g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';
     ring(paths, st, r, 1, st.width + 0.4);
   }
 
   // Traces: the spectrum nine times a second, the newest in front, bent by
-  // the shape. Older lines lie to the side as in Rings.
+  // the shape. Older lines lie to the side as in Rings. Separate calls give no
+  // second line here: a place along the line is a frequency, so it would show
+  // a call that is not there.
   function traces(g, W, H, v, t, z) {
     const RATE = 9, S = v.sound, KEEP = Math.round(clamp((H * 0.66) / 6, 9, 27)), k0 = Math.floor(t * RATE), pad = Math.max(8, W * 0.05);
     const front = H * 0.92, step = (H * 0.66) / KEEP, tall = H * 0.22;
@@ -587,6 +644,8 @@
           if (!s) { fill = new Path2D(p); fill.lineTo(1, 1); fill.lineTo(0, 1); }
           lines.push({ p, fill });
         }
+        // A dot over the line for each drop, at its frequency: a sudden one is higher.
+        lines.drops = dropPaths(st, D, (d) => [d.pitch, -0.3 - (0.4 + 0.5 * st.rain.spread) * d.size]);
         c = { st, lines }; if (!live) keep(v, k, tk, c);
       }
       const depth = back / KEEP, squeeze = 1 - 0.3 * depth, x0 = W / 2 - (W / 2 - pad) * squeeze + (live ? 0 : moved(v, tk, t)[0] * W * 0.07), wide = (W - 2 * pad) * squeeze, y0 = front - back * step, high = tall * (1 - 0.35 * depth);
@@ -600,6 +659,7 @@
         if (line.fill) { g.save(); g.beginPath(); g.rect(x0, 0, wide, y0 + step * 1.2); g.clip(); g.fillStyle = GROUND; g.fill(place(line.fill)); g.restore(); }
         g.strokeStyle = css(c.st.rgb, (1 - depth) ** 0.9 * (s ? 0.6 : 1)); g.stroke(place(line.p));
       });
+      drawDrops(g, c.st, c.lines.drops.map(place), (1 - depth) ** 0.9, z);
     }
     g.setLineDash([]);
   }
@@ -621,15 +681,20 @@
           const x = o[2 * i], y = o[2 * i + 1], q = 1 + 0.45 * st.f(Math.atan2(y, x) / TAU + 0.5, 0, D);
           p.lineTo(x * q, y * q);
         }
-        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot }; if (j) keep(v, k, tk, c);
+        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)) }; if (j) keep(v, k, tk, c);
       }
       const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1, r = R * c.size * (1 + 0.35 * age);
-      g.strokeStyle = css(st.rgb, fade / st.copies ** 0.35);
-      for (let n = 0; n < st.copies; n++) {
-        g.save(); g.rotate((TAU * n) / st.copies + 0.35 * c.spot[0]);
-        let q = r; if (st.copies > 1) { g.translate(r * 0.28, 0); q *= 0.78; }
-        g.scale(q, q); dash(g, st, z / q); g.lineWidth = (Math.min(4, st.width) * (j ? 0.7 : 1) * z) / q; g.stroke(c.p); g.restore();
-      }
+      twice(st.split, (sx, sy, faint) => {
+        g.save(); g.translate(0.8 * sx * r, -0.8 * sy * r);
+        g.strokeStyle = css(st.rgb, (faint * fade) / st.copies ** 0.35);
+        for (let n = 0; n < st.copies; n++) {
+          g.save(); g.rotate((TAU * n) / st.copies + 0.35 * c.spot[0]);
+          let q = r; if (st.copies > 1) { g.translate(r * 0.28, 0); q *= 0.78; }
+          g.scale(q, q); dash(g, st, z / q); g.lineWidth = (Math.min(4, st.width) * (j ? 0.7 : 1) * z) / q; g.stroke(c.p); g.restore();
+        }
+        if (c.drops) { g.scale(r, r); drawDrops(g, st, c.drops, faint * fade, z / r); }
+        g.restore();
+      });
     }
     g.restore();
   }

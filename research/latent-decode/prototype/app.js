@@ -15,6 +15,16 @@
   const style = (t) => (drive === "regions" ? fromRegions(weights(t)) : fromAxes(axisValues(t)));
   const redo = () => { cache = new Map(); dirty = true; };
 
+  // The app's own drawing script draws "10 regions". It gets the clip as the app
+  // sends it: pieces of 0.1 s, silence after the end, and 32 values a moment.
+  const Lines = window.oversampleLineDrawing, RATE = 32000, PIECE = RATE / 10;
+  function sendSound(el, key, x) {
+    Lines.start(el, key, RATE);
+    for (let p = 0; p * PIECE < x.length + 12 * PIECE; p++) { const y = new Float32Array(PIECE); y.set(x.subarray(p * PIECE, (p + 1) * PIECE)); Lines.sound(el, p, y); }
+  }
+  const values = (w, details, only) => [...(only === null ? w : w.map((_, i) => +(i === only))), ...details];
+  const sendReadings = () => clip?.sound && Lines.readings($("lines"), 0, Float32Array.from(clip.w.flatMap((w, i) => values(w, clip.details[i], held))));
+
   const fit = (c) => {
     const r = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, h = c.clientHeight;
     if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
@@ -56,11 +66,13 @@
 
   const bars = [], ranges = [];
   function draw() {
-    const [g, W, H] = fit($("view"));
-    g.fillStyle = GROUND; g.fillRect(0, 0, W, H);
+    if (drive === "axes") {
+      const [g, W, H] = fit($("view"));
+      g.fillStyle = GROUND; g.fillRect(0, 0, W, H);
+      if (clip?.sound) Draw[look](g, W, H, clip, at, style, cache, GROUND);
+      if (cache.size > 400) cache = new Map();
+    }
     if (!clip?.sound) return;
-    Draw[look](g, W, H, clip, at, style, cache, GROUND);
-    if (cache.size > 400) cache = new Map();
     drawStrip();
     const w = between(clip.w, at), p = between(clip.axes, at);
     bars.forEach((b, i) => (b.style.transform = `scaleX(${w[i]})`));
@@ -89,12 +101,14 @@
       c.sound = Sound.measure(c.buffer.getChannelData(0), c.buffer.sampleRate);
     }
     if (clip !== c) return;
+    sendSound($("lines"), c.id, c.buffer.getChannelData(0)); sendReadings();
     makeStrip(); redo(); if (go) play();
   }
 
   function frame() {
     if (playing) { at = clamp(ctx.currentTime - (ctx.outputLatency || 0) - startedAt, 0, clip.seconds - 0.001); dirty = true; }
     if (dirty) { dirty = false; draw(); }
+    if (drive === "regions" && clip?.sound) Lines.frame($("lines"), at, look);
     requestAnimationFrame(frame);
   }
 
@@ -103,6 +117,7 @@
   function sync() {
     press($("looks"), look); press($("drives"), drive);
     $("regs").hidden = drive !== "regions"; $("regs").style.display = drive === "regions" ? "" : "none"; $("axes").hidden = drive !== "axes";
+    $("lines").hidden = drive !== "regions"; $("view").hidden = drive === "regions"; sendReadings();
     $("sideName").textContent = drive === "axes" ? "Axes now" : held === null ? "Regions now" : `Drawing held on ${REGIONS[held].name}`;
     [...$("axes").children].forEach((d, i) => d.classList.toggle("held", pins[i] !== null));
     [...$("regs").children].forEach((b, i) => b.setAttribute("aria-pressed", i === held));
@@ -137,15 +152,27 @@
     d.innerHTML = `<div><label for="ax${i}">${a.low}</label><span>${a.high}</span></div><input id="ax${i}" type="range" min="0" max="1" step="0.001" title="Drag to hold this axis"><div class="ends"><span>${a.lowDrawn}</span><b>Held</b><span>${a.highDrawn}</span></div>`;
     const r = d.querySelector("input"); r.oninput = () => { pins[i] = +r.value; sync(); }; $("axes").append(d); ranges.push(r);
   });
-  // Each region's own drawing, with a plain loud sound.
+  // Each region's own drawing, of a made-up sound of its kind.
   function tiles() {
-    document.querySelectorAll(".reg canvas").forEach((c, i) => {
-      const [g, W, H] = fit(c), w = REGIONS.map((_, k) => +(k === i)), st = fromRegions(w), a = { loud: 0.75, pitch: 0.5 };
-      g.clearRect(0, 0, W, H); g.translate(W / 2, H / 2); g.lineJoin = "round"; g.strokeStyle = `rgb(${st.rgb})`;
-      g.lineWidth = Math.max(0.9, st.width * 0.55); if (st.dots > 0.5) { g.setLineDash([0.3, 3.2]); g.lineCap = "round"; }
-      for (let s = 0; s < st.strands; s++) { g.beginPath(); for (let k = 0; k <= 400; k++) { const u = k / 400, r = 14.5 * (1 + 0.42 * st.f(u, s, 5, 0.4, a)), q = 2 * Math.PI * u + Math.PI / 2; g.lineTo(Math.cos(q) * r, Math.sin(q) * r); } g.stroke(); }
-      g.setLineDash([]);
+    const TAU = 2 * Math.PI, noise = (i) => frac(Math.sin(i * 127.1) * 43758.5453) * 2 - 1, frac = (x) => x - Math.floor(x);
+    const every = (t, gap, long) => Math.exp(-(t % gap) / long), tone = (t, f) => Math.sin(TAU * f * t), low = (t) => tone(t, 130) + 0.8 * tone(t, 270) + 0.5 * tone(t, 610);
+    const SOUNDS = {
+      insects: (t) => tone(t, 5200) * Math.max(0.05, Math.sin(TAU * 12 * t)), music: (t) => [262, 330, 392, 524, 784].reduce((a, f, i) => a + tone(t, f) / (1 + i), 0) / 2,
+      rain: (t, i) => 0.03 * noise(i) + noise(i) * every(t + 0.013, 0.041, 0.002) * frac(Math.floor((t + 0.013) / 0.041) * 0.618), rumble: (t) => low(t) / 2,
+      clicks: (t, i) => 0.01 * noise(i) + noise(i) * every(t, 0.055, 0.003) * frac(0.3 + Math.floor(t / 0.055) * 0.618), motors: (t, i) => (low(t) + 0.4 * noise(i)) * every(t, 1 / 36, 0.006),
+      dawn: (t) => tone(t, 2600 + 500 * Math.sin(TAU * 9 * t)) * Math.max(0, Math.sin(TAU * 6 * t)) + tone(t, 5200) * Math.max(0, Math.sin(TAU * 9 * t + 2)), calls: (t) => tone(t, 700 + 1500 * t) * Math.max(0, Math.sin(TAU * 4 * (t - 0.05))),
+      crowd: (t, i) => low(t) * (0.5 + 0.5 * Math.sin(TAU * 7 * t)) + 0.4 * noise(i) * Math.max(0, Math.sin(TAU * 11 * t + 1)), quiet: (t, i) => 0.02 * noise(i),
+    };
+    const el = document.createElement("div"); el.style.cssText = "position:absolute;left:-999px;width:160px;height:160px"; document.body.append(el);
+    document.querySelectorAll(".reg canvas").forEach((c, k) => {
+      const [g, W, H] = fit(c), r = c.width / W, wide = 96;
+      sendSound(el, k, Float32Array.from({ length: RATE / 2 }, (_, i) => 0.4 * SOUNDS[REGIONS[k].id](i / RATE, i)));
+      Lines.readings(el, 0, Float32Array.from([0, 1, 2].flatMap(() => values(REGIONS, Array(22).fill(0), k))));
+      // In the first third of a second there are no older rings.
+      const scale = (r * W) / wide * 2, from = ((160 - wide) / 2) * scale, top = (160 - (wide * H) / W) / 2 * scale;
+      g.clearRect(0, 0, W, H); g.drawImage(Lines.picture(el, 0.32, "rings", scale), from, top, wide * scale, ((wide * H) / W) * scale, 0, 0, W, H);
     });
+    Lines.dispose(el); el.remove();
   }
   // From batchi/research/latent-decode/alter.txt, last table, last column.
   const MOVES = [["12 dB louder", 0], ["12 dB quieter", 0], ["1.5 times faster", 0.48], ["1.5 times slower", 0.64], ["Echo of 1.2 s", 0.59], ["Played backwards", 0.82], ["Half an octave higher", 0.88], ["Half an octave lower", 0.93], ["Noise as loud as the sound", 1.03], ["A different recording", 2.02]];

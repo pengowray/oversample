@@ -37,7 +37,7 @@ async function open(page: Page) {
       el = document.createElement("div");
       pieces: number[] = new Array(160).fill(-1);
       sent = new Set<number>();
-      constructor(public style: string, public first = 0, public reads = reading) {
+      constructor(public style: string, public first = 0, public reads = reading, public sound = at) {
         document.body.append(this.el);
         app.start(this.el, 1, RATE, first);
       }
@@ -48,7 +48,7 @@ async function open(page: Page) {
         const missing = (p: number) => this.pieces[p % 160] !== p && p < SECS * 10 + 12;
         const from = order.find(missing);
         for (let p = from ?? 0; from !== undefined && p < from + 10 && missing(p); p++) {
-          app.sound(this.el, p, Float32Array.from({ length: PIECE }, (_, i) => (p < SECS * 10 ? at(p * PIECE + i) : 0)));
+          app.sound(this.el, p, Float32Array.from({ length: PIECE }, (_, i) => (p < SECS * 10 ? this.sound(p * PIECE + i) : 0)));
           this.pieces[p % 160] = p;
         }
         const m = Math.floor(t * 3), a = Math.max(0, m - 13), all: number[] = [];
@@ -152,6 +152,57 @@ test("live sound whose start is gone is drawn from what there is, and older ring
     return { coloured: coloured(at44) > 50, differ, few: paths > 0 && paths < 15 };
   });
   expect(out).toEqual({ coloured: true, differ: 0, few: true });
+});
+
+test("separate calls draw the ring twice, further apart the larger their share", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() =>
+    [0, 0.05, 0.5, 0.95].map((share) => {
+      const v = new Array(32).fill(0);
+      v[7] = share;
+      v[9] = 1 - share;
+      // In the first 1/3 s there are no older rings.
+      const a: Uint8ClampedArray = new (window as any).Box("rings", 0, () => v).rest(0.3);
+      let [left, right, top, bottom] = [240, 0, 160, 0];
+      for (let i = 3; i < a.length; i += 4) {
+        // The line, without its glow.
+        if (a[i] < 90) continue;
+        const [x, y] = [((i - 3) / 4) % 240, Math.floor((i - 3) / 960)];
+        [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+      }
+      return { wide: right - left, high: bottom - top };
+    }),
+  );
+  const [none, least, half, most] = out;
+  // A twentieth is what any moment has of it.
+  expect(Math.abs(least.wide - none.wide)).toBeLessThan(3);
+  expect(half.wide).toBeGreaterThan(none.wide + 6);
+  expect(most.wide).toBeGreaterThan(half.wide + 6);
+  expect(most.high).toBeLessThan(none.high + 16);
+});
+
+test("rain has a dot around the ring for each drop, at the drop's time", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    // One drop, 0.2 s after the start.
+    const drop = (i: number) => 0.0005 * Math.sin(i * i) + (i >= 6_400 && i < 6_440 ? 0.5 * Math.sin(i * i * 0.7) : 0);
+    const only = (r: number) => { const v = new Array(32).fill(0); v[r] = 1; return () => v; };
+    return [2, 9].map((region) => {
+      const a: Uint8ClampedArray = new (window as any).Box("rings", 0, only(region), drop).rest(0.3);
+      let [dots, astray] = [0, 0];
+      for (let i = 3; i < a.length; i += 4) {
+        // The ring's radius is 28 px at most.
+        const [x, y] = [(((i - 3) / 4) % 240) - 119.5, Math.floor((i - 3) / 960) - 79.5];
+        if (a[i] < 60 || Math.hypot(x, y) < 33) continue;
+        dots++;
+        // Three fifths of the way round, from the bottom.
+        const off = ((Math.atan2(y, x) / (2 * Math.PI) - 0.25 - 0.6 + 2.5) % 1) - 0.5;
+        if (Math.abs(off) > 0.08) astray++;
+      }
+      return { dots: dots > 8, astray };
+    });
+  });
+  expect(out).toEqual([{ dots: true, astray: 0 }, { dots: false, astray: 0 }]);
 });
 
 test("digital silence is a plain grey line", async ({ page }) => {

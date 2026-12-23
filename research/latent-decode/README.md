@@ -8,7 +8,8 @@ components and regions had to be named first.
 The prototype is in `prototype/` (`.claude/launch.json` has a `latent-drawings`
 server for it). Its 14 recordings are not in git, because most are CC BY-NC-SA:
 `tracks.py build prototype` makes them, and `tracks.js` lists their sources and
-licences.
+licences. "10 regions" is drawn by the app's script (`js/line-drawing.js`, linked
+into the folder), "6 axes" by the prototype's own `shapes.js` and `draw.js`.
 
 ## A reading every 0.33 s, from the runs the app already makes
 
@@ -91,9 +92,8 @@ easier to tell apart than the axes do.
 - The dawn birdsong region and the high end of axis 1 come mostly from one data
   set (BirdSet POW, Pennsylvania), so they may partly follow its recorder.
 - The music region comes from 11 recordings.
-- The model hears up to 15 kHz. In the prototype, bat calls above that move only
-  the parts of a drawing that follow the sound itself. In files with a sample
-  rate of 64 kHz or more, the app removes sound above about 15 kHz from the drawing.
+- The model hears up to 15 kHz. In files with a sample rate of 64 kHz or more,
+  the app also removes sound above about 15 kHz from the drawing.
 - A file can be read ahead. A microphone can't: the newest usable step ends
   0.67 s before the newest sound, and the model's run time comes on top.
 - The GPU gives slightly different embeddings from the CPU (cosine 0.98 or more
@@ -114,7 +114,7 @@ while a file plays or is paused, or the microphone is on:
   the two directions of movement.
 - `src/classifier/moments.rs` chooses which windows to read, ahead of the play
   position, and averages the readings of a moment.
-- `js/line-drawing.js` draws. The regions' colours come from `prototype/`. It
+- `js/line-drawing.js` draws. It
   measures the details below in the sound itself.
 - `ForVideo` in `src/components/pip/drawing.rs` draws the box in an MP4 export.
   A drawing depends only on its moment, so the video has the same pictures as
@@ -131,12 +131,12 @@ come from the sound of the same moment, or from where the reading lies.
 |---|---|---|---|
 | insects | teeth | number: pitch; height: loudness at that time, so chirps are bunches of teeth | lean of the teeth; place of the second strand |
 | music | 5 strands | a strand for each of the 5 strongest partials: humps from its frequency, height from its level | turn of the strands against each other |
-| rain | 6 rows of dots | each row moves with the loudness of one frequency band, and with single drops | space between the rows |
+| rain | a thin line with dots around it | a dot for each drop: a sudden sound in one of 20 frequency bands. Its place along the line is its time (Traces: its frequency), its distance its frequency (Traces: how sudden it is), its size how sudden it is | how far the dots spread |
 | rumble | one thick bend | 2, 3, 4 and 5 humps for the 4 octaves from 100 Hz, each as high as its octave's share | turn of the humps against each other |
 | clicks | spikes | a spike for each click, at its time (Traces: at its frequency). Height: loudness and suddenness; width: frequency; slope behind it: how slowly it fades; a part that points inwards: how many frequencies it has | height of the line between the spikes |
 | motors | cog | a tooth for each throb, as deep as the throb | space between the strands |
 | dawn | 4 ribbons | each ribbon follows one frequency band | drift and height of the ribbons |
-| calls | one line | the call's pitch curve | roughness |
+| calls | one line; the figure is drawn twice, side by side, further apart the larger this region's share (Rings and Scope) | the call's pitch curve | roughness; tilt of the pair |
 | crowd | 7 crossing lines | each line follows one frequency band of the voices | how close together the lines are |
 | quiet | a thin line | a small bump where something is heard | |
 

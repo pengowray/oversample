@@ -20,7 +20,7 @@ button:hover{background:#353535}button[aria-pressed=true]{background:var(--on);c
 header{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;margin-bottom:12px}
 .set{display:flex;gap:4px;align-items:center}.set span{color:var(--soft);margin-right:4px}
 #stage{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;align-items:start}
-#view{display:block;width:100%;height:clamp(300px,58vh,620px);background:#0a0a0a;border-radius:8px 8px 0 0}
+#view,#lines{display:block;width:100%;height:clamp(300px,58vh,620px);background:#101010;border-radius:8px 8px 0 0}#view[hidden],#lines[hidden]{display:none}#lines canvas{display:block;width:100%;height:100%}
 #strip{display:block;width:100%;height:84px;background:#0a0a0a;border-radius:0 0 8px 8px;border-top:1px solid #262626;cursor:pointer;touch-action:none}
 #bar{display:flex;gap:16px;align-items:flex-start;padding:10px 0}
 #play{width:88px;background:#e0e0e0;color:#111;font-weight:600}#play:hover{background:#fff}
@@ -63,7 +63,8 @@ footer{color:var(--soft);font-size:14px;padding-bottom:48px}footer h2{color:var(
   </header>
   <div id="stage">
     <div>
-      <canvas id="view" role="img" aria-label="Line drawing of the sound at the play position"></canvas>
+      <div id="lines" role="img" aria-label="Line drawing of the sound at the play position"></div>
+      <canvas id="view" role="img" aria-label="Line drawing of the sound at the play position" hidden></canvas>
       <canvas id="strip" role="slider" tabindex="0" aria-label="Play position" aria-valuemin="0" aria-valuemax="12" aria-valuenow="0"></canvas>
       <div id="bar"><button id="play">Play</button><div id="clip"></div><div id="guess"><span>BirdNET’s top 3 matches and their confidence</span><div id="matches"></div></div></div>
       <div id="clips"></div>
@@ -82,7 +83,7 @@ footer{color:var(--soft);font-size:14px;padding-bottom:48px}footer h2{color:var(
   </div>
   <div>
     <h2>What each region contains and how it is drawn</h2>
-    <p>Each region is a group of 0.33 s moments that BirdNET’s embedding places close together, from 606 recordings. The size, the pitch position and the fine waveform detail of the drawing come from the sound itself.</p>
+    <p>Each region is a group of 0.33 s moments that BirdNET’s embedding places close together, from 606 recordings. The details of each shape come from the sound at that moment and from where the moment lies inside its region.</p>
     <table><thead><tr><th>Region</th><th>Typical sounds</th><th>Drawn as</th></tr></thead><tbody id="words"></tbody></table>
   </div>
 </section>
@@ -91,6 +92,7 @@ footer{color:var(--soft);font-size:14px;padding-bottom:48px}footer h2{color:var(
 <script src="shapes.js"></script>
 <script src="sound.js"></script>
 <script src="draw.js"></script>
+<script src="line-drawing.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

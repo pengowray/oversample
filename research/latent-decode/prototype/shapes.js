@@ -19,19 +19,19 @@
   // wave: how much of the sound's own waveform shows; copies: copies around the middle in Scope.
   const REGIONS = [
     { id: "insects", name: "Insects", colour: "#b4e33d", width: 1.3, strands: 2, dots: 0, wave: 0.35, copies: 5,
-      typical: "bush-crickets, grasshoppers, crickets", drawn: "fine even teeth, like a saw blade",
+      typical: "bush-crickets, grasshoppers, crickets", drawn: "teeth: more of them for a higher pitch, and taller where the sound is louder",
       f: (u, s, m, t, a) => (0.35 + 0.5 * a.loud) * (frac(48 * u + s * 0.5 + t * 0.6) * 2 - 1) },
     { id: "music", name: "Music", colour: "#ad8bff", width: 1.5, strands: 5, dots: 0, wave: 0.5, copies: 3,
-      typical: "songs, instruments", drawn: "smooth woven strands",
+      typical: "songs, instruments", drawn: "a strand for each of the 5 strongest frequencies",
       f: (u, s, m, t) => 0.55 * sin(u, 5, s / 5 + t * 0.07) + 0.3 * sin(u, 8, -s / 5 + t * 0.05) },
     { id: "rain", name: "Rain, hiss", colour: "#63b4dc", width: 1.7, strands: 6, dots: 1, wave: 0.15, copies: 2,
-      typical: "rain, rivers, steady background hiss", drawn: "scattered dots",
+      typical: "rain, rivers, steady background hiss", drawn: "a thin line with a dot around it for each drop",
       f: (u, s, m, t) => (s - 2.5) * 0.16 + 0.3 * noise(u, 97, s * 7 + m) },
     { id: "rumble", name: "Low rumble", colour: "#4d79ff", width: 5.5, strands: 1, dots: 0, wave: 0.12, copies: 1,
-      typical: "thunder, wind, bumps to the microphone", drawn: "one thick, slow bend",
+      typical: "thunder, wind, bumps to the microphone", drawn: "one thick bend, with more humps for higher frequencies",
       f: (u, s, m, t) => 0.6 * sin(u, 2, t * 0.11) + 0.3 * sin(u, 3, -t * 0.17) },
     { id: "clicks", name: "Clicks, rustles", colour: "#ffd23a", width: 1.6, strands: 1, dots: 0, wave: 0.25, copies: 2,
-      typical: "rustling leaves, chewing, splashes, impacts", drawn: "sharp spikes that change place every third of a second",
+      typical: "rustling leaves, chewing, splashes, impacts", drawn: "a spike for each click: taller for a louder one, wider for a lower one",
       f: (u, s, m) => {
         let y = -0.12;
         for (let i = 0; i < 11; i++) {
@@ -42,22 +42,22 @@
         return y;
       } },
     { id: "motors", name: "Motors", colour: "#ff6a45", width: 2.4, strands: 3, dots: 0, wave: 0.3, copies: 4,
-      typical: "engines, chainsaws, mowers", drawn: "a turning cog",
+      typical: "engines, chainsaws, mowers", drawn: "a cog with a tooth for each throb of the motor",
       f: (u, s, m, t) => 0.42 * clamp(3.2 * sin(u, 14, t * 2.2 + s * 0.04), -1, 1) - s * 0.16 },
     { id: "dawn", name: "Dawn birdsong", colour: "#3fd3a4", width: 1.6, strands: 4, dots: 0, wave: 0.4, copies: 2,
-      typical: "many birds singing at once, outdoors", drawn: "loose ribbons that drift",
+      typical: "many birds singing at once, outdoors", drawn: "4 ribbons, one for each of 4 frequency bands",
       f: (u, s, m, t) => 0.45 * sin(u, 3 + s, t * 0.13 * (s % 2 ? 1 : -1) + s * 0.3) + 0.4 * sin(u, 7 - s, t * 0.19 + s * 0.17) },
     { id: "calls", name: "Separate calls", colour: "#fff4dc", width: 3, strands: 1, dots: 0, wave: 0.9, copies: 1,
-      typical: "one animal calling, with gaps between calls", drawn: "one rounded peak: pitch sets its position, loudness sets its height",
+      typical: "one animal calling, with gaps between calls", drawn: "the pitch curve of the call, drawn twice: the longer this region’s bar, the further apart (Rings and Scope)",
       f: (u, s, m, t, a) => {
         const d = u - lerp(0.12, 0.88, a.pitch);
         return 1.7 * a.loud * Math.exp(-((d / 0.075) ** 2)) - 0.1;
       } },
     { id: "crowd", name: "Crowds, voices", colour: "#ff86bd", width: 1.2, strands: 7, dots: 0, wave: 0.35, copies: 3,
-      typical: "shops, conversations, street noise", drawn: "a tangle of lines",
+      typical: "shops, conversations, street noise", drawn: "7 crossing lines, one for each of 7 frequency bands",
       f: (u, s, m, t) => 0.75 * lerp(noise(u, 9, s + Math.floor(t * 1.5) * 13), noise(u, 9, s + Math.floor(t * 1.5 + 1) * 13), smooth(frac(t * 1.5))) },
     { id: "quiet", name: "Quiet outdoors", colour: "#8b909e", width: 1, strands: 1, dots: 0, wave: 0.12, copies: 1,
-      typical: "background between calls", drawn: "a thin plain line",
+      typical: "background between calls", drawn: "a thin line with a small bump for each faint sound",
       f: () => 0 },
   ];
 
