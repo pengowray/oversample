@@ -57,6 +57,7 @@ pub mod playhead;
 pub mod playhead_position;
 pub mod popup;
 pub mod privacy_settings;
+pub mod scene_bar;
 pub mod score_strips;
 pub mod settings_modal;
 pub mod shift_extend;

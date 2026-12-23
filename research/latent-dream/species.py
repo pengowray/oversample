@@ -1,7 +1,7 @@
-"""Known species from noise, in four ways, and real recordings beside them.
+"""Known species from noise, in several ways. real.py picks the real recordings to
+put beside them.
 
   python species.py plain|simple|both|clean|synth|"synth both" [first last [seed]]
-  python species.py real
 
 plain   the raw sound is changed until V3.0 is sure; nothing else is asked
 simple  the same, with changing speed, echo and noise, and a price for a full
@@ -76,7 +76,7 @@ def wanted(i3, i2, method):
 
 def main():
     method = sys.argv[1]
-    a, b = (int(v) for v in sys.argv[2:4]) if len(sys.argv) > 2 else (0, len(SPECIES))
+    a, b = (int(v) for v in sys.argv[2:4]) if len(sys.argv) > 2 else (0, 8)  # the 20 species of round 3 are only made by sing.py
     seed = int(sys.argv[4]) if len(sys.argv) > 4 else 0
     names = [s[0] for s in SPECIES[a:b]]
     i3, i2 = targets(names)

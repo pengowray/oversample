@@ -42,8 +42,10 @@ const MARKS_BOTTOM: f64 = 1.0;
 /// Syllables closer than this on average (CSS px) are not drawn: the ticks
 /// would touch and could not be counted.
 const MIN_SYLLABLE_GAP: f64 = 5.0;
-/// The pointer is on a syllable's tick up to this far from it, in CSS px.
+/// The pointer is on a syllable's tick up to this far from it, in CSS px, and
+/// a finger up to this far.
 const TICK_REACH: f64 = 4.0;
+const TICK_REACH_TOUCH: f64 = 12.0;
 /// Room the readout needs beside the pointer; with less it goes on the left.
 const READOUT_W: f64 = 200.0;
 /// Round values the scale labels are chosen from, in Hz.
@@ -176,8 +178,9 @@ fn syllables_fit(result: &VoiceResult, sec_per_px: f64) -> bool {
 }
 
 /// The readout at `rel` seconds into the measured stretch: the pause or the
-/// syllable there, or the pitch. `None` where nothing was measured.
-fn readout_at(r: &VoiceResult, rel: f64, sec_per_px: f64) -> Option<String> {
+/// syllable there (up to `reach` CSS px away), or the pitch. `None` where
+/// nothing was measured.
+fn readout_at(r: &VoiceResult, rel: f64, sec_per_px: f64, reach: f64) -> Option<String> {
     if rel < 0.0 || rel > r.track.duration_s {
         return None;
     }
@@ -198,7 +201,7 @@ fn readout_at(r: &VoiceResult, rel: f64, sec_per_px: f64) -> Option<String> {
                 .min_by(|(_, a), (_, b)| (*a - rel).abs().total_cmp(&(*b - rel).abs()))
         })
         .flatten()
-        .filter(|(_, at)| (*at - rel).abs() <= TICK_REACH * sec_per_px);
+        .filter(|(_, at)| (*at - rel).abs() <= reach * sec_per_px);
     let rel = syllable.map_or(rel, |(_, at)| *at);
     let frames = &r.track.frames;
     let i = frames.partition_point(|f| f.time_s < rel);
@@ -346,7 +349,22 @@ pub fn PitchStrip() -> impl IntoView {
         cb.forget();
     });
 
+    // The readout stays after a tap. It is about one place in the picture, so
+    // it goes when the picture moves or is measured again.
+    Effect::new(move |_| {
+        time_axis();
+        shown.track();
+        if hover.with_untracked(Option::is_some) {
+            hover.set(None);
+        }
+    });
+
     let on_move = move |ev: web_sys::PointerEvent| {
+        let reach = if ev.pointer_type() == "touch" {
+            TICK_REACH_TOUCH
+        } else {
+            TICK_REACH
+        };
         let found = (|| {
             let canvas = canvas_ref.get_untracked()?;
             let canvas: &HtmlCanvasElement = canvas.as_ref();
@@ -356,7 +374,7 @@ pub fn PitchStrip() -> impl IntoView {
             let t = scroll + x * sec_per_px;
             let text = shown.with_untracked(|r| {
                 let r = r.as_ref()?;
-                readout_at(r, t - r.stretch.start_s, sec_per_px)
+                readout_at(r, t - r.stretch.start_s, sec_per_px, reach)
             })?;
             let from_right = rect.width() - x;
             let place = if from_right < READOUT_W && x > from_right {
@@ -399,6 +417,8 @@ pub fn PitchStrip() -> impl IntoView {
             style:display=move || if shown.with(Option::is_some) { "flex" } else { "none" }
         >
             <div class="view-bottom-corner pitch-strip-scale">
+                // Beside the numbers, off the pitch line.
+                <span class="pitch-strip-caption">"Pitch"<br/>"Hz"</span>
                 {move || {
                     labels()
                         .into_iter()
@@ -423,7 +443,6 @@ pub fn PitchStrip() -> impl IntoView {
                     }
                     on:pointerdown=on_move
                 />
-                <span class="pitch-strip-caption">"Pitch, Hz"</span>
                 {move || {
                     hover
                         .get()

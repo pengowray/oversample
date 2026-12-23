@@ -6,10 +6,10 @@ choose what each part of a drawing should follow, the embedding's principal
 components and regions had to be named first.
 
 The prototype is in `prototype/` (`.claude/launch.json` has a `latent-drawings`
-server for it). Its 14 recordings are not in git, because most are CC BY-NC-SA:
+server for it). Its 25 recordings are not in git, because most are CC BY-NC-SA:
 `tracks.py build prototype` makes them, and `tracks.js` lists their sources and
-licences. "10 regions" is drawn by the app's script (`js/line-drawing.js`, linked
-into the folder), "6 axes" by the prototype's own `shapes.js` and `draw.js`.
+licences. "10 regions" and the uncommon sounds are drawn by the app's scripts
+(`js/line-drawing.js` and `js/line-marks.js`, linked into the folder), "6 axes" by the prototype's own `shapes.js` and `draw.js`.
 
 ## A reading every 0.33 s, from the runs the app already makes
 
@@ -84,6 +84,61 @@ The names are mine, from the recordings nearest each centre and the classes the
 model scores highest there. In the prototype the regions give drawings that are
 easier to tell apart than the axes do.
 
+## 26 uncommon sounds
+
+The regions and axes describe the common sounds. `more.py` looks for what is
+rare: directions on which most moments are near the middle and a few are far
+out. It uses 42,866 moments of 631 recordings (`dense.py more`: up to 10
+excerpts spread over each recording), the first 40 components scaled to the
+same spread, independent components (FastICA) and k-means with 60 groups. Each
+search was repeated on two halves of the recordings. 42 directions were found
+by both halves and had at least 6 recordings far out (`more.txt`).
+
+They were named from spectrograms of the 12 recordings furthest out
+(`sheet.py`) by AI agents: two named each direction without seeing the other's
+answer, and a third settled the names. The two agreed on 40 of 42. Nobody has
+checked the names by ear. 26 directions are used:
+
+| Id | Direction | What is furthest out |
+|---|---|---|
+| `chords` | P22 | Wood Thrush song: several flute-like notes at once |
+| `two-notes` | P23 | Black-capped Chickadee's two level whistles |
+| `slides` | P3 | Northern Cardinal's sliding whistles |
+| `caws` | P44 | American Crows, far away |
+| `talking` | D5 | one person talking close to the microphone |
+| `rising` | D26 | Eastern Towhee's calls and song |
+| `music` | P6 | music with a beat (6 recordings) |
+| `low-whistle` | P38 | Tufted Titmouse's repeated low whistle |
+| `machines` | P10 | motors and other machines |
+| `whistle-buzz` | D34 | White-crowned Sparrow: a level whistle, then a buzz |
+| `night-insects` | P35 | insect bands at 4 to 9 kHz that do not stop |
+| `hiss` | P42 | snakes hissing |
+| `water` | P20 | running water |
+| `falling` | P50 | Ovenbird's steep falling notes |
+| `clatter` | P13 | shopping malls: knocks over a crowd |
+| `rasping` | P1 | grasshoppers: rows of noisy pulses |
+| `chirps` | P15 | cricket chirps, 2.5 to 5 kHz |
+| `squeaks` | P47 | single notes at 8 to 15 kHz: shrews, hummingbirds |
+| `high-buzz` | P2 | bush-crickets: pulses of noise over 8 kHz |
+| `frogs` | P52 | trilling frogs |
+| `cricket-trill` | P54 | one narrow insect band without a gap |
+| `rustling` | P30 | rustling and crackling |
+| `click-bursts` | P39 | short bursts of clicks |
+| `wind` | P34 | wind and low rumble |
+| `level-whistles` | D9 | Black-throated Green Warbler song |
+| `long-hiss` | P48 | insects: noise from 5 kHz up, in strokes of 0.25 to 1.5 s |
+
+Left out: 11 that are background noise or a pause between sounds, 4 that are
+weaker versions of one of the 26, and one without a clear meaning.
+
+A direction's value is 0 at the 97th percentile of all moments and 1 at the
+99.5th, so the values say how uncommon a moment is and can be compared. At
+least one is over 0 in 58% of moments, two in 25%.
+
+The names describe the sound, not the species: the bird directions rest mostly
+on one site (BirdSet POW, Pennsylvania, or HSN, California), some of them maybe
+on a few birds, and other species with a like song get the same value.
+
 ## Limits
 
 - Axes 1, 3, 4 and 7 differ mostly between recordings (15 to 24% of their
@@ -104,18 +159,20 @@ easier to tell apart than the axes do.
 The Line drawing box (Overlays menu, "Picture in picture") uses these readings
 while a file plays or is paused, or the microphone is on:
 
-- `bundle.py` writes `v3-moments.bin` (55 KB): place offsets plus mean, 12 axes,
-  10 centres, and the traits and movement of `inside.py`. Run it again after
-  `decode.py`, `regions.py` or `inside.py`.
+- `bundle.py` writes `v3-moments.bin` (121 KB): place offsets plus mean, 12 axes,
+  10 centres, the traits and movement of `inside.py`, and the 26 directions of
+  `more.py`. Run it again after any of these scripts.
 - `birdnet-worker/src/v3.rs` takes `clamp_4` as a third output and reduces the
   7 bands of each step (`run_steps`).
 - `oversample-ipc/src/moments.rs` turns a reading into a place, and that into
-  32 values: the regions' shares, two traits for each region, and the place on
-  the two directions of movement.
+  58 values: the regions' shares, two traits for each region, the place on the
+  two directions of movement, and the 26 uncommon sounds.
 - `src/classifier/moments.rs` chooses which windows to read, ahead of the play
   position, and averages the readings of a moment.
-- `js/line-drawing.js` draws. It
-  measures the details below in the sound itself.
+- `js/line-drawing.js` draws, and measures the details below in the sound
+  itself. `js/line-marks.js` has a shape for each uncommon sound. Its list,
+  `MARKS` in `moments.rs` and `MARKS` in `bundle.py` have the same ids in the
+  same order; a unit test compares them.
 - `ForVideo` in `src/components/pip/drawing.rs` draws the box in an MP4 export.
   A drawing depends only on its moment, so the video has the same pictures as
   the screen, and going back to a moment draws it as before
@@ -147,6 +204,23 @@ For all regions, an older line (Rings, Traces) lies to the side by how far the
 reading has moved since, so a steady sound gives rings with one centre and a
 changing one a trail. Scope turns by the same movement. The strands come apart
 while the reading moves.
+
+### What the uncommon sounds add
+
+The region's line stays. The two uncommon sounds with the highest values each
+add a shape on it, in a lighter version of the line's colour, so the colour
+says which region and the shape which uncommon sound. A shape is fainter near 0
+and fades out as a third one comes near it, so nothing jumps when they change
+places. Rings and Traces also show the shapes of the moments before, fainter.
+
+Each part of a shape is something in the sound: `chords`, `two-notes`,
+`slides`, `whistle-buzz`, `falling` and `level-whistles` follow the pitch of
+the frequency that stands out over 800 Hz (its bends drawn 3.5 times as large
+as they are); `clatter`, `rustling` and `click-bursts` have a part for each
+click, `water` and `squeaks` for each sudden sound in a frequency band,
+`rasping`, `chirps` and `long-hiss` for each pulse, `caws`, `talking`,
+`low-whistle` and `rising` for each syllable; `night-insects` has a ring for
+each band that goes on.
 
 ### Traits and movement (`inside.txt`)
 
@@ -191,6 +265,8 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `decode.py > decode.txt` | axes, and what each follows |
 | `regions.py 10 > regions.txt` | regions |
 | `inside.py > inside.txt` | traits inside each region, and movement |
+| `dense.py more`, `more.py > more.txt` | the uncommon sounds |
+| `sheet.py DIR PART` | spectrograms of the moments furthest out on each |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
 | `bundle.py` | the app's `v3-moments.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |
 | `tracks.py look`, `tracks.py build prototype` | picks and writes the prototype's clips and `tracks.js` |

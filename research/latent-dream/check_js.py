@@ -4,6 +4,7 @@ compares the spectrograms and the scores of both BirdNETs.
   python check_js.py > check_js.txt
 """
 
+import glob
 import json
 import os
 import subprocess
@@ -26,9 +27,8 @@ console.log((Date.now() - t) / Z.length);
 
 def main():
     play, rng = Player(), torch.Generator().manual_seed(11)
-    d = np.load(f"{OUT}/round2/species_song_0.npz")["z"], np.load(f"{OUT}/round2/species_song_4.npz")["z"]
-    found = full_size(torch.tensor(np.concatenate(d)))
-    z = torch.cat([found, torch.randn(52, SIZE, generator=rng) * 1.5])
+    found = full_size(torch.tensor(np.concatenate([np.load(p)["z"] for p in sorted(glob.glob(f"{OUT}/species_song_[0-9]*.npz"))])))
+    z = torch.cat([found, torch.randn(60 - len(found), SIZE, generator=rng) * 1.5])
     with tempfile.TemporaryDirectory() as t:
         for n in ("breath", "rough", "room"):
             getattr(play, n).reshape(-1).cpu().numpy().astype(np.float32).tofile(f"{t}/{n}")
@@ -42,8 +42,8 @@ def main():
         L = [v - v.mean(1, keepdim=True) for v in L]
         same = torch.cosine_similarity(*L).cpu().numpy()
         net, out = Ears(both=True), []
-        for x in (a, b, a):  # the third with other noise, to see how much noise alone does
-            r = [net(quiet_noise(c, seed=len(out))) for c in x.split(20)]
+        for x, s in ((a, 0), (b, 0), (a, 2)):  # the third with other noise, to see how much noise alone does
+            r = [net(quiet_noise(c, seed=s)) for c in x.split(20)]
             out.append([torch.cat([v[k] for v in r]) for k in (0, 2)])
     print(f"{len(z)} songs, {ms:.0f} ms each in node")
     print(f"spectrograms, correlation: median {np.median(same):.4f}, lowest {same.min():.4f}")

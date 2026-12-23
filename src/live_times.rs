@@ -568,6 +568,8 @@ mod tests {
             source: None,
             unknown: Default::default(),
             generated: Default::default(),
+            scenes: Default::default(),
+            open_with: None,
             noise_profile: None,
         }
     }

@@ -1,0 +1,10 @@
+Poecile atricapillus: confidence 0.80 for the clip kept, median of 40: 0.43; Perch has the species 1st for 6 of 40; Recording_2_Segment_07.ogg at 206.7 s
+Pipilo erythrophthalmus: confidence 0.91 for the clip kept, median of 40: 0.76; Perch has the species 1st for 17 of 40; Recording_1_Segment_03.ogg at 234.0 s
+Seiurus aurocapilla: confidence 0.90 for the clip kept, median of 40: 0.82; Perch has the species 1st for 30 of 40; Recording_1_Segment_19.ogg at 252.2 s
+Hylocichla mustelina: confidence 0.92 for the clip kept, median of 40: 0.79; Perch has the species 1st for 30 of 40; Recording_2_Segment_01.ogg at 122.3 s
+Cyanocitta cristata: confidence 0.91 for the clip kept, median of 40: 0.48; Perch has the species 1st for 9 of 40; Recording_4_Segment_01.ogg at 230.9 s
+Corvus brachyrhynchos: confidence 0.78 for the clip kept, median of 40: 0.57; Perch has the species 1st for 14 of 40; Recording_1_Segment_29.ogg at 5.4 s
+Cardinalis cardinalis: confidence 0.85 for the clip kept, median of 40: 0.68; Perch has the species 1st for 14 of 40; Recording_4_Segment_07.ogg at 120.8 s
+Baeolophus bicolor: confidence 0.85 for the clip kept, median of 40: 0.59; Perch has the species 1st for 6 of 40; Recording_1_Segment_32.ogg at 23.4 s
+Turdus migratorius: confidence 0.57 for the clip kept, median of 14: 0.32; Perch has the species 1st for 0 of 14; Recording_4_Segment_16.ogg at 95.3 s
+Perch has the right species 1st for 126 of all 334 clips

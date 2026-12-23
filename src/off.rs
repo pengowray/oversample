@@ -123,6 +123,8 @@ pub enum Off {
     FullRange,
     /// Keep for Birds and bats, with "Include noise" off.
     NoiseLeftOut,
+    /// Saving a new scene: the recording has as many as it can.
+    ScenesFull,
 }
 
 pub const BEING_SAVED: &str = "This recording is still being saved.";
@@ -228,6 +230,10 @@ impl Off {
             Off::NoiseLeftOut => {
                 "Only noise to keep. Turn on \"Include noise\" in the Call detection tab.".into()
             }
+            Off::ScenesFull => format!(
+                "This recording has {} scenes, the most it can have.",
+                crate::scenes::MAX_SCENES
+            ),
         }
     }
 }
@@ -325,14 +331,31 @@ pub fn noise_switch(state: AppState, nr: bool, notch: bool) -> Option<Off> {
     }
 }
 
-/// Saving the open recording's annotations to a file.
+/// Saving the settings on screen as a new scene.
+pub fn new_scene(state: AppState) -> Option<Off> {
+    (!crate::scenes::edit::has_room(state)).then_some(Off::ScenesFull)
+}
+
+/// Saving the open recording's annotations and scenes to a .batm file.
 pub fn save_annotations(state: AppState) -> Option<Off> {
+    has_in_set(state, |s| !s.annotations.is_empty() || !s.scenes.is_empty())
+}
+
+/// "Export for XC", which has annotations only.
+pub fn export_xc(state: AppState) -> Option<Off> {
+    has_in_set(state, |s| !s.annotations.is_empty())
+}
+
+fn has_in_set(
+    state: AppState,
+    has: impl Fn(&crate::annotations::AnnotationSet) -> bool,
+) -> Option<Off> {
     one_recording(state).or_else(|| {
         let has_some = state.current_file_id_tracked().is_some_and(|id| {
             state
                 .annotations
                 .store()
-                .with(|store| store.get(id).is_some_and(|s| !s.annotations.is_empty()))
+                .with(|store| store.get(id).is_some_and(has))
         });
         (!has_some).then_some(Off::NoAnnotations)
     })
@@ -677,11 +700,27 @@ pub fn key_refused(state: AppState, control: &str, rule: impl FnOnce() -> Option
     true
 }
 
+/// Shows `text` in the bubble beside the button that was pressed: for a short
+/// label whose explanation is a tooltip, which touch screens don't show.
+pub fn explain(state: AppState, ev: &web_sys::MouseEvent, text: String) {
+    let button = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+    if let Some(button) = button {
+        show_text(state, text, &button);
+    }
+}
+
 /// Shows the reason beside `control`.
 fn show(state: AppState, off: Off, touch: bool, control: &web_sys::Element) {
+    let text = off.text(touch, untrack(|| files_hidden(state)));
+    show_text(state, text, control);
+}
+
+fn show_text(state: AppState, text: String, control: &web_sys::Element) {
     let r = control.get_bounding_client_rect();
     state.status.off_bubble().set(Some(Bubble {
-        text: off.text(touch, untrack(|| files_hidden(state))),
+        text,
         anchor: (r.left(), r.top(), r.right(), r.bottom()),
     }));
 }
@@ -750,7 +789,8 @@ mod tests {
             | Off::AtDefaults
             | Off::AtBand(..)
             | Off::FullRange
-            | Off::NoiseLeftOut => {}
+            | Off::NoiseLeftOut
+            | Off::ScenesFull => {}
         }
         vec![
             Off::NoRecording,
@@ -801,6 +841,7 @@ mod tests {
             Off::AtBand(112_500.0, 187_500.0),
             Off::FullRange,
             Off::NoiseLeftOut,
+            Off::ScenesFull,
         ]
     }
 

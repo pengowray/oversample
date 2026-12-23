@@ -21,7 +21,9 @@
 //! `window.__oversample_setting_table` ([`install_setting_table`]), which runs
 //! the checks of `crate::setting_table`: they write every setting in the
 //! table and put the values back, so they change what the app shows and
-//! plays while they run. Nothing in the app calls it.
+//! plays while they run. Nothing in the app calls it. And it installs
+//! `window.__oversample_scenes` ([`install_scenes`]), which returns every
+//! setting as text and can set them all.
 
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -52,6 +54,7 @@ pub fn install(state: AppState) {
     install_stream_gain(&window);
     install_streaming_hooks(state, &window);
     install_setting_table(state, &window);
+    install_scenes(state, &window);
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
@@ -1012,6 +1015,23 @@ fn install_fake_wide_mic(state: AppState, window: &web_sys::Window) {
         cb.as_ref(),
     );
     cb.forget();
+}
+
+/// Install `window.__oversample_scenes(step)`: a Promise of JSON text from
+/// [`crate::scenes::checks::run`]. For `e2e/scenes.spec.ts`.
+fn install_scenes(state: AppState, window: &web_sys::Window) {
+    let cb = Closure::wrap(Box::new(move |step: String| -> js_sys::Promise {
+        wasm_bindgen_futures::future_to_promise(async move {
+            let json = crate::scenes::checks::run(state, &step).await;
+            Ok(JsValue::from_str(&json))
+        })
+    }) as Box<dyn Fn(String) -> js_sys::Promise>);
+    let _ = js_sys::Reflect::set(
+        window,
+        &JsValue::from_str("__oversample_scenes"),
+        cb.as_ref().unchecked_ref(),
+    );
+    cb.forget(); // keep the closure alive for the page lifetime
 }
 
 /// Install `window.__oversample_setting_table(step)`: a Promise of

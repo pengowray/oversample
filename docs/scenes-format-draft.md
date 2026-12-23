@@ -1,11 +1,12 @@
 # Scenes in `.batm` and `.batproj` (draft for markup)
 
 Status: draft, written 2026-12-08, updated 2026-12-23 for the features up to
-v0.5.572. Two parts are built: `.batm` and `.batproj` files keep keys the app
-does not know (v0.5.494), and the `generated` list (section 2.1, v0.5.509).
-No code reads or writes `settings`, `scenes` or `open_with` yet. The owner read
-the draft on 2026-12-08: the direction is right, the rules are good guidelines
-for now, and a lot is still to design (section 14).
+v0.5.572. Three parts are built: `.batm` and `.batproj` files keep keys the app
+does not know (v0.5.494), the `generated` list (section 2.1, v0.5.509), and the
+first version of `scenes`, with `open_with` (section 10, v0.5.578). No code
+reads or writes `settings`, or a scene's `shots` and `actions`, yet. The owner
+read the draft on 2026-12-08: the direction is right, the rules are good
+guidelines for now, and a lot is still to design (section 14).
 
 Working names: **scene** (a saved way to show, play and export a recording),
 **shot** (one step of a scene), **action** (something a scene can do when
@@ -38,8 +39,8 @@ source: {...}               # as now. The site the recording came from.
 noise_profile: {...}        # as now
 settings: {...}             # P. This recording's own show/hear settings. Optional.
 generated: [...]            # D, built in v0.5.509. One record per kept set of generated annotations (2.1).
-scenes: [...]               # P. Each scene: show, hear, range, shots, actions.
-open_with: <scene id>       # D. The scene a shared file opens on. Optional.
+scenes: [...]               # Each scene: show, hear, range (built in v0.5.578); shots, actions (P).
+open_with: <scene id>       # D, built in v0.5.578. The scene a shared file opens on. Optional.
 ```
 
 `settings`, `generated`, `scenes` and `open_with` are all optional. A file
@@ -523,7 +524,7 @@ ends or is stopped. None of this is in the file: it is how the app behaves.
   stack of scenes.
 - An applied scene ends in one of two ways: **Close scene** (the user's own
   settings come back) or **Close scene and keep these settings** (what is on screen
-  becomes the user's own settings). **Save change** writes a change into the
+  becomes the user's own settings). **Save changes** writes a change into the
   scene and the scene stays applied.
 - Applying and leaving are each one step of Undo.
 - The app already does a small version of this: an annotation's "Play with"
@@ -538,7 +539,7 @@ were a player with the controls hidden, and one tab per scene) The scene bar:
 - All controls stay on screen. A scene sets every control (rule 1), so no mark
   separates controls that the scene set from others.
 - A control that the user changes gets a violet outline, and the bar shows
-  **Save change** and **Undo**. The change is lost if the scene is closed
+  **Save changes** and **Undo**. The change is lost if the scene is closed
   without saving it.
 - While the scene plays, the bar shows which shot is playing, and the shot's
   caption is under the picture.
@@ -563,8 +564,9 @@ were a player with the controls hidden, and one tab per scene) The scene bar:
 - A shared file opens with its scene applied (rule 6), so it opens with the
   bar on screen.
 
-**N** A phone held sideways has no "Overview" row, so the bar needs another
-place there.
+**P** A phone held sideways has no "Overview" row. The bar is a thin row at the
+top there while a scene is open, and no scene can be opened or saved from that
+position (turn the phone upright for the Scenes button).
 
 ## 6. Fields in file names and captions
 
@@ -613,7 +615,10 @@ reported, and its export does not start.
 - **P** Applying a scene never downloads an AI model. When a scene shows
   something that needs a model that is not on the device, the app shows a
   download button in its place. The Latent space box (BirdNET, 67 MB) and the
-  Line drawing box (BirdNET+ V3.0, 72 MB) already work this way. The Source layers switch does not: turning it on starts a
+  Line drawing box (BirdNET+ V3.0, 72 MB) have such a button, but when the
+  model is on the device, turning the box on starts it. As of v0.5.579 a scene
+  shows each of these boxes only when the user has it on already. The Source
+  layers switch does not: turning it on starts a
   55 MB download, so applying a scene must not use that switch.
 - Actions never run by themselves. The first time an action from a file runs,
   the app shows the folder it will write to and the list of files.
@@ -652,25 +657,54 @@ reported, and its export does not start.
 - **N** A new extension for project files. `.oversample` is taken (the
   per-folder settings file). Old `.batproj` files would always still open.
 
-## 10. The first version
+## 10. The first version (built, v0.5.578)
 
 **D** (2026-12-23) Save, open, change, rename, delete and close a scene, with
-the scene bar (5.7). That is case 3. It needs `scenes` with `show`, `hear` and
+the scene bar (5.7). That is case 3. It has `scenes` with `show`, `hear` and
 `range`, and `open_with`. Play scene, captions, shots and actions come later.
+The code is `src/scenes/` and `src/components/scene_bar.rs`.
+
+```yaml
+version: 4
+scenes:
+- id: 5413d833
+  name: Calls in 3D
+  modified_at: 2026-12-23T00:39:39.178Z
+  show:
+    three_d: {enabled: true}
+    time_secs: [0, 3.101333333]
+  hear:
+    mode: time_expansion
+    hfr: true
+    hfr_band_hz: [16000, 96000]
+    band_pass: auto
+    gain: {mode: peak}
+  range: whole
+open_with: 5413d833
+```
 
 **P** What it does where the rules above leave a choice:
 
-- **Version.** A file gets `version: 4` when it gets its first scene. Files
-  without scenes stay at version 3.
+- **Version.** A file gets `version: 4` when it gets its first scene, and 3
+  again when its last scene is deleted. Files without scenes stay at version 3.
 - **Only differences are written.** A setting equal to the format's default is
-  left out of the scene.
+  left out of the scene. The defaults are in `src/scenes/defaults.rs` and stay
+  as they are when the app's own start values change.
+- **`modified_at`** is the time of the last change. The Google Drive merge needs
+  it (section 8).
 - **The position is not a setting.** The position is the time shown
   (`show.time_secs`) and the selection (`range`). Moving the view, zooming in
-  time or selecting does not count as a change, and **Save change** leaves the
-  scene's position as it was. A menu item saves the position on screen in the
-  scene.
+  time or selecting does not count as a change, and **Save changes** leaves the
+  scene's position as it was. The menu item "Save this position in the scene"
+  is there when the position on screen differs from the scene's. A selection's
+  frequencies are not saved.
+- **One mode's values.** A scene has the values of its own playback mode, its
+  own call detection method, and the gain for its own HFR state. The others are
+  at their defaults while the scene is open.
 - **`open_with`** is set with a menu item on the scene, "Open the file with
-  this scene".
+  this scene". The scene opens once, when the recording is first shown.
+  Importing a `.batm` also opens the scene it names, unless the recording
+  already had an `open_with` of its own.
 - **A scene belongs to its file.** Opening another file, a timeline or the
   mic, and a time-expansion correction, close the scene first.
 - **Stored preferences.** Some settings are remembered between sessions. A
@@ -678,6 +712,12 @@ the scene bar (5.7). That is case 3. It needs `scenes` with `show`, `hear` and
   scene and keep these settings".
 - **Undo.** Saving a change, renaming and deleting are each one step of Undo
   (Ctrl+Z), as changes to annotations are.
+
+**N** Left out of this version:
+
+- The species shown in the Bat book is not in the settings table, so a scene
+  does not keep it.
+- The Latent space box (section 7).
 
 ## 11. How this answers the list of concerns
 
@@ -945,10 +985,11 @@ In the order each one blocks the next.
      (`src/setting_table/file_fields.rs`).
    - Still to do: decide which other lists of the app the table replaces
      (the file-switch Effect, the Reset buttons).
-2. **Applying and leaving a scene on screen** (5.7). The scene bar is decided;
-   its menu, naming and notices are drawn and wait for the owner's markup.
-3. **The Scenes menu**: save the current view as a scene, apply, play,
-   rename, duplicate, delete, update.
+2. **Applying and leaving a scene on screen** (5.7): built in v0.5.578. It
+   writes the app's state through the settings table and puts the user's own
+   settings back on closing.
+3. **Play scene** in the scene bar. The rest of the Scenes menu (save, open,
+   change, rename, delete) is built.
 4. **Actions on screen**: where they are pressed, where an export writes on
    the web and on the desktop, and what is shown before a file from someone
    else writes anything.

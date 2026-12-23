@@ -1080,6 +1080,7 @@ details.da-row > summary:focus-visible {
 /* "excl. pauses" after a value: upright, unlike a missing value. */
 .voice-table .voice-note {
     color: #999;
+    font-size: 10px;
 }
 .voice-table .voice-subhead th {
     padding-top: 8px;
@@ -1119,9 +1120,18 @@ details.da-row > summary:focus-visible {
     gap: 6px;
     white-space: nowrap;
 }
-/* The warning colour of .bit-warning. */
+/* The warning colour of .bit-warning. A button, so that a tap shows the
+   explanation; the padding makes it easier to hit and takes no room. */
 .voice-table .voice-warning {
+    margin: -8px 0 -3px;
+    padding: 8px 0 3px;
+    background: none;
+    border: none;
     color: #fc8;
+    font: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: help;
 }
 .voice-table .voice-subhead th.voice-num {
     text-align: right;
@@ -15461,4 +15471,286 @@ svg.pip-pulse-mark-3d {
     left: var(--side-w);
     width: calc(100% - var(--side-w));
     height: 100%;
+}
+
+/* ── Scenes ───────────────────────────────────────────────────────────────
+   components/scene_bar.rs. The "Scenes" button is on the row under the
+   overview. While a scene is open the violet bar is in that row's place, the
+   VIEW and HEAR bars have a violet background, and a control with a setting
+   that differs from the scene's has a light violet outline. */
+.scenes-control {
+    margin-right: auto; /* the overview's own button stays at the right end */
+}
+/* The button is 24px high to press, and looks 20px high. */
+.scenes-btn {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #d8d8d8;
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.scenes-btn-face {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    box-sizing: border-box;
+    padding: 0 8px;
+    border-radius: 5px;
+    background: #262626;
+    box-shadow: inset 0 0 0 1px #6e6e6e;
+    white-space: nowrap;
+}
+.scenes-btn:hover .scenes-btn-face {
+    background: #333;
+    color: #fff;
+}
+.scenes-btn.open .scenes-btn-face {
+    background: #3d2f70;
+    box-shadow: inset 0 0 0 1px #a493e6;
+    color: #fff;
+}
+
+.scene-bar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    box-sizing: border-box;
+    padding: 0 8px;
+    background: #3d2f70;
+    color: #fff;
+    font-size: 13px;
+}
+.scene-bar-label {
+    flex: none;
+    color: #e2dbfa;
+}
+.scene-bar-space {
+    flex: 1;
+}
+.scene-name {
+    display: flex;
+    min-width: 0;
+    margin-left: -6px;
+}
+.scene-name-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 25px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: #fff;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.scene-name-btn:hover,
+.scene-name-btn.open {
+    background: #54449a;
+}
+.scene-name-btn .icon {
+    flex: none;
+    font-size: 13px;
+}
+.scene-name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.scene-name-field {
+    box-sizing: border-box;
+    width: 230px;
+    min-width: 0;
+    height: 25px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
+    outline: 2px solid #cbb8ff;
+    background: #17102b;
+    color: #fff;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+}
+.scene-name-field::selection {
+    background: #6f5bc4;
+    color: #fff;
+}
+.scene-bar-btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 25px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 5px;
+    background: #5a489f;
+    box-shadow: inset 0 0 0 1px #a493e6;
+    color: #fff;
+    font-family: inherit;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.scene-bar-btn:hover {
+    background: #6a57b4;
+}
+.scene-bar-btn.primary {
+    background: #cbb8ff;
+    box-shadow: none;
+    color: #17102b;
+    font-weight: 600;
+}
+.scene-bar-btn.primary:hover {
+    background: #ddd0ff;
+}
+.scenes-btn:focus-visible .scenes-btn-face,
+.scene-name-btn:focus-visible,
+.scene-bar-btn:focus-visible,
+.scene-menu .layer-panel-opt:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 1px;
+}
+.scenes-btn:focus-visible {
+    outline: none;
+}
+.scene-name-btn:focus-visible,
+.scene-menu .layer-panel-opt:focus-visible {
+    outline-offset: -2px;
+}
+
+/* The menu under "Scenes" and under the open scene's name. */
+.scene-menu {
+    box-sizing: border-box;
+    width: 300px;
+    padding: 6px;
+}
+.scene-menu .layer-panel-opt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    border-radius: 5px;
+    color: #e0e0e0;
+    font-size: 13px;
+}
+.scene-menu .layer-panel-opt.sel {
+    background: #2b2247;
+    color: #fff;
+    font-weight: 700;
+}
+.scene-menu-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.scene-menu-tick {
+    display: inline-flex;
+    flex: none;
+    width: 14px;
+    color: #cbb8ff;
+}
+.scene-menu-tick .icon {
+    stroke-width: 2.5;
+}
+
+.scene-notice {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 4px;
+    padding: 7px 8px 7px 16px;
+    border: 1px solid #6e6e6e;
+    border-radius: 8px;
+    background: #262626;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.65);
+    color: #eee;
+    font-size: 14px;
+}
+
+.main.scene-open .bars-row,
+.main.scene-open .view-bar,
+.main.scene-open .hearing-bar {
+    background: #211b3a;
+}
+.main[data-scene-changed~="view"] .view-radio-group,
+.main[data-scene-changed~="three-d"] .view-3d-switch,
+.main[data-scene-changed~="xform"] .xform-switch,
+.main[data-scene-changed~="bat-book"] .bat-book-switch,
+.main[data-scene-changed~="overlays"] .overlays-btn,
+.main[data-scene-changed~="hfr"] .hfr-switch,
+.main[data-scene-changed~="mode"] .hearing-bar .mode-radio-group,
+.main[data-scene-changed~="mode"] .hear-chip,
+.main[data-scene-changed~="pass"] .pass-switch,
+.main[data-scene-changed~="gain"] .gain-switch,
+.main[data-scene-changed~="noise"] .noise-switch,
+.main[data-scene-changed~="channels"] .ch-btn {
+    outline: 2px solid #b9a2ff;
+    outline-offset: var(--scene-outline-offset, 0px);
+}
+
+/* Phones, both ways up. */
+/* The bars scroll there and cut off what is outside a button. */
+.app.mobile .main[data-scene-changed] {
+    --scene-outline-offset: -2px;
+}
+.app.mobile .overview-toolbar {
+    height: 32px;
+}
+.app.mobile .scenes-btn {
+    height: 32px;
+}
+.app.mobile .scenes-btn-face {
+    height: 24px;
+}
+.app.mobile .scene-bar {
+    height: 38px;
+}
+.app.mobile .scene-bar-label,
+.app.mobile .scene-bar-close-text,
+.app.mobile .scene-bar-close.while-naming {
+    display: none;
+}
+.app.mobile .scene-bar-btn,
+.app.mobile .scene-name-btn,
+.app.mobile .scene-name-field {
+    height: 32px;
+}
+.app.mobile .scene-name {
+    margin-left: 0;
+}
+.app.mobile .scene-bar-close {
+    width: 32px;
+    padding: 0;
+    font-size: 16px;
+}
+.app.mobile .scene-name-field {
+    flex: 1 1 200px;
+    /* 16px: iOS zooms the page in on a smaller field. */
+    font-size: 16px;
+}
+.app.mobile .scene-name-field ~ .scene-bar-space {
+    display: none;
+}
+.app.mobile .scene-notice {
+    gap: 10px;
+    padding-left: 12px;
+    font-size: 13px;
+}
+.app.mobile.sideways .scene-bar {
+    height: 36px;
 }

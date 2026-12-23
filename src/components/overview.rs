@@ -971,6 +971,8 @@ fn draw_live_waveform(
 /// spectrogram/waveform toggle, so the control reads as belonging to the
 /// overview rather than floating on top of it. The button previews the OTHER
 /// view (a small glyph + its name) — clicking switches to it.
+/// The Scenes button is at its left end, and while a scene is open the scene
+/// bar is in its place.
 #[component]
 pub fn OverviewToolbar() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -997,14 +999,23 @@ pub fn OverviewToolbar() -> impl IntoView {
         state.viewmode.overview_view().set(next);
     };
 
+    use crate::components::scene_bar::{is_open, SceneBar, ScenesButton};
     view! {
-        <Show when=move || !state.viewmode.clean_view().get()>
+        <Show when=move || !state.viewmode.clean_view().get() && is_open(state)>
+            <SceneBar/>
+        </Show>
+        <Show when=move || !state.viewmode.clean_view().get() && !is_open(state)>
             <div
                 class="overview-toolbar"
                 on:click=|ev: MouseEvent| ev.stop_propagation()
                 on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()
             >
-                <span class="overview-toolbar-label">"OVERVIEW"</span>
+                <Show
+                    when=move || crate::scenes::apply::available(state)
+                    fallback=|| view! { <span class="overview-toolbar-label">"OVERVIEW"</span> }
+                >
+                    <ScenesButton/>
+                </Show>
                 <button
                     class="overview-layer-btn"
                     on:click=toggle

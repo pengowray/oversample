@@ -1423,6 +1423,8 @@ pub enum LayerPanel {
     ZoomFreq,
     /// The time zoom slider, from the zoom corner under the kHz strip.
     ZoomTime,
+    /// The scenes menu, on the row under the overview (`scene_bar.rs`).
+    Scenes,
 }
 
 impl LayerPanel {
@@ -1451,7 +1453,10 @@ impl LayerPanel {
             | LayerPanel::TimelineFiles
             | LayerPanel::Mic => Bar::Transport,
             // FreqRange floats over the canvas — not anchored to a bar.
-            LayerPanel::FreqRange | LayerPanel::ZoomFreq | LayerPanel::ZoomTime => Bar::Floating,
+            LayerPanel::FreqRange
+            | LayerPanel::ZoomFreq
+            | LayerPanel::ZoomTime
+            | LayerPanel::Scenes => Bar::Floating,
         }
     }
 }
@@ -2785,6 +2790,7 @@ pub mod store_fields {
     pub use super::ClassifierStateStoreFields;
     pub use super::DriveStateStoreFields;
     pub use super::VoiceStateStoreFields;
+    pub use crate::scenes::apply::SceneStateStoreFields;
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
@@ -3363,6 +3369,8 @@ pub struct AppState {
     pub voice: Store<VoiceState>,
     /// Source layers overlay (beta, local development only).
     pub source_layers: Store<crate::source_layers::SourceLayersState>,
+    /// The open scene, its changes and the scene notice (`crate::scenes`).
+    pub scenes: Store<crate::scenes::apply::SceneState>,
     /// Timeline / multi-file selection state.
     pub timeline: Store<TimelineState>,
     /// Bat Book reference subsystem state.
@@ -3918,6 +3926,7 @@ impl AppState {
             drive: Store::new(DriveState::new()),
             voice: Store::new(VoiceState::default()),
             source_layers: Store::new(crate::source_layers::SourceLayersState::default()),
+            scenes: Store::new(Default::default()),
 
             annotations: Store::new(AnnotationsState {
                 store: AnnotationStore::default(),
@@ -4699,6 +4708,9 @@ impl AppState {
                     set.annotations.clear();
                     set.lowest_bat_hz = None;
                     set.generated = Default::default();
+                    set.scenes = Default::default();
+                    set.open_with = None;
+                    set.set_scenes_version();
                 }
             }
         });

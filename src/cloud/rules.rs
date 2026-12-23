@@ -179,7 +179,8 @@ pub fn newest<T>(files: &[T], modified_time: impl Fn(&T) -> &str) -> Option<&T> 
 /// not added: the app adds them again when the recording opens, and the
 /// Drive copy may hold them under other ids. The file's own lowest bat
 /// frequency and noise profile come from the Drive copy, or from the local
-/// copy when the Drive copy has none. The recording's source is the one
+/// copy when the Drive copy has none. The scenes are the Drive copy's, with
+/// those only the local copy has added. The recording's source is the one
 /// fetched later (`merge::later_source`). The keys this version does not know
 /// are the Drive copy's, with those only the local copy has added; the
 /// format version is the higher of the two.
@@ -208,6 +209,11 @@ pub fn merge_annotation_sets(drive: AnnotationSet, local: &AnnotationSet) -> Ann
     if merged.noise_profile.is_none() {
         merged.noise_profile = local.noise_profile.clone();
     }
+    merged.scenes.add_missing(local.scenes.clone());
+    if merged.open_with.is_none() {
+        merged.open_with = local.open_with.clone();
+    }
+    merged.set_scenes_version();
     merged.source = merge::later_source(merged.source.as_ref(), local.source.as_ref()).cloned();
     merged
 }
@@ -284,6 +290,10 @@ pub fn annotation_fingerprint(set: &AnnotationSet) -> String {
         #[serde(skip_serializing_if = "Option::is_none")]
         user_time_expansion: Option<f64>,
         noise_profile: Option<crate::dsp::notch::NoiseProfile>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scenes: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        open_with: Option<&'a str>,
     }
     let noise_profile = set.noise_profile.clone().map(|mut p| {
         p.created = String::new();
@@ -294,6 +304,10 @@ pub fn annotation_fingerprint(set: &AnnotationSet) -> String {
         lowest_bat_hz: set.lowest_bat_hz,
         user_time_expansion: set.time_expansion.and_then(|t| t.set_by_user),
         noise_profile,
+        // As YAML text: a scene can hold keys and values that JSON can't.
+        scenes: (!set.scenes.is_empty())
+            .then(|| yaml_serde::to_string(&set.scenes).unwrap_or_default()),
+        open_with: set.open_with.as_deref(),
     };
     hash_json(&content)
 }
@@ -624,13 +638,13 @@ mod tests {
             yaml_serde::from_str(&format!("{text}{extra}")).unwrap()
         };
         let drive = with(T1, 3, "shared: drive\n");
-        let local = with(T2, 5, "shared: local\nscenes:\n- name: Dusk\n");
+        let local = with(T2, 5, "shared: local\nlater:\n- name: Dusk\n");
         let merged = merge_annotation_sets(drive, &local);
         assert_eq!(merged.version, 5);
         let yaml = yaml_serde::to_string(&merged).unwrap();
         assert!(yaml.starts_with("version: 5\n"), "{yaml}");
         assert!(
-            yaml.contains("shared: drive\nscenes:\n- name: Dusk\n"),
+            yaml.contains("shared: drive\nlater:\n- name: Dusk\n"),
             "{yaml}"
         );
     }

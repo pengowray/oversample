@@ -1,5 +1,5 @@
 //! The small bubble that says why a control is off (`crate::off`), after a tap
-//! or a key. Those show no tooltip. It sits beside the control, over menus,
+//! or a key. Those show no tooltip. `off::explain` shows other text in it. It sits beside the control, over menus,
 //! sheets and windows, and goes after a few seconds or at the next press.
 
 use crate::components::popup::{compute_placement, Align, Side};
@@ -10,8 +10,11 @@ use crate::web_util::sleep_ms;
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 
-/// How long the bubble stays.
-const SHOWN_MS: i32 = 4000;
+/// How long the bubble stays: long enough to read its text, at about 200 words
+/// a minute, and at least 4 s.
+fn shown_ms(text: &str) -> i32 {
+    (text.chars().count() as i32 * 55).max(4000)
+}
 
 #[component]
 pub fn OffBubble() -> impl IntoView {
@@ -64,13 +67,13 @@ pub fn OffBubble() -> impl IntoView {
     // Goes after a while, unless another one is shown by then.
     let count = StoredValue::new(0u32);
     Effect::new(move |_| {
-        if bubble.with(Option::is_none) {
+        let Some(ms) = bubble.with(|b| b.as_ref().map(|b| shown_ms(&b.text))) else {
             return;
-        }
+        };
         count.update_value(|n| *n += 1);
         let mine = count.get_value();
         wasm_bindgen_futures::spawn_local(async move {
-            sleep_ms(SHOWN_MS).await;
+            sleep_ms(ms).await;
             if count.try_get_value() == Some(mine) {
                 bubble.set(None);
             }

@@ -367,6 +367,7 @@ pub fn NoiseButton() -> impl IntoView {
     view! {
         <SwitchButton
             name="Noise"
+            class="noise-switch"
             on=any_on
             toggle=toggle
             value=value

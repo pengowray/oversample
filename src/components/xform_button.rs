@@ -217,6 +217,7 @@ pub fn XformButton() -> impl IntoView {
     view! {
         <SwitchButton
             name="XForm"
+            class="xform-switch"
             on=enabled
             toggle=toggle
             value=value

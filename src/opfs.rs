@@ -1038,10 +1038,18 @@ fn apply_loaded_sidecar(
         .store()
         .with_untracked(|store| store.get(file_id).cloned());
     let mut carried = 0;
+    let mut scenes_added = 0;
     if let Some(since_open) = since_open {
         if loaded.lowest_bat_hz.is_none() {
             loaded.lowest_bat_hz = since_open.lowest_bat_hz;
         }
+        let scenes_before = loaded.scenes.entries.len();
+        loaded.scenes.add_missing(since_open.scenes);
+        if loaded.open_with.is_none() {
+            loaded.open_with = since_open.open_with;
+        }
+        loaded.set_scenes_version();
+        scenes_added = loaded.scenes.entries.len() - scenes_before;
         carried =
             crate::annota::carry_over_unsaved(&mut loaded.annotations, since_open.annotations);
     }
@@ -1108,10 +1116,11 @@ fn apply_loaded_sidecar(
     // Read the file at the rate saved with the set. This converts the set
     // just stored along with everything else the app holds for the file.
     crate::te_correction::apply_saved(state, file_id, saved_te);
+    crate::scenes::watch::annotations_read(state, file_id);
     // Add any XC annotations that came with the recording and aren't in the
     // saved file (`merge_xc_set` saves if it adds any).
     let from_xc = crate::annota::merge_xc_set(state, file_id, false);
-    if carried > 0 && from_xc == 0 {
+    if carried + scenes_added > 0 && from_xc == 0 {
         save_annotations(state, file_idx);
     }
 }

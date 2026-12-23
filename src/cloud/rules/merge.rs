@@ -29,8 +29,9 @@
 //! top level (`build_annotation_tree`). Changing it here would make the
 //! result depend on the inputs' history, and two devices would not agree.
 //! The lowest bat
-//! frequency and the noise profile follow the same rules as an annotation;
-//! when both changed, the copy with the later `modified_at` wins.
+//! frequency, the noise profile and the scene the file opens with follow the
+//! same rules as an annotation; when both changed, the copy with the later
+//! `modified_at` wins. Scenes are merged by id ([`scenes`]).
 //!
 //! Keys this version of the app does not know (written by a later version):
 //! - In an annotation (`Annotation::unknown`): they are part of its content,
@@ -54,6 +55,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use yaml_serde::Value;
 
+mod scenes;
+
 /// What the merge needs of the common base. Kept per file key beside what
 /// was last seen of its Drive copy.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +78,11 @@ pub struct MergeBase {
     /// of its value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unknown: BTreeMap<String, String>,
+    /// Per scene id: a hash of its content.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scenes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_with: Option<String>,
 }
 
 impl MergeBase {
@@ -104,6 +112,8 @@ impl MergeBase {
                 .iter()
                 .map(|(k, v)| (key_text(k), value_hash(v)))
                 .collect(),
+            scenes: scenes::base_of(&set.scenes),
+            open_with: set.open_with.clone(),
         }
     }
 }
@@ -150,6 +160,18 @@ pub enum Conflict {
     LowestBatHz { kept: Side },
     /// Both sides changed the noise profile.
     NoiseProfile { kept: Side },
+    /// Both sides changed a scene; the later copy was kept.
+    SceneBothChanged {
+        id: String,
+        name: String,
+        kept: Side,
+    },
+    /// A scene deleted on one side and changed on the other: kept.
+    SceneChangedAndDeleted {
+        id: String,
+        name: String,
+        deleted_on: Side,
+    },
 }
 
 /// What one side's changes did to the merged result.
@@ -174,6 +196,10 @@ pub struct MergeReport {
     /// What `b`'s changes brought into the result.
     pub from_b: Changes,
     pub conflicts: Vec<Conflict>,
+    /// The merge took a scene out that `a` still had, because `b` had
+    /// deleted it. And the other way round.
+    pub scene_removed_from_a: bool,
+    pub scene_removed_from_b: bool,
 }
 
 impl MergeReport {
@@ -194,14 +220,22 @@ impl MergeReport {
     /// Whether the result lost anything `side` held: an annotation the other
     /// side deleted, or a version of `side` that lost a conflict.
     pub fn dropped_from(&self, side: Side) -> bool {
-        self.changes_by(side.other()).removed > 0
+        let scene_removed = match side {
+            Side::A => self.scene_removed_from_a,
+            Side::B => self.scene_removed_from_b,
+        };
+        scene_removed
+            || self.changes_by(side.other()).removed > 0
             || self.conflicts.iter().any(|c| match c {
                 Conflict::BothChanged { kept, .. }
                 | Conflict::GeneratedTwice { kept, .. }
                 | Conflict::LowestBatHz { kept }
-                | Conflict::NoiseProfile { kept } => *kept != side,
+                | Conflict::NoiseProfile { kept }
+                | Conflict::SceneBothChanged { kept, .. } => *kept != side,
                 // The changed version was kept; the deletion is what lost.
-                Conflict::ChangedAndDeleted { .. } => false,
+                Conflict::ChangedAndDeleted { .. } | Conflict::SceneChangedAndDeleted { .. } => {
+                    false
+                }
             })
     }
 }
@@ -382,6 +416,18 @@ pub fn merge3(
         report.conflicts.push(Conflict::NoiseProfile { kept });
     }
     out.unknown = merge_unknown(&base.unknown, &a.unknown, &b.unknown, time(a), time(b));
+    out.scenes = scenes::merge(base, a, b, &mut report);
+    // Which scene the file opens with is not worth a line in the notice. A
+    // scene the merge took out can't be opened.
+    let (open_with, _) = scalar3(
+        base.open_with.clone(),
+        a.open_with.clone(),
+        b.open_with.clone(),
+        time(a),
+        time(b),
+    );
+    out.open_with = open_with.filter(|id| out.scenes.get(id).is_some());
+    out.set_scenes_version();
     report.conflicts.sort_erased_by_key(conflict_order);
     (out, report)
 }
@@ -479,6 +525,8 @@ fn conflict_order(c: &Conflict) -> (u8, String) {
         Conflict::GeneratedTwice { tag, .. } => (2, tag.clone()),
         Conflict::LowestBatHz { .. } => (3, String::new()),
         Conflict::NoiseProfile { .. } => (4, String::new()),
+        Conflict::SceneBothChanged { id, .. } => (5, id.clone()),
+        Conflict::SceneChangedAndDeleted { id, .. } => (6, id.clone()),
     }
 }
 

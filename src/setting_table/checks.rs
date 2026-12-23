@@ -204,7 +204,7 @@ async fn release(state: AppState, e: &Entry, r: &mut Report) -> bool {
 }
 
 /// Sets `e` to its sample and reads it back after the Effects have run.
-async fn set_sample(state: AppState, e: &Entry, r: &mut Report) {
+pub(crate) async fn set_sample(state: AppState, e: &Entry, r: &mut Report) {
     if !release(state, e, r).await {
         return;
     }
