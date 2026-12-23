@@ -453,6 +453,44 @@ test.describe("scenes", () => {
     await expect(notice(page)).toHaveCount(0, { timeout: 10_000 });
   });
 
+  test("a scene does not turn on a box that starts a model, and what the user turns on is kept", async ({ page }) => {
+    await open(page);
+    const key = "view.pip.drawing";
+    const toggle = async () => {
+      await page.locator(".overlays-btn").click();
+      await page.locator('[data-pip-row="drawing"] [role="switch"]').click();
+      await page.keyboard.press("Escape");
+      await settle(page);
+    };
+    const shown = async () => (await settings(page))[key];
+    await save(page, "Without");
+    await toggle();
+    expect(await shown()).toBe("true");
+    await expect(inBar(page, "Save changes")).toBeVisible();
+
+    // The user turned the box on, so it comes back with the scene.
+    await close(page);
+    expect(await shown()).toBe("false");
+    await notice(page).getByRole("button", { name: "Reopen scene" }).click();
+    await expect(inBar(page, "Save changes")).toBeVisible();
+    expect(await shown()).toBe("true");
+
+    // The scene has the box, and the user's own settings do not.
+    await inBar(page, "Save changes").click();
+    await close(page);
+    await expect(notice(page)).toHaveCount(0);
+    await openScene(page, "Without");
+    expect(await shown()).toBe("false");
+    await expect(inBar(page, "Save changes")).toHaveCount(0);
+    // Turning it on makes the screen the same as the scene: nothing to save.
+    await toggle();
+    expect(await shown()).toBe("true");
+    await expect(inBar(page, "Save changes")).toHaveCount(0);
+    await close(page);
+    await expect(notice(page)).toHaveCount(0);
+    expect(await shown()).toBe("false");
+  });
+
   test("delete and its Undo, and Ctrl+Z", async ({ page }) => {
     await open(page);
     await save(page, "One");

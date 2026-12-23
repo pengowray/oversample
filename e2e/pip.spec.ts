@@ -544,7 +544,8 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   // At the pointer, on a paused file.
   for (const [t, name] of [
     [2, "Sounds like insects"],
-    [6, "Sounds like clicks"],
+    // The clicks region, and far out towards rustling, so that is named.
+    [6, "Sounds like rustling"],
     [10, "Sounds like faint outdoor noise"],
   ] as const) {
     await pointAt(page, t, secs);
@@ -580,7 +581,7 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   await expect(facts(page, "drawing")).toHaveText("Sounds like insects", { timeout: 15_000 });
   const first = (await drawn(page)).sum;
   await expect.poll(async () => (await drawn(page)).sum).not.toBe(first);
-  await expect(facts(page, "drawing")).toHaveText("Sounds like clicks", { timeout: 15_000 });
+  await expect(facts(page, "drawing")).toHaveText("Sounds like rustling", { timeout: 15_000 });
 
   // 15 s after the box is closed the model and its worker, which holds 400 MB,
   // stop.

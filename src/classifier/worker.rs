@@ -155,8 +155,7 @@ pub async fn ensure_started_in(lane: Lane, state: AppState) -> Result<(), Stoppe
         }
         let worker =
             Worker::new(WORKER_URL).map_err(|e| worker_err(format!("could not start: {e:?}")))?;
-        let on_message =
-            Closure::<dyn FnMut(MessageEvent)>::new(move |ev| on_message(lane, ev));
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev| on_message(lane, ev));
         let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev| on_error(lane, ev));
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
@@ -518,7 +517,18 @@ pub async fn ensure_model_in(
     if loaded {
         return Ok(());
     }
+    if let Some(waiter) = join_load(lane, &key) {
+        wait(waiter).await?;
+        set_loaded(lane, part.slot(), key);
+        return Ok(());
+    }
     let bytes = super::store::read_js(file).await?;
+    // Another caller may have sent the model meanwhile.
+    if let Some(waiter) = join_load(lane, &key) {
+        wait(waiter).await?;
+        set_loaded(lane, part.slot(), key);
+        return Ok(());
+    }
     let waiter = slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut()?;
@@ -544,9 +554,15 @@ pub async fn ensure_model_in(
         return Err(Stopped::Superseded);
     };
     wait(waiter).await?;
+    set_loaded(lane, part.slot(), key);
+    Ok(())
+}
+
+/// `lane`'s worker has model `key` in `slot_of`.
+fn set_loaded(lane: Lane, slot_of: ModelSlot, key: String) {
     slot(lane).with(|c| {
         if let Some(cl) = c.borrow_mut().as_mut() {
-            match part.slot() {
+            match slot_of {
                 ModelSlot::Audio => cl.audio = Some(key),
                 ModelSlot::Head => cl.head = Some(key),
                 ModelSlot::Boxes => cl.boxer = Some(key),
@@ -554,7 +570,24 @@ pub async fn ensure_model_in(
             }
         }
     });
-    Ok(())
+}
+
+/// A waiter for the load of model `key` that the Line drawing box's worker is
+/// busy with, if any. Opening another recording closes the box and opens it
+/// again, also while the model loads, and a second load would build the model
+/// again. The other workers get models in turn for one slot, so there an
+/// earlier load of `key` can be followed by another model's.
+fn join_load(lane: Lane, key: &str) -> Option<Waiter> {
+    if lane != Lane::Drawing {
+        return None;
+    }
+    let wait = Wait::Loaded(key.to_string());
+    slot(lane).with(|c| {
+        let mut c = c.borrow_mut();
+        let client = c.as_mut()?;
+        let loading = client.waiters.iter().any(|(w, _)| *w == wait);
+        loading.then(|| client.wait(wait))
+    })
 }
 
 /// Make sure the head slot of `lane`'s worker holds the regional heads `files`
@@ -830,7 +863,12 @@ pub fn take_windows(lane: Lane) -> (Vec<Pending>, Vec<f32>) {
         c.borrow_mut()
             .as_mut()
             .and_then(|cl| cl.active.as_mut())
-            .map(|a| (std::mem::take(&mut a.windows), std::mem::take(&mut a.embeddings)))
+            .map(|a| {
+                (
+                    std::mem::take(&mut a.windows),
+                    std::mem::take(&mut a.embeddings),
+                )
+            })
             .unwrap_or_default()
     })
 }

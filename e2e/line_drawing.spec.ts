@@ -240,6 +240,35 @@ test("each uncommon kind of sound adds a shape of its own, and the two highest a
   expect(out).toEqual({ marks: true, wrong: [] });
 });
 
+test("no shape flickers during a long steady note", async ({ page }) => {
+  await open(page);
+  const flickers = await page.evaluate(({ VALUES, FIRST_MARK }) => {
+    const { Box } = window as any;
+    const ids: string[] = (window as any).oversampleLineMarks.MARKS.map((m: { id: string }) => m.id);
+    // A 3 kHz note with weaker tones around it, so that it is wide enough for
+    // the saw to have teeth.
+    const tones = Array.from({ length: 17 }, (_, k) => 2200 + 100 * k);
+    const note = (i: number) => 0.1 * tones.reduce((a, hz) => a + (hz === 3000 ? 1 : 0.3) * Math.sin((2 * Math.PI * hz * i) / 32_000 + hz * hz), 0) + 0.002 * Math.sin(i * i);
+    const change = (a: Uint8ClampedArray, b: Uint8ClampedArray) => a.reduce((n, v, i) => n + Math.abs(v - b[i]), 0);
+    const out: string[] = [];
+    const box = new Box("rings", 0, undefined, note);
+    ids.forEach((id, k) => {
+      // Only the newest ring has the shape: the ones before it move.
+      box.reads = (m: number) => { const v = new Array(VALUES).fill(0); v[9] = 1; v[FIRST_MARK + k] = m < 15 ? 0 : 1; return v; };
+      box.sent.clear();
+      // A part that turns over with each new 10 ms of sound is back after 20
+      // ms. Then pictures 10 ms apart differ about as much as those 20 ms
+      // apart: 0.85 to 1 of it, against less than 0.8 for a steady shape.
+      const at = Array.from({ length: 8 }, (_, i) => box.video(5.205 + i / 100));
+      let [one, two] = [0, 0];
+      for (let i = 2; i < at.length; i++) { one += change(at[i], at[i - 1]) + change(at[i - 1], at[i - 2]); two += 2 * change(at[i], at[i - 2]); }
+      if (one > 0.83 * two) out.push(`${id} ${(one / two).toFixed(2)}`);
+    });
+    return out;
+  }, { VALUES, FIRST_MARK });
+  expect(flickers).toEqual([]);
+});
+
 test("digital silence is a plain grey line", async ({ page }) => {
   await open(page);
   const out = await page.evaluate((VALUES) => {

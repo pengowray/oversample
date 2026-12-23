@@ -470,10 +470,12 @@
     }
     D.clicks.sort((p, q) => q.size - p.size); D.clicks.length = Math.min(24, D.clicks.length);
 
-    // Pitch curves: runs of [u, h, loudness, width] while one frequency over 800 Hz
-    // stands out and does not jump, the oldest first. The bends are drawn 3.5
-    // times as large as they are, since a third of an octave is a clear one to
-    // the ear.
+    // Pitch curves: runs of [u, h, loudness, width, frame, pitch] while one
+    // frequency over 800 Hz stands out and does not jump, the oldest first. The
+    // bends are drawn 3.5 times as large as they are, since a third of an octave
+    // is a clear one to the ear. A run loses its oldest point every frame once
+    // it is longer than the span: count parts by the frame number, not from the
+    // run's start, or they jump.
     D.contour = () => {
       const out = []; let run = [];
       const end = () => {
@@ -481,7 +483,7 @@
           const mid = run.reduce((a, p) => a + p[1], 0) / run.length;
           out.push(run.map(([k, p, e], i) => {
             const near = run.slice(Math.max(0, i - 1), i + 2), q = near.reduce((a, r) => a + r[1], 0) / near.length;
-            return time ? [3 * k * STEP - Math.floor(3 * run[0][0] * STEP), clamp(0.2 + 0.5 * mid + 3.5 * (q - mid), 0.08, 1.15), e, S.wide[k % FRAMES]] : [q, 0.15 + (0.9 * (k - last + frames)) / frames, e, S.wide[k % FRAMES]];
+            return time ? [3 * k * STEP - Math.floor(3 * run[0][0] * STEP), clamp(0.2 + 0.5 * mid + 3.5 * (q - mid), 0.08, 1.15), e, S.wide[k % FRAMES], k, q] : [q, 0.15 + (0.9 * (k - last + frames)) / frames, e, S.wide[k % FRAMES], k, q];
           }));
         }
         run = [];

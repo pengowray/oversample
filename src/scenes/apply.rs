@@ -59,13 +59,20 @@ pub enum Notice {
     Deleted,
 }
 
+/// A scene with its unsaved changes written into it.
+#[derive(Clone)]
+pub(super) struct WithChanges {
+    pub scene: Scene,
+    /// The [`MODEL_BOXES`] that were on when it closed.
+    pub boxes_on: Vec<&'static str>,
+}
+
 /// What the notice's button needs.
 #[derive(Clone)]
 pub(super) struct Reopen {
     pub file_id: u64,
     pub scene: Scene,
-    /// The scene with the unsaved changes written into it.
-    pub with_changes: Option<Scene>,
+    pub with_changes: Option<WithChanges>,
     /// Its place in the list, and whether the file opened with it.
     pub deleted_from: Option<(usize, bool)>,
 }
@@ -168,22 +175,30 @@ pub(super) fn settings_now(state: AppState) -> Snapshot {
     now
 }
 
-/// The settings of `scene`, for the app to take. Turning on the Latent space
-/// box or the Line drawing box starts a BirdNET model. A scene can come with a
-/// file from someone else and must not do that, so each of the two shows only
-/// when it is on already.
-fn settings_of(state: AppState, scene: &Scene, rec: Recording) -> (Snapshot, Vec<String>) {
+/// The boxes that start a BirdNET model when they are turned on: Latent space
+/// and Line drawing.
+const MODEL_BOXES: [&str; 2] = ["view.pip.map", "view.pip.drawing"];
+
+/// The [`MODEL_BOXES`] that are on now.
+fn boxes_on(state: AppState) -> Vec<&'static str> {
+    let on = |key: &str| entry(key).is_some_and(|e| e.get(state) == Value::new(true));
+    untrack(|| MODEL_BOXES.into_iter().filter(|key| on(key)).collect())
+}
+
+/// The settings of `scene`, for the app to take. A scene can come with a file
+/// from someone else and must not start a model, so each of the
+/// [`MODEL_BOXES`] shows only when it is on already, is in `boxes_on`, or was
+/// on before the scene opened.
+fn settings_of(
+    scene: &Scene,
+    rec: Recording,
+    boxes_on: &[&'static str],
+) -> (Snapshot, Vec<String>) {
     let (mut snap, problems) = decode(&scene.show, &scene.hear, rec);
-    for (key, on) in [
-        ("view.pip.map", state.viewmode.pip_map().get_untracked()),
-        (
-            "view.pip.drawing",
-            state.viewmode.pip_drawing().get_untracked(),
-        ),
-    ] {
+    for key in MODEL_BOXES {
         let own =
             SESSION.with_borrow(|s| s.as_ref().is_some_and(|s| codec::read::<bool>(&s.own, key)));
-        if !own && !on {
+        if !own && !boxes_on.contains(&key) {
             snap.insert(key, Value::new(false));
         }
     }
@@ -253,7 +268,7 @@ pub(super) enum How {
     /// From the list.
     Listed,
     /// With changes that were not saved.
-    Changed(Scene),
+    Changed(WithChanges),
     /// Just saved from what is on screen: playback goes on and the view stays.
     JustSaved,
 }
@@ -304,7 +319,11 @@ pub(super) fn start(state: AppState, id: &str, how: How) {
         set_layers(state, Vec::new());
         state.annotations.selected_ids().set(Vec::new());
     }
-    let (mut snap, problems) = settings_of(state, &scene, rec);
+    let mut on = boxes_on(state);
+    if let How::Changed(changed) = &how {
+        on.extend(&changed.boxes_on);
+    }
+    let (mut snap, problems) = settings_of(&scene, rec, &on);
     for p in problems {
         log::warn!("Scene \"{}\": {p}", scene.shown_name());
     }
@@ -317,7 +336,7 @@ pub(super) fn start(state: AppState, id: &str, how: How) {
         }
         set_baseline(state, rec);
         if let How::Changed(changed) = how {
-            let (snap, _) = settings_of(state, &changed, rec);
+            let (snap, _) = settings_of(&changed.scene, rec, &on);
             if !write_settings(state, &snap, epoch).await {
                 return;
             }
@@ -397,7 +416,7 @@ pub fn put_back(state: AppState) {
         return;
     };
     let epoch = new_epoch();
-    let (snap, _) = settings_of(state, &scene, rec);
+    let (snap, _) = settings_of(&scene, rec, &boxes_on(state));
     wasm_bindgen_futures::spawn_local(async move {
         if write_settings(state, &snap, epoch).await {
             set_baseline(state, rec);
@@ -434,7 +453,10 @@ pub(super) fn unsaved(state: AppState) -> Option<(Reopen, String)> {
         Reopen {
             file_id,
             scene,
-            with_changes: Some(with_changes),
+            with_changes: Some(WithChanges {
+                scene: with_changes,
+                boxes_on: boxes_on(state),
+            }),
             deleted_from: None,
         },
         text,
@@ -574,8 +596,8 @@ pub fn rate_changed(file_id: u64, rc: RateChange) {
     REOPEN.with_borrow_mut(|r| {
         if let Some(r) = r.as_mut().filter(|r| r.file_id == file_id) {
             r.scene.convert(rc);
-            if let Some(s) = &mut r.with_changes {
-                s.convert(rc);
+            if let Some(changed) = &mut r.with_changes {
+                changed.scene.convert(rc);
             }
         }
     });

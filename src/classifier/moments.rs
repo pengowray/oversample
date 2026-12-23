@@ -115,12 +115,20 @@ thread_local! {
     static TABLE: RefCell<Option<Rc<Table>>> = const { RefCell::new(None) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
     static USERS: Cell<u32> = const { Cell::new(0) };
+    /// Goes up with each new user, so that the wait after an earlier last user
+    /// stops nothing.
+    static USES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Start the worker and give it the model, for as long as there is an
 /// [`InUse`].
 pub async fn start(state: AppState) -> Status {
     if !store::is_downloaded(&catalog::BIRDNET_V3).await {
+        // The model was deleted. The worker may still hold it from before
+        // (`LOADED_FOR_MS`).
+        if USERS.with(Cell::get) <= 1 {
+            worker::terminate_in(Lane::Drawing);
+        }
         return Status::NeedsDownload;
     }
     let loaded = async {
@@ -161,6 +169,7 @@ pub struct InUse(());
 impl InUse {
     pub fn new() -> Self {
         USERS.with(|u| u.set(u.get() + 1));
+        USES.with(|u| u.set(u.get().wrapping_add(1)));
         Self(())
     }
 }
@@ -169,9 +178,10 @@ impl Drop for InUse {
     fn drop(&mut self) {
         USERS.with(|u| u.set(u.get() - 1));
         if USERS.with(Cell::get) == 0 {
-            wasm_bindgen_futures::spawn_local(async {
+            let uses = USES.with(Cell::get);
+            wasm_bindgen_futures::spawn_local(async move {
                 crate::web_util::sleep_ms(LOADED_FOR_MS).await;
-                if USERS.with(Cell::get) == 0 {
+                if USES.with(Cell::get) == uses {
                     worker::terminate_in(Lane::Drawing);
                 }
             });
