@@ -4,12 +4,18 @@ Work done on 2026-12-23. The question was whether a sound recognition model can
 be run backwards: start from noise, or from a place in its latent space that no
 recording is near, and make a sound that fits.
 
-It can, but the sounds are thin, busy textures and not clean calls. For a known
-species they are more than a trick on one model. Perch 2.0, whose scores the
-search never sees, puts the right species 1st of 14,795 for 6 of 8 dreams, in
-each of two runs. (A first run gave 7 of 8, but the method was chosen by that
-result.) Ovenbird and blue jay dreams also look a little like a real call; the
-others don't.
+It can. The best sounds come from a synthesizer whose settings are searched
+until two BirdNET models take the song for the species. Its songs are clean notes,
+and some have the shape of the real call: harsh falling calls for the blue jay,
+a rising note for the towhee, long hoots for the tawny owl. Perch 2.0, whose
+scores no search sees, puts the right species 1st of 14,795 for 16 of 24 songs,
+and for 7 of 8 when BirdNET picks the best of three.
+
+There were two rounds. In the first, sounds could be anything, with a price for
+a full spectrogram. The owner listened: the free ones all sounded roughly the
+same, the sparse ones were still covered by high-pitched noisy texture, and the
+synthesizer was promising. The second round has a hard limit for the sparse
+sounds and a new synthesizer.
 
 `page/` is a listening page (`page/index.html`; `build_page.py` makes its
 sounds, which are not in git).
@@ -18,50 +24,63 @@ sounds, which are not in git).
 
 `onnx_torch.py` runs the ONNX file as torch operations, so the gradient of a
 score reaches the samples. It gives the scores of onnxruntime to 0.0014
-(`check_port.py`). `dream.py` then changes a 4 s loop of noise with Adam.
+(`check_port.py`).
 
-Three things keep the search from ending in a sound that only fools the model:
+**Synthesizer** (`song.py`, `sing.py`). A song has up to three kinds of note,
+each repeated a few times, and the phrase repeats until 3 s are full. A note has
+a pitch and a loudness curve, overtones with a resonance, trill, tremble, breath
+and roughness: 76 settings in all. BirdNET scores 9,600 random songs once for
+all species. The six best for a species each get a short search, and the winner
+a long one (CMA-ES, `cma.py`, no gradient).
 
-- **Changes on the way to the model.** Each step shows it random 3 s windows
-  with a different speed (up to 7% faster or slower), tone colour, echo and
-  added noise.
-- **A price for a full spectrogram** (`fullness`). Without it the result is
-  hiss with faint shapes.
-- **Two models have to agree**, BirdNET+ V3.0 and BirdNET V2.4.
+**Sparse** (`dream.py`). Adam changes a 4 s loop of noise. The model hears only
+the 3% (or 1%) of the spectrogram that it reacts to most (`Gate`), and only
+lines of 60 ms or more, so neither specks nor noise get through.
 
-The second way is `evolve.py`, a small synthesizer with two voices: notes with
-a smooth pitch and loudness curve, overtones, trill and breath. Its 46 settings
-are bred, which needs no gradient.
+Both kinds hold up better because:
+
+- each step shows the model random 3 s windows with a different speed, tone
+  colour, echo and added noise,
+- two models have to agree, BirdNET+ V3.0 and BirdNET V2.4,
+- faint noise is always behind a song. BirdNET often refuses a sound out of
+  complete silence: one song of the first round got 0.002 without noise and 0.91
+  with noise 20 dB below it. The scores below have that noise too.
 
 ## Known species
 
-Perch's 1st choice is the right species (`compare.txt`):
+Perch's 1st choice is the right species (`compare.txt`), and how much of the
+spectrogram above 6 kHz is within 40 dB of the loudest point (`likeness.txt`,
+median):
 
-| Sound | Right species 1st |
-|---|---|
-| Real recordings | 6 of 6 |
-| Any sound, V3.0 alone (`plain`) | 4 of 8 |
-| Changes and a low price, V3.0 alone (`simple`) | 4 of 8 |
-| The same, V3.0 and V2.4 (`both`) | 5 of 8 |
-| Three times the price, V3.0 and V2.4 (`clean`) | 7 of 8; repeats 6 and 6 |
-| Synthesizer, V3.0 alone (`synth`) | 4 of 8 |
+| Sound | Right species 1st | Filled above 6 kHz |
+|---|---|---|
+| Real recordings | 6 of 6 | not measured |
+| **New synthesizer**, best of three by BirdNET (`song`) | 7 of 8 | |
+| New synthesizer, each start | 4, 7 and 5 of 8 | 0.1, 0.5 and 0.7% |
+| **Sparse, 3%** (`keep3`) | 7 of 8 | 0.7% |
+| **Sparse, 1%** (`keep1`) | 5 of 8 | 0.1% |
+| First synthesizer, best of three, V3.0 alone (`synth`) | 4 of 8 | 12.5% |
+| First sparse version, no hard limit (`clean`) | 8 of 8; repeats 6 and 6 | 5.8% |
+| Any sound, V3.0 alone (`plain`) | 4 of 8 | 88% |
 
+- **Agreement of the two BirdNETs is the best sign of a good song.** When V2.4
+  also gives a song more than 0.5, Perch has the right species 1st in 16 of 18
+  cases. Otherwise it is 0 of 6, although V3.0 gives five of those six 0.82 or
+  more.
+- The ovenbird fails every time: V2.4 stays under 0.02. The chickadee and the
+  crow work in one start of three.
+- V3.0 gives sparse dreams more than real clips (0.93 to 0.99 at 3%, against
+  0.81 to 0.94), so a confidence near 1 is no sign of a real call.
 - For plain noise the right species is in 53rd to 244th place. Tawny owl is the
-  exception: Perch often puts it 1st for noise, with a share of about 0.05. The
-  tawny owl dreams have 0.71 to 0.82.
-- V3.0 gives the dreams 0.99 to 1.00 and the real clips 0.81 to 0.94, although
-  those are the clips it was most sure of among 40. A confidence near 1 is
-  therefore no sign of a real call.
-- V2.4 gives 0.00 to 0.45 to the `plain` and `simple` dreams, which V3.0 made
-  alone, so a dream made with one model does not always convince another.
-- The synthesizer gives the cleanest sounds. Its search often gets stuck: V3.0
-  gives 0.83 or more to 3 of the 8 songs (ovenbird, tawny owl, bullfrog) after
-  the best of three tries, and 0.33 or less to the others.
-- Likeness to a real call (`likeness.txt`, one real clip per species): the
-  pattern of notes in the `clean` dreams fits their own species best in 9 of 18
-  cases, 3 by chance. That comes mostly from the ovenbird (correlation 0.14 to
-  0.23, against 0.08 to 0.09 with other species) and the blue jay (0.10 to 0.16,
-  against 0.07 to 0.10). `plain` dreams fit their own species in 0 of 6.
+  exception: Perch puts it 1st for noise too, with a share of 0.04. The owl
+  songs have 0.45 to 0.73.
+- The likeness to one real clip of the species (`likeness.txt`) is not better
+  than in the first round: a song fits its own species best in 2 of 18 cases, 3
+  by chance. The blue jay is the closest (0.20 to 0.40). One clip shows only one
+  of a species' calls, so this says little.
+- `imitate.py` fits the synthesizer to the spectrogram of the real clips, with
+  no model. BirdNET gives those imitations 0.002 or less, although the likeness
+  is up to 0.86. So a similar spectrogram is not what BirdNET listens for.
 - All three models learned mostly from the same public recordings, so Perch is
   a second opinion, not an independent one.
 
@@ -93,10 +112,11 @@ it went, and the constraints decide how a dream sounds.
 
 ## Limits
 
-- Judged by models and by looking at spectrograms. Nobody has listened to them
-  for this file.
+- Judged by models and by looking at spectrograms. The owner has listened to the
+  first round only.
 - Eight species, chosen because six have CC0 recordings in BirdSet's POW set.
-- The synthesizer's search is random and depends on its start.
+- The synthesizer's search is random and depends on its start: make three songs
+  and take the one with the lowest loss.
 
 ## What could come next
 
@@ -104,7 +124,9 @@ it went, and the constraints decide how a dream sounds.
   BirdNET). It would give natural sounds for a place in the latent space, and
   is a training job of its own.
 - In the app: tract has no gradients, so only the synthesizer's way could run
-  there. A song takes about 2,400 runs of the model per try.
+  there. A song takes about 6,300 runs of both models.
+- Find out why no ovenbird song convinces V2.4. The synthesizer can make a row
+  of 12 notes that get louder, so the cause is not known.
 
 ## Running it
 
@@ -116,9 +138,13 @@ Needs the files of `../latent-decode`. About 5 GB of GPU memory.
 |---|---|---|
 | `check_port.py` | compares the torch copy with onnxruntime | 10 s |
 | `real.py` | picks the real clips | 30 s |
-| `species.py METHOD` | dreams of the eight species | 1 to 2 min, `synth` 4 to 8 min |
-| `spots.py simple\|synth 0 18` | dreams of the 18 places | 2 to 5 min |
+| `species.py METHOD` | dreams of the eight species | 1 to 2 min |
+| `sing.py pool` | random songs, needed once before the next two | 80 s |
+| `sing.py species 0 8 [seed]` | songs for the eight species | about 8 min |
+| `sing.py places 0 18` | songs for the 18 places | not timed alone |
+| `spots.py keep3 0 18` | sparse dreams of the 18 places | not timed alone |
+| `imitate.py` | the synthesizer fitted to real clips | 1 min |
 | `compare.py > compare.txt` | three models on every sound | 30 s |
-| `likeness.py > likeness.txt` | sparse dreams beside real clips | 10 s |
+| `likeness.py > likeness.txt` | dreams beside real clips, and how full they are | 10 s |
 | `control.py grid\|embedding` | rebuilds real clips | 1 min |
 | `build_page.py` | sounds, pictures and numbers of the page | 1 min |

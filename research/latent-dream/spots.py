@@ -1,6 +1,6 @@
 """Sounds for places in V3.0's latent space, not for species.
 
-  python spots.py simple|synth first last
+  python spots.py simple|keep3|synth first last
 
 Places: the 10 regions of ../latent-decode (the mean reading of the moments in
 each), the middle between two regions, the opposite of a region, and places no
@@ -63,9 +63,10 @@ def places():
     return out, v, lab, A, mean
 
 
-def main():
-    method, a, b = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    P, v, lab, A, mean = places()
+def targets_of(a, b):
+    """Names of places a to b, and closeness(readings [N, 1280], which place
+    each is for)."""
+    P, _, _, A, mean = places()
     P = P[a:b]
     T = torch.tensor(np.stack([p[1] for p in P]), device=DEV, dtype=torch.float32)
     M = torch.tensor(mean, device=DEV)
@@ -73,12 +74,19 @@ def main():
     # Empty places are only defined on the 12 axes.
     flat = torch.tensor([p[0].startswith("Empty") for p in P], device=DEV)
 
-    def closeness(grid, who):
-        r = reading(grid) - M
+    def closeness(r, who):
+        r = r - M
         full = torch.cosine_similarity(r, T[who])
         low = torch.cosine_similarity(r @ axes.T, T[who] @ axes.T)
         return torch.where(flat[who], low, full)
 
+    return [p[0] for p in P], closeness
+
+
+def main():
+    method, a, b = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    P, near = targets_of(a, b)
+    closeness = lambda grid, who: near(reading(grid), who)
     t = time.time()
     net = Ears()
     if method == "synth":
@@ -87,17 +95,18 @@ def main():
         x, _, _ = evolve(net, lambda _, g, __, who: -10 * closeness(g, who), len(P))
     else:
         who = torch.arange(len(P), device=DEV).repeat_interleave(2)
-        x, _ = dream(net, lambda _, g, __: -10 * closeness(g, who), len(P), steps=300, jitter=0.7, simple=40.0)
+        kw = dict(steps=350, simple=25.0, keep=0.03) if method == "keep3" else dict(steps=300, simple=40.0)
+        x, _ = dream(net, lambda _, g, __: -10 * closeness(g, who), len(P), jitter=0.7, **kw)
     # How close, over windows from four places in the loop.
     with torch.no_grad():
         got = torch.stack([closeness(net(torch.roll(x, -k, 1).repeat(1, 2)[:, :WIN] * 0.05)[1], torch.arange(len(P), device=DEV)) for k in range(0, x.shape[1], 32000)]).mean(0).cpu().numpy()
-    vn = norm(v)
-    every = dict(places()[0])
+    every, v, lab, _, _ = places()
+    vn, every = norm(v), dict(every)
     json.dump({n: round(float(np.median(vn[lab == j] @ every[n])), 2) for j, n in enumerate(REGIONS)}, open(f"{OUT}/spots_real.json", "w"))
-    for k, (n, d) in enumerate(P):
-        real = f"; real moments there {np.median(vn[lab == REGIONS.index(n)] @ d):.2f}" if n in REGIONS else ""
+    for k, n in enumerate(P):
+        real = f"; real moments there {np.median(vn[lab == REGIONS.index(n)] @ every[n]):.2f}" if n in REGIONS else ""
         print(f"{method} {n}: cosine {got[k]:.2f}{real}")
-    np.savez(f"{OUT}/spots_{method}_{a}.npz", x=x.cpu().numpy(), names=[p[0] for p in P], close=got)
+    np.savez(f"{OUT}/spots_{method}_{a}.npz", x=x.cpu().numpy(), names=P, close=got)
     print(round(time.time() - t), "s")
 
 
