@@ -1062,6 +1062,32 @@ details.da-row > summary:focus-visible {
     font-weight: normal;
     color: #aaa;
 }
+/* A press on a row shows its explanation (its tooltip). The name is a button
+   for the keyboard. It takes the cell's padding and makes the row 24px high. */
+.voice-table tr[title] {
+    cursor: help;
+}
+.voice-table th[scope="row"] {
+    padding-top: 0;
+    padding-bottom: 0;
+}
+.voice-table .voice-name {
+    min-height: 24px;
+    padding: 3px 0;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: help;
+}
+/* Without a mouse pointer, only the underline says that it can be pressed. */
+@media (hover: none) {
+    .voice-table .voice-name {
+        text-decoration: underline dotted #777;
+        text-underline-offset: 3px;
+    }
+}
 .voice-table .voice-num {
     text-align: right;
     white-space: nowrap;

@@ -114,8 +114,8 @@ fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
         return Err("no audio decoded".into());
     }
     let track = analyze_voice(&audio.samples, audio.sample_rate, params);
-    let summary = summarize_voice(&track);
-    let rhythm = voice_rhythm(&track);
+    let rhythm = voice_rhythm(&track, None);
+    let summary = summarize_voice(&track, &rhythm);
     let cycles = voice_cycles(&audio.samples, audio.sample_rate, &track);
     let frames: Vec<Value> = track
         .frames
