@@ -1,4 +1,4 @@
-11725 labels of V3.0; 6462 are in V2.4, 11162 in Perch, 21 there under two names
+11725 labels of V3.0; 6474 are in V2.4, 11187 in Perch, 24 there under two names
 Perch labels used for two species: 0
 
 Renamed since V2.4
@@ -10,15 +10,19 @@ Renamed since V2.4
   Tachyspiza fasciata (Brown Goshawk) = Accipiter fasciatus (Brown Goshawk)
   Tachyspiza gularis (Japanese Sparrowhawk) = Accipiter gularis (Japanese Sparrowhawk)
   Tachyspiza hiogaster (Variable Goshawk) = Accipiter hiogaster (Variable Goshawk)
+  Astur melanoleucus (Black Sparrowhawk) = Accipiter melanoleucus (Black Goshawk)
   Tachyspiza minulla (Little Sparrowhawk) = Accipiter minullus (Little Sparrowhawk)
   Tachyspiza novaehollandiae (Grey Goshawk) = Accipiter novaehollandiae (Grey Goshawk)
   Tachyspiza soloensis (Chinese Sparrowhawk) = Accipiter soloensis (Chinese Sparrowhawk)
   Microspizias superciliosus (Tiny Hawk) = Accipiter superciliosus (Tiny Hawk)
   Aerospiza tachiro (African Goshawk) = Accipiter tachiro (African Goshawk)
+  Tachyspiza trinotata (Spot-tailed Sparrowhawk) = Accipiter trinotatus (Spot-tailed Goshawk)
   Lophospiza trivirgata (Crested Goshawk) = Accipiter trivirgatus (Crested Goshawk)
   Tachyspiza virgata (Besra) = Accipiter virgatus (Besra)
   Acritillas indica (Yellow-browed Bulbul) = Iole indica (Yellow-browed Bulbul)
   Aethomyias papuensis (Papuan Scrubwren) = Sericornis papuensis (Papuan Scrubwren)
+  Afrotis afra (Southern Black Korhaan) = Eupodotis afra (Black Bustard)
+  Afrotis afraoides (Northern Black Korhaan) = Eupodotis afraoides (White-quilled Bustard)
   Alcurus striatus (Striated Bulbul) = Pycnonotus striatus (Striated Bulbul)
   Iole finschii (Finsch's Bulbul) = Alophoixus finschii (Finsch's Bulbul)
   Anarhynchus montanus (Mountain Plover) = Charadrius montanus (Mountain Plover)
@@ -89,6 +93,8 @@ Renamed since V2.4
   Corvinella corvina (Yellow-billed Shrike) = Lanius corvinus (Yellow-billed Shrike)
   Crinifer concolor (Grey Go-away-bird) = Corythaixoides concolor (Gray Go-away-bird)
   Crinifer leucogaster (White-bellied Go-away-bird) = Corythaixoides leucogaster (White-bellied Go-away-bird)
+  Dessonornis anomalus (Olive-flanked Ground Robin) = Cossypha anomala (Olive-flanked Robin-Chat)
+  Dessonornis archeri (Archer's Ground Robin) = Cossypha archeri (Archer's Robin-Chat)
   Dessonornis caffer (Cape Robin-Chat) = Cossypha caffra (Cape Robin-Chat)
   Dessonornis humeralis (White-throated Robin-Chat) = Cossypha humeralis (White-throated Robin-Chat)
   Sheppardia polioptera (Grey-winged Robin-Chat) = Cossypha polioptera (Gray-winged Robin-Chat)
@@ -150,6 +156,8 @@ Renamed since V2.4
   Schoeniclus variabilis (Grey Bunting) = Emberiza variabilis (Grey Bunting)
   Schoeniclus yessoensis (Ochre-rumped Bunting) = Emberiza yessoensis (Ochre-rumped Bunting)
   Eopsaltria capito (Pale-yellow Robin) = Tregellasia capito (Pale-yellow Robin)
+  Lophotis ruficrista (Red-crested Korhaan) = Eupodotis ruficrista (Red-crested Bustard)
+  Heterotetrax vigorsii (Karoo Korhaan) = Eupodotis vigorsii (Karoo Bustard)
   Gallirex porphyreolophus (Purple-crested Turaco) = Tauraco porphyreolophus (Purple-crested Turaco)
   Driophlox atrimaxillaris (Black-cheeked Ant Tanager) = Habia atrimaxillaris (Black-cheeked Ant-Tanager)
   Driophlox cristata (Crested Ant Tanager) = Habia cristata (Crested Ant-Tanager)
@@ -164,6 +172,7 @@ Renamed since V2.4
   Radinopsyche sellowi (Caatinga Antwren) = Herpsilochmus sellowi (Caatinga Antwren)
   Hesperoburhinus bistriatus (Double-striped Thick-knee) = Burhinus bistriatus (Double-striped Thick-knee)
   Hesperoburhinus superciliaris (Peruvian Thick-knee) = Burhinus superciliaris (Peruvian Thick-knee)
+  Hoploxypterus cayanus (Pied Plover) = Vanellus cayanus (Pied Lapwing)
   Pseudacris regilla (Pacific Chorus Frog) = Hyliola regilla (Pacific Chorus Frog)
   Icterus bullockiorum (Bullock's Oriole) = Icterus bullockii (Bullock's Oriole)
   Icthyophaga humilis (Lesser Fish Eagle) = Haliaeetus humilis (Lesser Fish-Eagle)
@@ -234,6 +243,8 @@ Renamed since V2.4
   Pogonotriccus ophthalmicus (Marble-faced Bristle Tyrant) = Phylloscartes ophthalmicus (Marble-faced Bristle-Tyrant)
   Pogonotriccus poecilotis (Variegated Bristle Tyrant) = Phylloscartes poecilotis (Variegated Bristle-Tyrant)
   Pica nuttallii (Yellow-billed Magpie) = Pica nuttalli (Yellow-billed Magpie)
+  Pogonotriccus difficilis (Serra do Mar Bristle Tyrant) = Phylloscartes difficilis (Serra do Mar Tyrannulet)
+  Pogonotriccus paulista (Sao Paulo Bristle Tyrant) = Phylloscartes paulista (Sao Paulo Tyrannulet)
   Prionodura newtoniana (Golden Bowerbird) = Amblyornis newtoniana (Golden Bowerbird)
   Psephotellus varius (Mulga Parrot) = Psephotus varius (Mulga Parrot)
   Turdus litsitsirupa (Groundscraper Thrush) = Psophocichla litsitsirupa (Groundscraper Thrush)
@@ -261,7 +272,8 @@ Renamed since V2.4
   Tychaedon coryphoeus (Karoo Scrub Robin) = Cercotrichas coryphoeus (Karoo Scrub Robin)
   Zanda funerea (Yellow-tailed Black Cockatoo) = Calyptorhynchus funereus (Yellow-tailed Black-Cockatoo)
   Zanda latirostris (Carnaby's Black Cockatoo) = Calyptorhynchus latirostris (Carnaby's Black-Cockatoo)
+  Power tool (Power tool) = Power tools (Power tools)
 
-Only in V2.4: Acanthis cabaret_Lesser Redpoll, Acanthis hornemanni_Arctic Redpoll, Accipiter melanoleucus_Black Goshawk, Accipiter trinotatus_Spot-tailed Goshawk, Acrocephalus baeticatus_African Reed Warbler, Aerodramus bartschi_Mariana Swiftlet, Aerodramus maximus_Black-nest Swiftlet, Anous ceruleus_Blue-grey Noddy, Apus nipalensis_House Swift, Ardenna bulleri_Buller's Shearwater, Asthenes sclateri_Puna Canastero, Calendulauda alopex_Foxy Lark, Caprimulgus nigriscapularis_Black-shouldered Nightjar, Cecropis striolata_Striated Swallow, Celeus grammicus_Scale-breasted Woodpecker, Circus melanoleucos_Pied Harrier, Colluricincla rufogaster_Rufous Shrikethrush, Cossypha anomala_Olive-flanked Robin-Chat, Cossypha archeri_Archer's Robin-Chat, Cyanoderma ambiguum_Buff-chested Babbler, Dicrurus divaricatus_Glossy-backed Drongo, Dog_Dog, Empidonax occidentalis_Cordilleran Flycatcher, Environmental_Environmental, Eupodotis afra_Black Bustard, Eupodotis afraoides_White-quilled Bustard, Eupodotis ruficrista_Red-crested Bustard, Eupodotis vigorsii_Karoo Bustard, Fregata andrewsi_Christmas Island Frigatebird, Fregata ariel_Lesser Frigatebird, Horornis vulcanius_Sunda Bush Warbler, Human non-vocal_Human non-vocal, Human vocal_Human vocal, Human whistle_Human whistle, Lichmera limbata_Indonesian Honeyeater, Miogryllus saussurei_Miogryllus saussurei, Mirafra cantillans_Singing Bushlark, Noise_Noise, Otus madagascariensis_Torotoroka Scops-Owl, Oxyura ferruginea_Andean Duck, Pachycephala fuliginosa_Western Whistler, Pachycephala fulvotincta_Rusty-breasted Whistler, Parus minor_Japanese Tit, Pericrocotus speciosus_Scarlet Minivet, Phylloscartes difficilis_Serra do Mar Tyrannulet, Phylloscartes paulista_Sao Paulo Tyrannulet, Phylloscopus occisinensis_Alpine Leaf Warbler, Porphyrio madagascariensis_African Swamphen, Porphyrio melanotus_Australasian Swamphen, Porphyrio poliocephalus_Grey-headed Swamphen, Power tools_Power tools, Pterodroma cervicalis_White-necked Petrel, Pteruthius ripleyi_Himalayan Shrike-Babbler, Saxicola stejnegeri_Amur Stonechat, Serpophaga munda_White-bellied Tyrannulet, Sporophila murallae_Caqueta Seedeater, Sturnia blythii_Malabar Starling, Telespiza ultima_Nihoa Finch, Turdus poliocephalus_Island Thrush, Vanellus cayanus_Pied Lapwing
+Only in V2.4: Acanthis cabaret_Lesser Redpoll, Acanthis hornemanni_Arctic Redpoll, Acrocephalus baeticatus_African Reed Warbler, Aerodramus bartschi_Mariana Swiftlet, Aerodramus maximus_Black-nest Swiftlet, Anous ceruleus_Blue-grey Noddy, Apus nipalensis_House Swift, Ardenna bulleri_Buller's Shearwater, Asthenes sclateri_Puna Canastero, Calendulauda alopex_Foxy Lark, Caprimulgus nigriscapularis_Black-shouldered Nightjar, Cecropis striolata_Striated Swallow, Celeus grammicus_Scale-breasted Woodpecker, Circus melanoleucos_Pied Harrier, Colluricincla rufogaster_Rufous Shrikethrush, Cyanoderma ambiguum_Buff-chested Babbler, Dicrurus divaricatus_Glossy-backed Drongo, Dog_Dog, Empidonax occidentalis_Cordilleran Flycatcher, Environmental_Environmental, Fregata andrewsi_Christmas Island Frigatebird, Fregata ariel_Lesser Frigatebird, Horornis vulcanius_Sunda Bush Warbler, Human non-vocal_Human non-vocal, Human vocal_Human vocal, Human whistle_Human whistle, Lichmera limbata_Indonesian Honeyeater, Miogryllus saussurei_Miogryllus saussurei, Mirafra cantillans_Singing Bushlark, Noise_Noise, Otus madagascariensis_Torotoroka Scops-Owl, Oxyura ferruginea_Andean Duck, Pachycephala fuliginosa_Western Whistler, Pachycephala fulvotincta_Rusty-breasted Whistler, Parus minor_Japanese Tit, Pericrocotus speciosus_Scarlet Minivet, Phylloscopus occisinensis_Alpine Leaf Warbler, Porphyrio madagascariensis_African Swamphen, Porphyrio melanotus_Australasian Swamphen, Porphyrio poliocephalus_Grey-headed Swamphen, Pterodroma cervicalis_White-necked Petrel, Pteruthius ripleyi_Himalayan Shrike-Babbler, Saxicola stejnegeri_Amur Stonechat, Serpophaga munda_White-bellied Tyrannulet, Sporophila murallae_Caqueta Seedeater, Sturnia blythii_Malabar Starling, Telespiza ultima_Nihoa Finch, Turdus poliocephalus_Island Thrush
 
-Two names in Perch: Hylarana nicobariensis/Indosylvirana nicobariensis, Bison bison/Bos bison, Dryophytes arenicolor/Hyla arenicolor, Dryophytes avivoca/Hyla avivoca, Dryophytes chrysoscelis/Hyla chrysoscelis, Dryophytes cinereus/Hyla cinerea, Dryophytes gratiosus/Hyla gratiosa, Dryophytes japonicus/Hyla japonica, Dryophytes squirellus/Hyla squirella, Dryophytes versicolor/Hyla versicolor, Dryophytes femoralis/Hyla femoralis, Hylarana baramica/Pulchrana baramica, Hylarana daemeli/Papurana daemeli, Hylarana glandulosa/Pulchrana glandulosa, Hylarana guentheri/Sylvirana guentheri, Hylarana laterimaculata/Pulchrana laterimaculata, Hylarana nigrovittata/Sylvirana nigrovittata, Aquarana catesbeiana/Lithobates catesbeianus, Aquarana clamitans/Lithobates clamitans, Aquarana grylio/Lithobates grylio, Aquarana septentrionalis/Lithobates septentrionalis
+Two names in Perch: Hylarana nicobariensis/Indosylvirana nicobariensis, Bison bison/Bos bison, Dryophytes arenicolor/Hyla arenicolor, Dryophytes avivoca/Hyla avivoca, Dryophytes chrysoscelis/Hyla chrysoscelis, Dryophytes cinereus/Hyla cinerea, Dryophytes gratiosus/Hyla gratiosa, Dryophytes japonicus/Hyla japonica, Dryophytes squirellus/Hyla squirella, Dryophytes versicolor/Hyla versicolor, Dryophytes femoralis/Hyla femoralis, Hylarana baramica/Pulchrana baramica, Hylarana daemeli/Papurana daemeli, Hylarana glandulosa/Pulchrana glandulosa, Hylarana guentheri/Sylvirana guentheri, Hylarana laterimaculata/Pulchrana laterimaculata, Hylarana nigrovittata/Sylvirana nigrovittata, Aquarana catesbeiana/Lithobates catesbeianus, Aquarana clamitans/Lithobates clamitans, Aquarana grylio/Lithobates grylio, Aquarana septentrionalis/Lithobates septentrionalis, Lutra perspicillata/Lutrogale perspicillata, Lycalopex gymnocerca/Lycalopex gymnocercus, Pycnogaster cucullata/Pycnogaster cucullatus

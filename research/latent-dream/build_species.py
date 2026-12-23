@@ -11,7 +11,7 @@ import sys
 
 import names
 import numpy as np
-from build_explore import components, places, text
+from build_explore import components, made, places, text
 from dream import HERE, OUT, V2_LABELS, labels
 
 KEYS = ("z", "place", "v3", "v3_top", "v2", "v2_top", "rank", "share", "perch_top")
@@ -56,13 +56,17 @@ def main(folder=OUT):
     if os.path.exists(f):
         o = json.load(open(f"{OUT}/perch-only.json"))
         p = np.load(f)
-        for i, x in enumerate(o):
+        assert p["names"].tolist() == [x["name"] for x in o], "perch-only.json has changed since the search"
+        # Leaves out labels for which names.py has found a species since.
+        keep = [i for i, x in enumerate(o) if x["label"] not in at]
+        for x in (o[i] for i in keep):
             at[x["label"]] = len(rows)
             common = x["common"] and " ".join(w if w in ("of", "the", "and", "with", "or", "in") and k else w[0].upper() + w[1:] for k, w in enumerate(x["common"].split())) if x["group"] != "S" else x["common"]
             rows.append((common or x["name"], x["name"] if common and x["group"] != "S" else "", ""))
             group.append(x["group"])
-        d = {k: np.concatenate([d[k], p[k][0]]) for k in KEYS}
+        d = {k: np.concatenate([d[k], p[k][0][keep]]) for k in KEYS}
     n = len(group)
+    axes = components(np.load(f"{OUT}/bank-page.npz")["p"])
     # First choices that are not one of the rows get a name at the end.
     back = {j: i for i, j in enumerate(two) if j >= 0}
     extra = {}
@@ -75,7 +79,8 @@ def main(folder=OUT):
         known=len(L),
         extra=list(extra),
         z=text(d["z"]),
-        p=places(d["place"], components(np.load(f"{OUT}/bank-page.npz")["p"])),
+        p=places(d["place"], axes),
+        made=made(axes),
         v3=text(percent(d["v3"])),
         v2=text(percent(d["v2"])),
         rank=text(d["rank"].astype(np.uint16)),

@@ -38,7 +38,7 @@ KINDS = {  # the uncommon kinds of sound of ../latent-decode/README.md
     "whistle-buzz": "Whistle, then buzz",
     "night-insects": "Insect chorus",
     "hiss": "Hissing",
-    "water": "Running water",
+    "water": "Water",
     "falling": "Falling notes",
     "clatter": "Clatter",
     "rasping": "Rasping",
@@ -51,10 +51,10 @@ KINDS = {  # the uncommon kinds of sound of ../latent-decode/README.md
     "click-bursts": "Bursts of clicks",
     "wind": "Wind",
     "level-whistles": "Level whistles",
-    "long-hiss": "Strokes of hiss",
+    "long-hiss": "Bursts of hiss",
 }
 REACH = 0.5  # a kind of sound is left out if songs go less than half as far towards it as real sounds
-STEP_P = 0.03
+STEP_P = 0.05  # the largest place is 5.8
 FIRST = "Blue Jay"
 
 
@@ -96,6 +96,11 @@ def places(p, axes):
     return text(np.clip(np.round(p[:, [a["at"] for a in axes]] / STEP_P), -127, 127).astype(np.int8))
 
 
+def made(axes):
+    """What places() depends on. The page compares it in its two data files."""
+    return [STEP_P] + [a["at"] for a in axes]
+
+
 def main():
     b, g, m = np.load(f"{OUT}/bank-page.npz"), np.load(f"{OUT}/guess.npz"), Meter()
     names, z = spots()
@@ -104,11 +109,12 @@ def main():
     axes = components(b["p"])
     data = dict(
         axes=axes,
-        songs=[dict(name=n, z=[round(float(v), 3) for v in y], p=[round(float(p[a["at"]]), 3) for a in axes]) for n, y, p in zip(names, z, P)],
+        songs=[dict(name=n.replace("Empty place", "Far from every recording"), z=[round(float(v), 3) for v in y], p=[round(float(p[a["at"]]), 3) for a in axes]) for n, y, p in zip(names, z, P)],
         first=FIRST,
         bankZ=text(as_stored(b["z"])),
         bankP=places(b["p"], axes),
         stepP=STEP_P,
+        made=made(axes),
         net=dict(mean=text(g["mean"]), sd=text(g["sd"]), layers=[[text(g[f"weight{k}"]), text(g[f"bias{k}"])] for k in range(3)]),
         home=sys.argv[1] if len(sys.argv) > 1 else "index.html",
     )

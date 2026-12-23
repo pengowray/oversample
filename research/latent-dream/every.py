@@ -98,7 +98,7 @@ class BirdNETs:
         self.v3 = traced(lambda x: (lambda l, g: (l, reading(g)))(*net.v3(x)), x)
         self.v2 = traced(net.v2, up(x))
         two = torch.tensor(names.second(), device=DEV)
-        self.has, self.two = two >= 0, two.clamp(min=0)
+        self.has, self.two, self.at = two >= 0, two, two.clamp(min=0)
         self.names = [r["scientific_name"] for r in labels()]
 
     def raw(self, x):
@@ -109,9 +109,9 @@ class BirdNETs:
     def __call__(self, x):
         l3, _, l2 = self.raw(x)
         half = lambda v: 0.5 * torch.where(self.has, v, 0.0)
-        s2, ahead = l2[:, self.two], lead(l3)
+        s2, ahead = l2[:, self.at], lead(l3)
         price = softplus(5 - l3) + half(softplus(4 - s2))
-        apart = price + softplus(2 - ahead) + half(softplus(2 - lead(l2)[:, self.two]))
+        apart = price + softplus(2 - ahead) + half(softplus(2 - lead(l2)[:, self.at]))
         return torch.stack([price, apart]), l3, torch.where(self.has, s2, 0.0), ahead
 
 
@@ -126,6 +126,7 @@ class OnlyPerch:
         self.at = torch.tensor([a["label"] for a in about], device=DEV)
         self.names = [a["name"] for a in about]
         self.has = torch.zeros(len(about), dtype=torch.bool, device=DEV)
+        self.two = torch.full((len(about),), -1, device=DEV)
         with torch.autocast(DEV, torch.float16):
             self.net = traced(Net(PERCH, ["label"], DEV), torch.randn(B, 160000, device=DEV) * 0.05)
 
@@ -137,10 +138,19 @@ class OnlyPerch:
         return -p[None], p - torch.log(-torch.expm1(p.clamp(max=-1e-6))), torch.zeros_like(p), lead(l)[:, self.at]
 
 
+def songs(file, names):
+    """The saved songs, if they belong to these species in this order."""
+    d = np.load(file)
+    assert d["names"].tolist() == names, f"{file} has the songs of other labels"
+    return d
+
+
 class Best:
     """The best song of each species, for each way."""
 
-    def __init__(self, w, n):
+    def __init__(self, ears):
+        w, n, self.names = len(ears.ways), len(ears.names), ears.names
+        self.two = ears.two  # V2.4's label for the species, or -1
         self.z = torch.zeros(w, n, SIZE, device=DEV)
         self.loss = torch.full((w, n), 1e9, device=DEV)
         self.l3 = torch.zeros(w, n, device=DEV)
@@ -153,14 +163,16 @@ class Best:
 
     def save(self, file, history):
         v = {k: v.cpu().numpy() for k, v in vars(self).items() if torch.is_tensor(v)}
-        np.savez(file + ".part.npz", count=self.count, history=np.array(history), **v)
+        np.savez(file + ".part.npz", count=self.count, history=np.array(history), names=self.names, **v)
         os.replace(file + ".part.npz", file)
 
     def load(self, file):
-        d = np.load(file)
+        d, two = songs(file, self.names), self.two
         for k, v in vars(self).items():
             if torch.is_tensor(v):
                 setattr(self, k, torch.tensor(d[k], device=DEV))
+        # A species that now has another label in V2.4 has to be judged again.
+        self.loss[:, self.two != two], self.two = 1e9, two
         self.count = int(d["count"])
         return d["history"].tolist()
 
@@ -170,7 +182,7 @@ class Search:
         torch.manual_seed(seed)
         self.rng = torch.Generator(DEV).manual_seed(seed)
         self.ears, self.play, self.n = ears, Fast(), len(ears.names)
-        self.best, self.waiting = Best(len(ears.ways), self.n), None
+        self.best, self.waiting = Best(ears), None
         genus = {}
         for k, s in enumerate(ears.names):
             genus.setdefault(s.split()[0], []).append(k)
@@ -269,6 +281,9 @@ def search(ears, minutes):
     show = lambda v: print(f"{v[0]:9.0f} songs {v[1]:6.1f} min  " + "  |  ".join(f"{n}: >50% {a:.3f} >90% {b:.3f} first {c:.3f}, V2.4 >50% {d:.3f}, mean loss {e:.2f}" for n, (a, b, c, d, e) in zip(ears.ways, np.reshape(v[2:], (-1, 5)))), flush=True)
     if os.path.exists(ears.file):
         history = s.best.load(ears.file)
+        if (s.best.loss > 1e8).any():
+            for z in s.best.z.clone().reshape(-1, SIZE).split(B):
+                s.judge(z, torch.full((len(z),), 0.25, device=DEV))
     else:
         z = first_songs()
         if len(ears.ways) == 1:  # the songs of all other species too
@@ -323,7 +338,7 @@ class Hearing:
             p3, p2 = by_song(l3.sigmoid()), by_song(l2.sigmoid())
             if self.birds:
                 a = p3.gather(1, own[:, None])[:, 0]
-                b = torch.where(self.nets.has[own], p2.gather(1, self.nets.two[own][:, None])[:, 0], -1.0)
+                b = torch.where(self.nets.has[own], p2.gather(1, self.nets.at[own][:, None])[:, 0], -1.0)
                 wanted = [self.perch.names[self.mine[j][0]] if self.mine[j] else "" for j in own.tolist()]
             else:
                 a, b, wanted = p3.amax(1), p2.amax(1), [self.ears.names[j] for j in own.tolist()]
@@ -335,9 +350,10 @@ class Hearing:
 
 
 def finish(ears):
-    hear, z, n = Hearing(ears), as_stored(np.load(ears.file)["z"]), len(ears.names)
+    z, n = as_stored(songs(ears.file, ears.names)["z"]), len(ears.names)
+    hear = Hearing(ears)
     rows = [hear(v, np.arange(n)) for v in z]
-    out = dict(z=z, **{k: np.stack([r[k] for r in rows]) for k in rows[0]})
+    out = dict(z=z, names=ears.names, **{k: np.stack([r[k] for r in rows]) for k in rows[0]})
     if hear.birds:  # the songs of sing.py, which had a search of their own
         best = {}
         for f in sorted(os.listdir(OUT)):
