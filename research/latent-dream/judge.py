@@ -12,6 +12,8 @@ import onnxruntime as ort
 
 ort.preload_dlls(cuda=True, cudnn=True, directory="")
 DIR = os.path.expanduser("~/perch-models")
+# Species that Perch has under two names, for the species used here.
+SAME = {"Hyla versicolor": "Dryophytes versicolor", "Aquarana catesbeiana": "Lithobates catesbeianus", "Aquarana clamitans": "Lithobates clamitans"}
 
 
 class Perch:
@@ -39,10 +41,13 @@ class Perch:
 
     def says(self, x, names, top=3):
         """For each sound: its place in the list and share of the wanted name,
-        and the best names."""
+        and the best names. Two names of one species (SAME) count as one."""
         assert np.isfinite(x).all() if isinstance(x, np.ndarray) else all(np.isfinite(v).all() for v in x), "a sound has invalid samples"
         out = []
         for p, n in zip(self.scores(x), names):
+            for a, b in SAME.items():
+                a, b = self.names.index(a), self.names.index(b)
+                p[a], p[b] = 0, max(p[a], p[b])
             o = np.argsort(-p)
             k = self.names.index(n) if n in self.names else None
             out.append(dict(rank=int((p > p[k]).sum()) + 1 if k is not None else None, share=float(p[k]) if k is not None else None, top=[(self.names[j], float(p[j])) for j in o[:top]]))

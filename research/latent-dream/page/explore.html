@@ -70,13 +70,14 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 </main>
 <script src="synth.js"></script>
 <script src="noise.js"></script>
+<script src="render.js"></script>
 <script src="explore-data.js"></script>
 <script>
 {
 const $=id=>document.getElementById(id),{sig,SIZE,NOTE,KINDS,RATE,WIN}=Synth,A=9; // A: where a kind's settings after the curves begin
 const logit=p=>Math.log(p/(1-p)),clamp=(v,a,b)=>Math.min(b,Math.max(a,v)),bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const i8=s=>new Int8Array(bytes(s).buffer),f32=s=>new Float32Array(bytes(s).buffer);
-const synth=Synth(Synth.unpack(NOISE)),bankZ=i8(DATA.bankZ),bankP=i8(DATA.bankP),N=bankZ.length/SIZE,STEP=4.5/127;
+const bankZ=i8(DATA.bankZ),bankP=i8(DATA.bankP),N=bankZ.length/SIZE,STEP=4.5/127;
 const net={mean:f32(DATA.net.mean),sd:f32(DATA.net.sd),layers:DATA.net.layers.map(l=>[f32(l[0]),f32(l[1])])};
 
 // ---- what a song's settings say
@@ -99,25 +100,20 @@ const audio=new Audio();
 // ---- pictures
 const MAGMA=[[0,0,4],[28,16,68],[79,18,123],[129,37,129],[181,54,122],[229,80,100],[251,135,97],[254,194,135],[252,253,191]];
 const LUT=Array.from({length:256},(_,i)=>{const p=i/255*8,k=Math.min(7,p|0);return MAGMA[k].map((c,j)=>c+(MAGMA[k+1][j]-c)*(p-k))});
-const n=1024,win=Float64Array.from({length:n},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/n)),cs=Float64Array.from({length:n/2},(_,k)=>Math.cos(2*Math.PI*k/n)),sn=Float64Array.from({length:n/2},(_,k)=>-Math.sin(2*Math.PI*k/n));
-const rev=Uint16Array.from({length:n},(_,i)=>{let r=0;for(let b=0;b<10;b++)r|=(i>>b&1)<<(9-b);return r});
-function draw(canvas,x,cols){
-  const rows=canvas.height,S=new Float32Array(cols*rows),re=new Float64Array(n),im=new Float64Array(n);let max=-200;
-  for(let c=0;c<cols;c++){
-    const from=Math.round(c*(x.length-1)/(cols-1))-n/2;
-    for(let i=0;i<n;i++){const j=rev[i],p=from+i;re[j]=p>=0&&p<x.length?x[p]*win[i]:0;im[j]=0}
-    for(let len=2;len<=n;len*=2){const h=len/2,st=n/len;for(let i=0;i<n;i+=len)for(let k=0;k<h;k++){const p=i+k,q=p+h,a=re[q]*cs[k*st]-im[q]*sn[k*st],b=re[q]*sn[k*st]+im[q]*cs[k*st];re[q]=re[p]-a;im[q]=im[p]-b;re[p]+=a;im[p]+=b}}
-    for(let r=0;r<rows;r++){const lo=Math.floor((rows-1-r)*480/rows),hi=Math.max(lo+1,Math.floor((rows-r)*480/rows));let m=0;for(let k=lo;k<hi;k++)m=Math.max(m,re[k]*re[k]+im[k]*im[k]);const v=10*Math.log10(m+1e-9);S[r*cols+c]=v;if(v>max)max=v}
-  }
-  canvas.width=cols;const g=canvas.getContext('2d'),I=g.createImageData(cols,rows);
-  S.forEach((v,i)=>{const c=LUT[clamp(Math.round((v-max+60)/60*255),0,255)];I.data.set([c[0],c[1],c[2],255],i*4)});
-  g.putImageData(I,0,0);
+function draw(canvas,{picture,cols,rows}){
+  canvas.width=cols;canvas.height=rows;const g=canvas.getContext('2d'),I=g.createImageData(cols,rows);
+  picture.forEach((v,i)=>{const c=LUT[v];I.data.set([c[0],c[1],c[2],255],i*4)});g.putImageData(I,0,0);
 }
+// Songs are made one at a time, in a worker if the page may start one.
+let worker=null,jobs=new Map(),last=0;
+const make=(z,cols,rows)=>new Promise(done=>{const job={id:++last,z:Array.from(z),cols,rows};jobs.set(job.id,[job,done]);start(job)});
+const start=job=>{if(worker)worker.postMessage(job);else setTimeout(()=>{const j=jobs.get(job.id);jobs.delete(job.id);j?.[1](render(job))})};
+try{worker=new Worker('render.js');worker.onmessage=e=>{const j=jobs.get(e.data.id);jobs.delete(e.data.id);j?.[1](e.data)};worker.onerror=()=>{worker=null;for(const [job] of jobs.values())start(job)}}catch{worker=null}
 
 // ---- sound
 const setPlaying=on=>{$('play').textContent=on?'Stop':'Play';$('head').style.display=on?'block':'none'};
 const run=()=>{if(audio.paused)return;$('head').style.transform=`translateX(${audio.currentTime/3*($('pic').clientWidth-2)}px)`;requestAnimationFrame(run)};
-const sound=()=>{audio.src=Synth.wav(wave);audio.loop=$('repeat').checked;audio.play().then(()=>{setPlaying(true);run()}).catch(()=>setPlaying(false))};
+const sound=async()=>{audio.pause();setPlaying(false);await making;audio.src=Synth.wav(wave);audio.loop=$('repeat').checked;audio.play().then(()=>{setPlaying(true);run()}).catch(()=>setPlaying(false))};
 audio.addEventListener('ended',()=>setPlaying(false));
 $('play').onclick=()=>{if(audio.paused)sound();else{audio.pause();setPlaying(false)}};
 $('repeat').onchange=()=>{audio.loop=$('repeat').checked};
@@ -166,8 +162,14 @@ $('knobs').innerHTML='<h3>Song</h3>'+KNOBS.map((k,i)=>k?`<div class="row"><div><
 const knobInputs=[...document.querySelectorAll('[data-knob]')];
 
 // ---- showing a song
+// The newest settings are made next; settings that were passed over never are.
+let making=null,dirty=false;
+function remake(){
+  dirty=true;
+  return making??=(async()=>{while(dirty){dirty=false;const m=await make(z,375,240);wave=m.wave;draw($('pic'),m)}making=null})();
+}
 function show(hold){ // hold: the slider that is being moved, which stays where it is
-  wave=synth.play(z);draw($('pic'),wave,375);
+  remake();
   axisInputs.forEach((e,k)=>{if(hold?.dataset.axis===undefined)e.value=at[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);e.nextElementSibling.style.left=`calc(8px + ${p} * (100% - 16px))`});
   knobInputs.forEach(e=>{const k=KNOBS[e.dataset.knob];if(e!==hold)e.value=k.get(z);e.previousElementSibling.lastElementChild.textContent=k.out(z)});
   $('legend').textContent='Where BirdNET+ V3.0 places this sound'+(measured?'':' (estimate)');$('place').classList.toggle('guess',!measured);
@@ -179,20 +181,19 @@ const unblend=()=>{base=null;$('with').value='';$('blendrow').hidden=true};
 $('back').onclick=()=>{if(!past.length)return;[z,at,measured,want]=past.pop();$('back').ariaDisabled=String(!past.length);unblend();show();sound();vary()};
 function put(song){z=song.z.slice();at=song.p.slice();measured=song.measured!==false}
 
-// One picture at a time while a slider moves; the sound plays when it is let go.
-let waiting=null,grabbed=null,held=null;
-const later=f=>{if(waiting){waiting=f;return}waiting=f;requestAnimationFrame(()=>{const g=waiting;waiting=null;g()})};
+// The sound plays when a slider is let go.
+let grabbed=null,held=null;
 document.addEventListener('input',e=>{
   const t=e.target;if(t.type!=='range')return;
   if(grabbed!==t){remember();grabbed=t;held=z.slice();round++;if(t.id!=='blend')unblend()}
-  later(()=>{
+  {
     if(t.dataset.axis!==undefined){want[+t.dataset.axis]=+t.value;const i=nearest(+t.dataset.axis);if(i<0)return;z=Array.from(bankZ.subarray(i*SIZE,(i+1)*SIZE),v=>v*STEP);at=Array.from(bankP.subarray(i*6,i*6+6),v=>v*DATA.stepP);measured=true}
     else if(t.id==='blend'){const b=SONGS[+$('with').value],f=t.value/100;z=base.z.map((v,k)=>v*(1-f)+b.z[k]*f);measured=f===0&&base.measured||f===1;at=f===0?base.p.slice():f===1?b.p.slice():guess(z);blendText()}
     else{const k=KNOBS[t.dataset.knob];z=held.slice();k.set(z,+t.value,k.get(held));if(k.keep)$('keep').checked=true;at=guess(z);measured=false}
     show(t);
-  });
+  }
 });
-document.addEventListener('change',e=>{if(e.target.type==='range'){const t=e.target;grabbed=null;requestAnimationFrame(()=>requestAnimationFrame(()=>{sound();vary()}))}});
+document.addEventListener('change',e=>{if(e.target.type==='range'){const t=e.target;grabbed=null;sound();vary()}});
 
 // ---- starting points
 const SONGS=DATA.songs,list=SONGS.map((s,i)=>[s,i]);
@@ -210,14 +211,13 @@ function vary(){
     const y=z.map((v,k)=>k<72&&!u.includes(k/NOTE|0)&&far<1?v:Math.random()<.6&&(k<76||far>.5)?clamp(v+normal()*far,-4.5,4.5):v);
     return {z:y,p:guess(y),measured:false}})];
   $('tiles').innerHTML=options.map((_,i)=>`<button aria-pressed="${i===0}" data-tile="${i}"><canvas width="160" height="80"></canvas>${i?'Variation '+i:'Original'}</button>`).join('');
-  const next=i=>{if(me!==round||i>7)return;options[i].x=synth.play(options[i].z);draw($('tiles').children[i].firstChild,options[i].x,160);setTimeout(next,0,i+1)};
-  setTimeout(next,0,0);
+  (async()=>{await making;for(let i=0;i<8;i++){const m=await make(options[i].z,160,80);if(me!==round)return;draw($('tiles').children[i].firstChild,m)}})();
 }
 $('more').onclick=vary;$('far').onchange=vary;
 $('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile;remember();put(options[i]);unblend();for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();sound()};
 $('home').href=DATA.home||'index.html';
 $('start').value=DATA.first;put(SONGS[DATA.first]);want=at.slice();show();vary();
-window.explorer={get state(){return {z,at,measured,want}},guess,synth,SONGS,nearest};
+window.explorer={get state(){return {z,at,measured,want}},guess,make,SONGS,nearest};
 }
 </script>
 </body>

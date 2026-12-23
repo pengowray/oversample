@@ -17,8 +17,9 @@
     for (let i = 0; i < x.length; i++) x[i] /= s;
     return x;
   }
+  const turns = {}; // cosines and sines for each length, made once
   function fft(re, im, back) {
-    const n = re.length;
+    const n = re.length, sign = back ? -1 : 1;
     for (let i = 1, j = 0; i < n; i++) {
       let b = n >> 1;
       for (; j & b; b >>= 1) j ^= b;
@@ -26,10 +27,10 @@
       if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
     }
     for (let len = 2; len <= n; len <<= 1) {
-      const h = len >> 1, a = (back ? 2 : -2) * Math.PI / len, c = new Float64Array(h), s = new Float64Array(h);
-      for (let k = 0; k < h; k++) { c[k] = Math.cos(a * k); s[k] = Math.sin(a * k); }
+      const h = len >> 1, a = -2 * Math.PI / len;
+      const [c, s] = turns[len] ??= [Float64Array.from({ length: h }, (_, k) => Math.cos(a * k)), Float64Array.from({ length: h }, (_, k) => Math.sin(a * k))];
       for (let i = 0; i < n; i += len) for (let k = 0; k < h; k++) {
-        const p = i + k, q = p + h, x = re[q] * c[k] - im[q] * s[k], y = re[q] * s[k] + im[q] * c[k];
+        const p = i + k, q = p + h, w = sign * s[k], x = re[q] * c[k] - im[q] * w, y = re[q] * w + im[q] * c[k];
         re[q] = re[p] - x; im[q] = im[p] - y; re[p] += x; im[p] += y;
       }
     }
@@ -78,11 +79,14 @@
           const f = Math.min(14000, Math.max(80, base * Math.pow(2, octaves))), lf = Math.log2(f);
           phase += f / RATE;
           phase -= Math.floor(phase);
-          let s = 0, power = 0;
+          // sin((h + 1) p) = 2 cos(p) sin(h p) - sin((h - 1) p)
+          const turn = 2 * Math.cos(2 * Math.PI * phase);
+          let s = 0, power = 0, now = Math.sin(2 * Math.PI * phase), before = 0;
           for (let h = 1; h <= OVERTONES && h * f < 14500; h++) {
-            const d = lf + lift[h - 1], a = fall[h - 1] * Math.exp(-force * d * d);
-            s += a * Math.sin(2 * Math.PI * h * phase);
+            const d = lf + lift[h - 1], a = fall[h - 1] * Math.exp(-force * d * d), next = turn * now - before;
+            s += a * now;
             power += a * a;
+            before = now; now = next;
           }
           s /= Math.max(1e-4, Math.sqrt(power));
           s *= 1 - b + 1.4 * b * breath[i];
@@ -144,4 +148,4 @@
     return out;
   }
   root.Synth = Object.assign(Synth, { wav, unpack, notes, sig, SIZE, NOTE, KINDS, RATE, WIN });
-})(typeof module === 'object' ? module.exports : window);
+})(typeof module === 'object' ? module.exports : globalThis);
