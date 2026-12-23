@@ -3,7 +3,7 @@
 Status: draft, written 2026-12-08, updated 2026-12-23 for the features up to
 v0.5.572. Three parts are built: `.batm` and `.batproj` files keep keys the app
 does not know (v0.5.494), the `generated` list (section 2.1, v0.5.509), and the
-first version of `scenes`, with `open_with` (section 10, v0.5.576). No code
+first version of `scenes`, with `open_with` (section 10, v0.5.578). No code
 reads or writes `settings`, or a scene's `shots` and `actions`, yet. The owner
 read the draft on 2026-12-08: the direction is right, the rules are good
 guidelines for now, and a lot is still to design (section 14).
@@ -39,8 +39,8 @@ source: {...}               # as now. The site the recording came from.
 noise_profile: {...}        # as now
 settings: {...}             # P. This recording's own show/hear settings. Optional.
 generated: [...]            # D, built in v0.5.509. One record per kept set of generated annotations (2.1).
-scenes: [...]               # Each scene: show, hear, range (built in v0.5.576); shots, actions (P).
-open_with: <scene id>       # D, built in v0.5.576. The scene a shared file opens on. Optional.
+scenes: [...]               # Each scene: show, hear, range (built in v0.5.578); shots, actions (P).
+open_with: <scene id>       # D, built in v0.5.578. The scene a shared file opens on. Optional.
 ```
 
 `settings`, `generated`, `scenes` and `open_with` are all optional. A file
@@ -613,7 +613,7 @@ reported, and its export does not start.
   something that needs a model that is not on the device, the app shows a
   download button in its place. The Latent space box has such a button
   (BirdNET, 67 MB), but when the model is on the device, turning the box on
-  starts it. In v0.5.576 a scene shows that box only when the user has it on
+  starts it. In v0.5.578 a scene shows that box only when the user has it on
   already. The Source layers switch does not: turning it on starts a
   55 MB download, so applying a scene must not use that switch.
 - Actions never run by themselves. The first time an action from a file runs,
@@ -653,7 +653,7 @@ reported, and its export does not start.
 - **N** A new extension for project files. `.oversample` is taken (the
   per-folder settings file). Old `.batproj` files would always still open.
 
-## 10. The first version (built, v0.5.576)
+## 10. The first version (built, v0.5.578)
 
 **D** (2026-12-23) Save, open, change, rename, delete and close a scene, with
 the scene bar (5.7). That is case 3. It has `scenes` with `show`, `hear` and
@@ -981,7 +981,7 @@ In the order each one blocks the next.
      (`src/setting_table/file_fields.rs`).
    - Still to do: decide which other lists of the app the table replaces
      (the file-switch Effect, the Reset buttons).
-2. **Applying and leaving a scene on screen** (5.7): built in v0.5.576. It
+2. **Applying and leaving a scene on screen** (5.7): built in v0.5.578. It
    writes the app's state through the settings table and puts the user's own
    settings back on closing.
 3. **Play scene** in the scene bar. The rest of the Scenes menu (save, open,
