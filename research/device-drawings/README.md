@@ -36,7 +36,9 @@ shape. It is in `../batchi-extras/device-drawings`.
    With no `ids`, every device is drawn. In a worktree without `node_modules`,
    set `OVERSAMPLE_MODULES` to the main checkout.
 5. Compare sizes. Parts such as microphones, plugs and knobs that the maker's
-   size leaves out make a drawing larger than its stated size:
+   size leaves out make a drawing larger than its stated size. For a microphone
+   or plug, add the device to `SIZE_IS_CASE` in `device_drawings.rs`, and the
+   caption reads "Case 80 × 170 × 35 mm":
 
    ```sh
    node research/device-drawings/shot.mjs --sizes
