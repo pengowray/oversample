@@ -5,8 +5,10 @@ of page/explore.html.
                             towards places where real sounds are; writes bank.npz
   python bank.py measure    picks the songs for the page and measures each over
                             six windows
+  python bank.py reach      how far those songs go on the axes, against real sounds
   python bank.py near       changed versions of the songs the page starts from
                             (build_explore.py songs), as the page changes them
+  python bank.py apart      how good that guess is for songs unlike the training
   python bank.py learn      a small network that guesses a song's place from its
                             settings, for songs changed by hand on the page
 """
@@ -94,13 +96,21 @@ def measure():
     W = torch.cat([m(c, PAGE_WINDOWS) for c in z.split(16)])
     np.savez(f"{OUT}/bank-page.npz", z=z.cpu().numpy(), p=W.mean(1).cpu().numpy(), take=take, spread=W.std(1).cpu().numpy())
     print("one song's readings differ by", W.std(1).mean(0).cpu().numpy().round(2), "between windows, songs by", W.mean(1).std(0).cpu().numpy().round(2))
-    q = lambda v: np.quantile(v.cpu().numpy(), [0.02, 0.98], 0).round(1).tolist()
-    print("songs reach", q(W.mean(1)), "real sounds", q(m.real))
+    reach(m)
+
+
+def reach(m=None):
+    """How far the page's songs go on the axes, against real sounds read over the
+    same length of time (second.py real)."""
+    m, d = m or Meter(), np.load(f"{OUT}/real-windows.npz")
+    R = m.axes(torch.tensor(d["reading"], device=DEV)).cpu().numpy()[:, :6]
+    a, b = (np.quantile(v, [0.02, 0.98], 0) for v in (np.load(f"{OUT}/bank-page.npz")["p"][:, :6], R))
+    print("songs reach", a.round(1).tolist(), "real sounds", b.round(1).tolist(), "share of the range", ((a[1] - a[0]) / (b[1] - b[0])).round(2))
 
 
 def near():
-    """A third each: like the page's variations, one or two settings changed as
-    by its synthesizer sliders, and blends of two songs. The last NEAR_TEST are
+    """A third each: like the page's variations, each setting changed with a chance
+    of 1.5 in 80 (a fifth stay as they are), and blends of two songs. The last NEAR_TEST are
     kept out of the training."""
     from build_explore import start_settings
 
@@ -137,7 +147,25 @@ def features(z):
     return torch.cat([(torch.cat([curves, rest, times, torch.ones_like(times)], 2) * used).flatten(1), song, song[:, 7:] * (voices > 1), voices / 4, song[:, 4:5] ** 2, song[:, 4:5] ** 2 * song[:, 5:6], used.sum(1) / 3, (times * used).sum(1) / 3], 1)
 
 
-def learn():
+def fit(F, P, on):
+    """The network, trained on the songs that `on` marks."""
+    mean, sd = F[on].mean(0), F[on].std(0).clamp(min=1e-3)
+    X, Y = ((F - mean) / sd)[on], P[on]
+    S = torch.nn.SiLU
+    net = torch.nn.Sequential(torch.nn.Linear(F.shape[1], 192), S(), torch.nn.Linear(192, 192), S(), torch.nn.Linear(192, 12)).to(DEV)
+    steps = 6000
+    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=0.05)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, steps)
+    for _ in range(steps):
+        i = torch.randint(len(X), (512,), device=DEV)
+        loss = torch.nn.functional.smooth_l1_loss(net(X[i] + 0.03 * torch.randn_like(X[i])), Y[i])
+        opt.zero_grad(), loss.backward(), opt.step(), plan.step()
+    return mean, sd, net
+
+
+def learn(apart=False):
+    """apart: only prints how good the guess is for songs without a relative in the
+    training (`grow` and `near` make songs from other songs)."""
     t = time.time()
     d, q = np.load(f"{OUT}/bank.npz"), np.load(f"{OUT}/bank-page.npz")
     torch.manual_seed(0)
@@ -148,23 +176,22 @@ def learn():
     left[-NEAR_TEST:] = True
     Z, P = (torch.tensor(np.concatenate([d[k], c[k]]), device=DEV) for k in "zp")
     P[torch.tensor(q["take"], device=DEV)] = torch.tensor(q["p"], device=DEV)
-    F, on = features(Z), torch.tensor(~left, device=DEV)
-    mean, sd = F[on].mean(0), F[on].std(0).clamp(min=1e-3)
-    X, Y, XT = ((F - mean) / sd)[on], P[on], ((F - mean) / sd)[~on]
-    YT = P[~on]
-    S = torch.nn.SiLU
-    net = torch.nn.Sequential(torch.nn.Linear(F.shape[1], 192), S(), torch.nn.Linear(192, 192), S(), torch.nn.Linear(192, 12)).to(DEV)
-    steps = 6000
-    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=0.05)
-    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, steps)
-    for _ in range(steps):
-        i = torch.randint(len(X), (512,), device=DEV)
-        loss = torch.nn.functional.smooth_l1_loss(net(X[i] + 0.03 * torch.randn_like(X[i])), Y[i])
-        opt.zero_grad(), loss.backward(), opt.step(), plan.step()
+    on = torch.tensor(~left, device=DEV)
+    test = Z[torch.tensor(q["take"][:1500], device=DEV)]
+    alike = torch.cat([(z[:, None] == test[None]).sum(2).max(1).values for z in Z.split(256)])  # settings shared with a test song
+    near_test = torch.cat([(z[:, None] == Z[on][None, :, :]).sum(2).max(1).values for z in test.split(8)])
+    print(f"of the 1500 test songs, {(near_test >= SIZE / 2).float().mean().item():.0%} share half or more of their settings with a song in the training")
+    if apart:
+        on &= alike < 8
+        print(f"trained on the {int(on.sum())} songs that share fewer than 8 settings with each test song")
+    F = features(Z)
+    mean, sd, net = fit(F, P, on)
+    rest = torch.tensor(left, device=DEV)
+    XT, YT = ((F - mean) / sd)[rest], P[rest]
     with torch.no_grad():
         G = net(XT)
     e, all_e = (G - YT)[-NEAR_TEST:, :6].norm(dim=1), (YT - YT[-NEAR_TEST:].mean(0))[-NEAR_TEST:, :6].norm(dim=1)
-    for k, what in enumerate(("variations", "one setting changed", "blends")):
+    for k, what in enumerate(("variations", "few or no settings changed", "blends")):
         some = torch.arange(NEAR - NEAR_TEST, NEAR, device=DEV) % 3 == k
         print(f"near the page's songs, {what}: median error in the first six axes {e[some].median():.2f}, against {all_e[some].median():.2f} for always guessing the mean")
     G, YT = G[:-NEAR_TEST], YT[:-NEAR_TEST]
@@ -172,13 +199,15 @@ def learn():
     noise = (q["spread"][:1500] ** 2).mean(0) / PAGE_WINDOWS / YT.var(0).cpu().numpy()
     print("songs not seen in training: share of the variation it explains, axes 1 to 12", r.cpu().numpy().round(2))
     print("at most possible, because of the noise in one measurement", (1 - noise).round(2))
-    print("median error in the first six axes together", (G - YT)[:, :6].norm(dim=1).median().item(), "against", (YT - YT.mean(0))[:, :6].norm(dim=1).median().item(), "for always guessing the mean;", round(time.time() - t), "s")
+    print("median distance on the first six axes together", (G - YT)[:, :6].norm(dim=1).median().item(), "against", (YT - YT.mean(0))[:, :6].norm(dim=1).median().item(), "for always guessing the mean;", round(time.time() - t), "s")
+    if apart:
+        return
     np.savez(f"{OUT}/guess.npz", mean=mean.cpu().numpy(), sd=sd.cpu().numpy(), r2=r.cpu().numpy(), **{f"{n}{k}": getattr(net[k * 2], n).detach().cpu().numpy() for k in range(3) for n in ("weight", "bias")})
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "learn":
-        learn()
+    if sys.argv[1] in ("learn", "apart"):
+        learn(sys.argv[1] == "apart")
     else:
         with torch.no_grad():
-            {"grow": grow, "measure": measure, "near": near}[sys.argv[1]]()
+            {"grow": grow, "measure": measure, "reach": reach, "near": near}[sys.argv[1]]()

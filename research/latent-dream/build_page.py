@@ -1,6 +1,7 @@
 """Writes the sounds, pictures and numbers of the listening page.
 
-  python build_page.py      (after species.py, spots.py, real.py, compare.py)
+  python build_page.py [address of the slider page]
+                            (after species.py, spots.py, real.py, compare.py)
 
 page/index.html is written by hand. The rest comes from here and is not in git:
 data.js, noise.js, the sounds as MP3 in base64 (sounds-1.js, sounds-2.js) and
@@ -13,12 +14,13 @@ import glob
 import json
 import os
 import subprocess
+import sys
 
 import matplotlib
 import numpy as np
 import torch
 from compare import APP, faint_noise, level, windows
-from dream import DEV, HERE, OUT, RATE, Ears, labels, reading, spec
+from dream import DEV, HERE, OUT, RATE, Ears, labels, once, reading, spec
 from build_explore import write_noise
 from judge import Perch, ort
 from PIL import Image
@@ -61,6 +63,7 @@ def load(pattern):
     out = {}
     for p in sorted(glob.glob(f"{OUT}/{pattern}")):
         d = np.load(p)
+        once([*out, *d["names"]], p)
         for k, n in enumerate(d["names"]):
             out[str(n)] = {f: d[f][k] for f in d.files if len(d[f]) == len(d["names"])}
     return out
@@ -139,7 +142,7 @@ def main():
     for n, v in real.items():
         places.setdefault(n, dict(name=n, cells={}))["real"] = v
     with open(f"{PAGE}/data.js", "w") as f:
-        f.write("const DATA=" + json.dumps(dict(ids=ids, columns=COLUMNS, making=making, species=species, sparse=sparse, first=first, places=list(places.values()), settings=settings), ensure_ascii=False, indent=0) + ";\n")
+        f.write("const DATA=" + json.dumps(dict(ids=ids, columns=COLUMNS, making=making, species=species, sparse=sparse, first=first, places=list(places.values()), settings=settings, explore=sys.argv[1] if len(sys.argv) > 1 else "explore.html"), ensure_ascii=False, indent=0) + ";\n")
     for k in range(2):
         with open(f"{PAGE}/sounds-{k + 1}.js", "w") as f:
             f.write("Object.assign(window.SOUNDS??={}," + json.dumps(dict(list(sounds.items())[k::2]), indent=0) + ");\n")

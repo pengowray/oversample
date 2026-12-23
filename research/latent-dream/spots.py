@@ -9,7 +9,6 @@ moments, because a reading of a moment has no more than that either: its length
 is taken out by lib.prep.
 """
 
-import json
 import sys
 import time
 
@@ -102,7 +101,6 @@ def main():
         got = torch.stack([closeness(net(torch.roll(x, -k, 1).repeat(1, 2)[:, :WIN] * 0.05)[1], torch.arange(len(P), device=DEV)) for k in range(0, x.shape[1], 32000)]).mean(0).cpu().numpy()
     every, v, lab, _, _ = places()
     vn, every = norm(v), dict(every)
-    json.dump({n: round(float(np.median(vn[lab == j] @ every[n])), 2) for j, n in enumerate(REGIONS)}, open(f"{OUT}/spots_real.json", "w"))
     for k, n in enumerate(P):
         real = f"; real moments there {np.median(vn[lab == REGIONS.index(n)] @ every[n]):.2f}" if n in REGIONS else ""
         print(f"{method} {n}: cosine {got[k]:.2f}{real}")

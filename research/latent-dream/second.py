@@ -4,12 +4,16 @@ the mean of V2.4's embedding is taken for each region. Regions are V3.0's: V2.4
 has never been asked for its own.
 
   python second.py                       writes OUT/second.npz
+  python second.py real                  closeness of the same moments in V3.0, read
+                                         as songs are; writes OUT/spots_real.json
+                                         and OUT/real-windows.npz
   python second.py judge FILES > places.txt   which region each model hears in the
                                          sounds of spots_*.npz
 
 The same for Perch 2.0, which is never in a search and only judges the results.
 """
 
+import json
 import os
 import sys
 import time
@@ -17,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
-from dream import DEV, OUT, V2, WIN, unit
+from dream import DEV, OUT, V2, WIN, once, unit
 from judge import Perch
 from onnx_torch import Net
 from spots import REGIONS, load, norm
@@ -40,21 +44,19 @@ class Second:
         return e.reshape(len(x), -1), s
 
 
-def main():
-    t0 = time.time()
+def moments():
+    """Real 3 s windows around moments of dense.npz: samples, numbers in dense.npz."""
     from dense import LEN, excerpts
 
     d = np.load(f"{lib.CACHE}/dense.npz")
-    v, A, C, _, rec = load()
-    lab = (((v @ A.T)[:, None] - C[None]) ** 2).sum(2).argmin(1)
     at = {}
     for i, (r, t) in enumerate(zip(d["rec"], d["t"])):
         at.setdefault(str(r), []).append((float(t), i))
     todo = [e for e in excerpts() if e[0] in at]
-    rng, net = np.random.default_rng(0), Second()
 
     def cut(e):
-        name, _, start, read = e
+        n, (name, _, start, read) = e
+        rng = np.random.default_rng([0, n])  # one for each excerpt: the threads end in any order
         inside = [(t, i) for t, i in at[name] if start + 1.5 <= t <= start + LEN - 1.5]
         if not inside:
             return []
@@ -69,10 +71,35 @@ def main():
 
     X, I = [], []
     with ThreadPoolExecutor(3) as ex:
-        for got in ex.map(cut, todo):
+        for got in ex.map(cut, enumerate(todo)):
             for x, i in got:
                 X.append(x), I.append(i)
-    I = np.array(I)
+    return X, np.array(I)
+
+
+def regions():
+    """The region of each moment of dense.npz."""
+    v, A, C, _, _ = load()
+    return (((v @ A.T)[:, None] - C[None]) ** 2).sum(2).argmin(1)
+
+
+def real():
+    from dream import Ears, reading
+
+    (X, I), lab = moments(), regions()
+    net, (_, _, _, mean, _) = Ears(), load()
+    with torch.no_grad():
+        R = np.concatenate([reading(net(unit(torch.tensor(np.stack(X[k : k + 40]), device=DEV)) * 0.05)[1]).cpu().numpy() for k in range(0, len(X), 40)])
+    c = (norm(R - mean) * spots_targets()[lab[I]]).sum(1)
+    out = {n: round(float(np.median(c[lab[I] == j])), 2) for j, n in enumerate(REGIONS)}
+    print(len(X), "moments; median closeness to their region, read over 1.7 s as a song is:", out)
+    json.dump(out, open(f"{OUT}/spots_real.json", "w"))
+    np.savez(f"{OUT}/real-windows.npz", reading=R, moment=I)
+
+
+def main():
+    t0, rng, net = time.time(), np.random.default_rng(0), Second()
+    (X, I), lab, rec = moments(), regions(), load()[4]
     E = []
     with torch.no_grad():
         for k in range(0, len(X), 40):
@@ -116,7 +143,9 @@ def judge(paths):
     groups = {}
     for p in paths:
         d = np.load(p)
-        groups.setdefault(os.path.basename(p).rsplit("_", 1)[0] + (" (round 2)" if "round2" in p else ""), []).extend(zip(d["names"], d["x"]))
+        g = groups.setdefault(os.path.basename(p).rsplit("_", 1)[0] + (" (round 2)" if "round2" in p else ""), [])
+        g += zip(d["names"], d["x"])
+        once([n for n, _ in g], p)
     for g, sounds in groups.items():
         print(f"\n{g:26} {'V3.0 hears':14} {'V2.4 hears':14} {'Perch hears':14} closeness V3.0  V2.4  Perch")
         right, n = np.zeros(3, int), 0
@@ -139,10 +168,9 @@ def judge(paths):
 
 def spots_targets():
     """The middles of the ten regions in V3.0's own space."""
-    v, A, C, _, _ = load()
-    lab = (((v @ A.T)[:, None] - C[None]) ** 2).sum(2).argmin(1)
+    v, lab = load()[0], regions()
     return norm(np.stack([v[lab == j].mean(0) for j in range(10)]))
 
 
 if __name__ == "__main__":
-    judge(sys.argv[2:]) if sys.argv[1:2] == ["judge"] else main()
+    judge(sys.argv[2:]) if sys.argv[1:2] == ["judge"] else real() if sys.argv[1:2] == ["real"] else main()

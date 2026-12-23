@@ -29,6 +29,13 @@ torch.backends.cuda.cufft_plan_cache[0].max_size = 64
 PLACE = torch.tensor(lib.place(), device=DEV)
 
 
+def once(names, file):
+    """Results of one method are in several files. A run with another split leaves
+    the old ones there, and then a name comes twice."""
+    twice = {str(n) for n in names if list(map(str, names)).count(str(n)) > 1}
+    assert not twice, f"{sorted(twice)} are also in an earlier file than {file}: delete the one that is out of date"
+
+
 def labels():
     with open(LABELS, encoding="utf-8-sig") as f:
         return list(csv.DictReader(f, delimiter=";" if ";" in open(LABELS, encoding="utf-8-sig").readline() else ","))
