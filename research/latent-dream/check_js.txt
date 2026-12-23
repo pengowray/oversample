@@ -1,0 +1,4 @@
+60 songs, 291 ms each in node
+spectrograms, correlation: median 0.9922, lowest 0.9684
+V3.0: median change of the 20 highest scores (logits): 0.26 from Python to JS, 0.23 from other noise alone
+V2.4: median change of the 20 highest scores (logits): 0.51 from Python to JS, 0.30 from other noise alone

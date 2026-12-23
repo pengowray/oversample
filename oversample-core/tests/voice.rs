@@ -7,7 +7,7 @@
 
 use oversample_core::dsp::voice::{
     analyze_voice, analyze_voice_range, summarize_voice, voice_frame_count, voice_reference_level,
-    voice_reference_level_range, VoiceParams, VoiceSummary,
+    voice_reference_level_range, voice_rhythm, VoiceParams, VoiceSummary,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -928,6 +928,34 @@ fn voice_syllable_trains_are_counted_at_other_ceilings() {
             assert_eq!((s.syllables, s.pauses), (15, 2), "{factor} {depth}");
         }
     }
+}
+
+/// Syllables and pauses are marked as unreliable when the background is close
+/// to the voice, and only then.
+#[test]
+fn voice_noisy_background_is_reported() {
+    let clean = syllable_train(16_000, 120.0, 3, 5, (0.20, 0.10, 60.0, 0.6));
+    let rhythm = |x: &[f32]| voice_rhythm(&analyze_voice(x, 16_000, &VoiceParams::default()));
+    assert_eq!(rhythm(&clean).too_noisy_db(), None);
+    for (snr, noisy) in [(40.0, false), (30.0, false), (12.0, true), (6.0, true)] {
+        let r = rhythm(&with_noise(&clean, snr, 31));
+        let db = r.over_background_db.expect("has pauses");
+        // The voice's loud frames are a little over its mean level, and the
+        // noise above the analysed band is not counted.
+        assert!(db > snr && db < snr + 12.0, "{snr}: {db}");
+        assert_eq!(r.too_noisy_db().is_some(), noisy, "{snr}: {db}");
+    }
+    // Noise that falls silent now and then is as bad as steady noise.
+    let steady = with_noise(&clean, 12.0, 31);
+    let on_and_off: Vec<f32> = (0..clean.len())
+        .map(|i| if i % 4_000 < 600 { clean[i] } else { steady[i] })
+        .collect();
+    assert!(rhythm(&on_and_off).too_noisy_db().is_some());
+    // Under a second there may be no quiet moment to measure.
+    assert_eq!(rhythm(&steady[..14_400]).over_background_db, None);
+    // A vowel from start to end has no background to compare with.
+    let vowel = vowel(16_000, 2.0, |_| 120.0, &vowel_formants("a"), 0.0);
+    assert_eq!(rhythm(&vowel).over_background_db, None);
 }
 
 #[test]

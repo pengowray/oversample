@@ -1,4 +1,6 @@
-# build_page.py makes these.
+# build_page.py and build_explore.py make these.
 data.js
 sounds-*.js
 pics.webp
+explore-data.js
+noise.js
