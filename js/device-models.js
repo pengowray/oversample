@@ -111,9 +111,13 @@
   }
 
   // A flying bat, `half` mm from its middle to a wing tip.
-  const bat = (half, x, y) => sheet(mirrored([[0, 0.3], [0.05, 0.31], [0.1, 0.44], [0.15, 0.27], [0.28, 0.24], [0.52, 0.44], [0.6, 0.4], [1, 0.04], [0.84, 0.03], [0.74, -0.2], [0.55, -0.03], [0.42, -0.26], [0.24, -0.1], [0.1, -0.34], [0, -0.3]].map(([a, b]) => [a * half, b * half])).map((p) => [p[0] + x, p[1] + y])).at(0, 0, 0.06);
+  const plain = () => window.oversampleLettering;
+  // A wide shape with drooping ends.
+  const wings = (half, x, y) => sheet(mirrored([[0, 0.2], [0.3, 0.34], [0.62, 0.3], [1, -0.06], [0.6, 0], [0.3, -0.06], [0, -0.26]].map(([a, b]) => [a * half, b * half])).map((p) => [p[0] + x, p[1] + y])).at(0, 0, 0.06);
+  const bat = (half, x, y) => plain() ? wings(half, x, y) : sheet(mirrored([[0, 0.3], [0.05, 0.31], [0.1, 0.44], [0.15, 0.27], [0.28, 0.24], [0.52, 0.44], [0.6, 0.4], [1, 0.04], [0.84, 0.03], [0.74, -0.2], [0.55, -0.03], [0.42, -0.26], [0.24, -0.1], [0.1, -0.34], [0, -0.3]].map(([a, b]) => [a * half, b * half])).map((p) => [p[0] + x, p[1] + y])).at(0, 0, 0.06);
   // Wildlife Acoustics' mark: a dot with waves at both sides.
   function waves(d, x, y, z, r, colour) {
+    if (plain()) return void d.ink(sheet(circle(r * 0.8, x, y, 32), [circle(r * 0.42, x, y, 32)]).at(0, 0, z), colour);
     d.ink(sheet(circle(r * 0.15, x, y)).at(0, 0, z), colour);
     for (const k of [0.45, 0.72, 1]) for (const a of [0, 180]) d.ink(sheet(sector(r * (k - 0.075), r * (k + 0.075), a - 48, a + 48, x, y)).at(0, 0, z), colour);
   }
@@ -373,6 +377,7 @@
 
   // Elekon's mark: a wing of curved stripes.
   function wing(d, x, y, z, s, colour) {
+    if (plain()) { for (let i = 0; i < 3; i++) d.ink(sheet([[-0.3, -0.36], [-0.12, -0.36], [0.28, 0.3], [0.1, 0.3]].map(([a, b]) => [x + (a + (i - 1) * 0.27) * s, y + b * s])).at(0, 0, z), colour); return; }
     for (let i = 0; i < 6; i++) d.ink(sheet(sector(s * (0.34 + i * 0.14), s * (0.42 + i * 0.14), 14 + i * 5, 74 - i * 2, x - s * 0.62, y - s * 0.4)).at(0, 0, z), colour);
   }
   D["batlogger-m"] = { size: [80, 155, 38], view: { yaw: 24, pitch: 14 }, build(d) {
@@ -524,6 +529,7 @@
   // The bat printed on Omenie's boards, reaching out one wing, with its finger bones.
   function boardBat(d, x, y, z, s, colour, bone) {
     const p = (o, dz = 0) => sheet(o.map(([a, b]) => [x + a * s, y + b * s])).at(0, 0, z + dz);
+    if (plain()) { d.ink(p([[0.02, -0.02], [0.2, 0.42], [0.62, 1.28], [0.7, 0.8], [0.74, 0.42], [0.46, 0.06], [0.14, -0.28], [-0.14, -0.28], [-0.46, 0.0], [-1.02, 0.68], [-0.5, 0.36]]), colour); return; }
     const line = (a, b, w = 0.018) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = [(-(b[1] - a[1]) / l) * w, ((b[0] - a[0]) / l) * w]; d.ink(p([[a[0] + n[0], a[1] + n[1]], [a[0] - n[0], a[1] - n[1]], b], 0.03), bone); };
     // Right wing, raised, with scallops between the fingers.
     d.ink(p([[0.06, 0], [0.2, 0.3], [0.34, 0.82], [0.62, 1.3], [0.6, 1.02], [0.72, 0.86], [0.66, 0.66], [0.78, 0.44], [0.6, 0.34], [0.52, 0.1], [0.32, 0.04], [0.16, -0.2]]), colour);
