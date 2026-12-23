@@ -1,5 +1,5 @@
 // Shapes for the drawings of recorders and microphones: outlines, slabs with
-// rounded edges, turned parts, bent tubes, lettering. js/device-models.js puts
+// rounded edges, turned parts, bent tubes, lettering. js/device-models-*.js put
 // them together into devices, and js/device-view.js draws them. How they are
 // made and checked is in research/device-drawings/README.md.
 //

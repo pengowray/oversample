@@ -1,4 +1,4 @@
-// Draws the recorders and microphones of js/device-models.js: solid parts in
+// Draws the recorders and microphones of js/device-models-*.js: solid parts in
 // their own colours, with a line along every edge, on a clear background.
 //
 //   oversampleDevices.has(id)                 whether there is a drawing

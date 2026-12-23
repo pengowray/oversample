@@ -1,0 +1,153 @@
+import { test, expect, type Page } from "@playwright/test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/**
+ * A recording made in the browser stays marked as a recording until it is
+ * downloaded (`LoadedFile::is_recording`). Once it has stopped, the Info and
+ * Voice tabs must measure it as they do an opened file. Chromium's fake mic
+ * plays an AudioMoth chime, over and over.
+ */
+
+const RATE = 48_000;
+const CARRIER_HZ = 18_000;
+
+/** The bytes and their CRC as the chime's data symbols (chime/src/encode.rs). */
+function symbols(payload: number[]): number[] {
+  const codes = [0x00, 0x70, 0x4c, 0x3c, 0x2a, 0x5a, 0x66, 0x16, 0x69, 0x19, 0x25, 0x55, 0x43, 0x33, 0x0f, 0x7f];
+  let crc = 0;
+  const shift = (bit: number) => {
+    const xor = crc & 0x8000;
+    crc = ((crc << 1) & 0xffff) + bit;
+    if (xor) crc ^= 0x1021;
+  };
+  for (const byte of payload) for (let j = 7; j >= 0; j--) shift((byte >> j) & 1);
+  for (let i = 0; i < 16; i++) shift(0);
+  const bits: number[] = [];
+  for (const byte of [...payload, crc & 0xff, crc >> 8]) {
+    for (let j = 6; j >= 0; j--) bits.push((codes[byte & 15] >> j) & 1, (codes[byte >> 4] >> j) & 1);
+  }
+  return bits;
+}
+
+/** 1 s of silence, the phone remote's stop chime without its tune, and 0.5 s
+ * of silence: 48 kHz, 16-bit, mono. */
+function chimeWav(): Buffer {
+  const time = Buffer.alloc(6);
+  time.writeUInt32LE(1_793_000_020, 0);
+  time.writeInt16LE(600, 4);
+  const stop = [0x42, 0x41, 0x54, 0x58, 0x01, 0x02, 0x00, 0x00];
+  const sustains = [
+    ...Array(16).fill(0.0065),
+    ...symbols([...time, ...stop]).map((bit) => (bit ? 0.009 : 0.004)),
+    ...Array(8).fill(0.0065),
+  ];
+  const samples: number[] = Array(RATE).fill(0);
+  let sign = 1;
+  let n = 0;
+  for (const sustain of sustains) {
+    const length = Math.round((sustain + 0.001) * RATE);
+    for (let i = 0; i < length; i++, n++) {
+      const edge = Math.min(1, i / (0.0005 * RATE), (length - i) / (0.0005 * RATE));
+      const envelope = Math.sin((edge * Math.PI) / 2) ** 2;
+      samples.push(0.1 * sign * envelope * Math.cos((2 * Math.PI * CARRIER_HZ * n) / RATE));
+    }
+    sign = -sign;
+  }
+  samples.push(...Array(RATE / 2).fill(0));
+
+  const b = Buffer.alloc(44 + samples.length * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + samples.length * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(RATE, 24);
+  b.writeUInt32LE(RATE * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(samples.length * 2, 40);
+  samples.forEach((s, i) => b.writeInt16LE(Math.round(s * 32767), 44 + i * 2));
+  return b;
+}
+
+// The launch arguments need the path before any test runs.
+const wavPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "unsaved-recording-")), "chime.wav");
+fs.writeFileSync(wavPath, chimeWav());
+test.afterAll(() => fs.rmSync(path.dirname(wavPath), { recursive: true, force: true }));
+
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      `--use-file-for-fake-audio-capture=${wavPath}`,
+    ],
+  },
+});
+
+async function showTab(page: Page, name: string) {
+  const showInfo = page.locator('button[title="Show info panel"]').first();
+  if (await showInfo.count()) await showInfo.click();
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { has: page.getByText(name, { exact: true }) }).click();
+}
+
+async function startsRecording(page: Page) {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("r");
+  // The first recording asks which mic to use, or to confirm it.
+  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+  await expect
+    .poll(
+      async () => {
+        if (await confirm.isVisible()) await confirm.click();
+        return page.evaluate(() => (window as any).__oversample_test().recording);
+      },
+      { timeout: 25_000 },
+    )
+    .toBe(true);
+}
+
+/** Records for `ms`, by default long enough to have a whole chime, and stops. */
+async function stopsRecording(page: Page, ms = 8_000) {
+  await page.waitForTimeout(ms);
+  await page.keyboard.press("r");
+  await page.waitForFunction(() => !(window as any).__oversample_test().recording);
+  // Not downloaded, so it is still marked as unsaved.
+  await expect(page.locator(".file-item .file-unsaved-asterisk")).toHaveCount(1);
+}
+
+test("the Info tab finds a chime in a recording that has just stopped", async ({ page }) => {
+  await startsRecording(page);
+  await showTab(page, "Info");
+  await stopsRecording(page);
+  const info = page.locator(".right-sidebar");
+  await expect(info.getByText("AudioMoth chimes", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(info.getByText(/^Phone remote: stop at 0:0\d$/).first()).toBeVisible();
+});
+
+test("the Voice tab measures a recording that has just stopped", async ({ page }) => {
+  await startsRecording(page);
+  await showTab(page, "Voice (beta)");
+  const live = page.getByText("Voice measures recordings, not live input");
+  await expect(live).toBeVisible();
+  await stopsRecording(page);
+  await expect(live).toHaveCount(0);
+  await expect(page.locator(".voice-panel .voice-caption")).not.toBeEmpty();
+});
+
+// The tab analyses the first 30 s, and reads the levels of the whole file.
+test("the Data analysis tab reads the levels of a whole recording that has just stopped", async ({ page }) => {
+  test.setTimeout(120_000);
+  await startsRecording(page);
+  await stopsRecording(page, 33_000);
+  await showTab(page, "Data analysis");
+  const panel = page.locator(".right-sidebar");
+  await expect(panel.getByText("Whole file", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByText(/so far/)).toHaveCount(0);
+});
