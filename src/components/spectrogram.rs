@@ -51,8 +51,10 @@ struct SpeciesStrip {
     rows: Vec<Vec<spectrogram_renderer::StripSpan>>,
     /// The selected window's start and end.
     selected: Option<(f64, f64)>,
-    /// Windows whose top class is a species, for colouring call boxes.
-    windows: Vec<spectrogram_renderer::SpeciesWindow>,
+    /// Windows whose top class is a species, for colouring call boxes. A call
+    /// outside them is grey. `None` where no species has a colour: the calls
+    /// keep the colour of their kind.
+    windows: Option<Vec<spectrogram_renderer::SpeciesWindow>>,
 }
 
 impl SpeciesStrip {
@@ -65,15 +67,14 @@ impl SpeciesStrip {
 /// One row of the label strip for `method`'s results on `file`, the
 /// species' colour windows (for colouring call boxes) and the selected
 /// window. With `colours` off, every span takes its class's colour (lime or
-/// grey) rather than a species colour. With `low`, windows whose best match
-/// is below the minimum confidence are shown too, in grey. `keep` picks the
-/// top classes shown. Reactive.
+/// grey) rather than a species colour. Windows whose best match is below the
+/// minimum confidence are shown in grey. `keep` picks the top classes shown.
+/// Reactive.
 fn strip_row(
     state: AppState,
     file: u64,
     method: crate::classifier::Method,
     colours: bool,
-    low: bool,
     keep: &dyn Fn(&crate::classifier::ClassifierRun, u16, f64) -> bool,
 ) -> Option<(
     Vec<spectrogram_renderer::StripSpan>,
@@ -100,7 +101,7 @@ fn strip_row(
             let kind = window_kind(run, i, min);
             let is_low = kind == WindowKind::Below;
             let top = if is_low {
-                low_match(run, i, min).filter(|_| low)
+                low_match(run, i, min)
             } else {
                 w.top.first().copied()
             };
@@ -167,8 +168,7 @@ fn strip_row(
 /// colours that the bat call boxes share, then BirdNET+ V3.0's insects,
 /// frogs, mammals and named sounds, in their class's colour. Birds have
 /// boxes of their own, so they are left out of the row while the boxes
-/// apply. Its rows have no matches below the minimum confidence, as its list
-/// has none. Reactive: call inside the draw effect.
+/// apply. Reactive: call inside the draw effect.
 fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Option<SpeciesStrip> {
     use crate::classifier::Method;
     let file = state.current_file_id_tracked()?;
@@ -176,7 +176,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
         let mut rows = Vec::new();
         let mut windows = Vec::new();
         if let Some((spans, w, _)) =
-            strip_row(state, file, Method::Bats, true, false, &|_, _, _| true)
+            strip_row(state, file, Method::Bats, true, &|_, _, _| true)
         {
             if !spans.is_empty() {
                 rows.push(spans);
@@ -192,7 +192,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
                 && !boxed.iter().any(|&(c, s, e)| c == class && s <= t && t < e)
         };
         if let Some((spans, _, _)) =
-            strip_row(state, file, Method::BirdNetV3, false, false, &not_birds)
+            strip_row(state, file, Method::BirdNetV3, false, &not_birds)
         {
             if !spans.is_empty() {
                 rows.push(spans);
@@ -201,15 +201,16 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
         return (!rows.is_empty()).then_some(SpeciesStrip {
             rows,
             selected: None,
-            windows,
+            // Low matches have no colour, and must not turn every call grey.
+            windows: (!windows.is_empty()).then_some(windows),
         });
     }
     let method = method.classifier()?;
-    let (spans, windows, selected) = strip_row(state, file, method, true, true, &|_, _, _| true)?;
+    let (spans, windows, selected) = strip_row(state, file, method, true, &|_, _, _| true)?;
     Some(SpeciesStrip {
         rows: vec![spans],
         selected,
-        windows,
+        windows: Some(windows),
     })
 }
 
@@ -1457,7 +1458,7 @@ pub fn Spectrogram() -> impl IntoView {
                                 &ctx,
                                 calls,
                                 trains,
-                                species_strip.as_ref().map(|s| &s.windows[..]),
+                                species_strip.as_ref().and_then(|s| s.windows.as_deref()),
                                 selected_detection,
                                 hovered_detection,
                                 !detection_overlay,
@@ -1695,11 +1696,10 @@ pub fn Spectrogram() -> impl IntoView {
                                 display_h as f64,
                                 state.status.is_mobile().get_untracked(),
                                 active_focus == Some(crate::state::ActiveFocus::Annotations),
-                                if detection_overlay && species_strip.is_some() {
-                                    spectrogram_renderer::SPECIES_STRIP_H
-                                } else {
-                                    0.0
-                                },
+                                species_strip
+                                    .as_ref()
+                                    .filter(|_| detection_overlay)
+                                    .map_or(0.0, SpeciesStrip::height),
                             );
                         }
                     }

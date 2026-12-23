@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Check 26 sound names</title>
+<meta name="claude:search" content="A listening page for checking the names of 26 kinds of sound found in BirdNET+ V3.0's latent space. Each sound has a name, 6 short clips with spectrograms to play, buttons to say whether the name fits, and a field for a better name. Dark page with purple and orange spectrograms.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=Hanken+Grotesk:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0716);--head:light-dark(#2b0f4a,#1e0b36);--ink:light-dark(#1d1229,#f1eaf7);--soft:light-dark(#5f5270,#b3a5c4);--line:light-dark(#ddd3e8,#33224a);--field:light-dark(#fff,#170d25);--go:light-dark(#b3341f,#fd9a6a);--on:light-dark(#fff,#1d0b10);--hi:#fcfdbf}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Familjen Grotesk",system-ui,sans-serif;line-height:1.08;margin:0}
+.in{max-width:1240px;margin:auto;padding-inline:20px}
+header{background:var(--head);color:#f7f0fc;padding-block:34px 28px}
+h1{font-size:clamp(32px,5vw,48px)}
+header p{max-width:66ch;margin:12px 0 0;color:#dccdec}
+nav{position:sticky;top:0;z-index:2;background:var(--head);color:#f7f0fc}
+nav .in{display:flex;align-items:center;gap:14px;min-height:60px;flex-wrap:wrap;padding-block:8px}
+#count{font-weight:600;font-variant-numeric:tabular-nums}
+#bar{flex:1 1 90px;height:8px;border-radius:4px;background:#4a3269;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:#fd9a6a}
+nav button{background:none;color:#f7f0fc;border-color:#7d62a0}
+#note:empty{display:none}#note{flex-basis:100%;font-size:14px;color:#ffc9ad}
+section{border-top:1px solid var(--line);padding-block:28px;display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:16px 32px}
+section:first-child{border:0}
+h2{font-size:27px}
+button,input{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--ink);padding:8px 14px}
+button{cursor:pointer;font-weight:600}
+.all{background:var(--go);color:var(--on);border-color:transparent;margin-top:14px;min-width:142px}
+.ask{display:flex;gap:8px;margin-top:22px}
+.ask button{flex:1}
+.ask [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+label{display:block;font-size:14px;color:var(--soft);margin-top:12px}
+label input{display:block;width:100%;margin-top:4px;font-size:16px}
+input::placeholder{color:var(--soft);opacity:.8}
+.clips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 14px;align-content:start}
+figure{margin:0}
+.pic{display:block;position:relative;width:100%;aspect-ratio:32/15;min-height:0;padding:0;border:0;border-radius:6px;overflow:hidden;background:#000 url(spectrograms.jpg) 0 0/600% auto no-repeat}
+/* The second that the name is for: the middle one of 4. */
+.pic::before,.pic::after{content:"";position:absolute;inset-block:0;width:37.5%;background:#0007;pointer-events:none}
+.pic::before{left:0;border-right:1.5px solid #fffc}.pic::after{right:0;border-left:1.5px solid #fffc}
+.pic i{position:absolute;inset-block:0;left:0;width:2px;background:var(--hi);z-index:1;display:none}
+.pic.on i{display:block}.pic.on{outline:3px solid var(--go);outline-offset:2px}
+.pic b{position:absolute;left:8px;bottom:8px;z-index:1;width:30px;height:30px;border-radius:50%;background:#000a;display:grid;place-items:center}
+.pic b::before{content:"";border:solid transparent;border-width:7px 0 7px 11px;border-left-color:#fff;margin-left:3px}
+.pic.on b::before{border:0;width:10px;height:10px;background:#fff;margin:0}
+figcaption{font-size:13px;line-height:1.35;color:var(--soft);margin-top:6px}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+footer{border-top:1px solid var(--line);padding-block:24px 60px;color:var(--soft);font-size:14px}footer p{max-width:75ch;margin:0 0 8px}
+@media(max-width:900px){section{grid-template-columns:minmax(0,1fr)}.ask{margin-top:12px}}
+@media(max-width:620px){html{scroll-padding-top:130px}.clips{grid-template-columns:repeat(2,minmax(0,1fr))}h2{font-size:24px}}
+</style></head><body>
+<header><div class="in"><h1>Do these 26 names fit?</h1>
+<p>Oversample's Line drawing box names these sounds under the drawing, for example “Sounds like chirping crickets”. The names came from looking at spectrograms, not from listening. Play a few clips, then say whether the name fits the bright second in the middle.</p></div></header>
+<nav><div class="in"><span id="count">0 of 26 checked</span><span id="bar"><i></i></span><button id="next">Next unchecked</button><button id="copy" hidden>Copy answers</button><span id="note" role="status"></span></div></nav>
+<main class="in" id="list"></main>
+<footer><div class="in"><p>Spectrograms show 4 seconds, 0 to 16 kHz. In each sound, the first 3 clips have it most clearly. The others are random picks from the seconds that the app would give this name.</p><p>The clips are as loud as each other, whatever the recordings' own levels. Recordings from sound-effect libraries are left out, so music and the indoor crowd have 2 clips and machinery 5.</p></div></footer>
+<script src="sounds.js"></script>
+<script>
+{
+const $=(t,p={},...c)=>{const e=document.createElement(t);for(const k in p)k in e?e[k]=p[k]:e.setAttribute(k,p[k]);e.append(...c);return e};
+const id=i=>document.getElementById(i),list=id('list'),player=new Audio(),answers={},parts={};
+let db=null,now=null,frame=0;
+const files={};// Loaded whole: a file that is still loading can't be played from its middle.
+const KEY='sound-names-1',SECS=4,time=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+// A sound's clips are one after another in its file. `now` is what plays: the
+// sound, its first and last clip, and the clip at this moment.
+const light=n=>{const p=parts[now.id].pics;if(now.n!==n){if(p[now.n]){p[now.n].classList.remove('on');p[now.n].setAttribute('aria-label',p[now.n].dataset.play)}now.n=n;if(p[n]){p[n].classList.add('on');p[n].setAttribute('aria-label','Stop')}}};
+const stop=()=>{player.pause();cancelAnimationFrame(frame);if(now){light(-1);parts[now.id].all.textContent=parts[now.id].allText}now=null};
+const run=()=>{if(!now)return;const t=player.currentTime;if(player.ended||t>=now.to*SECS-.03)return stop();const n=Math.max(now.from,Math.floor(t/SECS));light(n);parts[now.id].pics[n].querySelector('i').style.left=(t/SECS-n)*100+'%';frame=requestAnimationFrame(run)};
+const play=async(k,from,to,all)=>{stop();const mine=now={id:k,from,to,n:-1,all};light(from);if(all)parts[k].all.textContent='Stop';
+ try{if(!files[k]){const got=await fetch(k+'.mp3');if(!got.ok)throw new Error('error '+got.status);files[k]=URL.createObjectURL(await got.blob())}if(now!==mine)return;if(player.dataset.id!==k){player.dataset.id=k;player.src=files[k];await new Promise((ok,no)=>{player.onloadedmetadata=ok;player.onerror=()=>no(new Error('it could not be read'))})}if(now!==mine)return;player.currentTime=from*SECS;await player.play();if(now===mine)run()}
+ catch(e){if(e.name!=='AbortError'){stop();note("Couldn't play the clip: "+e.message)}}};
+const note=t=>{id('note').textContent=t};
+const done=a=>!!(a&&(a.fits===true||a.fits===false||a.better));
+const show=()=>{const n=SOUNDS.filter(s=>done(answers[s.id])).length;id('count').textContent=`${n} of ${SOUNDS.length} checked`;id('bar').firstChild.style.width=n/SOUNDS.length*100+'%';id('next').disabled=n===SOUNDS.length;
+ for(const s of SOUNDS){const a=answers[s.id]||{},q=parts[s.id];q.yes.setAttribute('aria-pressed',a.fits===true);q.no.setAttribute('aria-pressed',a.fits===false);if(document.activeElement!==q.better)q.better.value=a.better||''}};
+const busy={},again={};
+const save=async k=>{try{localStorage.setItem(KEY,JSON.stringify(answers))}catch{}
+ if(!db)return;if(busy[k]){again[k]=1;return}busy[k]=1;
+ try{await db.doc('names/'+k).set({...answers[k]});note('')}catch(e){note("Couldn't save the last answer: "+(e.message||e)+'. It is kept in this browser.');id('copy').hidden=false}
+ busy[k]=0;if(again[k]){again[k]=0;save(k)}};
+const set=(k,v)=>{answers[k]={fits:null,better:'',...answers[k],...v};show();save(k)};
+SOUNDS.forEach((s,row)=>{
+ const pics=s.clips.map((c,n)=>{const p=$('button',{className:'pic'},$('b'),$('i'));p.dataset.play=`Play clip ${n+1} of “${s.name}”`;p.setAttribute('aria-label',p.dataset.play);p.style.backgroundPosition=`${n/5*100}% ${row/(SOUNDS.length-1)*100}%`;p.onclick=()=>now&&now.id===s.id&&now.n===n?stop():play(s.id,n,n+1);return p});
+ const allText=pics.length===2?'Play both clips':`Play all ${pics.length} clips`,all=$('button',{className:'all',textContent:allText});all.onclick=()=>now&&now.id===s.id&&now.all?stop():play(s.id,0,pics.length,true);
+ const yes=$('button',{textContent:'Name fits'}),no=$('button',{textContent:"Doesn't fit"}),better=$('input',{id:'better-'+s.id,placeholder:s.name,maxLength:80,autocomplete:'off'});
+ yes.onclick=()=>set(s.id,{fits:(answers[s.id]||{}).fits===true?null:true});no.onclick=()=>{const f=(answers[s.id]||{}).fits===false;set(s.id,{fits:f?null:false});if(!f)better.focus()};
+ let t=0;better.oninput=()=>{clearTimeout(t);t=setTimeout(()=>set(s.id,{better:better.value.trim(),...(better.value.trim()?{fits:false}:{})}),500)};
+ parts[s.id]={yes,no,better,all,allText,pics};
+ list.append($('section',{id:s.id},$('div',{},$('h2',{textContent:s.name[0].toUpperCase()+s.name.slice(1)}),all,$('div',{className:'ask'},yes,no),$('label',{},'Better name',better)),
+  $('div',{className:'clips'},...pics.map((p,n)=>{const c=s.clips[n];return $('figure',{},p,$('figcaption',{},$('a',{href:c.url,textContent:c.title}),` at ${time(c.at)}. ${c.by}`))}))));
+});
+id('next').onclick=()=>{const s=SOUNDS.find(s=>!done(answers[s.id]));if(s)id(s.id).scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'})};
+id('copy').onclick=async()=>{const t=SOUNDS.filter(s=>done(answers[s.id])).map(s=>{const a=answers[s.id];return `${s.id}: ${s.name}: ${a.better||(a.fits?'fits':"doesn't fit")}`}).join('\n');try{await navigator.clipboard.writeText(t);note('Answers copied.')}catch{note("Couldn't copy the answers.")}};
+try{Object.assign(answers,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch{}
+show();
+(async()=>{
+ const noDb=()=>{note('Answers are kept in this browser only. Use Copy answers when you finish.');id('copy').hidden=false};
+ if(!window.claude?.use)return noDb();
+ const got=await claude.use('db');if(!got)return noDb();
+ try{const snap=await got.collection('names').get();const saved=new Set();for(const d of snap.docs){saved.add(d.id);if(parts[d.id])answers[d.id]={...d.data()}}
+  db=got;show();for(const k in answers)if(!saved.has(k)&&done(answers[k]))save(k)}
+ catch(e){noDb()}
+})();
+}
+</script></body></html>

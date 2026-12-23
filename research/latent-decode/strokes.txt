@@ -1,0 +1,22 @@
+
+s2: 585261 cells to fit, 230647 to test. Cells of each kind that are read right:
+  nothing  0.89   of the cells read as nothing, right: 0.70
+  line     0.98   of the cells read as line, right: 0.96
+  click    0.83   of the cells read as click, right: 0.92
+  noise    0.82   of the cells read as noise, right: 0.89
+  up or down, right (0.50 is guessing), by loudness over the background:
+     -4 to  4 dB: layer 0.98, picture only 0.99   lines found 0.96
+      4 to 12 dB: layer 0.99, picture only 1.00   lines found 0.99
+     12 to 22 dB: layer 0.99, picture only 1.00   lines found 1.00
+  height in the cell: correlation 0.79, rise: 0.89
+
+s3: 240237 cells to fit, 95006 to test. Cells of each kind that are read right:
+  nothing  0.95   of the cells read as nothing, right: 0.85
+  line     0.99   of the cells read as line, right: 0.98
+  click    0.87   of the cells read as click, right: 0.96
+  noise    0.95   of the cells read as noise, right: 0.94
+  up or down, right (0.50 is guessing), by loudness over the background:
+     -4 to  4 dB: layer 0.99, picture only 0.99   lines found 0.98
+      4 to 12 dB: layer 0.99, picture only 1.00   lines found 0.99
+     12 to 22 dB: layer 0.99, picture only 1.00   lines found 1.00
+  height in the cell: correlation 0.80, rise: 0.89

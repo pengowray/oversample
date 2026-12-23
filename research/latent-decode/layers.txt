@@ -1,0 +1,58 @@
+
+width of the part of a layer that changes by half or more of the largest change
+         channels   cells high x wide  one cell  a 3 ms click  a level tone, 0.5 s
+1st            24           112 x 141     21 ms         85 ms              4% of height
+2nd            48             56 x 71     42 ms        169 ms              7% of height
+3rd            64             28 x 36     83 ms        250 ms             14% of height
+4th           128             14 x 18    167 ms        333 ms             14% of height
+5th           160             14 x 18    167 ms        667 ms             36% of height
+6th           256               7 x 9    333 ms       1000 ms             14% of height
+last         1280               7 x 9    333 ms       1000 ms             29% of height
+385 background recordings, 5600 made sounds
+sounds per row: [5600, 1155, 1155, 1155, 2310, 2135, 2310, 5600, 3252, 1294, 5600]
+
+made sounds (share right for the either-or rows, where 0.50 is guessing; otherwise R2)
+                              1st    2nd    3rd    4th    5th    6th   last
+pitch (octaves)              0.80   0.84   0.89   0.92   0.95   0.95   0.83
+slides up or down            0.97   0.99   0.99   0.99   1.00   1.00   0.98
+bends up or down             0.75   0.90   0.97   0.98   1.00   1.00   0.98
+slide's size (octaves)       0.51   0.63   0.70   0.79   0.85   0.88   0.79
+level, not sliding           0.96   0.99   0.99   1.00   1.00   1.00   0.98
+tone or noise                0.98   0.99   0.99   1.00   1.00   1.00   0.95
+one tone or a stack          0.94   0.95   0.96   0.96   0.96   0.96   0.92
+length (octaves)             0.28   0.41   0.60   0.59   0.69   0.74   0.61
+pulsed or steady             0.78   0.91   0.91   0.93   0.96   0.97   0.93
+pulses a second (octaves)    0.36   0.58   0.59   0.69   0.73   0.82   0.69
+loudness over background     0.28   0.21   0.21   0.25   0.33   0.22   0.09
+
+9000 moments of 643 recordings
+
+real sounds, R2 of each measurement's rank
+                              1st    2nd    3rd    4th    5th    6th   last
+level                        0.59   0.62   0.62   0.64   0.66   0.60   0.23
+loudest_over_floor           0.60   0.62   0.68   0.71   0.70   0.58   0.22
+peak_freq                    0.63   0.63   0.64   0.67   0.68   0.56   0.15
+centroid                     0.72   0.72   0.73   0.75   0.76   0.64   0.18
+spread                       0.47   0.46   0.47   0.50   0.51   0.42   0.11
+tonality                     0.63   0.64   0.64   0.68   0.68   0.57   0.17
+harmonic                     0.31   0.33   0.35   0.38   0.42   0.33   0.12
+slope                        0.01   0.06   0.05   0.06   0.04   0.02   0.01
+wobble                       0.46   0.46   0.49   0.50   0.51   0.43   0.17
+flux                         0.54   0.57   0.58   0.59   0.60   0.49   0.15
+duty                         0.47   0.47   0.50   0.51   0.51   0.40   0.13
+mod_slow                     0.55   0.58   0.60   0.61   0.60   0.46   0.15
+mod_mid                      0.45   0.50   0.50   0.52   0.50   0.38   0.11
+mod_fast                     0.38   0.44   0.46   0.47   0.46   0.37   0.12
+low_share                    0.76   0.76   0.76   0.79   0.80   0.67   0.21
+mid_share                    0.68   0.66   0.65   0.70   0.69   0.58   0.24
+high_share                   0.77   0.77   0.76   0.80   0.79   0.65   0.22
+
+
+which half a class is heard in, read from the last layer: right 0.99 of 1200
+  Amphibia        1.00 of 49
+  Anthropogenic   1.00 of 39
+  Aves            0.98 of 915
+  Insecta         1.00 of 99
+  Mammalia        1.00 of 47
+  Music           1.00 of 49
+  Reptilia        1.00 of 2

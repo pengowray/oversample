@@ -393,7 +393,13 @@ test("Birds and bats lists bird boxes by species, whatever Find bird boxes is se
   await expect(robin).toContainText("1 box");
   await expect(robin).toContainText("0.60");
   await expect(list.locator("tr", { hasText: "Bird sp." })).toContainText("1 box");
-  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species");
+  // The box without a name: its best match is listed below, as a low one that
+  // the heading does not count.
+  const blackbird = list.locator("tr.detection-row-other", { hasText: "Common Blackbird" });
+  await expect(blackbird).toContainText("1 box");
+  await expect(blackbird.locator("td").last()).toHaveText("low 0.10");
+  await expect(blackbird.locator(".low-tag")).toHaveAttribute("title", "Below 0.35, the minimum for naming a box");
+  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species, 1 low");
   await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
   // The boxes become annotations.
   const fold = page.locator('.cd-fold[data-fold="combined-annotate"] .cd-fold-head');
@@ -420,6 +426,35 @@ test("Birds and bats lists BirdNET+ V3.0's birds by window when no boxes were lo
   await expect(list.locator("tr", { hasText: "European Robin" })).toContainText("1 window");
   // Not analysed for boxes yet, so Analyse is still the main action.
   await expect(page.locator(".detection-primary-btn")).toHaveText("Download models (93 MB)");
+});
+
+test("Birds and bats lists what BirdNET+ V3.0 heard below the minimum confidence", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
+  // A cricket at 0.60, and 7 frogs that are never above the minimum of 0.25.
+  const labels = ["Gryllus campestris_Field Cricket", ...Array.from({ length: 7 }, (_, i) => `Rana number${i}_Frog ${i}`)];
+  const err = await page.evaluate(
+    (a) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seed(a),
+    JSON.stringify({
+      method: "birdnet-v3",
+      labels,
+      birds: labels.map(() => false),
+      windows: labels.map((_, i) => [i, i + 3, [[i, i === 0 ? 0.6 : 0.05 + i * 0.02]]]),
+    }),
+  );
+  expect(err).toBe("");
+  const list = page.locator(".cd-recording .cd-list");
+  const names = list.locator("tr.detection-row .cd-name-line");
+  // The best 5 of the low ones, best first, after what is above the minimum.
+  await expect(names).toHaveText(["Field Cricket", "Frog 6", "Frog 5", "Frog 4", "Frog 3", "Frog 2"]);
+  await expect(list.locator("tr.detection-row-other")).toHaveCount(5);
+  await expect(list.locator("tr", { hasText: "Frog 6" }).locator("td").last()).toHaveText("low 0.19");
+  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species, 7 low");
+  await page.screenshot({ path: "test-results/birds-and-bats-low.png" });
+  await list.getByRole("button", { name: "Show all (8)" }).click();
+  await expect(names).toHaveCount(8);
+  await list.getByRole("button", { name: "Show fewer" }).click();
+  await expect(names).toHaveCount(6);
 });
 
 /** Noise with a 4.5 kHz tone from 3 s to 9 s, like a field cricket's song. */
