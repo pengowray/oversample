@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Recorder drawings</title>
+<style>
+  body { margin: 0; background: #111; color: #aaa; font: 13px/1.4 "Open Sans", sans-serif; }
+  main { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; }
+  figure { margin: 0; text-align: center; }
+  canvas { display: block; touch-action: pan-y; }
+</style>
+<main></main>
+<script src="../../js/earcut-3.3.0.min.js"></script>
+<script src="../../js/device-font.js"></script>
+<script src="../../js/device-kit.js"></script>
+<script src="../../js/device-models.js"></script>
+<script src="../../js/device-view.js"></script>
+<script>
+  // ?ids=a,b&w=260&h=260&views=rest,0:0,-120:20   (yaw:pitch in degrees)
+  const q = new URLSearchParams(location.search), D = oversampleDevices;
+  const ids = q.get("ids")?.split(",") ?? Object.keys(oversampleDeviceModels);
+  const w = +(q.get("w") ?? 240), h = +(q.get("h") ?? 240);
+  const views = (q.get("views") ?? "rest").split(",").map((v) => (v === "rest" ? null : { yaw: +v.split(":")[0], pitch: +v.split(":")[1] }));
+  for (const id of ids) for (const view of views) {
+    const f = document.createElement("figure"), c = document.createElement("canvas");
+    c.style.width = w + "px"; c.style.height = h + "px";
+    f.append(c);
+    if (q.get("names") !== "0") f.append(view ? `${id} ${view.yaw}:${view.pitch}` : id);
+    document.querySelector("main").append(f);
+    if (view) { c.width = w * devicePixelRatio; c.height = h * devicePixelRatio; D.paint(c, id, view); } else D.mount(c, id);
+  }
+</script>

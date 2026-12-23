@@ -2758,6 +2758,52 @@ a.open-link-btn {
 .metadata-json-sep { color: #666; }
 .metadata-json-val { color: #ddd; word-break: break-word; }
 
+/* Drawing of the recorder or microphone that the row above names
+   (device_drawing.rs, js/device-view.js). It sits against the row above, at
+   the row's left edge like the row's own text. */
+.device-drawing {
+    margin: 0;
+    padding: 0 16px 8px;
+}
+/* pan-y: an up or down swipe still scrolls the panel on a phone, and a
+   sideways one turns the drawing. */
+.device-drawing canvas {
+    display: block;
+    width: 100%;
+    height: 160px;
+    touch-action: pan-y;
+    cursor: grab;
+    border-radius: 3px;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.device-drawing canvas:active {
+    cursor: grabbing;
+}
+.device-drawing canvas:focus {
+    outline: none;
+}
+.device-drawing canvas:focus-visible {
+    outline: 1px solid rgba(0, 200, 255, 0.6);
+}
+.device-drawing figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0 8px;
+    margin-top: 4px;
+    font-size: 11px;
+    text-align: center;
+}
+.device-drawing-name {
+    color: #ccc;
+}
+.device-drawing-size {
+    color: #888;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 /* Map of the country round a GPS position (gps_block in metadata_panel.rs,
    paths from src/recording_place/map.rs). Colours as the Find recordings
    map (js/map-pick.js): land lighter than the sea so coasts read without

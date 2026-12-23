@@ -1,5 +1,6 @@
 use super::file_groups::channel_of;
 use super::rate_notes_view::{note_selector, GuanoControls, RateNotes, TimeExpansionRow};
+use crate::components::device_drawing::DeviceDrawings;
 use crate::rate_notes::{file_rate_notes, NoteKind};
 use crate::state::store_fields::*;
 use crate::state::{AppState, MetadataView, RightSidebarTab};
@@ -726,10 +727,13 @@ pub(super) fn wav_note_view(n: &crate::types::WavNote) -> impl IntoView {
 /// fields into the file's GUANO block, so rows with the same value as `guano` are
 /// folded into one closed "Same values as Guano metadata (N fields)" row, which keeps
 /// each value on screen once and still lets the user check the chunk's full contents.
+/// The recorder's drawing goes after the Model row, or under the heading when
+/// there is no such row.
 fn recorder_section(
     block: Option<crate::types::RecorderBlock>,
     guano: &[(String, String)],
     view_mode: MetadataView,
+    drawings: &mut DeviceDrawings,
 ) -> impl IntoView {
     let Some(block) = block else {
         return view! { <span></span> }.into_any();
@@ -744,9 +748,16 @@ fn recorder_section(
     let position_after = differ
         .iter()
         .rposition(|(k, _)| k.eq_ignore_ascii_case("LAT") || k.eq_ignore_ascii_case("LON"));
-    let mut items: Vec<_> = Vec::with_capacity(differ.len() + 1);
+    let mut items: Vec<_> = Vec::with_capacity(differ.len() + 2);
+    if !differ.iter().any(|(k, _)| k == "Model") {
+        items.extend(drawings.under(block.recorder));
+    }
     for (i, (k, v)) in differ.into_iter().enumerate() {
+        let drawing = (k == "Model")
+            .then(|| drawings.under(&v))
+            .flatten();
         items.push(spacious_row(k, v, None, view_mode).into_any());
+        items.extend(drawing);
         if let (Some((lat, lon)), true) = (position, position_after == Some(i)) {
             // The owner types the position into a D500X (it has no GPS), so
             // the row says so under the coordinates.
@@ -790,6 +801,18 @@ fn recorder_section(
         </div>
     }
     .into_any()
+}
+
+/// The key of the GUANO row the recorder's drawing goes after: Make or Model,
+/// whichever comes later in the block and is not empty.
+fn guano_device_row(guano: &[(String, String)]) -> Option<String> {
+    guano
+        .iter()
+        .rfind(|(k, v)| {
+            (k.eq_ignore_ascii_case("Make") || k.eq_ignore_ascii_case("Model"))
+                && !v.trim().is_empty()
+        })
+        .map(|(k, _)| k.clone())
 }
 
 /// The Sample rate row's value: "384 kHz", "44.1 kHz", "38.4 kHz". The row never wraps,
@@ -1383,7 +1406,10 @@ fn x8_tracks_in_file(name: &str, app: X8App) -> std::ops::RangeInclusive<u8> {
 /// file. MS DECODE, LEVEL and PAN are settings of the X8's mixer: they change
 /// its stereo mix and not the track files, so they are under a heading that
 /// names the stereo mix.
-fn x8_project_section(f: &crate::state::LoadedFile) -> impl IntoView {
+fn x8_project_section(
+    f: &crate::state::LoadedFile,
+    drawings: &mut DeviceDrawings,
+) -> impl IntoView {
     let Some(project) = f.x8_project.as_ref() else {
         return view! { <span></span> }.into_any();
     };
@@ -1421,6 +1447,7 @@ fn x8_project_section(f: &crate::state::LoadedFile) -> impl IntoView {
     view! {
         <div class="setting-group" data-testid="x8-project">
             <div class="setting-group-title setting-group-title-major">"TASCAM X8 project file"</div>
+            {drawings.under("TASCAM Portacapture X8")}
             {app}
             {punch("AUTO PUNCH IN", project.punch_in)}
             {punch("AUTO PUNCH OUT", project.punch_out)}
@@ -2022,6 +2049,36 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                         let recorder_block = wav.recorder_block.clone();
                         let wamd = wav.wamd.clone();
                         let guano_fields_all = guano_fields.clone();
+                        // Given out from the top of the panel down, so the
+                        // sections below are built in the order they are shown.
+                        let mut drawings = DeviceDrawings::default();
+                        let site_section = {
+                            let license_url = super::file_badges::get_xc_field(&xc_fields, "License URL");
+                            let mut items: Vec<AnyView> = Vec::with_capacity(xc_fields.len() + 1);
+                            for (key, value) in xc_fields {
+                                let label = site.as_ref()
+                                    .map_or(key.as_str(), |s| s.field_label(&key))
+                                    .to_string();
+                                // Xeno-canto recordists write their remarks in Markdown.
+                                let kind = if is_xc && key == "Remarks" {
+                                    FieldKind::Markdown
+                                } else {
+                                    classify(&label)
+                                };
+                                let open = open_link(kind, &value, license_url.as_deref());
+                                let drawing = matches!(key.as_str(), "Device" | "dvc" | "Microphone" | "mic")
+                                    .then(|| drawings.under(&value))
+                                    .flatten();
+                                items.push(spacious_row_as(label, value, None, view_mode, kind, open).into_any());
+                                items.extend(drawing);
+                            }
+                            has_xc.then(|| view! {
+                                <div class="setting-group">
+                                    <div class="setting-group-title setting-group-title-major">{source_label}</div>
+                                    {items}
+                                </div>
+                            })
+                        };
 
                         view! {
                             <div class="setting-group">
@@ -2070,30 +2127,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             {date_section(f, view_mode)}
                             {chime_section(chime_search.get(), f, view_mode)}
                             {zc_header_section(f, view_mode)}
-                            {if has_xc {
-                                let license_url = super::file_badges::get_xc_field(&xc_fields, "License URL");
-                                let items: Vec<_> = xc_fields.into_iter().map(|(key, value)| {
-                                    let label = site.as_ref()
-                                        .map_or(key.as_str(), |s| s.field_label(&key))
-                                        .to_string();
-                                    // Xeno-canto recordists write their remarks in Markdown.
-                                    let kind = if is_xc && key == "Remarks" {
-                                        FieldKind::Markdown
-                                    } else {
-                                        classify(&label)
-                                    };
-                                    let open = open_link(kind, &value, license_url.as_deref());
-                                    spacious_row_as(label, value, None, view_mode, kind, open).into_any()
-                                }).collect();
-                                view! {
-                                    <div class="setting-group">
-                                        <div class="setting-group-title setting-group-title-major">{source_label}</div>
-                                        {items}
-                                    </div>
-                                }.into_any()
-                            } else {
-                                view! { <span></span> }.into_any()
-                            }}
+                            {site_section}
                             {if has_guano {
                                 // A recording made in the app (format Rec) is a
                                 // WAV with Oversample's own GUANO block.
@@ -2109,6 +2143,10 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                 let mut items: Vec<leptos::tachys::view::any_view::AnyView> = Vec::new();
                                 let (lat_lon, lat_lon_after) = lat_lon_rows(&guano_fields, is_guano_source);
                                 let sections = super::guano_labels::guano_sections(&guano_fields, is_guano_source);
+                                // The recorder's name is in two rows, Make and
+                                // Model. Its drawing goes after the later one.
+                                let device = oversample_core::device_hint::extract_device_claim(None, Some(&guano_fields));
+                                let device_after = guano_device_row(&guano_fields);
                                 for (i, section) in sections.into_iter().enumerate() {
                                     let heading_class = if i == 0 {
                                         "setting-group-title setting-group-title-major"
@@ -2124,6 +2162,13 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                     }.into_any());
                                     for r in section.rows {
                                         let after_lat_lon = lat_lon_after.as_deref() == Some(r.key.as_str());
+                                        let drawing = if device_after.as_deref() == Some(r.key.as_str()) {
+                                            device.as_deref().and_then(|d| drawings.under(d))
+                                        } else if matches!(r.key.as_str(), "Oversample|Mic|Name" | "Oversample|Mic|Audio Device") {
+                                            drawings.under(&r.value)
+                                        } else {
+                                            None
+                                        };
                                         items.push(if r.inline {
                                             inline_row_wrapping(r.label, r.value, Some(r.key)).into_any()
                                         } else if is_guano_position_key(&r.key) {
@@ -2133,6 +2178,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                         } else {
                                             spacious_row(r.label, r.value, Some(r.key), view_mode).into_any()
                                         });
+                                        items.extend(drawing);
                                         // Loc|Lat and Loc|Lon are two rows; the
                                         // map goes in a Position row after them.
                                         if let (true, Some((lat, lon))) = (after_lat_lon, lat_lon) {
@@ -2155,9 +2201,9 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             } else {
                                 view! { <span></span> }.into_any()
                             }}
-                            {recorder_section(recorder_block, &[], view_mode)}
-                            {recorder_section(wamd, &guano_fields_all, view_mode)}
-                            {x8_project_section(f)}
+                            {recorder_section(recorder_block, &[], view_mode, &mut drawings)}
+                            {recorder_section(wamd, &guano_fields_all, view_mode, &mut drawings)}
+                            {x8_project_section(f, &mut drawings)}
                             {if !f.is_recording {
                                 file_identity_section(f).into_any()
                             } else {

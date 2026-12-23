@@ -3,8 +3,7 @@
 //!
 //! Data analysis compares what it measured in a file with what the named
 //! recorder is known to write ("12-bit samples, as this recorder writes").
-//! Wireframe drawings of these devices were built and set aside; they are in
-//! `../batchi-extras/device-drawings`.
+//! The Info tab shows a drawing of each one ([`crate::device_drawings`]).
 //!
 //! Every fact has a basis: `measured` says what the app's own test library
 //! showed, `sources` are the maker's documents. Leave a field `None` or empty
@@ -65,7 +64,11 @@ pub struct KnownDevice {
 
 include!("devices_table.rs");
 
-fn reduce(text: &str) -> String {
+/// Texts that name a device only when they are the whole text, because longer
+/// ones contain them by chance.
+const WHOLE_NAMES: &[(&str, &str)] = &[("em3", "em3"), ("f3", "zoom-f3")];
+
+pub(crate) fn reduce(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(|c| c.to_lowercase())
@@ -79,6 +82,9 @@ fn reduce(text: &str) -> String {
 /// as a "Song Meter Mini Bat".
 pub fn identify(claim: &str) -> Option<&'static KnownDevice> {
     let text = reduce(claim);
+    if let Some((_, id)) = WHOLE_NAMES.iter().find(|(name, _)| *name == text) {
+        return by_id(id);
+    }
     DEVICES
         .iter()
         .flat_map(|d| d.aliases.iter().map(move |a| (d, *a)))
@@ -157,6 +163,9 @@ mod tests {
             ("Wildlife Acoustics, SM4BAT-FS", "sm4bat-fs"),
             ("Apodemus PippyG", "pippyg"),
             ("Pipistrelle mini", "pipistrelle"),
+            ("EM3", "em3"),
+            ("F3", "zoom-f3"),
+            ("SM Micro2", "sm-micro-2"),
         ];
         for (claim, id) in cases {
             assert_eq!(identify(claim).map(|d| d.id), Some(id), "{claim}");
