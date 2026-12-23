@@ -8,7 +8,7 @@
 // drawn as dark grey so its edges show on the app's black background. Screens
 // show 00:00:00 or 88.8, so that nobody takes them for the file's own values.
 (function () {
-  const { poly, rect, circle, sector, mirrored, shift, slab, box, lathe, cyl, knob, gripKnob, ball, tube, text, sheet, Mesh } = window.oversampleDeviceKit;
+  const { poly, rect, circle, sector, mirrored, shift, slab, box, lathe, cyl, knob, gripKnob, ball, tube, mound, drape, text, sheet, Mesh } = window.oversampleDeviceKit;
 
   const BLACK = "#3b3e44", DEEP = "#24262a", GREY = "#5b6067", PALE = "#aeb3b9", SILVER = "#c3c7cb";
   const STEEL = "#cfd3d7", WHITE = "#e9ebed", RED = "#d23a30", GOLD = "#d9b04c", PRINT = "#d5d9dd";
@@ -110,21 +110,15 @@
     d.add(slab(rect(8.3, 2.5, 1.2), long, 0.2).rx(90).at(0, -long / 2, 0), STEEL, { mat: "metal" });
   }
 
-  // A flying bat, `half` mm from its middle to a wing tip.
-  const plain = () => window.oversampleLettering;
-  // A wide shape with drooping ends.
-  const wings = (half, x, y) => sheet(mirrored([[0, 0.2], [0.3, 0.34], [0.62, 0.3], [1, -0.06], [0.6, 0], [0.3, -0.06], [0, -0.26]].map(([a, b]) => [a * half, b * half])).map((p) => [p[0] + x, p[1] + y])).at(0, 0, 0.06);
-  const bat = (half, x, y) => plain() ? wings(half, x, y) : sheet(mirrored([[0, 0.3], [0.05, 0.31], [0.1, 0.44], [0.15, 0.27], [0.28, 0.24], [0.52, 0.44], [0.6, 0.4], [1, 0.04], [0.84, 0.03], [0.74, -0.2], [0.55, -0.03], [0.42, -0.26], [0.24, -0.1], [0.1, -0.34], [0, -0.3]].map(([a, b]) => [a * half, b * half])).map((p) => [p[0] + x, p[1] + y])).at(0, 0, 0.06);
-  // Wildlife Acoustics' mark: a dot with waves at both sides.
-  function waves(d, x, y, z, r, colour) {
-    if (plain()) return void d.ink(sheet(circle(r * 0.8, x, y, 32), [circle(r * 0.42, x, y, 32)]).at(0, 0, z), colour);
-    d.ink(sheet(circle(r * 0.15, x, y)).at(0, 0, z), colour);
-    for (const k of [0.45, 0.72, 1]) for (const a of [0, 180]) d.ink(sheet(sector(r * (k - 0.075), r * (k + 0.075), a - 48, a + 48, x, y)).at(0, 0, z), colour);
-  }
+  // Logos are only suggested too, each by a plain shape about as large.
+  // For a flying bat: a wide shape, `half` mm from its middle to a tip.
+  const bat = (half, x, y) => sheet(mirrored([[0, 0.2], [0.3, 0.34], [0.62, 0.3], [1, -0.06], [0.6, 0], [0.3, -0.06], [0, -0.26]].map(([a, b]) => [a * half, b * half])).map((p) => [p[0] + x, p[1] + y])).at(0, 0, 0.06);
+  // For Wildlife Acoustics' mark: a ring.
+  const ring = (d, x, y, z, r, colour) => d.ink(sheet(circle(r * 0.8, x, y, 32), [circle(r * 0.42, x, y, 32)]).at(0, 0, z), colour);
   // Their brown label, w x h, around x, y on the face at z.
   function wildlifeLabel(d, w, h, x, y, z) {
     d.ink(sheet(rect(w, h, 0.8, x, y)).at(0, 0, z), "#6b4a3c");
-    waves(d, x - w * 0.22, y + h * 0.18, z + 0.06, h * 0.24, WHITE);
+    ring(d, x - w * 0.22, y + h * 0.18, z + 0.06, h * 0.24, WHITE);
     d.label("WILDLIFE", h * 0.17, x - w * 0.22, y - h * 0.24, z + 0.06, WHITE);
     d.ink(sheet(rect(0.35, h * 0.7, 0, x + w * 0.07, y)).at(0, 0, z + 0.06), PALE);
     d.ink(bat(w * 0.16, x + w * 0.28, y + h * 0.12).at(0, 0, z), WHITE);
@@ -191,21 +185,25 @@
 
   // Both Echo Meter Touch 2 models have this case. Drawn 40 mm tall: the maker
   // lists 35, but photos on phones of known size show about 40.
+  // Measured in the maker's 3D model of the USB-C module.
   function echoMeter(d, pro) {
-    const o = poly([[-24, 0, 3], [24, 0, 3], [24, 38, 3.5], [12, 38.4, 30], [0, 42.5, 16], [-12, 38.4, 30], [-24, 38, 3.5]]);
-    // Thicker towards the horn end, as the case is.
-    const swell = (m) => m.map(([x, y, z]) => [x, y, z * (0.78 + 0.22 * Math.max(0, Math.min(1, y / 38)))]);
-    d.add(swell(slab(o, 14, 1.5)), "#c9332c");
-    d.in((m) => m.rx(2.33).at(0, 0, 5.52), () => {
-      d.ink(sheet(poly([[-8.8, 39.2], [-3, 23.5, 2.6], [3, 23.5, 2.6], [8.8, 39.2], [4, 40.2], [-4, 40.2]])).at(0, 0, 0), "#96211c");
-      for (let i = 0; i < 7; i++) { const y = 25.6 + i * 2.15; d.ink(sheet(rect(4.6 + (y - 24.5) * 0.84, 1.05, 0.45, 0, y)).at(0, 0, 0.06), "#3d0d0c"); }
-      if (pro) { d.ink(bat(9.5, 0, 13.5), WHITE); d.label("PRO", 2.6, 17, 8, 0.06, WHITE); }
-      else { waves(d, 0, 16, 0.06, 6, WHITE); d.label("ECHO METER TOUCH 2", 2.2, 0, 7, 0.06, WHITE); }
+    // The front rises to the horn: a ridge that is highest at the top edge.
+    const front = (x, y) => 9.5 + 0.035 * y + 5.1 * Math.max(0, y / 37.5) ** 2 * Math.exp(-((x / 7.2) ** 2));
+    d.in((m) => m.at(0, 0, -7), () => {
+      const o = rect(45.1, 38.4, 2.8, 0, 19.2);
+      d.add(slab(o, 4.7, { b: 2, f: 0.3 }).at(0, 0, 2.35), "#c9332c");
+      d.in((m) => m.at(0, 0, 4.7), () => d.add(mound(o, (x, y) => front(x, y) - 4.7, 1.1, 0.3), "#c9332c", { crease: 60 }));
+      onTop(d, 38.56, () => d.ink(sheet(circle(1, 0, 0, 32).map(([x, y]) => [x * 5.2, y * 2.4 - 9.6])), "#8a211c"));
+      const on = (mesh, colour, up = 0.3) => d.ink(drape(mesh, (x, y) => front(x, y) + up), colour);
+      // The horn's slots, wider towards the top.
+      [[36.3, 6.7], [33.7, 5.4], [31.1, 4.6], [28.5, 3.8], [25.9, 3.2], [23.4, 2.4]].forEach(([y, w]) => on(sheet(rect(w * 2, 1.35, 0.3, 0, y)), "#3d0d0c"));
+      if (pro) { on(bat(9.5, 0, 11.5), WHITE); on(text("PRO", 2.4).at(17, 7.5), WHITE); }
+      else { on(sheet(circle(4.6, 0, 16, 32), [circle(2.4, 0, 16, 32)]), WHITE); on(text("ECHO METER TOUCH 2", 2.2).at(0, 8), WHITE); }
     });
-    usbC(d, 7);
+    d.in((m) => m.at(0, 0, -1), () => usbC(d, 7.4));
   }
-  D["emt2"] = { size: [48, 35, 13], view: { yaw: 22, pitch: 20 }, build: (d) => echoMeter(d, false) };
-  D["emt2-pro"] = { size: [48, 35, 13], view: { yaw: 22, pitch: 20 }, build: (d) => echoMeter(d, true) };
+  D["emt2"] = { size: [45, 38, 16], view: { yaw: 22, pitch: 20 }, build: (d) => echoMeter(d, false) };
+  D["emt2-pro"] = { size: [45, 38, 16], view: { yaw: 22, pitch: 20 }, build: (d) => echoMeter(d, true) };
 
   D["pettersson-u384"] = { size: [43, 35, 13], view: { yaw: 26, pitch: 24 }, build(d) {
     d.add(slab(rect(43, 32, 1.2, 0, 17.5), 13, 1.2), BLACK);
@@ -375,10 +373,9 @@
     });
   } };
 
-  // Elekon's mark: a wing of curved stripes.
-  function wing(d, x, y, z, s, colour) {
-    if (plain()) { for (let i = 0; i < 3; i++) d.ink(sheet([[-0.3, -0.36], [-0.12, -0.36], [0.28, 0.3], [0.1, 0.3]].map(([a, b]) => [x + (a + (i - 1) * 0.27) * s, y + b * s])).at(0, 0, z), colour); return; }
-    for (let i = 0; i < 6; i++) d.ink(sheet(sector(s * (0.34 + i * 0.14), s * (0.42 + i * 0.14), 14 + i * 5, 74 - i * 2, x - s * 0.62, y - s * 0.4)).at(0, 0, z), colour);
+  // For Elekon's mark: three slanted stripes.
+  function stripes(d, x, y, z, s, colour) {
+    for (let i = 0; i < 3; i++) d.ink(sheet([[-0.3, -0.36], [-0.12, -0.36], [0.28, 0.3], [0.1, 0.3]].map(([a, b]) => [x + (a + (i - 1) * 0.27) * s, y + b * s])).at(0, 0, z), colour);
   }
   D["batlogger-m"] = { size: [80, 155, 38], view: { yaw: 24, pitch: 14 }, build(d) {
     backOf(d, 19, 40, 0, 0, 100);
@@ -386,7 +383,7 @@
     d.add(slab(mirrored([...side].reverse()), 34, { f: [4, 3], b: [5, 5] }).at(0, 0, -2), "#565b62");
     d.add(slab(mirrored([[30.5, 153, 5], [32.5, 124, 60], [28, 78, 70], [31.5, 30, 60], [32, 3, 4]]), 4, 1.2).at(0, 0, 16), "#2f3237");
     const z = 18.06;
-    wing(d, -8, 137, z, 20, PRINT);
+    stripes(d, -8, 137, z, 20, PRINT);
     display(d, 52, 15, 0, 115.5, z, "text", { back: "#0c0e16", ink: "#6d8dff", frame: 1.2 });
     d.label("BATLOGGER", 3.6, 0, 100, z, WHITE, { wide: 1.15 });
     for (const [x, s] of [[-17, "<<"], [0, "MENU"], [17, ">>"]]) { d.add(slab(rect(14, 13, 1), 1.6, 0.4).at(x, 81, z + 0.6), WHITE); d.label(s, 2.4, x, 81, z + 1.46, DEEP); }
@@ -408,7 +405,7 @@
     d.add(slab(rect(52, 34, 5, 0, 199), 18, 2).at(0, 0, -21), BLACK);
     d.add(slab(mirrored([[30, 217, 7], [30, 119, 5]]), 1.6, 0.6).at(0, 0, 13), "#34373c");
     const z = 13.86;
-    wing(d, 2, 206, z, 13, PRINT);
+    stripes(d, 2, 206, z, 13, PRINT);
     display(d, 45, 59, 0, 163, z, "spectrogram", { back: "#0f1116", frame: 1 });
     d.label("BATLOGGER", 3.6, 0, 125.5, z, WHITE, { wide: 1.1 });
     for (const x of [-15.5, 15.5]) d.add(slab(rect(12, 6.4, 3.1), 2, 0.7).at(x, 109, 13.6), WHITE);
@@ -526,23 +523,8 @@
     cells(d, n, (w / n) * 0.46, h - 9, w / n, h / 2, z - deep * 0.06);
     onTop(d, h + 0.06, () => { for (let i = 0; i < n; i++) { const x = (i - (n - 1) / 2) * (w / n); d.ink(sheet(rect((w / n) * 0.62, deep * 0.6, 1.4, x, -z)), "#101113"); d.ink(sheet(circle(deep * 0.2, x, -z)).at(0, 0, 0.05), GOLD); } });
   }
-  // The bat printed on Omenie's boards, reaching out one wing, with its finger bones.
-  function boardBat(d, x, y, z, s, colour, bone) {
-    const p = (o, dz = 0) => sheet(o.map(([a, b]) => [x + a * s, y + b * s])).at(0, 0, z + dz);
-    if (plain()) { d.ink(p([[0.02, -0.02], [0.2, 0.42], [0.62, 1.28], [0.7, 0.8], [0.74, 0.42], [0.46, 0.06], [0.14, -0.28], [-0.14, -0.28], [-0.46, 0.0], [-1.02, 0.68], [-0.5, 0.36]]), colour); return; }
-    const line = (a, b, w = 0.018) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = [(-(b[1] - a[1]) / l) * w, ((b[0] - a[0]) / l) * w]; d.ink(p([[a[0] + n[0], a[1] + n[1]], [a[0] - n[0], a[1] - n[1]], b], 0.03), bone); };
-    // Right wing, raised, with scallops between the fingers.
-    d.ink(p([[0.06, 0], [0.2, 0.3], [0.34, 0.82], [0.62, 1.3], [0.6, 1.02], [0.72, 0.86], [0.66, 0.66], [0.78, 0.44], [0.6, 0.34], [0.52, 0.1], [0.32, 0.04], [0.16, -0.2]]), colour);
-    for (const q of [[0.62, 1.3], [0.72, 0.86], [0.78, 0.44], [0.52, 0.1]]) line([0.28, 0.6], q);
-    line([0.08, 0.05], [0.29, 0.62], 0.03);
-    // Left wing, folded along the arm.
-    d.ink(p([[-0.04, 0.02], [-0.34, 0.24], [-0.7, 0.42], [-1.02, 0.7], [-0.86, 0.42], [-0.66, 0.2], [-0.42, 0.02], [-0.14, -0.2]]), colour);
-    line([-0.08, 0], [-0.68, 0.38], 0.03); line([-0.68, 0.38], [-1.02, 0.7]);
-    // Body, head and ears.
-    d.ink(p(poly([[-0.17, -0.02, 0.1], [0, 0.12, 0.1], [0.17, -0.02, 0.1], [0.13, -0.32, 0.12], [-0.13, -0.32, 0.12]]), 0.05), colour);
-    for (const q of [-1, 1]) d.ink(p([[q * 0.03, -0.3], [q * 0.17, -0.27], [q * 0.19, -0.48]], 0.05), colour);
-    d.ink(sheet(circle(0.1 * s, x, y - 0.36 * s)).at(0, 0, z + 0.07), colour);
-  }
+  // For the bat printed on Omenie's boards: two wings, one of them raised.
+  const boardBat = (d, x, y, z, s, colour) => d.ink(sheet([[0.02, -0.02], [0.2, 0.42], [0.62, 1.28], [0.7, 0.8], [0.74, 0.42], [0.46, 0.06], [0.14, -0.28], [-0.14, -0.28], [-0.46, 0], [-1.02, 0.68], [-0.5, 0.36]].map(([a, b]) => [x + a * s, y + b * s])).at(0, 0, z), colour);
   const qr = (d, x, y, z, s) => {
     d.ink(sheet(rect(s, s, 0, x, y)).at(0, 0, z), WHITE);
     for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) if ((i * 5 + j * 3 + i * j) % 3 === 0 || ((i < 2 || i > 4) && (j < 2 && i < 2 || j > 4))) d.ink(sheet(rect(s * 0.12, s * 0.12, 0, x + (i - 3) * s * 0.13, y + (j - 3) * s * 0.13)).at(0, 0, z + 0.03), "#17181b");
@@ -552,7 +534,7 @@
     d.add(slab(rect(50, 60, 1.2, 0, 30), 1.6, 0).at(0, 0, 11.2), "#2a2c30");
     for (const [x, y] of [[-20, 6], [20, 6], [-20, 54], [20, 54]]) d.add(cyl(1.8, 7.5, 0).rx(90).at(x, y, 6.7), PALE, { mat: "metal" });
     const z = 12.06;
-    boardBat(d, 5, 13, z, 21, "#8d9298", "#dfe2e5");
+    boardBat(d, 5, 13, z, 21, "#8d9298");
     d.ink(sheet(circle(2.6, -18, 53)).at(0, 0, z), PALE); hole(d, 1.1, -18, 53, z + 0.05);
     qr(d, 18.5, 53, z, 9.5);
     d.label("APODEMUS", 2.6, -9, 46.6, z, WHITE); d.label("pippyg", 6, 9, 40.6, z + 0.1, WHITE); d.label("passive bat detector", 1.7, -9, 35, z + 0.1, WHITE);
@@ -565,7 +547,7 @@
     d.add(slab(rect(50, 62, 2, 0, 31), 1.6, 0).at(0, 0, 9.4), "#b3282b");
     for (const [x, y] of [[-21, 26], [21, 26], [-21, 55]]) d.add(cyl(1.8, 7, 0).rx(90).at(x, y, 5.4), PALE, { mat: "metal" });
     const z = 10.26;
-    boardBat(d, -3, 20, z, 19, "#e0a9a6", "#ffffff");
+    boardBat(d, -3, 20, z, 19, "#e0a9a6");
     d.label("pipistrelle", 4.2, -3, 49, z + 0.06, WHITE); d.label("scanning bat detector", 1.6, -1, 44.6, z + 0.06, WHITE);
     for (let i = 0; i < 10; i++) { d.ink(sheet(rect(3.2, 2, 0.2, 19.5, 24 + i * 2.7)).at(0, 0, z + 0.05), i < 3 ? "#ff5f4a" : WHITE); d.label(String((i + 1) * 10), 1.2, 15, 24 + i * 2.7, z + 0.05, WHITE); }
     for (const x of [-15, 15]) d.ink(sheet(circle(5.4, x, 8.5, 30), [circle(4.3, x, 8.5, 30)]).at(0, 0, z + 0.05), WHITE);
@@ -577,31 +559,67 @@
   // ---- Boxes left outdoors ----
 
   const OLIVE = "#606a48", OLIVE_DARK = "#4a5238";
-  // A row of hinge knuckles along x.
-  function hinge(d, x0, x1, y, z, h = 9, step = 5.4) {
-    for (let x = x0 + step / 2; x < x1; x += step) d.add(box(step * 0.72, h, 8, 1, 0.6).at(x, y, z), OLIVE_DARK);
-    d.add(cyl(1.5, x1 - x0, 0).rz(90).at((x0 + x1) / 2, y - h * 0.18, z), PALE, { mat: "metal" });
+  // The fittings of the Song Meter Mini 2 and Micro 2 cases, measured in the
+  // maker's 3D models. They hang from the lid's join with the case, at z.
+  // Hinge knuckles along x, by turns part of the lid and of the case.
+  function hinge(d, x0, n, step, top, y, z) {
+    d.add(cyl(1.7, n * step - 1, 0).rz(90).at(x0 + (n * step) / 2, y, z), PALE, { mat: "metal" });
+    for (let i = 0; i < n; i++) {
+      const lid = i % 2 === 0, arm = poly([[-4.1, y, 4], [-4.1, y - 4.2, 4.1], [4.1, y - 4.2, 4.1], [4.1, y, 1], [lid ? 5.5 : 3, top], [lid ? -1 : -6, top]]);
+      // Drawn from the side, then turned to face along x.
+      d.add(slab(arm, step * 0.74, 0.3).ry(-90).at(x0 + (i + 0.5) * step + (lid ? -0.6 : 0.6), 0, z), OLIVE_DARK);
+    }
   }
-  // A latch lever standing above the lid, with ribs for a finger.
-  function latch(d, x, y, z, w, h) {
-    d.add(slab(poly([[-w / 2, 0], [w / 2, 0], [w / 2, h * 0.7, 2], [w * 0.32, h, 2], [-w * 0.32, h, 2], [-w / 2, h * 0.7, 2]]), 8, 1.4).at(x, y, z), OLIVE);
-    for (let i = 0; i < 3; i++) d.ink(sheet(rect(w * 0.5, h * 0.07, 0.3, x, y + h * (0.5 + i * 0.14))).at(0, 0, z + 4.06), OLIVE_DARK);
+  // A latch's thumb plate, standing up behind the join.
+  function lever(d, x0, x1, y0, y1, z, ribs) {
+    d.add(slab(poly([[x0, y0], [x1, y0], [x1, y1, 6], [x0, y1, 6]]), 3, 0.6).at(0, 0, z), OLIVE);
+    for (let i = 0; i < ribs; i++) d.ink(sheet(rect((x1 - x0) * 0.5, 0.9, 0.4, (x0 + x1) / 2, y1 - 2.8 - i * 2.4)).at(0, 0, z + 1.56), OLIVE_DARK);
   }
+  // A loop for a strap at the back of the case: two uprights and a bar.
+  function strapLoop(d, x, w, y0, y1, z) {
+    for (const s of [-1, 1]) d.add(slab(poly([[-7, y0], [7, y0], [7, y1, 6.8], [-7, y1, 6.8]]), w * 0.32, 0.4, { holes: [poly([[-4.8, y0 + 1.6, 1], [4.8, y0 + 1.6, 1], [4.8, y1 - 2.4, 4.6], [-4.8, y1 - 2.4, 4.6]])] }).ry(90).at(x + s * w * 0.34, 0, z), OLIVE_DARK);
+    d.add(box(w, 2.4, 4, 0.8, 0.5).at(x, y1 - 1.2, z), OLIVE_DARK);
+  }
+  // The blocks and bar in front of the levers that pull the lid shut.
+  function clasp(d, bar, block, y, z) {
+    d.add(slab(poly([[-bar, y], [bar, y], [bar, y + 8, 2], [bar * 0.55, y + 8.6, 1], [bar * 0.5, y + 7, 1], [-bar * 0.5, y + 7, 1], [-bar * 0.55, y + 8.6, 1], [-bar, y + 8, 2]]), 6, 1.2).at(0, 0, z), OLIVE);
+    d.ink(sheet(rect(bar * 0.6, 3.4, 0.4, 0, y + 3.8)).at(0, 0, z + 3.06), "#2b301f");
+    for (const s of [-1, 1]) {
+      d.add(box(block, 9.4, 8, 1, 0.6).at(s * (bar + block / 2), y + 3, z), OLIVE);
+      for (const x of [-0.24, 0.24]) d.ink(sheet(rect(block * 0.24, 3.4, 0.4, s * (bar + block / 2) + x * block, y + 4)).at(0, 0, z + 4.06), "#2b301f");
+    }
+  }
+  // A tab at the case's back, for a screw or a strap.
+  const tab = (d, w, y0, y1, z, hole) => d.add(slab(poly([[-w / 2, y0, y0 < hole ? 4 : 0], [w / 2, y0, y0 < hole ? 4 : 0], [w / 2, y1, 4], [-w / 2, y1, 4]]), 2.6, 0.5, { holes: [rect(w * 0.66, 5, 2.4, 0, hole)] }).at(0, 0, z), OLIVE);
+
   D["sm-mini-bat-2"] = { size: [142, 120, 40], view: { yaw: 26, pitch: 9 }, build(d) {
-    const o = rect(137, 89, 7, 0, 56.5);
-    d.add(slab(o, 19, { f: 0, b: 3 }).at(0, 0, -10.5), OLIVE_DARK);
-    d.add(slab(o, 21, { f: 3, b: 0.8 }).at(0, 0, 9.5), OLIVE);
-    wildlifeLabel(d, 53, 21, -31.5, 27, 20.06);
-    // Mounting posts at the ends and the pair of latches between them.
-    for (const s of [-1, 1]) { d.add(box(8, 17, 9, 1, 0.8).at(s * 57, 106, -4), OLIVE_DARK); d.add(box(12, 4, 9, 1, 0.8).at(s * 58, 114, -4), OLIVE_DARK); }
-    d.add(box(88, 8, 12, 1.5, 0.8).at(0, 104, 5), OLIVE_DARK);
-    for (const s of [-1, 1]) latch(d, s * 23, 102, 10, 38, 18);
-    d.add(slab(rect(14, 12, 3, 0, 108), 4, 0.6, { holes: [rect(8, 5, 1.5, 0, 109)] }).at(0, 0, -3), OLIVE);
-    hinge(d, -60, -7, 6.4, 0); hinge(d, 7, 60, 6.4, 0);
-    d.add(slab(rect(13, 11, 4, 0, 6), 5, 0.8, { holes: [rect(7, 4.4, 2, 0, 5)] }), OLIVE);
-    // Port for a second microphone, and the ultrasonic one in the left end.
-    onRight(d, 68.5, () => d.add(knob(8, 5, 1).at(4, 84, 0), OLIVE_DARK));
-    onLeft(d, -68.56, () => { d.ink(sheet(rect(15, 42, 1, 0, 52)), "#6b4a3c"); d.ink(sheet(circle(3.6, 0, 52)).at(0, 0, 0.05), PALE, "mesh"); for (let i = 0; i < 8; i++) d.in((m) => m.rz(i * 45).at(0, 52, 0.05), () => d.ink(sheet(rect(2, 0.5, 0, 6, 0)), WHITE)); });
+    d.add(slab(rect(135, 88, 8, 0, 57), 28, { f: 0.8, b: 2 }).at(0, 0, -6), OLIVE);
+    d.add(slab(rect(130, 84, 6, 0, 57), 12.4, { f: 2.4, b: 0 }).at(0, 0, 13.8), OLIVE);
+    wildlifeLabel(d, 49, 20, -32, 30.5, 20.06);
+    for (const s of [-1, 1]) strapLoop(d, s * 52.2, 15.5, 100, 115.5, -12);
+    lever(d, -43.5, -6, 99, 119.6, -1, 3); lever(d, 5.5, 43, 99, 119.6, -1, 3);
+    clasp(d, 19, 12.4, 101, 7);
+    tab(d, 16, 98, 116.5, -18.6, 111);
+    hinge(d, -60, 7, 7.25, 15, 7.5, 3); hinge(d, 8.5, 7, 7.25, 15, 7.5, 3);
+    d.add(slab(poly([[-8, 0, 4], [8, 0, 4], [8, 14], [-8, 14]]), 2.6, 0.5, { holes: [rect(10.6, 5, 2.4, 0, 6)] }).at(0, 0, -18.6), OLIVE);
+    // The plug in the second microphone's port, and the ultrasonic microphone in the left end.
+    onRight(d, 67.5, () => { d.add(cyl(8, 1.6, 0.2, 24).rx(90).at(8.5, 85, 0.8), OLIVE_DARK); d.add(slab(circle(9.2, 0, 0, 6), 5, 0.6).at(8.5, 85, 3.8), OLIVE_DARK); });
+    onLeft(d, -67.56, () => { d.ink(sheet(rect(21.5, 24, 1.5, -8, 57)), "#6b4a3c"); d.ink(sheet(circle(4, -8, 57)).at(0, 0, 0.05), PALE, "mesh"); for (const y of [49, 65]) d.ink(text("ULTRASONIC", 1.8).at(-8, y, 0.05), WHITE); });
+  } };
+  D["sm-micro-2"] = { size: [71, 102, 35], view: { yaw: 26, pitch: 9 }, build(d) {
+    d.add(slab(rect(71, 78, 5, 0, 48.8), 23, { f: 0, b: 1.6 }).at(0, 0, -5.8), OLIVE);
+    d.add(slab(rect(71, 78, 5, 0, 48.8), 5, { f: 0.8, b: 0.3 }).at(0, 0, 8.4), OLIVE);
+    // The lid, cut away at one corner around the microphone.
+    d.add(slab(poly([[-33.5, 24.2, 3], [-23.6, 24.2, 3], [-23.6, 11.5, 2.6], [33.5, 11.5, 4], [33.5, 86, 4], [-33.5, 86, 4]]), 6.4, { f: 2, b: 0 }).at(0, 0, 14.1), OLIVE);
+    d.add(slab(rect(12, 14, [0, 0, 0, 3], -27.4, 18.6), 2, { f: 0.3, b: 0 }).at(0, 0, 11.8), OLIVE_DARK);
+    for (const [x, y] of [[-26.4, 20.8], [-27.3, 19.2], [-25.5, 19.2]]) hole(d, 0.55, x, y, 12.86);
+    d.label("MIC", 2, -29, 15.2, 12.86, PRINT);
+    wildlifeLabel(d, 51, 20.4, 0, 68, 17.36);
+    for (const s of [-1, 1]) strapLoop(d, s * 30.3, 9.6, 87, 102, -8.6);
+    lever(d, -24.6, -4.4, 86, 101.8, 2, 2); lever(d, 4.4, 24.6, 86, 101.8, 2, 2);
+    clasp(d, 12.6, 12.4, 88, 8);
+    tab(d, 14, 86, 101.8, -16, 97);
+    hinge(d, -25.4, 7, 7.25, 12, 4.2, 6);
   } };
   D["sm-mini-bat"] = { size: [134.6, 124.4, 35.5], view: { yaw: 26, pitch: 9 }, build(d) {
     const [GREEN, GREEN_DARK] = ["#667a45", "#4c5c34"]; // brighter than the later models
@@ -617,21 +635,6 @@
     d.add(slab(poly([[-46, 12], [46, 12], [40, 0, 3], [-40, 0, 3]]), 5, 0.8, { holes: [-28, -10, 10, 28].map((x) => rect(11, 4.6, 1.6, x, 5.5)) }).at(0, 0, -8), GREEN_DARK);
     onRight(d, 67.3, () => d.add(knob(7, 3, 0.8).at(6, 90, 0), GREEN_DARK));
     onLeft(d, -67.36, () => { d.ink(sheet(rect(13, 46, 1, -4, 58)), "#5a3d2e"); d.ink(sheet(circle(3.8, -4, 58)).at(0, 0, 0.05), PALE, "mesh"); });
-  } };
-  D["sm-micro-2"] = { size: [71, 102, 35], view: { yaw: 26, pitch: 9 }, build(d) {
-    const o = rect(71, 77, 4.5, 0, 48.5);
-    d.add(slab(o, 17, { f: 0, b: 2.5 }).at(0, 0, -9), OLIVE_DARK);
-    d.add(slab(o, 18, { f: 2.4, b: 0.6 }).at(0, 0, 8.5), OLIVE);
-    wildlifeLabel(d, 51.5, 20, 0, 68, 17.56);
-    // The corner with the microphone holes.
-    d.add(slab(rect(11.5, 11, 1.5, -29, 16.6), 1.4, 0.4).at(0, 0, 17.2), OLIVE_DARK);
-    for (const [x, y] of [[-30, 19], [-28, 19], [-29, 17.4], [-31, 17.4], [-27, 17.4]]) hole(d, 0.5, x, y, 17.96);
-    d.label("MIC", 2, -29, 13.8, 17.96, PRINT);
-    for (const s of [-1, 1]) d.add(box(5.5, 15, 9, 1, 0.8).at(s * 31.5, 93.5, -4), OLIVE_DARK);
-    d.add(box(50, 7, 10, 1.4, 0.8).at(0, 89.5, 5), OLIVE_DARK);
-    latch(d, 0, 87, 9, 34, 15);
-    for (const s of [-1, 1]) d.add(box(9, 9, 9, 1.4, 0.8).at(s * 21, 90, 9), OLIVE);
-    hinge(d, -25, 25, 5.4, 0, 8.4, 5.6);
   } };
   D["sm4bat-fs"] = { size: [152, 218, 78], view: { yaw: -28, pitch: 7 }, build(d) {
     const GREEN = "#5b6a3a", SHADE = "#47532e", o = rect(128, 182, 8, -4, 109);

@@ -252,90 +252,57 @@
     return m;
   }
 
-  // ---- Lettering ----
-
-  // Stand-ins for lettering: "bars", "blocks" or "squiggle".
-  function mimic(style, str, size, { wide, align, slant }) {
-    const m = new Mesh(), W = (c) => (/[iljtfI1.:,!']/.test(c) ? 0.42 : /[mwMW]/.test(c) ? 1.08 : /[A-Z0-9]/.test(c) ? 0.86 : 0.74) * size * wide;
-    const low = 0.72, put = (o) => cap(m, [tidy(o.map(([x, y]) => [x + y * slant, y]))], 0, false);
-    let x = 0;
-    for (const word of str.split(/( +)/)) {
-      if (!word) continue;
-      if (word[0] === " ") { x += size * 0.5 * wide; continue; }
-      const start = x;
-      if (style === "blocks") {
-        for (const c of word) {
-          const w = W(c), g = size * 0.14 * Math.min(wide, 1.3);
-          const top = /[a-z]/.test(c) && !/[bdfhklti]/.test(c) ? low : 1, down = /[gjpqy]/.test(c) ? -0.24 : 0;
-          if (/[.:]/.test(c)) { put(rect(w - g, size * 0.2, 0, x + (w - g) / 2, size * (c === ":" ? 0.5 : 0.1))); }
-          else put(rect(w - g, size * (top - down), 0, x + (w - g) / 2, size * (top + down) / 2));
-          x += w;
-        }
-      } else if (style === "strokes") {
-        // Made-up letters: stems and short bars, never a real letter on purpose.
-        const t = size * 0.19, kinds = [
-          [[0, 0, 0, 1], [1, 0.45, 1, 1], [0, 0.45, 1, 0.45]], [[0.5, 0, 0.5, 0.62], [0, 1, 1, 1]], [[0, 0, 1, 0], [0, 0, 0, 0.55], [1, 0.4, 1, 1]],
-          [[0, 0.55, 0, 1], [0, 0.55, 1, 0.55], [1, 0, 1, 1]], [[0, 1, 1, 1], [1, 0.4, 1, 1], [0, 0, 0, 0.62]], [[0, 0, 1, 0], [0.5, 0.36, 0.5, 1]],
-        ];
-        for (const c of word) {
-          const w = W(c) - size * 0.2, up = (/[a-z]/.test(c) && !/[bdfhklti]/.test(c) ? low : 1) * size, code = c.charCodeAt(0);
-          if (/[.:]/.test(c)) put(rect(t, t, 0, x + w / 2, t / 2));
-          else if (w < size * 0.34) put(rect(t, up, 0, x + w / 2, up / 2));
-          else for (const [x0, y0, x1, y1] of kinds[(code * 7 + 3) % kinds.length]) {
-            const ax = x + t / 2 + x0 * (w - t), bx = x + t / 2 + x1 * (w - t), ay = t / 2 + y0 * (up - t), by = t / 2 + y1 * (up - t);
-            put(rect(Math.abs(bx - ax) + t, Math.abs(by - ay) + t, 0, (ax + bx) / 2, (ay + by) / 2));
-          }
-          x += W(c);
-        }
-      } else if (style === "shapes") {
-        // The word's outline: tall where it has capitals and tall letters.
-        const top = [], g = size * 0.14;
-        for (const c of word) { const h = (/[a-z]/.test(c) && !/[bdfhklti]/.test(c) ? 0.62 : 0.86) * size; top.push([x, h], [x + W(c), h]); x += W(c); }
-        top[top.length - 1][0] -= g;
-        const o = [[start, size * 0.08], [x - g, size * 0.08], ...top.reverse()].filter((q, i, l) => { const a = l[(i + l.length - 1) % l.length], b = l[(i + 1) % l.length]; return Math.abs((q[0] - a[0]) * (b[1] - a[1]) - (q[1] - a[1]) * (b[0] - a[0])) > 1e-6; });
-        put(poly(o.map((q) => [q[0], q[1], size * 0.12])));
-      } else {
-        for (const c of word) x += W(c);
-        const caps = !/[a-z]/.test(word), h = size * (caps ? 0.9 : low), w = x - start - size * 0.14;
-        if (style === "bars") {
-          // One bar per word, with a break where a hyphen, dot or colon is.
-          let at = start;
-          for (const bit of word.split(/[-_.:]/)) { let n = 0; for (const c of bit) n += W(c); if (n) put(rect(n - size * 0.14, h * 0.8, h * 0.3, at + (n - size * 0.14) / 2, h / 2)); at += n + size * 0.42 * wide; }
-        }
-        else {
-          // A pen stroke going up and down once per letter.
-          const t = size * 0.13, steps = Math.max(2, Math.round(w / (size * 0.62 * wide))) * 2, P = [];
-          for (let i = 0; i <= steps * 6; i++) { const u = i / (steps * 6), swing = (i / 6) * Math.PI; P.push([start + u * w, h / 2 - Math.cos(swing) * (h / 2 - t / 2) * (0.8 + 0.2 * Math.sin(i * 0.37))]); }
-          const L = [], R = [];
-          P.forEach((p, i) => { const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = [(-(b[1] - a[1]) / l) * t, ((b[0] - a[0]) / l) * t]; L.push([p[0] + n[0], p[1] + n[1]]); R.push([p[0] - n[0], p[1] - n[1]]); });
-          for (let i = 1; i < P.length; i++) put([R[i - 1], R[i], L[i], L[i - 1]]);
-        }
-      }
-    }
-    const width = x;
-    return m.at(align === 0 ? -width / 2 : align < 0 ? 0 : -width, -size / 2, 0);
+  // A block with a front face that isn't flat: `front(x, y)` is its height at a
+  // point, and the back is at z = 0. `edge` rounds the front's edge.
+  function mound(outline, front, edge = 1.5, back = 1) {
+    const m = new Mesh(), o = [];
+    // Points close enough together for the front to curve between them.
+    tidy(outline).forEach((p, i, l) => { const q = l[(i + 1) % l.length], n = Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 1.2); for (let k = 0; k < n; k++) o.push([p[0] + ((q[0] - p[0]) * k) / n, p[1] + ((q[1] - p[1]) * k) / n]); });
+    const loop = (ring, z) => ring.map(([x, y]) => m.vert(x, y, z(x, y)));
+    const rows = [loop(inset(o, back), () => 0), loop(o, () => back), ...[0, 1, 2, 3, 4].map((s) => { const a = (s / 4) * 90 * RAD; return loop(s ? inset(o, edge * (1 - Math.cos(a))) : o, (x, y) => front(x, y) - edge * (1 - Math.sin(a))); })];
+    const lid = inset(o, edge), n = o.length, mid = [lid.reduce((t, q) => t + q[0], 0) / n, lid.reduce((t, q) => t + q[1], 0) / n], rings = 22;
+    for (let r = 1; r < rings; r++) rows.push(loop(lid.map(([x, y]) => [x + ((mid[0] - x) * r) / rings, y + ((mid[1] - y) * r) / rings]), front));
+    for (let r = 1; r < rows.length; r++) for (let i = 0; i < n; i++) { const [a, b, c, e] = [rows[r - 1][i], rows[r - 1][(i + 1) % n], rows[r][i], rows[r][(i + 1) % n]]; m.tri(a, b, c); m.tri(b, e, c); }
+    const tip = m.vert(...mid, front(...mid)), last = rows[rows.length - 1];
+    for (let i = 0; i < n; i++) m.tri(last[i], last[(i + 1) % n], tip);
+    cap(m, [inset(o, back)], 0, true);
+    return m;
+  }
+  // Lays a flat shape over a front that isn't flat.
+  function drape(mesh, front) {
+    const m = new Mesh(), put = (a, b, c) => {
+      const l = [[a, b], [b, c], [c, a]].map(([p, q]) => Math.hypot(p[0] - q[0], p[1] - q[1])), k = l.indexOf(Math.max(...l));
+      if (l[k] < 1.6) { m.tri(...[a, b, c].map((q) => m.vert(q[0], q[1], q[2] + front(q[0], q[1])))); return; }
+      const [p, q, r] = [[a, b, c], [b, c, a], [c, a, b]][k], h = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2];
+      put(p, h, r); put(h, q, r);
+    };
+    for (const t of mesh.t) put(...t.map((i) => mesh.p[i]));
+    return m;
   }
 
-  // Letters as flat shapes, `size` mm tall for a capital. `wide` stretches them.
-  function text(str, size, { wide = 1, align = 0, track = 0, slant = 0 } = {}) {
-    const F = window.oversampleDeviceFont, m = new Mesh(), k = size / F.capital;
-    const style = window.oversampleLettering;
-    if (style) return mimic(style, str, size, { wide, align, slant });
+  // ---- Lettering ----
+
+  // Lettering is only suggested: a rounded bar for each word, with a gap where
+  // a hyphen, dot or colon is, and a mark for each digit of a number. `str` is what the device has printed there, and
+  // gives the bars their lengths. `size` is the height of a capital in mm, and
+  // `wide` stretches the bars.
+  const letterWidth = (c) => (/[iljtfI1',!]/.test(c) ? 0.42 : /[mwMW]/.test(c) ? 1.08 : /[A-Z0-9]/.test(c) ? 0.86 : 0.74);
+  function text(str, size, { wide = 1, align = 0, slant = 0 } = {}) {
+    const m = new Mesh(), unit = size * wide, gap = size * 0.14;
     let x = 0;
-    for (const ch of str) {
-      const g = F.glyphs[ch];
-      if (!g) { x += F.space * k * wide; continue; }
-      for (const shape of g.shapes) {
-        cap(m, shape.map((ring) => {
-          const pts = [];
-          for (let i = 0; i < ring.length; i += 2) pts.push([x + (ring[i] + ring[i + 1] * slant) * k * wide, ring[i + 1] * k]);
-          return pts;
-        }), 0, false);
+    for (const word of str.split(/( +)/)) {
+      if (!word.trim()) { x += word ? unit * 0.5 : 0; continue; }
+      const high = size * (/[a-z]/.test(word) ? 0.58 : 0.72);
+      for (const bit of word.split(/[-_.:]/)) {
+        let w = 0;
+        const bar = (x, w, high) => cap(m, [tidy(rect(w, high, Math.min(w, high) * 0.38, x + w / 2, size * 0.45).map(([a, b]) => [a + b * slant, b]))], 0, false);
+        if (/^\d+$/.test(word.replace(/[-.:]/g, ""))) for (const c of bit) { bar(x + w, unit * 0.44, size * 0.86); w += unit * 0.72; }
+        else { for (const c of bit) w += letterWidth(c) * unit; if (w) bar(x, w - gap, high); }
+        x += w + unit * 0.42;
       }
-      x += (g.width * k + track * size) * wide;
+      x -= unit * 0.42;
     }
-    const width = x - track * size * wide;
-    return m.at(align === 0 ? -width / 2 : align < 0 ? 0 : -width, -size / 2, 0);
+    return m.at(align === 0 ? -x / 2 : align < 0 ? 0 : -x, -size / 2, 0);
   }
   // A flat shape lying on a face, facing +z.
   function sheet(outline, holes = []) {
@@ -400,5 +367,5 @@
     }
   }
 
-  window.oversampleDeviceKit = { poly, rect, circle, sector, mirrored, shift, inset, tidy, slab, box, lathe, cyl, knob, gripKnob, ball, tube, text, sheet, Mesh, Device };
+  window.oversampleDeviceKit = { poly, rect, circle, sector, mirrored, shift, inset, tidy, slab, box, lathe, cyl, knob, gripKnob, ball, tube, mound, drape, text, sheet, Mesh, Device };
 })();
