@@ -1,10 +1,41 @@
 /* "Synthetic recording" (src/components/bat_voice_dialog.rs). In a file of its own, beside
    style.css, so the synthesizer's rules are in one place. */
 .modal-dialog.bat-voice-dialog {
-    width: min(92vw, 470px);
+    width: min(92vw, 520px);
 }
 .bat-voice-dialog .setting-row {
     padding: 5px 0;
+}
+/* one label column, wide enough for "Closest distance", so the fields line up */
+.bat-voice-dialog .setting-label {
+    min-width: 112px;
+}
+/* a fieldset only to turn every field off while a recording is made */
+.bat-voice-fields {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+}
+.bat-voice-fields:disabled .setting-select,
+.bat-voice-fields:disabled .factor-input {
+    opacity: 0.6;
+    cursor: default;
+}
+/* the distance: a short field beside its label */
+.bat-voice-dialog .typed-number {
+    position: relative;
+    flex: 0 0 90px;
+    margin-right: auto;
+}
+/* in place of the distance field during a chase; as tall as the field, so the dialog keeps its height */
+.bat-voice-muted {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    font-size: 13px;
+    color: #999;
 }
 /* species names are long: "Large-eared free-tailed bat (Otomops martiensseni)" */
 .bat-voice-dialog .setting-select,

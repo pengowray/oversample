@@ -1,9 +1,10 @@
 //! "Synthetic recording": the dialog that makes a recording with the bat
 //! voice synthesizer (`crate::bat_voice`) and opens it as a file.
 
-use crate::bat_voice::{self, Species};
+use crate::bat_voice::{self, Catalog, Choice, Plan, Recipe};
 use crate::components::file_sidebar::load_named_bytes_id;
 use crate::components::modal::Modal;
+use crate::components::typed_number::TypedNumber;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -11,8 +12,8 @@ use std::cell::RefCell;
 use wasm_bindgen_futures::spawn_local;
 
 thread_local! {
-    /// The species and phrase chosen last, for the next time the dialog opens.
-    static LAST: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// What was made last, for the next time the dialog opens.
+    static LAST: RefCell<Option<Recipe>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone, PartialEq)]
@@ -23,68 +24,161 @@ enum Status {
     Failed(String),
 }
 
+/// A number with at most two decimals, and none from 10 up: "0.5", "6.75", "12".
+fn short(x: f64) -> String {
+    let places = if x < 10.0 { 2 } else { 0 };
+    let text = format!("{x:.places$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
+}
+
+/// "2.5 s · 59 calls · 3 to 6.75 m from the microphone"
+fn plan_text(p: &Plan) -> String {
+    let distance = if p.far_m - p.near_m < 0.005 {
+        format!("{}\u{a0}m", short(p.near_m))
+    } else {
+        format!("{} to {}\u{a0}m", short(p.near_m), short(p.far_m))
+    };
+    let calls = if p.calls == 1 {
+        "1 call".to_string()
+    } else {
+        format!("{} calls", p.calls)
+    };
+    format!(
+        "{}\u{a0}s · {calls} · {distance} from the microphone",
+        short(p.seconds)
+    )
+}
+
+fn options(choices: Vec<Choice>) -> impl IntoView {
+    choices
+        .into_iter()
+        .map(|c| view! { <option value=c.id>{c.name}</option> })
+        .collect_view()
+}
+
 #[component]
 pub fn BatVoiceDialog() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let species = RwSignal::new(None::<Result<Vec<Species>, String>>);
-    let chosen = RwSignal::new(String::new());
-    let phrase = RwSignal::new(String::new());
+    let catalog = RwSignal::new(None::<Result<Catalog, String>>);
+    let recipe = RwSignal::new(None::<Recipe>);
+    let plan = RwSignal::new(None::<Result<Plan, String>>);
     let status = RwSignal::new(Status::Idle);
     let close = move || state.dialogs.bat_voice_open().set(false);
     on_cleanup(bat_voice::stop);
 
     spawn_local(async move {
-        let list = bat_voice::species().await;
-        if let Some(first) = list.as_ref().ok().and_then(|l| l.first()) {
-            let list = list.as_ref().unwrap();
-            let (sp, ph) = LAST
-                .with(|l| l.borrow().clone())
-                .filter(|(id, _)| list.iter().any(|s| &s.id == id))
-                .unwrap_or_else(|| {
-                    (
-                        first.id.clone(),
-                        first.phrases.first().cloned().unwrap_or_default(),
-                    )
-                });
-            chosen.set(sp);
-            phrase.set(ph);
+        let got = bat_voice::catalog().await;
+        if let Ok(c) = &got {
+            if let Some(first) = c.species.first() {
+                let r = LAST
+                    .with(|l| l.borrow().clone())
+                    .filter(|r| c.species.iter().any(|s| s.id == r.species))
+                    .unwrap_or_else(|| Recipe {
+                        species: first.id.clone(),
+                        phrase: first.phrases.first().cloned().unwrap_or_default(),
+                        flight: "none".to_string(),
+                        distance_m: 1.0,
+                        echo: "none".to_string(),
+                    });
+                recipe.set(Some(r));
+            }
         }
-        species.set(Some(list));
+        catalog.set(Some(got));
     });
 
-    // the chosen species' phrases; a phrase it lacks falls back to its first
+    // The status line shows what the recipe gives. The last plan stays on screen
+    // until the next one comes, so the line does not flicker.
+    Effect::new(move |_| {
+        let Some(r) = recipe.get() else { return };
+        spawn_local(async move {
+            let got = bat_voice::plan(&r).await;
+            if matches!(&got, Err(e) if e == bat_voice::STOPPED) {
+                return;
+            }
+            // the dialog may have closed, or the recipe changed, while the worker worked
+            if recipe.try_with_untracked(|now| now.as_ref() == Some(&r)) == Some(true) {
+                plan.set(Some(got));
+            }
+        });
+    });
+
+    let field = move |f: fn(&Recipe) -> String| {
+        move || recipe.with(|r| r.as_ref().map(f).unwrap_or_default())
+    };
+    let edit = move |f: Box<dyn FnOnce(&mut Recipe)>| {
+        recipe.update(|r| {
+            if let Some(r) = r {
+                f(r)
+            }
+        })
+    };
+    let with_catalog = move |f: fn(&Catalog) -> Vec<Choice>| {
+        catalog.with(|c| {
+            c.as_ref()
+                .and_then(|c| c.as_ref().ok())
+                .map(f)
+                .unwrap_or_default()
+        })
+    };
+    // the chosen species' call sequences
     let phrases = move || {
-        species.with(|s| match s {
-            Some(Ok(list)) => chosen.with(|id| {
-                list.iter()
-                    .find(|s| &s.id == id)
+        catalog.with(|c| match c {
+            Some(Ok(c)) => recipe.with(|r| {
+                let id = r.as_ref().map(|r| r.species.as_str()).unwrap_or_default();
+                c.species
+                    .iter()
+                    .find(|s| s.id == id)
                     .map(|s| s.phrases.clone())
                     .unwrap_or_default()
             }),
             _ => Vec::new(),
         })
     };
-    // the note of the chosen phrase, if it is not based on recordings of the species
+    // the note of the chosen call sequence, if it is not based on recordings of the species
     let note = move || {
-        species.with(|s| match s {
-            Some(Ok(list)) => chosen.with(|id| {
-                let sp = list.iter().find(|s| &s.id == id)?;
-                phrase.with(|p| {
-                    sp.notes
-                        .iter()
-                        .find(|(name, _)| name == p)
-                        .map(|(_, n)| n.clone())
-                })
+        catalog.with(|c| match c {
+            Some(Ok(c)) => recipe.with(|r| {
+                let r = r.as_ref()?;
+                let sp = c.species.iter().find(|s| s.id == r.species)?;
+                sp.notes
+                    .iter()
+                    .find(|(name, _)| *name == r.phrase)
+                    .map(|(_, n)| n.clone())
             }),
             _ => None,
         })
     };
+    let flight = field(|r| r.flight.clone());
     let making = move || matches!(status.get(), Status::Making(..));
     let on_species = move |ev: web_sys::Event| {
-        chosen.set(event_target_value(&ev));
+        let id = event_target_value(&ev);
+        edit(Box::new(move |r| r.species = id));
         let names = phrases();
-        if !phrase.with_untracked(|p| names.contains(p)) {
-            phrase.set(names.first().cloned().unwrap_or_default());
+        if !recipe.with_untracked(|r| r.as_ref().is_some_and(|r| names.contains(&r.phrase))) {
+            let first = names.first().cloned().unwrap_or_default();
+            edit(Box::new(move |r| r.phrase = first));
+        }
+    };
+    let on_distance = move |text: &str| {
+        let Ok(d) = text
+            .trim()
+            .trim_end_matches('m')
+            .trim()
+            .replace(',', ".")
+            .parse::<f64>()
+        else {
+            return;
+        };
+        let (near, far) = catalog.with_untracked(|c| match c {
+            Some(Ok(c)) => (c.near_m, c.far_m),
+            _ => (0.5, 50.0),
+        });
+        if d.is_finite() {
+            edit(Box::new(move |r| r.distance_m = d.clamp(near, far)));
         }
     };
 
@@ -92,11 +186,13 @@ pub fn BatVoiceDialog() -> impl IntoView {
         if matches!(status.get_untracked(), Status::Making(..)) {
             return;
         }
-        let (id, ph) = (chosen.get_untracked(), phrase.get_untracked());
-        LAST.with(|l| *l.borrow_mut() = Some((id.clone(), ph.clone())));
+        let Some(r) = recipe.get_untracked() else {
+            return;
+        };
+        LAST.with(|l| *l.borrow_mut() = Some(r.clone()));
         status.set(Status::Making(0, 0));
         spawn_local(async move {
-            let made = match bat_voice::make(&id, &ph, move |done, total| {
+            let made = match bat_voice::make(&r, move |done, total| {
                 status.set(Status::Making(done, total))
             })
             .await
@@ -105,8 +201,8 @@ pub fn BatVoiceDialog() -> impl IntoView {
                 Err(e) if e == bat_voice::STOPPED => return,
                 Err(e) => return status.set(Status::Failed(e)),
             };
-            // The model gives the same sound for the same species and phrase, so a recording
-            // that is already open is selected again, not opened a second time.
+            // The model gives the same sound for the same recipe, and the file name
+            // names the recipe, so a recording that is already open is selected again.
             let open = state
                 .library
                 .files()
@@ -149,49 +245,91 @@ pub fn BatVoiceDialog() -> impl IntoView {
         <Modal title="Synthetic recording" on_close=move || close() class="modal-prompt bat-voice-dialog">
             <div class="modal-body">
                 <p class="bat-voice-intro">
-                    "A computer model of the bat's larynx and vocal tract makes the sound. The search calls' peak frequency and bandwidth match published measurements of the species. Everything else is estimated."
+                    "Only the search calls' peak frequency and bandwidth come from published measurements of the species. Approach calls, feeding buzzes, social calls, harmonics and call shapes are estimates."
                 </p>
-                {move || match species.get() {
+                {move || match catalog.with(|c| c.as_ref().map(|c| c.as_ref().map(|_| ()).map_err(|e| e.clone()))) {
                     None => view! { <p class="bat-voice-status">"Loading the species…"</p> }.into_any(),
                     Some(Err(e)) => view! {
                         <p class="bat-voice-status bat-voice-error">{format!("Couldn't start the synthesizer: {e}")}</p>
                     }.into_any(),
-                    Some(Ok(list)) => view! {
-                        <div class="setting-row">
-                            <label class="setting-label" for="bat-voice-species">"Species"</label>
-                            <select id="bat-voice-species" class="setting-select" disabled=making on:change=on_species>
-                                {list.into_iter().map(|s| {
-                                    let selected = chosen.get_untracked() == s.id;
+                    Some(Ok(())) => view! {
+                        // disabled while a recording is made
+                        <fieldset class="bat-voice-fields" disabled=making>
+                            <div class="setting-row">
+                                <label class="setting-label" for="bat-voice-species">"Species"</label>
+                                <select id="bat-voice-species" class="setting-select"
+                                    prop:value=field(|r| r.species.clone())
+                                    on:change=on_species
+                                >
+                                    {catalog.with_untracked(|c| match c {
+                                        Some(Ok(c)) => c.species.iter().map(|s| view! {
+                                            <option value=s.id.clone()>{format!("{} ({})", s.name, s.latin)}</option>
+                                        }).collect_view().into_any(),
+                                        _ => ().into_any(),
+                                    })}
+                                </select>
+                            </div>
+                            <div class="setting-row">
+                                <label class="setting-label" for="bat-voice-phrase">"Sequence"</label>
+                                <select id="bat-voice-phrase" class="setting-select"
+                                    prop:value=field(|r| r.phrase.clone())
+                                    on:change=move |ev| { let p = event_target_value(&ev); edit(Box::new(move |r| r.phrase = p)) }
+                                >
+                                    {move || phrases().into_iter().map(|p| {
+                                        let selected = recipe.with_untracked(|r| r.as_ref().is_some_and(|r| r.phrase == p));
+                                        view! { <option value=p.clone() selected=selected>{p.clone()}</option> }
+                                    }).collect_view()}
+                                </select>
+                            </div>
+                            {move || note().map(|n| view! { <p class="bat-voice-note">{n}</p> })}
+                            <div class="setting-row">
+                                <label class="setting-label" for="bat-voice-flight">"Flight"</label>
+                                <select id="bat-voice-flight" class="setting-select"
+                                    prop:value=flight
+                                    on:change=move |ev| { let f = event_target_value(&ev); edit(Box::new(move |r| r.flight = f)) }
+                                >
+                                    {options(with_catalog(|c| c.flights.clone()))}
+                                </select>
+                            </div>
+                            <div class="setting-row">
+                                <label class="setting-label" for="bat-voice-distance">
+                                    {move || if flight() == "pass" || flight() == "circle" { "Closest distance" } else { "Distance" }}
+                                </label>
+                                {move || if flight() == "chase" {
+                                    view! { <span class="bat-voice-muted">"Changes during the chase"</span> }.into_any()
+                                } else {
                                     view! {
-                                        <option value=s.id.clone() selected=selected>
-                                            {format!("{} ({})", s.name, s.latin)}
-                                        </option>
-                                    }
-                                }).collect_view()}
-                            </select>
-                        </div>
-                        <div class="setting-row">
-                            <label class="setting-label" for="bat-voice-phrase">"Sequence"</label>
-                            <select
-                                id="bat-voice-phrase"
-                                class="setting-select"
-                                disabled=making
-                                prop:value=move || phrase.get()
-                                on:change=move |ev| phrase.set(event_target_value(&ev))
-                            >
-                                {move || phrases().into_iter().map(|p| {
-                                    let selected = phrase.get_untracked() == p;
-                                    view! { <option value=p.clone() selected=selected>{p.clone()}</option> }
-                                }).collect_view()}
-                            </select>
-                        </div>
-                        {move || note().map(|n| view! { <p class="bat-voice-note">{n}</p> })}
+                                        <TypedNumber id="bat-voice-distance" unit="m"
+                                            title=Signal::derive(move || if flight() == "none" {
+                                                "From the bat to the microphone"
+                                            } else {
+                                                "From the bat to the microphone when the bat is straight above it"
+                                            })
+                                            text=Signal::derive(move || recipe.with(|r| r.as_ref().map(|r| short(r.distance_m)).unwrap_or_default()))
+                                            set=on_distance
+                                        />
+                                    }.into_any()
+                                }}
+                            </div>
+                            <div class="setting-row">
+                                <label class="setting-label" for="bat-voice-echo">"Echoes"</label>
+                                <select id="bat-voice-echo" class="setting-select"
+                                    prop:value=field(|r| r.echo.clone())
+                                    on:change=move |ev| { let e = event_target_value(&ev); edit(Box::new(move |r| r.echo = e)) }
+                                >
+                                    {options(with_catalog(|c| c.echoes.clone()))}
+                                </select>
+                            </div>
+                        </fieldset>
                     }.into_any(),
                 }}
                 // always there, so the dialog keeps its height when the render starts
                 <div class="bat-voice-status-line">
                     {move || match status.get() {
-                        Status::Idle => None,
+                        Status::Idle => plan.get().map(|p| match p {
+                            Ok(p) => view! { <p class="bat-voice-status bat-voice-plan">{plan_text(&p)}</p> }.into_any(),
+                            Err(e) => view! { <p class="bat-voice-status bat-voice-error">{e}</p> }.into_any(),
+                        }),
                         Status::Making(done, total) => Some(view! {
                             <p class="bat-voice-status" role="status">
                                 <progress max=total.max(1) value=done></progress>
@@ -208,12 +346,45 @@ pub fn BatVoiceDialog() -> impl IntoView {
                 <button class="setting-btn" on:click=move |_| close()>"Cancel"</button>
                 <button
                     class="setting-btn modal-primary"
-                    disabled=move || making() || !matches!(species.get(), Some(Ok(_)))
+                    disabled=move || making() || recipe.with(|r| r.is_none())
                     on:click=on_make
                 >
                     {move || if making() { "Making…" } else { "Make recording" }}
                 </button>
             </div>
         </Modal>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_plans_read_short() {
+        assert_eq!(short(0.5), "0.5");
+        assert_eq!(short(1.0), "1");
+        assert_eq!(short(6.75), "6.75");
+        assert_eq!(short(12.34), "12");
+        let p = Plan {
+            seconds: 2.46,
+            calls: 59,
+            near_m: 3.0,
+            far_m: 6.75,
+        };
+        assert_eq!(
+            plan_text(&p),
+            "2.46\u{a0}s · 59 calls · 3 to 6.75\u{a0}m from the microphone"
+        );
+        let still = Plan {
+            seconds: 0.413,
+            calls: 5,
+            near_m: 1.0,
+            far_m: 1.0,
+        };
+        assert_eq!(
+            plan_text(&still),
+            "0.41\u{a0}s · 5 calls · 1\u{a0}m from the microphone"
+        );
     }
 }
