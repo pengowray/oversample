@@ -14829,7 +14829,11 @@ body.hfr-nudge-on .hfr-switch {
     }
     .pip-toggle.pip-style-list {
         display: block;
-        padding: 0 2px;
+    }
+    /* With space for the list's arrow, as the app's other lists. */
+    .pip-toggle.pip-style-list,
+    .pip-box.compact .pip-toggle.pip-style-list {
+        padding: 0 18px 0 5px;
     }
 }
 /* Clear of the corner's grip. */
@@ -14856,7 +14860,7 @@ body.hfr-nudge-on .hfr-switch {
     cursor: pointer;
 }
 .pip-toggle:hover {
-    background: #252525;
+    background-color: #252525;
     color: #fff;
 }
 .pip-toggle.on {
@@ -15084,7 +15088,7 @@ body.hfr-nudge-on .hfr-switch {
     overflow: hidden;
 }
 /* The map's own text (its download, for one) takes the whole box. */
-.pip-box.compact .pip-body:has(.pip-map > .pip-empty) .pip-text {
+.pip-box.compact .pip-body:has(.pip-map > .pip-empty, .pip-drawing > .pip-empty) .pip-text {
     display: none;
 }
 .pip-box.compact .pip-empty {
@@ -15154,6 +15158,21 @@ svg.pip-pulse-mark-3d {
 .pip-drawing-host {
     position: absolute;
     inset: 0;
+}
+/* The text is in place of the drawing. */
+.pip-drawing:has(> .pip-empty) .pip-drawing-host {
+    visibility: hidden;
+}
+/* A long error is cut off at the title bar and does not cover Close. */
+.pip-drawing {
+    overflow: hidden;
+}
+/* Room for two lines where some texts need them, so the drawing's height does
+   not change with the text. */
+@container (max-width: 290px) {
+    .pip-box[data-pip="drawing"]:not(.compact) .pip-text {
+        min-height: 32px;
+    }
 }
 .pip-drawing .pip-empty,
 .pip-map .pip-empty {

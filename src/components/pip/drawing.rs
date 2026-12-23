@@ -281,7 +281,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             }
             Status::NeedsDownload => Some(
                 view! {
-                    <span>"Line drawing needs an AI model that runs on your device. The model uses sound up to 15\u{a0}kHz; most bat calls are higher."</span>
+                    <span>"Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher."</span>
                     <button
                         class="psd-btn"
                         title="One-time download"
@@ -397,7 +397,7 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
         .collect();
     let names = names.join(" or ");
     if rate >= ULTRASONIC_RATE {
-        format!("Up to 15\u{a0}kHz: sounds like {names}")
+        format!("Up to 15\u{a0}kHz: {names}")
     } else {
         format!("Sounds like {names}")
     }
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(sounds_like(&w, 48_000), "Sounds like faint outdoor noise");
         assert_eq!(
             sounds_like(&w, 256_000),
-            "Up to 15\u{a0}kHz: sounds like faint outdoor noise"
+            "Up to 15\u{a0}kHz: faint outdoor noise"
         );
         assert!(sounds_like(&[0.0; DETAILS], 256_000).starts_with("Digital silence"));
     }

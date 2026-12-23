@@ -92,8 +92,8 @@ easier to tell apart than the axes do.
   set (BirdSet POW, Pennsylvania), so they may partly follow its recorder.
 - The music region comes from 11 recordings.
 - The model hears up to 15 kHz. In the prototype, bat calls above that move only
-  the parts of a drawing that follow the sound itself. The app removes sound above
-  about 15 kHz from the drawing.
+  the parts of a drawing that follow the sound itself. In files with a sample
+  rate of 64 kHz or more, the app removes sound above about 15 kHz from the drawing.
 - A file can be read ahead. A microphone can't: the newest usable step ends
   0.67 s before the newest sound, and the model's run time comes on top.
 - The GPU gives slightly different embeddings from the CPU (cosine 0.98 or more

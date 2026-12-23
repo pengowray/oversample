@@ -391,9 +391,13 @@ test("a match below the minimum confidence is listed in grey, marked low", async
 
   // Its grey label above the spectrogram is a press like the others.
   await expect(page.locator(".detection-top3")).toHaveCount(0);
+  await page.locator(".main-view .zoom-half-time button").dblclick();
+  await expect.poll(async () => (await snap(page)).visibleTime).toBeCloseTo(SECS, 1);
+  await expect(page.locator(".zoom-popup")).toHaveCount(0);
   const chart = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
   const x = await page.evaluate(() => {
     const s = (window as any).__oversample_test();
+    // The second window, 3 to 6 s.
     return ((4.5 - s.scrollOffset) * s.zoom) / s.timeRes;
   });
   expect(x).toBeLessThan(chart.width);

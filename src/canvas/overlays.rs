@@ -2146,6 +2146,34 @@ fn draw_group_row(
     }
 }
 
+/// The strip's label of a match below the minimum confidence, for `room` px:
+/// "Song thrush 0.12 low". Without room for all of it, the number goes, then
+/// the end of the name: "Song… low". In a very narrow box the label is cut
+/// off by the box, and only its grey marks it.
+fn low_label(ctx: &CanvasRenderingContext2d, name: &str, confidence: &str, room: f64) -> String {
+    let width = |s: &str| ctx.measure_text(s).map_or(f64::MAX, |m| m.width());
+    let full = format!("{name} {confidence} low");
+    if width(&full) <= room {
+        return full;
+    }
+    let short = format!("{name} low");
+    let short_px = width(&short);
+    if short_px <= room {
+        return short;
+    }
+    let letters: Vec<char> = name.chars().collect();
+    // From a little over the share that fits, so few are measured.
+    let most = (letters.len() as f64 * room.max(0.0) / short_px) as usize + 2;
+    (3..=most.min(letters.len().saturating_sub(1)))
+        .rev()
+        .map(|n| {
+            let start: String = letters[..n].iter().collect();
+            format!("{}\u{2026} low", start.trim_end())
+        })
+        .find(|l| width(l) <= room)
+        .unwrap_or_else(|| format!("{name} {confidence}"))
+}
+
 /// Draw BirdNET or BattyBirdNET results as a strip along the top of the
 /// spectrogram: one box per stretch of windows with the same species, with
 /// ticks at the window boundaries, and the selected window shaded down the
@@ -2238,19 +2266,11 @@ pub fn draw_species_strip(
             } else {
                 "rgba(240, 240, 245, 0.95)"
             });
-            // "Song thrush 0.91", or "Song thrush 0.12 low". Without room for
-            // both, "low" stays and the number goes.
-            let mut label = format!("{} {}", span.name, span.confidence);
-            if span.low {
-                let room = x1 - 4.0 - text_x;
-                let marked = [format!("{label} low"), format!("{} low", span.name)];
-                if let Some(fits) = marked
-                    .into_iter()
-                    .find(|l| ctx.measure_text(l).is_ok_and(|m| m.width() <= room))
-                {
-                    label = fits;
-                }
-            }
+            let label = if span.low {
+                low_label(ctx, &span.name, &span.confidence, x1 - 4.0 - text_x)
+            } else {
+                format!("{} {}", span.name, span.confidence)
+            };
             crate::view_3d::fill_text(ctx, &label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
             ctx.restore();
         }

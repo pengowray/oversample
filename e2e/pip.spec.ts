@@ -463,7 +463,7 @@ const drawn = (page: Page) =>
  * don't fit. */
 async function pickStyle(page: Page, style: string) {
   const drawing = box(page, "drawing");
-  const list = drawing.getByRole("combobox", { name: "Line drawing style" });
+  const list = drawing.locator(".pip-style-list");
   if (await list.isVisible()) {
     await list.selectOption(style);
   } else {

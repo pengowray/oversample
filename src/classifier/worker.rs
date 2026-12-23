@@ -757,11 +757,16 @@ pub fn occurrence(
 
 /// Ask the Line drawing box's worker for the readings of a window's 1/3 s
 /// steps: the window that starts `at` model samples into `samples`
-/// (`oversample_ipc::classifier::live_cut`). BirdNET+ V3.0 must be loaded.
+/// (`oversample_ipc::classifier::live_cut`). `Superseded` while no model has
+/// been sent to the worker: one that is starting drops what it is asked.
 pub fn steps(req: u32, source_rate: u32, at: u32, samples: &[f32]) -> Result<Waiter, Stopped> {
     slot(Lane::Drawing).with(|c| {
         let mut c = c.borrow_mut();
-        let client = c.as_mut().ok_or(Stopped::Superseded)?;
+        // `family` is set when the model is posted, and the worker takes messages
+        // in order.
+        let client = (c.as_mut())
+            .filter(|c| c.family.is_some())
+            .ok_or(Stopped::Superseded)?;
         let arr = js_sys::Float32Array::from(samples);
         let buf = arr.buffer();
         client.post(

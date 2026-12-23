@@ -77,7 +77,9 @@ impl PipPlaces {
     /// spectrum box starts at the left of the pulse box, at the top. Under it
     /// there is too little room, and the lower half of the spectrogram stays in
     /// sight. The line drawing box is as wide as the space between the two
-    /// boxes beside it; in an area under 912 px they overlap.
+    /// boxes beside it; in an area under 912 px they overlap,
+    /// and on a phone held sideways it covers a part of the power spectrum box:
+    /// there is no free place for a fifth box.
     pub fn get_in(&self, b: PipBox, area: (f64, f64)) -> Place {
         let place = self.get(b);
         if b == PipBox::Drawing && place == default_place(b) {
