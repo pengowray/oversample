@@ -17,7 +17,7 @@ Sequential (takes in a sequence) and DenoisedPair (a recording and its denoised 
 Rows in section 2: View 69, Overlays 20, Hear: mode and values 19, band and filters 12, gain 7,
 noise 8, channels 2, Play range and transport 7, Export 16, Per-file corrections 6; 166 in all, 3
 of them not settings. Kept today: 30 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
-per file, 102 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
+per file, 104 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
 Findings:
 - The mode and HFR are one choice held in two fields, and setting one sets the other (4.1).
 - Nine kinds of Auto value are recomputed from the HFR band, rate or file; PASS Auto rewrites the band-pass (4.2).
