@@ -1,8 +1,9 @@
 //! Measure pitch, formants and voice summary measures of one recording.
 //!
-//! Prints one JSON object: the file, the settings used, the summary and
-//! every frame (time, level, f0, voicing, hnr, formants as [Hz, bandwidth]
-//! pairs, centroid, tilt). The whole file is measured, as the loader's mono
+//! Prints one JSON object: the file, the settings used, the summary, jitter
+//! and shimmer, the times of the syllables and pauses, and every frame (time,
+//! level, f0, voicing, hnr, formants as [Hz, bandwidth] pairs, centroid,
+//! tilt). The whole file is measured, as the loader's mono
 //! mix (the channels averaged). Silence is judged against the loudest frame
 //! of the whole file; `params.reference_level_db` in the output is that
 //! level. A file that cannot be read or decoded gives
@@ -24,7 +25,9 @@
 //! "Formants up to" choice is 5500 Hz x F); give it before other options.
 
 use oversample_core::audio::loader;
-use oversample_core::dsp::voice::{analyze_voice, summarize_voice, VoiceParams};
+use oversample_core::dsp::voice::{
+    analyze_voice, summarize_voice, voice_cycles, voice_rhythm, VoiceParams,
+};
 use serde_json::{json, Value};
 
 const USAGE: &str = "usage: voice_measure <audio file> [--ceiling HZ] [--f0-min HZ] \
@@ -112,6 +115,8 @@ fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
     }
     let track = analyze_voice(&audio.samples, audio.sample_rate, params);
     let summary = summarize_voice(&track);
+    let rhythm = voice_rhythm(&track);
+    let cycles = voice_cycles(&audio.samples, audio.sample_rate, &track);
     let frames: Vec<Value> = track
         .frames
         .iter()
@@ -142,6 +147,14 @@ fn measure(path: &str, params: &VoiceParams) -> Result<Value, String> {
         "hop_s": track.hop_s,
         "params": track.params,
         "summary": summary,
+        "cycles": {
+            "followed": cycles.followed,
+            "measured": cycles.measured,
+            "jitter": cycles.jitter,
+            "shimmer": cycles.shimmer,
+        },
+        "syllables_s": rhythm.syllables_s,
+        "pauses_s": rhythm.pauses_s,
         "frames": frames,
     }))
 }
