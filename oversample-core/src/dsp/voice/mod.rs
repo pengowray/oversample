@@ -89,9 +89,11 @@
 //! so it gives the same frames as any split into pieces with
 //! [`analyze_voice_range`].
 
+mod cycles;
 mod formants;
 mod gates;
 mod pitch;
+mod rhythm;
 mod signal;
 mod spectrum;
 mod summary;
@@ -102,6 +104,8 @@ use serde::{Deserialize, Serialize};
 use signal::{decimated_span, Ffts, Signal};
 use std::f64::consts::TAU;
 
+pub use cycles::{voice_cycles, CycleMeter, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MATCH};
+pub use rhythm::{voice_rhythm, VoiceRhythm, MIN_PAUSE_S, MIN_SYLLABLES_FOR_RATE};
 pub use summary::summarize_voice;
 
 /// Settings for [`analyze_voice`]. Frequencies in Hz, times in seconds.
@@ -346,6 +350,21 @@ pub struct VoiceSummary {
     pub voiced_stretches: usize,
     /// `voiced_stretches` per second of `duration_s`.
     pub voiced_stretches_per_s: Option<f32>,
+    /// Syllables counted from the level's peaks (see [`voice_rhythm`]).
+    pub syllables: usize,
+    /// Syllables per second, pauses included, from the first voiced sound to
+    /// the last. `None` below [`MIN_SYLLABLES_FOR_RATE`] syllables.
+    pub syllables_per_s: Option<f32>,
+    /// Average syllable length, pauses left out. `None` below
+    /// [`MIN_SYLLABLES_FOR_RATE`] syllables.
+    pub syllable_len_s: Option<f32>,
+    /// Quiet gaps of at least [`MIN_PAUSE_S`] between voiced sounds.
+    pub pauses: usize,
+    /// Share of the time from the first voiced sound to the last that is in
+    /// pauses. `None` with no voiced sound.
+    pub paused_share: Option<f32>,
+    /// Median length of the pauses.
+    pub pause_median_s: Option<f32>,
     /// Frames with at least three formants (F1 to F3), from which
     /// `formant_spacing_hz` and `vocal_tract_cm` mostly come.
     pub frames_with_f1_to_f3: usize,

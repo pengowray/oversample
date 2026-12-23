@@ -6,6 +6,7 @@ mod formants;
 mod map;
 mod pulse;
 mod spectrum;
+pub mod video;
 
 pub use pulse::PulseMark;
 

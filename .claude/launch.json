@@ -96,6 +96,18 @@
         "dist"
       ],
       "port": 21259
+    },
+    {
+      "name": "latent-drawings",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "21361",
+        "-d",
+        "research/latent-decode/prototype"
+      ],
+      "port": 21361
     }
   ]
 }

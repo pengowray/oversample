@@ -35,7 +35,7 @@ const NEAR_S: f64 = 0.03;
 
 /// The voice at one moment, Hz.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Vowel {
+pub(super) struct Vowel {
     f0: Option<f32>,
     /// F1 to F4, as many as were found. Empty when there is no voice.
     formants: Vec<f32>,
@@ -80,9 +80,45 @@ fn vowel_at(frames: &[VoiceFrame], at_s: f64) -> Vowel {
     }
 }
 
+/// A value in the text under the chart, and the colour of the dot before it.
+pub(super) type Fact = (Option<&'static str>, String);
+
+/// Shown in place of the values.
+pub(super) const NO_VOICE: &str = "No voice detected";
+
+impl Vowel {
+    /// F1 to F4 in the colours of the marks on the spectrogram, and the
+    /// pitch. Empty when there is no voice.
+    pub(super) fn facts(&self) -> Vec<Fact> {
+        if self.formants.is_empty() {
+            return Vec::new();
+        }
+        self.formants
+            .iter()
+            .zip(crate::canvas::voice_marks::formant_colors())
+            .enumerate()
+            .map(|(k, (hz, colour))| (Some(colour), format!("F{} {hz:.0}", k + 1)))
+            .chain(self.f0.map(|hz| (None, format!("Pitch {hz:.0}\u{a0}Hz"))))
+            .collect()
+    }
+
+    /// What `js/pip-charts.js` draws.
+    pub(super) fn chart(&self, ceiling: VoiceCeiling) -> String {
+        serde_json::json!({
+            "now": self.formants.get(..2),
+            "trail": self.trail,
+            // Speech has F1 up to about 1.2 kHz and F2 up to about 3.2 kHz;
+            // other voices in proportion, as the Voice tab's settings are.
+            "f1": 1200.0 * ceiling.factor(),
+            "f2": 3200.0 * ceiling.factor(),
+        })
+        .to_string()
+    }
+}
+
 /// What has been measured of the sound, up to the moment last shown.
 #[derive(Default)]
-struct Measured {
+pub(super) struct Measured {
     last: Option<(SoundKey, f64, VoiceCeiling)>,
     moment_s: f64,
     /// Times are the sound's own.
@@ -91,7 +127,7 @@ struct Measured {
 
 impl Measured {
     /// The voice at the focus and its time, or `None` when the picture stays.
-    async fn step(
+    pub(super) async fn step(
         &mut self,
         state: AppState,
         focus: &Focus,
@@ -177,19 +213,10 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 return;
             };
             if let Some(el) = chart_ref.try_get_untracked().flatten() {
-                let json = serde_json::json!({
-                    "now": now.formants.get(..2),
-                    "trail": now.trail,
-                    // Speech has F1 up to about 1.2 kHz and F2 up to about
-                    // 3.2 kHz; other voices in proportion, as the Voice
-                    // tab's settings are.
-                    "f1": 1200.0 * ceiling.factor(),
-                    "f2": 3200.0 * ceiling.factor(),
-                });
                 crate::web_util::call_js(
                     "oversamplePipCharts",
                     "formants",
-                    &[&JsValue::from(el), &JsValue::from_str(&json.to_string())],
+                    &[&JsValue::from(el), &JsValue::from_str(&now.chart(ceiling))],
                 );
             }
             let _ = vowel.try_set(Some(now));
@@ -205,31 +232,25 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
         at.get()
             .map_or(String::new(), |t| format_time_display(t, 2))
     });
-    // F1 to F4 in the colours of the marks on the spectrogram.
     let facts = move || {
-        let v = vowel.get()?;
-        if v.formants.is_empty() {
-            return Some(view! { <span class="pip-muted">"No voice detected"</span> }.into_any());
+        let facts = vowel.get()?.facts();
+        if facts.is_empty() {
+            return Some(view! { <span class="pip-muted">{NO_VOICE}</span> }.into_any());
         }
-        let colours = crate::canvas::voice_marks::formant_colors();
-        let list = v
-            .formants
-            .iter()
-            .zip(colours)
-            .enumerate()
-            .map(|(k, (hz, colour))| {
-                view! {
-                    <span class="pip-value">
-                        <i style:background=colour></i>
-                        {format!("F{} {hz:.0}", k + 1)}
-                    </span>
-                }
-            })
-            .collect_view();
-        let pitch = v.f0.map(|hz| {
-            view! { <span class="pip-value">{format!("Pitch {hz:.0}\u{a0}Hz")}</span> }
-        });
-        Some(view! { {list} {pitch} }.into_any())
+        Some(
+            facts
+                .into_iter()
+                .map(|(colour, text)| {
+                    view! {
+                        <span class="pip-value">
+                            {colour.map(|c| view! { <i style:background=c></i> })}
+                            {text}
+                        </span>
+                    }
+                })
+                .collect_view()
+                .into_any(),
+        )
     };
     view! {
         <PipFrame frame=frame detail=when>

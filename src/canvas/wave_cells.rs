@@ -28,7 +28,7 @@
 //! zero-crossing rate, so those are read and worked out for the part in
 //! view instead of from the file's first 30 s.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use leptos::prelude::*;
@@ -536,8 +536,50 @@ struct CellsState {
     gen: u64,
 }
 
+/// Whose cells are used: the picture on screen's, or a video export's. Each
+/// has cells of its own, so an export leaves the ones on screen alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Screen,
+    Export,
+}
+
 thread_local! {
-    static CELLS: RefCell<CellsState> = RefCell::new(CellsState::default());
+    static SCREEN: RefCell<CellsState> = RefCell::new(CellsState::default());
+    static EXPORT: RefCell<CellsState> = RefCell::new(CellsState::default());
+    static OWNER: Cell<Owner> = const { Cell::new(Owner::Screen) };
+}
+
+impl Owner {
+    fn now() -> Self {
+        OWNER.with(Cell::get)
+    }
+
+    fn with<R>(self, f: impl FnOnce(&RefCell<CellsState>) -> R) -> R {
+        match self {
+            Owner::Screen => SCREEN.with(f),
+            Owner::Export => EXPORT.with(f),
+        }
+    }
+}
+
+/// Runs `draw` with the export's cells in place of the screen's. `draw` can't
+/// wait, so nothing on screen is drawn meanwhile.
+pub fn for_export<R>(draw: impl FnOnce() -> R) -> R {
+    OWNER.with(|o| o.set(Owner::Export));
+    let out = draw();
+    OWNER.with(|o| o.set(Owner::Screen));
+    out
+}
+
+/// Whether an export is drawing.
+pub fn exporting() -> bool {
+    Owner::now() == Owner::Export
+}
+
+/// Whether no cells are being filled.
+pub fn settled() -> bool {
+    Owner::now().with(|c| c.borrow().pending.is_none())
 }
 
 /// Make sure cells for this view exist or are being computed. Call from the
@@ -551,7 +593,9 @@ pub fn request(
     tick: RwSignal<u32>,
 ) {
     let want = make_plan(key, vis_start, vis_end, spp);
-    let start_job = CELLS.with(|c| {
+    // The task below runs later, when `Owner::now` can be another one.
+    let owner = Owner::now();
+    let start_job = owner.with(|c| {
         let mut st = c.borrow_mut();
         let pending_ok = st
             .pending
@@ -605,7 +649,7 @@ pub fn request(
                 .collect();
             set.fill(&read, Some(data));
         }
-        CELLS.with(|c| {
+        owner.with(|c| {
             let mut st = c.borrow_mut();
             st.gen += 1;
             st.pending = None;
@@ -614,7 +658,7 @@ pub fn request(
         return;
     }
 
-    let gen = CELLS.with(|c| {
+    let gen = owner.with(|c| {
         let mut st = c.borrow_mut();
         st.gen += 1;
         st.pending = Some(set);
@@ -623,7 +667,7 @@ pub fn request(
     let source = source.clone();
     leptos::task::spawn_local(async move {
         loop {
-            let next = CELLS.with(|c| {
+            let next = owner.with(|c| {
                 let mut st = c.borrow_mut();
                 if st.gen != gen {
                     return None;
@@ -638,7 +682,7 @@ pub fn request(
                 crate::audio::streaming_source::read_views_ready(&*source, &read.views, a, n)
                     .await
                     .views;
-            let live = CELLS.with(|c| {
+            let live = owner.with(|c| {
                 let mut st = c.borrow_mut();
                 if st.gen != gen {
                     return false;
@@ -654,7 +698,7 @@ pub fn request(
             tick.try_update(|n| *n = n.wrapping_add(1));
             crate::web_util::yield_now().await;
         }
-        CELLS.with(|c| {
+        owner.with(|c| {
             let mut st = c.borrow_mut();
             if st.gen == gen && st.pending.as_ref().is_some_and(|p| p.is_complete()) {
                 st.done = st.pending.take();
@@ -666,7 +710,7 @@ pub fn request(
 
 /// Drop all cells, for when the view no longer needs them.
 pub fn clear() {
-    CELLS.with(|c| {
+    Owner::now().with(|c| {
         let mut st = c.borrow_mut();
         if st.done.is_some() || st.pending.is_some() {
             st.gen += 1;
@@ -678,7 +722,7 @@ pub fn clear() {
 
 /// The sets to draw for `key`, newest first.
 fn with_sets<R>(key: &CellKey, f: impl FnOnce(&[&CellSet]) -> R) -> R {
-    CELLS.with(|c| {
+    Owner::now().with(|c| {
         let st = c.borrow();
         let sets: Vec<&CellSet> = [st.pending.as_ref(), st.done.as_ref()]
             .into_iter()

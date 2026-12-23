@@ -820,3 +820,90 @@ fn voice_vowels_keep_their_formants_under_the_harmonics_rule() {
         }
     }
 }
+
+/// A train of `n` syllables: vowels of `on` seconds, each rising and falling
+/// over 40 ms, `gap` seconds apart, falling `depth_db` between them. Silence
+/// for `pause` seconds after every `per_group`. Half a second of silence at
+/// both ends. Returns the samples and the number of syllables.
+fn syllable_train(
+    sr: u32,
+    f0: f64,
+    groups: usize,
+    per_group: usize,
+    (on, gap, depth_db, pause): (f64, f64, f64, f64),
+) -> Vec<f32> {
+    let each = on + gap;
+    let group = per_group as f64 * each - gap;
+    let total = 1.0 + groups as f64 * group + (groups - 1) as f64 * pause;
+    let floor = 10f64.powf(-depth_db / 20.0);
+    let carrier = vowel(
+        sr,
+        total,
+        |t| f0 * (1.0 + 0.05 * (TAU * 0.7 * t).sin()),
+        &vowel_formants("a"),
+        0.0,
+    );
+    let ramp = 0.04;
+    carrier
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let t = i as f64 / sr as f64 - 0.5;
+            let g = (t / (group + pause)).floor();
+            let in_group = t - g * (group + pause);
+            if t < 0.0 || g >= groups as f64 || in_group > group {
+                return 0.0;
+            }
+            let x = in_group % each;
+            // 1 inside the syllable, 0 in the gap, with cosine ramps.
+            let e = (x / ramp).min((on - x) / ramp).clamp(0.0, 1.0);
+            let e = 0.5 - 0.5 * (PI * e).cos();
+            *v * (floor + (1.0 - floor) * e) as f32
+        })
+        .collect()
+}
+
+#[test]
+fn voice_syllable_trains_are_counted() {
+    for sr in [16_000u32, 48_000] {
+        for f0 in [75.0, 120.0, 320.0] {
+            for (on, gap) in [(0.20, 0.10), (0.10, 0.05)] {
+                for depth in [6.0, 60.0] {
+                    for snr in [None, Some(10.0)] {
+                        let x = syllable_train(sr, f0, 3, 5, (on, gap, depth, 0.6));
+                        let x = snr.map_or(x.clone(), |s| with_noise(&x, s, 31));
+                        let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
+                        let case = format!("{sr} {f0} {on}/{gap} {depth} {snr:?}");
+                        assert_eq!((s.syllables, s.pauses), (15, 2), "{case}");
+                        let group = 5.0 * (on + gap) - gap;
+                        let span = 3.0 * group + 1.2;
+                        let near = |v: Option<f32>, truth: f64, within: f64, name: &str| {
+                            let v = v.expect(name) as f64;
+                            assert!((v - truth).abs() < within, "{case}: {name} {v} ({truth})");
+                        };
+                        near(s.syllables_per_s, 15.0 / span, 0.06, "rate");
+                        near(s.syllable_len_s, 3.0 * group / 15.0, 0.012, "length");
+                        near(s.paused_share, 1.2 / span, 0.03, "paused share");
+                        near(s.pause_median_s, 0.6, 0.06, "pause");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn voice_steady_vowels_are_one_syllable() {
+    for sr in [16_000u32, 48_000] {
+        for f0 in [70.0, 83.0, 120.0, 220.0, 400.0] {
+            for snr in [None, Some(20.0), Some(10.0)] {
+                let x = vowel(sr, 2.0, |_| f0, &vowel_formants("a"), 0.0);
+                let x = snr.map_or(x.clone(), |s| with_noise(&x, s, 41));
+                let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
+                assert_eq!(s.syllables, 1, "{sr} {f0} {snr:?}");
+                assert_eq!(s.pauses, 0, "{sr} {f0} {snr:?}");
+                assert_eq!(s.syllables_per_s, None);
+            }
+        }
+    }
+}

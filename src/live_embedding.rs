@@ -448,6 +448,12 @@ thread_local! {
     static PAUSED_DRAWN: Cell<PausedView> = const { Cell::new(None) };
     /// Whether the chart's flags were drawn with a location list.
     static FLAGS_DRAWN: Cell<bool> = const { Cell::new(false) };
+    /// A video export's request ([`VideoReadings`]): its number and where the
+    /// answer goes. The worker answers in order, so it can wait beside the
+    /// one in flight.
+    #[allow(clippy::type_complexity)]
+    static VIDEO_REQ: RefCell<Option<(u32, oneshot::Sender<Vec<f32>>)>> =
+        const { RefCell::new(None) };
     /// The file window the request in flight reads, with the request's
     /// number, when it is a window of a file.
     static REQ_WINDOW: Cell<Option<(u32, FileWindow)>> = const { Cell::new(None) };
@@ -802,6 +808,7 @@ pub fn restart(state: AppState) {
     LINK.with(|l| *l.borrow_mut() = None);
     IN_FLIGHT.with(|f| f.set(None));
     REQ_WINDOW.with(|r| r.set(None));
+    VIDEO_REQ.with(|r| r.take());
     LAST_WINDOW.with(|w| w.set(None));
     classifier::played::flush(state, now_ms());
     stop_filling(state);
@@ -1084,6 +1091,10 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
                 .and_then(|v| v.dyn_into::<js_sys::Float32Array>().ok())
                 .map(|a| a.to_vec())
                 .unwrap_or_default();
+            if let Some((_, tx)) = VIDEO_REQ.with(|r| r.borrow_mut().take_if(|(r, _)| *r == req)) {
+                let _ = tx.send(payload);
+                return;
+            }
             if IN_FLIGHT.with(|f| f.get().map(|(r, _)| r)) == Some(req) {
                 IN_FLIGHT.with(|f| f.set(None));
             }
@@ -1120,6 +1131,7 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
         }
         FromWorker::Error { error, run } => {
             IN_FLIGHT.with(|f| f.set(None));
+            VIDEO_REQ.with(|r| r.take());
             if run.is_none() {
                 resolve(Err(error.to_string()));
             } else {
@@ -1536,6 +1548,16 @@ fn send(
     window: Option<FileWindow>,
     now: f64,
 ) -> Option<u32> {
+    let req = post_live(samples, rate, at)?;
+    IN_FLIGHT.with(|f| f.set(Some((req, now))));
+    REQ_WINDOW.with(|r| r.set(window.map(|w| (req, w))));
+    RATE.with(|r| r.set(rate));
+    LAST_SENT.with(|l| l.set(now));
+    Some(req)
+}
+
+/// The message of [`send`], and its number.
+fn post_live(samples: &[f32], rate: u32, at: Option<u32>) -> Option<u32> {
     let req = NEXT_REQ.with(|n| {
         let r = n.get();
         n.set(r.wrapping_add(1));
@@ -1558,14 +1580,7 @@ fn send(
         );
         true
     });
-    if !sent {
-        return None;
-    }
-    IN_FLIGHT.with(|f| f.set(Some((req, now))));
-    REQ_WINDOW.with(|r| r.set(window.map(|w| (req, w))));
-    RATE.with(|r| r.set(rate));
-    LAST_SENT.with(|l| l.set(now));
-    Some(req)
+    sent.then_some(req)
 }
 
 async fn run_loop(state: AppState, gen: u32) {
@@ -1654,16 +1669,7 @@ async fn run_loop(state: AppState, gen: u32) {
 fn add_preview(state: AppState, key: PreviewKey, payload: &[f32]) {
     let model = active();
     let scores = payload[model.embedding_len..].to_vec();
-    let at = MAP.with(|m| {
-        m.borrow()
-            .as_ref()
-            .and_then(|m| place(&scores, m, model.map.radius))
-    });
-    let at_umap = PC_UMAP.with(|m| {
-        m.borrow()
-            .as_ref()
-            .and_then(|m| place(&scores, m, model.umap_radius))
-    });
+    let (at, at_umap) = places(&scores);
     PREVIEW.with(|p| {
         *p.borrow_mut() = Some(Preview {
             key,
@@ -1717,16 +1723,7 @@ fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>) {
     let (embedding, scores) = payload.split_at(model.embedding_len);
     let scores = scores.to_vec();
     let embedding = embedding.to_vec();
-    let at = MAP.with(|m| {
-        m.borrow()
-            .as_ref()
-            .and_then(|m| place(&scores, m, model.map.radius))
-    });
-    let at_umap = PC_UMAP.with(|m| {
-        m.borrow()
-            .as_ref()
-            .and_then(|m| place(&scores, m, model.umap_radius))
-    });
+    let (at, at_umap) = places(&scores);
     let pc = PCS.with(|p| {
         p.borrow()
             .as_ref()
@@ -2021,25 +2018,7 @@ fn draw_view(state: AppState, view: PausedView) {
             ultrasonic: RATE.with(|r| r.get()) >= ULTRASONIC_RATE,
         });
         let ago = |r: &Reading| round3(((r.t - now) / 1000.0) as f32);
-        let trail: Vec<_> = h
-            .iter()
-            .filter(|r| now - r.t <= TRAIL_S * 1000.0)
-            .filter_map(|r| {
-                let (x, y) = r.at?;
-                let s = top_classes(&r.scores, 1).first().map_or(0.0, |t| t.1);
-                // The UMAP place follows; the t-SNE place stands in for it
-                // when the UMAP file did not load.
-                let (ux, uy) = r.at_umap.unwrap_or((x, y));
-                Some((
-                    round3(x),
-                    round3(y),
-                    ago(r),
-                    round3(s),
-                    round3(ux),
-                    round3(uy),
-                ))
-            })
-            .collect();
+        let trail = trail_of(&h);
         // Each reading's percentile on each component, as the mean of the
         // last few readings so a line does not jump from one reading to the
         // next: [secondsAgo, p1, p2, ...].
@@ -2123,13 +2102,7 @@ fn draw_view(state: AppState, view: PausedView) {
             })),
             "pending": pending,
             "ultrasonic": RATE.with(|r| r.get()) >= ULTRASONIC_RATE,
-            "model": {
-                "name": model.name,
-                "hearing": model.hearing,
-                // Trail jumps longer than this are not joined: the placement
-                // radius on each layout.
-                "jump": [model.map.radius, model.umap_radius],
-            },
+            "model": model_json(model),
         }))
     });
     set_readout(shown_readout);
@@ -2141,64 +2114,11 @@ fn draw_view(state: AppState, view: PausedView) {
     let species = MAP
         .with(|m| m.borrow().clone())
         .filter(|_| charts().any(|el| !has_species(&el)));
-    let pcs = PCS.with(|p| p.borrow().clone());
-    let mut pc_json = None;
-    // For the map box: the species' places without the components.
-    let mut places_json = None;
-    let species_json = species.map(|m| {
-        let kept: Vec<usize> = (0..m.len()).filter(|&i| m[i].is_some()).collect();
-        let s: Vec<_> = kept
-            .iter()
-            .map(|&i| {
-                let (x, y) = m[i].expect("kept");
-                let sci = labels
-                    .as_ref()
-                    .and_then(|l| l.get(i))
-                    .map_or_else(String::new, |l| l.scientific.clone());
-                (round3(x), round3(y), name(i), sci)
-            })
-            .collect();
-        // The UMAP places and each component's ranks, in the same order as
-        // the points. Either can be missing (its file did not load).
-        let umap: Option<Vec<(f32, f32)>> = PC_UMAP.with(|u| {
-            u.borrow().as_ref().map(|u| {
-                kept.iter()
-                    .map(|&i| {
-                        let (x, y) = u.get(i).copied().flatten().unwrap_or((0.0, 0.0));
-                        (round3(x), round3(y))
-                    })
-                    .collect()
-            })
-        });
-        let (variance, ranks) = pcs.as_ref().map_or((Vec::new(), Vec::new()), |p| {
-            let ranks: Vec<Vec<u8>> = p
-                .ranks
-                .iter()
-                .map(|r| {
-                    kept.iter()
-                        .map(|&i| r.get(i).copied().unwrap_or(0))
-                        .collect()
-                })
-                .collect();
-            (p.variance.clone(), ranks)
-        });
-        let rows = pc_rows(model);
-        places_json = Some(
-            serde_json::json!({ "variance": [], "ranks": [], "basis": "rows", "umap": umap, "ends": [] })
-                .to_string(),
-        );
-        pc_json = Some(
-            serde_json::json!({
-                "variance": variance,
-                "ranks": ranks,
-                "basis": if rows { "rows" } else { "recordings" },
-                "umap": umap,
-                "ends": if rows { model.pc_ends } else { &[] },
-            })
-            .to_string(),
-        );
-        serde_json::json!(s).to_string()
-    });
+    let texts = species.map(|m| species_texts(&m, labels.as_deref()));
+    let (species_json, places_json, pc_json) = match texts {
+        Some(t) => (Some(t.species), Some(t.places), Some(t.components)),
+        None => (None, None, None),
+    };
     let str_or_null = |s: Option<String>| s.map_or(JsValue::NULL, |s| JsValue::from_str(&s));
     let json = JsValue::from_str(&json.to_string());
     let species_json = str_or_null(species_json);
@@ -2213,6 +2133,338 @@ fn draw_view(state: AppState, view: PausedView) {
             (&species_json, &places_json)
         };
         call("update", &[&el, &json, species, pcs]);
+    }
+}
+
+/// What `live-embedding.js` is sent once for each element, as json.
+struct SpeciesTexts {
+    /// Place on the t-SNE layout, name and scientific name of each species.
+    species: String,
+    /// The species' places on the UMAP layout and no components, for the map
+    /// box.
+    places: String,
+    /// The same with the components.
+    components: String,
+}
+
+/// The species with a place on the map `m`.
+fn species_texts(m: &[Option<(f32, f32)>], labels: Option<&Vec<SpeciesLabel>>) -> SpeciesTexts {
+    let model = active();
+    let pcs = PCS.with(|p| p.borrow().clone());
+    let kept: Vec<usize> = (0..m.len()).filter(|&i| m[i].is_some()).collect();
+    let species: Vec<_> = kept
+        .iter()
+        .map(|&i| {
+            let (x, y) = m[i].expect("kept");
+            let label = labels.and_then(|l| l.get(i));
+            let name = label.map_or_else(|| format!("Class {i}"), |l| l.common.clone());
+            let sci = label.map_or_else(String::new, |l| l.scientific.clone());
+            (round3(x), round3(y), name, sci)
+        })
+        .collect();
+    // The UMAP places and each component's ranks, in the same order as the
+    // points. Either can be missing (its file did not load).
+    let umap: Option<Vec<(f32, f32)>> = PC_UMAP.with(|u| {
+        u.borrow().as_ref().map(|u| {
+            kept.iter()
+                .map(|&i| {
+                    let (x, y) = u.get(i).copied().flatten().unwrap_or((0.0, 0.0));
+                    (round3(x), round3(y))
+                })
+                .collect()
+        })
+    });
+    let (variance, ranks) = pcs.as_ref().map_or((Vec::new(), Vec::new()), |p| {
+        let ranks: Vec<Vec<u8>> = p
+            .ranks
+            .iter()
+            .map(|r| {
+                kept.iter()
+                    .map(|&i| r.get(i).copied().unwrap_or(0))
+                    .collect()
+            })
+            .collect();
+        (p.variance.clone(), ranks)
+    });
+    let rows = pc_rows(model);
+    SpeciesTexts {
+        species: serde_json::json!(species).to_string(),
+        places: serde_json::json!({
+            "variance": [], "ranks": [], "basis": "rows", "umap": umap, "ends": [],
+        })
+        .to_string(),
+        components: serde_json::json!({
+            "variance": variance,
+            "ranks": ranks,
+            "basis": if rows { "rows" } else { "recordings" },
+            "umap": umap,
+            "ends": if rows { model.pc_ends } else { &[] },
+        })
+        .to_string(),
+    }
+}
+
+/// The readings of the trail's length, oldest first: the place on the t-SNE
+/// layout, seconds from the newest, the top score and the place on the UMAP
+/// layout.
+fn trail_of(h: &VecDeque<Reading>) -> Vec<(f32, f32, f32, f32, f32, f32)> {
+    let now = h.back().map_or(0.0, |r| r.t);
+    h.iter()
+        .filter(|r| now - r.t <= TRAIL_S * 1000.0)
+        .filter_map(|r| {
+            let (x, y) = r.at?;
+            let s = top_classes(&r.scores, 1).first().map_or(0.0, |t| t.1);
+            // The UMAP place follows; the t-SNE place stands in for it when
+            // the UMAP file did not load.
+            let (ux, uy) = r.at_umap.unwrap_or((x, y));
+            Some((
+                round3(x),
+                round3(y),
+                round3(((r.t - now) / 1000.0) as f32),
+                round3(s),
+                round3(ux),
+                round3(uy),
+            ))
+        })
+        .collect()
+}
+
+fn model_json(model: &LiveModel) -> serde_json::Value {
+    serde_json::json!({
+        "name": model.name,
+        "hearing": model.hearing,
+        // Trail jumps longer than this are not joined: the placement radius
+        // on each layout.
+        "jump": [model.map.radius, model.umap_radius],
+    })
+}
+
+/// The map box's text: the reading's best class and its score, or that no
+/// species is at the minimum confidence `min`.
+pub fn facts_text(best: Option<(&str, f32)>, ultrasonic: bool, min: f32) -> String {
+    match best {
+        Some((name, score)) if score >= min => format!("Best match: {name}, {score:.2}"),
+        _ if ultrasonic => "No bird sounds. BirdNET uses sound up to 15\u{a0}kHz only.".to_string(),
+        _ => format!("No species at {min:.2} or above"),
+    }
+}
+
+/// Where the marker goes on the t-SNE and on the UMAP layout for `scores`.
+#[allow(clippy::type_complexity)]
+fn places(scores: &[f32]) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
+    let model = active();
+    let on = |map: &RefCell<Option<Arc<Vec<Option<(f32, f32)>>>>>, radius| {
+        map.borrow().as_ref().and_then(|m| place(scores, m, radius))
+    };
+    (
+        MAP.with(|m| on(m, model.map.radius)),
+        PC_UMAP.with(|m| on(m, model.umap_radius)),
+    )
+}
+
+// ── The map in an MP4 export (`components::pip::video`) ──────────────────
+
+/// Waits until the model takes requests, with the map box open. An error
+/// says why it does not. Never downloads anything.
+pub async fn ready_for_video(state: AppState) -> Result<(), String> {
+    let name = active().name;
+    let mut waited_ms = 0;
+    while !state.export.cancel().get_untracked() {
+        match state.classifier.live().get_untracked() {
+            LiveStatus::Ready { .. } if worker_ready() => return Ok(()),
+            LiveStatus::NeedsDownload => return Err(format!("{name} is not downloaded")),
+            LiveStatus::Failed(e) => return Err(format!("{name} stopped ({e})")),
+            LiveStatus::Loading => {
+                state
+                    .export
+                    .status()
+                    .set(Some(format!("Loading {name}\u{2026}")));
+            }
+            // It looks for the model's files, or starts again.
+            _ if waited_ms > 10_000 => return Err(format!("{name} is not running")),
+            _ => waited_ms += TICK_MS,
+        }
+        crate::web_util::sleep_ms(TICK_MS as i32).await;
+    }
+    Err(format!("{name} is not running"))
+}
+
+/// The map for one moment of a video.
+pub struct VideoMap {
+    /// What `live-embedding.js` draws.
+    pub json: String,
+    /// The text under the map.
+    pub facts: String,
+}
+
+/// The readings of a video: of the window that ends at the playhead, as while
+/// the file plays. They go neither into the file's results nor on the map on
+/// screen.
+pub struct VideoReadings {
+    channels: MeasuredChannels,
+    history: VecDeque<Reading>,
+    /// Start of the window read last, ms.
+    last_window: Option<i64>,
+}
+
+impl VideoReadings {
+    pub fn new(state: AppState, file: &crate::state::LoadedFile) -> Self {
+        Self {
+            channels: measured_untracked(state, file.id),
+            history: VecDeque::new(),
+            last_window: None,
+        }
+    }
+
+    /// The map at `now` ms of the video, when it has changed. `focus` has the
+    /// playhead's place in the file.
+    pub async fn step(
+        &mut self,
+        state: AppState,
+        focus: &crate::pip::focus::Focus,
+        now: f64,
+    ) -> Option<VideoMap> {
+        let model = active();
+        // A ms less: the frames' times are a hair to either side of it.
+        if self
+            .history
+            .back()
+            .is_some_and(|r| now - r.t < model.min_gap_ms - 1.0)
+        {
+            return None;
+        }
+        let rate = focus.key.rate;
+        let cut = classifier::played::snap_start(focus.at_s, model.window_s)
+            .and_then(|start| live_cut(model.method, rate, start, focus.end));
+        let window = cut.map(|c| FileWindow::new(self.channels, model.method, rate, &c));
+        let id = window.map(|w| w.id().1);
+        if id.is_some() && id == self.last_window {
+            return None;
+        }
+        self.last_window = id;
+        let payload = match window.and_then(|w| stored_payload(state, &w, true)) {
+            Some(payload) => payload,
+            None => {
+                // Before a whole window: what there is up to the playhead.
+                let (from, len, at) = cut.map_or_else(
+                    || {
+                        let to = focus.sample(focus.at_s);
+                        let from = to.saturating_sub((f64::from(rate) * model.window_s) as u64);
+                        (from, to - from, None)
+                    },
+                    |c| (c.from, c.len, Some(c.skip)),
+                );
+                if len == 0 {
+                    return None;
+                }
+                let source = state.library.files().with_untracked(|f| {
+                    f.iter()
+                        .find(|f| f.id == self.channels.file)
+                        .map(|f| f.audio.source.clone())
+                })?;
+                let samples = crate::audio::streaming_source::read_region_ready(
+                    &*source,
+                    self.channels.view,
+                    from,
+                    len as usize,
+                )
+                .await?;
+                ask(state, &samples, rate, at).await?
+            }
+        };
+        if payload.len() <= model.embedding_len {
+            return None;
+        }
+        let scores = payload[model.embedding_len..].to_vec();
+        let (at, at_umap) = places(&scores);
+        self.history.push_back(Reading {
+            t: now,
+            scores,
+            at,
+            at_umap,
+            pc: Vec::new(),
+        });
+        while self
+            .history
+            .front()
+            .is_some_and(|r| now - r.t > HISTORY_S * 1000.0)
+        {
+            self.history.pop_front();
+        }
+        let ultrasonic = rate >= ULTRASONIC_RATE;
+        let scores = self.history.back().map_or(&[][..], |r| &r.scores);
+        let best = top_classes(scores, 1).first().copied();
+        let min = classifier::min_confidence_untracked(state, model.method);
+        let name = best.map_or(String::new(), |(c, _)| class_name(c));
+        Some(VideoMap {
+            json: video_json(state, trail_of(&self.history), ultrasonic),
+            facts: facts_text(best.map(|(_, s)| (name.as_str(), s)), ultrasonic, min),
+        })
+    }
+}
+
+/// The model's answer for `samples`, or `None` without one: no answer in the
+/// model's time, or the export was cancelled.
+async fn ask(state: AppState, samples: &[f32], rate: u32, at: Option<u32>) -> Option<Vec<f32>> {
+    let (tx, mut rx) = oneshot::channel();
+    let req = post_live(samples, rate, at)?;
+    VIDEO_REQ.with(|r| *r.borrow_mut() = Some((req, tx)));
+    let sent = now_ms();
+    loop {
+        match rx.try_recv() {
+            Ok(Some(payload)) => return Some(payload),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if now_ms() - sent > active().lost_after_ms || state.export.cancel().get_untracked() {
+            VIDEO_REQ.with(|r| r.take());
+            return None;
+        }
+        crate::web_util::sleep_ms(4).await;
+    }
+}
+
+fn video_json(
+    state: AppState,
+    trail: Vec<(f32, f32, f32, f32, f32, f32)>,
+    ultrasonic: bool,
+) -> String {
+    let model = active();
+    serde_json::json!({
+        "pc": [],
+        "pcHist": [],
+        "pcSpan": [-HISTORY_S, 0.0],
+        "pcAt": 0.0,
+        "fileAt": false,
+        "min": classifier::min_confidence_untracked(state, model.method),
+        "top": [],
+        "heard": !trail.is_empty(),
+        "trail": trail,
+        "preview": null,
+        "pending": false,
+        "ultrasonic": ultrasonic,
+        "model": model_json(model),
+    })
+    .to_string()
+}
+
+/// The map before the video's first reading: the species alone.
+pub fn no_reading_for_video(state: AppState) -> String {
+    video_json(state, Vec::new(), false)
+}
+
+/// The species and their places, for the first `update` of a video's map.
+pub fn species_for_video() -> Option<(JsValue, JsValue)> {
+    let m = MAP.with(|m| m.borrow().clone())?;
+    let labels = LABELS.with(|l| l.borrow().clone());
+    let texts = species_texts(&m, labels.as_deref());
+    Some((texts.species.into(), texts.places.into()))
+}
+
+/// Shows on the map `el` the part that the map box on screen shows.
+pub fn copy_map_view(el: &web_sys::HtmlElement) {
+    if let Some(from) = MAP_BOX_EL.with(|c| c.borrow().clone()) {
+        call("copyView", &[&from, el]);
     }
 }
 
