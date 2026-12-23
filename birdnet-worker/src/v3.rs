@@ -267,7 +267,7 @@ mod tests {
         let mut w: Vec<f32> = (0..V3_WINDOW_SAMPLES).map(|i| 0.25 + noise(i)).collect();
         assert_eq!(steps_without_sound(&w), [true; V3_STEPS]);
         // A tone at -60 dBFS in the fifth step.
-        let step = V3_WINDOW_SAMPLES / V3_STEPS;
+        let step = V3_WINDOW_SAMPLES.div_ceil(V3_STEPS);
         for (i, x) in w.iter_mut().enumerate().skip(4 * step).take(step) {
             *x += 1.4e-3 * (std::f32::consts::TAU * 2000.0 * i as f32 / 32_000.0).sin();
         }
