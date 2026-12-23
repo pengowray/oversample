@@ -24,6 +24,8 @@ test.use({
 
 interface State {
   settings: Record<string, string>;
+  /** Settings whose Auto is on: the value kept beside the Auto is not used. */
+  governed: string[];
   file: string | null;
   failures: string[];
 }
@@ -266,12 +268,18 @@ test.describe("scenes", () => {
       expect(differences(own, await settings(page)), "after closing the samples").toEqual([]);
 
       await openScene(page, "Plain");
-      const opened = await settings(page);
-      expect(differences(plain, opened), "the scene as it was saved").toEqual([]);
+      await settle(page);
+      const opened = await hook(page);
+      expect(differences(plain, opened.settings, opened.governed), "the scene as it was saved").toEqual([]);
       await expect(inBar(page, "Save change")).toHaveCount(0);
       // From one scene to another, and back out to the user's own.
       await openScene(page, "Samples");
-      expect(differences(own, await settings(page), notInScene(own)), "the samples again").toEqual([]);
+      // A scene's range has the selection's times, not its frequencies.
+      const inScene = {
+        ...own,
+        "play.selection": own["play.selection"].replace(/freq_(low|high): Some\([^)]*\)/g, "freq_$1: None"),
+      };
+      expect(differences(inScene, await settings(page), notInScene(own)), "the samples again").toEqual([]);
       await openScene(page, "Plain");
       await close(page);
       expect(differences(own, await settings(page)), "the user's own").toEqual([]);
@@ -316,7 +324,7 @@ test.describe("scenes", () => {
     await page.keyboard.press("Escape");
     // Longer than the wait before annotations are saved.
     await page.waitForTimeout(3000);
-    expect((await hook(page)).file).toMatch(/version: 4[\s\S]*scenes:\n- id: \w{8}\n {2}name: First calls[\s\S]*open_with:/);
+    expect((await hook(page)).file).toMatch(/version: 4[\s\S]*scenes:\n- id: '?\w{8}'?\n {2}name: First calls[\s\S]*open_with:/);
 
     await page.reload();
     await load(page, bursts("first.wav"), bursts("second.wav", 30_000));
@@ -464,6 +472,84 @@ test.describe("scenes", () => {
     await expect(scenesButton(page)).toHaveText("Scenes (1)");
     expect(differences(before, await settings(page))).toEqual([]);
   });
+});
+
+/** A bat recorded at 25.6 kHz, which gets the "Correct for ×10 time
+ * expansion" button, as in setting_table.spec.ts. */
+async function openExpanded(page: Page) {
+  const rate = 25_600;
+  const n = rate * 20;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(9_000 * Math.sin((2 * Math.PI * 4_000 * i) / rate)), 44 + i * 2);
+  const sidecar = {
+    id: "815138",
+    en: "Test bat",
+    gen: "Eptesicus",
+    sp: "nilssonii",
+    rec: "Test",
+    cnt: "Sweden",
+    method: "field recording",
+    rmk: "",
+    type: "echolocation",
+    url: "https://xeno-canto.org/815138",
+  };
+  const sound = {
+    en: "Test bat",
+    filename: "XC815138 demo.wav",
+    metadata: "XC815138 demo.xc.json",
+    source: "xeno-canto",
+    species: "Eptesicus nilssonii",
+    xc_id: 815138,
+  };
+  const json = (body: unknown) => ({ contentType: "application/json", body: JSON.stringify(body) });
+  const h = (route: Route) => {
+    const url = route.request().url();
+    if (url.endsWith("/index.json")) return route.fulfill(json({ version: 1, sounds: [sound] }));
+    if (url.endsWith(".xc.json")) return route.fulfill(json(sidecar));
+    if (url.endsWith(".wav")) return route.fulfill({ contentType: "audio/wav", body: b });
+    return route.fulfill({ status: 404, body: "" });
+  };
+  await page.route("https://archive.oversample.com/**", h);
+  await page.route("https://cdn.jsdelivr.net/gh/pengowray/bat-demo-sounds@main/**", h);
+  await page.goto("/#XC815138");
+  await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+}
+
+test("Correct for ×10 time expansion closes the scene and converts it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openExpanded(page);
+  const own = await settings(page);
+  await hook(page, "sample:view.freq_range_hz");
+  await hook(page, "sample:play.selection");
+  const saved = await settings(page);
+  await save(page, "First calls");
+  const show = page.locator('button[title="Show info panel"]');
+  if (await show.count()) await show.first().click();
+  await page.locator('button.rate-note-action[data-action="correct-tenfold"]').click();
+  await expect(page.locator(".toolbar-badge-row .file-badge-corrected")).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  await settle(page);
+  await openScene(page, "First calls");
+  const numbers = (s: Record<string, string>, key: string) => s[key].match(/\d+(\.\d+)?/g)!.map(Number);
+  const at = await settings(page);
+  const by = (key: string, factor: number) =>
+    numbers(at, key).forEach((x, i) => expect(x, key).toBeCloseTo(numbers(saved, key)[i] * factor, 4));
+  by("view.freq_range_hz", 10);
+  expect(at["play.selection"]).toMatch(/time_start: 0\.05, time_end: 0\.1,/);
+  expect(own["view.freq_range_hz"]).not.toBe(saved["view.freq_range_hz"]);
 });
 
 const PHONE =
