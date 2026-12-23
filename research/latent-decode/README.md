@@ -5,8 +5,10 @@ that change shape, colour, detail and motion with what the model hears. To
 choose what each part of a drawing should follow, the embedding's principal
 components and regions had to be named first.
 
-The prototype is in `../../../batchi-extras/latent-drawings` (`.claude/launch.json`
-has a `latent-drawings` server for it). Nothing in the app uses this yet.
+The prototype is in `prototype/` (`.claude/launch.json` has a `latent-drawings`
+server for it). Its 14 recordings are not in git, because most are CC BY-NC-SA:
+`tracks.py build prototype` makes them, and `tracks.js` lists their sources and
+licences.
 
 ## A reading every 0.33 s, from the runs the app already makes
 
@@ -120,7 +122,7 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `decode.py > decode.txt` | axes, and what each follows |
 | `regions.py 10 > regions.txt` | regions |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
-| `tracks.py look`, `tracks.py build DIR` | picks and writes the prototype's clips and `tracks.js` |
+| `tracks.py look`, `tracks.py build prototype` | picks and writes the prototype's clips and `tracks.js` |
 
 The recordings are not in this repository. Some (Sonniss, commercial music) may
 not be shared; the prototype has none of those.
