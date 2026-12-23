@@ -1,7 +1,9 @@
 //! Tests for jitter and shimmer (`dsp::voice::voice_cycles`) on synthetic
 //! voices whose cycles have known lengths and strengths.
 
-use oversample_core::dsp::voice::{analyze_voice, voice_cycles, VoiceCycles, VoiceParams};
+use oversample_core::dsp::voice::{
+    analyze_voice, voice_cycles, VoiceCycles, VoiceParams, MIN_CYCLES,
+};
 use std::f64::consts::{PI, TAU};
 
 /// Small deterministic noise source.
@@ -168,7 +170,9 @@ fn cycles_steady_voice_reads_zero() {
     for sr in [16_000u32, 44_100, 48_000] {
         for f0 in [82.3, 123.4, 217.7, 331.1] {
             let v = voice(sr, 1.0, |_| f0, 0.0, 0.0, 1);
-            let (j, s) = values(&measure(&v.x, sr), "steady");
+            let c = measure(&v.x, sr);
+            assert_eq!(c.measured, c.followed, "{sr} {f0}");
+            let (j, s) = values(&c, "steady");
             assert!(j < 2e-4 && s < 1e-3, "{sr} {f0}: {j} {s}");
         }
     }
@@ -212,6 +216,22 @@ fn cycles_known_jitter_and_shimmer() {
     }
 }
 
+/// The other "Formants up to" options measure other pitches the same way. The
+/// same samples at `factor` times the sample rate are a voice with `factor`
+/// times the pitch and formants, and the same jitter and shimmer.
+#[test]
+fn cycles_read_the_same_at_other_ceilings() {
+    let v = voice(16_000, 1.2, |_| 110.0, 0.008, 0.03, 7);
+    let (j0, s0) = values(&measure(&v.x, 16_000), "1");
+    for factor in [0.5, 1.5, 2.0, 4.0] {
+        let sr = (16_000.0 * factor) as u32;
+        let track = analyze_voice(&v.x, sr, &VoiceParams::default().scaled(factor));
+        let (j, s) = values(&voice_cycles(&v.x, sr, &track), &factor.to_string());
+        assert!((j / j0 - 1.0).abs() < 0.05, "{factor}: jitter {j} ({j0})");
+        assert!((s / s0 - 1.0).abs() < 0.05, "{factor}: shimmer {s} ({s0})");
+    }
+}
+
 /// A rough voice reads too low, because its least regular cycles are left
 /// out, but clearly higher than a normal one.
 #[test]
@@ -239,4 +259,15 @@ fn cycles_without_a_clear_voice_have_no_values() {
         let c = measure(&x, 16_000);
         assert_eq!((c.jitter, c.shimmer), (None, None), "{case}: {c:?}");
     }
+}
+
+/// Enough clear cycles for a value, but most of the voice is not clear.
+#[test]
+fn cycles_mostly_unclear_voice_has_no_values() {
+    let v = voice(16_000, 2.0, |_| 120.0, 0.0, 0.0, 1);
+    let mut x = v.x.clone();
+    x[12_800..].copy_from_slice(&with_noise(&v.x, 5.0, 9)[12_800..]);
+    let c = measure(&x, 16_000);
+    assert!(c.measured >= MIN_CYCLES && c.followed > 200, "{c:?}");
+    assert_eq!((c.jitter, c.shimmer), (None, None), "{c:?}");
 }

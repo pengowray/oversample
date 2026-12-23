@@ -16,14 +16,19 @@ import subprocess
 import matplotlib
 import numpy as np
 import torch
-from compare import APP, level, windows
-from dream import HERE, OUT, RATE, labels, spec
+from compare import APP, faint_noise, level, windows
+from dream import DEV, HERE, OUT, RATE, Ears, labels, reading, spec
 from judge import Perch, ort
 from PIL import Image
+from sing import shifted
+from spots import targets_of
 
 PAGE = os.path.join(HERE, "page")
-METHODS = ["real", "plain", "clean", "synth"]
-COLUMNS = 6  # of pictures in pics.webp
+SONGS = ["song", "song-seed1", "song-seed2"]
+METHODS = ["real", *SONGS, "keep3", "keep1"]
+FIRST = ["plain", "clean", "synth"]  # the first round, shown for two species
+FIRST_OF = ["Cyanocitta cristata", "Strix aluco"]
+COLUMNS = 8  # of pictures in pics.webp
 sounds, pics = {}, []
 
 
@@ -50,39 +55,52 @@ def load(pattern):
 def main():
     scores = json.load(open(f"{OUT}/compare.json"))
     common = {r["scientific_name"]: r["common_name"] for r in labels()}
-    species = []
+
+    def cell(n, m):
+        x, s = load(f"species_{m}_[0-9].npz").get(n), next((r for r in scores[m] if r["name"] == n), None)
+        if x is None:
+            return None
+        id = f"{n.split()[1]}-{m}"
+        write(id, x["x"])
+        c = dict(id=id, v3=round(s["v3"], 3), v2=round(s["v2"], 3), rank=s["perch_rank"], first=s["perch_top"][0][0])
+        return c | ({"src": str(x["src"])} if "src" in x else {})
+
+    species, first = [], []
     for n in [r["name"] for r in scores["plain"]]:
-        row = dict(name=common[n], latin=n, cells={})
-        for m in METHODS:
-            x, s = load(f"species_{m}_[0-9].npz").get(n), next((r for r in scores[m] if r["name"] == n), None)
-            if x is None:
-                continue
-            id = f"{n.split()[1]}-{m}"
-            write(id, x["x"])
-            row["cells"][m] = dict(id=id, v3=round(s["v3"], 3), rank=s["perch_rank"], share=round(s["perch"], 3), first=s["perch_top"][0][0], firstShare=round(s["perch_top"][0][1], 3))
-            if "src" in x:
-                row["cells"][m]["src"] = str(x["src"])
-        row["noise"] = next(r["perch_rank"] for r in scores["noise"] if r["name"] == n)
-        species.append(row)
+        cells = {m: cell(n, m) for m in METHODS}
+        # The song both BirdNETs like best comes first.
+        best = sorted(SONGS, key=lambda m: float(load(f"species_{m}_[0-9].npz")[n]["loss"]))
+        cells |= {f"song{k + 1}": cells[m] for k, m in enumerate(best)}
+        species.append(dict(name=common[n], latin=n, cells={k: v for k, v in cells.items() if v and k not in SONGS}))
+        if n in FIRST_OF:
+            first.append(dict(name=common[n], latin=n, cells={m: cell(n, m) for m in FIRST}))
 
     o = ort.SessionOptions()
     o.intra_op_num_threads, o.log_severity_level = 3, 3
     v3 = ort.InferenceSession(APP, o, providers=["CPUExecutionProvider"])
     L, perch = labels(), Perch()
+    net, (order, closeness) = Ears(), targets_of(0, 18)
+
+    def close(n, x):
+        with torch.no_grad():
+            r = reading(net(shifted(torch.tensor(x, device=DEV, dtype=torch.float32)[None]))[1])
+        return closeness(r, torch.full((len(r),), order.index(n), device=DEV)).mean().item()
+
     places = {}
-    for m in ("simple", "synth"):
+    for m in ("song", "keep3"):
         for n, d in load(f"spots_{m}_[0-9].npz").items():
             id = "place-" + n.lower().replace(" + ", "-").replace(" ", "-") + "-" + m
             write(id, d["x"])
-            p = v3.run(["predictions"], {"input": level(windows(d["x"]))})[0].mean(0)
+            x = faint_noise(d["x"])
+            p = v3.run(["predictions"], {"input": level(windows(x))})[0].mean(0)
             k = int(p.argmax())
-            q = perch.says([d["x"]], [""], 1)[0]["top"][0]
-            places.setdefault(n, dict(name=n, cells={}))["cells"][m] = dict(id=id, close=round(float(d["close"]), 2), birdnet=L[k]["common_name"], conf=round(float(p[k]), 2), perch=common.get(q[0], q[0].replace("_", " ")), share=round(q[1], 2))
+            q = perch.says([x], [""], 1)[0]["top"][0]
+            places.setdefault(n, dict(name=n, cells={}))["cells"][m] = dict(id=id, close=round(close(n, d["x"]), 2), birdnet=L[k]["common_name"], conf=round(float(p[k]), 2), perch=common.get(q[0], q[0].replace("_", " ")), share=round(q[1], 2))
     real = json.load(open(f"{OUT}/spots_real.json"))
     for n, v in real.items():
-        places[n]["real"] = v
+        places.setdefault(n, dict(name=n, cells={}))["real"] = v
     with open(f"{PAGE}/data.js", "w") as f:
-        f.write("const DATA=" + json.dumps(dict(ids=list(sounds), columns=COLUMNS, species=species, places=list(places.values())), ensure_ascii=False, indent=0) + ";\n")
+        f.write("const DATA=" + json.dumps(dict(ids=list(sounds), columns=COLUMNS, species=species, first=first, places=list(places.values())), ensure_ascii=False, indent=0) + ";\n")
     for k in range(3):
         with open(f"{PAGE}/sounds-{k + 1}.js", "w") as f:
             f.write("Object.assign(window.SOUNDS??={}," + json.dumps(dict(list(sounds.items())[k::3]), indent=0) + ");\n")

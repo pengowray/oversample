@@ -8,6 +8,8 @@ simple  the same, with changing speed, echo and noise, and a price for a full
         spectrogram
 both    simple, and BirdNET V2.4 has to agree
 clean   both, with three times the price for a full spectrogram
+keep3   both, and the models hear only the 3% of the spectrogram that matters
+        most to them; any number works
 synth   evolve.py's synthesizer, for V3.0; "synth both" for both models
 """
 
@@ -59,7 +61,7 @@ def main():
     i3, i2 = targets(names)
     loss = wanted(i3, i2, method)
     t = time.time()
-    net = Ears(both=method in ("both", "clean", "synth both"))
+    net = Ears(both=method in ("both", "clean", "synth both") or method.startswith("keep"))
     if method.startswith("synth"):
         from evolve import evolve
 
@@ -72,6 +74,8 @@ def main():
         per = 2
         who = torch.arange(len(names), device=DEV).repeat_interleave(per)
         kw = dict(steps=200, jitter=0, start=0.05) if method == "plain" else dict(steps=300, jitter=0.7, simple=75.0 if method == "clean" else 25.0)
+        if method.startswith("keep"):
+            kw = dict(steps=350, jitter=0.7, simple=25.0, keep=float(method[4:]) / 100)
         x, _ = dream(net, lambda *o: loss(*o, who), len(names), per=per, seed=seed, **kw)
     assert torch.isfinite(x).all(), method
     np.savez(f"{OUT}/species_{method}{f'-seed{seed}' if seed else ''}_{a}.npz", x=x.cpu().numpy(), names=names)

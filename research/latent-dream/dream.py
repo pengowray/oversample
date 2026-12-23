@@ -9,6 +9,7 @@ import sys
 
 import numpy as np
 import torch
+from scipy import ndimage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../latent-decode"))
@@ -145,27 +146,88 @@ def fullness(x):
     return S.sum((1, 2)) / S.square().sum((1, 2)).sqrt() / (S.shape[1] * S.shape[2]) ** 0.5
 
 
+class Gate:
+    """Lets only a share of the spectrogram through, so the model hears nothing
+    else. What counts is how much the model reacts to a cell (value times
+    gradient), smoothed over about 60 ms. In the second half of the search only
+    lines are let through: cells that the model reacts to more than to the
+    pitches just above and below, joined over at least 60 ms. So the sound is
+    notes, with neither specks nor patches of noise. The share shrinks from all
+    to `keep` during the first 70% of the steps."""
+
+    NFFT, HOP = 1024, 256
+
+    def __init__(self, n, keep, steps):
+        self.keep, self.steps = keep, steps
+        self.w = torch.hann_window(self.NFFT, device=DEV)
+        self.react, self.mask, self.S = None, None, None
+
+    def __call__(self, x):
+        self.S = torch.stft(x, self.NFFT, self.HOP, window=self.w, return_complex=True, pad_mode="circular")
+        if self.S.requires_grad:
+            self.S.retain_grad()
+        S = self.S if self.mask is None else self.S * self.mask
+        return torch.istft(S, self.NFFT, self.HOP, window=self.w, length=x.shape[-1])
+
+    def update(self, k):
+        """After the gradients of step k."""
+        pool = torch.nn.functional.avg_pool2d
+        a = pool((self.S.grad.conj() * self.S.detach()).real.abs()[:, None], (3, 7), 1, (1, 3))[:, 0]
+        a = torch.nan_to_num(a / a.mean((1, 2), keepdim=True).clamp(min=1e-20))
+        self.react = a if self.react is None else 0.95 * self.react + 0.05 * a
+        # The last mask stays for the last 15% of the steps, so the sound settles.
+        if k < 20 or k % 5 or k > 0.85 * self.steps:
+            return
+        share = self.keep ** min(1, (k - 20) / (0.7 * self.steps))
+        r = self.react
+        if k > 0.45 * self.steps:
+            r = r * (r >= torch.nn.functional.max_pool2d(r[:, None], (7, 1), 1, (3, 0))[:, 0])
+            share = share / 3  # the lines get 3 cells wide below
+        r = r.flatten(1)
+        cut = r.kthvalue(max(1, int(r.shape[1] * (1 - share))), 1).values[:, None, None]
+        on = r.reshape(self.react.shape) > cut
+        if k > 0.45 * self.steps:
+            on = torch.tensor(np.stack([lines(v) for v in on.cpu().numpy()]), device=DEV)
+        self.mask = pool(on.float()[:, None], (3, 3), 1, 1)[:, 0].mul(1.5).clamp(max=1)
+
+
+def lines(on, shortest=8):
+    """The connected lines that last `shortest` frames or more; if none does,
+    the five longest."""
+    lab, n = ndimage.label(on, np.ones((3, 3)))
+    if not n:
+        return on
+    long = np.array([0] + [s[1].stop - s[1].start for s in ndimage.find_objects(lab)])
+    if long.max() < shortest:
+        shortest = max(1, np.sort(long)[-5:].min())
+    return (long >= shortest)[lab]
+
+
 # ---- the search
 
 
-def dream(net, loss_of, n, steps=600, per=2, jitter=1.0, simple=0.0, start=0.02, lr=0.01, seed=0, x0=None, say=100):
+def dream(net, loss_of, n, steps=600, per=2, jitter=1.0, simple=0.0, start=0.02, lr=0.01, seed=0, x0=None, say=100, keep=None):
     """loss_of(what the model gives) -> [n * per]. Returns the loops
     [n, LOOP] and the last losses. `start`: level of the noise it begins from.
-    `simple`: price of a full spectrogram."""
+    `simple`: price of a full spectrogram. `keep`: share of the spectrogram the
+    model may hear in the end (Gate)."""
     rng = torch.Generator(DEV).manual_seed(seed)
     x = torch.randn(n, LOOP, device=DEV, generator=rng) * start if x0 is None else x0.clone()
     x.requires_grad_()
     opt = torch.optim.Adam([x], lr=lr, betas=(0.9, 0.99))
+    gate = Gate(n, keep, steps) if keep else lambda v: v
     for k in range(steps):
         for g in opt.param_groups:
             g["lr"] = lr * min(1, (k + 1) / 20) * (0.5 + 0.5 * np.cos(np.pi * k / steps)) + lr * 0.02
-        y = band(x)
+        y = gate(band(x))
         main = loss_of(*net(crops(y, per, rng, jitter * min(1, k / (0.3 * steps))))).reshape(n, per).mean(1)
         total = main
         if simple:
             total = total + simple * fullness(y)
         opt.zero_grad()
         total.sum().backward()
+        if keep:
+            gate.update(k)
         # One size of step per sound, whatever the model's gradient. A window
         # whose gradient overflows is left out.
         x.grad.nan_to_num_(0, 0, 0)
@@ -173,7 +235,8 @@ def dream(net, loss_of, n, steps=600, per=2, jitter=1.0, simple=0.0, start=0.02,
         opt.step()
         if say and (k % say == 0 or k == steps - 1):
             print(k, main.detach().cpu().numpy().round(2), flush=True)
-    return unit(band(x.detach())), main.detach().cpu().numpy()
+    with torch.no_grad():
+        return unit(gate(band(x))), main.detach().cpu().numpy()
 
 
 def save(name, x):

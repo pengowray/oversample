@@ -300,8 +300,8 @@ fn cycle_row(
         missing_title: Some(if short {
             "Needs at least 30 vocal cord cycles"
         } else {
-            "Noise, echo or a very rough voice: fewer than 30 vocal cord cycles are clear enough \
-             to measure"
+            "Noise, echo or a very rough voice: too few vocal cord cycles are clear enough to \
+             measure"
         }),
         ..Row::one(name, Needs::Voice, cycles.and_then(value))
     }
