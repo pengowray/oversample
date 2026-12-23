@@ -7,7 +7,7 @@ import * as path from "node:path";
  * A TASCAM Portacapture X8 saves a 268-byte project file (261207_0179.bin)
  * beside each take's WAV files. The Info panel shows its settings
  * (src/components/file_sidebar/open_files.rs finds the file, and
- * x8_project_section in metadata_panel.rs shows it). The project files here
+ * x8_project_section in metadata_panel/x8_project.rs shows it). The project files here
  * are real ones; the WAV files are made in the test.
  */
 

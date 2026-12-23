@@ -390,7 +390,7 @@ body.sidebar-resizing {
 }
 
 /* Recorder metadata rows that repeat the GUANO block's values, folded into one
-   closed row so each value is on screen once (metadata_panel.rs recorder_section).
+   closed row so each value is on screen once (metadata_panel/recorder.rs).
    Link colour, as the map links use, so the row reads as something that opens
    rather than a caption. */
 .metadata-same > summary {
@@ -2587,7 +2587,7 @@ details.da-row > summary:focus-visible {
     border: 0;
     border-top: 1px solid #333;
 }
-/* File Identity hash rows (metadata_panel.rs hash_row).
+/* File Identity hash rows (metadata_panel/identity.rs hash_row).
    A hash is on one line: its first and last characters with "…" between.
    The middle characters are in .hash-mid at font size 0, so they take no
    room but are still selected and copied with the rest; the "…" is generated
@@ -2805,7 +2805,7 @@ a.open-link-btn {
     white-space: nowrap;
 }
 
-/* Map of the country round a GPS position (gps_block in metadata_panel.rs,
+/* Map of the country round a GPS position (gps_block in metadata_panel/position.rs,
    paths from src/recording_place/map.rs). Colours as the Find recordings
    map (js/map-pick.js): land lighter than the sea so coasts read without
    tiles, the marker amber as a chosen point is there. The country the

@@ -6,7 +6,7 @@ import { openSettings as openSettingsWindow } from "./settings";
 /**
  * The folder for new recordings and file paths, in the desktop app
  * (src/recording_folder.rs, src/components/recording_folder.rs, the Path row
- * in src/components/file_sidebar/metadata_panel.rs).
+ * in src/components/file_sidebar/metadata_panel/rows.rs).
  *
  * The page runs with a fake `__TAURI_INTERNALS__` that answers the folder
  * commands and serves one WAV at a path on a fake disk, so nothing here
