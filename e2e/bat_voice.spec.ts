@@ -49,6 +49,12 @@ test("bat voice: a synthetic recording opens as a file", async ({ page }) => {
     page.locator(".file-item", { hasText: "myotis-daubentonii_search-flight_synthetic.wav" }),
   ).toBeVisible({ timeout: 30_000 });
 
+  // Making the same recording again selects the open one.
+  dialog = await openDialog(page);
+  await dialog.getByRole("button", { name: "Make recording" }).click();
+  await expect(dialog).toBeHidden({ timeout: 30_000 });
+  await expect(page.locator(".file-item", { hasText: "_synthetic.wav" })).toHaveCount(1);
+
   // Kitti's hog-nosed bat has no feeding buzz: its first phrase is chosen instead.
   dialog = await openDialog(page);
   await dialog.locator("#bat-voice-phrase").selectOption("Approach and feeding buzz");

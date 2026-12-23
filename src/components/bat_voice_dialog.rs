@@ -105,6 +105,17 @@ pub fn BatVoiceDialog() -> impl IntoView {
                 Err(e) if e == bat_voice::STOPPED => return,
                 Err(e) => return status.set(Status::Failed(e)),
             };
+            // The model gives the same sound for the same species and phrase, so a recording
+            // that is already open is selected again, not opened a second time.
+            let open = state
+                .library
+                .files()
+                .with_untracked(|f| f.iter().position(|f| f.name == made.file_name));
+            if open.is_some() {
+                state.library.current_index().set(open);
+                state.dialogs.bat_voice_open().set(false);
+                return;
+            }
             let load_id = state.loading_start(&made.file_name);
             let result = load_named_bytes_id(
                 made.file_name,

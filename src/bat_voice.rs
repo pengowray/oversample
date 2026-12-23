@@ -109,7 +109,7 @@ async fn run(job: Object, on_progress: impl Fn(u32, u32) + 'static) -> Result<Js
             .dyn_ref::<web_sys::ErrorEvent>()
             .map(|e| e.message())
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "the synthesizer could not start".to_string());
+            .unwrap_or_else(|| "bat-voice-worker.js did not load".to_string());
         send(&to, Err(message));
     });
     worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
