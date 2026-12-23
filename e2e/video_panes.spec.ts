@@ -231,6 +231,13 @@ test("the ticks are offered while the main view has the thing, and follow it", a
   await boxes.uncheck();
   await toggleBoxes(page, "spectrum");
   await expect(boxes).not.toBeChecked();
+  // The Wave view has no pane below it.
+  const views = page.locator(".view-radio-group button");
+  await views.filter({ hasText: "Wave" }).first().click();
+  await expect(wave).toHaveCount(0);
+  await views.filter({ hasText: "Spec" }).first().click();
+  await page.keyboard.press("Escape");
+  await expect(wave).toBeChecked();
   await toggleWave(page);
   await expect(wave).toHaveCount(0);
   expect(errors).toEqual([]);
@@ -378,7 +385,13 @@ test("the latent space box needs the model on the device, and is left out with a
   await toggleBoxes(page, "map");
   await expect(page.getByRole("button", { name: "Download BirdNET (67 MB)" })).toBeVisible();
   await openMp4Options(page);
+  // An export never starts the download.
+  const elsewhere: string[] = [];
+  page.on("request", (q) => {
+    if (/^https?:/.test(q.url()) && new URL(q.url()).hostname !== "127.0.0.1") elsewhere.push(q.url());
+  });
   const without = new Picture(await exportMp4(page), 3);
+  expect(elsewhere).toEqual([]);
   await expect(page.locator(".export-panel")).toContainText(
     "The Latent space box is not in the video: BirdNET is not downloaded.",
   );
