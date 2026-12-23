@@ -99,9 +99,17 @@ struct Row {
     missing: &'static str,
     missing_title: Option<&'static str>,
     needs: Needs,
-    /// F1 to F4 (0 to 3): the name has a swatch of the formant's colour
-    /// on the spectrogram, so the table is the marks' legend.
-    formant: Option<usize>,
+    mark: Option<Mark>,
+}
+
+/// The mark on the spectrogram or the pitch strip that a row is about, drawn
+/// beside its name, so the table is the marks' legend.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    /// F1 to F4 (0 to 3).
+    Formant(usize),
+    Syllable,
+    Pause,
 }
 
 impl Row {
@@ -116,7 +124,7 @@ impl Row {
             missing: "not found",
             missing_title: None,
             needs,
-            formant: None,
+            mark: None,
         }
     }
 }
@@ -171,6 +179,9 @@ struct Rows {
     formants: Vec<Row>,
     spectrum: Vec<Row>,
     syllables: Vec<Row>,
+    /// How far the background is below the voice, in dB, when that is too
+    /// little to trust `syllables`.
+    noise_db: Option<f64>,
 }
 
 fn rows(r: Option<&VoiceResult>) -> Rows {
@@ -214,14 +225,14 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             "How much the length of each vocal cord cycle differs from the \
              average of that cycle and the two beside it",
             r,
-            |c| c.jitter.map(|v| format!("{:.2}%", v * 100.0)),
+            |c| c.jitter.map(about_percent),
         ),
         cycle_row(
             "Shimmer (APQ3)",
             "How much the strength of each vocal cord cycle differs from the \
              average of that cycle and the two beside it",
             r,
-            |c| c.shimmer.map(|v| format!("{:.1}%", v * 100.0)),
+            |c| c.shimmer.map(about_percent),
         ),
     ];
     let formants = (0..4)
@@ -229,7 +240,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             let f = s.and_then(|s| s.formant_medians[i]);
             Row {
                 second: f.map(|f| hz(f.bandwidth_hz)),
-                formant: Some(i),
+                mark: Some(Mark::Formant(i)),
                 ..Row::one(
                     ["F1", "F2", "F3", "F4"][i],
                     Needs::Formants,
@@ -271,6 +282,21 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
         formants,
         spectrum,
         syllables: syllable_rows(s),
+        noise_db: r.and_then(|r| r.rhythm.too_noisy_db()),
+    }
+}
+
+/// Jitter and shimmer: "about 0.5%", "about 2%". On synthetic vowels they
+/// read from half to 1.4 times the true value (see `dsp::voice::cycles`), so
+/// more digits would mean nothing.
+fn about_percent(share: f32) -> String {
+    let percent = share * 100.0;
+    if percent < 0.05 {
+        "under 0.1%".to_string()
+    } else if percent < 1.95 {
+        format!("about {percent:.1}%")
+    } else {
+        format!("about {percent:.0}%")
     }
 }
 
@@ -287,7 +313,8 @@ fn cycle_row(
         name_title: Some(name_title),
         value_title: cycles.map(|c| {
             format!(
-                "Measured on {} of {} vocal cord cycles",
+                "Can be off by about half, depending on the vowel and the pitch. Measured on {} \
+                 of {} vocal cord cycles",
                 grouped(c.measured as i64),
                 grouped(c.followed as i64)
             )
@@ -308,7 +335,9 @@ fn cycle_row(
 }
 
 /// Names and values here fit on one line in the default sidebar (220 px): the
-/// widest name and the widest value together are 188 px of the 191 there are.
+/// widest name ("Syllable length") and the widest value of any row ("0.29 s
+/// excl. pauses") together are 188 px of the 191 there are. "2.6 per s incl.
+/// pauses" is too wide.
 fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
     // `None` when no voiced sound is long enough to be a syllable.
     let share = s.and_then(|s| s.paused_share);
@@ -317,6 +346,7 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
     let note = |text: &'static str| s.filter(|s| s.pauses > 0).map(|_| text);
     vec![
         Row {
+            mark: Some(Mark::Syllable),
             name_title: Some("Each peak in loudness that has a pitch is counted as one syllable"),
             value_title: Some(
                 "An estimate: syllables that run together in fast speech are counted as one".into(),
@@ -338,14 +368,14 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
                 "Number of syllables divided by the time from the first voiced sound to the \
                  last, pauses included",
             ),
-            note: note("overall"),
+            note: note("incl. pauses"),
             missing: "too few syllables",
             missing_title: Some("Needs at least 3 syllables"),
             ..Row::one(
                 "Syllable rate",
                 Needs::Voice,
                 s.and_then(|s| s.syllables_per_s)
-                    .map(|v| format!("{v:.1}\u{a0}per\u{a0}s")),
+                    .map(|v| format!("{v:.1}/s")),
             )
         },
         Row {
@@ -364,6 +394,7 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
             )
         },
         Row {
+            mark: Some(Mark::Pause),
             name_title: Some("Quiet gaps of 0.3 s or more between voiced sounds"),
             value_title: note("Share of the time from the first voiced sound to the last")
                 .map(Into::into),
@@ -394,6 +425,14 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
             )
         },
     ]
+}
+
+fn noise_title(db: f64) -> String {
+    format!(
+        "The app may miss syllables and pauses or count extra pauses, because the background \
+         noise is only {db:.0}\u{a0}dB below the loud parts of the voice. Try a part of the recording with \
+         less noise."
+    )
 }
 
 /// The shortest stretch with one frame at `rate`, in seconds.
@@ -546,7 +585,16 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         for row in &rows.formants {
             text.push_str(&line(row, "bandwidth: "));
         }
-        for row in rows.spectrum.iter().chain(&rows.syllables) {
+        for row in &rows.spectrum {
+            text.push_str(&line(row, ""));
+        }
+        if let Some(db) = rows.noise_db {
+            text.push_str(&format!(
+                "Syllable and pause values are unreliable: noise is {db:.0}\u{a0}dB below the \
+                 loud parts of the voice\n"
+            ));
+        }
+        for row in &rows.syllables {
             text.push_str(&line(row, ""));
         }
         super::copy_to_clipboard(text.trim_end());
@@ -578,11 +626,23 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             }
         };
         let name = |row: &Row| {
-            let swatch = row.formant.map(|i| {
-                let colors = crate::canvas::voice_marks::formant_colors();
-                view! { <span class="voice-swatch" style:background-color=colors[i]></span> }
-            });
-            view! { <th scope="row" title=row.name_title>{swatch}{row.name}</th> }
+            use crate::canvas::voice_marks::{formant_colors, PAUSE_COLOR, SYLLABLE_COLOR};
+            // A formant's dot is before its name, in a column of its own.
+            // The other two are after it, so the names stay in line.
+            let (class, color) = match row.mark {
+                Some(Mark::Formant(i)) => ("voice-swatch", formant_colors()[i]),
+                Some(Mark::Syllable) => ("voice-mark voice-mark-syllable", SYLLABLE_COLOR),
+                Some(Mark::Pause) => ("voice-mark voice-mark-pause", PAUSE_COLOR),
+                None => ("", ""),
+            };
+            let mark = row
+                .mark
+                .map(|_| view! { <span class=class style:background-color=color></span> });
+            let (before, after) = match row.mark {
+                Some(Mark::Formant(_)) => (mark, None),
+                _ => (None, mark),
+            };
+            view! { <th scope="row" title=row.name_title>{before}{row.name}{after}</th> }
         };
         // Name and value: every row but the formants.
         let two = move |row: Row| {
@@ -631,7 +691,20 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             <table class="voice-table voice-syllables">
                 <thead>
                     <tr class="voice-subhead">
-                        <th scope="colgroup" colspan="2">"Syllables and pauses"</th>
+                        <th scope="colgroup" colspan="2">
+                            <div class="voice-subhead-line">
+                                <span>"Syllables and pauses"</span>
+                                {rows
+                                    .noise_db
+                                    .map(|db| {
+                                        view! {
+                                            <span class="voice-warning" title=noise_title(db)>
+                                                "Unreliable (noise)"
+                                            </span>
+                                        }
+                                    })}
+                            </div>
+                        </th>
                     </tr>
                 </thead>
                 <tbody>{rows.syllables.into_iter().map(two).collect_view()}</tbody>

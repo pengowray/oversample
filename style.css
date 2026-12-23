@@ -1099,6 +1099,30 @@ details.da-row > summary:focus-visible {
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
     vertical-align: 1px;
 }
+/* The marks at the bottom of the pitch strip (pitch_strip.rs), the same
+   shapes and sizes, after the name of the row that counts them. */
+.voice-table .voice-mark {
+    display: inline-block;
+    margin-left: 6px;
+}
+.voice-table .voice-mark-syllable {
+    width: 2px;
+    height: 6px;
+}
+.voice-table .voice-mark-pause {
+    width: 10px;
+    height: 3px;
+}
+.voice-table .voice-subhead-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    white-space: nowrap;
+}
+/* The warning colour of .bit-warning. */
+.voice-table .voice-warning {
+    color: #fc8;
+}
 .voice-table .voice-subhead th.voice-num {
     text-align: right;
 }

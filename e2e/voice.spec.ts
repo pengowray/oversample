@@ -8,8 +8,9 @@ import { xformSwitch } from "./xform_util";
  */
 
 /** A steady vowel-like sound: 44.1 kHz, 16-bit, mono, `secs` long. Its
- * loudness at a time in seconds is `envelope`, 0 to 1. */
-function vowelWav(secs: number, envelope: (t: number) => number = () => 1): Buffer {
+ * loudness at a time in seconds is `envelope`, 0 to 1. `noise` is the peak of
+ * white noise added to it, where the vowel's peak is 0.5. */
+function vowelWav(secs: number, envelope: (t: number) => number = () => 1, noise = 0): Buffer {
   const sr = 44_100;
   const f0 = 120;
   const frames = Math.round(sr * secs);
@@ -44,10 +45,13 @@ function vowelWav(secs: number, envelope: (t: number) => number = () => 1): Buff
   b.writeUInt16LE(16, 34);
   b.write("data", 36);
   b.writeUInt32LE(frames * 2, 40);
+  let seed = 1;
   for (let i = 0; i < frames; i++) {
     let v = 0;
+    seed = (seed * 48271) % 2147483647;
+    const hiss = noise * ((2 * seed) / 2147483647 - 1);
     for (const h of harmonics) v += h.a * Math.sin((2 * Math.PI * h.f * i) / sr);
-    b.writeInt16LE(Math.round((0.5 * 32767 * v * envelope(i / sr)) / peak), 44 + i * 2);
+    b.writeInt16LE(Math.round(32767 * ((0.5 * v * envelope(i / sr)) / peak + hiss)), 44 + i * 2);
   }
   return b;
 }
@@ -83,8 +87,8 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(value(page, "F1")).toHaveText(/^\d[\d,]* Hz$/);
   await expect(page.locator(".voice-message")).toHaveText("");
   // Every cycle is the same, and there is one long syllable.
-  await expect(value(page, "Jitter (RAP)")).toHaveText("0.00%");
-  await expect(value(page, "Shimmer (APQ3)")).toHaveText("0.0%");
+  await expect(value(page, "Jitter (RAP)")).toHaveText("under 0.1%");
+  await expect(value(page, "Shimmer (APQ3)")).toHaveText("under 0.1%");
   await expect(value(page, "Syllables")).toHaveText("1");
   await expect(value(page, "Syllable rate")).toHaveText("too few syllables");
   await expect(value(page, "Syllable length")).toHaveText("too few syllables");
@@ -130,8 +134,34 @@ test("voice: syllables and pauses are counted", async ({ page }) => {
   await openVoice(page, vowelWav(2, syllables));
   await expect(value(page, "Syllables")).toHaveText("about 6", { timeout: 30_000 });
   // 6 in 1.5 s; 1.0 s without the pause; 0.5 s of pause.
-  await expect(value(page, "Syllable rate")).toHaveText(/^(3\.9|4\.[01])\sper\ss overall$/);
+  await expect(value(page, "Syllable rate")).toHaveText(/^(3\.9|4\.[01])\/s incl\. pauses$/);
   await expect(value(page, "Syllable length")).toHaveText(/^0\.1[5-9]\ss excl\. pauses$/);
   await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/);
   await expect(value(page, "Median pause")).toHaveText(/^0\.(4[5-9]|5[0-5])\ss$/);
+  await expect(page.locator(".voice-warning")).toHaveCount(0);
+
+  // The strip under the spectrogram marks them, and names the mark at the
+  // pointer.
+  const strip = page.locator(".pitch-strip-stage canvas");
+  const box = (await strip.boundingBox())!;
+  const tip = page.locator(".pitch-strip-tip");
+  const seen = new Set<string>();
+  for (let x = 2; x < box.width; x += 3) {
+    await page.mouse.move(box.x + x, box.y + box.height - 4);
+    for (const t of await tip.allTextContents()) seen.add(t);
+  }
+  const named = (n: number) => [...seen].filter((t) => t.startsWith(`Syllable ${n}: `));
+  for (let n = 1; n <= 6; n++) expect(named(n), `syllable ${n}`).toHaveLength(1);
+  expect(named(7)).toHaveLength(0);
+  expect(named(1)[0]).toMatch(/^Syllable 1: 1(19|2[01])\sHz at 0\.(2[89]|3[0-2])\ss$/);
+  const pauses = [...seen].filter((t) => t.startsWith("Pause"));
+  expect(pauses).toHaveLength(1);
+  expect(pauses[0]).toMatch(/^Pause, 0\.(4[5-9]|5[0-5])\ss long$/);
+});
+
+test("voice: a noisy recording has a warning at the syllables", async ({ page }) => {
+  await openVoice(page, vowelWav(2, syllables, 0.08));
+  const warning = page.locator(".voice-warning");
+  await expect(warning).toHaveText("Unreliable (noise)", { timeout: 30_000 });
+  await expect(warning).toHaveAttribute("title", /noise is only 1\d\sdB below the loud parts of the voice\./);
 });
