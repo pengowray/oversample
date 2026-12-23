@@ -33,12 +33,12 @@ def quiet_noise(x, snr=20.0, seed=0):
     return unit(unit(x) + n * 10 ** (-snr / 20)) * 0.05
 
 
-def shifted(x, n=12):
+def shifted(x, n=12, seed=0):
     """A loop [1, L] -> n windows [n, WIN] from n starts, each with its own faint
     noise. One window alone says little: the closest song of the pool to Rain
     has 0.79 with one noise and 0.06 with another."""
     L = x.shape[1]
-    return quiet_noise(torch.cat([torch.roll(x, -int(k * L / n), 1).repeat(1, 2)[:, :WIN] for k in range(n)]))
+    return quiet_noise(torch.cat([torch.roll(x, -int(k * L / n), 1).repeat(1, 2)[:, :WIN] for k in range(n)]), seed=seed)
 
 
 def pool():

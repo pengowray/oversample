@@ -31,7 +31,7 @@ input[type=text]{display:block;width:100%;font:inherit;color:var(--ink);backgrou
 .cols{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;font-size:13px;color:var(--soft);padding:7px 14px 4px}
 #rows{position:relative;overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line);scrollbar-color:#666 transparent}
 #rows div[role=option]{position:absolute;left:0;right:0;height:var(--rowh);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 76px;gap:0 12px;align-items:center;padding:0 14px;cursor:pointer;white-space:nowrap}
-#rows span,#rows i{overflow:hidden;text-overflow:ellipsis}#rows i{font-size:13px;color:var(--soft)}#rows b{font-weight:400;font-variant-numeric:tabular-nums;text-align:right}#rows .weak span,#rows .weak b{color:#8d8d8d}
+#rows span,#rows i{overflow:hidden;text-overflow:ellipsis}#rows i{font-size:13px;color:var(--soft)}#rows .kind{font-style:normal}#rows i:empty{display:none}#rows span:has(+i:empty){grid-column:1/3}#rows b{font-weight:400;font-variant-numeric:tabular-nums;text-align:right}#rows .weak span,#rows .weak b{color:#8d8d8d}
 #rows [aria-selected=true]{background:#3a4a63}#rows [aria-selected=true] :is(span,i,b){color:var(--ink)}#rows .now span::before{content:"";display:inline-block;width:6px;height:6px;border-radius:3px;background:var(--focus);margin:0 7px 2px 0}#none{padding:14px;color:var(--soft)}
 /* The height is fixed, so that the sliders below stay where they are. */#sure{display:grid;grid-template-columns:max-content max-content minmax(0,1fr);gap:0 14px;margin:8px 0 10px;height:82px;line-height:20px;font-size:14px;align-content:start;overflow:hidden}#sure p{grid-column:1/-1}#sure>*{overflow:hidden;text-overflow:ellipsis}#sure>:not(.about){white-space:nowrap}#sure .model,#sure small{font-size:13px;color:var(--soft)}#sure .weak{color:var(--soft)}
 #localhead{margin-top:22px}#localhead+.note{margin-top:0}#zero{min-height:30px;padding:3px 11px;font-size:14px}.vars{margin-top:22px}.head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.head h2{margin:0 auto 0 0}
@@ -45,23 +45,23 @@ input[type=text]{display:block;width:100%;font:inherit;color:var(--ink);backgrou
 .note+.tick{font-size:14px;margin:-4px 0 4px}.legend{font-size:14px;margin:2px 0 14px;display:flex;gap:7px;align-items:center}.guess .track b{border-bottom-color:#8f7a60}
 .track b.low{transform:rotate(-90deg)}.track b.high{transform:rotate(90deg)}.note{font-size:14px;color:var(--soft);margin:-4px 0 10px}
 .legend b{flex:none;width:0;height:0;border:6px solid transparent;border-top:0;border-bottom:8px solid var(--mark)}.guess .legend b{border-bottom-color:#8f7a60}
-details{margin:4px 0 8px}summary{cursor:pointer;padding:5px 0;color:#9cc2ff;width:max-content}summary:hover{text-decoration:underline}#axes2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px;margin-top:4px}
+details{margin:4px 0 8px}summary{cursor:pointer;padding:5px 0;color:#9cc2ff;width:max-content}summary:hover{text-decoration:underline}#axes2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px;margin-top:4px}#axes2 h3{grid-column:1/-1}#axes2 h3:first-child{margin-top:4px}
 h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;color:var(--soft);margin-left:8px}h3:first-of-type{margin-top:0}
-@media(min-width:1001px) and (min-height:680px){.sound{position:sticky;top:0;align-self:start;padding-top:4px}}
-@media(min-width:1001px) and (max-width:1250px){#sure .of{display:none}#withcell{grid-column:1/3}#blendrow{grid-column:1/-1;margin:6px 0 0}}
+@media(min-width:1001px) and (min-height:680px){.sound{position:sticky;top:0;align-self:start;padding-top:4px}.pic canvas{height:clamp(140px,calc(100vh - 575px),240px)}}
+@media(min-width:1001px) and (max-width:1250px){#sure :is(.of,.that){display:none}#withcell{grid-column:1/3}#blendrow{grid-column:1/-1;margin:6px 0 0}}
 @media(max-width:1000px){main{grid-template-columns:1fr 1fr}.sound{grid-column:1/-1}}
-@media(max-width:640px){main{grid-template-columns:minmax(0,1fr);gap:22px}.sound{display:contents}.top{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}.pic canvas{height:110px}.vars{order:9;margin-top:0}.starts{margin-top:0;grid-template-columns:minmax(0,1fr) auto}#startpick{grid-column:1/2}#withcell,#blendrow{grid-column:1/-1}#blendrow{margin:6px 0 0}#sure .of{display:none}#rows div[role=option]{grid-template-columns:minmax(0,1fr) 76px}#rows span{align-self:end}#rows i{grid-row:2;align-self:start}#rows b{grid-row:1/3;grid-column:2}.tiles{grid-template-columns:1fr 1fr}input[type=range]{height:30px}}
+@media(max-width:640px){main{grid-template-columns:minmax(0,1fr);gap:22px}.sound{display:contents}.top{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}.pic canvas{height:110px}.vars{order:9;margin-top:0}.starts{margin-top:0;grid-template-columns:minmax(0,1fr) auto}#startpick{grid-column:1/2}#withcell,#blendrow{grid-column:1/-1}#blendrow{margin:6px 0 0}#sure :is(.of,.that){display:none}#rows div[role=option]{grid-template-columns:minmax(0,1fr) 76px}#rows div[role=option] span{align-self:end;grid-column:1}#rows i{grid-row:2;align-self:start}#rows b{grid-row:1/3;grid-column:2}.tiles{grid-template-columns:1fr 1fr}input[type=range]{height:30px}}
 </style>
 </head>
 <body>
 <main>
 <header>
 <h1>Dream sound explorer</h1>
-<p>A synthesizer in this page makes every sound. <a id="home" href="index.html">How the songs were made</a></p>
+<p>Synthesizer songs. A computer search made most of them so that bird sound models hear a certain species. They are not copies of real calls. <a id="home" href="index.html">How the songs were made</a></p>
 </header>
 <section class="sound">
 <div class="top">
-<div class="pic"><canvas id="pic" width="750" height="240" role="img" aria-label="Spectrogram of the sound, 0 to 15 kHz, 3 seconds"></canvas><span class="hz" style="top:calc(33.3% - 6px)">10 kHz</span><span class="hz" style="top:calc(66.7% - 6px)">5 kHz</span><span class="s" style="left:33.3%">1 s</span><span class="s" style="left:66.7%">2 s</span><i id="head"></i></div>
+<div class="pic"><canvas id="pic" width="750" height="240" role="img" aria-label="Spectrogram of the song, 0 to 15 kHz, 3 seconds"></canvas><span class="hz" style="top:calc(33.3% - 6px)">10 kHz</span><span class="hz" style="top:calc(66.7% - 6px)">5 kHz</span><span class="s" style="left:33.3%">1 s</span><span class="s" style="left:66.7%">2 s</span><i id="head"></i></div>
 <div class="bar"><button id="play">Play</button><label class="tick"><input type="checkbox" id="repeat" checked>Loop</label><button id="back" aria-disabled="true">Undo</button></div>
 </div>
 <div class="starts">
@@ -74,7 +74,7 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 <div id="list" hidden><div class="groups" id="groups"></div><div class="cols"><span id="count"></span><span id="scale">BirdNET+ V3.0 score, grey: under 50%</span></div><div id="rows" role="listbox" aria-label="Songs"></div></div>
 </div>
 <div class="vars">
-<div class="head"><h2>Variations</h2><select id="far" aria-label="How different"><option value="0.3">Small changes</option><option value="0.7" selected>Medium changes</option><option value="1.5">Large changes</option></select><button id="more">New variations</button></div>
+<div class="head"><h2>Variations</h2><select id="far" aria-label="How different"><option value="0.3">Small changes</option><option value="0.7" selected>Medium changes</option><option value="1.5">Large changes</option></select><button id="more" aria-label="New variations" title="New variations">New</button></div>
 <div class="tiles" id="tiles"></div>
 </div>
 </section>
@@ -207,7 +207,8 @@ $('repeat').onchange=ending;
 // ---- the sliders of the place
 const track=k=>`<div class="track"><input type="range" data-axis="${k}" min="${AX[k].from}" max="${AX[k].to}" step="0.01" aria-label="${AX[k].name||AX[k].low+' to '+AX[k].high}"><b></b></div>`;
 $('axes').innerHTML=AX.slice(0,MAIN).map((a,k)=>`<div class="row"><div><span>${a.low}</span><span>${a.high}</span></div>${track(k)}</div>`).join('');
-$('axes2').innerHTML=AX.slice(MAIN).map((a,k)=>`<div class="row"><div><span>${a.name}</span></div>${track(MAIN+k)}</div>`).join('');
+const PC=AX.findIndex(a=>a.name?.startsWith('PC ')),more=(from,to)=>AX.slice(from,to).map((a,k)=>`<div class="row"><div><span>${a.name}</span></div>${track(from+k)}</div>`).join('');
+$('axes2').innerHTML='<h3>Kinds of sound</h3>'+more(MAIN,PC)+`<h3>Principal components ${MAIN+1} to ${MAIN+D-PC}<span>not named; the first six sliders are 1 to 6</span></h3>`+more(PC,D);
 const axisInputs=[...document.querySelectorAll('[data-axis]')];
 // The bank's song with the smallest distance from the sliders. The slider just
 // moved counts three times, those after the first six little. A small part of the distance is how different the
@@ -272,19 +273,23 @@ function showLocal(hold){localInputs.forEach((e,c)=>{const t=local?local.to[c]:0
 // ---- the sliders of the synthesizer
 const span=(v,a,b)=>a*(b/a)**v,range=(v,f)=>{const s=v.map(f);return s.every(x=>x===s[0])?s[0]:s[0]+' to '+s[s.length-1]};
 const khz=v=>(v<1000?(v/1000).toFixed(2):(v/1000).toFixed(1)),many=(i,f,unit)=>z=>{const v=heard(z).map(k=>f(sig(z[k*NOTE+A+i]))).sort((a,b)=>a-b);return range(v,unit[0])+unit[1]};
-// Slider positions run evenly over the value that is shown, 0 to 1. A slider
-// moves all kinds of note by the same amount; its position is the mean of the
-// kinds that are heard.
+// Slider positions run evenly over the value that is shown, 0 to 1. A slider's
+// position is the mean over the kinds of note. It moves them all by the same
+// amount, and the kinds that are not yet at an end of the range by more, so that
+// the mean is always where the slider is.
 const times=what=>z=>{const v=notes(z).map(n=>n[what]*1000).sort((a,b)=>a-b);return v.length?range([v[0],v[v.length-1]],x=>String(Math.round(x)))+' ms':''};
 const back=v=>clamp(logit(clamp(v,.0001,.9999)),-4.5,4.5);
 const each=(name,i,p,out,flip)=>{const to=z=>(flip?1-sig(z):sig(z))**p,from=v=>{const s=clamp(v,0,1)**(1/p);return back(flip?1-s:s)};
-  return {name,min:0,max:1,step:.005,get:z=>{const u=heard(z);return u.reduce((s,k)=>s+to(z[k*NOTE+A+i]),0)/u.length},set:(z,v,old)=>{for(const k of used(z))z[k*NOTE+A+i]=from(to(z[k*NOTE+A+i])+v-old)},out:out||many(i,v=>Math.round((flip?1-v:v)**p*100),[String,'%'])}};
+  return {name,min:0,max:1,step:.005,get:z=>{const u=used(z);return u.reduce((s,k)=>s+to(z[k*NOTE+A+i]),0)/u.length},set:(z,v)=>{
+    const u=used(z),was=u.map(k=>to(z[k*NOTE+A+i]));let a=-1,b=1;
+    for(let n=0;n<30;n++){const s=(a+b)/2;if(was.reduce((m,w)=>m+clamp(w+s,0,1),0)/u.length<v)a=s;else b=s}
+    u.forEach((k,j)=>{z[k*NOTE+A+i]=from(was[j]+b)})},out:out||many(i,v=>Math.round((flip?1-v:v)**p*100),[String,'%'])}};
 const KNOBS=[
- {name:'Voices',min:1,max:4,step:1,keep:true,get:voices,set:(z,v)=>{z[78]=v<2?-4.5:logit(((v-.5)/3.99)**.25);if(v>1&&z[79]<-1)z[79]=-1},out:z=>String(voices(z))},
- {name:'Kinds of note',min:1,max:3,step:1,keep:true,get:z=>used(z).length,set:(z,v)=>{let u=used(z);if(sig(z[u[0]*NOTE+A+12])<=.25)z[u[0]*NOTE+A+12]=1;while(u.length>v){z[u[u.length-1]*NOTE+A+12]=-3;u=used(z)}for(let k=0;k<KINDS&&u.length<v;k++)if(!u.includes(k)){z[k*NOTE+A+12]=1;u=used(z)}if(!u.some(k=>z[k*NOTE+A+12]>-1))z[u[0]*NOTE+A+12]=1},out:z=>{const u=used(z).length,h=heard(z).length;return u===h?String(u):`${u} (${h} heard)`}},
+ {name:'Voices',min:1,max:4,step:1,get:voices,set:(z,v)=>{z[78]=v<2?-4.5:logit(((v-.5)/3.99)**.25);if(v>1&&z[79]<-1)z[79]=-1},out:z=>String(voices(z))},
+ {name:'Kinds of note',min:1,max:3,step:1,get:z=>used(z).length,set:(z,v)=>{let u=used(z);if(sig(z[u[0]*NOTE+A+12])<=.25)z[u[0]*NOTE+A+12]=1;while(u.length>v){z[u[u.length-1]*NOTE+A+12]=-3;u=used(z)}for(let k=0;k<KINDS&&u.length<v;k++)if(!u.includes(k)){z[k*NOTE+A+12]=1;u=used(z)}if(!u.some(k=>z[k*NOTE+A+12]>-1))z[u[0]*NOTE+A+12]=1},out:z=>{const u=used(z).length,h=heard(z).length;return u===h?String(u):`${u} (${h} heard)`}},
  each('Same note in a row',3,2,many(3,v=>Math.floor(1+7.99*v*v),[String,''])),
  {name:'Pause between phrases',min:0,max:1,step:.005,get:z=>sig(z[74]),set:(z,v)=>{z[74]=back(v)},out:z=>Math.round(span(sig(z[74]),10,1200))+' ms'},
- {name:'Tempo',min:0,max:1,step:.005,get:z=>sig(z[73]),set:(z,v)=>{z[73]=back(v)},out:z=>{const p=Math.round((span(sig(z[73]),.94,1.06)-1)*100);return p?`${p>0?'slows':'speeds up'} ${Math.abs(p)}% per note`:'steady'}},
+ {name:'Tempo change',min:0,max:1,step:.005,get:z=>1-sig(z[73]),set:(z,v)=>{z[73]=back(1-v)},out:z=>{const p=Math.round((span(sig(z[73]),.94,1.06)-1)*100);return p?`${p>0?'slows':'speeds up'} ${Math.abs(p)}% per note`:'steady'}},
  {name:'Echo',min:0,max:1,step:.005,get:z=>sig(z[76])**2,set:(z,v)=>{z[76]=back(Math.sqrt(v));if(v>.01&&z[77]<-1)z[77]=0},out:z=>Math.round(sig(z[76])**2*100)+'%'},
  0,
  each('Pitch',0,1,many(0,v=>span(v,250,8000),[khz,' kHz'])),
@@ -310,7 +315,7 @@ function show(hold){ // hold: the slider that is being moved, which stays where 
   remake();showKeep();
   axisInputs.forEach((e,k)=>{if(e!==hold)e.value=want[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);const b=e.nextElementSibling;b.style.left=`calc(8px + ${p} * (100% - 16px))`;b.className=at[k]<a.from-.05?'low':at[k]>a.to+.05?'high':'';b.title=b.className?'Past the end of the slider':''});
   knobInputs.forEach(e=>{const k=KNOBS[e.dataset.knob];if(e!==hold)e.value=k.get(z);e.previousElementSibling.lastElementChild.textContent=k.out(z)});
-  $('legend').textContent=measured?'BirdNET’s place for this sound':'Estimated place for this sound';$('place').classList.toggle('guess',!measured);
+  $('legend').textContent=measured?'BirdNET’s place for this song':'Estimated place for this song';$('place').classList.toggle('guess',!measured);
   const u=heard(z).length;$('kinds').textContent=u>1?`from the lowest to the highest of the ${u} kinds${u<used(z).length?' heard':''}`:'';
 }
 // The name, the scores and the blend, as the page shows them.
@@ -323,8 +328,8 @@ function label(){
 // The settings are no longer those of the song it started from.
 function changed(){if(mixed)origin=mixed.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:mixed.base.origin||name;origin??=name;chosen=mixed=null;label()}
 const undoable=()=>{$('back').ariaDisabled=String(!past.length)};
-const remember=()=>{past.push({...now(),want:want.slice(),keep:$('keep').checked,local});if(past.length>60)past.shift();undoable()};
-function restore(){const p=past.pop();set(p);want=p.want.slice();local=p.local;$('keep').checked=p.keep;undoable();show()}
+const remember=()=>{past.push({...now(),want:want.slice(),local});if(past.length>60)past.shift();undoable()};
+function restore(){const p=past.pop();set(p);want=p.want.slice();local=p.local;undoable();show()}
 $('back').onclick=()=>{if(!past.length)return;restore();keepSounding();vary()};
 // A measured song: row i of the list, or a song that no row has (i null).
 const put=({z,p},name,i)=>set({z,at:p,measured:true,known:[measuredSong(z,p)],name,chosen:i,origin:null,mixed:null});
@@ -350,7 +355,7 @@ document.addEventListener('input',e=>{
   }else if(t.id==='blend'){
     blend(mixed.base,mixed.other,t.value/100);
   }else{
-    const k=KNOBS[t.dataset.knob];z=held.slice();k.set(z,+t.value,k.get(held));if(k.keep)$('keep').checked=true;
+    const k=KNOBS[t.dataset.knob];z=held.slice();k.set(z,+t.value);
     at=guess(z,known);want=at.slice();measured=false;changed();
   }
   lastSlider=t;lastZ=z;show(t);keepSounding();
@@ -383,7 +388,7 @@ document.addEventListener('pointercancel',()=>{if(grabbed)cancel()});
 const ROWS=SPECIES.rows.split('\n').map(r=>r.split('|')),M=ROWS.length,PLACES=DATA.songs,ALL=M+PLACES.length;
 const u8=bytes,u16=s=>new Uint16Array(bytes(s).buffer),V3=u8(SPECIES.v3),V2=u8(SPECIES.v2),SHARE=u8(SPECIES.share),RANK=u16(SPECIES.rank),TOPS=u16(SPECIES.tops);
 const nameOf=i=>i<M?ROWS[i][0]:PLACES[i-M].name,song=i=>i<M?{z:settings(BANK+i),p:placeOf(BANK+i)}:PLACES[i-M];
-// Labels from KNOWN on are only in Perch 2.0, so its share stands for V3.0's.
+// Labels from KNOWN on are not in V3.0, so Perch's share stands for V3.0's.
 const KNOWN=SPECIES.known,share=i=>i<KNOWN?V3[i]:SHARE[i],weak=i=>i<M&&share(i)<50;
 const GROUPS=[['','All'],['B','Birds'],['A','Frogs'],['I','Insects'],['M','Mammals'],['F','Fish and reptiles'],['S','Other sounds'],['P','Latent places']];
 const groupOf=i=>i<M?SPECIES.group[i]:'P',order=[...Array(M).keys()].sort((a,b)=>ROWS[a][0].localeCompare(ROWS[b][0],'en')).concat([...PLACES.keys()].map(i=>M+i));
@@ -394,9 +399,13 @@ const pct=v=>v?v+'%':'<1%',en=n=>n.toLocaleString('en'),th=n=>en(n)+(n%100>10&&n
 function sure(){
   const i=chosen,box=$('sure');
   if(i===null||i>=M){box.innerHTML='<p class="about">'+(origin?`Changed from ${origin}. No scores for a changed song.`:mixed?.f?'No scores for a blend.':i===null?'Not made for a species, so it has no scores.':'Not made for a species but for a place in the latent space, so it has no scores.')+'</p>';return}
-  const first=k=>{const j=TOPS[i*3+k];const best=j<M?ROWS[j][0]:SPECIES.extra[j-M];return j===i?'<small></small>':`<small title="Best match: ${best}">best: ${best}</small>`};
-  const cell=(model,has,text,low,k)=>`<span class="model">${model}</span>`+(has?`<span${low?' class="weak"':''}>${text}</span>`+first(k):'<span class="weak">not in its list</span><small></small>');
-  box.innerHTML=`<p title="${name}">How sure each model is that it hears ${name}</p>`+cell('BirdNET+ V3.0',i<KNOWN,pct(V3[i]),V3[i]<50,0)+cell('BirdNET V2.4',i<KNOWN&&V2[i]!==255,pct(V2[i]),V2[i]<50,1)+cell('Perch 2.0',RANK[i],`${pct(SHARE[i])}, ${th(RANK[i])}<span class="of"> of 14,795</span>`,RANK[i]!==1,2);
+  // The place of the species among the model's labels, or what is 1st instead.
+  // BirdNET's places after the 1st are not known. A share of 255: not in its list.
+  const cell=(model,share,place,low,k)=>{
+    const j=TOPS[i*3+k],best=j<M?ROWS[j][0]:SPECIES.extra[j-M],own=j===i;
+    return `<span class="model">${model}</span>`+(share===255?'<span class="weak">not in its list</span><small></small>':`<span${low?' class="weak"':''}>${pct(share)}${place||(own?', 1st':'')}</span>`+(own?'<small></small>':`<small title="1st: ${best}">1st: ${best}</small>`));
+  };
+  box.innerHTML=`<p title="${name}">How sure each model is<span class="that"> that it hears ${name}</span></p>`+cell('BirdNET+ V3.0',V3[i],'',V3[i]<50,0)+cell('BirdNET V2.4',V2[i],'',V2[i]<50,1)+cell('Perch 2.0',RANK[i]?SHARE[i]:255,`, ${th(RANK[i])}<span class="${RANK[i]>1?'of':''}"> of 14,795</span>`,RANK[i]!==1,2);
 }
 
 // ---- the list under "Start from" and "Blend with"
@@ -406,9 +415,9 @@ function search(text,g){
   keysOf??=Array.from({length:ALL},(_,i)=>i<M?ROWS[i].map(plain):[plain(nameOf(i)),'','']);
   const all=order.filter(i=>!g||groupOf(i)===g),words=plain(text).split(/\s+/).filter(Boolean),q=words.join(' ');
   if(!q)return all;
-  // First the names that begin with the text, then those with a word that does,
+  // First the names that are the text, then those that begin with it, then those with a word that does,
   // then the scientific names, then any with all words somewhere.
-  const score=i=>{const [c,s,o]=keysOf[i];if(c===q||s===q)return 0;if(c.startsWith(q))return 1;if((' '+c).includes(' '+q))return 2;if(s.startsWith(q)||(' '+o).includes(' '+q))return 3;const t=` ${c} ${s} ${o}`;return words.every(w=>t.includes(' '+w))?4:words.every(w=>t.includes(w))?5:9};
+  const score=i=>{const [c,s,o]=keysOf[i];if(c===q||s===q||o.split(', ').includes(q))return 0;if(c.startsWith(q))return 1;if((' '+c).includes(' '+q))return 2;if(s.startsWith(q)||(' '+o).includes(' '+q))return 3;const t=` ${c} ${s} ${o}`;return words.every(w=>t.includes(' '+w))?4:words.every(w=>t.includes(w))?5:9};
   return all.map(i=>[score(i),i]).filter(([v])=>v<9).sort((a,b)=>a[0]-b[0]).map(([,i])=>i);
 }
 function fill(text,to=0){
@@ -424,7 +433,7 @@ function rows(follow){
   const e=$('rows'),H=e.clientHeight||300;if(follow)e.scrollTop=Math.min(Math.max(e.scrollTop,(active+1)*tall-H),active*tall);
   const a=Math.max(0,Math.floor(e.scrollTop/tall)-3),b=Math.min(found.length,Math.ceil((e.scrollTop+H)/tall)+3),own=box.id==='start'?chosen:mixed?.other;
   let h=`<div style="height:${found.length*tall}px"></div>`;
-  for(let k=a;k<b;k++){const i=found[k];h+=`<div role="option" id="row${k}" data-row="${k}" style="top:${k*tall}px" aria-selected="${k===active}" aria-setsize="${found.length}" aria-posinset="${k+1}" class="${weak(i)?'weak':''}${i===own?' now':''}">`+`<span>${nameOf(i)}</span><i>${i<M?ROWS[i][1]:''}</i>${i<M?`<b>${i<KNOWN?'':'Perch '}${pct(share(i))}</b>`:''}</div>`}
+  for(let k=a;k<b;k++){const i=found[k];h+=`<div role="option" id="row${k}" data-row="${k}" style="top:${k*tall}px" aria-selected="${k===active}" aria-setsize="${found.length}" aria-posinset="${k+1}" class="${weak(i)?'weak':''}${i===own?' now':''}">`+`<span>${nameOf(i)}</span><i${i<M?'':' class="kind"'}>${i<M?ROWS[i][1]:'latent place'}</i>${i<M?`<b>${i<KNOWN?'':'Perch '}${pct(share(i))}</b>`:''}</div>`}
   e.innerHTML=h+(found.length?'':'<div id="none">Nothing found'+(group[box.id]?' in this group':'')+'</div>');
   box.setAttribute('aria-activedescendant',found.length?'row'+active:'');
 }
@@ -462,7 +471,7 @@ $('list').onmousedown=e=>e.preventDefault();
 $('list').onclick=e=>{const g=e.target.closest('[data-group]'),o=e.target.closest('[data-row]');if(g){group[box.id]=g.dataset.group;fill(box.value===shown(box)?'':box.value)}else if(o){const e=box;choose(+o.dataset.row);e.blur()}};
 $('rows').onscroll=()=>{if(box)rows()};
 const begin=i=>{put(song(i),nameOf(i),i);want=at.slice()};
-const startFrom=i=>{remember();begin(i);$('keep').checked=false;show();sound();vary()};
+const startFrom=i=>{remember();begin(i);show();sound();vary()};
 $('unblend').onclick=()=>{blendWith(null);$('with').focus({preventScroll:true});close()};
 $('dice').onclick=()=>{const g=group.start,some=order.filter(i=>i!==chosen&&(!g||groupOf(i)===g)&&!weak(i));startFrom(some[Math.random()*some.length|0])};
 

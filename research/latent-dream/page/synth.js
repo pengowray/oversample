@@ -1,7 +1,8 @@
 // The synthesizer of song.py for a web page: Synth(noise).play(z) gives 3 s at
 // 32 kHz. play(z, tail) also fills tail, an array of 3 s, with what goes on after
-// the 3 s: the echo, and the start of what is cut off from late voices. The steps, names and numbers are those of song.py: change both
-// together. check_js.py compares them.
+// the 3 s: the echo, and the start of what is cut off from late voices. The
+// steps, names and numbers are those of song.py: change both together.
+// check_js.py compares them.
 (function (root) {
   const RATE = 32000, WIN = 96000, KINDS = 3, PITCH = 5, LOUD = 4, OTHER = 15, NOTE = 24, SIZE = 80, EVENTS = 48, OVERTONES = 14;
   const sig = v => 1 / (1 + Math.exp(-v)), span = (v, lo, hi) => lo * Math.pow(hi / lo, v);
@@ -91,59 +92,88 @@
   function Synth(noise) {
     const { breath, rough, room } = noise;
     // Pitch, loudness and the levels of the overtones are worked out every STEP
-    // samples (2,000 times a second); between those, pitch and loudness run in
-    // straight lines.
-    const STEP = 16, a0 = new Float64Array(OVERTONES + 1);
+    // samples (2,000 times a second) and run in straight lines between those.
+    // Levels that jump from step to step can be heard by the models: without the
+    // lines a few songs lose most of their score.
+    const STEP = 16;
+    let from = new Float64Array(OVERTONES + 1), to = new Float64Array(OVERTONES + 1);
+    const slope = new Float64Array(OVERTONES + 1);
     function voice(z, higher) {
       const x = new Float64Array(WIN), ramp = sig(z[72]) - 0.5;
+      // The phase runs on from note to note, also through the pauses, where the
+      // pitch stays at the end of the last note. `done` is the next sample.
+      let phase = 0, done = 0, before = null;
       for (const { kind, start, length } of notes(z)) {
-        if (!(start + length < WIN / RATE - 0.01)) continue;
+        const first = Math.max(0, Math.ceil(start * RATE)), last = Math.min(WIN, Math.ceil((start + length) * RATE));
+        if (first >= WIN) break;
         const at = kind * NOTE, o = [];
         for (let i = 0; i < OTHER; i++) o.push(sig(z[at + PITCH + LOUD + i]));
         const base = span(o[0], 250, 8000), range = span(o[14], 0.03, 0.6), wob = 0.1 * o[8] ** 2, wobRate = span(o[9], 6, 80);
         const roughness = 0.12 * o[13] ** 2, roll = 0.2 + 6 * o[4], peak = Math.log2(span(o[10], 500, 9000)), force = 4 * o[11] ** 2;
         const b = o[5] ** 2, trem = o[6] ** 2, tremRate = span(o[7], 8, 200), level = Math.pow(10, o[12] - 1);
-        const fall = [0], lift = [0];
-        for (let h = 1; h <= OVERTONES; h++) { fall.push(Math.pow(h, -roll)); lift.push(Math.log2(h) - peak); }
-        const first = Math.max(0, Math.ceil(start * RATE)), last = Math.min(WIN, Math.ceil((start + length) * RATE));
         const pitch = i => {
           const t = i / RATE, u = (t - start) / length;
           return Math.min(14000, Math.max(80, base * Math.pow(2, higher + range * smooth(z, at, PITCH, u) + wob * Math.sin(2 * Math.PI * wobRate * t) + roughness * rough[Math.min(i, WIN - 1)])));
         };
+        const pause = before || pitch;
+        for (let n; done < first; done += n) {
+          n = Math.min(STEP, first - done);
+          phase += (pause(done) + pause(done + n)) / 2 * n / RATE;
+        }
+        before = pitch;
+        // A note that would not end within the 3 s is left out.
+        if (!(start + length < WIN / RATE - 0.01)) continue;
+        const fall = [0], lift = [0];
+        for (let h = 1; h <= OVERTONES; h++) { fall.push(Math.pow(h, -roll)); lift.push(Math.log2(h) - peak); }
         const loud = i => {
           const t = i / RATE, u = (t - start) / length;
           return Math.min(1, Math.max(0, Math.min(u, 1 - u) * length / 0.012)) * (1 - trem * (0.5 + 0.5 * Math.sin(2 * Math.PI * tremRate * t))) * Math.exp(0.8 * smooth(z, at + PITCH, LOUD, u)) * level * Math.pow(10, ramp * 2 * t / 3);
         };
-        let phase = 0, f0 = pitch(first), l0 = loud(first);
-        for (let from = first; from < last; from += STEP) {
-          const f1 = pitch(from + STEP), l1 = loud(from + STEP), to = Math.min(last, from + STEP), f = (f0 + f1) / 2, lf = Math.log2(f);
+        // The levels of the overtones at pitch f; returns the highest that matters.
+        const levels = (f, a) => {
+          const lf = Math.log2(f);
           let power = 0, top = 0;
+          a.fill(0);
           for (let h = 1; h <= OVERTONES && h * f < 14500; h++) {
-            const d = lf + lift[h], a = a0[h] = fall[h] * Math.exp(-force * d * d);
-            power += a * a;
-            if (a * a > 1e-8 * power) top = h;
+            const d = lf + lift[h];
+            a[h] = fall[h] * Math.exp(-force * d * d);
+            power += a[h] * a[h];
+            if (a[h] * a[h] > 1e-8 * power) top = h;
           }
-          const scale = 1 / Math.max(1e-4, Math.sqrt(power)), df = (f1 - f0) / STEP / RATE, dl = (l1 - l0) / STEP;
+          const scale = 1 / Math.max(1e-4, Math.sqrt(power));
+          for (let h = 1; h <= top; h++) a[h] *= scale;
+          return top;
+        };
+        phase -= Math.floor(phase);
+        let f0 = pitch(first), l0 = loud(first), top0 = levels(f0, from);
+        for (; done < last; done += STEP) {
+          const f1 = pitch(done + STEP), l1 = loud(done + STEP), top1 = levels(f1, to), top = Math.max(top0, top1), stop = Math.min(last, done + STEP);
+          const df = (f1 - f0) / STEP / RATE, dl = (l1 - l0) / STEP;
+          for (let h = 1; h <= top; h++) slope[h] = (to[h] - from[h]) / STEP;
           let step = f0 / RATE, l = l0;
-          for (let i = from; i < to; i++) {
+          for (let i = done; i < stop; i++) {
             phase += step;
             step += df;
             // sin((h + 1) p) = 2 cos(p) sin(h p) - sin((h - 1) p)
             const p = 2 * Math.PI * phase, turn = 2 * Math.cos(p);
-            let s = 0, now = Math.sin(p), before = 0;
+            let s = 0, now = Math.sin(p), prior = 0;
             for (let h = 1; h <= top; h++) {
-              s += a0[h] * now;
-              const next = turn * now - before;
-              before = now;
+              s += from[h] * now;
+              from[h] += slope[h];
+              const next = turn * now - prior;
+              prior = now;
               now = next;
             }
-            x[i] = s * scale * l * (1 - b + 1.4 * b * breath[i]);
+            x[i] = s * l * (1 - b + 1.4 * b * breath[i]);
             l += dl;
           }
           phase -= Math.floor(phase);
           f0 = f1;
           l0 = l1;
+          top0 = top1;
+          [from, to] = [to, from];
         }
+        done = last;
       }
       return unit(x);
     }
