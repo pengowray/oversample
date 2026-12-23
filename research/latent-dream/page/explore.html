@@ -33,8 +33,10 @@ label.tick{display:inline-flex;gap:7px;align-items:center;cursor:pointer;min-hei
 .track{position:relative;padding-bottom:9px}input[type=range]{display:block;width:100%;height:24px;margin:0;accent-color:var(--focus);cursor:pointer}
 .track b{position:absolute;bottom:0;left:0;width:0;height:0;border:6px solid transparent;border-top:0;border-bottom:8px solid var(--mark);margin-left:-6px}
 .legend{font-size:14px;margin:2px 0 14px;display:flex;gap:7px;align-items:center}.legend.guess b,.guess .track b{border-bottom-color:#8f7a60}
+.track b.low{transform:rotate(-90deg)}.track b.high{transform:rotate(90deg)}.note{font-size:14px;color:var(--soft);margin:-4px 0 10px}
 .legend b{flex:none;width:0;height:0;border:6px solid transparent;border-top:0;border-bottom:8px solid var(--mark)}
 h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;color:var(--soft);margin-left:8px}h3:first-of-type{margin-top:0}
+@media(min-width:1001px) and (min-height:680px){.sound{position:sticky;top:0;align-self:start;padding-top:4px}}
 @media(max-width:1000px){main{grid-template-columns:1fr 1fr}.sound{grid-column:1/-1}}
 @media(max-width:640px){main{grid-template-columns:minmax(0,1fr);gap:22px}.sound{display:contents}.top{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}.pic canvas{height:110px}.vars{order:9;margin-top:0}.starts{margin-top:0}.tiles{grid-template-columns:1fr 1fr}input[type=range]{height:30px}}
 </style>
@@ -43,7 +45,7 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 <main>
 <header>
 <h1>Dream sound explorer</h1>
-<p>A synthesizer in this page makes every sound. Start from a song, then move a slider to change it. <a id="home" href="index.html">How the songs were made</a></p>
+<p>A synthesizer in this page makes every sound. <a id="home" href="index.html">How the songs were made</a></p>
 </header>
 <section class="sound">
 <div class="top">
@@ -62,11 +64,12 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 </section>
 <section id="place">
 <h2>Place in BirdNET’s latent space</h2>
+<p class="note">These sliders replace the song with the closest of 6,000 others.</p>
 <div class="legend"><b></b><span id="legend"></span></div>
 <div id="axes"></div>
-<label class="tick"><input type="checkbox" id="keep">Keep the number of voices and kinds of note</label>
+<label class="tick"><input type="checkbox" id="keep">Only songs with the same number of voices and kinds of note</label>
 </section>
-<section id="synth"><h2>Synthesizer</h2><div id="knobs"></div></section>
+<section id="synth"><h2>Synthesizer</h2><p class="note">These sliders change the song.</p><div id="knobs"></div></section>
 </main>
 <script src="synth.js"></script>
 <script src="noise.js"></script>
@@ -83,18 +86,31 @@ const net={mean:f32(DATA.net.mean),sd:f32(DATA.net.sd),layers:DATA.net.layers.ma
 // ---- what a song's settings say
 const used=z=>{const u=[0,1,2].filter(k=>sig(z[k*NOTE+A+12])>.25);return u.length?u:[0]};
 const voices=z=>Math.floor(1+3.99*sig(z[78])**4);
-function guess(z){ // features of bank.py, then its network
+// The notes that start within the 3 s, and their kinds: the first kinds can fill
+// the whole time.
+const notes=z=>Synth.notes(z).filter(n=>n.start+n.length<WIN/RATE-.01);
+const heard=z=>{const h=new Set(notes(z).map(n=>n.kind)),u=used(z).filter(k=>h.has(k));return u.length?u:used(z)};
+function look(z){ // x: features of bank.py, g: the guess of its network
   const u=used(z),F=[],o=k=>sig(z[k]);let times=0;
   for(let k=0;k<KINDS;k++){const on=u.includes(k)?1:0,t=Math.floor(1+7.99*o(k*NOTE+A+3)**2)/8;times+=on*t;for(let i=0;i<A;i++)F.push(on*z[k*NOTE+i]/3);for(let i=0;i<15;i++)F.push(on*o(k*NOTE+A+i));F.push(on*t,on)}
   for(let i=72;i<80;i++)F.push(o(i));
   const v=voices(z);F.push(v>1?o(79):0,v/4,o(76)**2,o(76)**2*o(77),u.length/3,times/3);
-  let x=F.map((f,i)=>(f-net.mean[i])/net.sd[i]);
+  const first=F.map((f,i)=>(f-net.mean[i])/net.sd[i]);let x=first;
   net.layers.forEach(([w,b],l)=>{const n=x.length;x=Array.from(b,(c,j)=>{let s=c;for(let i=0;i<n;i++)s+=w[j*n+i]*x[i];return l<2?s*sig(s):s})});
-  return x.slice(0,6);
+  return {x:first,g:x.slice(0,6)};
+}
+// The guess is also wrong for songs that were measured. Its error for the measured
+// songs that this one was made from (known) is taken off, less the more the
+// settings have changed (NEAR: fitted in check_moves.py).
+const NEAR=4;
+const measuredSong=(z,p)=>({...look(z),p:p.slice()});
+function guess(z,known=[]){
+  const {x,g}=look(z),w=known.map(k=>Math.exp(-Math.hypot(...x.map((v,i)=>v-k.x[i]))/NEAR)),all=Math.max(1,w.reduce((a,b)=>a+b,0));
+  return g.map((v,k)=>v+known.reduce((s,m,i)=>s+w[i]*(m.p[k]-m.g[k]),0)/all);
 }
 
 // ---- state
-let z=null,at=null,measured=true,want=null,wave=null,past=[],base=null,options=[],round=0;
+let z=null,at=null,measured=true,known=[],want=null,name='',chosen='',wave=null,past=[],base=null,options=[],round=0;
 const audio=new Audio();
 
 // ---- pictures
@@ -122,8 +138,9 @@ $('repeat').onchange=()=>{audio.loop=$('repeat').checked};
 const AX=DATA.axes;
 $('axes').innerHTML=AX.map((a,k)=>`<div class="row"><div><span>${a.low}</span><span>${a.high}</span></div><div class="track"><input type="range" data-axis="${k}" min="${a.from}" max="${a.to}" step="0.01" aria-label="${a.low} to ${a.high}"><b></b></div></div>`).join('');
 const axisInputs=[...document.querySelectorAll('[data-axis]')];
-// The bank's nearest song: the slider just moved counts three times, and of
-// two songs equally near the one with settings like the present song wins.
+// The bank's song with the smallest distance from the sliders. The slider just
+// moved counts three times. A small part of the distance is how different the
+// settings are from the present song's, so a song slightly further off can win.
 function nearest(moved){
   const V=voices(z),K=used(z).length,keep=$('keep').checked;let best=-1,low=1e9;const c=new Float64Array(SIZE);
   for(let i=0;i<N;i++){
@@ -139,22 +156,26 @@ function nearest(moved){
 
 // ---- the sliders of the synthesizer
 const span=(v,a,b)=>a*(b/a)**v,range=(v,f)=>{const s=v.map(f);return s.every(x=>x===s[0])?s[0]:s[0]+' to '+s[s.length-1]};
-const khz=v=>(v<1000?(v/1000).toFixed(2):(v/1000).toFixed(1)),many=(i,f,unit)=>z=>{const v=used(z).map(k=>f(sig(z[k*NOTE+A+i]))).sort((a,b)=>a-b);return range(v,unit[0])+unit[1]};
+const khz=v=>(v<1000?(v/1000).toFixed(2):(v/1000).toFixed(1)),many=(i,f,unit)=>z=>{const v=heard(z).map(k=>f(sig(z[k*NOTE+A+i]))).sort((a,b)=>a-b);return range(v,unit[0])+unit[1]};
 // Slider positions run evenly over the value that is shown, 0 to 1. A slider
-// moves all kinds of note by the same amount; its position is their mean.
+// moves all kinds of note by the same amount; its position is the mean of the
+// kinds that are heard.
+const times=what=>z=>{const v=notes(z).map(n=>n[what]*1000).sort((a,b)=>a-b);return v.length?range([v[0],v[v.length-1]],x=>String(Math.round(x)))+' ms':''};
 const back=v=>clamp(logit(clamp(v,.0001,.9999)),-4.5,4.5);
 const each=(name,i,p,out,flip)=>{const to=z=>(flip?1-sig(z):sig(z))**p,from=v=>{const s=clamp(v,0,1)**(1/p);return back(flip?1-s:s)};
-  return {name,min:0,max:1,step:.005,get:z=>{const u=used(z);return u.reduce((s,k)=>s+to(z[k*NOTE+A+i]),0)/u.length},set:(z,v,old)=>{for(const k of used(z))z[k*NOTE+A+i]=from(to(z[k*NOTE+A+i])+v-old)},out:out||many(i,v=>Math.round((flip?1-v:v)**p*100),[String,'%'])}};
+  return {name,min:0,max:1,step:.005,get:z=>{const u=heard(z);return u.reduce((s,k)=>s+to(z[k*NOTE+A+i]),0)/u.length},set:(z,v,old)=>{for(const k of used(z))z[k*NOTE+A+i]=from(to(z[k*NOTE+A+i])+v-old)},out:out||many(i,v=>Math.round((flip?1-v:v)**p*100),[String,'%'])}};
 const KNOBS=[
  {name:'Voices',min:1,max:4,step:1,keep:true,get:voices,set:(z,v)=>{z[78]=v<2?-4.5:logit(((v-.5)/3.99)**.25);if(v>1&&z[79]<-1)z[79]=-1},out:z=>String(voices(z))},
- {name:'Kinds of note',min:1,max:3,step:1,keep:true,get:z=>used(z).length,set:(z,v)=>{let u=used(z);while(u.length>v){z[u[u.length-1]*NOTE+A+12]=-3;u=used(z)}for(let k=0;k<KINDS&&u.length<v;k++)if(!u.includes(k)){z[k*NOTE+A+12]=1;u=used(z)}if(!u.some(k=>z[k*NOTE+A+12]>-1))z[u[0]*NOTE+A+12]=1},out:z=>String(used(z).length)},
- each('Times each note plays',3,2,many(3,v=>Math.floor(1+7.99*v*v),[String,''])),
+ {name:'Kinds of note',min:1,max:3,step:1,keep:true,get:z=>used(z).length,set:(z,v)=>{let u=used(z);if(sig(z[u[0]*NOTE+A+12])<=.25)z[u[0]*NOTE+A+12]=1;while(u.length>v){z[u[u.length-1]*NOTE+A+12]=-3;u=used(z)}for(let k=0;k<KINDS&&u.length<v;k++)if(!u.includes(k)){z[k*NOTE+A+12]=1;u=used(z)}if(!u.some(k=>z[k*NOTE+A+12]>-1))z[u[0]*NOTE+A+12]=1},out:z=>{const u=used(z).length,h=heard(z).length;return u===h?String(u):`${u} (${h} heard)`}},
+ each('Notes in a group',3,2,many(3,v=>Math.floor(1+7.99*v*v),[String,''])),
+ {name:'Pause between phrases',min:0,max:1,step:.005,get:z=>sig(z[74]),set:(z,v)=>{z[74]=back(v)},out:z=>Math.round(span(sig(z[74]),10,1200))+' ms'},
+ {name:'Tempo',min:0,max:1,step:.005,get:z=>sig(z[73]),set:(z,v)=>{z[73]=back(v)},out:z=>{const p=Math.round((span(sig(z[73]),.94,1.06)-1)*100);return p?`${p>0?'slows':'speeds up'} ${Math.abs(p)}% per note`:'steady'}},
  {name:'Echo',min:0,max:1,step:.005,get:z=>sig(z[76])**2,set:(z,v)=>{z[76]=back(Math.sqrt(v));if(v>.01&&z[77]<-1)z[77]=0},out:z=>Math.round(sig(z[76])**2*100)+'%'},
  0,
  each('Pitch',0,1,many(0,v=>span(v,250,8000),[khz,' kHz'])),
  each('Pitch sweep',14,1),
- each('Length',1,1,many(1,v=>span(v,30,900),[v=>String(Math.round(v)),' ms'])),
- each('Pause after',2,1,many(2,v=>span(v,10,600),[v=>String(Math.round(v)),' ms'])),
+ each('Length',1,1,times('length')),
+ each('Pause after',2,1,times('gap')),
  each('Overtones',4,1,null,true),
  each('Breath',5,2),each('Roughness',13,2),each('Vibrato',8,2),each('Tremolo',6,2),
 ];
@@ -170,54 +191,87 @@ function remake(){
 }
 function show(hold){ // hold: the slider that is being moved, which stays where it is
   remake();
-  axisInputs.forEach((e,k)=>{if(hold?.dataset.axis===undefined)e.value=at[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);e.nextElementSibling.style.left=`calc(8px + ${p} * (100% - 16px))`});
+  axisInputs.forEach((e,k)=>{if(e!==hold)e.value=want[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);const b=e.nextElementSibling;b.style.left=`calc(8px + ${p} * (100% - 16px))`;b.className=at[k]<a.from-.05?'low':at[k]>a.to+.05?'high':''});
   knobInputs.forEach(e=>{const k=KNOBS[e.dataset.knob];if(e!==hold)e.value=k.get(z);e.previousElementSibling.lastElementChild.textContent=k.out(z)});
-  $('legend').textContent='Where BirdNET+ V3.0 places this sound'+(measured?'':' (estimate)');$('place').classList.toggle('guess',!measured);
-  const u=used(z).length;$('kinds').textContent=u>1?`lowest to highest of the ${u} kinds`:'';
-  if(hold?.dataset.axis===undefined)want=at.slice();
+  $('legend').textContent='Where BirdNET+ V3.0 places this sound'+(measured?'':' (estimate)')+($('axes').querySelector('.low,.high')?'. A sideways triangle: past the end of the slider':'');$('place').classList.toggle('guess',!measured);
+  const u=heard(z).length;$('kinds').textContent=u>1?`lowest to highest of the ${u} kinds${u<used(z).length?' heard':''}`:'';
 }
-const remember=()=>{past.push([z.slice(),at.slice(),measured,want.slice()]);if(past.length>60)past.shift();$('back').ariaDisabled='false'};
+// The song that is chosen in "Start from" stays named there after a change.
+const from=(text,value='')=>{name=text;chosen=value;$('start').options[0].textContent=value===''?text:'';$('start').value=value};
+const changed=()=>from(name.endsWith(', changed')?name:name+', changed');
+const undoable=()=>{$('back').ariaDisabled=String(!past.length)};
+const remember=()=>{past.push({z:z.slice(),at:at.slice(),measured,known,want:want.slice(),keep:$('keep').checked,name,chosen});if(past.length>60)past.shift();undoable()};
+function restore(){const p=past.pop();({z,at,measured,known,want}=p);$('keep').checked=p.keep;from(p.name,p.chosen);undoable();show()}
 const unblend=()=>{base=null;$('with').value='';$('blendrow').hidden=true};
-$('back').onclick=()=>{if(!past.length)return;[z,at,measured,want]=past.pop();$('back').ariaDisabled=String(!past.length);unblend();show();sound();vary()};
-function put(song){z=song.z.slice();at=song.p.slice();measured=song.measured!==false}
+$('back').onclick=()=>{if(!past.length)return;unblend();restore();sound();vary()};
+function put(song){z=song.z.slice();at=song.p.slice();want=at.slice();measured=song.measured!==false;known=measured?[measuredSong(z,at)]:song.known}
 
-// The sound plays when a slider is let go.
-let grabbed=null,held=null;
+// The sound plays when a slider is let go. Moving the same slider again starts
+// from the song before its first move (held): a kind of note that reached the end
+// of its range then comes back to where it was.
+let grabbed=null,held=null,lastSlider=null,lastZ=null,keys=false,joined=false;
+document.addEventListener('pointerdown',()=>{keys=joined=false});document.addEventListener('keydown',()=>{keys=true});
 document.addEventListener('input',e=>{
   const t=e.target;if(t.type!=='range')return;
-  if(grabbed!==t){remember();grabbed=t;held=z.slice();round++;if(t.id!=='blend')unblend()}
-  {
-    if(t.dataset.axis!==undefined){want[+t.dataset.axis]=+t.value;const i=nearest(+t.dataset.axis);if(i<0)return;z=Array.from(bankZ.subarray(i*SIZE,(i+1)*SIZE),v=>v*STEP);at=Array.from(bankP.subarray(i*6,i*6+6),v=>v*DATA.stepP);measured=true}
-    else if(t.id==='blend'){const b=SONGS[+$('with').value],f=t.value/100;z=base.z.map((v,k)=>v*(1-f)+b.z[k]*f);measured=f===0&&base.measured||f===1;at=f===0?base.p.slice():f===1?b.p.slice():guess(z);blendText()}
-    else{const k=KNOBS[t.dataset.knob];z=held.slice();k.set(z,+t.value,k.get(held));if(k.keep)$('keep').checked=true;at=guess(z);measured=false}
-    show(t);
+  if(grabbed!==t){
+    const again=t===lastSlider&&z===lastZ;
+    if(!(again&&keys&&joined))remember(); // key presses on one slider are one step of Undo
+    joined=keys;grabbed=t;if(!again)held=z.slice();
+    round++;$('head').style.display='none';if(t.id!=='blend')unblend();
   }
+  if(t.dataset.axis!==undefined){
+    const k=+t.dataset.axis;want[k]=+t.value;const i=nearest(k);if(i<0)return;
+    z=Array.from(bankZ.subarray(i*SIZE,(i+1)*SIZE),v=>v*STEP);at=Array.from(bankP.subarray(i*6,i*6+6),v=>v*DATA.stepP);measured=true;known=[measuredSong(z,at)];from('Chosen with sliders');
+  }else if(t.id==='blend'){
+    const b=SONGS[+$('with').value],f=t.value/100;
+    z=base.z.map((v,k)=>v*(1-f)+b.z[k]*f);known=[...base.known,measuredSong(b.z,b.p)];
+    measured=f===0&&base.measured||f===1;at=f===0?base.p.slice():f===1?b.p.slice():guess(z,known);want=at.slice();blendText();name=base.name;f?changed():from(name,base.chosen);
+  }else{
+    const k=KNOBS[t.dataset.knob];z=held.slice();k.set(z,+t.value,k.get(held));if(k.keep)$('keep').checked=true;
+    at=guess(z,known);want=at.slice();measured=false;changed();
+  }
+  lastSlider=t;lastZ=z;show(t);
 });
-document.addEventListener('change',e=>{if(e.target.type==='range'){const t=e.target;grabbed=null;sound();vary()}});
+// Ends a move; false if the song is the same as before it.
+function letGo(){
+  grabbed=null;const p=past[past.length-1];
+  if(!p||joined&&past.length>1||p.z.some((v,k)=>v!==z[k]))return true;
+  past.pop();undoable();return false;
+}
+document.addEventListener('change',e=>{if(e.target.type!=='range'||!grabbed)return;letGo();sound();vary()});
+// Leaves the song as it was before the move that has just begun.
+function cancel(){grabbed=lastSlider=null;restore();if(!audio.paused)$('head').style.display='block';vary()}
+// A slider that is dragged back to where it was sends no change event.
+document.addEventListener('pointerup',()=>setTimeout(()=>{if(grabbed)cancel()}));
+// The browser takes over a finger that starts on a slider and scrolls the page.
+document.addEventListener('pointercancel',()=>{if(grabbed)cancel()});
 
 // ---- starting points
 const SONGS=DATA.songs,list=SONGS.map((s,i)=>[s,i]);
 const groups=[...new Set(SONGS.map(s=>s.group))].map(g=>`<optgroup label="${g}">`+list.filter(([s])=>s.group===g).map(([s,i])=>`<option value="${i}">${s.name}</option>`).join('')+'</optgroup>').join('');
-$('start').innerHTML=groups;$('with').innerHTML='<option value="">Nothing</option>'+groups;
-$('start').onchange=()=>{remember();put(SONGS[+$('start').value]);$('keep').checked=false;unblend();show();sound();vary()};
-$('with').onchange=()=>{if($('with').value===''){unblend();return}base={z:z.slice(),p:at.slice(),measured};$('blend').value=0;blendText();$('blendrow').hidden=false};
+$('start').innerHTML='<option value="" hidden></option>'+groups;$('with').innerHTML='<option value="">Nothing</option>'+groups;
+// "Start from" shows the present song's name, also when it was changed. After a
+// change the first, hidden option is chosen, so that every song can be started again.
+const begin=i=>{put(SONGS[i]);from(SONGS[i].name,String(i))};
+$('start').onchange=()=>{const i=$('start').value;if(i==='')return;remember();begin(+i);$('keep').checked=false;unblend();show();sound();vary()};
+$('with').onchange=()=>{if($('with').value===''){unblend();return}base={z:z.slice(),p:at.slice(),measured,known,name,chosen};$('blend').value=0;blendText();$('blendrow').hidden=false};
 function blendText(){$('blendout').textContent=$('blend').value+'% '+SONGS[+$('with').value].name}
 
 // ---- variations
 const normal=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random());
 function vary(){
   const far=+$('far').value,me=++round,u=used(z);
-  options=[{z:z.slice(),p:at.slice(),measured},...Array.from({length:7},()=>{
+  options=[{z:z.slice(),p:at.slice(),measured,known,name,chosen},...Array.from({length:7},()=>{
     const y=z.map((v,k)=>k<72&&!u.includes(k/NOTE|0)&&far<1?v:Math.random()<.6&&(k<76||far>.5)?clamp(v+normal()*far,-4.5,4.5):v);
-    return {z:y,p:guess(y),measured:false}})];
+    return {z:y,p:guess(y,known),measured:false,known}})];
   $('tiles').innerHTML=options.map((_,i)=>`<button aria-pressed="${i===0}" data-tile="${i}"><canvas width="160" height="80"></canvas>${i?'Variation '+i:'Original'}</button>`).join('');
   (async()=>{await making;for(let i=0;i<8;i++){const m=await make(options[i].z,160,80);if(me!==round)return;draw($('tiles').children[i].firstChild,m)}})();
 }
 $('more').onclick=vary;$('far').onchange=vary;
-$('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile;remember();put(options[i]);unblend();for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();sound()};
+$('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile;const o=options[i];if(o.z.some((v,k)=>v!==z[k])){remember();put(o);name=options[0].name;i?changed():from(o.name,o.chosen);unblend()}for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();sound()};
 $('home').href=DATA.home||'index.html';
-$('start').value=DATA.first;put(SONGS[DATA.first]);want=at.slice();show();vary();
-window.explorer={get state(){return {z,at,measured,want}},guess,make,SONGS,nearest};
+begin(DATA.first);show();vary();
+window.explorer={get state(){return {z,at,measured,want,known}},guess,look,heard,notes,used,make,SONGS,nearest};
 }
 </script>
 </body>

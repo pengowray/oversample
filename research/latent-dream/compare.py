@@ -11,7 +11,7 @@ import json
 
 import numpy as np
 import torch
-from dream import LOOP, OUT, RESEARCH, V2, WIN, Ears, labels, v2_labels
+from dream import LOOP, OUT, RESEARCH, V2, WIN, Ears, labels, once, v2_labels
 from judge import Perch, ort
 from species import SPECIES
 
@@ -64,6 +64,7 @@ def main():
             np.savez(f"{OUT}/species_noise_0.npz", x=x.astype(np.float32), names=[r["name"] for r in res["plain"]])
         for p in sorted(glob.glob(f"{OUT}/species_{method}_[0-9]*.npz")):
             d = np.load(p)
+            once([r["name"] for r in rows] + list(d["names"]), p)
             for x, n in zip(d["x"], d["names"]):
                 n = str(n)
                 if method not in ("real", "noise"):

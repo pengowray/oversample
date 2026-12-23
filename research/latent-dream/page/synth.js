@@ -36,7 +36,7 @@
     }
     if (back) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
   }
-  // The list of notes: [{kind, start, length}].
+  // The list of notes: [{kind, start, length, gap}], in seconds; gap follows the note.
   function notes(z) {
     const song = [72, 73, 74, 75].map(k => sig(z[k])), o = (k, i) => sig(z[k * NOTE + PITCH + LOUD + i]);
     const length = [], gap = [], times = [];
@@ -53,7 +53,7 @@
     let at = 0.3 * song[3];
     for (let e = 0; e < EVENTS; e++) {
       const p = e % order.length, k = order[p], tempo = Math.pow(step, e), l = length[k] * tempo;
-      out.push({ kind: k, start: at, length: l });
+      out.push({ kind: k, start: at, length: l, gap: gap[k] * tempo });
       at += l + gap[k] * tempo + (p === order.length - 1 ? pause : 0);
     }
     return out;

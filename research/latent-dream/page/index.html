@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sounds dreamed from BirdNET</title>
-<meta name="claude:search" content="Listening page for sounds made by running a bird sound recognition model backwards, like DeepDream for audio. Spectrograms that play when pressed: eight species beside real recordings, and 18 places in the model's latent space, some of them far from any recording. Dark page with a grid of spectrograms and scores.">
+<meta name="claude:search" content="Listening page for sounds made by running a bird sound recognition model backwards, like DeepDream for audio. Spectrograms that play when pressed: songs for 28 species, nine of them beside real recordings, and 18 places in the latent space of BirdNET+ V3.0, some of them far from any recording. Dark page with a grid of spectrograms and scores.">
 <style>
 :root{color-scheme:dark;--bg:#111;--line:#262626;--ink:#e0e0e0;--soft:#a0a0a0;--focus:#6ea8fe}
 *{box-sizing:border-box;min-width:0}
@@ -42,19 +42,20 @@ a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
 <body>
 <main>
 <h1>Sounds dreamed from BirdNET</h1>
-<p>A computer search changes the settings of a synthesizer to make a sound that two versions of BirdNET recognise as one species, or that is close to a place in the <a href="#places">latent space</a> of BirdNET+ V3.0. All sounds are made this way, except the <a href="#sparse">sparse sounds</a> and those marked “Real recording”.</p>
+<p>A computer search changes the settings of a synthesizer to make a sound that two versions of BirdNET recognise as one species, or that is close to a place in the <a href="#places">latent space</a> of BirdNET+ V3.0. The sounds are made this way, except the <a href="#sparse">sparse sounds</a>, the <a href="#first">first round</a> and those marked “Real recording”.</p>
 <p>The percentages are BirdNET’s confidence in the species. Perch 2.0, a different bird sound model that has no part in the search, ranks 14,795 names for each sound: 1st means it picks the right species.</p>
-<p>Press a spectrogram to play it. It shows 0 to 15 kHz, bottom to top, and 3 seconds of sound (4 seconds for the sparse ones).</p>
+<p>Press a spectrogram to play it. It shows 0 to 15 kHz, bottom to top, and 3 seconds of sound (4 seconds for the sparse sounds and “Any sound”).</p>
 <a class="go-explore" id="explore" href="explore.html">Change songs with sliders</a>
 <h2 id="making">How one song is made</h2>
-<p>The synthesizer has 80 settings, such as pitch, note length and echo. The search tries new settings, the synthesizer makes a sound from them, and both BirdNETs score it. About 15,900 sounds are made for one song, and one is kept. These three searches were recorded for this page, so their results are not among the songs further down.</p>
+<p>The synthesizer has 80 settings, such as pitch, note length and echo. The search tries new settings, the synthesizer makes a sound from them, and both BirdNETs score it. For one song the search goes through about 15,900 sounds and keeps one: 9,600 random songs, which are the same for every species, and about 6,300 new ones made for this species.</p>
+<p>During a search both BirdNETs hear each sound once, with a random speed, tone colour, echo and noise. The percentages under the pictures are from a second scoring with only faint noise, so the version that the search ranks best does not always have the highest percentages. These three searches were recorded for this page, and their results are not among the songs further down.</p>
 <div class="pick" id="pick"></div>
 <div id="steps"></div>
 <h2 id="species">Known species</h2>
-<p>Each species has two songs, from two separate searches. Song 1 has the better score from both BirdNETs together. The models hear each song with faint noise added, because BirdNET often misses a sound that comes out of complete silence. The noise is left out of what you hear.</p>
+<p>Each species has two songs, from two separate searches. Song 1 scored better with both BirdNETs at the end of its search. The percentages are from a later scoring, so Song 2 sometimes has higher ones. The models hear each song with faint noise added, because BirdNET often misses a sound that comes out of complete silence. The noise is left out of what you hear.</p>
 <div id="kinds"></div>
 <h2 id="places">Places in BirdNET’s latent space</h2>
-<p>BirdNET+ V3.0 gives every sound a place in its latent space, and similar sounds are close together. The ten regions are groups of similar moments in 606 real recordings. Each song was made to be close to one place, for the regions in both BirdNETs. Closeness is measured with BirdNET+ V3.0 and runs from −1 to 1, where 1 is exactly at the place. “Real recordings” is the median for the moments of that region. “Perch’s region” is the region whose real recordings are most like the sound for Perch.</p>
+<p>BirdNET+ V3.0 gives every sound a place in its latent space, and similar sounds are close together. The ten regions are groups of similar moments in 606 real recordings. Each song was made to be close to one place. For the ten regions and the two places between regions, the search used the latent spaces of both BirdNETs. For the other six places it used only BirdNET+ V3.0. Closeness is measured with BirdNET+ V3.0 and runs from −1 to 1, where 1 is exactly at the place. “Real recordings” is the median for real recordings from that region. “Perch’s region” is the one of the ten regions that Perch 2.0 finds most like the sound.</p>
 <div id="groups"></div>
 <h2 id="sparse">Sparse sounds</h2>
 <p>Made without the synthesizer. The search may make any sound, but only 3% or 1% of the spectrogram may be filled.</p>
@@ -63,9 +64,10 @@ a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
 <p id="same"></p>
 <div class="spots" id="thinplaces"></div>
 <h2 id="first">First round, for comparison</h2>
+<p>Earlier methods, for two species. “Any sound” is a search without a synthesizer that may make any sound, scored by BirdNET+ V3.0 only. “Sparse, no hard limit” is the same kind of search, scored by both BirdNETs, where a full spectrogram lowers the score. “First synthesizer” is a simpler synthesizer with 46 settings, scored by BirdNET+ V3.0 only.</p>
 <div class="places" id="old"></div>
 <h2>Sources</h2>
-<p>Real recordings: Chronister, Rhinehart, Place and Kitzes (2021), <a href="https://doi.org/10.5281/zenodo.4656848">annotated soundscapes from Powdermill Nature Reserve</a>, CC0. Each clip is the one BirdNET+ V3.0 was most sure of among 40. Models: BirdNET+ V3.0 and BirdNET V2.4 by the BirdNET team, Perch 2.0 by Google.</p>
+<p>Real recordings: Chronister, Rhinehart, Place and Kitzes (2021), <a href="https://doi.org/10.5281/zenodo.4656848">annotated soundscapes from Powdermill Nature Reserve</a>, CC0. Each clip is the one BirdNET+ V3.0 was most sure of among 40 (among 14 for the American Robin). Perch puts the right species 1st for 126 (38%) of all 334 clips looked at, so an ordinary clip is harder to name than the ones shown here. Models: BirdNET+ V3.0 and BirdNET V2.4 by the BirdNET team, Perch 2.0 by Google.</p>
 </main>
 <script src="data.js"></script>
 <script src="synth.js"></script>
@@ -80,19 +82,19 @@ const pic=id=>{const k=DATA.ids.indexOf(id);return `background-size:${C*100}% ${
 const player=(id,label)=>`<button class="play" data-id="${id}" aria-label="Play ${esc(label)}"><b style="${pic(id)}"></b><svg class="go" viewBox="0 0 16 16"><path d="M3 1l11 7-11 7z"/></svg><svg class="stop" viewBox="0 0 16 16"><path d="M2 2h12v12H2z"/></svg><i></i></button>`;
 const scores=c=>`<div><span>BirdNET+ V3.0</span><b>${pct(c.v3)}</b></div><div><span>BirdNET V2.4</span><b>${pct(c.v2)}</b></div>`;
 const ranked=c=>scores(c)+`<div><span>Perch rank</span><b>${nth(c.rank)}</b></div>`+(c.rank>1?`<p>Perch’s 1st: ${esc(c.first)}</p>`:'');
-const one=(c,tag,note,label,body)=>`<div${note==='Kept'?' class="kept"':''}><div class="tag"><span>${tag}</span>${note?`<em>${note}</em>`:''}</div>${player(c.id,label)}<div class="say wide">${body}</div></div>`;
+const one=(c,tag,note,label,body,kept)=>`<div${kept?' class="kept"':''}><div class="tag"><span>${tag}</span>${note?`<em>${note}</em>`:''}</div>${player(c.id,label)}<div class="say wide">${body}</div></div>`;
 const block=(s,size)=>`<div class="place"><h4><span style="color:var(--ink);font-weight:600;font-size:16px">${esc(s.name)}<i>${esc(s.latin)}</i></span></h4><div class="${size}">`+s.cells.map(c=>one(c,c.tag,'',s.name+', '+c.tag,ranked(c))).join('')+'</div></div>';
 const N=DATA.making.count,num=v=>v.toLocaleString('en');
 const step=(title,count,text,tiles,big)=>`<div class="step"><h3>${title}<span>${count}</span></h3>${text?`<p>${text}</p>`:''}<div class="tiles${big?' big':''}">${tiles.join('')}</div></div>`;
 function making(k){
-  const s=DATA.making.songs[k],t=(c,tag,kept)=>one(c,tag,kept===undefined?'':kept?'Kept':'Thrown out',s.name+', '+tag,scores(c));
+  const s=DATA.making.songs[k],t=(c,tag,kept,out='Thrown out')=>one(c,tag,kept===undefined?'':kept?'Kept':out,s.name+', '+tag,scores(c),kept);
   pick.innerHTML=DATA.making.songs.map((s,i)=>`<button data-making="${i}" aria-pressed="${i===k}">${esc(s.name)}</button>`).join('');
   steps.innerHTML=
-    step('1. Random songs',`${num(N.pool)} tried, ${N.starts} kept`,'The settings are random. The songs are ranked by how well both BirdNETs score them for this species. Six of the best 48 are kept, picked at random so that another search for the same species starts from other songs. The three thrown out are examples.',[...s.random.filter(c=>c.kept),...s.random.filter(c=>!c.kept)].map(c=>t(c,nth(c.rank),c.kept)))+
-    step('2. Six short searches',`${num(N.short)} tried, 1 search kept`,'Each search starts from one of the six songs, labelled with the same rank. In each round it makes 24 new versions, moves its settings towards the 12 with the best scores, and throws the 24 sounds out. The pictures show the best version of round 16. The search with the best score from both BirdNETs together is kept.',s.short.map((c,i)=>t(c,nth(s.random.filter(c=>c.kept)[i].rank),c.kept)))+
+    step('1. Random songs',`${num(N.pool)} tried, ${N.starts} kept`,'The settings are random, and the same songs are used for every species. They are ranked by how well both BirdNETs score them for this species. Six of the best 48 are kept, picked at random so that another search for the same species starts from other songs. The three thrown out are examples.',[...s.random.filter(c=>c.kept),...s.random.filter(c=>!c.kept)].map(c=>t(c,nth(c.rank),c.kept)))+
+    step('2. Six short searches',`${num(N.short)} tried, 1 search kept`,'Each search starts from one of the six songs and has the same label as that song. In each of its 16 rounds it makes 24 new versions, scores them, and moves its settings towards the 12 with the best scores. The search whose five best versions have the best average score is kept. Only its settings are used in step 3: all '+num(N.short)+' sounds are thrown out. Each picture shows the best version of round 16.',s.short.map((c,i)=>t(c,nth(s.random.filter(c=>c.kept)[i].rank),c.kept,'Dropped')))+
     step('3. One long search',`${num(N.long)} tried, 5 songs kept`,'The search that was kept goes on for 100 rounds of 40 versions. The pictures show the best version and a typical one from four of the rounds. The five songs with the best scores of all rounds are kept.',s.long.flatMap(r=>[t(r.best,`Round ${r.round}, best`),t(r.typical,`Round ${r.round}, typical`)]))+
-    step('4. The result','6 scored again, 1 kept','The five songs, and one made with the settings the search ended on, are scored over more windows. The best one is the result.',[t(s.final,'Result',true)],true)+
-    step('The result, one group of settings at a time','','Each picture adds a group of settings to the one on its left. Settings that are not added yet are off. The last picture is the result.',s.built.map((c,i)=>t(c,(i?'+ ':'')+c.what.replace(' and roughness',', roughness'))));
+    step('4. The result','6 scored, 1 kept','The five songs, and one made with the settings the search ended on, are each scored eight times, each time with a different speed, tone colour, echo and noise. The song with the best average score is the result.',[t(s.final,'Result',true)],true)+
+    step('The result, one group of settings at a time','','Each picture adds a group of settings to the picture before it. Settings that are not added yet are off. The level of each kind of note and the rise or fall in level over the whole song are on in all of the pictures. The last picture is the result.',s.built.map((c,i)=>t(c,(i?'+ ':'')+c.what.replace(' and roughness',', roughness').replace('Loudness','Loudness curves'))));
 }
 making(0);
 document.addEventListener('click',e=>{const b=e.target.closest('[data-making]');if(b){stop();making(+b.dataset.making)}});
@@ -100,7 +102,7 @@ kinds.innerHTML=[...new Set(DATA.species.map(s=>s.group))].map(g=>`<h3>${g}</h3>
 thin.innerHTML=DATA.sparse.map(s=>block(s,'pair')).join('');old.innerHTML=DATA.first.map(s=>block(s,'trio')).join('');
 const parts=[['The ten regions',p=>p.real!==undefined],['Between two regions',p=>p.name.includes(' + ')],['Opposite of a region',p=>p.name.startsWith('Opposite')],['Far from every recording',p=>p.name.startsWith('Empty'),'Closeness here counts only the 12 main axes of the latent space.']];
 const two=v=>v.toFixed(2).replace('-','−');
-const spot=(p,m,what)=>{const c=p.cells[m];return `<div><h4>${esc(p.name)}</h4>${player(c.id,p.name+', '+what)}<div class="say wide"><div><span>Closeness</span><b>${two(c.close)}</b></div>${p.real!==undefined?`<div><span>Real recordings</span>${two(p.real)}</div>`:''}<div><span>Perch’s region</span><b>${esc(c.region)}</b></div><p>Best name: ${esc(c.birdnet)} (BirdNET+ V3.0), ${esc(c.perch)} (Perch)</p></div></div>`};
+const spot=(p,m,what)=>{const c=p.cells[m];return `<div><h4>${esc(p.name)}</h4>${player(c.id,p.name+', '+what)}<div class="say wide"><div><span>Closeness</span><b>${two(c.close)}</b></div>${p.real!==undefined?`<div><span>Real recordings</span>${two(p.real)}</div>`:''}<div><span>Perch’s region</span><b>${esc(c.region)}</b></div><p>Best name: ${esc(c.birdnet)}, ${pct(c.conf)} (BirdNET+ V3.0), ${esc(c.perch)} (Perch)</p></div></div>`};
 groups.innerHTML=parts.map(([t,f,note])=>`<h3>${t}</h3>${note?`<p>${note}</p>`:''}<div class="spots">`+DATA.places.filter(f).map(p=>spot(p,'song','synthesizer')).join('')+'</div>').join('');
 const tens=DATA.places.filter(p=>p.real!==undefined),hits=m=>tens.filter(p=>p.cells[m].region===p.name).length;
 same.textContent=`BirdNET+ V3.0 finds each of them close to its region, but Perch puts only ${hits('keep3')} of the 10 in the right one. For the synthesizer’s songs above it is ${hits('song')} of 10.`;
@@ -111,7 +113,7 @@ const source=id=>{const z=DATA.settings[id];if(!z)return 'data:audio/mpeg;base64
 const stop=()=>{audio.pause();on?.classList.remove('on');on=null};
 const move=()=>{if(!on)return;const w=on.clientWidth;on.querySelector('i').style.transform=`translateX(${Math.min(1,audio.currentTime/(audio.duration||4))*(w-2)}px)`;requestAnimationFrame(move)};
 const loaded=new Promise(r=>document.readyState=='complete'?r():addEventListener('load',r));
-document.addEventListener('click',async e=>{const b=e.target.closest('.play');if(!b)return;const same=b===on;stop();if(same)return;on=b;b.classList.add('on');await loaded;if(on!==b)return;audio.src=source(b.dataset.id);audio.play().catch(()=>stop());move()});
+document.addEventListener('click',async e=>{const b=e.target.closest('.play');if(!b)return;const same=b===on;stop();if(same)return;on=b;b.classList.add('on');await loaded;if(on!==b)return;audio.src=source(b.dataset.id);audio.play().catch(e=>{if(e.name!=='AbortError')stop()});move()});
 audio.addEventListener('ended',stop);
 }
 </script>

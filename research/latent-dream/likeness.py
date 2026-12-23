@@ -10,7 +10,7 @@ import glob
 import numpy as np
 import torch
 from control import shape
-from dream import DEV, OUT, spec
+from dream import DEV, OUT, once, spec
 
 
 def filled(x):
@@ -32,6 +32,7 @@ def main():
             d = np.load(p)
             x += list(d["x"])
             n += [str(v) for v in d["names"]]
+            once(n, p)
         full = np.median([filled(v) for v in x], 0)
         both = [m for m in names if m in n]
         D = shape(torch.tensor(np.stack([x[n.index(m)] for m in both]), device=DEV, dtype=torch.float32))
