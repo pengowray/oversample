@@ -347,14 +347,18 @@ pub fn install(state: AppState) {
             start_s,
             end_s,
         };
-        let done = state
+        // Tracked: a result made without the speech network is measured again
+        // when its weights arrive, or when they can be asked for again.
+        let speech_ready = state.voice.speech_ready().get();
+        let done = state.voice.result().with_untracked(|r| {
+            r.as_ref().is_some_and(|r| {
+                r.request == request
+                    && !(r.no_speech_model && (speech_ready || speech_model_wanted()))
+            })
+        }) || state
             .voice
-            .result()
-            .with_untracked(|r| r.as_ref().is_some_and(|r| r.request == request))
-            || state
-                .voice
-                .not_measured()
-                .with_untracked(|n| n.is_some_and(|n| n.request == request));
+            .not_measured()
+            .with_untracked(|n| n.is_some_and(|n| n.request == request));
         if done {
             stop(state.voice.progress().get_untracked().is_some());
             return;
@@ -372,16 +376,21 @@ pub fn install(state: AppState) {
 /// The speech network's weights, a file of the app (0.5 MB, see
 /// `research/silero-vad/export.py`), fetched at the first measurement.
 const SPEECH_MODEL_ASSET: &str = "silero-vad-6.3-16k.bin";
-/// A measurement waits this long for the weights, in ms. After that it takes
-/// the pauses from the loudness, and a later measurement uses the weights.
+/// A measurement waits for the weights until this long after the fetch began,
+/// in ms. After that it takes the pauses from the loudness, and the stretch is
+/// measured again when the weights arrive.
 const SPEECH_MODEL_WAIT_MS: f64 = 10_000.0;
 /// After a failed fetch, in ms, no other one is started for this long.
 const SPEECH_MODEL_RETRY_MS: f64 = 30_000.0;
+/// A fetch that has not ended after this long, in ms, is taken for lost, and
+/// the next measurement starts another one.
+const SPEECH_MODEL_LOST_MS: f64 = 60_000.0;
 
 #[derive(Clone)]
 enum SpeechModelState {
     NotLoaded,
-    Loading,
+    /// Since this time (`Date.now()`).
+    Loading(f64),
     Loaded(Rc<SpeechModel>),
     /// At this time (`Date.now()`).
     Failed(f64),
@@ -392,39 +401,55 @@ thread_local! {
         const { RefCell::new(SpeechModelState::NotLoaded) };
 }
 
-fn start_loading_speech_model(state: AppState) {
-    let wanted = match SPEECH_MODEL.with_borrow(Clone::clone) {
+/// Whether the next measurement should ask for the weights.
+fn speech_model_wanted() -> bool {
+    let past = |at: f64, ms: f64| js_sys::Date::now() - at > ms;
+    SPEECH_MODEL.with_borrow(|s| match s {
         SpeechModelState::NotLoaded => true,
-        SpeechModelState::Failed(at) => js_sys::Date::now() - at > SPEECH_MODEL_RETRY_MS,
-        SpeechModelState::Loading | SpeechModelState::Loaded(_) => false,
-    };
-    if !wanted {
+        SpeechModelState::Failed(at) => past(*at, SPEECH_MODEL_RETRY_MS),
+        SpeechModelState::Loading(since) => past(*since, SPEECH_MODEL_LOST_MS),
+        SpeechModelState::Loaded(_) => false,
+    })
+}
+
+fn start_loading_speech_model(state: AppState) {
+    if !speech_model_wanted() {
         return;
     }
-    SPEECH_MODEL.set(SpeechModelState::Loading);
+    let since = js_sys::Date::now();
+    SPEECH_MODEL.set(SpeechModelState::Loading(since));
     spawn_local(async move {
         let bytes = crate::components::file_sidebar::fetch_bytes(SPEECH_MODEL_ASSET).await;
         let model = bytes.and_then(|b| {
             SpeechModel::from_bytes(&b).ok_or_else(|| format!("{} bytes, not the model", b.len()))
         });
-        SPEECH_MODEL.set(match model {
-            Ok(model) => SpeechModelState::Loaded(Rc::new(model)),
+        match model {
+            Ok(model) => {
+                SPEECH_MODEL.set(SpeechModelState::Loaded(Rc::new(model)));
+                let _ = state.voice.speech_ready().try_set(true);
+            }
             Err(e) => {
                 state.log_debug("warn", format!("Voice: {SPEECH_MODEL_ASSET}: {e}"));
-                SpeechModelState::Failed(js_sys::Date::now())
+                // A later fetch may have taken over from this one.
+                SPEECH_MODEL.with_borrow_mut(|s| {
+                    if matches!(s, SpeechModelState::Loading(at) if *at == since) {
+                        *s = SpeechModelState::Failed(js_sys::Date::now());
+                    }
+                });
             }
-        });
+        }
     });
 }
 
 /// The speech network. `None` when its weights can't be loaded.
 async fn speech_model(state: AppState) -> Option<Rc<SpeechModel>> {
     start_loading_speech_model(state);
-    let started = js_sys::Date::now();
     loop {
         match SPEECH_MODEL.with_borrow(Clone::clone) {
             SpeechModelState::Loaded(model) => return Some(model),
-            SpeechModelState::Loading if js_sys::Date::now() - started < SPEECH_MODEL_WAIT_MS => {
+            SpeechModelState::Loading(since)
+                if js_sys::Date::now() - since < SPEECH_MODEL_WAIT_MS =>
+            {
                 crate::web_util::sleep_ms(50).await;
             }
             _ => return None,

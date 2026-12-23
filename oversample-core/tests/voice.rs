@@ -1078,6 +1078,41 @@ fn voice_pauses_come_from_the_speech_network() {
     assert_eq!(r, voice_rhythm(&track, None));
 }
 
+/// A sound with a pitch before the speech, here a 500 Hz hum that gets louder
+/// and softer three times a second, is not counted as syllables.
+#[test]
+fn voice_sounds_outside_the_speech_are_not_syllables() {
+    let (sr, model) = (16_000u32, speech_model());
+    let measure = |x: &[f32]| {
+        let track = analyze_voice(x, sr, &VoiceParams::default());
+        let by_level = voice_rhythm(&track, None).syllables_s.len();
+        let r = voice_rhythm(&track, Some(&Speech::measure(&model, x, sr)));
+        assert_eq!(r.pauses_by, PausesBy::Speech);
+        (by_level, r)
+    };
+    let speech = babble(sr);
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let before_s = 2.0;
+    let mut x: Vec<f32> = (0..(before_s * f64::from(sr)) as usize)
+        .map(|i| {
+            let t = i as f64 / f64::from(sr);
+            let tones = (1..=4).map(|k| (TAU * 500.0 * k as f64 * t).sin() / f64::from(1 << k));
+            (tones.sum::<f64>() * (0.55 - 0.45 * (TAU * 3.0 * t).cos())) as f32
+        })
+        .collect();
+    let scale = peak(&speech) / peak(&x);
+    x.iter_mut().for_each(|v| *v *= scale);
+    x.extend(&speech);
+
+    let (_, alone) = measure(&speech);
+    let (by_level, both) = measure(&x);
+    assert!(by_level >= alone.syllables_s.len() + 5, "{by_level}");
+    assert_eq!(both.syllables_s.len(), alone.syllables_s.len(), "{both:?}");
+    assert!(both.syllables_s[0] > before_s, "{both:?}");
+    let rate = |r: &VoiceRhythm| r.syllables_per_s().expect("enough syllables");
+    assert!((rate(&both) / rate(&alone) - 1.0).abs() < 0.05, "{both:?}");
+}
+
 /// With the pauses from the speech network, only noise close enough to spoil
 /// the syllables is warned of.
 #[test]

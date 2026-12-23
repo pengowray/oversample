@@ -323,6 +323,7 @@ pub fn listings() -> Vec<Listing> {
             result => RESULT,
             progress => RESULT,
             not_measured => RESULT,
+            speech_ready => RESULT,
         }),
         listing!(BatBookState {
             open => In(&["overlays.bat_book"]),

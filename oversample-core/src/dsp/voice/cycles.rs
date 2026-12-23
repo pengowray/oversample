@@ -69,8 +69,11 @@ pub struct VoiceCycles {
     /// Cycles followed in the voiced stretches that have a neighbour on both
     /// sides, so that they can be measured if they are clear.
     pub followed: usize,
-    /// Cycles that matched both neighbours well enough to be measured.
+    /// Cycles that matched both neighbours well enough for the jitter to be
+    /// measured from them.
     pub measured: usize,
+    /// The same for the shimmer, which has a limit of its own.
+    pub measured_shimmer: usize,
     /// Relative average perturbation of the cycles' lengths, as a fraction.
     /// `None` with too few measured: [`MIN_CYCLES`], [`MIN_CLEAR_SHARE`].
     pub jitter: Option<f32>,
@@ -142,6 +145,8 @@ impl CycleMeter {
         VoiceCycles {
             followed: self.followed,
             measured: self.jitter.1,
+            // Shimmer also takes the first cycle of each piece.
+            measured_shimmer: self.shimmer.1.min(self.followed),
             jitter: mean(self.jitter),
             shimmer: mean(self.shimmer),
         }
