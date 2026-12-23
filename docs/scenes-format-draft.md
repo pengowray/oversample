@@ -39,7 +39,7 @@ noise_profile: {...}        # as now
 settings: {...}             # P. This recording's own show/hear settings. Optional.
 generated: [...]            # D, built in v0.5.509. One record per kept set of generated annotations (2.1).
 scenes: [...]               # P. Each scene: show, hear, range, shots, actions.
-open_with: <scene id>       # P. The scene a shared file opens on. Optional.
+open_with: <scene id>       # D. The scene a shared file opens on. Optional.
 ```
 
 `settings`, `generated`, `scenes` and `open_with` are all optional. A file
@@ -113,20 +113,24 @@ generated:
 
 ## 3. Rules
 
-1. **P** Settings apply in one fixed order, and each level states only the keys
-   it changes:
+1. **D** (2026-12-23) Settings apply in one fixed order, and each level states
+   only the keys it changes:
 
    ```
-   the format's defaults  →  settings  →  scene  →  shot or action
+   the format's defaults  →  settings  →  scene  →  shot  →  action
    ```
+
+   A setting that no level states has the format's default, whatever the app
+   was showing before the scene was applied.
 
    The format's defaults belong to the `version` number, so a scene gives the
    same result on every computer. For version 4 they are the values in the
    Default column of `docs/settings-inventory.md` at the time version 4 is
    released, and they do not change after that.
 
-   **N** When an action and a shot of the same scene both state the same key,
-   which one is used is not decided.
+   **P** An action comes last. A video export with `hear: {channels: mono}` is
+   mono in every shot, and each shot keeps its own mode, because the action
+   does not state a mode.
 
 2. **P** A scene never refers to another scene, and a shot never refers to
    another shot. There is no inheritance to define and no cycle can exist. To
@@ -147,8 +151,10 @@ generated:
    user set). When the user corrects for time expansion, the app converts the
    numbers in scenes together with the annotations.
 
-6. **P** Opening a file applies a scene's `show` and `hear` at most. Actions
-   run only when the user presses them (section 7).
+6. **D** (2026-12-23) A shared file opens on the scene named in `open_with`.
+   Without `open_with` it opens on the plain view. Opening a file applies that
+   scene's `show` and `hear` at most. Actions run only when the user presses
+   them (section 7).
 
 7. **P** A program that does not know a key keeps it and ignores it. (Built in
    v0.5.494.)
@@ -196,9 +202,9 @@ built; it only stops today's files from getting in the way.
    saved without them. They are the wrong tool here: they depend on the order
    of the file, cannot cross files, and a merge in git can separate an alias
    from its anchor.
-5. **Reserved in text values: `{{ }}`.** Today only captions and file name
-   templates read it (section 6). In any other text value it is kept as
-   written and not evaluated, and literal braces are written `{{ "{{" }}`.
+5. **Reserved in text values: `{{ }}`.** Only captions and file name templates
+   read it (section 6). In any other text value it is kept as written. In a
+   caption or a template, literal braces are written `{{ "{{" }}`.
 6. **`needs:`**, a list of feature names at the top of the file. A file that
    uses a feature older versions would show wrongly names it here, and a
    version that does not know the name says so before showing the scene. This
@@ -248,7 +254,7 @@ nothing above:
         do: export
         as: video
         format: {width: 3840, height: 2160, fps: 60, codec: h264}
-        to: "{file}-3d.mp4"
+        to: "{{ file }}-3d.mp4"
 ```
 
 ### Case 2: export every frog annotation
@@ -268,12 +274,12 @@ scenes:
         hear:
           mode: direct
           channels: mono
-          high_pass_hz: 100
+          band_hz: [100, none]        # only the sound above 100 Hz
         format: {type: wav, depth: same_as_file}
-        to: "exported/frog-samples/{file}-{n:03}-{species:snake}.wav"
+        to: "exported/frog-samples/{{ file }}-{{ n | pad(3) }}-{{ species | snake }}.wav"
 ```
 
-`{species}` is the value of the annotation's `#species=` tag. The 50 boxes are
+`{{ species }}` is the value of the annotation's `#species=` tag. The 50 boxes are
 written once, in `annotations`. Five export formats are five actions of about
 eight lines each.
 
@@ -307,8 +313,8 @@ scenes:
         hear: {mode: heterodyne, freq_hz: 45000, with_direct: true}
         caption: "Both together: the frog as recorded, the bat through a heterodyne detector."
     actions:
-      - {id: v1, name: Video, do: export, as: video, to: "{file}-frog-and-bat.mp4"}
-      - {id: w1, name: Web page, do: export, as: page, to: "{file}-frog-and-bat/"}
+      - {id: v1, name: Video, do: export, as: video, to: "{{ file }}-frog-and-bat.mp4"}
+      - {id: w1, name: Web page, do: export, as: page, to: "{{ file }}-frog-and-bat/"}
 ```
 
 A shot's range points at an annotation, so moving the box moves the shot. The
@@ -406,16 +412,36 @@ version.
 | Key | Values | Notes |
 |---|---|---|
 | `mode` | `direct`, `heterodyne`, `time_expansion`, `pitch_shift`, `zero_crossing` | as `play` today |
-| `freq_hz`, `factor` | number | the mode's main value, as `play` today |
+| `freq_hz`, `factor` | a number or `auto` | the main value of the scene's mode, as `play` today. Heterodyne has `freq_hz` (the carrier). Time expansion and pitch shift have `factor`. Zero crossing has `factor`, a number only. |
 | `het` | `{carriers, range_hz, spacing_hz, comb}` | heterodyne only. `carriers` is 1 to 5 or `comb`. `range_hz` is one number, the range either side of a carrier. `comb` is `{band_width_hz, edge_hz, heard_low_hz, step_hz, left_to_right}`. |
 | `ps` | `{offset_hz}` | pitch shift only: Hz added after the division |
 | `then` | `{pitch_shift: n, time_expansion: n}` | the pitch shift and time expansion added after the scene's mode. Both are factors; 1 is no change. |
-| `band_hz` | `[low, high]` | band-pass |
-| `high_pass_hz`, `low_pass_hz` | number | |
+| `band_hz` | `[low, high]`, or `none` | band-pass. `none` in place of one edge leaves that side unfiltered: `[100, none]` is a high-pass at 100 Hz and `[none, 20000]` a low-pass at 20 kHz. |
 | `channels` | `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, a pair `[a, b]`, or one channel number | channel numbers start at 1, as in `generated`. Also changes the picture. |
 | `gain` | `{mode, db, peak_from}` | `mode` is `none`, `manual`, `peak` or `agc` |
 | `noise` | `{notch, reduction, reduction_strength}` | `notch` and `reduction` are `true` or `false`; strength is 0 to 2. Uses the file's `noise_profile`. |
 | `with_direct` | `true` | **N**: also play the 1:1 sound, averaged with the mode's output |
+
+#### 5.2.1 Auto values
+
+**P** A key whose control in the app has an Auto takes `auto` or a number.
+
+- `auto` means the app works out the number when the scene is applied, from the
+  recording and from the scene's own settings, such as its HFR band. It never
+  uses what was on screen before. When a formula needs the lowest bat
+  frequency, it uses the recording's `lowest_bat_hz` or the format's default,
+  not the user's own setting. So the same scene on the same recording gives
+  the same number on every computer.
+- A number turns Auto off for that key only.
+- Saving the current view as a scene writes `auto` for each control that is on
+  Auto, and the number for each control that is not.
+- The formula behind each `auto` belongs to the format version, like the
+  defaults (rule 1). When the app gets a better formula, that is a new format
+  version, and the app keeps the old formula for older files. This is the cost
+  of the proposal.
+- The other way, storing the number that Auto gave when the scene was saved,
+  was not chosen: a scene copied to another recording would keep a number that
+  was worked out for the first one.
 
 ### 5.3 `range`
 
@@ -448,6 +474,9 @@ app's Remarks field already accepts (no HTML).
 
 A scene with no shots is one shot covering the scene's `range`.
 
+Two more keys are ideas for later and are not in the first version: `move` on
+a shot (13.2) and `controls` on a scene (13.7).
+
 **N**: how the picture moves between two shots (cut, pan, zoom), and whether a
 shot can show two things side by side.
 
@@ -465,11 +494,12 @@ shot can show two things side by side.
 A video export in 3D needs no key of its own: the action uses the scene's
 `show.three_d`, or states its own.
 
-**N** The app's MP4 export draws the spectrogram (flat or in 3D), annotations
-and source layers. It does not draw the other overlays, the picture-in-picture
-boxes or the waveform below the spectrogram, so a video of a scene can be
-missing things the scene shows. Either the export learns to draw them, or the
-app lists what the video leaves out before the export starts.
+**D** (2026-12-23) A video of a scene has the picture-in-picture boxes and the
+waveform below the spectrogram when the scene shows them.
+
+**N** The app's MP4 export does not draw overlays other than annotations and
+source layers. Either the export learns to draw them, or the app lists what
+the video leaves out before the export starts.
 
 **D** Every scene has the actions Apply and Play without writing them. A
 written action with `do: apply` or `do: play` is a variant with its own name
@@ -487,58 +517,93 @@ ends or is stopped. None of this is in the file: it is how the app behaves.
   user's own settings are not changed while it is there.
 - At most one scene is applied. Applying another replaces it. There is no
   stack of scenes.
-- An applied scene ends in one of three ways: **Leave** (the user's own
-  settings come back), **Keep** (what is on screen becomes the user's own
-  settings), or **Update scene** (changes made while it was applied are saved
-  into the scene).
+- An applied scene ends in one of two ways: **Close scene** (the user's own
+  settings come back) or **Close scene and keep these settings** (what is on screen
+  becomes the user's own settings). **Save change** writes a change into the
+  scene and the scene stays applied.
 - Applying and leaving are each one step of Undo.
 - The app already does a small version of this: an annotation's "Play with"
   setting changes how that one annotation plays and nothing else.
 
-**N** The hard part is the screen, not the file: the user must be able to see,
-without reading anything, that a scene is applied, which controls it has set,
-and how to get back. This needs mockups before code. Questions for them:
+**D** (picked by the owner on 2026-12-23 from three mockups; the other two
+were a player with the controls hidden, and one tab per scene) The scene bar:
 
-- How does the app look different while a scene is applied, and different
-  again while a Play action is running, compared with the ordinary Play
-  button?
-- How is a control that the scene has set told apart from one it has left
-  alone?
-- What happens when the user changes a control while a scene is applied: is
-  that an edit to the scene, or a change that is lost on leaving?
-- Where do Leave, Keep and Update scene live?
+- While a scene is applied, a violet bar with the scene's name and **Close
+  scene** replaces the "Overview" row above the View and Hear controls, and
+  the backgrounds of the View and Hear bars are violet too.
+- All controls stay on screen. A scene sets every control (rule 1), so no mark
+  separates controls that the scene set from others.
+- A control that the user changes gets a violet outline, and the bar shows
+  **Save change** and **Undo**. The change is lost if the scene is closed
+  without saving it.
+- While the scene plays, the bar shows which shot is playing, and the shot's
+  caption is under the picture.
 
-## 6. File name templates
+**P** The rest of the screens, from a second mockup:
 
-Two candidates. The examples in section 4 use the first; section 13
-recommends the second.
+- With no scene applied, the "Overview" label is a **Scenes** button. Its menu
+  lists the recording's scenes and has "Save these settings as a scene", which
+  saves at once, applies the new scene and puts the cursor in its name in the
+  bar.
+- The scene's name in the bar opens the same list, with "Rename scene",
+  "Delete scene", "Save as a new scene" and "Close scene and keep these
+  settings" below it.
+- **Play scene** in the bar plays the scene's shots from the first one. The
+  app's own Play button still plays the recording from the play position, with
+  the scene's settings. While a scene plays, both buttons stop it.
+- On screen a shot is called a part ("Part 1 of 3").
+- The first shot's caption is under the picture as soon as the scene is
+  applied, so the picture keeps its size when Play starts.
+- Closing a scene with an unsaved change shows a notice with **Reopen scene**,
+  which applies the scene again with the change in it.
+- A shared file opens with its scene applied (rule 6), so it opens with the
+  bar on screen.
 
-**A. Braces with a format** (written for this app, about 100 lines of code).
-Borrowed from Python's and Rust's format strings: a name in braces, and an
-optional format after a colon.
+**N** A phone held sideways has no "Overview" row, so the bar needs another
+place there.
 
-**B. Jinja expressions** (the `minijinja` library):
-`{{ file }}-{{ n | pad(3) }}-{{ species | default("unknown") | snake }}.wav`.
-The fields are the same as in the table below. Only `{{ }}` expressions are
-accepted; `{% %}` blocks (loops, conditions, includes) are refused.
+## 6. Fields in file names and captions
+
+**P** A file name template and a caption can contain fields. A field is a name
+in double braces, with optional filters after it:
+
+```
+{{ file }}-{{ n | pad(3) }}-{{ species | default("unknown") | snake }}.wav
+```
+
+The syntax is Jinja's, but only this part of it: a field name or a quoted
+text, then any number of filters from the list below. There is no arithmetic,
+no comparison, no condition and no loop, so a field can only insert a value.
+The app needs about 100 lines of code to read this, and no library. If a later
+version needs more, the same files work with a full Jinja library (13.1).
 
 | Field | Meaning |
 |---|---|
-| `{file}` | the recording's file name without its extension |
-| `{n}`, `{n:03}` | the output's number, starting at 1; `03` pads with zeros to 3 digits |
-| `{label}` | the annotation's label |
-| `{species}`, `{xc:sound_type}`, any tag name | the value of that tag on the annotation |
-| `{scene}`, `{action}` | their names |
-| `{start}`, `{end}` | the range in seconds |
+| `file` | the recording's file name without its extension |
+| `n` | the output's number, starting at 1. File names only. |
+| `label` | the annotation's label |
+| `species`, `xc:sound_type`, any tag name | the value of that tag on the annotation |
+| `scene`, `action` | their names |
+| `start`, `end` | the range in seconds |
+| `recordist`, `date`, `place` | from the recording's metadata |
 
-Formats: `snake` (`Litoria ewingii` becomes `litoria_ewingii`), `kebab`,
-`lower`, and zero padding for numbers. A tag the annotation does not have gives
-`unknown`. Characters that a file system does not allow are replaced with `_`.
+| Filter | Result |
+|---|---|
+| `snake`, `kebab`, `lower` | `Litoria ewingii` becomes `litoria_ewingii`, `litoria-ewingii`, `litoria ewingii` |
+| `pad(3)` | a number padded with zeros to 3 digits |
+| `default("text")` | the text when the field has no value |
+
+A field with no value and no `default` gives `unknown`. In a file name,
+characters that a file system does not allow, and `/` inside a value, are
+replaced with `_`. In a caption a value is inserted as plain text, so Markdown
+or HTML inside it has no effect. A template with an unknown field or filter is
+reported, and its export does not start.
 
 ## 7. Files from other people
 
-- A scene holds values and nothing that is run: no scripts, no expressions,
-  no formulas.
+- A scene holds values and nothing that is run: no scripts, no formulas and no
+  conditions. Fields in captions and file names (section 6) insert a value from
+  the recording, the annotation or the scene, and can do nothing else.
 - Nothing is fetched when a file opens. Pictures are files in the project
   folder, never web addresses.
 - **P** Applying a scene never downloads an AI model. When a scene shows
@@ -583,12 +648,32 @@ Formats: `snake` (`Litoria ewingii` becomes `litoria_ewingii`), `kebab`,
 - **N** A new extension for project files. `.oversample` is taken (the
   per-folder settings file). Old `.batproj` files would always still open.
 
-## 10. The smallest first version
+## 10. The first version
 
-"Save this view as a scene" in a Scenes menu, a list of scenes, press one to
-apply it, rename, delete, "Update from the current view". That is case 3, and
-it needs `scenes` with `show`, `hear` and `range` only. Actions come second,
-shots third.
+**D** (2026-12-23) Save, open, change, rename, delete and close a scene, with
+the scene bar (5.7). That is case 3. It needs `scenes` with `show`, `hear` and
+`range`, and `open_with`. Play scene, captions, shots and actions come later.
+
+**P** What it does where the rules above leave a choice:
+
+- **Version.** A file gets `version: 4` when it gets its first scene. Files
+  without scenes stay at version 3.
+- **Only differences are written.** A setting equal to the format's default is
+  left out of the scene.
+- **The position is not a setting.** The position is the time shown
+  (`show.time_secs`) and the selection (`range`). Moving the view, zooming in
+  time or selecting does not count as a change, and **Save change** leaves the
+  scene's position as it was. A menu item saves the position on screen in the
+  scene.
+- **`open_with`** is set with a menu item on the scene, "Open the file with
+  this scene".
+- **A scene belongs to its file.** Opening another file, a timeline or the
+  mic, and a time-expansion correction, close the scene first.
+- **Stored preferences.** Some settings are remembered between sessions. A
+  scene does not change the remembered values, unless the user chooses "Close
+  scene and keep these settings".
+- **Undo.** Saving a change, renaming and deleting are each one step of Undo
+  (Ctrl+Z), as changes to annotations are.
 
 ## 11. How this answers the list of concerns
 
@@ -602,7 +687,7 @@ shots third.
 | Git and merge conflicts | Section 8. |
 | Simple start | No scene is needed for anything the app does today. |
 | Redundant data | Scenes store settings, never results. Defaults are left out. |
-| Existing formats | YAML, the app's hashtags, Markdown captions, Python/Rust format strings, unit suffixes in key names. |
+| Existing formats | YAML, the app's hashtags, Markdown captions, Jinja's field syntax, unit suffixes in key names. |
 | Boilerplate | Case 3 is 12 lines. |
 | Ambiguity | One fixed order (rule 1); every number has its unit in the key name. |
 | Sharing and safety | Section 7. |
@@ -610,30 +695,37 @@ shots third.
 
 ## 12. Questions for markup
 
+Answered by the owner on 2026-12-23:
+
+- A setting that a scene does not state has the format's default, not what was
+  on screen (rule 1).
+- A shared file opens on the scene its author named (`open_with`, rule 6).
+- The MP4 export should draw the picture-in-picture boxes and the waveform
+  below the spectrogram (5.6).
+- An applied scene is shown by a violet bar above the controls, and the controls
+  stay on screen (5.7).
+
+Open:
+
 1. The names: scene, shot, action.
-2. Rule 1: should a scene start from the format's defaults plus `settings`
-   (the same result everywhere), or from whatever the app is showing when it is
-   applied (fewer keys, different results)?
-3. Should a shared file open on a scene (`open_with`), or always on the plain
-   view with the scenes listed?
-4. The **N** items in sections 5 and 9.
-5. File name templates: A (braces, home-made) or B (Jinja expressions)?
-6. Section 13: which outside formats are worth building an export for first?
-7. A video leaves out some of what a scene shows: the picture-in-picture
-   boxes, the waveform below the spectrogram, and overlays other than
-   annotations and source layers (5.6). Should the export draw them, or list
-   what is left out?
+2. The **N** items in sections 5 and 9.
+3. The proposals for Auto values (5.2.1), the open band edge (`none` in
+   `band_hz`, 5.2) and fields in captions and file names (section 6).
+4. Section 13: which outside formats are worth building an export for first?
 
 ## 13. Outside formats and libraries
 
 Facts checked against each project's own repository and licence on
 2026-12-08.
 
-### 13.1 Text and conditions: Jinja expressions, no scripting language
+### 13.1 Conditions: Jinja expressions, no scripting language
+
+Fields in file names and captions need no library (section 6). This section is
+about a later need: annotation picks that hashtags cannot say ("either tag",
+"without this tag", "longer than 0.5 s").
 
 **P** Use `minijinja` (Rust, Apache-2.0, no dependencies, builds to
-WebAssembly) for file name templates, and later for annotation picks that
-hashtags cannot say ("either tag", "without this tag", "longer than 0.5 s").
+WebAssembly) for those.
 
 - The app accepts only the text inside `{{ }}` and evaluates each one with
   `compile_expression`. An expression has no loops, no assignment and no file
@@ -741,7 +833,7 @@ about 7 MB to download): possible, and a large thing to take on.
 | Rive has | Scenes could have | Mark |
 |---|---|---|
 | Named properties (text, number, colour, picture, switch) that the host sets while the file plays | **Controls**: a scene lists the settings a viewer of the exported page may change, each tied to one `show` or `hear` key. Example: a switch "Noise reduction" tied to `hear.noise.reduction`, a choice "Speed" tied to `hear.factor` with the values 1 and 10. Everything not listed is fixed. | **P** |
-| The same properties feeding text in the design | **Fields in captions**: a caption can use the recording's own values, such as `{{ species }}` or `{{ recordist }}`, with the same expressions as file names (13.1). | **P** |
+| The same properties feeding text in the design | **Fields in captions**: a caption can use the recording's own values, such as `{{ species }}` or `{{ recordist }}`, with the same syntax as file names (section 6). | **P** |
 | State machines: states, and transitions fired by a press or a value | Shots are the states and play in order. A caption or an annotation can carry a link to another shot ("Hear the bat"). No general state diagram. | **N** |
 | Keyframes with easing between them | Already the plan: a shot is a keyframe of the view, with `move` between shots (13.2). | **P** |
 | Events on the timeline that the host answers | A shot can start a sound that is not its own range, such as a short clip under a still picture. | **N** |
@@ -813,14 +905,11 @@ In the order each one blocks the next.
    `docs/settings-inventory.md` (164 rows, with each setting's name on
    screen, allowed values, default, where it is kept today, and a proposed
    scene key). What it changes here:
-   - **Some keys in section 5.2 still do not match the app.** The app has one
-     band-pass with two edges (`band_hz`), so `high_pass_hz` and `low_pass_hz`
-     have nothing to set. The app keeps a separate value for each mode (HET's
-     carrier frequency, and the factors of TE, PS and ZC), while the draft has
-     one `freq_hz` and one `factor` for the scene's mode. HET, TE and PS can
-     also set their value automatically (Auto), and how a scene stores Auto is
-     not decided (inventory 4.2). The other mismatches were corrected on
-     2026-12-23.
+   - **The keys in sections 5.1 and 5.2 match the app** since 2026-12-23,
+     except `overview: none` and `with_direct`, which the app cannot do yet.
+     The app keeps a separate value for each mode. A scene has one mode, so
+     `freq_hz` and `factor` are that mode's values, and the other modes have
+     the format's defaults while the scene is applied.
    - **Applying by writing the app's state is fragile.** The mode and HFR
      are one choice in two fields, nine kinds of Auto value are recomputed by
      Effects, and a correct apply is a 14-step order (inventory, 5.1).
@@ -844,14 +933,16 @@ In the order each one blocks the next.
        its value.
      - A value whose Auto is on is not written, so it does not come back:
        after a round trip the TE and PS factors were 8 where they had been
-       10. A scene has to store such a value with its Auto off (inventory
-       4.2, way B), or apply has to write the value after the Auto.
+       10. A scene stores `auto` for such a value (5.2.1), so this matters
+       only on leaving: the number the user had must be put back after the
+       Auto switch.
    - `FileSettings` (the per-file gain, noise and band-pass settings)
      reads and writes through the table's entries
      (`src/setting_table/file_fields.rs`).
    - Still to do: decide which other lists of the app the table replaces
      (the file-switch Effect, the Reset buttons).
-2. **Applying and leaving a scene on screen** (5.7). Mockups first.
+2. **Applying and leaving a scene on screen** (5.7). The scene bar is decided;
+   its menu, naming and notices are drawn and wait for the owner's markup.
 3. **The Scenes menu**: save the current view as a scene, apply, play,
    rename, duplicate, delete, update.
 4. **Actions on screen**: where they are pressed, where an export writes on
@@ -864,5 +955,4 @@ In the order each one blocks the next.
 7. **Projects**: a folder on disk, a project that refers to each recording's
    `.batm` instead of copying it, pictures, the new extension.
 8. **The exported web page**: its player, viewer controls, how it looks.
-9. **File name templates**: A or B (section 6).
-10. **Reuse** (`$defs`), only if real files show the need.
+9. **Reuse** (`$defs`), only if real files show the need.

@@ -1,6 +1,6 @@
 //! Summary measures of a whole track.
 
-use super::{Formant, VoiceFrame, VoiceSummary, VoiceTrack};
+use super::{voice_rhythm, Formant, VoiceFrame, VoiceSummary, VoiceTrack};
 
 /// Summary measures of a track. See [`VoiceSummary`].
 pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
@@ -67,6 +67,14 @@ pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
     let voiced_stretches_per_s =
         (track.duration_s > 0.0).then(|| (voiced_stretches as f64 / track.duration_s) as f32);
 
+    let rhythm = voice_rhythm(track);
+    let mut pause_len: Vec<f32> = rhythm
+        .pauses_s
+        .iter()
+        .map(|(a, b)| (b - a) as f32)
+        .collect();
+    sort_f32(&mut pause_len);
+
     VoiceSummary {
         duration_s: track.duration_s,
         voiced_fraction,
@@ -81,6 +89,12 @@ pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
         tilt_db_per_octave: percentile(&tilt, 50.0),
         voiced_stretches,
         voiced_stretches_per_s,
+        syllables: rhythm.syllables_s.len(),
+        syllables_per_s: rhythm.syllables_per_s().map(|v| v as f32),
+        syllable_len_s: rhythm.syllable_len_s().map(|v| v as f32),
+        pauses: rhythm.pauses_s.len(),
+        paused_share: rhythm.paused_share().map(|v| v as f32),
+        pause_median_s: percentile(&pause_len, 50.0),
         frames_with_f1_to_f3,
         share_with_f1_to_f3: (!frames.is_empty())
             .then(|| frames_with_f1_to_f3 as f32 / frames.len() as f32),

@@ -1,0 +1,92 @@
+bats                  309 moments   23 recordings, 309 used
+birds                 394 moments   15 recordings, 394 used
+birdset              7752 moments  153 recordings, 1800 used
+frogs                  96 moments    6 recordings, 96 used
+inat                 4365 moments  314 recordings, 1800 used
+insects               805 moments   26 recordings, 805 used
+machine or foley     1018 moments   26 recordings, 1018 used
+mammals               451 moments   16 recordings, 451 used
+music                 180 moments    4 recordings, 180 used
+place                 999 moments   23 recordings, 999 used
+
+share of variation PC1..12 (%):        4.8 3.9 3.1 2.5 2.2 2.0 1.8 1.6 1.4 1.3 1.3 1.2 sum 27
+within-recording share of variance:    0.17 0.32 0.15 0.21 0.52 0.31 0.24 0.45 0.39 0.48 0.33 0.53
+correlation with the next moment:      0.89 0.74 0.90 0.85 0.43 0.73 0.81 0.54 0.72 0.62 0.75 0.53
+agreement with the app's rate (corr.):  0.94 0.96 0.94 0.94 0.91 0.90 0.95 0.92 0.94 0.91 0.87 0.92
+
+rank correlation of each axis with each measurement, then with the best class score of each group
+                    PC1    PC2    PC3    PC4    PC5    PC6    PC7    PC8    PC9    PC10   PC11   PC12  
+level               -0.49  +0.12  -0.18  -0.04  -0.04  -0.01  -0.15  +0.02  -0.05  +0.05  +0.12  +0.05 
+loudest_over_floor  -0.14  +0.40  -0.08  +0.07  +0.19  -0.14  +0.01  -0.03  +0.24  -0.05  +0.02  -0.16 
+peak_freq           +0.04  +0.33  +0.42  +0.05  +0.06  +0.17  +0.25  +0.10  +0.01  +0.06  +0.23  +0.07 
+centroid            +0.15  +0.30  +0.48  +0.06  +0.04  +0.22  +0.26  +0.10  +0.03  +0.05  +0.18  +0.03 
+spread              +0.22  -0.17  -0.11  -0.12  -0.02  +0.03  -0.09  -0.14  +0.05  -0.12  -0.17  -0.04 
+tonality            -0.08  -0.11  -0.40  +0.09  +0.16  -0.27  -0.19  +0.00  -0.04  +0.07  -0.01  +0.07 
+harmonic            +0.23  +0.14  +0.09  -0.13  +0.13  -0.11  +0.08  +0.19  -0.01  +0.04  +0.12  +0.14 
+slope               +0.01  -0.01  +0.00  -0.00  +0.04  -0.01  +0.01  -0.00  -0.04  -0.01  -0.03  +0.05 
+wobble              +0.05  -0.38  -0.06  -0.18  -0.13  +0.12  -0.09  -0.06  -0.03  -0.10  -0.19  +0.01 
+flux                -0.32  +0.09  +0.06  -0.03  -0.12  -0.17  -0.03  +0.20  +0.05  +0.04  -0.09  -0.10 
+duty                +0.20  -0.26  -0.13  -0.05  +0.08  +0.18  -0.06  -0.13  -0.11  -0.01  +0.04  +0.18 
+mod_slow            -0.21  +0.25  +0.05  +0.04  +0.01  -0.23  +0.12  +0.05  +0.17  +0.01  +0.04  -0.14 
+mod_mid             -0.24  +0.11  +0.09  -0.08  -0.05  -0.19  +0.06  +0.11  +0.12  +0.00  -0.09  -0.12 
+mod_fast            -0.23  +0.01  +0.08  -0.06  -0.13  -0.12  -0.03  +0.18  +0.01  +0.05  -0.07  -0.07 
+low_share           -0.18  -0.37  -0.43  -0.06  -0.05  -0.21  -0.23  -0.14  -0.04  -0.07  -0.20  -0.05 
+mid_share           +0.17  +0.20  +0.00  -0.14  -0.00  +0.15  +0.03  -0.03  -0.07  +0.02  +0.14  +0.14 
+high_share          +0.15  +0.20  +0.42  +0.03  +0.02  +0.21  +0.22  +0.10  +0.13  +0.01  +0.05  -0.03 
+bird                +0.52  +0.03  -0.15  +0.06  +0.34  +0.07  +0.06  -0.07  +0.04  +0.12  +0.05  +0.05 
+insect              +0.30  -0.20  +0.11  +0.31  -0.13  -0.08  -0.07  +0.40  -0.12  +0.06  +0.14  -0.06 
+frog                +0.34  -0.31  -0.16  +0.04  -0.06  -0.14  -0.26  +0.26  -0.04  +0.06  -0.01  -0.08 
+mammal              +0.02  -0.39  -0.37  +0.15  -0.14  -0.11  -0.11  +0.13  -0.16  +0.12  -0.02  -0.19 
+man-made            -0.15  -0.44  -0.40  +0.00  -0.22  +0.10  -0.06  +0.16  -0.28  +0.17  -0.08  -0.08 
+weather             -0.05  -0.34  -0.14  -0.23  -0.35  +0.01  -0.03  +0.18  -0.15  +0.21  -0.12  -0.20 
+music               -0.08  -0.30  -0.44  +0.16  -0.29  +0.05  -0.09  +0.04  -0.12  +0.23  +0.16  -0.17 
+
+how much of each measurement can be read back, held out by recording (R2 of its rank)
+                      all 1,280   12 axes    6 axes   shuffled
+level                     0.37      0.33      0.26     -0.00
+loudest_over_floor        0.37      0.32      0.23     -0.00
+peak_freq                 0.44      0.40      0.30     -0.00
+centroid                  0.49      0.47      0.38     -0.00
+spread                    0.24      0.16      0.09     -0.00
+tonality                  0.40      0.33      0.28     -0.00
+harmonic                  0.21      0.17      0.11     -0.00
+slope                     0.01     -0.00     -0.00     -0.00
+wobble                    0.32      0.27      0.23     -0.00
+flux                      0.29      0.21      0.15     -0.00
+duty                      0.31      0.25      0.19     -0.00
+mod_slow                  0.30      0.25      0.17     -0.00
+mod_mid                   0.24      0.17      0.12     -0.00
+mod_fast                  0.22      0.13      0.09     -0.00
+low_share                 0.50      0.48      0.39     -0.00
+mid_share                 0.27      0.12      0.10     -0.00
+high_share                0.43      0.32      0.26     -0.00
+
+mean percentile of each kind on each axis
+bats                44   59   72   52   52   48   45   51   53   55   66   61
+birds               44   46   55   47   65   57   41   38   55   60   72   69
+birdset             84   50   42   39   57   59   58   37   50   49   47   50
+frogs               41   69   58   51   76   51   19   57   55   58   73   78
+inat                49   48   52   52   54   31   34   65   55   39   36   49
+insects             52   58   84   74   47   51   74   67   39   51   68   43
+machine or foley    24   62   52   31   25   73   44   47   46   57   40   44
+mammals             44   53   57   60   55   41   58   47   53   53   51   50
+music               32   79    8   87   26   54    3   19   77   72   98   15
+place               25   25   28   54   51   45   64   46   45   52   50   56
+
+recordings furthest along each axis (mean of their moments)
+PC1 low : [machine] Sonniss - 15-Electric Arc-Transformer-Static; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Union Square Mall - Backg; [inat] inat_182275752_0; [place] Signature Sounds - Union Square Mall - Backg; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [machine] Sonniss - water river Guber small stream det; [place] Signature Sounds - Coffee Shop Kiosk In Shop
+PC1 high: [birdset] POW/Recording_1_Segment_10; [birdset] POW/Recording_1_Segment_04; [birdset] POW/Recording_2_Segment_01; [birdset] POW/Recording_2_Segment_02; [birdset] POW/Recording_1_Segment_22; [birdset] POW/Recording_1_Segment_34; [birdset] POW/Recording_1_Segment_20; [birdset] POW/Recording_1_Segment_13; [birdset] POW/Recording_1_Segment_11
+PC2 low : [inat] inat_101604668_0; [place] RAIN-1; [birdset] HSN/HSN_076_20150712_061805; [inat] inat_217652934_0; [inat] inat_346215354_0; [inat] inat_342926467_0; [inat] inat_66089991_0; [inat] inat_295609868_0; [place] Shallow small river with stony riverbed
+PC2 high: [machine] Sonniss - SBttp_Typewriter 001; [birdset] POW/Recording_3_Segment_01; [inat] inat_129019305_0; [inat] inat_68079159_0; [inat] obsorg_205289886_0; [machine] Sonniss - HAIL_InsJ_Hail_Interior_Glass_02_L; [frogs] XC1083971 - American Bullfrog - Aquarana cat; [inat] inat_312279642_0; [machine] Sonniss - Milling-Machine_02_04
+PC3 low : [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Union Square Mall - Backg; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Union Square Mall - Backg; [place] Signature Sounds - Union Square Mall - Backg; [place] Group discussion 1; [music] The Beatles - Help! (60-90 s)
+PC3 high: [bats] XC1033511 - Eurasian Serotine - Eptesicus se; [insects] XC1175161 - Large Conehead - Ruspolia nitidu; [bats] XC843108 - Heart-nosed False-vampire - Cardi; [insects] XC1161410 -  - Anonconotus occidentalis; [inat] inat_239795559_0; [bats] XC843557 - African Yellow Bat - Scotophilus ; [insects] XC874892 -  - Hexacentrus unicolor; [insects] XC1186909 - Woodland Grasshopper - Omocestus; [insects] XC1157166 - Sepia Bush-cricket - Sepiana sep
+PC4 low : [machine] Sonniss - Bluezone_BC0259_wilderness_flowing; [machine] Sonniss - water river Guber small stream det; [inat] inat_239795559_0; [place] Shallow small river with stony riverbed; [place] Heavy Rain in Summer; [inat] inat_379452138_0; [machine] Sonniss - 15-Electric Arc-Transformer-Static; [inat] inat_101604668_0; [machine] Sonniss - PM_RD_RAIN_8_MODERATE_DRIPPY
+PC4 high: [insects] XC1184660 - Two-spotted Cricket - Gryllus bi; [inat] inat_232284440_1; [insects] XC1184661 -  - Eumodicogryllus bordigalensis; [inat] inat_98262527_0; [place] Sonniss - amb_crickets_multiple_south_france; [inat] inat_35600697_0; [bats] XC811869 - Gambian Epauletted Fruit Bat - Ep; [inat] inat_385391790_0; [inat] inat_157106301_0
+PC5 low : [machine] Sonniss - RUSTLE Studio performed broadleaf ; [machine] Sonniss - HAIL_InsJ_Hail_Interior_Glass_02_L; [machine] Sonniss - SBttp_Typewriter 001; [machine] Sonniss - 15-Electric Arc-Transformer-Static; [machine] Sonniss - Pebbles - DROP - Dense - Mono; [machine] Sonniss - Metal_Creak_Van_Door_Back_and_Fort; [mammals] XC911013 - Bicolored White-toothed Shrew - C; [inat] obsorg_205289886_0; [bats] XC843108 - Heart-nosed False-vampire - Cardi
+PC5 high: [inat] inat_104500470_1; [bats] XC1058571 - Black-bearded Tomb Bat - Taphozo; [inat] inat_194479386_0; [inat] inat_37765645_0; [inat] inat_239582921_0; [inat] inat_187269931_0; [birds] XC1053609 - Cave Swiftlet - Collocalia linch; [birds] XC1083732 - White-necked Jacobin - Florisuga; [mammals] XC997031 - Identity unknown - Mystery myster
+PC6 low : [inat] inat_314623598_1; [inat] inat_268162512_0; [inat] inat_206171618_0; [place] Summer thunderstorm in the woods; [inat] inat_349379735_0; [inat] inat_387938000_0; [inat] inat_280442466_1; [inat] inat_280442466_0; [inat] inat_167848386_0
+PC6 high: [machine] Sonniss - SBve_Chevrolet Cruze Idle 2000RPM ; [machine] Sonniss - EMF_164_Desktop_Computer; [machine] Sonniss - Milling-Machine_02_04; [machine] Sonniss - Electric_Mower_Engine_turn on_turn; [machine] Sonniss - FFPA 23 Car Ford Fusion Petrol 1.6; [machine] Sonniss - EMF_051_Smartphone; [machine] Sonniss - Small Vibrating Saw - On Off Close; [birdset] HSN/HSN_043_20150710_090805; [birdset] HSN/HSN_012_20150709_080105
+PC7 low : [music] 07 Us and Them (60-90 s); [music] Radiohead - 05 - Let Down (60-90 s); [inat] inat_8805716_0; [music] The Beatles - Help! (60-90 s); [music] A1 - The Grudge (60-90 s); [inat] inat_221292677_0; [inat] inat_238119246_0; [inat] inat_135923822_0; [inat] inat_284315857_1
+PC7 high: [insects] XC1157166 - Sepia Bush-cricket - Sepiana sep; [place] Group discussion 1; [insects] XC1165208 -  - Platycleis albopunctata; [place] Sonniss - amb_crickets_multiple_south_france; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [place] Signature Sounds - Coffee Shop Kiosk In Shop; [insects] XC1158214 - Lily Bush-cricket - Tylopsis lil; [insects] XC1182137 - Bog Bush-cricket - Metrioptera b; [insects] XC1174013 - Common Straw Grasshopper - Eucho
+PC8 low : [birdset] HSN/HSN_065_20150711_074805; [birdset] HSN/HSN_070_20150711_082805; [place] Sounds of Traffic and Sellers; [birdset] HSN/HSN_002_20150708_065805; [birdset] HSN/HSN_061_20150711_071805; [birdset] HSN/HSN_011_20150709_075805; [birdset] HSN/HSN_055_20150711_065805; [birdset] HSN/HSN_001_20150708_061805; [place] Fall Rain (Antti Luode)
+PC8 high: [inat] inat_395249779_0; [inat] inat_314558124_0; [inat] inat_232284440_1; [inat] inat_238119246_0; [inat] inat_310049407_1; [inat] inat_388036334_0; [insects] XC1186909 - Woodland Grasshopper - Omocestus; [inat] inat_295609868_0; [inat] inat_388204722_0

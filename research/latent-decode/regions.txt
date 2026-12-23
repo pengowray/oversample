@@ -1,0 +1,71 @@
+K=6: two halves agree 0.81
+K=7: two halves agree 0.76
+K=8: two halves agree 0.88
+K=9: two halves agree 0.94
+K=10: two halves agree 0.92
+K=11: two halves agree 0.62
+K=12: two halves agree 0.91
+K=13: two halves agree 0.86
+K=14: two halves agree 0.67
+
+next moment is in the same region: 0.65
+
+region 1: 1000 moments, 137 recordings; insects 62%, inat 14%, mammals 8%, bats 5%
+  centre: +0.1 +0.3 +0.9 +0.9 -0.0 +0.1 +1.0 +0.8 -0.1 +0.3 +0.5 -0.1
+  sound:  low_share -29, centroid +29, peak_freq +28, insect +23, high_share +22, spread -19, wobble -18
+  typical: XC818790 - Western Red Deer - Cervus elaphus; XC1174016 -  - Pseudochorthippus parallelus; XC1186685 - Carlotta's Saddle Bush-cricket - E; XC1175161 - Large Conehead - Ruspolia nitidula; Sonniss - PRB315 Northern Goshawk (Lucjan) - C; XC1172609 -  - Stenobothrus lineatus; XC1182094 - Upland Green Bush-cricket - Tettig
+  classes: Eastern Grey Bush-cricket; Southern Field Cricket; Grey Bush-cricket; European Field Cricket; Meadow Grasshopper
+
+region 2: 270 moments, 11 recordings; music 65%, machine or foley 20%, place 14%, inat 1%
+  centre: -0.4 +0.9 -1.5 +1.0 -0.8 +0.2 -2.0 -1.0 +0.5 +0.7 +2.2 -1.3
+  sound:  music +48, level +33, harmonic -32, centroid -31, peak_freq -29, low_share +27, high_share -26
+  typical: 07 Us and Them (60-90 s); Fall Rain (Antti Luode); The Beatles - Help! (60-90 s); Radiohead - 05 - Let Down (60-90 s); Sonniss - EMF_Toaster; A1 - The Grudge (60-90 s); Sonniss - Small Vibrating Saw - On Off Close [
+  classes: Music; Explosion; Human; Domestic Horse; Wild Boar
+
+region 3: 574 moments, 165 recordings; birdset 32%, place 25%, inat 20%, birds 11%
+  centre: +0.2 -2.0 +0.1 -0.7 +0.5 +1.0 -0.4 +0.5 +0.5 -0.5 +0.7 -0.2
+  sound:  wobble +24, loudest_over_floor -20, duty +19, mod_slow -18, frog +17, man-made +17, peak_freq -14
+  typical: RAIN-1; HSN/HSN_061_20150711_071805; Heavy rain in Glenshaw, PA; inat_269138070_0; HSN/HSN_005_20150709_063105; HSN/HSN_066_20150711_075105; HSN/HSN_018_20150709_083105
+  classes: American Dipper; Plumbeous Water Redstart; Bowhead Whale; Bay Wren; Townsend's Warbler
+
+region 4: 767 moments, 222 recordings; inat 43%, place 19%, birds 10%, mammals 9%
+  centre: -0.5 -0.5 +0.5 -0.4 +0.4 -1.3 -0.5 -0.2 -0.5 +0.6 -0.2 -0.2
+  sound:  low_share +17, tonality +15, high_share -15, centroid -14, mid_share -12, peak_freq -11, weather +10
+  typical: inat_226941034_0; inat_129895992_0; inat_387148358_0; inat_228713732_0; inat_220447619_0; inat_360118939_0; inat_59731740_1
+  classes: Moor Frog; Goldfish; West Indian Manatee; Mexican White-lipped Frog; Mexican Burrowing Toad
+
+region 5: 499 moments, 63 recordings; machine or foley 71%, inat 10%, mammals 7%, bats 6%
+  centre: -1.1 +0.5 +0.7 -1.5 -1.6 +0.3 +0.4 -0.1 +1.0 +0.3 -0.1 -0.2
+  sound:  bird -30, tonality -30, mod_mid +25, weather +25, flux +25, mod_fast +23, insect -21
+  typical: Sonniss - 15-Electric Arc-Transformer-Static; inat_379452138_0; Sonniss - Pebbles - DROP - Dense - Mono; Sonniss - water river Guber small stream detai; Sonniss - Bubbles in Glass Bottle Small, Gurgl; Sonniss - HAIL_InsJ_Hail_Interior_Glass_02_LOO; XC911013 - Bicolored White-toothed Shrew - Cro
+  classes: Indo-Pacific Humpback Dolphin; Spotted Moray; Australian Snubfin Dolphin; Hardhead Catfish; Ganges River Dolphin
+
+region 6: 333 moments, 24 recordings; machine or foley 86%, inat 7%, mammals 5%, place 2%
+  centre: -1.2 +0.5 -0.1 -0.4 -0.7 +2.0 -0.9 +0.3 -2.2 -0.0 -1.2 +0.2
+  sound:  man-made +38, bird -24, level +23, harmonic -22, weather +20, wobble +19, loudest_over_floor -16
+  typical: Sonniss - Electric_Mower_Engine_turn on_turn o; Sonniss - FFPA 23 Car Ford Fusion Petrol 1.6 D; Sonniss - EMF_164_Desktop_Computer; inat_322687050_0; Sonniss - EMF_051_Smartphone; inat_313512085_0; inat_400351120_0
+  classes: Chainsaw; Power tool; Engine; Sawing; Motor vehicle
+
+region 7: 719 moments, 90 recordings; birdset 95%, inat 5%, birds 0%, insects 0%
+  centre: +1.5 +0.9 -0.9 -1.2 +0.4 -0.2 +0.5 +0.0 -0.3 -0.1 +0.2 +0.4
+  sound:  bird +27, harmonic +23, mid_share +19, flux -17, level -15, spread +14, mod_fast -14
+  typical: POW/Recording_3_Segment_01; POW/Recording_4_Segment_05; POW/Recording_4_Segment_06; POW/Recording_2_Segment_05; POW/Recording_2_Segment_07; POW/Recording_4_Segment_18; POW/Recording_4_Segment_08
+  classes: Eastern Towhee; Kentucky Warbler; Black-throated Green Warbler; Wood Thrush; Hooded Warbler
+
+region 8: 1669 moments, 383 recordings; inat 37%, birds 12%, birdset 12%, mammals 11%
+  centre: -0.1 +0.6 +0.2 +0.3 +0.6 +0.1 -0.4 -0.1 +0.4 -0.2 -0.2 +0.2
+  sound:  man-made -18, weather -17, music -15, loudest_over_floor +14, mammal -12, wobble -10, bird +8
+  typical: XC1081963 - Baird's Sandpiper - Calidris baird; inat_127443430_0; Sonniss - SBAz_Aviary 003; XC1135608 - Identity unknown - Mystery mystery; inat_409111191_0; XC874757 - Blackish Meadow Katydid - Conocepha; XC1083547 - Lyre-tailed Nightjar - Uropsalis l
+  classes: Grey-throated Sunbird; Sahafary Sportive Lemur; Blue-and-white Kingfisher; Woodworth's Frog; Pink-spotted Trig
+
+region 9: 598 moments, 32 recordings; place 86%, machine or foley 6%, inat 5%, mammals 2%
+  centre: -1.5 -0.7 -1.9 +0.5 +0.2 -0.3 +1.2 -0.1 +0.0 -0.2 -0.3 +0.2
+  sound:  man-made +33, low_share +30, centroid -29, music +27, mammal +24, high_share -24, peak_freq -23
+  typical: Signature Sounds - Coffee Shop Kiosk In Shoppi; Signature Sounds - Coffee Shop Kiosk In Shoppi; Signature Sounds - Union Square Mall - Backgro; Signature Sounds - Union Square Mall - Backgro; Signature Sounds - Coffee Shop Kiosk In Shoppi; 1 minute at the alexa mall in berlin; Signature Sounds - Union Square Mall - Backgro
+  classes: Train; Bee Hummingbird; Asian Elephant; Human; Motor vehicle
+
+region 10: 823 moments, 247 recordings; birdset 48%, inat 18%, place 8%, mammals 7%
+  centre: +1.1 -0.7 +0.1 +0.6 -1.0 -0.2 -0.1 -0.6 -0.3 -0.1 -0.3 +0.2
+  sound:  loudest_over_floor -21, frog +20, level -20, insect +17, spread +16, mod_slow -16, mammal +15
+  typical: inat_70030265_0; HSN/HSN_038_20150710_082105; HSN/HSN_086_20150712_073105; HSN/HSN_046_20150711_061805; HSN/HSN_075_20150712_060805; HSN/HSN_062_20150711_072105; HSN/HSN_015_20150709_081805
+  classes: Crissal Thrasher; Canada Jay; Ring Ouzel; Mountain Quail; Canyon Towhee

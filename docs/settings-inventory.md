@@ -24,7 +24,7 @@ Findings:
 - Per-file and app-wide settings are mixed; a scene's values become the file's own on a file switch (4.4).
 - A file starts with PASS Off (`src/state.rs:60`), on purpose: Auto is offered only while HFR is on. The app's own start value, Auto (`src/state.rs:3430`), applies only before a file is open.
 - Gain is held in `gain.db` and `gain.db_stash`, which `toggle_hfr` swaps (4.5).
-- Six of the draft's keys do not match the app yet (5.3).
+- Two of the draft's keys need something the app cannot do yet (5.3).
 - A time-expansion correction converts a HET carrier set by hand only when the user makes or removes the correction; opening a file with a saved correction leaves the carrier as it is (4.6).
 - Two export settings copy view settings for the MP4 (4.12).
 - The annotation "Play with" setting writes no state: the nearest model for a scene (5.2).
@@ -201,7 +201,9 @@ the one in use.
 | "Below" (`src/components/hearing_bar.rs:482`) | `filter.db_below` `src/state.rs:2604` | f64 dB, −60 to 6, step 1 | −60 | memory (per file); shared Sequential | `hear.eq.below_db` | Effect D rewrites it in Auto. |
 | none | `filter.enabled` `src/state.rs:2600` | bool | false | memory (per file); shared Sequential | not in a scene | Derived from `bandpass_mode`, the mode and the band by Effect D. |
 
-The draft's `high_pass_hz` and `low_pass_hz` have no state: the app has one band-pass with two edges.
+A scene's `none` for one edge of `hear.band_hz` becomes 0 Hz or the highest frequency in the recording. The
+filters then leave that side alone (`oversample-core/src/dsp/filters.rs`, `apply_eq_filter` and
+`apply_eq_filter_fast`).
 
 ### 2.5 Hear: gain
 
@@ -360,6 +362,8 @@ Under Auto, the stored number is a leftover that an Effect or a function replace
 - Way B: the scene stores the number computed when it was saved, and applying turns Auto off. The
   scene is exact, but its values no longer follow a band changed while it is applied. Leave must
   turn Auto back on.
+
+Draft 5.2.1 proposes way A.
 
 ### 4.3 The HFR band and the focus stack
 
@@ -584,11 +588,9 @@ for more changes before it restarts.
 
 `track_replay_params` (`src/state.rs:4289`) and `FileSettings` (`src/state.rs:69`) already list
 most of what `hear` needs. The setting table (`src/setting_table`) lists both `show` and `hear`.
-The draft's keys that do not match the app:
+The draft's keys that need something the app cannot do yet:
 
 | Draft key | What the app has |
 |---|---|
-| `hear.high_pass_hz`, `hear.low_pass_hz` | one band-pass with two edges (`filter.freq_low`, `freq_high`) |
-| `hear.freq_hz`, `hear.factor` | separate fields per mode; HET's, TE's and PS's have an Auto |
 | `show.overview: none` | no setting hides the overview strip |
 | `hear.with_direct` | no way to play 1:1 and another mode at the same time |
