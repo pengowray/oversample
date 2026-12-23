@@ -1,0 +1,39 @@
+
+spots_song (round 2)       V3.0 hears     V2.4 hears     Perch hears    closeness V3.0  V2.4  Perch
+  Insects                  Insects        Insects        Insects                  0.50  0.17   0.28
+  Music                    Music          Motors         Music                    0.63  0.06   0.26
+  Rain                     Quiet          Insects        Insects                  0.21  0.07   0.07
+  Rumble                   Rumble         Rumble         Insects                  0.50  0.34   0.09
+  Clicks                   Clicks         Clicks         Clicks                   0.71  0.44   0.51
+  Motors                   Motors         Single calls   Motors                   0.53  0.21   0.34
+  Dawn birds               Dawn birds     Insects        Insects                  0.53 -0.02  -0.02
+  Single calls             Single calls   Quiet          Single calls             0.47  0.03   0.15
+  Crowd                    Crowd          Insects        Crowd                    0.29  0.03   0.13
+  Quiet                    Quiet          Insects        Quiet                    0.58  0.09   0.14
+  the region that was asked for: V3.0 9, V2.4 3, Perch 7 of 10
+
+spots_song                 V3.0 hears     V2.4 hears     Perch hears    closeness V3.0  V2.4  Perch
+  Insects                  Insects        Insects        Insects                  0.52  0.32   0.24
+  Music                    Music          Music          Music                    0.45  0.53   0.38
+  Rain                     Rain           Rumble         Quiet                    0.50  0.17   0.24
+  Rumble                   Rumble         Rumble         Quiet                    0.57  0.50   0.10
+  Clicks                   Clicks         Clicks         Clicks                   0.72  0.77   0.65
+  Motors                   Motors         Motors         Motors                   0.75  0.69   0.68
+  Dawn birds               Dawn birds     Dawn birds     Dawn birds               0.64  0.21   0.41
+  Single calls             Single calls   Single calls   Insects                  0.29  0.41   0.15
+  Crowd                    Crowd          Crowd          Crowd                    0.40  0.65   0.40
+  Quiet                    Quiet          Quiet          Rain                     0.64  0.20   0.12
+  the region that was asked for: V3.0 10, V2.4 9, Perch 6 of 10
+
+spots_keep3                V3.0 hears     V2.4 hears     Perch hears    closeness V3.0  V2.4  Perch
+  Insects                  Insects        Rumble         Crowd                    0.59  0.26  -0.00
+  Music                    Music          Rumble         Crowd                    0.74  0.19   0.11
+  Rain                     Rain           Rumble         Crowd                    0.67  0.09  -0.02
+  Rumble                   Rumble         Rumble         Crowd                    0.53  0.25   0.02
+  Clicks                   Clicks         Rumble         Crowd                    0.41  0.21   0.04
+  Motors                   Motors         Rumble         Crowd                    0.56  0.14   0.08
+  Dawn birds               Dawn birds     Rumble         Dawn birds               0.68 -0.16   0.17
+  Single calls             Single calls   Single calls   Single calls             0.38  0.23   0.05
+  Crowd                    Crowd          Rumble         Crowd                    0.62  0.20   0.22
+  Quiet                    Quiet          Rumble         Crowd                    0.60 -0.02  -0.03
+  the region that was asked for: V3.0 10, V2.4 2, Perch 3 of 10

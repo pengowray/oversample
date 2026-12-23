@@ -122,7 +122,7 @@ def main():
 
     def heard(x):
         """The region whose real moments Perch finds most like the sound."""
-        e = perch.embeddings(shifted(torch.tensor(x, device=DEV, dtype=torch.float32)[None], 4).cpu().numpy()).mean(0) - second["perch_mean"]
+        e = perch.embeddings(shifted(torch.tensor(x, device=DEV, dtype=torch.float32)[None]).cpu().numpy()).mean(0) - second["perch_mean"]
         return REGIONS[int((second["perch_mid"] @ e).argmax())]
 
     places = {}
