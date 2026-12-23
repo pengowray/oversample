@@ -851,17 +851,20 @@
     if (!v || !el.clientWidth || !el.clientHeight) return null;
     if (style !== v.style) { v.style = style; v.kept.clear(); }
     for (let i = 0; i < 20 && !v.sound.measure(t); i++);
-    draw(el, v, t, style, scale);
+    // Drawn by the CPU: every picture is read back for the video, and a browser
+    // with software graphics needs a second for these lines.
+    draw(el, v, t, style, scale, { willReadFrequently: true });
     return v.canvas;
   }
 
   // The last picture stays while the sound at t is on its way.
-  function draw(el, v, t, style, dpr) {
+  // `context` is for getContext: the canvas keeps those of the first call.
+  function draw(el, v, t, style, dpr, context) {
     if (!v.sound.measured(t)) return;
     const c = v.canvas, W = el.clientWidth, H = el.clientHeight, w = Math.round(W * dpr), h = Math.round(H * dpr);
     // The marks of Traces are made for the box's shape.
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; v.kept.clear(); }
-    const g = c.getContext('2d');
+    const g = c.getContext('2d', context);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
     DRAW[style](g, W, H, v, t, clamp(Math.min(W, H) / 420, 0.45, 1.2));
