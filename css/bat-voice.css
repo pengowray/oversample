@@ -75,3 +75,17 @@
 .bat-voice-error {
     color: #f88;
 }
+/* Phones: typed fields are 40 px tall (style.css), so the text in place of the distance field is
+   too, and the plan line takes two lines while the progress line takes one. Both keep the
+   dialog's height the same when the flight changes or a recording starts. */
+@media (pointer: coarse), (max-width: 640px) {
+    .bat-voice-muted {
+        min-height: 40px;
+    }
+}
+@media (max-width: 520px) {
+    .bat-voice-status-line {
+        min-height: 40px;
+        min-height: 2lh;
+    }
+}

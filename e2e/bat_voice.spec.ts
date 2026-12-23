@@ -29,7 +29,7 @@ test("bat voice: a synthetic recording opens as a file", async ({ page }) => {
     "Growls",
   ]);
   // The status line shows what will be made.
-  await expect(dialog.locator(".bat-voice-plan")).toHaveText("0.41 s · 5 calls · 1 m from the microphone");
+  await expect(dialog.locator(".bat-voice-plan")).toHaveText("0.41 s recording · 5 calls · 1 m from the microphone");
 
   // Closing the dialog while it renders ends the render: no file opens.
   await dialog.locator("#bat-voice-phrase").selectOption("Approach and feeding buzz");

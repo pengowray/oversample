@@ -35,7 +35,7 @@ fn short(x: f64) -> String {
     }
 }
 
-/// "2.5 s · 59 calls · 3 to 6.75 m from the microphone"
+/// "2.5 s recording · 59 calls · 3 to 6.75 m from the microphone"
 fn plan_text(p: &Plan) -> String {
     let distance = if p.far_m - p.near_m < 0.005 {
         format!("{}\u{a0}m", short(p.near_m))
@@ -48,7 +48,7 @@ fn plan_text(p: &Plan) -> String {
         format!("{} calls", p.calls)
     };
     format!(
-        "{}\u{a0}s · {calls} · {distance} from the microphone",
+        "{}\u{a0}s recording · {calls} · {distance} from the microphone",
         short(p.seconds)
     )
 }
@@ -245,7 +245,7 @@ pub fn BatVoiceDialog() -> impl IntoView {
         <Modal title="Synthetic recording" on_close=move || close() class="modal-prompt bat-voice-dialog">
             <div class="modal-body">
                 <p class="bat-voice-intro">
-                    "Only the search calls' peak frequency and bandwidth come from published measurements of the species. Approach calls, feeding buzzes, social calls, harmonics and call shapes are estimates."
+                    "Only the search calls' peak frequency and bandwidth come from published measurements of the chosen species. Everything else is estimated, including approach calls, feeding buzzes, social calls, harmonics and call shapes."
                 </p>
                 {move || match catalog.with(|c| c.as_ref().map(|c| c.as_ref().map(|_| ()).map_err(|e| e.clone()))) {
                     None => view! { <p class="bat-voice-status">"Loading the species…"</p> }.into_any(),
@@ -374,7 +374,7 @@ mod tests {
         };
         assert_eq!(
             plan_text(&p),
-            "2.46\u{a0}s · 59 calls · 3 to 6.75\u{a0}m from the microphone"
+            "2.46\u{a0}s recording · 59 calls · 3 to 6.75\u{a0}m from the microphone"
         );
         let still = Plan {
             seconds: 0.413,
@@ -384,7 +384,7 @@ mod tests {
         };
         assert_eq!(
             plan_text(&still),
-            "0.41\u{a0}s · 5 calls · 1\u{a0}m from the microphone"
+            "0.41\u{a0}s recording · 5 calls · 1\u{a0}m from the microphone"
         );
     }
 }
