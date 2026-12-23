@@ -9,10 +9,10 @@ import { xformSwitch } from "./xform_util";
 
 /** A steady vowel-like sound: 44.1 kHz, 16-bit, mono, `secs` long. Its
  * loudness at a time in seconds is `envelope`, 0 to 1. `noise` is the peak of
- * white noise added to it, where the vowel's peak is 0.5. */
-function vowelWav(secs: number, envelope: (t: number) => number = () => 1, noise = 0): Buffer {
+ * white noise added to it, where the vowel's peak is 0.5, and `f0` its pitch
+ * in Hz. */
+function vowelWav(secs: number, envelope: (t: number) => number = () => 1, noise = 0, f0 = 120): Buffer {
   const sr = 44_100;
-  const f0 = 120;
   const frames = Math.round(sr * secs);
   const formants = [
     { f: 700, bw: 90 },
@@ -94,6 +94,13 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   // Every cycle is the same, and there is one long syllable.
   await expect(value(page, "Jitter (RAP)")).toHaveText("under 0.1%");
   await expect(value(page, "Shimmer (APQ3)")).toHaveText("under 0.1%");
+  // The pitch and the loudness never change.
+  await expect(value(page, "Pitch variation")).toHaveText("0.0 semitones");
+  await expect(value(page, "Pitch rise speed")).toHaveText("no rises");
+  await expect(value(page, "Pitch fall speed")).toHaveText("no falls");
+  await expect(value(page, "Loudness variation")).toHaveText(/^0\.\d\sdB$/);
+  // The vowel's harmonics fall by 12 dB per octave (see vowelWav).
+  await expect(value(page, "Harmonics H1\u2212H2")).toHaveText(/^\+1[0-3]\sdB$/);
   await expect(value(page, "Syllables")).toHaveText("1");
   await expect(value(page, "Syllable rate")).toHaveText("too few syllables");
   await expect(value(page, "Time per syllable")).toHaveText("too few syllables");
@@ -107,8 +114,12 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await page.locator('.voice-name:text-is("Pitch")').click();
   await expect(bubble).toHaveText(/^Pitch: The median pitch\./);
   await expect(bubble).toHaveText(`Pitch: ${await row(page, "Pitch").getAttribute("title")}`);
+  // With the keyboard, Enter on the name does the same.
+  await page.locator('.voice-name:text-is("F1")').focus();
+  await page.keyboard.press("Enter");
+  await expect(bubble).toHaveText(/^F1: The lowest formant/);
   // A held vowel is not speech to the speech network.
-  await expect(row(page, "Pauses")).toHaveAttribute("title", /because no speech was detected\.$/);
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /because less than half of the voiced sound was detected as speech\.$/);
 
   // The pitch strip under the spectrogram, with its own Hz scale round the
   // 120 Hz pitch, shown only while "Pitch and formants" is on.
@@ -144,6 +155,106 @@ function syllables(t: number): number {
   const ramp = Math.max(0, Math.min(1, x / 0.02, (0.1 - x) / 0.02));
   return 0.5 - 0.5 * Math.cos(Math.PI * ramp);
 }
+
+test("voice: a preset sets the fields, and a changed field makes it Custom", async ({ page }) => {
+  // One 3 kHz harmonic: above the pitches of speech.
+  await openVoice(page, vowelWav(2, undefined, 0, 3000));
+  const preset = page.locator("#voice-of");
+  const names = page.locator(".voice-of-menu [role=option] > span:first-child");
+  await expect(preset).toHaveText("Adult speech");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("600");
+  await expect(page.locator("#voice-formants")).toHaveValue("5.5");
+  await expect(value(page, "Voiced")).toHaveText("0%", { timeout: 30_000 });
+  await preset.click();
+  await expect(names).toHaveText([
+    "Deep adult voice",
+    "Adult speech",
+    "Child",
+    "Large mammal (deer, cattle)",
+    "Medium mammal (dog, monkey)",
+    "Small mammal (squirrel, otter)",
+    "Bird",
+  ]);
+  await names.last().click();
+  await expect(page.locator(".voice-of-menu")).toHaveCount(0);
+  await expect(preset).toHaveText("Bird");
+  await expect(page.locator("#voice-pitch-min")).toHaveValue("500");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("10,000");
+  await expect(page.locator("#voice-pause")).toHaveValue("0.05");
+  await expect(value(page, "Pitch")).toHaveText(/^3,0[01]0\sHz$/, { timeout: 30_000 });
+  // Bird has no formants: their rows are gone.
+  await expect(page.locator("#voice-formants")).toHaveValue("off");
+  await expect(page.locator(".voice-formants")).toHaveCount(0);
+  await expect(row(page, "Harmonics H1\u2212H2")).toHaveCount(0);
+  await expect(row(page, "Jitter (RAP)")).toHaveCount(0);
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /^Gaps of 0\.05\ss or more/);
+
+  // A typed value.
+  await page.locator("#voice-pitch-max").fill("2000");
+  await page.keyboard.press("Enter");
+  await expect(preset).toHaveText("Custom");
+  await expect(value(page, "Voiced")).toHaveText("0%", { timeout: 30_000 });
+  // Out of range: the nearest allowed value. Not a number: no change.
+  await page.locator("#voice-pitch-max").fill("99999");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("20,000");
+  await page.locator("#voice-pitch-max").fill("high");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("20,000");
+
+  // A number turns formants on, 0 turns them off.
+  const formants = page.locator("#voice-formants");
+  await formants.fill("22");
+  await page.keyboard.press("Enter");
+  await expect(formants).toHaveValue("22");
+  await expect(page.locator(".voice-formants")).toHaveCount(1, { timeout: 30_000 });
+  await formants.fill("0");
+  await page.keyboard.press("Enter");
+  await expect(formants).toHaveValue("off");
+  await expect(page.locator(".voice-formants")).toHaveCount(0, { timeout: 30_000 });
+
+  // With the keyboard: down from Custom opens the list, Escape closes it.
+  await preset.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(names.first().locator("..")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".voice-of-menu")).toHaveCount(0);
+  await expect(preset).toBeFocused();
+  await expect(preset).toHaveText("Custom");
+  await page.keyboard.press("ArrowDown");
+  await expect(names.first().locator("..")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(preset).toHaveText("Adult speech");
+  await expect(page.locator("#voice-formants")).toHaveValue("5.5");
+});
+
+test("voice: the settings are remembered", async ({ page }) => {
+  await openVoice(page, vowelWav(2));
+  await page.locator("#voice-of").click();
+  await page.locator(".voice-of-menu [role=option]", { hasText: "Bird" }).click();
+  await openVoice(page, vowelWav(2));
+  await expect(page.locator("#voice-of")).toHaveText("Bird");
+  await page.locator("#voice-pause").fill("0.4");
+  await page.keyboard.press("Enter");
+  await openVoice(page, vowelWav(2));
+  await expect(page.locator("#voice-of")).toHaveText("Custom");
+  await expect(page.locator("#voice-pitch-min")).toHaveValue("500");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("10,000");
+  await expect(page.locator("#voice-formants")).toHaveValue("off");
+  await expect(page.locator("#voice-pause")).toHaveValue("0.4");
+});
+
+test("voice: every row is one line high, also without values", async ({ page }) => {
+  // The second harmonic of 320 Hz is close to F1, so H1−H2 can't be measured.
+  await openVoice(page, vowelWav(2, undefined, 0, 320));
+  await expect(value(page, "Harmonics H1\u2212H2")).toHaveText("F1 too low", { timeout: 30_000 });
+  await expect(value(page, "Syllables")).toHaveText("1");
+  const tall = await page.locator(".voice-table tr").evaluateAll((rows) =>
+    rows.filter((r) => r.getBoundingClientRect().height > 30).map((r) => r.textContent),
+  );
+  expect(tall).toEqual([]);
+});
 
 test("voice: syllables and pauses are counted", async ({ page }) => {
   await openVoice(page, vowelWav(2, syllables));
@@ -205,4 +316,19 @@ test("voice: without the speech network's file the pauses come from the loudness
   await openVoice(page, vowelWav(2, syllables));
   await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/, { timeout: 30_000 });
   await expect(row(page, "Pauses")).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/);
+});
+
+test("voice: the pauses are found again when the speech network's file arrives late", async ({ page }) => {
+  let arrive = () => {};
+  const arrived = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route("**/silero-vad-*.bin", async (route) => {
+    await arrived;
+    await route.continue();
+  });
+  await openVoice(page, vowelWav(2, syllables));
+  // The app waits 10 s for the file.
+  const pauses = row(page, "Pauses");
+  await expect(pauses).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/, { timeout: 40_000 });
+  arrive();
+  await expect(pauses).toHaveAttribute("title", /Found with the Silero speech detector\.$/, { timeout: 30_000 });
 });

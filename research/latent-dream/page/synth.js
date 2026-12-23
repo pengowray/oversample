@@ -1,5 +1,6 @@
 // The synthesizer of song.py for a web page: Synth(noise).play(z) gives 3 s at
-// 32 kHz. The steps, names and numbers are those of song.py: change both
+// 32 kHz. play(z, tail) also fills tail, an array of 3 s, with what goes on after
+// the 3 s: the echo, and the start of what is cut off from late voices. The steps, names and numbers are those of song.py: change both
 // together. check_js.py compares them.
 (function (root) {
   const RATE = 32000, WIN = 96000, KINDS = 3, PITCH = 5, LOUD = 4, OTHER = 15, NOTE = 24, SIZE = 80, EVENTS = 48, OVERTONES = 14;
@@ -10,10 +11,12 @@
     f = f * f * (3 - 2 * f);
     return z[from + i] * (1 - f) + z[from + i + 1] * f;
   };
-  function unit(x) {
+  function power(x) {
     let s = 0;
     for (const v of x) s += v * v;
-    s = Math.max(1e-8, Math.sqrt(s / x.length));
+    return Math.max(1e-8, Math.sqrt(s / x.length));
+  }
+  function unit(x, s = power(x)) {
     for (let i = 0; i < x.length; i++) x[i] /= s;
     return x;
   }
@@ -35,6 +38,33 @@
       }
     }
     if (back) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+  // n real values <-> n / 2 + 1 frequencies, with a transform of half the size.
+  function half(x) {
+    const n = x.length, m = n / 2, re = new Float64Array(m + 1), im = new Float64Array(m + 1);
+    for (let i = 0; i < m; i++) { re[i] = x[2 * i]; im[i] = x[2 * i + 1]; }
+    fft(re.subarray(0, m), im.subarray(0, m));
+    re[m] = re[0];
+    im[m] = im[0];
+    for (let k = 0; k <= m / 2; k++) {
+      const j = m - k, c = Math.cos(2 * Math.PI * k / n), s = Math.sin(2 * Math.PI * k / n);
+      const er = (re[k] + re[j]) / 2, ei = (im[k] - im[j]) / 2, or = (im[k] + im[j]) / 2, oi = (re[j] - re[k]) / 2;
+      const tr = or * c + oi * s, ti = oi * c - or * s;
+      re[k] = er + tr; im[k] = ei + ti; re[j] = er - tr; im[j] = ti - ei;
+    }
+    return { re, im };
+  }
+  function whole({ re, im }) {
+    const m = re.length - 1, n = 2 * m, a = new Float64Array(m), b = new Float64Array(m), x = new Float64Array(n);
+    for (let k = 0; k < m; k++) {
+      const j = m - k, c = Math.cos(2 * Math.PI * k / n), s = Math.sin(2 * Math.PI * k / n);
+      const er = (re[k] + re[j]) / 2, ei = (im[k] - im[j]) / 2, dr = (re[k] - re[j]) / 2, di = (im[k] + im[j]) / 2;
+      a[k] = er - dr * s - di * c;
+      b[k] = ei + dr * c - di * s;
+    }
+    fft(a, b, true);
+    for (let i = 0; i < m; i++) { x[2 * i] = a[i]; x[2 * i + 1] = b[i]; }
+    return x;
   }
   // The list of notes: [{kind, start, length, gap}], in seconds; gap follows the note.
   function notes(z) {
@@ -60,6 +90,10 @@
   }
   function Synth(noise) {
     const { breath, rough, room } = noise;
+    // Pitch, loudness and the levels of the overtones are worked out every STEP
+    // samples (2,000 times a second); between those, pitch and loudness run in
+    // straight lines.
+    const STEP = 16, a0 = new Float64Array(OVERTONES + 1);
     function voice(z, higher) {
       const x = new Float64Array(WIN), ramp = sig(z[72]) - 0.5;
       for (const { kind, start, length } of notes(z)) {
@@ -67,37 +101,67 @@
         const at = kind * NOTE, o = [];
         for (let i = 0; i < OTHER; i++) o.push(sig(z[at + PITCH + LOUD + i]));
         const base = span(o[0], 250, 8000), range = span(o[14], 0.03, 0.6), wob = 0.1 * o[8] ** 2, wobRate = span(o[9], 6, 80);
-        const roughness = o[13] ** 2, roll = 0.2 + 6 * o[4], peak = Math.log2(span(o[10], 500, 9000)), force = 4 * o[11] ** 2;
+        const roughness = 0.12 * o[13] ** 2, roll = 0.2 + 6 * o[4], peak = Math.log2(span(o[10], 500, 9000)), force = 4 * o[11] ** 2;
         const b = o[5] ** 2, trem = o[6] ** 2, tremRate = span(o[7], 8, 200), level = Math.pow(10, o[12] - 1);
-        const fall = [], lift = [];
+        const fall = [0], lift = [0];
         for (let h = 1; h <= OVERTONES; h++) { fall.push(Math.pow(h, -roll)); lift.push(Math.log2(h) - peak); }
-        let phase = 0;
-        for (let i = Math.max(0, Math.ceil(start * RATE)); i < WIN; i++) {
+        const first = Math.max(0, Math.ceil(start * RATE)), last = Math.min(WIN, Math.ceil((start + length) * RATE));
+        const pitch = i => {
           const t = i / RATE, u = (t - start) / length;
-          if (u >= 1) break;
-          const octaves = higher + range * smooth(z, at, PITCH, u) + wob * Math.sin(2 * Math.PI * wobRate * t) + 0.12 * roughness * rough[i];
-          const f = Math.min(14000, Math.max(80, base * Math.pow(2, octaves))), lf = Math.log2(f);
-          phase += f / RATE;
-          phase -= Math.floor(phase);
-          // sin((h + 1) p) = 2 cos(p) sin(h p) - sin((h - 1) p)
-          const turn = 2 * Math.cos(2 * Math.PI * phase);
-          let s = 0, power = 0, now = Math.sin(2 * Math.PI * phase), before = 0;
+          return Math.min(14000, Math.max(80, base * Math.pow(2, higher + range * smooth(z, at, PITCH, u) + wob * Math.sin(2 * Math.PI * wobRate * t) + roughness * rough[Math.min(i, WIN - 1)])));
+        };
+        const loud = i => {
+          const t = i / RATE, u = (t - start) / length;
+          return Math.min(1, Math.max(0, Math.min(u, 1 - u) * length / 0.012)) * (1 - trem * (0.5 + 0.5 * Math.sin(2 * Math.PI * tremRate * t))) * Math.exp(0.8 * smooth(z, at + PITCH, LOUD, u)) * level * Math.pow(10, ramp * 2 * t / 3);
+        };
+        let phase = 0, f0 = pitch(first), l0 = loud(first);
+        for (let from = first; from < last; from += STEP) {
+          const f1 = pitch(from + STEP), l1 = loud(from + STEP), to = Math.min(last, from + STEP), f = (f0 + f1) / 2, lf = Math.log2(f);
+          let power = 0, top = 0;
           for (let h = 1; h <= OVERTONES && h * f < 14500; h++) {
-            const d = lf + lift[h - 1], a = fall[h - 1] * Math.exp(-force * d * d), next = turn * now - before;
-            s += a * now;
+            const d = lf + lift[h], a = a0[h] = fall[h] * Math.exp(-force * d * d);
             power += a * a;
-            before = now; now = next;
+            if (a * a > 1e-8 * power) top = h;
           }
-          s /= Math.max(1e-4, Math.sqrt(power));
-          s *= 1 - b + 1.4 * b * breath[i];
-          s *= 1 - trem * (0.5 + 0.5 * Math.sin(2 * Math.PI * tremRate * t));
-          s *= Math.min(1, Math.max(0, Math.min(u, 1 - u) * length / 0.012));
-          x[i] = s * Math.exp(0.8 * smooth(z, at + PITCH, LOUD, u)) * level * Math.pow(10, ramp * 2 * t / 3);
+          const scale = 1 / Math.max(1e-4, Math.sqrt(power)), df = (f1 - f0) / STEP / RATE, dl = (l1 - l0) / STEP;
+          let step = f0 / RATE, l = l0;
+          for (let i = from; i < to; i++) {
+            phase += step;
+            step += df;
+            // sin((h + 1) p) = 2 cos(p) sin(h p) - sin((h - 1) p)
+            const p = 2 * Math.PI * phase, turn = 2 * Math.cos(p);
+            let s = 0, now = Math.sin(p), before = 0;
+            for (let h = 1; h <= top; h++) {
+              s += a0[h] * now;
+              const next = turn * now - before;
+              before = now;
+              now = next;
+            }
+            x[i] = s * scale * l * (1 - b + 1.4 * b * breath[i]);
+            l += dl;
+          }
+          phase -= Math.floor(phase);
+          f0 = f1;
+          l0 = l1;
         }
       }
       return unit(x);
     }
-    function play(z) {
+    // The echo is noise that dies away. Its spectrum is kept for the next song,
+    // which often has the same one.
+    let kept = null;
+    function echo(length) {
+      if (kept && kept.length === length) return kept;
+      // After 1.4 times its length it is 80 dB down.
+      const long = Math.min(WIN, Math.ceil(1.4 * length * RATE)), n = WIN + long > 1 << 17 ? 1 << 18 : 1 << 17, h = new Float64Array(n);
+      let s = 0;
+      for (let i = 0; i < WIN; i++) { const v = room[i] * Math.exp(-6.9 * i / RATE / length); s += v * v; if (i < long) h[i] = v; }
+      s = Math.sqrt(s);
+      for (let i = 0; i < long; i++) h[i] /= s;
+      return kept = { length, n, ...half(h) };
+    }
+    const CUT = 0.15 * RATE; // a late voice that is cut off dies away over this time
+    function play(z, tail) {
       z = Array.from({ length: SIZE }, (_, k) => k < z.length ? z[k] : -9);
       const o = [76, 77, 78, 79].map(k => sig(z[k]));
       let x = voice(z, 0);
@@ -105,26 +169,25 @@
       for (let v = 1; v < voices; v++) {
         const more = voice(z, [0, 0.05, -0.08, 0.13][v] * 2 * o[3]), late = Math.floor(v * (0.05 + 0.6 * o[3]) * RATE), a = 0.8 ** v;
         for (let i = late; i < WIN; i++) x[i] += a * more[i - late];
+        if (tail) for (let i = 0; i < Math.min(CUT, late); i++) tail[i] += a * more[WIN - late + i] * (0.5 + 0.5 * Math.cos(Math.PI * i / CUT));
       }
       const amount = 2 * o[0] ** 2, length = 0.1 * 20 ** o[1];
       if (amount > 1e-4) {
-        const n = 1 << 18, re = new Float64Array(n), im = new Float64Array(n);
-        let s = 0;
-        // Two real signals in one transform: the song and the echo.
-        for (let i = 0; i < WIN; i++) { re[i] = x[i]; im[i] = room[i] * Math.exp(-6.9 * i / RATE / length); s += im[i] * im[i]; }
-        s = Math.sqrt(s);
-        for (let i = 0; i < WIN; i++) im[i] /= s;
-        fft(re, im);
-        const pr = new Float64Array(n), pi = new Float64Array(n);
-        for (let k = 0; k < n; k++) {
-          const j = (n - k) & (n - 1), ar = (re[k] + re[j]) / 2, ai = (im[k] - im[j]) / 2, br = (im[k] + im[j]) / 2, bi = (re[j] - re[k]) / 2;
-          pr[k] = ar * br - ai * bi;
-          pi[k] = ar * bi + ai * br;
+        const e = echo(length), wet = new Float64Array(e.n);
+        wet.set(x);
+        const w = half(wet);
+        for (let k = 0; k < w.re.length; k++) {
+          const re = w.re[k] * e.re[k] - w.im[k] * e.im[k];
+          w.im[k] = w.re[k] * e.im[k] + w.im[k] * e.re[k];
+          w.re[k] = re;
         }
-        fft(pr, pi, true);
-        for (let i = 0; i < WIN; i++) x[i] += amount * pr[i];
+        const y = whole(w);
+        for (let i = 0; i < WIN; i++) x[i] += amount * y[i];
+        if (tail) for (let i = 0; i < Math.min(WIN, e.n - WIN); i++) tail[i] += amount * y[WIN + i];
       }
-      return Float32Array.from(unit(x));
+      const s = power(x);
+      if (tail) unit(tail, s);
+      return Float32Array.from(unit(x, s));
     }
     return { play };
   }

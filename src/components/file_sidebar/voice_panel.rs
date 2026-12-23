@@ -5,12 +5,13 @@
 //! over the spectrogram stay up to date while another tab is shown. This
 //! panel shows the result and the two settings.
 
+use super::voice_settings::{khz_text, pitch_text, secs_text, VoiceSettingRows};
 use crate::dsp::voice::{
     voice_frame_count, PausesBy, VoiceCycles, VoiceSummary, MIN_CYCLES, MIN_SYLLABLES_FOR_RATE,
 };
 use crate::state::store_fields::*;
 use crate::state::AppState;
-use crate::voice::{NotMeasuredReason, VoiceCeiling, VoiceResult};
+use crate::voice::{NotMeasuredReason, VoiceResult, VoiceSettings};
 use leptos::prelude::*;
 
 /// Whether the current file can be measured.
@@ -41,7 +42,7 @@ fn grouped(n: i64) -> String {
 
 /// A frequency in Hz: to the nearest 1 Hz below 1000 Hz, to the nearest
 /// 10 Hz from there ("1,340 Hz").
-fn hz_value(hz: f32) -> String {
+pub(super) fn hz_value(hz: f32) -> String {
     let rounded = if hz.abs() < 1000.0 {
         hz.round() as i64
     } else {
@@ -80,6 +81,9 @@ enum Needs {
     Nothing,
     /// Needs voiced frames.
     Voice,
+    /// Needs voiced frames whose single cycles can be followed. Measured only
+    /// when formants are (`VoiceSettings::formants_up_to_hz`).
+    Cycles,
     /// Needs frames with formants.
     Formants,
 }
@@ -94,7 +98,7 @@ struct Row {
     note: Option<&'static str>,
     second: Option<String>,
     /// What the row is: its tooltip, and shown by a press on its name.
-    about: &'static str,
+    about: String,
     /// Added to `about`: how this value was measured, or why there is none.
     detail: Option<String>,
     /// Shown for a `None` value.
@@ -114,13 +118,18 @@ enum Mark {
 }
 
 impl Row {
-    fn one(name: &'static str, needs: Needs, about: &'static str, value: Option<String>) -> Self {
+    fn one(
+        name: &'static str,
+        needs: Needs,
+        about: impl Into<String>,
+        value: Option<String>,
+    ) -> Self {
         Self {
             name,
             value,
             note: None,
             second: None,
-            about,
+            about: about.into(),
             detail: None,
             missing: "not found",
             needs,
@@ -131,7 +140,7 @@ impl Row {
     fn explanation(&self) -> String {
         match &self.detail {
             Some(detail) => format!("{} {detail}", self.about),
-            None => self.about.to_string(),
+            None => self.about.clone(),
         }
     }
 }
@@ -155,7 +164,8 @@ impl Blank {
             return Self::NoVoice;
         }
         let limit = r.track.params.formant_f0_limit_hz;
-        let no_formants = s.formant_medians.iter().all(Option::is_none);
+        let no_formants = r.request.settings.formants_up_to_hz.is_some()
+            && s.formant_medians.iter().all(Option::is_none);
         let all_above = r
             .track
             .frames
@@ -183,6 +193,8 @@ impl Blank {
 /// The rows of the panel's tables, in order.
 struct Rows {
     pitch: Vec<Row>,
+    /// How the voice sounds apart from its pitch.
+    sound: Vec<Row>,
     formants: Vec<Row>,
     spectrum: Vec<Row>,
     syllables: Vec<Row>,
@@ -219,6 +231,43 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
                 })
             }),
         ),
+        Row {
+            missing: "too little voice",
+            ..Row::one(
+                "Pitch variation",
+                Needs::Voice,
+                "How much the pitch varies: the middle 60% of the pitch values are within a range \
+                 of this size. A monotone voice has a low value, a sing-song voice a high one. \
+                 12 semitones are an octave (twice the frequency).",
+                get(|s| {
+                    s.variation
+                        .pitch_span_st
+                        .map(|v| format!("{v:.1}\u{a0}semitones"))
+                }),
+            )
+        },
+        pitch_move_row(
+            "Pitch rise speed",
+            "How fast the pitch goes up: the median speed of the pitch rises. Only continuous \
+             rises of 1 semitone or more are counted. 12 semitones are an octave.",
+            ["1 rise was", "rises were", "no rises"],
+            s.map(|s| {
+                let v = &s.variation;
+                (v.rises, v.rise_st_per_s)
+            }),
+        ),
+        pitch_move_row(
+            "Pitch fall speed",
+            "How fast the pitch goes down: the median speed of the pitch falls. Only continuous \
+             falls of 1 semitone or more are counted. 12 semitones are an octave.",
+            ["1 fall was", "falls were", "no falls"],
+            s.map(|s| {
+                let v = &s.variation;
+                (v.falls, v.fall_st_per_s)
+            }),
+        ),
+    ];
+    let sound = vec![
         Row::one(
             "Voiced",
             Needs::Nothing,
@@ -226,6 +275,17 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
              consonants such as s have no pitch.",
             get(|s| s.voiced_fraction.map(|v| format!("{:.0}%", v * 100.0))),
         ),
+        Row {
+            missing: "too little voice",
+            ..Row::one(
+                "Loudness variation",
+                Needs::Voice,
+                "How much the loudness varies: the middle 60% of the loudness values are within a \
+                 range of this size. Pauses and sounds without a pitch, like \"s\", are left out. \
+                 Automatic gain control in a recorder or phone makes the value lower.",
+                get(|s| s.variation.level_span_db.map(|v| format!("{v:.1}\u{a0}dB"))),
+            )
+        },
         Row::one(
             "Harmonics to noise",
             Needs::Voice,
@@ -236,15 +296,19 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
         cycle_row(
             "Jitter (RAP)",
             "How much vocal cord cycles vary in duration, measured over three cycles at a time.",
+            "The real jitter can be up to twice as high, depending on the vowel and the pitch.",
             r,
-            |c| c.jitter.map(about_percent),
+            |c| (c.jitter, c.measured),
         ),
         cycle_row(
             "Shimmer (APQ3)",
             "How much vocal cord cycles vary in amplitude, measured over three cycles at a time.",
+            "The real shimmer can be up to 30% lower or up to twice as high, depending on the \
+             vowel and the pitch.",
             r,
-            |c| c.shimmer.map(about_percent),
+            |c| (c.shimmer, c.measured_shimmer),
         ),
+        h1_h2_row(s),
     ];
     let formants = [
         (
@@ -284,7 +348,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             "Formant spacing",
             Needs::Formants,
             "The typical distance between neighbouring formants (resonances of the throat and \
-             mouth), fitted to F1, F2, F3 and F4.",
+             mouth), calculated from the formants that were found.",
             get(|s| s.formant_spacing_hz.map(hz)),
         ),
         Row::one(
@@ -312,10 +376,17 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             }),
         ),
     ];
+    // Without formants their rows are left out, not empty.
+    let formants_on = r.is_none_or(|r| r.request.settings.formants_up_to_hz.is_some());
+    let shown = |mut rows: Vec<Row>| {
+        rows.retain(|r| formants_on || !matches!(r.needs, Needs::Formants | Needs::Cycles));
+        rows
+    };
     Rows {
         pitch,
-        formants,
-        spectrum,
+        sound: shown(sound),
+        formants: shown(formants),
+        spectrum: shown(spectrum),
         syllables: syllable_rows(r),
         noise: r.and_then(|r| Some((r.rhythm.too_noisy_db()?, r.rhythm.pauses_by))),
     }
@@ -335,22 +406,24 @@ fn about_percent(share: f32) -> String {
     }
 }
 
-/// Jitter or shimmer.
+/// Jitter or shimmer. `error` is where the real value can be, from the results
+/// for synthetic vowels in `dsp::voice::cycles`; `measure` gives the value and
+/// how many cycles it is from.
 fn cycle_row(
     name: &'static str,
     about: &'static str,
+    error: &'static str,
     r: Option<&VoiceResult>,
-    value: fn(&VoiceCycles) -> Option<String>,
+    measure: fn(&VoiceCycles) -> (Option<f32>, usize),
 ) -> Row {
     let cycles = r.map(|r| &r.cycles);
-    let value = cycles.and_then(value);
+    let value = cycles.and_then(|c| measure(c).0).map(about_percent);
     let short = cycles.is_some_and(|c| c.followed < MIN_CYCLES);
     let detail = cycles.map(|c| {
         if value.is_some() {
             format!(
-                "The error can be about half of the value, depending on the vowel and the pitch. \
-                 {} of {} cycles were clear enough to measure.",
-                grouped(c.measured as i64),
+                "{error} {} of {} cycles were clear enough to measure.",
+                grouped(measure(c).1 as i64),
                 grouped(c.followed as i64)
             )
         } else if short {
@@ -368,7 +441,69 @@ fn cycle_row(
         } else {
             "unclear voice"
         },
-        ..Row::one(name, Needs::Voice, about, value)
+        ..Row::one(name, Needs::Cycles, about, value)
+    }
+}
+
+/// The speed of the pitch rises or falls. `moves` is how many there are, and
+/// their speed in semitones per second. The words are for 1 of them, for
+/// several and for none.
+fn pitch_move_row(
+    name: &'static str,
+    about: &'static str,
+    [one, several, none]: [&'static str; 3],
+    moves: Option<(usize, Option<f32>)>,
+) -> Row {
+    let (count, speed) = moves.unwrap_or_default();
+    Row {
+        detail: speed.map(|_| match count {
+            1 => format!("{one} counted."),
+            _ => format!("{} {several} counted.", grouped(count as i64)),
+        }),
+        missing: none,
+        ..Row::one(
+            name,
+            Needs::Voice,
+            about,
+            speed.map(|v| format!("{}\u{a0}semitones/s", grouped(v.round() as i64))),
+        )
+    }
+}
+
+/// The first harmonic over the second.
+fn h1_h2_row(s: Option<&VoiceSummary>) -> Row {
+    let value = s.and_then(|s| s.h1_h2_db);
+    let no_f1 = s.is_some_and(|s| s.formant_medians[0].is_none());
+    Row {
+        detail: s.map(|_| {
+            if value.is_some() {
+                "A recorder's low-cut filter makes the value too low.".to_string()
+            } else if no_f1 {
+                "This can only be measured where the first formant (F1) is found.".to_string()
+            } else {
+                "This can only be measured in vowels where F1 is well above the second harmonic, \
+                 so mostly not in \"ee\" or \"oo\", or in high voices."
+                    .to_string()
+            }
+        }),
+        missing: if s.is_some_and(|s| s.variation.pitch_span_st.is_none()) {
+            "too little voice"
+        } else if no_f1 {
+            "F1 not found"
+        } else {
+            "F1 too low"
+        },
+        ..Row::one(
+            "Harmonics H1\u{2212}H2",
+            Needs::Formants,
+            "How much stronger the first harmonic (H1, at the pitch) is than the second (H2, an \
+             octave higher), with the effect of the formants removed. A breathy voice has a higher \
+             value, a creaky or pressed voice a lower one.",
+            value.map(|v| {
+                let plus = if v.round() >= 1.0 { "+" } else { "" };
+                format!("{plus}{}\u{a0}dB", signed(v))
+            }),
+        )
     }
 }
 
@@ -380,6 +515,8 @@ fn syllable_rows(r: Option<&VoiceResult>) -> Vec<Row> {
     let s = r.map(|r| &r.summary);
     // `None` when no voiced sound is long enough to be a syllable.
     let share = s.and_then(|s| s.paused_share);
+    let settings = r.map_or_else(VoiceSettings::default, |r| r.request.settings);
+    let min_pause = secs_text(settings.min_pause_s);
     // The rate includes the pauses and the time per syllable does not. Said
     // beside the values, only when there are pauses.
     let note = |text: &'static str| s.filter(|s| s.pauses > 0).map(|_| text);
@@ -423,8 +560,10 @@ fn syllable_rows(r: Option<&VoiceResult>) -> Vec<Row> {
             ..Row::one(
                 "Time per syllable",
                 Needs::Voice,
-                "The average time per syllable, without the pauses (gaps of 0.3\u{a0}s or more). \
-                 Shorter gaps are included.",
+                format!(
+                    "The average time per syllable, without the pauses (gaps of {min_pause}\u{a0}s \
+                     or more). Shorter gaps are included."
+                ),
                 s.and_then(|s| s.syllable_len_s)
                     .map(|v| format!("{v:.2}\u{a0}s")),
             )
@@ -435,8 +574,10 @@ fn syllable_rows(r: Option<&VoiceResult>) -> Vec<Row> {
             ..Row::one(
                 "Pauses",
                 Needs::Voice,
-                "Gaps of 0.3\u{a0}s or more in the voice. The percentage is their share of the \
-                 time from the first to the last sound of the voice.",
+                format!(
+                    "Gaps of {min_pause}\u{a0}s or more in the voice. The percentage is their \
+                     share of the time from the first to the last sound of the voice."
+                ),
                 s.zip(share).map(|(s, share)| {
                     if s.pauses == 0 {
                         "none".to_string()
@@ -471,7 +612,10 @@ fn pauses_by_text(r: &VoiceResult) -> &'static str {
         PausesBy::Loudness if r.no_speech_model => {
             "Found by loudness and pitch, because the speech detector couldn't be loaded."
         }
-        PausesBy::Loudness => "Found by loudness and pitch, because no speech was detected.",
+        PausesBy::Loudness => {
+            "Found by loudness and pitch, because less than half of the voiced sound was detected \
+             as speech."
+        }
     }
 }
 
@@ -488,8 +632,8 @@ fn noise_title(db: f64, by: PausesBy) -> String {
 }
 
 /// The shortest stretch with one frame at `rate`, in seconds.
-fn shortest_secs(rate: u32, ceiling: VoiceCeiling) -> f64 {
-    let params = ceiling.params();
+fn shortest_secs(rate: u32, settings: VoiceSettings) -> f64 {
+    let params = settings.params();
     let (mut lo, mut hi) = (1usize, rate as usize * 2);
     if voice_frame_count(hi, rate, &params) == 0 {
         return hi as f64 / f64::from(rate.max(1));
@@ -558,7 +702,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 // below does not move.
                 NotMeasuredReason::TooShort => format!(
                     "Too short to measure (under {})",
-                    crate::voice::secs_text(shortest_secs(n.request.rate, n.request.ceiling))
+                    crate::voice::secs_text(shortest_secs(n.request.rate, n.request.settings))
                 ),
             });
         }
@@ -573,26 +717,18 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         }
     };
 
-    // Shown when the file's rate is too low for the chosen ceiling.
+    // Shown when the file's rate is too low for the highest frequency looked
+    // for.
     let rate_note = move || {
         let rate = file_rate.get()?;
-        let ceiling = state.voice.ceiling().get().ceiling_hz();
+        let wanted = state.voice.settings().get().top_hz();
         let top = rate as f32 / 2.0;
-        (top < ceiling).then(|| {
+        (top < wanted).then(|| {
             format!(
                 "This recording's highest frequency is {}.",
                 crate::format_units::khz(top.round() as i64, 2)
             )
         })
-    };
-
-    let pitch_range = move || {
-        let p = state.voice.ceiling().get().params();
-        format!(
-            "Pitch searched from {} to {}\u{a0}Hz",
-            hz_value(p.f0_min_hz),
-            hz_value(p.f0_max_hz)
-        )
     };
 
     let progress_width = move || {
@@ -605,17 +741,37 @@ pub(crate) fn VoicePanel() -> impl IntoView {
 
     let copy = move |_| {
         let result = state.voice.result().get_untracked();
-        let ceiling = state.voice.ceiling().get_untracked();
+        // The setting that the values are from: a measurement with a new one
+        // may still be running.
+        let settings = result
+            .as_deref()
+            .map(|r| r.request.settings)
+            .unwrap_or_else(|| state.voice.settings().get_untracked());
         let mut text = String::from("Voice\n");
         text.push_str(&caption());
         text.push('\n');
-        text.push_str(&format!("Formants up to {}\n", ceiling.label()));
+        text.push_str(&format!(
+            "Voice of: {}\nPitch looked for: {}\n",
+            settings.name(),
+            pitch_text(settings)
+        ));
+        if let Some(hz) = settings.formants_up_to_hz {
+            text.push_str(&format!("Formants up to: {}\u{a0}kHz\n", khz_text(hz)));
+        }
+        text.push_str(&format!(
+            "Shortest pause: {}\u{a0}s\n",
+            secs_text(settings.min_pause_s)
+        ));
         if let Some(m) = message() {
             text.push_str(&m);
             text.push('\n');
         }
-        let blank = result.as_deref().map_or(Blank::None, Blank::of);
-        let rows = rows(result.as_deref());
+        let Some(result) = result.as_deref() else {
+            super::copy_to_clipboard(text.trim_end());
+            return;
+        };
+        let blank = Blank::of(result);
+        let rows = rows(Some(result));
         // Rows left blank in the table are left out: the line above says why.
         let line = |row: &Row, second_name: &str| {
             let value = match (&row.value, blank.covers(row.needs)) {
@@ -631,7 +787,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 None => format!("{}: {value}\n", row.name),
             }
         };
-        for row in &rows.pitch {
+        for row in rows.pitch.iter().chain(&rows.sound) {
             text.push_str(&line(row, ""));
         }
         for row in &rows.formants {
@@ -650,8 +806,8 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         for row in &rows.syllables {
             text.push_str(&line(row, ""));
         }
-        if let Some(r) = result.as_deref().filter(|r| r.summary.pauses > 0) {
-            text.push_str(match r.rhythm.pauses_by {
+        if result.summary.pauses > 0 {
+            text.push_str(match result.rhythm.pauses_by {
                 PausesBy::Speech => "Pauses found with: Silero VAD 6.3\n",
                 PausesBy::Loudness => "Pauses found with: loudness and pitch\n",
             });
@@ -697,8 +853,8 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 Some(Mark::Formant(_)) => (mark, None),
                 _ => (None, mark),
             };
-            // A button, so that the keyboard can press it. The press is
-            // handled by the row.
+            // A button, so that Enter can press it (Space plays, as everywhere
+            // in the app). The press is handled by the row.
             view! {
                 <th scope="row">
                     {before}
@@ -741,21 +897,26 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             <table class="voice-table">
                 <tbody>{rows.pitch.into_iter().map(two).collect_view()}</tbody>
             </table>
-            <table class="voice-table voice-formants">
-                <colgroup>
-                    <col class="voice-col-formant" />
-                    <col class="voice-col-freq" />
-                    <col class="voice-col-bandwidth" />
-                </colgroup>
-                <thead>
-                    <tr class="voice-subhead">
-                        <th scope="col">"Formant"</th>
-                        <td></td>
-                        <th scope="col" class="voice-num">"Bandwidth"</th>
-                    </tr>
-                </thead>
-                <tbody>{rows.formants.into_iter().map(three).collect_view()}</tbody>
+            <table class="voice-table voice-sound">
+                <tbody>{rows.sound.into_iter().map(two).collect_view()}</tbody>
             </table>
+            {(!rows.formants.is_empty()).then(|| view! {
+                <table class="voice-table voice-formants">
+                    <colgroup>
+                        <col class="voice-col-formant" />
+                        <col class="voice-col-freq" />
+                        <col class="voice-col-bandwidth" />
+                    </colgroup>
+                    <thead>
+                        <tr class="voice-subhead">
+                            <th scope="col">"Formant"</th>
+                            <td></td>
+                            <th scope="col" class="voice-num">"Bandwidth"</th>
+                        </tr>
+                    </thead>
+                    <tbody>{rows.formants.into_iter().map(three).collect_view()}</tbody>
+                </table>
+            })}
             <table class="voice-table">
                 <tbody>{rows.spectrum.into_iter().map(two).collect_view()}</tbody>
             </table>
@@ -818,31 +979,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     no_settings=true
                 />
                 <div class="voice-setting">
-                    <label class="setting-label" for="voice-ceiling">"Formants up to"</label>
-                    <select
-                        id="voice-ceiling"
-                        class="setting-select voice-select"
-                        on:change=move |ev| {
-                            if let Some(c) = VoiceCeiling::from_key(&event_target_value(&ev)) {
-                                state.voice.ceiling().set(c);
-                            }
-                        }
-                    >
-                        {VoiceCeiling::ALL
-                            .into_iter()
-                            .map(|c| {
-                                view! {
-                                    <option
-                                        value=c.key()
-                                        selected=move || state.voice.ceiling().get() == c
-                                    >
-                                        {c.label()}
-                                    </option>
-                                }
-                            })
-                            .collect_view()}
-                    </select>
-                    <div class="voice-hint">{pitch_range}</div>
+                    <VoiceSettingRows />
                     {move || rate_note().map(|note| view! { <div class="voice-hint">{note}</div> })}
                 </div>
                 <div class="voice-message">{message}</div>

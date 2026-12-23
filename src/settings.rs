@@ -97,6 +97,9 @@ pub mod keys {
     pub const PLAYHEAD_POSITION: &str = "oversample_playhead_position";
     /// "Smear" under FFT Size (`SmearShown::key`). Unset means smooth.
     pub const SMEAR: &str = "oversample_smear";
+    /// The Voice tab's settings (`crate::voice::VoiceSettings::to_stored`).
+    /// Unset means Adult speech.
+    pub const VOICE_SETTINGS: &str = "oversample_voice_settings";
     /// "true" while the View bar's 3D switch is on.
     pub const VIEW_3D: &str = "oversample_view_3d";
     /// The 3D menu's Tilt, in degrees.

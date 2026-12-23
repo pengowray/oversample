@@ -30,6 +30,9 @@ pub(super) const WRITERS: &[(&str, fn(AppState))] = &[
     (keys::SMEAR, |s| {
         settings::set_raw(keys::SMEAR, s.spect.smear().get_untracked().key())
     }),
+    (keys::VOICE_SETTINGS, |s| {
+        crate::voice::save_settings(s.voice.settings().get_untracked())
+    }),
     (keys::VIEW_3D, |s| {
         settings::set_bool(keys::VIEW_3D, s.spect.view_3d().get_untracked())
     }),

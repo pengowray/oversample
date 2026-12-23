@@ -1,0 +1,643 @@
+//! Which drawing in `js/device-models.js` goes with a metadata text such as
+//! "Pettersson D1000X" or "Sennheiser MKH416".
+//!
+//! Every device in [`crate::devices`] has a drawing. This file adds a few
+//! devices that are only drawn, with no facts for Data analysis, and drawings
+//! of a kind of device (a phone, a shotgun microphone) for the many models
+//! that have none of their own.
+//!
+//! Misspellings of a device in [`crate::devices`] go in its aliases there.
+
+use crate::devices::{self, reduce};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drawing {
+    /// The drawing's key in `js/device-models.js`.
+    pub id: &'static str,
+    /// Maker and model, or the kind of device: "shotgun microphone".
+    pub name: &'static str,
+    /// The drawing shows a kind of device, not the model the text names.
+    pub typical: bool,
+    /// Size in millimetres: width, height, depth.
+    pub size_mm: Option<[f32; 3]>,
+    /// The size is the case's alone, and the drawing also has a microphone,
+    /// plug or cable that sticks out of it.
+    pub size_is_case: bool,
+}
+
+/// Devices with [`Drawing::size_is_case`].
+const SIZE_IS_CASE: &[&str] = &[
+    "anabat-swift",
+    "avisoft-usg-116h",
+    "batlogger-m",
+    "emt2",
+    "emt2-pro",
+    "pettersson-d1000x",
+    "pettersson-d500x",
+    "pettersson-u384",
+    "zoom-h5",
+];
+
+struct DrawnOnly {
+    drawing: Drawing,
+    /// As in [`devices::KnownDevice`]. The first is the full name: a text that
+    /// has it needs no caption.
+    aliases: &'static [&'static str],
+    /// Names that count only when they are the whole text, because other
+    /// texts have them inside a longer name.
+    whole: &'static [&'static str],
+}
+
+impl DrawnOnly {
+    /// Width, height and depth in millimetres. Leave it out when no source
+    /// gives a size.
+    const fn size(mut self, w: f32, h: f32, d: f32) -> Self {
+        self.drawing.size_mm = Some([w, h, d]);
+        self
+    }
+    /// As [`Self::size`], for [`Drawing::size_is_case`].
+    const fn case_size(mut self, w: f32, h: f32, d: f32) -> Self {
+        self.drawing.size_is_case = true;
+        self.size(w, h, d)
+    }
+    const fn whole(mut self, names: &'static [&'static str]) -> Self {
+        self.whole = names;
+        self
+    }
+}
+
+const fn model(
+    id: &'static str,
+    name: &'static str,
+    aliases: &'static [&'static str],
+) -> DrawnOnly {
+    let drawing = Drawing {
+        id,
+        name,
+        typical: false,
+        size_mm: None,
+        size_is_case: false,
+    };
+    DrawnOnly {
+        drawing,
+        aliases,
+        whole: &[],
+    }
+}
+
+const fn kind(id: &'static str, name: &'static str, aliases: &'static [&'static str]) -> DrawnOnly {
+    let mut kind = model(id, name, aliases);
+    kind.drawing.typical = true;
+    kind
+}
+
+/// Models, by maker. Two that look the same share a drawing.
+const MODELS: &[DrawnOnly] = &[
+    // Dodotronic
+    model(
+        "ultramic-384k-evo",
+        "Dodotronic Ultramic 384K EVO",
+        &["ultramic384kevo", "ultramic384evo", "ultramicevo"],
+    ),
+    model(
+        "ultramic-384k-evo",
+        "Dodotronic Ultramic 192K EVO",
+        &["ultramic192kevo", "ultramic192evo"],
+    ),
+    // The 200K, 250K and first 384K are tubes like the 384K BLE.
+    model("ultramic-384k", "Dodotronic Ultramic", &["ultramic"]),
+    // Magenta
+    model("magenta-bat5", "Magenta Bat 5", &["magentabat5", "bat5"]),
+    // Marantz
+    // https://cdn.inmusicbrands.com/Marantz/cdn/1252/documents/PMD661mkII_datasheet.pdf
+    model("marantz-pmd661", "Marantz PMD661", &["pmd661"]).size(93.0, 165.0, 36.0),
+    // Olympus
+    // https://www.bhphotovideo.com/c/product/642526-REG/Olympus_142570_LS_11_Compact_Stereo_Field.html
+    model("olympus-ls11", "Olympus LS-11", &["olympusls11"]).size(48.0, 131.5, 22.4),
+    // https://www.manualsdir.com/manuals/483024/olympus-ls-14-ls-12.html?page=95
+    model("olympus-ls14", "Olympus LS-14", &["olympusls14"]).size(52.5, 138.7, 23.5),
+    // The LS-14 without its third microphone; the two share a manual.
+    model("olympus-ls14", "Olympus LS-12", &["olympusls12"]).size(52.5, 138.7, 23.5),
+    // The maker's manual, hosted by scan.co.uk.
+    model("olympus-lsp4", "Olympus LS-P4", &["olympuslsp4", "lsp4"]).size(39.6, 108.9, 14.4),
+    // https://explore.omsystem.com/us/en/ls-p5-black
+    model("olympus-lsp5", "Olympus LS-P5", &["olympuslsp5", "lsp5"]).size(39.6, 112.2, 16.1),
+    // Olympus became OM System in 2021 and kept making the LS-P5.
+    model("olympus-lsp5", "OM System LS-P5", &["omsystemlsp5"]).size(39.6, 112.2, 16.1),
+    // Pettersson
+    // https://batsound.com/inc/files/pdf/D980UsersManual.pdf
+    model(
+        "pettersson-d980",
+        "Pettersson D980",
+        &["petterssond980", "d980"],
+    )
+    .case_size(100.0, 170.0, 65.0),
+    // https://batmanagement.com/products/pettersson-m500-microphone
+    model(
+        "pettersson-m500-384",
+        "Pettersson M500",
+        &["petterssonm500", "pettersonm500"],
+    )
+    .whole(&["m500"])
+    .size(43.0, 114.0, 13.0),
+    model(
+        "pettersson-u384",
+        "Pettersson u256",
+        &["u256", "pettersson256"],
+    ),
+    // Sony
+    // https://www.sony.jp/ic-recorder/products/archive/PCM-D50/spec.html
+    model("sony-pcm-d50", "Sony PCM-D50", &["pcmd50"]).size(72.0, 154.5, 32.7),
+    // https://www.sony-asia.com/electronics/support/digital-voice-recorders-pcm-series/pcm-m10/specifications
+    model(
+        "sony-pcm-m10",
+        "Sony PCM-M10",
+        &["sonypcmm10", "pcmm10", "sonym10"],
+    )
+    .size(62.0, 114.0, 21.8),
+    // TASCAM
+    // https://www.radiomuseum.org/r/teac_portable_digital_recorder_dr_07mkii_mark_2.html
+    model(
+        "tascam-dr07mk2",
+        "TASCAM DR-07mkII",
+        &["dr07mkii", "dr07mk2"],
+    )
+    .size(68.0, 158.0, 26.0),
+    // https://www.fullcompass.com/common/files/39195-DR07XDatasheet.pdf
+    model("tascam-dr07x", "TASCAM DR-07X", &["tascamdr07x", "dr07x"]).size(68.0, 158.0, 26.0),
+    // The DR-40X, which has the same case: https://www.fullcompass.com/common/files/39208-DR40XDatasheet.pdf
+    model("tascam-dr40", "TASCAM DR-40", &["tascamdr40", "dr40"]).size(70.0, 155.0, 35.0),
+    // https://tascam.jp/int/product/fr-av2
+    model("tascam-fr-av2", "TASCAM FR-AV2", &["frav2"]).size(99.0, 80.4, 40.3),
+    // Teensy
+    model(
+        "teensy-active-recorder",
+        "Teensy Active Recorder",
+        &["teensyactiverecorder", "activerecorder", "teensyrecorder"],
+    ),
+    // Titley
+    // https://www.titley-scientific.com/product/anabat-scout
+    model("anabat-scout", "Titley Anabat Scout", &["anabatscout"]).size(74.0, 150.0, 38.0),
+    // https://www.nhbs.com/titley-ranger
+    model(
+        "titley-ranger",
+        "Titley Ranger",
+        &["titleyranger", "anabatranger"],
+    )
+    .case_size(123.0, 194.0, 50.0),
+    // Wildlife Acoustics
+    model(
+        "smm-u2",
+        "Wildlife Acoustics SMM-U2",
+        &["smmu2", "u2ultrasonic"],
+    )
+    .whole(&["u2"]),
+    model(
+        "sm2bat",
+        "Song Meter SM2BAT",
+        &["sm2bat", "songmetersm2bat", "songmeterbatdetector2"],
+    ),
+    model(
+        "sm2bat",
+        "Song Meter SM2",
+        &[
+            "sm2",
+            "songmetersm2",
+            "songmeter2",
+            "sm2wildlife",
+            "wildlifeacousticssm2",
+        ],
+    ),
+    // The acoustic Minis have the case of the Mini Bats.
+    model(
+        "sm-mini-bat",
+        "Song Meter Mini",
+        &["songmetermini", "smmini"],
+    ),
+    model("sm-mini-bat-2", "Song Meter Mini 2", &["smmini2"]),
+    // https://www.global.bioweb.co/products/song-meter-sm3bat (12.75 x 7.875 x 2.56 inches)
+    model(
+        "sm3bat",
+        "Song Meter SM3BAT",
+        &["sm3bat", "songmetersm3bat", "wildlifeacousticssm3bat"],
+    )
+    .case_size(200.0, 324.0, 65.0),
+    // The same case as the SM3BAT.
+    model(
+        "sm3bat",
+        "Song Meter SM3",
+        &["sm3", "songmetersm3", "songmeter3", "wildlifeacousticssm3"],
+    )
+    .case_size(200.0, 324.0, 65.0),
+    // The same case as the SM4BAT FS, 186 mm wide with its microphones:
+    // https://wildlabs.net/inventory/products/song-meter-sm4
+    model(
+        "sm4",
+        "Song Meter SM4",
+        &["sm4", "songmetersm4", "songmeter4", "wildlifeacousticssm4"],
+    )
+    .case_size(152.0, 218.0, 78.0),
+    // Zoom
+    // https://zoomcorp.com/media/documents/E_H1n_Specifications.pdf
+    model("zoom-h1n", "Zoom H1n", &["zoomh1n", "h1n"]).size(50.0, 137.5, 32.0),
+    // https://www.adorama.com/ZOZH1E.html
+    model(
+        "zoom-h1essential",
+        "Zoom H1essential",
+        &["h1essential", "zoomh1essential"],
+    )
+    .size(53.9, 136.6, 29.0),
+    model("zoom-h1xlr", "Zoom H1 XLR", &["h1xlr", "zoomh1xlr"]),
+    // https://www.manualslib.com/manual/663544/Zoom-H1.html
+    model("zoom-h1", "Zoom H1", &["h1", "zoomh1"]).size(44.0, 136.0, 31.0),
+    // https://device.report/zoom/h2n
+    model("zoom-h2n", "Zoom H2n", &["h2n", "zoomh2n"]).size(67.6, 113.8, 42.7),
+    // Without its microphone head:
+    // https://zoomcorp.com/documents/3190/E_H6_Specifications.pdf
+    model("zoom-h6", "Zoom H6", &["h6", "zoomh6"]).case_size(77.8, 152.8, 47.8),
+    // https://www.cined.com/zoom-f6-field-recorder-now-available/
+    model("zoom-f6", "Zoom F6", &["f6", "zoomf6"]).size(100.0, 62.9, 119.8),
+];
+
+/// Kinds, most telling first: a Telinga dish often holds another maker's
+/// microphone, and a phone is often named beside the microphone plugged into
+/// it or the program its recordings were edited with.
+const KINDS: &[DrawnOnly] = &[
+    kind(
+        "parabolic-mic",
+        "parabolic microphone",
+        &["telinga", "parabol", "wildtronics"],
+    ),
+    kind(
+        "shotgun-mic",
+        "shotgun microphone",
+        &[
+            "shotgun",
+            "sennheiserme66",
+            "sennheiserme67",
+            "sennheiserem66",
+            "sennheiser66",
+            "sennheiser67",
+            "k6me66",
+            "k6me67",
+            "mkh416",
+            "mkh60",
+            "mkh70",
+            "mkh8060",
+            "mkh8070",
+            "mke416",
+            "mke60",
+            "ntg1",
+            "ntg2",
+            "ntg3",
+            "ntg4",
+            "ntg5",
+            "videomic",
+            "bybm6060",
+        ],
+    ),
+    // A Batlogger whose model isn't given.
+    kind("batlogger-m", "Elekon Batlogger", &[]).whole(&["batlogger", "elekonbatlogger"]),
+    kind(
+        "raspberry-pi",
+        "Raspberry Pi recorder",
+        &["raspberry", "wurb", "batpi", "cloudedbats", "birdnetpi"],
+    ),
+    kind(
+        "laptop",
+        "laptop",
+        &["laptop", "notebook", "macbook", "thinkpad"],
+    ),
+    kind(
+        "tablet",
+        "tablet",
+        &["tablet", "ipad", "galaxytab", "samsungtab"],
+    ),
+    kind(
+        "phone",
+        "smartphone",
+        &[
+            "smartphone",
+            "mobilephone",
+            "cellphone",
+            "mobiltelefon",
+            "iphone",
+            "androidphone",
+            "samsung",
+            "galaxy",
+            "motorola",
+            "motog",
+            "pixel",
+            "xiaomi",
+            "xaomi",
+            "redmi",
+            "oneplus",
+            "huawei",
+            "unihertz",
+            "gigaset",
+            "zenfone",
+            "fairphone",
+            "nokia",
+            "cats75",
+        ],
+    )
+    .whole(&["phone", "handy"]),
+    kind(
+        "camera",
+        "camera",
+        &["nikon", "canoneos", "canonpowershot", "lumix", "dslr"],
+    ),
+    kind(
+        "voice-recorder",
+        "voice recorder",
+        &[
+            "olympusvn",
+            "olympusdm",
+            "olympusws",
+            "sonyicd",
+            "sonypx",
+            "icdpx",
+            "panasonicrr",
+            "voicerecorder",
+            "dictaphone",
+            "diktiergerät",
+        ],
+    ),
+    kind(
+        "cassette-recorder",
+        "cassette recorder",
+        &["sonytcm", "tcm5000", "cassette", "kassette"],
+    ),
+    kind(
+        "tape-recorder",
+        "reel-to-reel tape recorder",
+        &["racal", "reeltoreel", "uher", "nagraiii", "nagraiv"],
+    ),
+    kind(
+        "condenser-mic",
+        "condenser microphone",
+        &[
+            "mkh20", "mkh30", "mkh40", "mkh8020", "mkh8040", "mk012", "km184", "cmc6", "nt5",
+            "rodent5", "rødent5",
+        ],
+    ),
+    // Small capsules on a cable, sold with clips or built at home.
+    kind(
+        "miniature-mic",
+        "miniature microphone",
+        &["em272", "em258", "aom5024", "clippy", "lavalier", "lomusi"],
+    ),
+    kind("laptop", "laptop", &["computer", "audacity"]),
+];
+
+/// Texts with one of these are not about a phone, though the maker's name
+/// also matches phones.
+const NOT_A_PHONE: &[&str] = &["tab", "ipad", "watch", "buds"];
+
+/// The drawing for a file's device or microphone text, and whether the text
+/// gives the device's full name (so a caption need not repeat it). The drawing
+/// of the model comes before one of its kind: "Samsung with Echo Meter Touch 2"
+/// is an Echo Meter Touch 2.
+pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
+    let text = reduce(text);
+    // The longest alias in the text, among the known devices and the ones
+    // that are only drawn. One as short as "SM3" has to be the whole text.
+    let longest = |aliases: &[&'static str], whole: &[&'static str]| {
+        let inside = aliases
+            .iter()
+            .filter(|a| text == **a || (a.len() > 3 && text.contains(**a)));
+        let is = whole.iter().filter(|w| text == **w);
+        inside.chain(is).map(|a| a.len()).max()
+    };
+    let drawn_only = MODELS
+        .iter()
+        .filter_map(|m| Some((longest(m.aliases, m.whole)?, m.drawing, m.aliases[0])))
+        .max_by_key(|(len, ..)| *len);
+    let known = devices::identify(&text).map(|d| {
+        let drawing = Drawing {
+            id: d.id,
+            name: d.name,
+            typical: false,
+            size_mm: d.size_mm,
+            size_is_case: SIZE_IS_CASE.contains(&d.id),
+        };
+        (longest(d.aliases, &[]).unwrap_or(0), drawing, d.aliases[0])
+    });
+    if let Some((_, drawing, full_name)) = drawn_only
+        .into_iter()
+        .chain(known)
+        .max_by_key(|(len, ..)| *len)
+    {
+        // The SM4BAT FS and ZC look the same, so "SM4BAT" is name enough.
+        let full = text.contains(full_name) || drawing.id == "sm4bat-fs";
+        return Some((drawing, full));
+    }
+    KINDS
+        .iter()
+        .filter(|k| longest(k.aliases, k.whole).is_some())
+        .find(|k| k.drawing.id != "phone" || !NOT_A_PHONE.iter().any(|w| text.contains(w)))
+        .map(|k| (k.drawing, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(text: &str) -> Option<&'static str> {
+        drawing_for(text).map(|(d, _)| d.id)
+    }
+
+    /// Every device this file or the device table can name has a drawing, and
+    /// every drawing can be reached.
+    #[test]
+    fn drawings_and_devices_match() {
+        let js = include_str!("../../js/device-models.js");
+        let drawn: Vec<&str> = js
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("D[\"")?.split_once("\"] ="))
+            .map(|(id, _)| id)
+            .collect();
+        let named: Vec<&str> = devices::DEVICES
+            .iter()
+            .map(|d| d.id)
+            .chain(MODELS.iter().chain(KINDS).map(|m| m.drawing.id))
+            .collect();
+        for id in &named {
+            assert!(drawn.contains(id), "no drawing of {id}");
+        }
+        for id in SIZE_IS_CASE {
+            assert!(named.contains(id), "no device {id}");
+        }
+        for id in &drawn {
+            assert!(named.contains(id), "nothing shows the drawing {id}");
+        }
+    }
+
+    /// The size in the caption, from here or the device table, is the one the
+    /// device was drawn to, in the same order: width, height, depth.
+    #[test]
+    fn sizes_match_the_drawings() {
+        let js = include_str!("../../js/device-models.js");
+        let drawn_to = |id: &str| -> Option<Vec<f32>> {
+            let line = js.lines().find(|l| l.contains(&format!("D[\"{id}\"] =")))?;
+            let (size, _) = line.split_once("size: [")?.1.split_once(']')?;
+            Some(size.split(", ").map(|v| v.parse().unwrap()).collect())
+        };
+        let table = devices::DEVICES.iter().map(|d| (d.id, d.size_mm));
+        let here = MODELS.iter().map(|m| (m.drawing.id, m.drawing.size_mm));
+        for (id, size) in table.chain(here) {
+            // Nothing is shown for a device whose maker gives no size.
+            let Some(size) = size else { continue };
+            assert_eq!(Some(size.to_vec()), drawn_to(id), "{id}");
+        }
+    }
+
+    /// Device and microphone texts as they are in Xeno-canto recordings.
+    #[test]
+    fn finds_the_drawing_for_real_texts() {
+        let cases = [
+            ("Pettersson D1000X", Some("pettersson-d1000x")),
+            (
+                "DODOTRONIC UltraMic384K_EVO 16bit r0",
+                Some("ultramic-384k-evo"),
+            ),
+            ("Ultramic 384K EVO", Some("ultramic-384k-evo")),
+            ("Dodotronic Ultramic 384K BLE", Some("ultramic-384k")),
+            ("SM Micro2", Some("sm-micro-2")),
+            ("EM3", Some("em3")),
+            ("F3", Some("zoom-f3")),
+            ("Echometer PRO", Some("emt2-pro")),
+            ("Zoom H1n", Some("zoom-h1n")),
+            ("Samsung S9 with Echo Meter Touch 2", Some("emt2")),
+            ("Samsung J4+", Some("phone")),
+            (
+                "Unihertz Jelly_Star_EEA (Unihertz Jelly Star)",
+                Some("phone"),
+            ),
+            ("Mobile phone with a JBL microphone", Some("phone")),
+            ("phone", Some("phone")),
+            ("Samsung Galaxy Tab S7", Some("tablet")),
+            ("ASUS K013 Tablet", Some("tablet")),
+            ("iPad with Echo Meter Touch 2 Pro", Some("emt2-pro")),
+            ("Galaxy Watch", None),
+            ("Sennheiser 67", Some("shotgun-mic")),
+            ("sennheiser MKH8060", Some("shotgun-mic")),
+            ("Sennheiser MKH8020", Some("condenser-mic")),
+            ("Sennheiser EM-66 EM-62", Some("shotgun-mic")),
+            ("Rode NTG-2", Some("shotgun-mic")),
+            ("Boya BY-BM6060L", Some("shotgun-mic")),
+            ("Telinga Pro-X", Some("parabolic-mic")),
+            ("Telinga dish with Sennheiser ME66", Some("parabolic-mic")),
+            ("Omnidirectional microphone", None),
+            ("Pettersson D980", Some("pettersson-d980")),
+            ("Sony PCM-M10", Some("sony-pcm-m10")),
+            ("Olympus LS-12", Some("olympus-ls14")),
+            ("OM System LS-P5", Some("olympus-lsp5")),
+            ("Tascam DR-07X", Some("tascam-dr07x")),
+            ("Tascam DR-07", None),
+            ("Tascam DR07mkII", Some("tascam-dr07mk2")),
+            ("Tascam Portcapture X8", Some("tascam-x8")),
+            ("TASCAM DR-40", Some("tascam-dr40")),
+            ("TASCAM DR-40X", Some("tascam-dr40")),
+            ("SM3BAT", Some("sm3bat")),
+            ("SM Mini", Some("sm-mini-bat")),
+            ("SM Mini 2", Some("sm-mini-bat-2")),
+            ("Song Meter Mini 2 Bat", Some("sm-mini-bat-2")),
+            ("SM3", Some("sm3bat")),
+            ("Song Meter SM3", Some("sm3bat")),
+            ("Samsung SM-G973F", Some("phone")),
+            ("built-in", None),
+            ("Nikon D7000", Some("camera")),
+            ("U2", Some("smm-u2")),
+            ("SMM-U2 ultrasonic microphone", Some("smm-u2")),
+            ("Pettersson u256", Some("pettersson-u384")),
+            // Typed into a list that counted up from u384.
+            ("Pettersson u391", Some("pettersson-u384")),
+            (
+                "Pettersson M500 + Windows computer",
+                Some("pettersson-m500-384"),
+            ),
+            ("Pettersson M500-384", Some("pettersson-m500-384")),
+            ("DX500", Some("pettersson-d500x")),
+            ("Dodotronic Ultramic 250K", Some("ultramic-384k")),
+            ("Dodotronic Ultramic192K EVO", Some("ultramic-384k-evo")),
+            ("SMMicra", Some("sm-micro-2")),
+            ("EMT Pro", Some("emt2-pro")),
+            ("SM4", Some("sm4")),
+            ("Song Meter SM4", Some("sm4")),
+            ("Song Meter SM4BAT FS", Some("sm4bat-fs")),
+            ("SM2 Wildlife", Some("sm2bat")),
+            ("Wildlife Acoustics SM2", Some("sm2bat")),
+            ("Song Meter Bat Detector 2 +", Some("sm2bat")),
+            ("Anabat Scout", Some("anabat-scout")),
+            ("Titley Ranger", Some("titley-ranger")),
+            ("Tensy ActiveRecorder", Some("teensy-active-recorder")),
+            ("Teensy Passive Recorder", None),
+            ("WURB autobox", Some("raspberry-pi")),
+            ("Batlogger", Some("batlogger-m")),
+            ("Batlogger A+", None),
+            ("Zoom H1", Some("zoom-h1")),
+            ("Zoom H1 Essential", Some("zoom-h1essential")),
+            ("Zoom H1 XLR", Some("zoom-h1xlr")),
+            ("Zoom H2n", Some("zoom-h2n")),
+            ("ZoomH2", None),
+            ("Zoom F6 …", Some("zoom-f6")),
+            ("LS-P4", Some("olympus-lsp4")),
+            ("Marantz PMD661 MKIII", Some("marantz-pmd661")),
+            ("Marantz PMD-660", None),
+            ("Gigaset GX4", Some("phone")),
+            ("Handy", Some("phone")),
+            ("Handy Recorder", None),
+            ("iPhone voice recorder app", Some("phone")),
+            ("Lenovo tablet", Some("tablet")),
+            ("Samsung laptop", Some("laptop")),
+            ("Laptop/Audacity", Some("laptop")),
+            ("Samsung A52, edited in Audacity", Some("phone")),
+            ("Olympus VN-8600PC", Some("voice-recorder")),
+            ("Sony TCM-5.000 EV K7", Some("cassette-recorder")),
+            ("Racal (tape)", Some("tape-recorder")),
+            ("Micbooster stereo Clippy EM272", Some("miniature-mic")),
+            ("", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(id(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn knows_when_the_text_gives_the_full_name() {
+        let full = |t: &str| drawing_for(t).map(|(_, full)| full);
+        assert_eq!(full("Wildlife Acoustics SM4BAT-FS"), Some(true));
+        assert_eq!(full("SM4BAT"), Some(true));
+        assert_eq!(full("Petterson D1000"), Some(false));
+        assert_eq!(full("Samsung J4+"), Some(false));
+        assert_eq!(full("Tascam DR-40X"), Some(true));
+        assert_eq!(full("OM System LS-P5"), Some(true));
+        assert_eq!(full("SM4"), Some(true));
+        assert_eq!(full("Zoom H1 XLR"), Some(true));
+        assert_eq!(full("U2"), Some(false));
+        assert_eq!(full("Active recorder"), Some(false));
+        let name = |t: &str| drawing_for(t).map(|(d, _)| d.name);
+        assert_eq!(name("Song Meter SM3BAT"), Some("Song Meter SM3BAT"));
+        assert_eq!(name("Song Meter SM3"), Some("Song Meter SM3"));
+        assert_eq!(name("Song Meter SM4BAT"), Some("Song Meter SM4BAT FS"));
+        assert_eq!(name("SM2BAT+"), Some("Song Meter SM2BAT"));
+        assert_eq!(name("Pettersson M500-384"), Some("Pettersson M500-384"));
+        assert_eq!(name("Pettersson M500"), Some("Pettersson M500"));
+        assert_eq!(name("U2"), Some("Wildlife Acoustics SMM-U2"));
+    }
+
+    #[test]
+    fn aliases_are_reduced() {
+        for m in MODELS.iter().chain(KINDS) {
+            for a in m.aliases.iter().chain(m.whole) {
+                assert_eq!(
+                    reduce(a),
+                    *a,
+                    "{}: alias {a:?} is not reduced",
+                    m.drawing.id
+                );
+            }
+        }
+    }
+}

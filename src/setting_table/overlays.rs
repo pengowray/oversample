@@ -8,9 +8,21 @@ use crate::classifier::strips::StripSpecies;
 use crate::classifier::Method;
 use crate::settings::keys;
 use crate::state::store_fields::*;
-use crate::state::DetectionMethod;
-use crate::voice::VoiceCeiling;
+use crate::state::{AppState, DetectionMethod};
+use crate::voice::VoiceSettings;
 use leptos::prelude::*;
+
+/// One of the Voice tab's settings (`voice.settings`).
+macro_rules! voice_part {
+    ($part:ident, $sample:expr) => {
+        Typed {
+            get: |s: AppState| s.voice.settings().get_untracked().$part,
+            set: |s: AppState, v| s.voice.settings().update(|x| x.$part = v),
+            default: || VoiceSettings::default().$part,
+            sample: || $sample,
+        }
+    };
+}
 
 pub(super) fn entries() -> Vec<Entry> {
     vec![
@@ -170,11 +182,28 @@ pub(super) fn entries() -> Vec<Entry> {
         ),
         Entry::new(
             "overlays.voice.formants_up_to",
-            "Formants up to",
+            "Voice: Formants up to",
             Stage::Overlays,
-            plain!(voice.ceiling, VoiceCeiling::Hz5500, VoiceCeiling::Hz8000),
+            voice_part!(formants_up_to_hz, Some(8000.0)),
         )
+        .stored(keys::VOICE_SETTINGS)
         .unit(Unit::RecordingHz),
+        Entry::new(
+            "overlays.voice.pitch_hz",
+            "Voice: Look for pitch",
+            Stage::Overlays,
+            voice_part!(pitch_hz, (500.0, 4000.0)),
+        )
+        .stored(keys::VOICE_SETTINGS)
+        .unit(Unit::RecordingHz),
+        Entry::new(
+            "overlays.voice.min_pause_s",
+            "Voice: Shortest pause",
+            Stage::Overlays,
+            voice_part!(min_pause_s, 0.05),
+        )
+        .stored(keys::VOICE_SETTINGS)
+        .unit(Unit::RecordingSecs),
         Entry::new(
             "overlays.notch_bands",
             "Notch filter bands",

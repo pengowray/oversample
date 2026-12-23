@@ -9,9 +9,14 @@
   function picture(x, cols, rows) {
     const S = new Float32Array(cols * rows), re = new Float64Array(n), im = new Float64Array(n);
     let max = -200;
-    for (let c = 0; c < cols; c++) {
-      const from = Math.round(c * (x.length - 1) / (cols - 1)) - n / 2;
-      for (let i = 0; i < n; i++) { const j = rev[i], p = from + i; re[j] = p >= 0 && p < x.length ? x[p] * win[i] : 0; im[j] = 0; }
+    const H = n / 2, level = [new Float64Array(H), new Float64Array(H)];
+    // Two columns in one transform: the first as real, the second as imaginary part.
+    for (let c = 0; c < cols; c += 2) {
+      for (let i = 0; i < n; i++) {
+        const j = rev[i], p = Math.round(c * (x.length - 1) / (cols - 1)) - H + i, q = Math.round((c + 1) * (x.length - 1) / (cols - 1)) - H + i;
+        re[j] = p >= 0 && p < x.length ? x[p] * win[i] : 0;
+        im[j] = q >= 0 && q < x.length ? x[q] * win[i] : 0;
+      }
       for (let len = 2; len <= n; len *= 2) {
         const h = len / 2, st = n / len;
         for (let i = 0; i < n; i += len) for (let k = 0; k < h; k++) {
@@ -19,24 +24,31 @@
           re[q] = re[p] - a; im[q] = im[p] - b; re[p] += a; im[p] += b;
         }
       }
-      for (let r = 0; r < rows; r++) {
+      for (let k = 0; k < H; k++) {
+        const j = (n - k) % n, a = re[k] + re[j], b = im[k] - im[j], d = im[k] + im[j], e = re[j] - re[k];
+        level[0][k] = (a * a + b * b) / 4;
+        level[1][k] = (d * d + e * e) / 4;
+      }
+      for (let v = 0; v < 2 && c + v < cols; v++) for (let r = 0; r < rows; r++) {
         const lo = Math.floor((rows - 1 - r) * 480 / rows), hi = Math.max(lo + 1, Math.floor((rows - r) * 480 / rows));
         let m = 0;
-        for (let k = lo; k < hi; k++) m = Math.max(m, re[k] * re[k] + im[k] * im[k]);
-        S[r * cols + c] = 10 * Math.log10(m + 1e-9);
-        if (S[r * cols + c] > max) max = S[r * cols + c];
+        for (let k = lo; k < hi; k++) m = Math.max(m, level[v][k]);
+        const db = S[r * cols + c + v] = 10 * Math.log10(m + 1e-9);
+        if (db > max) max = db;
       }
     }
     return Uint8Array.from(S, v => Math.min(255, Math.max(0, Math.round((v - max + 60) / 60 * 255))));
   }
   let synth;
-  const render = ({ z, cols, rows }) => {
+  // Answers twice: with the samples, then with the picture of them.
+  const render = ({ id, z, cols, rows }, answer) => {
     synth ??= Synth(Synth.unpack(NOISE));
-    const wave = synth.play(z);
-    return { wave, picture: picture(wave, cols, rows), cols, rows };
+    const tail = new Float32Array(Synth.WIN), wave = synth.play(z, tail);
+    answer({ id, wave, tail });
+    answer({ id, picture: picture(wave, cols, rows), cols, rows });
   };
   if (typeof document === 'undefined' && typeof importScripts === 'function') {
     importScripts('synth.js', 'noise.js');
-    onmessage = e => { const r = render(e.data); postMessage({ id: e.data.id, ...r }, [r.wave.buffer, r.picture.buffer]); };
+    onmessage = e => render(e.data, a => postMessage(a));
   } else root.render = render;
 })(globalThis);

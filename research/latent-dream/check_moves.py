@@ -27,23 +27,24 @@ const { chromium } = require(process.argv[2] + '/node_modules/playwright');
     const X = explorer, $ = id => document.getElementById(id), out = [];
     let seed = 5; const r = () => (seed = (seed * 48271) % 2147483647) / 2147483647, any = n => Math.floor(r() * n);
     const move = (e, v) => { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
-    const begin = i => { $('start').value = i; $('start').dispatchEvent(new Event('change')); };
-    const keep = (what, from) => { const s = X.state, known = s.known.map(k => ({ x: k.x, r: k.p.map((v, i) => v - k.g[i]) })); out.push({ what, z: Array.from(s.z), at: Array.from(s.at), from, ...X.look(s.z), known }); };
+    const begin = X.startFrom, some = () => any(X.ALL);
+    const six = v => Array.from(v).slice(0, 6);
+    const keep = (what, from) => { const s = X.state, known = s.known.map(k => ({ x: k.x, r: k.p.slice(0, 6).map((v, i) => v - k.g[i]) })), l = X.look(s.z); out.push({ what, z: Array.from(s.z), at: six(s.at), from, x: l.x, g: six(l.g), known }); };
     const knobs = [...document.querySelectorAll('[data-knob]')], axes = [...document.querySelectorAll('[data-axis]')];
     for (let n = 0; n < 240; n++) {
-      begin(any(X.SONGS.length));
+      begin(some());
       const bank = n % 2; if (bank) { const a = axes[any(6)]; move(a, +a.min + r() * (a.max - a.min)); }
-      const from = Array.from(X.state.at), where = bank ? 'bank song' : 'start song';
+      const from = six(X.state.at), where = bank ? 'bank song' : 'start song';
       for (let k = 1; k <= 4; k++) {
         const e = knobs[any(knobs.length)], old = +e.value;
         let v = old; while (v === old) v = e.step === '1' ? +e.min + any(e.max - e.min + 1) : Math.min(1, Math.max(0, old + (r() < .5 ? -1 : 1) * (.05 + .45 * r())));
         move(e, v); if (k !== 3) keep(`${where}, ${k} slider${k > 1 ? 's' : ''} moved`, from);
       }
-      begin(any(X.SONGS.length)); const first = Array.from(X.state.at);
-      $('with').value = any(X.SONGS.length); $('with').dispatchEvent(new Event('change')); move($('blend'), 5 + any(90)); keep('blend', first);
+      begin(some()); const first = six(X.state.at);
+      X.blendWith(some()); move($('blend'), 5 + any(90)); keep('blend', first);
       for (const far of ['0.3', '0.7', '1.5']) {
-        begin(any(X.SONGS.length)); $('far').value = far; $('far').dispatchEvent(new Event('change'));
-        const f = Array.from(X.state.at); document.querySelector('[data-tile="1"]').click(); keep('variation, ' + $('far').selectedOptions[0].text.toLowerCase(), f);
+        begin(some()); $('far').value = far; $('far').dispatchEvent(new Event('change'));
+        const f = six(X.state.at); document.querySelector('[data-tile="1"]').click(); keep('variation, ' + $('far').selectedOptions[0].text.toLowerCase(), f);
       }
     }
     return out;

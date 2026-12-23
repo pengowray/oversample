@@ -390,7 +390,7 @@ body.sidebar-resizing {
 }
 
 /* Recorder metadata rows that repeat the GUANO block's values, folded into one
-   closed row so each value is on screen once (metadata_panel.rs recorder_section).
+   closed row so each value is on screen once (metadata_panel/recorder.rs).
    Link colour, as the map links use, so the row reads as something that opens
    rather than a caption. */
 .metadata-same > summary {
@@ -999,6 +999,111 @@ details.da-row > summary:focus-visible {
     width: 100%;
     min-height: 24px;
 }
+/* The button of the "Voice of" menu, with the look of the native menus. */
+.voice-of-btn {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: inherit;
+    text-align: left;
+}
+.voice-of-name {
+    flex: 1;
+    min-width: 0;
+}
+.voice-of-caret {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: 0 3px 3px 0;
+    border-right: 1.5px solid #ccc;
+    border-bottom: 1.5px solid #ccc;
+    transform: rotate(45deg);
+}
+/* Over the sidebar, which on phones lies over the page. */
+.layer-panel.voice-of-menu {
+    z-index: 1100;
+}
+.voice-of-menu [role="group"] + .layer-panel-title {
+    padding-top: 8px;
+}
+.layer-panel-opt.voice-of-opt {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    color: #ccc;
+}
+.layer-panel-opt.voice-of-opt.sel {
+    color: #6da;
+}
+.voice-of-range {
+    color: #999;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
+/* Name, fields, unit. The fields and the units are in line from row to row. */
+.voice-setting-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    font-size: 12px;
+    color: #aaa;
+}
+.voice-setting-row > :first-child {
+    flex: 1;
+    white-space: nowrap;
+}
+.voice-setting-row .typed-number {
+    flex: none;
+    width: 52px;
+}
+/* The two pitch fields fit beside the label only in a wide sidebar. */
+.voice-pitch-row {
+    flex-wrap: wrap;
+    row-gap: 3px;
+    margin-top: 7px;
+}
+.voice-pitch-fields {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    margin-left: auto;
+}
+.voice-setting-row.off .factor-input:not(:focus) {
+    color: #999;
+}
+.voice-setting-row .factor-input {
+    font-size: 12px;
+    padding: 0 5px;
+}
+.voice-setting-to {
+    color: #999;
+}
+.voice-setting-unit {
+    width: 22px;
+    color: #999;
+}
+@media (pointer: coarse), (max-width: 640px) {
+    .voice-setting .voice-of-btn {
+        min-height: 40px;
+        font-size: 14px;
+    }
+    .layer-panel-opt.voice-of-opt {
+        padding: 10px;
+    }
+    .voice-setting-row {
+        min-height: 44px;
+    }
+    .voice-setting-row .typed-number {
+        width: 66px;
+    }
+    .voice-setting-row .factor-input {
+        font-size: 14px;
+    }
+}
 .voice-hint {
     font-size: 11px;
     color: #999;
@@ -1038,6 +1143,10 @@ details.da-row > summary:focus-visible {
 }
 .voice-table.voice-formants th[scope="row"] {
     width: auto;
+}
+/* No heading, so the space alone parts it from the pitch rows. */
+.voice-table.voice-sound {
+    margin-top: 8px;
 }
 /* The same space above its heading as above "Formant". */
 .voice-table.voice-syllables {
@@ -2587,7 +2696,7 @@ details.da-row > summary:focus-visible {
     border: 0;
     border-top: 1px solid #333;
 }
-/* File Identity hash rows (metadata_panel.rs hash_row).
+/* File Identity hash rows (metadata_panel/identity.rs hash_row).
    A hash is on one line: its first and last characters with "…" between.
    The middle characters are in .hash-mid at font size 0, so they take no
    room but are still selected and copied with the rest; the "…" is generated
@@ -2758,7 +2867,54 @@ a.open-link-btn {
 .metadata-json-sep { color: #666; }
 .metadata-json-val { color: #ddd; word-break: break-word; }
 
-/* Map of the country round a GPS position (gps_block in metadata_panel.rs,
+/* Drawing of the recorder or microphone that the row above names
+   (device_drawing.rs, js/device-view.js). It sits against the row above, at
+   the row's left edge like the row's own text. */
+.device-drawing {
+    margin: 0;
+    padding: 0 16px 8px;
+}
+/* pan-y: an up or down swipe still scrolls the panel on a phone, and a
+   sideways one turns the drawing. */
+.device-drawing canvas {
+    display: block;
+    width: 100%;
+    /* The greatest height; device-view.js lowers it for wide devices. */
+    height: 160px;
+    touch-action: pan-y;
+    cursor: grab;
+    border-radius: 3px;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.device-drawing canvas:active {
+    cursor: grabbing;
+}
+.device-drawing canvas:focus {
+    outline: none;
+}
+.device-drawing canvas:focus-visible {
+    outline: 1px solid rgba(0, 200, 255, 0.6);
+}
+.device-drawing figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0 8px;
+    margin-top: 4px;
+    font-size: 11px;
+    text-align: center;
+}
+.device-drawing-name {
+    color: #ccc;
+}
+.device-drawing-size {
+    color: #888;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Map of the country round a GPS position (gps_block in metadata_panel/position.rs,
    paths from src/recording_place/map.rs). Colours as the Find recordings
    map (js/map-pick.js): land lighter than the sea so coasts read without
    tiles, the marker amber as a chosen point is there. The country the

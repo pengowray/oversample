@@ -3,6 +3,7 @@ pub mod audio;
 pub mod bit_depth_certainty;
 pub mod canvas;
 pub mod data_report;
+pub mod device_drawings;
 pub mod device_hint;
 pub mod devices;
 pub mod dsp;

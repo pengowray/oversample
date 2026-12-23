@@ -18,6 +18,7 @@ use crate::dsp::voice::{
     voice_rhythm, CycleMeter, SpeechMeter, SpeechModel, VoiceCycles, VoiceParams, VoiceRhythm,
     VoiceSummary, VoiceTrack, LEVEL_FLOOR_DB, VITERBI_BLOCK,
 };
+use crate::settings::{get_raw, keys, set_raw};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
@@ -26,81 +27,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
-/// The "Formants up to" choices. Each is the default settings for adult
-/// speech ([`VoiceParams::default`], ceiling 5500 Hz) scaled by
-/// [`VoiceCeiling::factor`]. A vocal tract's formants scale as 1 / its
-/// length, and 5500 Hz suits a tract of about 17 cm.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum VoiceCeiling {
-    Hz2750,
-    Hz5000,
-    #[default]
-    Hz5500,
-    Hz8000,
-    Hz11000,
-    Hz22000,
-}
-
-impl VoiceCeiling {
-    /// Menu order.
-    pub const ALL: [Self; 6] = [
-        Self::Hz2750,
-        Self::Hz5000,
-        Self::Hz5500,
-        Self::Hz8000,
-        Self::Hz11000,
-        Self::Hz22000,
-    ];
-
-    pub fn ceiling_hz(self) -> f32 {
-        match self {
-            Self::Hz2750 => 2750.0,
-            Self::Hz5000 => 5000.0,
-            Self::Hz5500 => 5500.0,
-            Self::Hz8000 => 8000.0,
-            Self::Hz11000 => 11_000.0,
-            Self::Hz22000 => 22_000.0,
-        }
-    }
-
-    /// The factor [`VoiceParams::scaled`] is given.
-    pub fn factor(self) -> f32 {
-        self.ceiling_hz() / VoiceParams::default().formant_ceiling_hz
-    }
-
-    pub fn params(self) -> VoiceParams {
-        VoiceParams::default().scaled(self.factor())
-    }
-
-    /// The option's text: the ceiling and the voice or vocal tract length it
-    /// suits.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hz2750 => "2.75\u{a0}kHz (vocal tract about 35\u{a0}cm)",
-            Self::Hz5000 => "5\u{a0}kHz (deep adult voice)",
-            Self::Hz5500 => "5.5\u{a0}kHz (adult speech)",
-            Self::Hz8000 => "8\u{a0}kHz (child, about 12\u{a0}cm)",
-            Self::Hz11000 => "11\u{a0}kHz (about 9\u{a0}cm)",
-            Self::Hz22000 => "22\u{a0}kHz (about 4\u{a0}cm)",
-        }
-    }
-
-    /// The `<option>` value.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Hz2750 => "2750",
-            Self::Hz5000 => "5000",
-            Self::Hz5500 => "5500",
-            Self::Hz8000 => "8000",
-            Self::Hz11000 => "11000",
-            Self::Hz22000 => "22000",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.key() == key)
-    }
-}
+mod settings;
+pub use settings::{VoicePreset, VoiceSettings, FORMANTS_HZ, PAUSE_S};
 
 /// What part of the file was measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,7 +89,7 @@ pub struct Request {
     /// The rate the file is read at (changed by a time-expansion correction).
     pub rate: u32,
     pub view: ChannelView,
-    pub ceiling: VoiceCeiling,
+    pub settings: VoiceSettings,
     pub kind: StretchKind,
     pub start_s: f64,
     pub end_s: f64,
@@ -216,8 +144,8 @@ const MAX_SECS: f64 = 60.0;
 /// 384 kHz audio reaches it at about 21 s, 500 kHz at 16 s.
 const MAX_SAMPLES: f64 = 8_000_000.0;
 
-/// The most frames measured: 10 s at the default 6.25 ms between frames,
-/// 2.5 s at the 22 kHz choice (1.56 ms) and 20 s at 2.75 kHz (12.5 ms).
+/// The most frames measured: 10 s at the default 6.25 ms between frames, and
+/// 20 s with "Large mammal" (12.5 ms).
 /// Voiced frames cost the most (formants are measured only on them). In
 /// Chrome (release WASM, 2026-12), 24 s of the 256 kHz horseshoe bat demo
 /// (3,832 frames) took 4.8 s, about 1.26 ms a frame, and 24 s of a 48 kHz
@@ -258,6 +186,26 @@ fn current_file(state: AppState) -> Option<(u64, u32, ChannelView)> {
 }
 
 /// Starts the Effect that measures the current stretch. Call once at startup.
+/// The user's choice from an earlier visit, or Adult speech.
+pub fn saved_settings() -> VoiceSettings {
+    get_raw(keys::VOICE_SETTINGS)
+        .and_then(|text| VoiceSettings::from_stored(&text))
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_settings(settings: VoiceSettings) {
+    set_raw(keys::VOICE_SETTINGS, &settings.to_stored());
+}
+
+/// Uses and stores the user's choice. The same settings again start no new
+/// measurement.
+pub fn choose_settings(state: AppState, settings: VoiceSettings) {
+    if settings != state.voice.settings().get_untracked() {
+        state.voice.settings().set(settings);
+        save_settings(settings);
+    }
+}
+
 pub fn install(state: AppState) {
     let file = Memo::new(move |_| current_file(state));
 
@@ -306,7 +254,7 @@ pub fn install(state: AppState) {
             stop(state.voice.progress().get_untracked().is_some());
             return;
         };
-        let ceiling = state.voice.ceiling().get();
+        let settings = state.voice.settings().get();
         let (kind, start_s, end_s) = match selection.get() {
             Some((a, b)) => (StretchKind::Selection, a, b),
             None => {
@@ -342,19 +290,23 @@ pub fn install(state: AppState) {
             file_id,
             rate,
             view,
-            ceiling,
+            settings,
             kind,
             start_s,
             end_s,
         };
-        let done = state
+        // Tracked: a result made without the speech network is measured again
+        // when its weights arrive, or when they can be asked for again.
+        let speech_ready = state.voice.speech_ready().get();
+        let done = state.voice.result().with_untracked(|r| {
+            r.as_ref().is_some_and(|r| {
+                r.request == request
+                    && !(r.no_speech_model && (speech_ready || speech_model_wanted()))
+            })
+        }) || state
             .voice
-            .result()
-            .with_untracked(|r| r.as_ref().is_some_and(|r| r.request == request))
-            || state
-                .voice
-                .not_measured()
-                .with_untracked(|n| n.is_some_and(|n| n.request == request));
+            .not_measured()
+            .with_untracked(|n| n.is_some_and(|n| n.request == request));
         if done {
             stop(state.voice.progress().get_untracked().is_some());
             return;
@@ -372,16 +324,21 @@ pub fn install(state: AppState) {
 /// The speech network's weights, a file of the app (0.5 MB, see
 /// `research/silero-vad/export.py`), fetched at the first measurement.
 const SPEECH_MODEL_ASSET: &str = "silero-vad-6.3-16k.bin";
-/// A measurement waits this long for the weights, in ms. After that it takes
-/// the pauses from the loudness, and a later measurement uses the weights.
+/// A measurement waits for the weights until this long after the fetch began,
+/// in ms. After that it takes the pauses from the loudness, and the stretch is
+/// measured again when the weights arrive.
 const SPEECH_MODEL_WAIT_MS: f64 = 10_000.0;
 /// After a failed fetch, in ms, no other one is started for this long.
 const SPEECH_MODEL_RETRY_MS: f64 = 30_000.0;
+/// A fetch that has not ended after this long, in ms, is taken for lost, and
+/// the next measurement starts another one.
+const SPEECH_MODEL_LOST_MS: f64 = 60_000.0;
 
 #[derive(Clone)]
 enum SpeechModelState {
     NotLoaded,
-    Loading,
+    /// Since this time (`Date.now()`).
+    Loading(f64),
     Loaded(Rc<SpeechModel>),
     /// At this time (`Date.now()`).
     Failed(f64),
@@ -392,39 +349,55 @@ thread_local! {
         const { RefCell::new(SpeechModelState::NotLoaded) };
 }
 
-fn start_loading_speech_model(state: AppState) {
-    let wanted = match SPEECH_MODEL.with_borrow(Clone::clone) {
+/// Whether the next measurement should ask for the weights.
+fn speech_model_wanted() -> bool {
+    let past = |at: f64, ms: f64| js_sys::Date::now() - at > ms;
+    SPEECH_MODEL.with_borrow(|s| match s {
         SpeechModelState::NotLoaded => true,
-        SpeechModelState::Failed(at) => js_sys::Date::now() - at > SPEECH_MODEL_RETRY_MS,
-        SpeechModelState::Loading | SpeechModelState::Loaded(_) => false,
-    };
-    if !wanted {
+        SpeechModelState::Failed(at) => past(*at, SPEECH_MODEL_RETRY_MS),
+        SpeechModelState::Loading(since) => past(*since, SPEECH_MODEL_LOST_MS),
+        SpeechModelState::Loaded(_) => false,
+    })
+}
+
+fn start_loading_speech_model(state: AppState) {
+    if !speech_model_wanted() {
         return;
     }
-    SPEECH_MODEL.set(SpeechModelState::Loading);
+    let since = js_sys::Date::now();
+    SPEECH_MODEL.set(SpeechModelState::Loading(since));
     spawn_local(async move {
         let bytes = crate::components::file_sidebar::fetch_bytes(SPEECH_MODEL_ASSET).await;
         let model = bytes.and_then(|b| {
             SpeechModel::from_bytes(&b).ok_or_else(|| format!("{} bytes, not the model", b.len()))
         });
-        SPEECH_MODEL.set(match model {
-            Ok(model) => SpeechModelState::Loaded(Rc::new(model)),
+        match model {
+            Ok(model) => {
+                SPEECH_MODEL.set(SpeechModelState::Loaded(Rc::new(model)));
+                let _ = state.voice.speech_ready().try_set(true);
+            }
             Err(e) => {
                 state.log_debug("warn", format!("Voice: {SPEECH_MODEL_ASSET}: {e}"));
-                SpeechModelState::Failed(js_sys::Date::now())
+                // A later fetch may have taken over from this one.
+                SPEECH_MODEL.with_borrow_mut(|s| {
+                    if matches!(s, SpeechModelState::Loading(at) if *at == since) {
+                        *s = SpeechModelState::Failed(js_sys::Date::now());
+                    }
+                });
             }
-        });
+        }
     });
 }
 
 /// The speech network. `None` when its weights can't be loaded.
 async fn speech_model(state: AppState) -> Option<Rc<SpeechModel>> {
     start_loading_speech_model(state);
-    let started = js_sys::Date::now();
     loop {
         match SPEECH_MODEL.with_borrow(Clone::clone) {
             SpeechModelState::Loaded(model) => return Some(model),
-            SpeechModelState::Loading if js_sys::Date::now() - started < SPEECH_MODEL_WAIT_MS => {
+            SpeechModelState::Loading(since)
+                if js_sys::Date::now() - since < SPEECH_MODEL_WAIT_MS =>
+            {
                 crate::web_util::sleep_ms(50).await;
             }
             _ => return None,
@@ -468,7 +441,7 @@ async fn measure(
         return;
     };
     let rate = request.rate;
-    let mut params = request.ceiling.params();
+    let mut params = request.settings.params();
     let start_s = request.start_s.clamp(0.0, duration);
     let end_s = request.end_s.clamp(start_s, duration);
     let wanted_s = end_s - start_s;
@@ -562,7 +535,9 @@ async fn measure(
 
     // Jitter and shimmer, in pieces.
     let mut cycles = VoiceCycles::default();
-    if let Some(mut meter) = CycleMeter::new(&track, samples.len(), rate) {
+    let meter = (request.settings.formants_up_to_hz)
+        .and_then(|_| CycleMeter::new(&track, samples.len(), rate));
+    if let Some(mut meter) = meter {
         let mut slice_start = js_sys::Date::now();
         while meter.step(&samples, &track) {
             if js_sys::Date::now() - slice_start < SLICE_MS {
@@ -605,13 +580,13 @@ async fn measure(
     state.log_debug(
         "info",
         format!(
-            "Voice: {} at {} Hz, {} frames, {} kHz option: {:.0} ms \
+            "Voice: {} at {} Hz, {} frames, {}: {:.0} ms \
              (reading {:.0} ms, finding the loudest frame {:.0} ms, measuring {:.0} ms, \
              jitter and shimmer {:.0} ms from {} of {} cycles, speech {:.0} ms, pauses by {:?})",
             secs_text(measured_s),
             rate,
             n_frames,
-            request.ceiling.ceiling_hz() / 1000.0,
+            request.settings.name(),
             now - started,
             read_done - started,
             reference_done - read_done,

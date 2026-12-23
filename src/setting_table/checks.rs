@@ -36,9 +36,14 @@ use std::collections::HashSet;
 
 mod writes;
 
-/// Recording-unit entries whose value has no conversion: the choices are
-/// fixed frequencies.
-pub const NOT_CONVERTIBLE: &[&str] = &["overlays.voice.formants_up_to"];
+/// Recording-unit entries that a correction leaves as they are: they say which
+/// animal's voice to look for, and the correction makes the recording's
+/// frequencies and times that animal's.
+pub const NOT_CONVERTIBLE: &[&str] = &[
+    "overlays.voice.formants_up_to",
+    "overlays.voice.pitch_hz",
+    "overlays.voice.min_pause_s",
+];
 
 /// Recording-unit entries that the time-expansion correction is known to
 /// leave unconverted (inventory 4.6), and one found by this check
@@ -50,6 +55,8 @@ pub const KNOWN_UNCONVERTED: &[&str] = &[
     "hear.het.comb.band_width_hz",
     "hear.het.comb.edge_hz",
     "overlays.voice.formants_up_to",
+    "overlays.voice.pitch_hz",
+    "overlays.voice.min_pause_s",
     "corrections.lowest_bat_hz",
     "view.resonators.bandwidth_hz",
 ];

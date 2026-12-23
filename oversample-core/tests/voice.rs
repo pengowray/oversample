@@ -1078,6 +1078,41 @@ fn voice_pauses_come_from_the_speech_network() {
     assert_eq!(r, voice_rhythm(&track, None));
 }
 
+/// A sound with a pitch before the speech, here a 500 Hz hum that gets louder
+/// and softer three times a second, is not counted as syllables.
+#[test]
+fn voice_sounds_outside_the_speech_are_not_syllables() {
+    let (sr, model) = (16_000u32, speech_model());
+    let measure = |x: &[f32]| {
+        let track = analyze_voice(x, sr, &VoiceParams::default());
+        let by_level = voice_rhythm(&track, None).syllables_s.len();
+        let r = voice_rhythm(&track, Some(&Speech::measure(&model, x, sr)));
+        assert_eq!(r.pauses_by, PausesBy::Speech);
+        (by_level, r)
+    };
+    let speech = babble(sr);
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let before_s = 2.0;
+    let mut x: Vec<f32> = (0..(before_s * f64::from(sr)) as usize)
+        .map(|i| {
+            let t = i as f64 / f64::from(sr);
+            let tones = (1..=4).map(|k| (TAU * 500.0 * k as f64 * t).sin() / f64::from(1 << k));
+            (tones.sum::<f64>() * (0.55 - 0.45 * (TAU * 3.0 * t).cos())) as f32
+        })
+        .collect();
+    let scale = peak(&speech) / peak(&x);
+    x.iter_mut().for_each(|v| *v *= scale);
+    x.extend(&speech);
+
+    let (_, alone) = measure(&speech);
+    let (by_level, both) = measure(&x);
+    assert!(by_level >= alone.syllables_s.len() + 5, "{by_level}");
+    assert_eq!(both.syllables_s.len(), alone.syllables_s.len(), "{both:?}");
+    assert!(both.syllables_s[0] > before_s, "{both:?}");
+    let rate = |r: &VoiceRhythm| r.syllables_per_s().expect("enough syllables");
+    assert!((rate(&both) / rate(&alone) - 1.0).abs() < 0.05, "{both:?}");
+}
+
 /// With the pauses from the speech network, only noise close enough to spoil
 /// the syllables is warned of.
 #[test]
@@ -1098,5 +1133,156 @@ fn voice_noise_warning_starts_later_with_the_speech_network() {
             warned,
             "{by:?} {db}"
         );
+    }
+}
+
+/// Level of harmonic `h` of the Rosenberg source in [`vowel`], in dB, after
+/// the lip radiation.
+fn source_harmonic_db(h: usize) -> f64 {
+    let n = 20_000;
+    let (re, im) = (0..n).fold((0.0, 0.0), |(re, im), i| {
+        let phase = i as f64 / n as f64;
+        let (sin, cos) = (TAU * h as f64 * phase).sin_cos();
+        (re + rosenberg(phase) * cos, im + rosenberg(phase) * sin)
+    });
+    20.0 * (re.hypot(im) * h as f64).log10()
+}
+
+/// The first harmonic over the second is the same in every vowel, because the
+/// source is the same. Without the correction for the formants /i/ at 85 Hz
+/// reads 3 dB lower than /a/, and other pitches up to 19 dB off.
+#[test]
+fn voice_h1_h2_is_the_sources() {
+    let truth = source_harmonic_db(1) - source_harmonic_db(2);
+    let h1_h2 = |name: &str, f0: f64| {
+        let x = vowel(44_100, 0.8, |_| f0, &vowel_formants(name), 0.02);
+        summarize(&analyze_voice(&x, 44_100, &VoiceParams::default())).h1_h2_db
+    };
+    for (name, f0s) in [
+        ("a", &[85.0, 110.0, 135.0, 170.0, 210.0, 250.0][..]),
+        ("i", &[85.0]),
+        ("u", &[85.0, 110.0]),
+    ] {
+        for &f0 in f0s {
+            let got = h1_h2(name, f0).expect("F1 is high enough") as f64;
+            assert!(
+                (got - truth).abs() < 1.5,
+                "{name} {f0}: {got:.1}, not {truth:.1}"
+            );
+        }
+    }
+    // F1 is at or under the second harmonic.
+    assert_eq!(h1_h2("i", 170.0), None);
+    assert_eq!(h1_h2("u", 210.0), None);
+}
+
+/// Pitch that is level, rises by `st` semitones in `rise_s`, is level again,
+/// and falls in twice the time.
+fn up_and_down(base: f64, st: f64, rise_s: f64) -> (f64, impl Fn(f64) -> f64) {
+    let cycle = 0.4 + 3.0 * rise_s;
+    let f0 = move |t: f64| {
+        let x = t % cycle;
+        let up = ((x - 0.2) / rise_s).clamp(0.0, 1.0);
+        let down = ((x - 0.4 - rise_s) / (2.0 * rise_s)).clamp(0.0, 1.0);
+        base * 2f64.powf(st * (up - down) / 12.0)
+    };
+    (4.0 * cycle, f0)
+}
+
+#[test]
+fn voice_pitch_rises_and_falls_have_their_speed() {
+    for base in [100.0, 200.0] {
+        for (st, rise_s) in [(4.0, 0.4), (4.0, 0.1), (2.0, 0.1), (8.0, 0.2)] {
+            let (seconds, f0) = up_and_down(base, st, rise_s);
+            let x = vowel(44_100, seconds, f0, &vowel_formants("a"), 0.05);
+            let track = analyze_voice(&x, 44_100, &VoiceParams::default());
+            let v = summarize(&track).variation;
+            let label = format!("{st} semitones in {rise_s} s from {base} Hz: {v:?}");
+            assert_eq!((v.rises, v.falls), (4, 4), "{label}");
+            let near = |got: Option<f32>, truth: f64| {
+                got.is_some_and(|got| (got as f64 / truth - 1.0).abs() < 0.08)
+            };
+            assert!(near(v.rise_st_per_s, st / rise_s), "{label}");
+            assert!(near(v.fall_st_per_s, st / rise_s / 2.0), "{label}");
+        }
+    }
+}
+
+#[test]
+fn voice_variation_of_a_steady_vowel_is_small() {
+    let x = vowel(44_100, 1.0, |_| 120.0, &vowel_formants("a"), 0.02);
+    let measure =
+        |x: &[f32]| summarize(&analyze_voice(x, 44_100, &VoiceParams::default())).variation;
+    let steady = measure(&x);
+    assert_eq!((steady.rises, steady.falls), (0, 0));
+    assert_eq!(steady.rise_st_per_s, None);
+    assert!(steady.pitch_span_st.is_some_and(|v| v < 0.1), "{steady:?}");
+    assert!(steady.level_span_db.is_some_and(|v| v < 0.3), "{steady:?}");
+
+    // Half of the time 10 dB softer. The recording's gain changes nothing.
+    let changing: Vec<f32> = x
+        .iter()
+        .enumerate()
+        .map(|(i, v)| if i / 11_025 % 2 == 0 { *v } else { *v * 0.3162 })
+        .collect();
+    let changing_softly: Vec<f32> = changing.iter().map(|v| v * 0.1).collect();
+    let (loud, soft) = (measure(&changing), measure(&changing_softly));
+    for v in [loud, soft] {
+        let span = v.level_span_db.expect("voiced");
+        assert!((span - 10.0).abs() < 1.0, "{v:?}");
+    }
+
+    // No voice, no values.
+    assert_eq!(measure(&vec![0.0; 44_100]), Default::default());
+}
+
+/// The app keeps the windows of adult speech for higher voices
+/// (`VoiceSettings::params`). Formants are then as right as with windows
+/// scaled as the frequencies are.
+#[test]
+fn voice_formants_of_higher_voices_with_speech_windows() {
+    let speech = VoiceParams::default();
+    for (factor, sr) in [(8.0 / 5.5, 48_000u32), (4.0, 96_000)] {
+        let scaled = speech.scaled(factor as f32);
+        let long = VoiceParams {
+            frame_s: speech.frame_s,
+            hop_s: speech.hop_s,
+            ..scaled.clone()
+        };
+        let (mut with_scaled, mut with_long) = (Vec::new(), Vec::new());
+        for name in ["a", "i", "u"] {
+            let truth: Vec<(f64, f64)> = vowel_formants(name)
+                .iter()
+                .map(|&(f, b)| (f * factor, b * factor))
+                .collect();
+            for f0 in [110.0, 160.0, 220.0, 280.0] {
+                let glide = |t: f64| f0 * factor * (1.0 + 0.1 * (TAU * t).sin());
+                let x = with_noise(&vowel(sr, 1.0, glide, &truth, 0.0), 25.0, 7);
+                for (p, out) in [(&scaled, &mut with_scaled), (&long, &mut with_long)] {
+                    let s = summarize(&analyze_voice(&x, sr, p));
+                    let errors = formant_errors(&s, &truth);
+                    out.extend(errors.iter().take(3).map(|e| e.map_or(100.0, f64::abs)));
+                }
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let (a, b) = (mean(&with_scaled), mean(&with_long));
+        println!("x{factor:.2}: mean error of F1 to F3 {a:.1}% scaled, {b:.1}% long");
+        assert!(b < a + 1.0, "x{factor}: {a} {b}");
+    }
+}
+
+#[test]
+fn voice_shortest_pause_decides_what_a_pause_is() {
+    let sr = 48_000;
+    // Two groups with 0.18 s of silence between them.
+    let x = syllable_train(sr, 200.0, 2, 4, (0.20, 0.10, 6.0, 0.18));
+    for (min_pause_s, pauses) in [(0.3, 0), (0.1, 1), (0.05, 1)] {
+        let p = VoiceParams {
+            min_pause_s,
+            ..VoiceParams::default()
+        };
+        let s = summarize(&analyze_voice(&x, sr, &p));
+        assert_eq!((s.syllables, s.pauses), (8, pauses), "{min_pause_s}");
     }
 }

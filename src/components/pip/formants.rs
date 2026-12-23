@@ -1,7 +1,7 @@
 //! The formants box: the first formant (F1) against the second (F2) of the
 //! voice at the moment shown (`pip::focus`), drawn as phoneticians draw
 //! vowels: F1 downwards and F2 to the left. A line shows the half second
-//! before. Measured with the Voice tab's settings ("Formants up to").
+//! before. Measured with the Voice tab's settings (`voice.settings`).
 
 use super::{every, Frame, PipFrame};
 use crate::dsp::voice::{analyze_voice, VoiceFrame};
@@ -9,7 +9,7 @@ use crate::format_time::format_time_display;
 use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
 use crate::state::store_fields::*;
 use crate::state::AppState;
-use crate::voice::VoiceCeiling;
+use crate::voice::VoiceSettings;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -85,6 +85,8 @@ pub(super) type Fact = (Option<&'static str>, String);
 
 /// Shown in place of the values.
 pub(super) const NO_VOICE: &str = "No voice detected";
+/// The same, with a voice setting that has no formants ("Bird").
+pub(super) const NO_FORMANTS: &str = "Formants are off in the Voice tab";
 
 impl Vowel {
     /// F1 to F4 in the colours of the marks on the spectrogram, and the
@@ -103,14 +105,14 @@ impl Vowel {
     }
 
     /// What `js/pip-charts.js` draws.
-    pub(super) fn chart(&self, ceiling: VoiceCeiling) -> String {
+    pub(super) fn chart(&self, settings: VoiceSettings) -> String {
         serde_json::json!({
             "now": self.formants.get(..2),
             "trail": self.trail,
             // Speech has F1 up to about 1.2 kHz and F2 up to about 3.2 kHz;
             // other voices in proportion, as the Voice tab's settings are.
-            "f1": 1200.0 * ceiling.factor(),
-            "f2": 3200.0 * ceiling.factor(),
+            "f1": 1200.0 * settings.formant_scale(),
+            "f2": 3200.0 * settings.formant_scale(),
         })
         .to_string()
     }
@@ -119,7 +121,7 @@ impl Vowel {
 /// What has been measured of the sound, up to the moment last shown.
 #[derive(Default)]
 pub(super) struct Measured {
-    last: Option<(SoundKey, f64, VoiceCeiling)>,
+    last: Option<(SoundKey, f64, VoiceSettings)>,
     moment_s: f64,
     /// Times are the sound's own.
     frames: Vec<VoiceFrame>,
@@ -131,7 +133,7 @@ impl Measured {
         &mut self,
         state: AppState,
         focus: &Focus,
-        ceiling: VoiceCeiling,
+        settings: VoiceSettings,
     ) -> Option<(Vowel, f64)> {
         let rate = focus.key.rate;
         let after = if focus.why == Why::Live { 0.0 } else { AFTER_S };
@@ -146,7 +148,7 @@ impl Measured {
         let goes_on = matches!(focus.why, Why::Playing | Why::Live)
             && self
                 .last
-                .is_some_and(|(key, _, c)| key == focus.key && c == ceiling)
+                .is_some_and(|(key, _, c)| key == focus.key && c == settings)
             && (0.0..MOST_S).contains(&(moment - self.moment_s));
         let keep_to = if goes_on { self.moment_s } else { f64::MIN };
         self.frames.retain(|f| (from..keep_to).contains(&f.time_s));
@@ -155,7 +157,7 @@ impl Measured {
         let samples = focus
             .read(state, start, end.saturating_sub(start) as usize)
             .await?;
-        let mut params = ceiling.params();
+        let mut params = settings.params();
         params.reference_level_db = self
             .frames
             .iter()
@@ -172,7 +174,7 @@ impl Measured {
                 })
                 .filter(|f| f.time_s >= keep_to),
         );
-        self.last = Some((focus.key, focus.at_s, ceiling));
+        self.last = Some((focus.key, focus.at_s, settings));
         self.moment_s = moment;
         Some((vowel_at(&self.frames, moment), moment))
     }
@@ -191,23 +193,23 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
             let Some(focus) = Focus::now(state) else {
                 return;
             };
-            let ceiling = state.voice.ceiling().get_untracked();
+            let settings = state.voice.settings().get_untracked();
             let last = measured.borrow().last;
             // With no pointer the moment last shown stays while it is in view.
             let kept = focus.why == Why::Rest
-                && last.is_some_and(|(key, _, c)| key == focus.key && c == ceiling)
+                && last.is_some_and(|(key, _, c)| key == focus.key && c == settings)
                 && at
                     .try_get_untracked()
                     .flatten()
                     .zip(visible_range(state))
                     .is_some_and(|(t, (a, b))| (a..=b).contains(&t));
-            if kept || last == Some((focus.key, focus.at_s, ceiling)) {
+            if kept || last == Some((focus.key, focus.at_s, settings)) {
                 return;
             }
             // Out of the cell while awaiting: a step never runs beside
             // another, so nothing else looks for it.
             let mut m = measured.take();
-            let new = m.step(state, &focus, ceiling).await;
+            let new = m.step(state, &focus, settings).await;
             measured.replace(m);
             let Some((now, moment)) = new else {
                 return;
@@ -216,7 +218,7 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 crate::web_util::call_js(
                     "oversamplePipCharts",
                     "formants",
-                    &[&JsValue::from(el), &JsValue::from_str(&now.chart(ceiling))],
+                    &[&JsValue::from(el), &JsValue::from_str(&now.chart(settings))],
                 );
             }
             let _ = vowel.try_set(Some(now));
@@ -233,6 +235,9 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
             .map_or(String::new(), |t| format_time_display(t, 2))
     });
     let facts = move || {
+        if state.voice.settings().get().formants_up_to_hz.is_none() {
+            return Some(view! { <span class="pip-muted">{NO_FORMANTS}</span> }.into_any());
+        }
         let facts = vowel.get()?.facts();
         if facts.is_empty() {
             return Some(view! { <span class="pip-muted">{NO_VOICE}</span> }.into_any());
@@ -284,6 +289,7 @@ mod tests {
             centroid_hz: None,
             tilt_db_per_octave: None,
             harmonics: Some(10),
+            h1_h2_db: None,
         }
     }
 

@@ -19,7 +19,6 @@ use crate::pip::LineStyle;
 use crate::setting_table::{SettingValue, Snapshot, Value};
 use crate::state::*;
 use crate::types::FlowColorScheme;
-use crate::voice::VoiceCeiling;
 
 pub fn format_defaults() -> Snapshot {
     let mut out = Snapshot::default();
@@ -103,7 +102,9 @@ pub fn format_defaults() -> Snapshot {
     d.is("overlays.strips.sound_group_count", 2_usize);
     d.is("overlays.low_gain", true);
     d.is("overlays.voice", true);
-    d.is("overlays.voice.formants_up_to", VoiceCeiling::Hz5500);
+    d.is("overlays.voice.formants_up_to", Some(5500.0_f32));
+    d.is("overlays.voice.pitch_hz", (60.0_f32, 600.0_f32));
+    d.is("overlays.voice.min_pause_s", 0.3_f32);
     d.is("overlays.notch_bands", true);
     d.is("overlays.loudest_line", false);
     d.is("overlays.bat_book", false);

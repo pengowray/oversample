@@ -3,8 +3,8 @@ import { test, expect, type Page, type Locator } from "@playwright/test";
 /**
  * The Info panel draws a map of the country round a position from the file's
  * own metadata: the app's country outlines with a marker, and no request to
- * any server (gps_block in src/components/file_sidebar/metadata_panel.rs,
- * src/recording_place/map.rs).
+ * any server (gps_block in
+ * src/components/file_sidebar/metadata_panel/position.rs, src/recording_place/map.rs).
  */
 
 const RATE = 256_000;

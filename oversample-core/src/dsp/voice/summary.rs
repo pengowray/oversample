@@ -1,6 +1,8 @@
 //! Summary measures of a whole track.
 
-use super::{Formant, VoiceFrame, VoiceRhythm, VoiceSummary, VoiceTrack};
+use super::{
+    voice_variation, Formant, VoiceFrame, VoiceRhythm, VoiceSummary, VoiceTrack, MIN_H1_H2_S,
+};
 
 /// Summary measures of a track. See [`VoiceSummary`].
 pub fn summarize_voice(track: &VoiceTrack, rhythm: &VoiceRhythm) -> VoiceSummary {
@@ -54,6 +56,9 @@ pub fn summarize_voice(track: &VoiceTrack, rhythm: &VoiceRhythm) -> VoiceSummary
     let mut tilt: Vec<f32> = voiced.iter().filter_map(|f| f.tilt_db_per_octave).collect();
     sort_f32(&mut tilt);
 
+    let mut h1_h2: Vec<f32> = voiced.iter().filter_map(|f| f.h1_h2_db).collect();
+    sort_f32(&mut h1_h2);
+
     let mut voiced_stretches = 0;
     let mut prev = false;
     for f in frames {
@@ -86,6 +91,9 @@ pub fn summarize_voice(track: &VoiceTrack, rhythm: &VoiceRhythm) -> VoiceSummary
         vocal_tract_cm,
         centroid_hz: percentile(&centroid, 50.0),
         tilt_db_per_octave: percentile(&tilt, 50.0),
+        h1_h2_db: percentile(&h1_h2, 50.0)
+            .filter(|_| h1_h2.len() as f64 * track.hop_s as f64 >= MIN_H1_H2_S),
+        variation: voice_variation(track),
         voiced_stretches,
         voiced_stretches_per_s,
         syllables: rhythm.syllables_s.len(),
@@ -105,7 +113,7 @@ fn sort_f32(v: &mut [f32]) {
 }
 
 /// Percentile `q` (0 to 100) of sorted values, interpolated between ranks.
-fn percentile(sorted: &[f32], q: f64) -> Option<f32> {
+pub(super) fn percentile(sorted: &[f32], q: f64) -> Option<f32> {
     if sorted.is_empty() {
         return None;
     }
