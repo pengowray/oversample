@@ -583,7 +583,7 @@
     d.ink(sheet(circle(2.6, -18, 53)).at(0, 0, z), PALE); hole(d, 1.1, -18, 53, z + 0.05);
     qr(d, 18.5, 53, z, 9.5);
     d.label("APODEMUS", 2.6, -9, 46.6, z, WHITE); d.label("pippyg", 6, 9, 40.6, z + 0.1, WHITE); d.label("passive bat detector", 1.7, -9, 35, z + 0.1, WHITE);
-    d.ink(sheet(poly([[-21, 4, 0.8], [-10, 4, 0.8], [-10, 15], [-12.5, 18], [-21, 18, 0.8]])).at(0, 0, z + 0.03), WHITE); d.label("SD", 3.6, -15.5, 8, z + 0.07, DEEP); d.label("micro", 1.8, -16, 13, z + 0.07, DEEP);
+    d.ink(sheet(poly([[-21, 4, 0.8], [-10, 4, 0.8], [-10, 15], [-12.5, 18], [-21, 18, 0.8]])).at(0, 0, z + 0.03), WHITE); for (let k = 0; k < 4; k++) d.ink(sheet(rect(1.3, 3.4, 0.2, -19 + k * 2, 15)).at(0, 0, z + 0.07), DEEP);
     for (const [x, y] of [[22, 30], [22, 24]]) d.label(y > 25 ? "ON" : "OFF", 1.5, x, y, z, WHITE);
     d.add(box(8, 4, 3, 0.5).at(0, 58.6, 8.6), STEEL, { mat: "metal" });
   } };
