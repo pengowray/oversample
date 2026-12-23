@@ -1,4 +1,4 @@
-//! Which drawing in `js/device-models.js` goes with a metadata text such as
+//! Which drawing in `js/device-models-*.js` goes with a metadata text such as
 //! "Pettersson D1000X" or "Sennheiser MKH416".
 //!
 //! Every device in [`crate::devices`] has a drawing. This file adds a few
@@ -12,7 +12,7 @@ use crate::devices::{self, reduce};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drawing {
-    /// The drawing's key in `js/device-models.js`.
+    /// The drawing's key in `js/device-models-*.js`.
     pub id: &'static str,
     /// Maker and model, or the kind of device: "shotgun microphone".
     pub name: &'static str,
@@ -208,13 +208,33 @@ const MODELS: &[DrawnOnly] = &[
             "wildlifeacousticssm2",
         ],
     ),
-    // The acoustic Minis have the case of the Mini Bats.
+    // Has the case of the Mini Bat.
     model(
         "sm-mini-bat",
         "Song Meter Mini",
         &["songmetermini", "smmini"],
     ),
-    model("sm-mini-bat-2", "Song Meter Mini 2", &["smmini2"]),
+    // https://www.wildcare.co.uk/song-meter-mini-2-acoustic-aa-recorder.html
+    model(
+        "sm-mini-2",
+        "Song Meter Mini 2",
+        &["songmetermini2", "smmini2"],
+    )
+    .size(177.0, 120.0, 40.0),
+    // https://www.nhbs.com/en/song-meter-sm5-acoustic-recorder
+    model(
+        "sm5",
+        "Song Meter SM5",
+        &["songmetersm5", "sm5", "songmeter5", "wildlifeacousticssm5"],
+    )
+    .size(175.0, 191.0, 64.0),
+    // https://www.nhbs.com/song-meter-sm5bat
+    model(
+        "sm5bat",
+        "Song Meter SM5BAT",
+        &["songmetersm5bat", "sm5bat", "wildlifeacousticssm5bat"],
+    )
+    .size(134.0, 191.0, 64.0),
     // https://www.global.bioweb.co/products/song-meter-sm3bat (12.75 x 7.875 x 2.56 inches)
     model(
         "sm3bat",
@@ -423,9 +443,11 @@ pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
         };
         (longest(d.aliases, &[]).unwrap_or(0), drawing, d.aliases[0])
     });
-    if let Some((_, drawing, full_name)) = drawn_only
+    // At the same length, the last one: the device table has "Song Meter Mini 2"
+    // among the names of the Mini Bat 2, and there is a drawing of its own here.
+    if let Some((_, drawing, full_name)) = known
         .into_iter()
-        .chain(known)
+        .chain(drawn_only)
         .max_by_key(|(len, ..)| *len)
     {
         // The SM4BAT FS and ZC look the same, so "SM4BAT" is name enough.
@@ -443,6 +465,13 @@ pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
 mod tests {
     use super::*;
 
+    const DRAWINGS: &str = concat!(
+        include_str!("../../js/device-models-recorders.js"),
+        include_str!("../../js/device-models-bats.js"),
+        include_str!("../../js/device-models-outdoors.js"),
+        include_str!("../../js/device-models-kinds.js"),
+    );
+
     fn id(text: &str) -> Option<&'static str> {
         drawing_for(text).map(|(d, _)| d.id)
     }
@@ -451,8 +480,7 @@ mod tests {
     /// every drawing can be reached.
     #[test]
     fn drawings_and_devices_match() {
-        let js = include_str!("../../js/device-models.js");
-        let drawn: Vec<&str> = js
+        let drawn: Vec<&str> = DRAWINGS
             .lines()
             .filter_map(|l| l.trim_start().strip_prefix("D[\"")?.split_once("\"] ="))
             .map(|(id, _)| id)
@@ -477,9 +505,10 @@ mod tests {
     /// device was drawn to, in the same order: width, height, depth.
     #[test]
     fn sizes_match_the_drawings() {
-        let js = include_str!("../../js/device-models.js");
         let drawn_to = |id: &str| -> Option<Vec<f32>> {
-            let line = js.lines().find(|l| l.contains(&format!("D[\"{id}\"] =")))?;
+            let line = DRAWINGS
+                .lines()
+                .find(|l| l.contains(&format!("D[\"{id}\"] =")))?;
             let (size, _) = line.split_once("size: [")?.1.split_once(']')?;
             Some(size.split(", ").map(|v| v.parse().unwrap()).collect())
         };
@@ -541,7 +570,14 @@ mod tests {
             ("TASCAM DR-40X", Some("tascam-dr40")),
             ("SM3BAT", Some("sm3bat")),
             ("SM Mini", Some("sm-mini-bat")),
-            ("SM Mini 2", Some("sm-mini-bat-2")),
+            ("SM Mini 2", Some("sm-mini-2")),
+            ("Song Meter Mini 2", Some("sm-mini-2")),
+            ("Wildlife Acoustics Song Meter Mini 2 AA", Some("sm-mini-2")),
+            ("SM Mini 2 Bat", Some("sm-mini-bat-2")),
+            ("SM5", Some("sm5")),
+            ("Song Meter SM5", Some("sm5")),
+            ("Wildlife Acoustics SM5BAT", Some("sm5bat")),
+            ("Song Meter SM5BAT", Some("sm5bat")),
             ("Song Meter Mini 2 Bat", Some("sm-mini-bat-2")),
             ("SM3", Some("sm3bat")),
             ("Song Meter SM3", Some("sm3bat")),

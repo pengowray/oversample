@@ -25,7 +25,7 @@ pub const DEVICES: &[KnownDevice] = &[
         id: "sm-mini-bat-2",
         name: "Song Meter Mini Bat 2",
         kind: DeviceKind::PassiveRecorder,
-        aliases: &["songmeterminibat2", "minibat2", "songmetermini2"],
+        aliases: &["songmeterminibat2", "minibat2", "songmetermini2bat", "songmetermini2", "smmini2bat"],
         adc_bits: None,
         files: "16-bit WAV files",
         expect: Expect::Unknown,

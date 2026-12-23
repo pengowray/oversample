@@ -7,7 +7,11 @@ it, or the left and right arrow keys, turns it.
 | File | What it does |
 |---|---|
 | `js/device-kit.js` | Shapes: outlines, slabs with rounded edges, turned parts, bent tubes, lettering |
-| `js/device-models.js` | One function per device that puts shapes together, in millimetres |
+| `js/device-parts.js` | Colours and parts that several devices share, such as displays, keys and sockets |
+| `js/device-models-recorders.js` | Sound recorders: one function per device that puts shapes together, in millimetres |
+| `js/device-models-bats.js` | The same for bat detectors and bare circuit boards |
+| `js/device-models-outdoors.js` | The same for recorders and microphones left outdoors |
+| `js/device-models-kinds.js` | The same for kinds of device, such as a phone or a laptop |
 | `js/device-view.js` | Draws a device on a canvas with WebGL 2, and handles turning it |
 | `js/earcut-3.3.0.min.js` | Cuts flat shapes into triangles (ISC licence) |
 | `oversample-core/src/device_drawings.rs` | Which drawing goes with which metadata text |
@@ -27,7 +31,8 @@ shape. It is in `../batchi-extras/device-drawings`.
 2. Measure part positions in the photo as fractions of the body, and turn them
    into millimetres. `y = 0` is the bottom of the device, `x = 0` its middle,
    and the front faces `+z`.
-3. Add `D["the-id"] = { size, view, build }` to `js/device-models.js`. For a
+3. Add `D["the-id"] = { size, view, build }` to one of the
+   `js/device-models-*.js` files. For a
    device that is not in `oversample-core/src/devices_table.rs`, also add its id
    and names to `device_drawings.rs`, with the page its size came from. Tests
    there fail if either is missing, or if the two sizes differ. A name is found
@@ -68,7 +73,7 @@ drawings to trust least:
 - **Titley Ranger and Song Meter SM4** have their sizes from dealers and a
   device directory. Those give the SM4 both without its microphones (152 mm
   wide, used here) and with them (186 mm).
-- **Song Meter Mini and Mini 2** share the drawings of the Mini Bats.
+- **Song Meter Mini** (first generation) shares the drawing of the Mini Bat.
 - **Pettersson u256, and Ultramic 192K to 384K models without BLE in the name,**
   share the drawings of the u384 and the Ultramic 384K. Their own cases were not
   compared.
@@ -83,12 +88,13 @@ drawings to trust least:
   "Raspberry Pi" covers WURB recorders, which often have a Pettersson
   microphone plugged in.
 
-The Echo Meter Touch 2 and 2 Pro, Mini Bat 2 and Micro 2 were measured in the
+The Echo Meter Touch 2 and 2 Pro, Mini 2, Mini Bat 2, Micro 2, SM5 and SM5BAT were
+measured in the
 3D models (.stl) that Wildlife Acoustics publishes on its "Downloadable 3D
 Models" pages. Its model of the USB-C Echo Meter Touch 2 is 45 × 38 mm without
-the plug, though the user guide says 48 × 35 mm. The files themselves are not in
-this repository. There are also models of the SM5, SM5BAT and Mini 2, which are
-not drawn yet.
+the plug, though the user guide says 48 × 35 mm. Its SM5BAT is
+140 mm wide with the latch, though dealers say 134 mm. The files themselves are
+not in this repository.
 
 ## How the picture is made
 
