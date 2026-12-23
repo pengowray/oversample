@@ -387,7 +387,11 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     let mut by_share: Vec<usize> = (0..REGIONS).collect();
     by_share.sort_by(|&a, &b| shares[b].total_cmp(&shares[a]));
     if shares[by_share[0]] <= 0.0 {
-        return "Digital silence: all samples are 0".to_string();
+        return if rate >= ULTRASONIC_RATE {
+            "No sound up to 15\u{a0}kHz".to_string()
+        } else {
+            "No sound".to_string()
+        };
     }
     let names: Vec<&str> = by_share
         .into_iter()
@@ -729,7 +733,9 @@ mod tests {
             sounds_like(&w, 256_000),
             "Up to 15\u{a0}kHz: faint outdoor noise"
         );
-        assert!(sounds_like(&[0.0; DETAILS], 256_000).starts_with("Digital silence"));
+        let none = [0.0; DETAILS];
+        assert_eq!(sounds_like(&none, 256_000), "No sound up to 15\u{a0}kHz");
+        assert_eq!(sounds_like(&none, 48_000), "No sound");
     }
 
     #[test]

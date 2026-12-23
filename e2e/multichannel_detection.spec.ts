@@ -300,7 +300,9 @@ test("other channels chosen during a classifier run stop it", async ({ page }) =
   await openTab(page, "Call detection");
   // The first piece's windows are in, and the run waits for the worker.
   await expectSpecies(page, "left");
-  expect((await status(page)).run).toContain("Running");
+  // The live view's reading of that window can be in the list before the run
+  // has loaded its model.
+  await expect.poll(async () => (await status(page)).run).toContain("Running");
   await choose(page, "Surround right");
   await expect.poll(() => asked).toContain("cancel");
   await expectSpecies(page, "right");

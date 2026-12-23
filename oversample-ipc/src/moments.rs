@@ -87,7 +87,7 @@ impl Table {
     }
 
     /// The place of `reading` ([`V3_EMBEDDING_LEN`] values), which is step
-    /// `step` of its window. `None` for a reading of digital silence.
+    /// `step` of its window. `None` for a reading of no sound (all 0).
     pub fn place(&self, step: usize, reading: &[f32]) -> Option<Place> {
         // The square root keeps the few largest values from deciding
         // everything, and only the direction counts, not the length.

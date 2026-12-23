@@ -546,10 +546,19 @@ impl Session {
                 }
                 let samples = att.samples.as_deref().unwrap_or_default();
                 let window = live_window_at(samples, source_rate, Method::BirdNetV3, at as usize);
-                let steps = if v3::is_digital_silence(&window) {
+                let quiet = v3::steps_without_sound(&window);
+                let steps = if quiet == [true; V3_STEPS] {
                     Ok(vec![0.0; V3_STEPS * V3_EMBEDDING_LEN])
                 } else {
-                    model.run_steps(&window).map(|(_, steps)| steps)
+                    model.run_steps(&window).map(|(_, mut steps)| {
+                        for (step, _) in (steps.chunks_exact_mut(V3_EMBEDDING_LEN))
+                            .zip(quiet)
+                            .filter(|&(_, q)| q)
+                        {
+                            step.fill(0.0);
+                        }
+                        steps
+                    })
                 };
                 match steps {
                     Ok(steps) => out.send(FromWorker::Steps { req }, Some(&steps)),

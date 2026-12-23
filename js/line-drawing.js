@@ -12,7 +12,7 @@
 //   oversampleLineDrawing.readings(el, first, w)    32 values for each 1/3 s from `first` on
 //                                                   (Table::details in oversample-ipc/src/
 //                                                   moments.rs): NaN not read yet, all 0
-//                                                   digital silence
+//                                                   no sound
 //   oversampleLineDrawing.frame(el, t, style)       draw the moment t, in seconds
 //   oversampleLineDrawing.picture(el, t, style, scale)
 //                                                   the canvas with the moment t, for a video
@@ -493,7 +493,7 @@
   }
 
   // ---- the readings -----------------------------------------------------
-  // Not read yet, or digital silence: a plain grey line.
+  // Not read yet, or no sound: a plain grey line.
   const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, f: () => 0 };
 
   // The style at t, between the readings at the middles of the two nearest
@@ -510,7 +510,7 @@
     for (let m = i - 1; !w && m > i - v.late; m--) w = v.shares.get(m);
     return w && (heard(w) ? fromReading(w) : PLAIN);
   }
-  // Between the plain line of digital silence and a style: `much` 1 is the style.
+  // Between the plain line of no sound and a style: `much` 1 is the style.
   const fading = (st, much) => ({
     ...st,
     rgb: st.rgb.map((c, i) => Math.round(lerp(PLAIN.rgb[i], c, much))),

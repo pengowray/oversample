@@ -109,6 +109,35 @@ pub fn is_digital_silence(window: &[f32]) -> bool {
     window.iter().all(|&s| s == 0.0)
 }
 
+/// -100 dBFS. Bat recordings made with a high-pass filter are quieter than
+/// this up to 15 kHz: only rounding noise is left there, which the model would
+/// read as faint insects. The quietest recordings of audible sound tried are
+/// at -87 dBFS.
+const NO_SOUND_RMS: f32 = 1e-5;
+
+/// Which of a window's steps have no sound for the model: they and the steps
+/// beside them are below [`NO_SOUND_RMS`] from 150 Hz up.
+pub fn steps_without_sound(window: &[f32]) -> [bool; V3_STEPS] {
+    let keep = (-std::f32::consts::TAU * 150.0 / 32_000.0).exp();
+    let (mut before, mut y) = (window.first().copied().unwrap_or(0.0), 0.0);
+    let mut quiet = [true; V3_STEPS];
+    let len = window.len().div_ceil(V3_STEPS).max(1);
+    for (q, step) in quiet.iter_mut().zip(window.chunks(len)) {
+        let mut sum = 0.0;
+        for &x in step {
+            y = keep * (y + x - before);
+            before = x;
+            sum += y * y;
+        }
+        *q = sum <= NO_SOUND_RMS * NO_SOUND_RMS * step.len() as f32;
+    }
+    std::array::from_fn(|i| {
+        quiet[i.saturating_sub(1)..=(i + 1).min(V3_STEPS - 1)]
+            .iter()
+            .all(|&q| q)
+    })
+}
+
 /// BirdNET+ V3.0, built for one window.
 pub struct Model {
     plan: std::sync::Arc<TypedRunnableModel>,
@@ -230,6 +259,22 @@ mod tests {
         assert!(is_digital_silence(&w));
         w[V3_WINDOW_SAMPLES - 1] = -3e-5;
         assert!(!is_digital_silence(&w));
+    }
+
+    #[test]
+    fn rounding_noise_and_a_constant_offset_are_no_sound() {
+        let noise = |i: usize| ((i * 7919 % 101) as f32 / 101.0 - 0.5) * 2e-6;
+        let mut w: Vec<f32> = (0..V3_WINDOW_SAMPLES).map(|i| 0.25 + noise(i)).collect();
+        assert_eq!(steps_without_sound(&w), [true; V3_STEPS]);
+        // A tone at -60 dBFS in the fifth step.
+        let step = V3_WINDOW_SAMPLES / V3_STEPS;
+        for (i, x) in w.iter_mut().enumerate().skip(4 * step).take(step) {
+            *x += 1.4e-3 * (std::f32::consts::TAU * 2000.0 * i as f32 / 32_000.0).sin();
+        }
+        let heard: Vec<usize> = (0..V3_STEPS)
+            .filter(|&i| !steps_without_sound(&w)[i])
+            .collect();
+        assert_eq!(heard, [3, 4, 5]);
     }
 
     #[test]

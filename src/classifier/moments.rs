@@ -52,7 +52,7 @@ struct Moment {
 struct Readings {
     /// Windows read, by the moment each starts at.
     windows: HashSet<u32>,
-    /// `None` for digital silence.
+    /// `None` where there is no sound for the model.
     moments: BTreeMap<u32, Option<Moment>>,
 }
 
@@ -276,8 +276,8 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
     Ok(true)
 }
 
-/// [`Table::details`] of moment `m` of the sound `key`: all 0 for digital
-/// silence, `None` when it is not read yet.
+/// [`Table::details`] of moment `m` of the sound `key`: all 0 where there
+/// is no sound for the model, `None` when it is not read yet.
 pub fn details(key: SoundKey, m: u32) -> Option<[f32; DETAILS]> {
     READINGS.with(|r| {
         let r = r.borrow();
