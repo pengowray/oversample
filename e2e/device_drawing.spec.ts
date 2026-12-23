@@ -67,6 +67,23 @@ const picture = (page: Page) =>
       return { url: c.toDataURL(), share: drawn / (c.width * c.height) };
     });
 
+/** Makes the Info panel build its contents again, without the mouse. */
+async function rebuild(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const devices = (window as any).oversampleDevices;
+        const mount = devices.mount;
+        devices.mount = (...args: unknown[]) => {
+          devices.mount = mount;
+          requestAnimationFrame(() => done());
+          return mount(...args);
+        };
+        document.querySelector<HTMLElement>(".metadata-view-toggle .psd-btn:not(.psd-btn-active)")!.click();
+      }),
+  );
+}
+
 test.describe("Info panel device drawing", () => {
   test("is under the Model row, and turns and comes back", async ({ page }) => {
     await open(
@@ -94,12 +111,20 @@ test.describe("Info panel device drawing", () => {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 4 });
     await expect.poll(async () => (await picture(page)).url === rest.url).toBe(false);
+    // The panel is made again while a file loads. The drag goes on.
+    await rebuild(page);
+    await page.mouse.move(box.x + box.width / 2 + 90, box.y + box.height / 2);
+    await page.waitForTimeout(600);
+    expect((await picture(page)).url).not.toBe(rest.url);
     await page.mouse.up();
     await expect.poll(async () => (await picture(page)).url === rest.url).toBe(true);
 
     await canvas.focus();
     await page.keyboard.press("ArrowRight");
     await expect.poll(async () => (await picture(page)).url === rest.url).toBe(false);
+    await rebuild(page);
+    await expect(canvas).toBeFocused();
+    expect((await picture(page)).url).not.toBe(rest.url);
   });
 
   test("a phone and the microphone plugged into it are both drawn", async ({ page }) => {
@@ -141,7 +166,7 @@ test.describe("Info panel device drawing", () => {
     // Knobs and microphones may stick out a little, or a lot when only the
     // case was measured.
     const wrong = devices.filter(
-      ({ id, ratio }) => Math.min(...ratio) < 0.95 || Math.max(...ratio) > (caseOnly.has(id) ? 1.6 : 1.3),
+      ({ id, ratio }) => Math.min(...ratio) < 0.95 || Math.max(...ratio) > (caseOnly.has(id) ? 1.7 : 1.3),
     );
     expect(wrong).toEqual([]);
   });

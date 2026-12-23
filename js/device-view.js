@@ -309,12 +309,21 @@
   }
 
   const live = new Map();
+  // How each drawing was turned at its last unmount, by device. The Info panel
+  // builds its contents again when anything about the open files changes. That
+  // unmounts each drawing and mounts it again at once, on the same canvas or a
+  // new one, and a drag or a turn made with the keys goes on from here.
+  const left = new Map(), FOLLOWS_MS = 500;
   function mount(canvas, id) {
     unmount(canvas);
     const g = setup(), m = g && model(g, id);
     if (!m) { canvas.style.display = "none"; return false; }
     canvas.style.height = "";
     const rest = m.view, now = { ...rest }, tallest = parseFloat(getComputedStyle(canvas).height), shape = restShape(m);
+    const was = left.get(id);
+    left.delete(id);
+    const resumes = was && performance.now() - was.at < FOLLOWS_MS;
+    if (resumes) Object.assign(now, was.now);
     let drag = null, settle = null, frame = 0;
     const draw = () => {
       const wanted = Math.min(tallest, Math.ceil(canvas.clientWidth / shape));
@@ -372,7 +381,21 @@
     size.observe(canvas);
     // At once when it has a size already, so a rebuilt panel does not blink.
     draw();
-    live.set(canvas, () => { for (const [k, f] of Object.entries(on)) canvas.removeEventListener(k, f); size.disconnect(); cancelAnimationFrame(frame); });
+    if (resumes) {
+      if (was.focused) canvas.focus({ preventScroll: true });
+      if (was.drag) {
+        // Fails when the button or finger was lifted in the meantime.
+        try { canvas.setPointerCapture(was.drag.id); } catch { /* the pointer is gone */ }
+        if (canvas.hasPointerCapture(was.drag.id)) drag = was.drag;
+      }
+      if (!drag && !was.keyed) back();
+    }
+    live.set(canvas, () => {
+      const focused = document.activeElement === canvas;
+      left.set(id, { now, drag, focused, keyed: focused && !settle, at: performance.now() });
+      for (const [k, f] of Object.entries(on)) canvas.removeEventListener(k, f);
+      size.disconnect(); cancelAnimationFrame(frame);
+    });
     return true;
   }
   function unmount(canvas) { live.get(canvas)?.(); live.delete(canvas); }
