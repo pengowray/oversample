@@ -943,7 +943,7 @@ fn render_zc_file_info(f: &crate::state::LoadedFile) -> impl IntoView {
     };
 
     // (Header-metadata rows moved to the Info/Metadata tab —
-    // see `zc_header_section()` in metadata_panel.rs.)
+    // see `zc_header_section()` in metadata_panel/zero_crossing.rs.)
 
     let guano_views: Vec<_> = md
         .guano

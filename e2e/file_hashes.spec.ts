@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 
 /**
  * The File Identity group of the Info panel (src/components/file_sidebar/
- * metadata_panel.rs, src/file_identity.rs).
+ * metadata_panel/identity.rs, src/file_identity.rs).
  *
  * - One hash is shown for a file: the full BLAKE3 for a small file and the
  *   spot hash for a large one. The other hashes are in a list that opens.

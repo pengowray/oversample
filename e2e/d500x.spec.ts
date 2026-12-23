@@ -6,7 +6,7 @@ import { test, expect, type Page } from "@playwright/test";
  * LON rows (degrees, minutes, seconds).
  *
  * - Info shows the block's rows, then a Position row with the map
- *   (recorder_section in src/components/file_sidebar/metadata_panel.rs).
+ *   (recorder_section in src/components/file_sidebar/metadata_panel/recorder.rs).
  * - The notes about the file's structure are in Data analysis, under File
  *   structure, and not on Info (oversample-core/src/audio/wav.rs `notes`).
  * - A note that changes which audio is read is on Info as well.
