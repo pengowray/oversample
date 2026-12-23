@@ -65,6 +65,19 @@ impl VoicePreset {
         }
     }
 
+    /// The preset in localStorage. Never change one.
+    fn key(self) -> &'static str {
+        match self {
+            Self::DeepAdult => "deep-adult",
+            Self::AdultSpeech => "adult-speech",
+            Self::Child => "child",
+            Self::LargeMammal => "large-mammal",
+            Self::MediumMammal => "medium-mammal",
+            Self::SmallMammal => "small-mammal",
+            Self::Bird => "bird",
+        }
+    }
+
     /// Animals of this kind, for the menu.
     pub fn examples(self) -> Option<&'static str> {
         match self {
@@ -119,6 +132,49 @@ impl VoiceSettings {
         self.preset().map_or("Custom", VoicePreset::name)
     }
 
+    /// The text kept in localStorage: a preset's key, so that the choice
+    /// follows the preset if its values change, or the values as
+    /// "500,10000,off,0.05".
+    pub fn to_stored(self) -> String {
+        if let Some(preset) = self.preset() {
+            return preset.key().to_string();
+        }
+        let (lo, hi) = self.pitch_hz;
+        let formants = self
+            .formants_up_to_hz
+            .map_or("off".to_string(), |f| f.to_string());
+        format!("{lo},{hi},{formants},{}", self.min_pause_s)
+    }
+
+    /// The settings from [`Self::to_stored`]'s text, moved to the nearest
+    /// allowed ones. `None` for a text it does not understand.
+    pub fn from_stored(text: &str) -> Option<Self> {
+        let mut presets = VoicePreset::PEOPLE.into_iter().chain(VoicePreset::ANIMALS);
+        if let Some(preset) = presets.find(|p| p.key() == text) {
+            return Some(preset.settings());
+        }
+        let number = |s: &str| s.parse::<f32>().ok().filter(|x| x.is_finite());
+        let parts: Vec<&str> = text.split(',').collect();
+        let [lo, hi, formants, pause] = parts[..] else {
+            return None;
+        };
+        // The lowest pitches first, so that they don't limit the formants.
+        let any = Self {
+            pitch_hz: PITCH_HZ,
+            formants_up_to_hz: None,
+            min_pause_s: PAUSE_S.0,
+        }
+        .with_pitch(PITCH_HZ.0, PITCH_HZ.0);
+        let any = match formants {
+            "off" => any,
+            f => any.with_formants_up_to(number(f)?),
+        };
+        Some(
+            any.with_pitch(number(lo)?, number(hi)?)
+                .with_min_pause(number(pause)?),
+        )
+    }
+
     /// The highest pitch that can be looked for: pitch and formants are
     /// measured on the same signal, which ends at the formant limit.
     fn pitch_top_hz(self) -> f32 {
@@ -150,6 +206,11 @@ impl VoiceSettings {
     pub fn with_formants_up_to(mut self, hz: f32) -> Self {
         let lowest = FORMANTS_HZ.0.max(self.pitch_hz.1);
         self.formants_up_to_hz = Some(within(hz, lowest, FORMANTS_HZ.1));
+        self
+    }
+
+    pub fn without_formants(mut self) -> Self {
+        self.formants_up_to_hz = None;
         self
     }
 
@@ -227,6 +288,29 @@ mod tests {
             VoiceSettings::default().with_min_pause(0.4).name(),
             "Custom"
         );
+    }
+
+    #[test]
+    fn stored_settings_come_back() {
+        let custom = VoiceSettings::default().with_min_pause(0.15);
+        let settings = [
+            custom,
+            custom.without_formants(),
+            VoicePreset::Bird.settings().with_pitch_max(20_000.0),
+            VoicePreset::Bird.settings().with_formants_up_to(12_500.0),
+        ];
+        for s in all().map(VoicePreset::settings).chain(settings) {
+            assert_eq!(VoiceSettings::from_stored(&s.to_stored()), Some(s));
+        }
+        let from = VoiceSettings::from_stored;
+        assert_eq!(VoicePreset::Bird.settings().to_stored(), "bird");
+        assert_eq!(custom.to_stored(), "60,600,5500,0.15");
+        for bad in ["", "horse", "60,600", "60,600,NaN,0.3", "a,b,c,d"] {
+            assert_eq!(from(bad), None, "{bad}");
+        }
+        // Out of range.
+        let s = from("0,90000,3000,99").unwrap();
+        assert_eq!((s.pitch_hz, s.min_pause_s), ((10.0, 3000.0), 5.0));
     }
 
     #[test]

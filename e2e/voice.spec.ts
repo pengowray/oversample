@@ -182,8 +182,8 @@ test("voice: a preset sets the fields, and a changed field makes it Custom", asy
   await expect(page.locator("#voice-pitch-max")).toHaveValue("10,000");
   await expect(page.locator("#voice-pause")).toHaveValue("0.05");
   await expect(value(page, "Pitch")).toHaveText(/^3,0[01]0\sHz$/, { timeout: 30_000 });
-  // Bird has no formants: their setting and rows are gone.
-  await expect(page.locator("#voice-formants")).toHaveCount(0);
+  // Bird has no formants: their rows are gone.
+  await expect(page.locator("#voice-formants")).toHaveValue("off");
   await expect(page.locator(".voice-formants")).toHaveCount(0);
   await expect(row(page, "Harmonics H1\u2212H2")).toHaveCount(0);
   await expect(row(page, "Jitter (RAP)")).toHaveCount(0);
@@ -202,6 +202,17 @@ test("voice: a preset sets the fields, and a changed field makes it Custom", asy
   await page.keyboard.press("Enter");
   await expect(page.locator("#voice-pitch-max")).toHaveValue("20,000");
 
+  // A number turns formants on, 0 turns them off.
+  const formants = page.locator("#voice-formants");
+  await formants.fill("22");
+  await page.keyboard.press("Enter");
+  await expect(formants).toHaveValue("22");
+  await expect(page.locator(".voice-formants")).toHaveCount(1, { timeout: 30_000 });
+  await formants.fill("0");
+  await page.keyboard.press("Enter");
+  await expect(formants).toHaveValue("off");
+  await expect(page.locator(".voice-formants")).toHaveCount(0, { timeout: 30_000 });
+
   // With the keyboard: down from Custom opens the list, Escape closes it.
   await preset.focus();
   await page.keyboard.press("ArrowDown");
@@ -216,6 +227,22 @@ test("voice: a preset sets the fields, and a changed field makes it Custom", asy
   await page.keyboard.press("Enter");
   await expect(preset).toHaveText("Adult speech");
   await expect(page.locator("#voice-formants")).toHaveValue("5.5");
+});
+
+test("voice: the settings are remembered", async ({ page }) => {
+  await openVoice(page, vowelWav(2));
+  await page.locator("#voice-of").click();
+  await page.locator(".voice-of-menu [role=option]", { hasText: "Bird" }).click();
+  await openVoice(page, vowelWav(2));
+  await expect(page.locator("#voice-of")).toHaveText("Bird");
+  await page.locator("#voice-pause").fill("0.4");
+  await page.keyboard.press("Enter");
+  await openVoice(page, vowelWav(2));
+  await expect(page.locator("#voice-of")).toHaveText("Custom");
+  await expect(page.locator("#voice-pitch-min")).toHaveValue("500");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("10,000");
+  await expect(page.locator("#voice-formants")).toHaveValue("off");
+  await expect(page.locator("#voice-pause")).toHaveValue("0.4");
 });
 
 test("voice: every row is one line high, also without values", async ({ page }) => {

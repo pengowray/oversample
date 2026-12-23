@@ -18,6 +18,7 @@ use crate::dsp::voice::{
     voice_rhythm, CycleMeter, SpeechMeter, SpeechModel, VoiceCycles, VoiceParams, VoiceRhythm,
     VoiceSummary, VoiceTrack, LEVEL_FLOOR_DB, VITERBI_BLOCK,
 };
+use crate::settings::{get_raw, keys, set_raw};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
@@ -185,6 +186,26 @@ fn current_file(state: AppState) -> Option<(u64, u32, ChannelView)> {
 }
 
 /// Starts the Effect that measures the current stretch. Call once at startup.
+/// The user's choice from an earlier visit, or Adult speech.
+pub fn saved_settings() -> VoiceSettings {
+    get_raw(keys::VOICE_SETTINGS)
+        .and_then(|text| VoiceSettings::from_stored(&text))
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_settings(settings: VoiceSettings) {
+    set_raw(keys::VOICE_SETTINGS, &settings.to_stored());
+}
+
+/// Uses and stores the user's choice. The same settings again start no new
+/// measurement.
+pub fn choose_settings(state: AppState, settings: VoiceSettings) {
+    if settings != state.voice.settings().get_untracked() {
+        state.voice.settings().set(settings);
+        save_settings(settings);
+    }
+}
+
 pub fn install(state: AppState) {
     let file = Memo::new(move |_| current_file(state));
 

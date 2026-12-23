@@ -1059,6 +1059,22 @@ details.da-row > summary:focus-visible {
     flex: none;
     width: 52px;
 }
+/* The two pitch fields fit beside the label only in a wide sidebar. */
+.voice-pitch-row {
+    flex-wrap: wrap;
+    row-gap: 3px;
+    margin-top: 7px;
+}
+.voice-pitch-fields {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    margin-left: auto;
+}
+.voice-setting-row.off .factor-input:not(:focus) {
+    color: #999;
+}
 .voice-setting-row .factor-input {
     font-size: 12px;
     padding: 0 5px;

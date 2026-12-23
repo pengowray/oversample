@@ -2355,7 +2355,8 @@ pub struct PsdState {
 pub struct VoiceState {
     /// "Show on spectrogram". Lasts for the session.
     pub show_on_spectrogram: bool,
-    /// "Voice of" and the fields under it. Lasts for the session.
+    /// "Voice of" and the fields under it. Change it with
+    /// `crate::voice::choose_settings`, which also stores it.
     pub settings: crate::voice::VoiceSettings,
     /// Set when the Voice tab is first shown. Until then nothing is
     /// measured, even with "Show on spectrogram" on.
@@ -3931,7 +3932,10 @@ impl AppState {
 
             classifier: Store::new(ClassifierState::default()),
             drive: Store::new(DriveState::new()),
-            voice: Store::new(VoiceState::default()),
+            voice: Store::new(VoiceState {
+                settings: crate::voice::saved_settings(),
+                ..VoiceState::default()
+            }),
             source_layers: Store::new(crate::source_layers::SourceLayersState::default()),
             scenes: Store::new(Default::default()),
 

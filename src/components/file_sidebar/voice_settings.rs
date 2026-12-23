@@ -6,7 +6,7 @@ use crate::components::popup::{Align, PopupPanel, Side};
 use crate::components::typed_number::TypedNumber;
 use crate::state::store_fields::*;
 use crate::state::AppState;
-use crate::voice::{VoicePreset, VoiceSettings};
+use crate::voice::{choose_settings, VoicePreset, VoiceSettings};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, KeyboardEvent};
@@ -18,6 +18,19 @@ fn typed(text: &str, unit: &str) -> Option<f32> {
     let number = text.strip_suffix(unit).unwrap_or(text).trim_end();
     let number = number.replace(',', "");
     number.parse().ok().filter(|x: &f32| x.is_finite())
+}
+
+/// `now` with the formant limit from its field: a number in kHz, or "off" or
+/// 0 (which a phone's number keypad has) for no formants.
+fn typed_formants(text: &str, now: VoiceSettings) -> Option<VoiceSettings> {
+    if text.trim().eq_ignore_ascii_case("off") {
+        return Some(now.without_formants());
+    }
+    let khz = typed(text, "kHz")?;
+    Some(match khz > 0.0 {
+        true => now.with_formants_up_to((khz * 1000.0).round()),
+        false => now.without_formants(),
+    })
 }
 
 /// Up to `places` decimals and no trailing zeros: "5.5", "0.05", "8".
@@ -161,7 +174,7 @@ fn PresetMenu() -> impl IntoView {
                 role="option"
                 aria-selected=move || sel().to_string()
                 on:click=move |_| {
-                    state.voice.settings().set(preset.settings());
+                    choose_settings(state, preset.settings());
                     open.set(false);
                     focus_button();
                 }
@@ -216,17 +229,17 @@ pub(super) fn VoiceSettingRows() -> impl IntoView {
     let state = expect_context::<AppState>();
     let settings = move || state.voice.settings().get();
     let change = move |new: Option<VoiceSettings>| {
-        // A press on a field that ends without a change measures nothing again.
-        if let Some(new) = new.filter(|n| *n != state.voice.settings().get_untracked()) {
-            state.voice.settings().set(new);
+        if let Some(new) = new {
+            choose_settings(state, new);
         }
     };
     let now = move || state.voice.settings().get_untracked();
     let formants_on = Memo::new(move |_| settings().formants_up_to_hz.is_some());
     view! {
         <PresetMenu />
-        <div class="voice-setting-row">
-            <span>"Pitch"</span>
+        <div class="voice-setting-row voice-pitch-row">
+            <span>"Look for pitch"</span>
+            <span class="voice-pitch-fields">
             <TypedNumber
                 id="voice-pitch-min"
                 title="Lowest pitch to look for"
@@ -247,23 +260,27 @@ pub(super) fn VoiceSettingRows() -> impl IntoView {
                 set=move |t: &str| change(typed(t, "Hz").map(|x| now().with_pitch_max(x.round())))
             />
             <span class="voice-setting-unit">"Hz"</span>
+            </span>
         </div>
-        <Show when=move || formants_on.get()>
-            <div class="voice-setting-row">
-                <label for="voice-formants">"Formants up to"</label>
-                <TypedNumber
-                    id="voice-formants"
-                    title="Highest frequency to look for formants. It can't be below the highest pitch."
-                    text=Signal::derive(move || {
-                        settings().formants_up_to_hz.map_or(String::new(), khz_text)
-                    })
-                    set=move |t: &str| change(
-                        typed(t, "kHz").map(|x| now().with_formants_up_to((x * 1000.0).round())),
-                    )
-                />
-                <span class="voice-setting-unit">"kHz"</span>
-            </div>
-        </Show>
+        <div class="voice-setting-row" class:off=move || !formants_on.get()>
+            <label for="voice-formants">"Formants up to"</label>
+            <TypedNumber
+                id="voice-formants"
+                title=Signal::derive(move || if formants_on.get() {
+                    "Highest frequency to look for formants. It can't be below the highest \
+                     pitch. Type 0 to turn formants off."
+                } else {
+                    "Formants are off. Type a frequency in kHz to look for formants up to it."
+                })
+                text=Signal::derive(move || {
+                    settings().formants_up_to_hz.map_or("off".to_string(), khz_text)
+                })
+                set=move |t: &str| change(typed_formants(t, now()))
+            />
+            <span class="voice-setting-unit">
+                {move || formants_on.get().then_some("kHz")}
+            </span>
+        </div>
         <div class="voice-setting-row">
             <label for="voice-pause">"Shortest pause"</label>
             <TypedNumber
@@ -294,6 +311,21 @@ mod tests {
         assert_eq!(khz_text(2750.0), "2.75");
         assert_eq!(secs_text(0.05), "0.05");
         assert_eq!(secs_text(0.3), "0.3");
+        let bird = VoicePreset::Bird.settings();
+        let up_to = |t: &str| typed_formants(t, bird).map(|s| s.formants_up_to_hz);
+        assert_eq!(up_to("22"), Some(Some(22_000.0)));
+        // Not below the highest pitch, 10 kHz.
+        assert_eq!(up_to("8 kHz"), Some(Some(10_000.0)));
+        for off in ["off", " Off ", "0", "0 kHz"] {
+            assert_eq!(
+                typed_formants(off, VoiceSettings::default().with_formants_up_to(9000.0))
+                    .unwrap()
+                    .formants_up_to_hz,
+                None,
+                "{off}"
+            );
+        }
+        assert_eq!(up_to("none of it"), None);
         // The fields give back the preset they show.
         for p in VoicePreset::PEOPLE.into_iter().chain(VoicePreset::ANIMALS) {
             let s = p.settings();

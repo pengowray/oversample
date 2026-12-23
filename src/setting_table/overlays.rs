@@ -186,13 +186,15 @@ pub(super) fn entries() -> Vec<Entry> {
             Stage::Overlays,
             voice_part!(formants_up_to_hz, Some(8000.0)),
         )
+        .stored(keys::VOICE_SETTINGS)
         .unit(Unit::RecordingHz),
         Entry::new(
             "overlays.voice.pitch_hz",
-            "Voice: Pitch",
+            "Voice: Look for pitch",
             Stage::Overlays,
             voice_part!(pitch_hz, (500.0, 4000.0)),
         )
+        .stored(keys::VOICE_SETTINGS)
         .unit(Unit::RecordingHz),
         Entry::new(
             "overlays.voice.min_pause_s",
@@ -200,6 +202,7 @@ pub(super) fn entries() -> Vec<Entry> {
             Stage::Overlays,
             voice_part!(min_pause_s, 0.05),
         )
+        .stored(keys::VOICE_SETTINGS)
         .unit(Unit::RecordingSecs),
         Entry::new(
             "overlays.notch_bands",
