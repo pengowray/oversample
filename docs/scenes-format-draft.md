@@ -478,11 +478,29 @@ app's Remarks field already accepts (no HTML).
 
 A scene with no shots is one shot covering the scene's `range`.
 
+**P** How the app writes shots (the next version to build):
+
+- A scene gets `shots` when it gets its second shot or its first caption. The
+  scene's own `show` and `hear` stay as they are then. Each shot states every
+  key in which it differs from them, also when the shot's value is the format's
+  default. Saving a change to one shot therefore never changes another.
+- A shot always states its own position: `show.time_secs`, and `range` when
+  there is a selection. It does not take these from the scene.
+- A shot plays its `range`. With no `range`, it plays the time on screen.
+- `play: false` and `hold_secs` have no control in the app yet. A file that has
+  them keeps them.
+- A caption is plain text for now. Literal braces are written as in rule 5 of
+  section 3.1.
+- When two copies of a file are merged, the shots of a scene stay together with
+  the rest of the scene: the copy that was changed last is kept whole.
+
+**P** The picture and the sound change at once between two shots: no pan, zoom
+or fade.
+
 Two more keys are ideas for later and are not in the first version: `move` on
 a shot (13.2) and `controls` on a scene (13.7).
 
-**N**: how the picture moves between two shots (cut, pan, zoom), and whether a
-shot can show two things side by side.
+**N**: whether a shot can show two things side by side.
 
 ### 5.6 Actions
 
@@ -557,12 +575,41 @@ were a player with the controls hidden, and one tab per scene) The scene bar:
   app's own Play button still plays the recording from the play position, with
   the scene's settings. While a scene plays, both buttons stop it.
 - On screen a shot is called a part ("Part 1 of 3").
-- The first shot's caption is under the picture as soon as the scene is
-  applied, so the picture keeps its size when Play starts.
+- The caption of the part on screen is under the picture also when the scene is
+  not playing, so the picture keeps its size when Play starts.
 - Closing a scene with an unsaved change shows a notice with **Reopen scene**,
   which applies the scene again with the change in it.
 - A shared file opens with its scene applied (rule 6), so it opens with the
   bar on screen.
+
+**D** (picked by the owner on 2026-12-23) The parts of a scene are in a row
+under the picture, with the caption above the row. A **List** button opens the
+same parts as a list at the side, or in a sheet on phones, for long scenes. (The
+third mockup had the parts as bars over the overview.) When the last part has
+played, playback stops and that part stays on screen.
+
+**P** The rest, as drawn in `../batchi-extras/ui-mockup/play-scene-2026-12-23/`
+(the owner saw the pictures and said to build them):
+
+- **Add part** saves the settings and the time on screen as a new part after
+  the one on screen, opens it, and puts the cursor in its caption. If the part
+  on screen has an unsaved change, the change goes into the new part and the old
+  part stays as it was saved.
+- A scene with one part and no caption has no row: **Add part** is in the scene
+  bar. The row and the caption appear with the second part.
+- Each part in the row has its number, the time it plays and its mode
+  ("2  0.3–1.6s  TE ×10"). Pressing it opens the part. The open part has a menu:
+  "Move left", "Move right", "Duplicate part", "Delete part".
+- The **List** button is there when the parts do not fit in the row. The list
+  has each part's whole caption, and parts are dragged to another place in it.
+  While the list is open at the side, the row is hidden.
+- **Save changes** and **Undo** in the bar are for the part on screen.
+- Adding, moving, duplicating and deleting a part and changing a caption are
+  each one step of Undo.
+- While a scene plays, the bar shows "Part 2 of 3" and **Stop**, and the part's
+  button in the row fills as it plays.
+- The card "Playback is very quiet" must not cover the caption. On phones it
+  does in the place it has now.
 
 **P** A phone held sideways has no "Overview" row. The bar is a thin row at the
 top there while a scene is open, and no scene can be opened or saved from that
@@ -988,13 +1035,14 @@ In the order each one blocks the next.
 2. **Applying and leaving a scene on screen** (5.7): built in v0.5.578. It
    writes the app's state through the settings table and puts the user's own
    settings back on closing.
-3. **Play scene** in the scene bar. The rest of the Scenes menu (save, open,
-   change, rename, delete) is built.
+3. **Play scene** in the scene bar, and making parts: designed (5.5, 5.7), to
+   be built next. The rest of the Scenes menu (save, open, change, rename,
+   delete) is built.
 4. **Actions on screen**: where they are pressed, where an export writes on
    the web and on the desktop, and what is shown before a file from someone
    else writes anything.
-5. **Shots**: how they are made and reordered, captions, the move between two
-   shots.
+5. **Shots**: a move, zoom or fade between two shots, and controls for
+   `play: false` and `hold_secs`. Making and reordering them is item 3.
 6. **Annotations that belong to one scene**, and restyling a picked
    annotation (3.1, rule 3).
 7. **Projects**: a folder on disk, a project that refers to each recording's
