@@ -171,7 +171,7 @@ pub fn BatVoiceDialog() -> impl IntoView {
                             </select>
                         </div>
                         <div class="setting-row">
-                            <label class="setting-label" for="bat-voice-phrase">"Phrase"</label>
+                            <label class="setting-label" for="bat-voice-phrase">"Sequence"</label>
                             <select
                                 id="bat-voice-phrase"
                                 class="setting-select"
