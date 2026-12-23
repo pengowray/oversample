@@ -4,11 +4,11 @@ Work done on 2026-12-23. The question was whether a sound recognition model can
 be run backwards: start from noise, or from a place in its latent space that no
 recording is near, and make a sound that fits.
 
-It can. For a known species the result is more than a trick on one model: Perch
-2.0, which had no part in the search, puts the right species 1st of 14,795 for
-19 of 24 dreams (8 species, 3 noise starts each) made with the best method. The
-dreams don't sound like recordings. They are thin, busy textures with parts of
-the real call in them.
+It can, but the sounds are thin, busy textures and not clean calls. For a known species they are more than a trick on one model. Perch
+2.0, whose scores the search never sees, puts the right species 1st of 14,795
+for 6 of 8 dreams, in each of two runs. (A first run gave 7 of 8, but the method
+was chosen by that result.) Ovenbird and blue jay dreams also look a little like
+a real call; the others don't.
 
 `page/` is a listening page (`page/index.html`; `build_page.py` makes its
 sounds, which are not in git).
@@ -42,7 +42,7 @@ Perch's 1st choice is the right species (`compare.txt`):
 | Any sound, V3.0 alone (`plain`) | 4 of 8 |
 | Changes and a low price, V3.0 alone (`simple`) | 4 of 8 |
 | The same, V3.0 and V2.4 (`both`) | 5 of 8 |
-| Three times the price, V3.0 and V2.4 (`clean`) | 7, 6 and 6 of 8 |
+| Three times the price, V3.0 and V2.4 (`clean`) | 7 of 8; repeats 6 and 6 |
 | Synthesizer, V3.0 alone (`synth`) | 4 of 8 |
 
 - For plain noise the right species is in 53rd to 244th place. Tawny owl is the
@@ -56,6 +56,11 @@ Perch's 1st choice is the right species (`compare.txt`):
 - The synthesizer gives the cleanest sounds. Its search often gets stuck: V3.0
   gives 0.83 or more to 3 of the 8 songs (ovenbird, tawny owl, bullfrog) after
   the best of three tries, and 0.33 or less to the others.
+- Likeness to a real call (`likeness.txt`, one real clip per species): the
+  pattern of notes in the `clean` dreams fits their own species best in 9 of 18
+  cases, 3 by chance. That comes mostly from the ovenbird (correlation 0.14 to
+  0.23, against 0.08 to 0.09 with other species) and the blue jay (0.10 to 0.16,
+  against 0.07 to 0.10). `plain` dreams fit their own species in 0 of 6.
 - All three models learned mostly from the same public recordings, so Perch is
   a second opinion, not an independent one.
 
@@ -70,7 +75,8 @@ cosine, both measured from the mean of all moments):
   real moment is at 0.58 to 0.60, against 0.84 for a random place.
 - Between two regions 0.73 and 0.75; the opposite of a region 0.34 and 0.57.
 
-These work less well than species. Only V3.0 was in the search, and Perch's 1st
+These work less well than species. The sparse dreams of different places look
+much alike, with a band of low sound under scattered dots. Only V3.0 was in the search, and Perch's 1st
 choices rarely fit: it hears a serin in the rain dream and an oriole in the
 insect dream. The next thing to try is a V2.4 or Perch reading of the same
 regions, so that two models have to agree here too.
@@ -112,5 +118,6 @@ Needs the files of `../latent-decode`. About 5 GB of GPU memory.
 | `species.py METHOD` | dreams of the eight species | 1 to 2 min, `synth` 4 to 8 min |
 | `spots.py simple\|synth 0 18` | dreams of the 18 places | 2 to 5 min |
 | `compare.py > compare.txt` | three models on every sound | 30 s |
+| `likeness.py > likeness.txt` | sparse dreams beside real clips | 10 s |
 | `control.py grid\|embedding` | rebuilds real clips | 1 min |
 | `build_page.py` | sounds, pictures and numbers of the page | 1 min |

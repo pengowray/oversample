@@ -42,7 +42,7 @@ a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
 <main>
 <h1>Sounds dreamed from BirdNET</h1>
 <p>Each dream starts as noise. A search changes the sound step by step until BirdNET+ V3.0 is sure it hears the chosen species. Perch 2.0, a different bird sound model with no part in the search, then ranks 14,795 names for the same sound.</p>
-<p>Perch’s 1st choice is the right species for 7 of the 8 sparse dreams. For plain noise, the right species is in 53rd to 244th place, except tawny owl, which Perch often picks for noise.</p>
+<p>Perch’s 1st choice is the right species for 7 of these 8 sparse dreams, and for 6 of 8 in each of two repeats that started from other noise. For plain noise, the right species is in 53rd to 244th place, except tawny owl, which Perch often picks for noise.</p>
 <p>Press a spectrogram to play it. Pitch runs from 0 to 15 kHz, bottom to top.</p>
 <h2 id="species">Known species</h2>
 <div class="grid" id="grid">
@@ -53,7 +53,7 @@ a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
 <div class="head"><b>Dream, synthesizer</b>two voices, searched with V3.0, 3 s</div>
 </div>
 <h2 id="places">Places in BirdNET’s latent space</h2>
-<p>These dreams aim at a place in the space BirdNET+ V3.0 uses to compare sounds. Closeness runs from −1 to 1, and 1 means the sound is at the place. The names under each sound are the 1st choices of BirdNET+ V3.0 and Perch 2.0. Perch’s choices rarely fit the place, so most of these sounds mean something to BirdNET only.</p>
+<p>These dreams aim at a place in the space BirdNET+ V3.0 uses to compare sounds. Closeness runs from −1 to 1, and 1 means the sound is at the place. The names under each sound are the 1st choices of BirdNET+ V3.0 and Perch 2.0. Perch’s choices rarely fit the place, and the sparse dreams of different places look much alike.</p>
 <div id="groups"></div>
 <h2>Sources</h2>
 <p>Real recordings: Chronister, Rhinehart, Place and Kitzes (2021), <a href="https://doi.org/10.5281/zenodo.4656848">annotated soundscapes from Powdermill Nature Reserve</a>, CC0. Each clip is the one BirdNET+ V3.0 was most sure of among 40. Models: BirdNET+ V3.0 and BirdNET V2.4 by the BirdNET team, Perch 2.0 by Google.</p>
@@ -74,7 +74,7 @@ grid.insertAdjacentHTML('beforeend',DATA.species.map(s=>`<div class="name"><b>${
   if(!c)return `<div><span class="tag">${NAMES[m]}</span><span class="none">Not in this set of recordings</span></div>`;
   const other=c.rank>1?`; 1st is ${esc(c.first)}`:'';
   return `<div><span class="tag">${NAMES[m]}</span>${player(c.id,s.name+', '+NAMES[m])}<div class="say"><div><span>BirdNET</span><span><b>${pct(c.v3)}</b> sure</span></div><div><span>Perch</span><span><b>${nth(c.rank)}</b> choice, ${pct(c.share)}${other}</span></div></div></div>`}).join('')).join(''));
-const kinds=[['The 10 regions: groups of similar moments in 606 recordings',p=>p.real!==undefined],['Between two regions',p=>p.name.includes(' + ')],['Opposite of a region',p=>p.name.startsWith('Opposite')],['Far from every recording',p=>p.name.startsWith('Empty')]];
+const kinds=[['The 10 regions: groups of similar moments in 606 recordings',p=>p.real!==undefined],['Between two regions',p=>p.name.includes(' + ')],['Opposite of a region',p=>p.name.startsWith('Opposite')],['Far from every recording (closeness on the 12 main axes)',p=>p.name.startsWith('Empty')]];
 groups.innerHTML=kinds.map(([t,f])=>`<h3>${t}</h3><div class="places">`+DATA.places.filter(f).map(p=>`<div class="place"><h4>${esc(p.name)}${p.real!==undefined?`<span>real sounds here: closeness ${p.real.toFixed(2)}</span>`:''}</h4><div class="pair">`+['simple','synth'].map(m=>{const c=p.cells[m];return c?`<div>${player(c.id,p.name+', '+NAMES[m])}<div class="say"><div>${m=='synth'?'Synthesizer':'Sparse sound'}, closeness&nbsp;<b>${c.close.toFixed(2).replace('-','−')}</b></div><div><span>BirdNET</span><span>${esc(c.birdnet)}, ${pct(c.conf)}</span></div><div><span>Perch</span><span>${esc(c.perch)}, ${pct(c.share)}</span></div></div></div>`:''}).join('')+'</div></div>').join('')+'</div>').join('');
 const audio=new Audio();let on=null;
 const stop=()=>{audio.pause();on?.classList.remove('on');on=null};

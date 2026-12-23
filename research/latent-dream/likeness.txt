@@ -1,0 +1,6 @@
+plain        own species [0.08 0.08 0.09 0.07 0.06 0.06]  others, mean [0.07 0.09 0.09 0.09 0.07 0.08]  own is best for 0 of 6
+clean        own species [0.07 0.08 0.17 0.13 0.16 0.11]  others, mean [0.08 0.09 0.09 0.1  0.07 0.08]  own is best for 4 of 6
+clean-seed1  own species [0.08 0.06 0.14 0.08 0.13 0.08]  others, mean [0.07 0.09 0.08 0.09 0.1  0.07]  own is best for 3 of 6
+clean-seed2  own species [0.05 0.09 0.23 0.11 0.1  0.05]  others, mean [0.1  0.08 0.08 0.11 0.07 0.06]  own is best for 2 of 6
+synth        own species [0.08 0.05 0.27 0.13 0.09 0.32]  others, mean [0.1  0.07 0.17 0.17 0.06 0.19]  own is best for 1 of 6
+noise        own species [0.07 0.1  0.04 0.03 0.03 0.07]  others, mean [0.06 0.06 0.06 0.07 0.07 0.06]  own is best for 0 of 6
