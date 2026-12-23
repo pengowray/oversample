@@ -17,9 +17,11 @@ import matplotlib
 import numpy as np
 import torch
 from compare import APP, faint_noise, level, windows
-from dream import HERE, OUT, RATE, labels, spec
+from dream import DEV, HERE, OUT, RATE, Ears, labels, reading, spec
 from judge import Perch, ort
 from PIL import Image
+from sing import shifted
+from spots import targets_of
 
 PAGE = os.path.join(HERE, "page")
 SONGS = ["song", "song-seed1", "song-seed2"]
@@ -60,7 +62,7 @@ def main():
             return None
         id = f"{n.split()[1]}-{m}"
         write(id, x["x"])
-        c = dict(id=id, v3=round(s["v3"], 3), rank=s["perch_rank"], first=s["perch_top"][0][0])
+        c = dict(id=id, v3=round(s["v3"], 3), v2=round(s["v2"], 3), rank=s["perch_rank"], first=s["perch_top"][0][0])
         return c | ({"src": str(x["src"])} if "src" in x else {})
 
     species, first = [], []
@@ -77,6 +79,13 @@ def main():
     o.intra_op_num_threads, o.log_severity_level = 3, 3
     v3 = ort.InferenceSession(APP, o, providers=["CPUExecutionProvider"])
     L, perch = labels(), Perch()
+    net, (order, closeness) = Ears(), targets_of(0, 18)
+
+    def close(n, x):
+        with torch.no_grad():
+            r = reading(net(shifted(torch.tensor(x, device=DEV, dtype=torch.float32)[None]))[1])
+        return closeness(r, torch.full((len(r),), order.index(n), device=DEV)).mean().item()
+
     places = {}
     for m in ("song", "keep3"):
         for n, d in load(f"spots_{m}_[0-9].npz").items():
@@ -86,7 +95,7 @@ def main():
             p = v3.run(["predictions"], {"input": level(windows(x))})[0].mean(0)
             k = int(p.argmax())
             q = perch.says([x], [""], 1)[0]["top"][0]
-            places.setdefault(n, dict(name=n, cells={}))["cells"][m] = dict(id=id, close=round(float(d["close"]), 2), birdnet=L[k]["common_name"], conf=round(float(p[k]), 2), perch=common.get(q[0], q[0].replace("_", " ")), share=round(q[1], 2))
+            places.setdefault(n, dict(name=n, cells={}))["cells"][m] = dict(id=id, close=round(close(n, d["x"]), 2), birdnet=L[k]["common_name"], conf=round(float(p[k]), 2), perch=common.get(q[0], q[0].replace("_", " ")), share=round(q[1], 2))
     real = json.load(open(f"{OUT}/spots_real.json"))
     for n, v in real.items():
         places.setdefault(n, dict(name=n, cells={}))["real"] = v

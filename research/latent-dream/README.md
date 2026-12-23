@@ -63,12 +63,18 @@ median):
 | First sparse version, no hard limit (`clean`) | 8 of 8; repeats 6 and 6 | 5.8% |
 | Any sound, V3.0 alone (`plain`) | 4 of 8 | 88% |
 
-- **Agreement of the two BirdNETs is the best sign of a good song.** When V2.4
+- **The two BirdNETs agreeing looks like the best sign of a good song.** When V2.4
   also gives a song more than 0.5, Perch has the right species 1st in 16 of 18
   cases. Otherwise it is 0 of 6, although V3.0 gives five of those six 0.82 or
-  more.
+  more. The limit of 0.5 was chosen after seeing these 24 songs, and the six come
+  from three species, so this still has to be tested on others.
 - The ovenbird fails every time: V2.4 stays under 0.02. The chickadee and the
   crow work in one start of three.
+- The 8 of 8 for `clean` is no result of its own: that method was picked because
+  Perch agreed with this run. Its repeats are the fair numbers.
+- The sparse dreams of different species still look alike: short level tones,
+  mostly below 2.5 kHz. A line may rise or fall by about 4 kHz per second at most
+  (one step of the spectrogram per frame), so fast sweeps are cut out.
 - V3.0 gives sparse dreams more than real clips (0.93 to 0.99 at 3%, against
   0.81 to 0.94), so a confidence near 1 is no sign of a real call.
 - For plain noise the right species is in 53rd to 244th place. Tawny owl is the
@@ -80,26 +86,44 @@ median):
   of a species' calls, so this says little.
 - `imitate.py` fits the synthesizer to the spectrogram of the real clips, with
   no model. BirdNET gives those imitations 0.002 or less, although the likeness
-  is up to 0.86. So a similar spectrogram is not what BirdNET listens for.
+  is up to 0.86. The fits are rough (the ovenbird
+  becomes three blobs instead of a dozen notes), so this only shows that a fit
+  on such a blurred measure is not recognised.
 - All three models learned mostly from the same public recordings, so Perch is
   a second opinion, not an independent one.
 
 ## Places in the latent space
 
-`spots.py`, on the grid of V3.0 that `../latent-decode` reads (closeness is the
-cosine, both measured from the mean of all moments):
+`sing.py places` and `spots.py keep3`, on the grid of V3.0 that
+`../latent-decode` reads. Closeness is the cosine, measured from the mean of all
+moments. `build_page.py` takes the mean of 12 shifted windows with faint noise,
+because one window says little: the same song can have 0.79 with one noise and
+0.06 with another.
 
-- The 10 regions: 0.58 to 0.87. Real moments of a region have a median of 0.17
-  to 0.61, so a dream is nearer to the middle of a region than recordings are.
-- Places far from every recording: 0.88 to 0.95 on the 12 axes. Their nearest
-  real moment is at 0.58 to 0.60, against 0.84 for a random place.
-- Between two regions 0.73 and 0.75; the opposite of a region 0.34 and 0.57.
+| Place | Synthesizer | Sparse, 3% | Real moments there, median |
+|---|---|---|---|
+| Insects | 0.50 | 0.59 | 0.29 |
+| Music | 0.63 | 0.74 | 0.61 |
+| Rain | 0.21 | 0.67 | 0.56 |
+| Rumble | 0.50 | 0.53 | 0.29 |
+| Clicks | 0.71 | 0.41 | 0.48 |
+| Motors | 0.53 | 0.56 | 0.53 |
+| Dawn birds | 0.53 | 0.68 | 0.42 |
+| Single calls | 0.47 | 0.38 | 0.17 |
+| Crowd | 0.29 | 0.62 | 0.55 |
+| Quiet | 0.58 | 0.60 | 0.41 |
+| Between two regions (2) | 0.38, 0.29 | 0.54, 0.30 | |
+| Opposite of a region (2) | 0.28, 0.27 | 0.24, 0.43 | |
+| Far from every recording (4) | 0.50 to 0.62 | 0.60 to 0.79 | |
 
-These work less well than species. The sparse dreams of different places look
-much alike, with a band of low sound under scattered dots. Only V3.0 was in the search, and Perch's 1st
-choices rarely fit: it hears a serin in the rain dream and an oriole in the
-insect dream. The next thing to try is a V2.4 or Perch reading of the same
-regions, so that two models have to agree here too.
+- Places far from every recording are defined on 12 axes only and measured
+  there. Their nearest real moment is at 0.58 to 0.60, against 0.84 for a random
+  place.
+- The synthesizer is weak on rain and crowd. A song of three kinds of note can't
+  be a dense texture.
+- Only V3.0 is in the search, and Perch's names rarely fit the region. For
+  species, the agreement of two models made the difference, so the next thing to
+  try is a V2.4 or Perch reading of the same regions.
 
 ## Control: rebuilding a real clip
 

@@ -17,7 +17,7 @@ import numpy as np
 import spots
 import torch
 from cma import search
-from dream import DEV, OUT, Ears, coloured, crops, reading, unit
+from dream import DEV, OUT, WIN, Ears, coloured, crops, reading, unit
 from song import SIZE, Player
 from species import SPECIES, targets
 from torch.nn.functional import softplus
@@ -29,6 +29,14 @@ def quiet_noise(x, snr=20.0, seed=0):
     rng = torch.Generator(DEV).manual_seed(seed)
     n = coloured(len(x), x.shape[1], torch.full((len(x),), 3.0, device=DEV), rng)
     return unit(unit(x) + n * 10 ** (-snr / 20)) * 0.05
+
+
+def shifted(x, n=12):
+    """A loop [1, L] -> n windows [n, WIN] from n starts, each with its own faint
+    noise. One window alone says little: the closest song of the pool to Rain
+    has 0.79 with one noise and 0.06 with another."""
+    L = x.shape[1]
+    return quiet_noise(torch.cat([torch.roll(x, -int(k * L / n), 1).repeat(1, 2)[:, :WIN] for k in range(n)]))
 
 
 def pool():
@@ -107,9 +115,9 @@ def places(d, net, a, b, seed):
     loss_of = lambda _, grid, __, who: -10 * closeness(reading(grid), who)
     x, z, l = sing(net, loss_of, pool_loss, seed)
     with torch.no_grad():
-        got = closeness(reading(net(quiet_noise(x))[1]), torch.arange(len(P), device=DEV)).cpu().numpy()
+        got = [closeness(reading(net(shifted(v[None]))[1]), torch.full((12,), k, device=DEV)).mean().item() for k, v in enumerate(x)]
     for j, n in enumerate(P):
-        print(f"{n:26} closeness {got[j]:.2f}, best of the pool {-pool_loss[:, j].min():.2f}")
+        print(f"{n:26} closeness {got[j]:.2f}")
     return x, z, got, P
 
 
