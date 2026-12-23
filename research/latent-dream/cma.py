@@ -7,9 +7,10 @@ import math
 import torch
 
 
-def search(score, start, rounds, pop=40, sigma=0.5, say=0):
+def search(score, start, rounds, pop=40, sigma=0.5, say=0, watch=None):
     """score(z [n, m, D]) -> loss [n, m]. start [n, D]. Returns the last middle
-    [n, D] and the five best seen [n, 5, D] with their losses, lowest first."""
+    [n, D] and the five best seen [n, 5, D] with their losses, lowest first.
+    watch(round, z, loss) gets every song tried."""
     n, D = start.shape
     dev = start.device
     mu = pop // 2
@@ -35,6 +36,8 @@ def search(score, start, rounds, pop=40, sigma=0.5, say=0):
         y = (e * d[:, None]) @ B.mT
         z = (m[:, None] + s[:, :, None] * y).clamp(-4.5, 4.5)
         l = score(z)
+        if watch:
+            watch(r, z, l)
         o = l.argsort(1)
         pick = lambda v, k: torch.gather(v, 1, o[:, :k, None].expand(-1, -1, v.shape[2]))
         # The best seen, each judged once: noise in the score favours lucky ones,

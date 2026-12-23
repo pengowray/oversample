@@ -29,6 +29,14 @@ class Perch:
         z = np.concatenate([self.s.run(["label"], {"inputs": x[k : k + 8]})[0] for k in range(0, len(x), 8)])
         return torch.softmax(torch.tensor(z), 1).numpy()
 
+    def embeddings(self, x):
+        """[N, 1536], sounds as in scores."""
+        out = []
+        for k in range(0, len(x), 8):
+            y = np.stack([np.resize(v, 160000) for v in x[k : k + 8]]).astype(np.float32)
+            out.append(self.s.run(["embedding"], {"inputs": y / np.sqrt((y**2).mean(1, keepdims=True)) * 0.05})[0])
+        return np.concatenate(out)
+
     def says(self, x, names, top=3):
         """For each sound: its place in the list and share of the wanted name,
         and the best names."""

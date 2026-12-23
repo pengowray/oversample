@@ -10,6 +10,7 @@ the best. Faint noise is always behind a song, because BirdNET often refuses a
 sound out of complete silence.
 """
 
+import os
 import sys
 import time
 
@@ -18,6 +19,7 @@ import spots
 import torch
 from cma import search
 from dream import DEV, OUT, WIN, Ears, coloured, crops, reading, unit
+from second import Second
 from song import SIZE, Player
 from species import SPECIES, targets
 from torch.nn.functional import softplus
@@ -56,10 +58,11 @@ def price(l3, l2):
     return softplus(5 - l3) + 0.5 * softplus(4 - l2)
 
 
-def sing(net, loss_of, pool_loss, seed=0, starts=6):
+def sing(net, loss_of, pool_loss, seed=0, starts=6, watch=None):
     """loss_of(what the models give, which target each window is for) -> one
     loss per window. pool_loss [POOL, n]: the loss of every song in the pool for
-    each target. Returns the best song per target, its settings and its loss."""
+    each target. Returns the best song per target, its settings and its loss.
+    watch(stage, round, z, loss) gets every song tried (making.py)."""
     torch.manual_seed(seed)
     rng = torch.Generator(DEV).manual_seed(seed)
     play, n = Player(), pool_loss.shape[1]
@@ -79,14 +82,16 @@ def sing(net, loss_of, pool_loss, seed=0, starts=6):
 
     who = torch.arange(n, device=DEV)
     with torch.no_grad():
-        m, _, l = search(scorer(who.repeat_interleave(starts)), z0, 16, pop=24, sigma=0.35)
+        m, _, l = search(scorer(who.repeat_interleave(starts)), z0, 16, pop=24, sigma=0.35, watch=watch and (lambda *a: watch("short", *a)))
         l = l.mean(1).reshape(n, starts)
         print("short searches", l.cpu().numpy().round(1).tolist())
         m = m.reshape(n, starts, SIZE)[who, l.argmin(1)]
-        m, best, _ = search(scorer(who), m, 100, pop=40, sigma=0.35, say=33)
+        m, best, _ = search(scorer(who), m, 100, pop=40, sigma=0.35, say=33, watch=watch and (lambda *a: watch("long", *a)))
         # The five best seen and the middle, over eight more windows each.
         z = torch.cat([best, m[:, None]], 1)
         l = scorer(who, 8)(z)
+        if watch:
+            watch("final", 0, z, l)
         z = z[who, l.argmin(1)]
         return play(z), z, l.min(1).values.cpu().numpy()
 
@@ -94,7 +99,7 @@ def sing(net, loss_of, pool_loss, seed=0, starts=6):
 def species(d, net, a, b, seed):
     names = [s[0] for s in SPECIES[a:b]]
     i3, i2 = targets(names)
-    pool_loss = price(torch.tensor(d["v3"][:, i3.cpu()], dtype=torch.float32), torch.tensor(d["v2"][:, i2.cpu()], dtype=torch.float32))
+    pool_loss = price(torch.tensor(d["v3"][:, i3.cpu().numpy()], dtype=torch.float32), torch.tensor(d["v2"][:, i2.cpu().numpy()], dtype=torch.float32))
 
     def loss_of(l3, _, l2, who):
         r = torch.arange(len(who), device=DEV)
@@ -108,16 +113,43 @@ def species(d, net, a, b, seed):
     return x, z, l, names
 
 
+class Two:
+    """V3.0's scores and grid, with V2.4's embedding instead of its scores."""
+
+    def __init__(self, net):
+        self.net, self.second = net, Second()
+
+    def __call__(self, x):
+        l3, grid, _ = self.net(x)
+        return l3, grid, self.second(x)[0]
+
+
 def places(d, net, a, b, seed):
+    """V2.4 has a say about the regions and the places between two of them. The
+    opposite and the empty places exist in V3.0's space only."""
     P, closeness = spots.targets_of(a, b)
-    r = torch.tensor(d["reading"], device=DEV, dtype=torch.float32)
-    pool_loss = torch.stack([-closeness(r, torch.full((len(r),), k, device=DEV)) for k in range(len(P))], 1).cpu()
-    loss_of = lambda _, grid, __, who: -10 * closeness(reading(grid), who)
-    x, z, l = sing(net, loss_of, pool_loss, seed)
+    s = np.load(f"{OUT}/second.npz")
+    mid = dict(zip(spots.REGIONS, s["mid"]))
+    aim = [sum((mid[p] for p in n.split(" + ") if p in mid), np.zeros(1024, np.float32)) for n in P]
+    aim, mean = torch.tensor(np.stack(aim), device=DEV), torch.tensor(s["mean"], device=DEV)
+    both = lambda r, e, who: closeness(r, who) + torch.cosine_similarity(e - mean, aim[who])  # 0 without an aim
+    net = Two(net)
+    path = f"{OUT}/pool-second.npy"
+    if not os.path.exists(path) or os.path.getmtime(path) < os.path.getmtime(f"{OUT}/pool.npz"):
+        with torch.no_grad():
+            play = Player()
+            np.save(path, np.concatenate([net.second(quiet_noise(play(c.to(DEV))))[0].cpu().numpy() for c in torch.tensor(d["z"]).split(40)]))
+    r, e = (torch.tensor(v, device=DEV, dtype=torch.float32) for v in (d["reading"], np.load(path)))
+    pool_loss = torch.stack([-both(r, e, torch.full((len(r),), k, device=DEV)) for k in range(len(P))], 1).cpu()
+    x, z, l = sing(net, lambda _, grid, e, who: -10 * both(reading(grid), e, who), pool_loss, seed)
+    got = []
     with torch.no_grad():
-        got = [closeness(reading(net(shifted(v[None]))[1]), torch.full((12,), k, device=DEV)).mean().item() for k, v in enumerate(x)]
-    for j, n in enumerate(P):
-        print(f"{n:26} closeness {got[j]:.2f}")
+        for k, v in enumerate(x):
+            _, grid, e = net(shifted(v[None]))
+            who = torch.full((12,), k, device=DEV)
+            c = closeness(reading(grid), who).mean().item()
+            got.append(c)
+            print(f"{P[k]:26} closeness V3.0 {c:.2f}" + (f", V2.4 {both(reading(grid), e, who).mean().item() - c:.2f}" if aim[k].any() else ""))
     return x, z, got, P
 
 

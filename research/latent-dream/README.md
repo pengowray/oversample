@@ -28,7 +28,7 @@ score reaches the samples. It gives the scores of onnxruntime to 0.0014
 
 **Synthesizer** (`song.py`, `sing.py`). A song has up to three kinds of note,
 each repeated a few times, and the phrase repeats until 3 s are full. A note has
-a pitch and a loudness curve, overtones with a resonance, trill, tremble, breath
+a pitch and a loudness curve, overtones with a resonance, vibrato, tremolo, breath
 and roughness: 76 settings in all. BirdNET scores 9,600 random songs once for
 all species. The six best for a species each get a short search, and the winner
 a long one (CMA-ES, `cma.py`, no gradient).
