@@ -4,11 +4,12 @@ Work done on 2026-12-23. The question was whether a sound recognition model can
 be run backwards: start from noise, or from a place in its latent space that no
 recording is near, and make a sound that fits.
 
-It can, but the sounds are thin, busy textures and not clean calls. For a known species they are more than a trick on one model. Perch
-2.0, whose scores the search never sees, puts the right species 1st of 14,795
-for 6 of 8 dreams, in each of two runs. (A first run gave 7 of 8, but the method
-was chosen by that result.) Ovenbird and blue jay dreams also look a little like
-a real call; the others don't.
+It can, but the sounds are thin, busy textures and not clean calls. For a known
+species they are more than a trick on one model. Perch 2.0, whose scores the
+search never sees, puts the right species 1st of 14,795 for 6 of 8 dreams, in
+each of two runs. (A first run gave 7 of 8, but the method was chosen by that
+result.) Ovenbird and blue jay dreams also look a little like a real call; the
+others don't.
 
 `page/` is a listening page (`page/index.html`; `build_page.py` makes its
 sounds, which are not in git).
