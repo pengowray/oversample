@@ -1,4 +1,4 @@
-11725 labels of V3.0; 6474 are in V2.4, 11187 in Perch, 24 there under two names
+11725 labels of V3.0; 6475 are in V2.4, 11191 in Perch, 27 there under two names
 Perch labels used for two species: 0
 
 Renamed since V2.4
@@ -56,6 +56,7 @@ Renamed since V2.4
   Cyanocorax colliei (Black-throated Magpie-Jay) = Calocitta colliei (Black-throated Magpie-Jay)
   Cyanocorax formosus (White-throated Magpie-Jay) = Calocitta formosa (White-throated Magpie-Jay)
   Campethera maculosa (Green-backed Woodpecker) = Campethera cailliautii (Green-backed Woodpecker)
+  Canis familiaris (Domestic Dog) = Dog (Dog)
   Ceblepyris caesius (Grey Cuckooshrike) = Coracina caesia (Grey Cuckooshrike)
   Ceblepyris cinereus (Madagascar Cuckooshrike) = Coracina cinerea (Madagascar Cuckooshrike)
   Ceblepyris pectoralis (White-breasted Cuckooshrike) = Coracina pectoralis (White-breasted Cuckooshrike)
@@ -274,6 +275,165 @@ Renamed since V2.4
   Zanda latirostris (Carnaby's Black Cockatoo) = Calyptorhynchus latirostris (Carnaby's Black-Cockatoo)
   Power tool (Power tool) = Power tools (Power tools)
 
-Only in V2.4: Acanthis cabaret_Lesser Redpoll, Acanthis hornemanni_Arctic Redpoll, Acrocephalus baeticatus_African Reed Warbler, Aerodramus bartschi_Mariana Swiftlet, Aerodramus maximus_Black-nest Swiftlet, Anous ceruleus_Blue-grey Noddy, Apus nipalensis_House Swift, Ardenna bulleri_Buller's Shearwater, Asthenes sclateri_Puna Canastero, Calendulauda alopex_Foxy Lark, Caprimulgus nigriscapularis_Black-shouldered Nightjar, Cecropis striolata_Striated Swallow, Celeus grammicus_Scale-breasted Woodpecker, Circus melanoleucos_Pied Harrier, Colluricincla rufogaster_Rufous Shrikethrush, Cyanoderma ambiguum_Buff-chested Babbler, Dicrurus divaricatus_Glossy-backed Drongo, Dog_Dog, Empidonax occidentalis_Cordilleran Flycatcher, Environmental_Environmental, Fregata andrewsi_Christmas Island Frigatebird, Fregata ariel_Lesser Frigatebird, Horornis vulcanius_Sunda Bush Warbler, Human non-vocal_Human non-vocal, Human vocal_Human vocal, Human whistle_Human whistle, Lichmera limbata_Indonesian Honeyeater, Miogryllus saussurei_Miogryllus saussurei, Mirafra cantillans_Singing Bushlark, Noise_Noise, Otus madagascariensis_Torotoroka Scops-Owl, Oxyura ferruginea_Andean Duck, Pachycephala fuliginosa_Western Whistler, Pachycephala fulvotincta_Rusty-breasted Whistler, Parus minor_Japanese Tit, Pericrocotus speciosus_Scarlet Minivet, Phylloscopus occisinensis_Alpine Leaf Warbler, Porphyrio madagascariensis_African Swamphen, Porphyrio melanotus_Australasian Swamphen, Porphyrio poliocephalus_Grey-headed Swamphen, Pterodroma cervicalis_White-necked Petrel, Pteruthius ripleyi_Himalayan Shrike-Babbler, Saxicola stejnegeri_Amur Stonechat, Serpophaga munda_White-bellied Tyrannulet, Sporophila murallae_Caqueta Seedeater, Sturnia blythii_Malabar Starling, Telespiza ultima_Nihoa Finch, Turdus poliocephalus_Island Thrush
+Another name in Perch
+  Lutra cinerea (Asian Small-clawed Otter) = Aonyx cinereus
+  Grus paradisea (Blue Crane) = Anthropoides paradiseus
+  Grus virgo (Demoiselle Crane) = Anthropoides virgo
+  Euthlypis lachrymosa (Fan-tailed Warbler) = Basileuterus lachrymosus
+  Hylarana nicobariensis (Nicobar Cricket Frog) = Hylarana nicobariensis, Indosylvirana nicobariensis
+  Bos bison (American Bison) = Bison bison, Bos bison
+  Euplectes anomalus (Bob-tailed Weaver) = Brachycope anomala
+  Canis familiaris (Domestic Dog) = Canis familiaris, Dog
+  Chloephaga melanoptera (Andean Goose) = Oressochen melanopterus
+  Hesperiphona abeillei (Hooded Grosbeak) = Coccothraustes abeillei
+  Hesperiphona vespertina (Evening Grosbeak) = Coccothraustes vespertinus
+  Cyanocorax coeruleus (Azure Jay) = Cyanocorax caeruleus
+  Megatibicen grossus (Northern Dusk-singing Cicada) = Megatibicen grossa
+  Ptilinopus holosericeus (Cloven-feathered Dove) = Drepanoptila holosericea
+  Veniliornis affinis (Red-stained Woodpecker) = Dryobates affinis
+  Leuconotopicus albolarvatus (White-headed Woodpecker) = Dryobates albolarvatus
+  Leuconotopicus arizonae (Arizona Woodpecker) = Dryobates arizonae
+  Leuconotopicus borealis (Red-cockaded Woodpecker) = Dryobates borealis
+  Veniliornis callonotus (Scarlet-backed Woodpecker) = Dryobates callonotus
+  Veniliornis cassini (Golden-collared Woodpecker) = Dryobates cassini
+  Veniliornis chocoensis (Choco Woodpecker) = Dryobates chocoensis
+  Veniliornis dignus (Yellow-vented Woodpecker) = Dryobates dignus
+  Veniliornis frontalis (Dot-fronted Woodpecker) = Dryobates frontalis
+  Leuconotopicus fumigatus (Smoky-brown Woodpecker) = Dryobates fumigatus
+  Veniliornis kirkii (Red-rumped Woodpecker) = Dryobates kirkii
+  Veniliornis lignarius (Striped Woodpecker) = Dryobates lignarius
+  Veniliornis maculifrons (Yellow-eared Woodpecker) = Dryobates maculifrons
+  Veniliornis mixtus (Checkered Woodpecker) = Dryobates mixtus
+  Veniliornis nigriceps (Bar-bellied Woodpecker) = Dryobates nigriceps
+  Veniliornis passerinus (Little Woodpecker) = Dryobates passerinus
+  Veniliornis sanguineus (Blood-colored Woodpecker) = Dryobates sanguineus
+  Veniliornis spilogaster (White-spotted Woodpecker) = Dryobates spilogaster
+  Leuconotopicus stricklandi (Strickland's Woodpecker) = Dryobates stricklandi
+  Leuconotopicus villosus (Hairy Woodpecker) = Dryobates villosus
+  Dryophytes andersonii (Pine Barrens Tree Frog) = Hyla andersonii
+  Dryophytes arenicolor (Canyon Tree Frog) = Dryophytes arenicolor, Hyla arenicolor
+  Dryophytes avivoca (Bird-voiced Treefrog) = Dryophytes avivoca, Hyla avivoca
+  Dryophytes chrysoscelis (Cope's Gray Tree Frog) = Dryophytes chrysoscelis, Hyla chrysoscelis
+  Dryophytes cinereus (Green Treefrog) = Dryophytes cinereus, Hyla cinerea
+  Dryophytes eximius (Mountain Tree Frog) = Hyla eximia
+  Dryophytes gratiosus (Barking Tree Frog) = Dryophytes gratiosus, Hyla gratiosa
+  Dryophytes suweonensis (Suweon Tree Frog) = Hyla suweonensis
+  Dryophytes japonicus (Japanese Tree Frog) = Dryophytes japonicus, Hyla japonica
+  Dryophytes squirellus (Squirrel Tree Frog) = Dryophytes squirellus, Hyla squirella
+  Dryophytes versicolor (Gray Treefrog) = Dryophytes versicolor, Hyla versicolor
+  Fringillaria affinis (Brown-rumped Bunting) = Emberiza affinis
+  Schoeniclus aureolus (Yellow-breasted Bunting) = Emberiza aureola
+  Melophus bruniceps (Red-headed Bunting) = Emberiza bruniceps
+  Fringillaria cabanisi (Cabanis's Bunting) = Emberiza cabanisi
+  Fringillaria capensis (Cape Bunting) = Emberiza capensis
+  Schoeniclus chrysophrys (Yellow-browed Bunting) = Emberiza chrysophrys
+  Schoeniclus elegans (Yellow-throated Bunting) = Emberiza elegans
+  Fringillaria flaviventris (Golden-breasted Bunting) = Emberiza flaviventris
+  Fringillaria goslingi (Gosling's Bunting) = Emberiza goslingi
+  Fringillaria impetuani (Lark-like Bunting) = Emberiza impetuani
+  Melophus lathami (Crested Bunting) = Emberiza lathami
+  Melophus melanocephalus (Black-headed Bunting) = Emberiza melanocephala
+  Schoeniclus pallasi (Pallas's Reed Bunting) = Emberiza pallasi
+  Schoeniclus personatus (Masked Bunting) = Emberiza personata
+  Fringillaria poliopleura (Somali Bunting) = Emberiza poliopleura
+  Schoeniclus pusillus (Little Bunting) = Emberiza pusilla
+  Schoeniclus rusticus (Rustic Bunting) = Emberiza rustica
+  Schoeniclus rutilus (Chestnut Bunting) = Emberiza rutila
+  Fringillaria sahari (House Bunting) = Emberiza sahari
+  Schoeniclus schoeniclus (Common Reed Bunting) = Emberiza schoeniclus
+  Schoeniclus siemsseni (Slaty Bunting) = Emberiza siemsseni
+  Schoeniclus spodocephalus (Black-faced Bunting) = Emberiza spodocephala
+  Fringillaria striolata (Striolated Bunting) = Emberiza striolata
+  Schoeniclus sulphuratus (Yellow Bunting) = Emberiza sulphurata
+  Fringillaria tahapisi (Cinnamon-breasted Bunting) = Emberiza tahapisi
+  Schoeniclus tristrami (Tristram's Bunting) = Emberiza tristrami
+  Schoeniclus variabilis (Grey Bunting) = Emberiza variabilis
+  Schoeniclus yessoensis (Ochre-rumped Bunting) = Emberiza yessoensis
+  Emblema modestum (Plum-headed Finch) = Emblema modesta
+  Neoplatypleura coelestia (Neoplatypleura coelestia) = Eopycna coelestia
+  Dryophytes femoralis (Pine Woods Tree Frog) = Dryophytes femoralis, Hyla femoralis
+  Hylarana baramica (Brown Marsh Frog) = Hylarana baramica, Pulchrana baramica
+  Hylarana daemeli (Australian Wood Frog) = Hylarana daemeli, Papurana daemeli
+  Hylarana glandulosa (Rough-sided Frog) = Hylarana glandulosa, Pulchrana glandulosa
+  Hylarana guentheri (Guenther's Frog) = Hylarana guentheri, Sylvirana guentheri
+  Hylarana laterimaculata (Side-spotted Swamp Frog) = Hylarana laterimaculata, Pulchrana laterimaculata
+  Hylarana nigrovittata (Black-striped Frog) = Hylarana nigrovittata, Sylvirana nigrovittata
+  Icterus bullockiorum (Bullock's Oriole) = Icterus bullockii
+  Laterallus spiloptera (Dot-winged Crake) = Laterallus spilopterus
+  Lithobates catesbeianus (American Bullfrog) = Aquarana catesbeiana, Lithobates catesbeianus
+  Lithobates clamitans (North American Green Frog) = Aquarana clamitans, Lithobates clamitans
+  Lithobates grylio (Pig Frog) = Aquarana grylio, Lithobates grylio
+  Lithobates septentrionalis (Mink Frog) = Aquarana septentrionalis, Lithobates septentrionalis
+  Coggerdonia adelaidensis (Slender Tree Frog) = Litoria adelaidensis
+  Drymomantis fallax (Eastern Dwarf Tree Frog) = Litoria fallax
+  Pengilleyia peronii (Peron's Tree Frog) = Litoria peronii
+  Pengilleyia rothii (Northern Laughing Tree Frog) = Litoria rothii
+  Colleeneremia rubella (Desert Tree Frog) = Litoria rubella
+  Pengilleyia tyleri (Tyler's Laughing Tree Frog) = Litoria tyleri
+  Rawlinsonia verreauxii (Verreaux's Tree Frog) = Litoria verreauxii
+  Lutra perspicillata (Smooth-coated Otter) = Lutra perspicillata, Lutrogale perspicillata
+  Lycalopex gymnocerca (Pampas Fox) = Lycalopex gymnocerca, Lycalopex gymnocercus
+  Hydropsalis forcipata (Long-trained Nightjar) = Macropsalis forcipata
+  Streeyola iwasakii (Streeyola iwasakii) = Meimuna iwasakii
+  Streeyola kuroiwae (Streeyola kuroiwae) = Meimuna kuroiwae
+  Streeyola mongolica (Autumn Cicada) = Meimuna mongolica
+  Sinfonia opalifera (Priest Cicada) = Meimuna opalifera
+  Streeyola oshimensis (Streeyola oshimensis) = Meimuna oshimensis
+  Streeyola silhetana (Streeyola silhetana) = Meimuna silhetana
+  Stephoblemmus blennus (Stephoblemmus blennus) = Mitius blennus
+  Protopelma chrysolophum (Serra do Mar Tyrant-Manakin) = Neopelma chrysolophum
+  Sandyrana infrafrenata (White-lipped Tree Frog) = Nyctimystes infrafrenatus
+  Neochen jubata (Orinoco Goose) = Oressochen jubatus
+  Otaria flavescens (South American Sea Lion) = Otaria byronia
+  Pelophylax esculentus (Edible Frog) = Pelophylax 'esculentus', Pelophylax esculentus
+  Pica nuttallii (Yellow-billed Magpie) = Pica nuttalli
+  Asianopleura hilpa (Brown Speckled Cicada) = Platypleura hilpa
+  Polionemobius taprobanensis (Polionemobius taprobanensis) = Polionemobius taprobanense, Polionemobius taprobanensis
+  Trombonia linearis (Trombonia linearis) = Pomponia linearis
+  Poospizopsis hypocondria (Rufous-sided Warbling Finch) = Poospizopsis hypochondria
+  Ramphiculus gularis (Oberholser's Fruit Dove) = Ptilinopus epius
+  Ramphiculus fischeri (Red-eared Fruit Dove) = Ptilinopus fischeri
+  Ramphiculus jambu (Jambu Fruit Dove) = Ptilinopus jambu
+  Ramphiculus leclancheri (Black-chinned Fruit Dove) = Ptilinopus leclancheri
+  Megaloprepia magnifica (Wompoo Fruit Dove) = Ptilinopus magnificus
+  Ramphiculus merrilli (Cream-bellied Fruit Dove) = Ptilinopus merrilli
+  Ramphiculus occipitalis (Yellow-breasted Fruit Dove) = Ptilinopus occipitalis
+  Ramphiculus subgularis (Banggai Fruit Dove) = Ptilinopus subgularis
+  Pycnogaster cucullata (Hooded Saddle Bush-cricket) = Pycnogaster cucullata, Pycnogaster cucullatus
+  Ramphocelus bresilia (Brazilian Tanager) = Ramphocelus bresilius
+  Pelodryas caerulea (Australian Green Tree Frog) = Ranoidea caerulea
+  Dryopsophus citropa (Blue Mountains Tree Frog) = Ranoidea citropa
+  Dryopsophus nudidigitus (Narrow-fringed Frog) = Ranoidea nudidigita
+  Dryopsophus pearsonianus (Cascade Tree Frog) = Ranoidea pearsoniana
+  Dryopsophus phyllochrous (Leaf Green Tree Frog) = Ranoidea phyllochroa
+  Mosleyia rheocola (Common Mist Frog) = Ranoidea rheocola
+  Sylviorthorhynchus desmurii (Des Murs's Wiretail) = Sylviorthorhynchus desmursii
+  Troglodytes browni (Timberline Wren) = Thryorchilus browni
+  Protrellius helverseni (Protrellius helverseni) = Trellius helverseni
+  Nannus hiemalis (Winter Wren) = Troglodytes hiemalis
+  Nannus pacificus (Pacific Wren) = Troglodytes pacificus
+  Nannus troglodytes (Eurasian Wren) = Troglodytes troglodytes
+  Lama vicugna (Vicuña) = Vicugna vicugna
+  Chlorohyla chloris (Australian Red-eyed Tree Frog) = Ranoidea chloris
+  Chlorohyla gracilenta (Dainty Tree Frog) = Ranoidea gracilenta
+  Chlorohyla xanthomera (Orange-thighed Frog) = Ranoidea xanthomera
+  Cnephaeus nilssonii (Northern Serotine) = Eptesicus nilssonii
+  Colleeneremia balatus (Slender Bleating Tree Frog) = Litoria balatus
+  Colleeneremia dentata (Bleating Tree Frog) = Litoria dentata
+  Colleeneremia quiritatus (Screaming Tree Frog) = Litoria quiritatus
+  Pengilleyia ridibunda (Western Laughing Tree Frog) = Litoria ridibunda
+  Rawlinsonia ewingii (Southern Brown Tree Frog) = Litoria ewingii
+  Rawlinsonia revelata (Whirring Tree Frog) = Litoria revelata
+  Spicicalyx myola (Kuranda Tree Frog) = Ranoidea myola
+  Sylvagemma brevipalmata (Green-thighed Tree Frog) = Nyctimystes brevipalmatus
+  Gun (Gun) = Gunshot_and_gunfire
+  Boat (Boat) = Boat_and_Water_vehicle
+  Motor vehicle (Motor vehicle) = Motor_vehicle_(road)
+  Power tool (Power tool) = Power_tool
+  Vehicle horn (Vehicle horn) = Vehicle_horn_and_car_horn_and_honking
 
-Two names in Perch: Hylarana nicobariensis/Indosylvirana nicobariensis, Bison bison/Bos bison, Dryophytes arenicolor/Hyla arenicolor, Dryophytes avivoca/Hyla avivoca, Dryophytes chrysoscelis/Hyla chrysoscelis, Dryophytes cinereus/Hyla cinerea, Dryophytes gratiosus/Hyla gratiosa, Dryophytes japonicus/Hyla japonica, Dryophytes squirellus/Hyla squirella, Dryophytes versicolor/Hyla versicolor, Dryophytes femoralis/Hyla femoralis, Hylarana baramica/Pulchrana baramica, Hylarana daemeli/Papurana daemeli, Hylarana glandulosa/Pulchrana glandulosa, Hylarana guentheri/Sylvirana guentheri, Hylarana laterimaculata/Pulchrana laterimaculata, Hylarana nigrovittata/Sylvirana nigrovittata, Aquarana catesbeiana/Lithobates catesbeianus, Aquarana clamitans/Lithobates clamitans, Aquarana grylio/Lithobates grylio, Aquarana septentrionalis/Lithobates septentrionalis, Lutra perspicillata/Lutrogale perspicillata, Lycalopex gymnocerca/Lycalopex gymnocercus, Pycnogaster cucullata/Pycnogaster cucullatus
+In V2.4 and Perch, not in V3.0: Aerodramus maximus, Anous ceruleus, Apus nipalensis, Ardenna bulleri, Circus melanoleucos, Colluricincla rufogaster, Fregata andrewsi, Oxyura ferruginea, Pericrocotus speciosus, Porphyrio madagascariensis, Porphyrio melanotus, Porphyrio poliocephalus, Pterodroma cervicalis, Saxicola stejnegeri, Sturnia blythii, Telespiza ultima, Turdus poliocephalus
+
+Only in V2.4: Acanthis cabaret_Lesser Redpoll, Acanthis hornemanni_Arctic Redpoll, Acrocephalus baeticatus_African Reed Warbler, Aerodramus bartschi_Mariana Swiftlet, Asthenes sclateri_Puna Canastero, Calendulauda alopex_Foxy Lark, Caprimulgus nigriscapularis_Black-shouldered Nightjar, Cecropis striolata_Striated Swallow, Celeus grammicus_Scale-breasted Woodpecker, Cyanoderma ambiguum_Buff-chested Babbler, Dicrurus divaricatus_Glossy-backed Drongo, Empidonax occidentalis_Cordilleran Flycatcher, Environmental_Environmental, Fregata ariel_Lesser Frigatebird, Horornis vulcanius_Sunda Bush Warbler, Human non-vocal_Human non-vocal, Human vocal_Human vocal, Human whistle_Human whistle, Lichmera limbata_Indonesian Honeyeater, Miogryllus saussurei_Miogryllus saussurei, Mirafra cantillans_Singing Bushlark, Noise_Noise, Otus madagascariensis_Torotoroka Scops-Owl, Pachycephala fuliginosa_Western Whistler, Pachycephala fulvotincta_Rusty-breasted Whistler, Parus minor_Japanese Tit, Phylloscopus occisinensis_Alpine Leaf Warbler, Pteruthius ripleyi_Himalayan Shrike-Babbler, Serpophaga munda_White-bellied Tyrannulet, Sporophila murallae_Caqueta Seedeater
+
+Two labels in Perch, not in V3.0: Abavorana luctuosa/Hylarana luctuosa, Sylvirana mortenseni/Hylarana mortenseni, Lupulella adusta/Lupulella adustus

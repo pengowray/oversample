@@ -269,7 +269,7 @@ class Search:
 
 def first_songs():
     """All songs from the earlier searches."""
-    z = [np.load(f"{OUT}/{f}.npz")["z"] for f in ("pool", "bank", "bank-near")]
+    z = [np.load(f"{OUT}/{f}.npz")["z"] for f in ("pool", "bank")]
     z += [np.load(f"{OUT}/{f}")["z"] for f in sorted(os.listdir(OUT)) if f.startswith(("species_song", "spots_song"))]
     z = np.concatenate([v for v in z if v.shape[1] == SIZE])
     return torch.tensor(z, dtype=torch.float32).clamp(-LIMIT, LIMIT)
@@ -324,11 +324,14 @@ class Hearing:
         self.ears, self.birds = ears, isinstance(ears, BirdNETs)
         self.nets, self.perch, self.play, self.meter = ears if self.birds else BirdNETs(), Perch(), Player(), Meter()
         self.mine = names.perch()[0]
+        if not self.birds:  # some of Perch's labels that V3.0 lacks are in V2.4
+            left = names.left()
+            self.two = torch.tensor([left.get(n, -1) for n in ears.names], device=DEV)
 
     def __call__(self, z, own):
         """z [N, 80] as stored, for the species `own`. For each: V3.0's and V2.4's
-        share for it (for a label only Perch has: their highest share) and their
-        first choice, the place, and Perch's rank, share and first choice."""
+        share for it (-1 if the model lacks it) and their first choice, the place,
+        and Perch's rank, share and first choice."""
         out = {k: [] for k in ("v3", "v3_top", "v2", "v2_top", "place", "rank", "share", "perch_top")}
         for z, own in zip(torch.tensor(z * STORED, device=DEV).split(40), torch.tensor(own, device=DEV).split(40)):
             x = self.play(z)
@@ -336,12 +339,13 @@ class Hearing:
             l3, place, l2 = (torch.cat(v).float() for v in zip(*heard))
             by_song = lambda v: v.reshape(len(x), WINDOWS, -1).mean(1)
             p3, p2 = by_song(l3.sigmoid()), by_song(l2.sigmoid())
+            two = (self.nets if self.birds else self).two[own]
+            b = torch.where(two >= 0, p2.gather(1, two.clamp(min=0)[:, None])[:, 0], -1.0)
             if self.birds:
                 a = p3.gather(1, own[:, None])[:, 0]
-                b = torch.where(self.nets.has[own], p2.gather(1, self.nets.at[own][:, None])[:, 0], -1.0)
                 wanted = [self.perch.names[self.mine[j][0]] if self.mine[j] else "" for j in own.tolist()]
             else:
-                a, b, wanted = p3.amax(1), p2.amax(1), [self.ears.names[j] for j in own.tolist()]
+                a, wanted = torch.full_like(b, -1.0), [self.ears.names[j] for j in own.tolist()]
             says = self.perch.says(quiet_noise(x, seed=1).cpu().numpy(), wanted, top=1)
             row = (a, p3.argmax(1), b, p2.argmax(1), by_song(self.meter.axes(place)), [s["rank"] or 0 for s in says], [s["share"] or 0.0 for s in says], [self.perch.names.index(s["top"][0][0]) for s in says])
             for k, v in zip(out, row):
@@ -396,8 +400,8 @@ def show():
     f = OnlyPerch.file.replace(".npz", "-heard.npz")
     if os.path.exists(f):
         h, n = np.load(f), int(np.load(OnlyPerch.file)["count"])
-        s, r = h["share"][0], h["rank"][0]
-        print(f"\nLabels only Perch has: {len(s)}, {n} songs played; Perch gives more than 50% to {np.mean(s > 0.5):.3f} of them and has {np.mean(r == 1):.3f} 1st. No other model can check these.")
+        s, r, v2 = h["share"][0], h["rank"][0], h["v2"][0]
+        print(f"\nLabels only Perch has: {len(s)}, {n} songs played; Perch gives more than 50% to {np.mean(s > 0.5):.3f} of them and has {np.mean(r == 1):.3f} 1st. V2.4 has {np.sum(v2 >= 0)} of them and gives more than 50% to {np.sum(v2 > 0.5)}.")
 
 
 if __name__ == "__main__":

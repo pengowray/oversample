@@ -5,10 +5,13 @@ hundred of its species under an older name (Cooper's Hawk is Astur cooperii in
 V3.0 and Accipiter cooperii in V2.4), and Perch has some species twice.
 
   python names.py > names.txt    counts, and the pairs that differ in name
+                                 (same-species.tsv has the pairs that only a list
+                                 of synonyms or the Catalogue of Life shows)
   python names.py synonyms NAMES.sqlite
                                  looks for more pairs in a list of synonyms (the
                                  one the Oversample server's species search uses)
-                                 and writes same-species.tsv
+                                 and adds them to same-species.tsv, where some
+                                 pairs were added by hand
   python names.py others NAMES.sqlite COL.zip
                                  the labels only Perch has, with their common
                                  names and groups, to perch-only.json in OUT; the
@@ -47,7 +50,15 @@ RENAMED = {
     "Tachyspiza trinotata": "Accipiter trinotatus",
     "Hoploxypterus cayanus": "Vanellus cayanus",
     "Power tool": "Power tools",
+    "Canis familiaris": "Dog",
 }
+# Labels only Perch has that are one species: its present name, then the other.
+TWICE = [("Abavorana luctuosa", "Hylarana luctuosa"), ("Sylvirana mortenseni", "Hylarana mortenseni"), ("Lupulella adusta", "Lupulella adustus")]
+
+
+def older():
+    """V2.4's labels: (scientific name, common name)."""
+    return [tuple(n.strip().split("_")) for n in open(V2_LABELS, encoding="utf-8") if n.strip()]
 
 
 def plain(common):
@@ -64,7 +75,7 @@ def stem(name):
 def second():
     """For each label of V3.0 the index of the same species in V2.4, or -1."""
     l3 = labels()
-    l2 = [n.strip().split("_") for n in open(V2_LABELS, encoding="utf-8") if n.strip()]
+    l2 = older()
     at = {s: k for k, (s, _) in enumerate(l2)}
     out = [at.get(RENAMED.get(r["scientific_name"], r["scientific_name"]), -1) for r in l3]
     # What is left on both sides goes by the common name, then by the second
@@ -84,12 +95,18 @@ def second():
     return out
 
 
+def left():
+    """V2.4's labels that V3.0 lacks: scientific name -> index."""
+    used = set(second())
+    return {s: k for k, (s, _) in enumerate(older()) if k not in used}
+
+
 def perch():
     """For each label of V3.0 the list of Perch's labels for that species."""
     p = [r[0] for r in csv.reader(open(PERCH_LABELS))][1:]
     at = {s: k for k, s in enumerate(p)}
     l3, two = labels(), second()
-    old = [n.strip().split("_")[0] for n in open(V2_LABELS, encoding="utf-8") if n.strip()]
+    old = [s for s, _ in older()]
     known = {r["scientific_name"] for r in l3}
     # Genus pairs that V2.4's names show, and the frogs.
     moved = {}
@@ -179,7 +196,7 @@ def others(path, col):
 
 def show():
     l3, two, (p, names) = labels(), second(), perch()
-    old = [n.strip().split("_") for n in open(V2_LABELS, encoding="utf-8") if n.strip()]
+    old = older()
     print(len(l3), "labels of V3.0;", sum(j >= 0 for j in two), "are in V2.4,", sum(bool(k) for k in p), "in Perch,", sum(len(k) > 1 for k in p), "there under two names")
     assert len({j for j in two if j >= 0}) == sum(j >= 0 for j in two), "one label of V2.4 for two species"
     twice = [k for v in p for k in v]
@@ -188,8 +205,14 @@ def show():
     for r, j in zip(l3, two):
         if j >= 0 and old[j][0] != r["scientific_name"]:
             print(f"  {r['scientific_name']} ({r['common_name']}) = {old[j][0]} ({old[j][1]})")
-    print("\nOnly in V2.4:", ", ".join("_".join(o) for k, o in enumerate(old) if k not in set(two)))
-    print("\nTwo names in Perch:", ", ".join("/".join(names[k] for k in v) for v in p if len(v) > 1))
+    print("\nAnother name in Perch")
+    for r, v in zip(l3, p):
+        if v and [names[k] for k in v] != [r["scientific_name"]]:
+            print(f"  {r['scientific_name']} ({r['common_name']}) = {', '.join(names[k] for k in v)}")
+    rest = left()
+    print("\nIn V2.4 and Perch, not in V3.0:", ", ".join(sorted(set(rest) & set(names))))
+    print("\nOnly in V2.4:", ", ".join("_".join(o) for o in old if o[0] in rest and o[0] not in names))
+    print("\nTwo labels in Perch, not in V3.0:", ", ".join("/".join(v) for v in TWICE))
 
 
 if __name__ == "__main__":

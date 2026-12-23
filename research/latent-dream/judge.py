@@ -27,7 +27,7 @@ class Perch:
         self.names = [r[0] for r in csv.reader(open(names.PERCH_LABELS))][1:]
         assert len(self.names) == 14795, len(self.names)
         # Species that Perch has under two names.
-        self.twice = [v for v in names.perch()[0] if len(v) > 1]
+        self.twice = [v for v in names.perch()[0] if len(v) > 1] + [[self.names.index(n) for n in v] for v in names.TWICE]
 
     @torch.no_grad()
     def run(self, x):

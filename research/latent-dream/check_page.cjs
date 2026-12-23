@@ -114,13 +114,33 @@ async function states(browser) {
   s = await p.state();
   ok('Reset gives the species back', s.z === magpie.z && s.about === magpie.about);
 
+  // The sliders of the notes: one that was moved stays where it is when another
+  // moves. Only a click changes the checkbox.
+  const at = q => p.evaluate(q => { const e = document.querySelector(q); return +e.value; }, q), keep = () => p.evaluate(() => document.querySelector('#keep').checked);
+  const slid = [];
+  for (const [k, name] of ['blue jay', 'snowy owl', 'tomtit', 'redwing', 'eurasian wren', 'tawny owl'].entries()) {
+    await p.pick('#start', name);
+    const [a, b] = [[7, 9], [9, 10], [11, 7]][k % 3];
+    await p.drag(`[data-knob="${a}"]`, [0.5, 0.95]);
+    const set = await at(`[data-knob="${a}"]`);
+    await p.drag(`[data-knob="${b}"]`, [0.4, 0.6]);
+    slid.push(Math.abs(await at(`[data-knob="${a}"]`) - set));
+  }
+  ok('a note slider stays when another moves', Math.max(...slid) < 0.02, 'moved by at most ' + Math.max(...slid).toFixed(3));
+  await p.drag('[data-knob="0"]', [0.5, 1]);
+  const voices = !(await keep());
+  await p.click('#keep');
+  await p.click('#dice');
+  ok('only a click changes the checkbox', voices && await keep());
+  await p.click('#keep');
+
   // The place's sliders, also those that pick songs of no species.
   const names = new Set();
   await p.drag('[data-axis="0"]', Array.from({ length: 24 }, (_, i) => 0.05 + i * 0.038), async () => names.add(JSON.stringify((({ name, about }) => [name, about.split('\n')[0]])(await p.state()))));
   const all = [...names].map(JSON.parse), nameless = all.filter(v => v[0].startsWith('Unnamed song'));
   ok('a place slider goes through songs', all.length > 4, all.map(v => v[0]).join(', '));
   ok('a song of no species says so', nameless.every(v => v[1].startsWith('Not made for a species')), nameless.length + ' of them');
-  for (let k = 0; k < 90 && (await p.state()).undo; k++) await p.click('#back');
+  for (let k = 0; k < 200 && (await p.state()).undo; k++) await p.click('#back');
   s = await p.state();
   ok('Undo goes all the way back', s.z === first.z && s.about === first.about && !s.off === !first.off);
   ok('no errors', !p.errors.length, p.errors.join('; '));
@@ -176,10 +196,11 @@ async function sound(browser) {
   // The recording lags behind the clock, so the first silence after 2.9 s counts.
   const near = l.filter(v => v[0] > 2.8 && v[0] < 3.3).map(v => db(v[1])), fall = near.slice(2).map((v, i) => v - near[i]);
   ok('the end of a round runs on into the next', Math.min(...fall) > -25, `largest fall in 10 ms ${Math.min(...fall).toFixed(0)} dB, song ${loud}`);
-  // Without Loop: nothing after the end, for a song that begins at once.
+  // Without Loop: nothing after the end, for a song that is loud at its start and
+  // up to its end.
   const quick = await p.evaluate(() => {
     const synth = Synth(Synth.unpack(NOISE)), r = [];
-    for (let i = 0; i < 11000; i += 91) { const x = synth.play(explorer.song(i).z); let s = 0; for (let k = 0; k < 1280; k++) s += x[k] * x[k]; r.push([s, i]); }
+    for (let i = 0; i < 11000; i += 91) { const x = synth.play(explorer.song(i).z); const e = (a, b) => { let s = 0; for (let k = a; k < b; k++) s += x[k] * x[k]; return s; }; r.push([Math.min(e(0, 1280), e(94000, 95360)), i]); }
     return r.sort((a, b) => b[0] - a[0])[0][1];
   });
   await p.evaluate(() => { document.querySelector('#play').click(); document.querySelector('#repeat').click(); });

@@ -12,7 +12,7 @@ import sys
 import names
 import numpy as np
 from build_explore import components, made, places, text
-from dream import HERE, OUT, V2_LABELS, labels
+from dream import HERE, OUT, labels
 
 KEYS = ("z", "place", "v3", "v3_top", "v2", "v2_top", "rank", "share", "perch_top")
 
@@ -43,35 +43,43 @@ def best(folder=OUT):
 
 def main(folder=OUT):
     L, two, (mine, perch) = labels(), names.second(), names.perch()
-    old = [n.strip().split("_")[0] for n in open(V2_LABELS, encoding="utf-8") if n.strip()]
+    old = names.older()
     d, w = best(folder)
     rows, group = [], []
     for r, j, m in zip(L, two, mine):
         s = r["scientific_name"]
-        also = dict.fromkeys(n for n in ([old[j]] if j >= 0 else []) + [perch[k] for k in m] if n != s)
+        also = dict.fromkeys(n for n in ([old[j][0]] if j >= 0 else []) + [perch[k] for k in m] if n != s)
         rows.append((r["common_name"], "" if s == r["common_name"] else s, ", ".join(also)))
         group.append(names.GROUPS[r["taxon_group"]])
     at = {k: i for i, m in enumerate(mine) for k in m}  # Perch's label -> row
+    back = {j: i for i, j in enumerate(two) if j >= 0}  # V2.4's label -> row
     f = f"{folder}/every-perch-heard.npz"
     if os.path.exists(f):
         o = json.load(open(f"{OUT}/perch-only.json"))
         p = np.load(f)
         assert p["names"].tolist() == [x["name"] for x in o], "perch-only.json has changed since the search"
-        # Leaves out labels for which names.py has found a species since.
-        keep = [i for i, x in enumerate(o) if x["label"] not in at]
-        for x in (o[i] for i in keep):
+        # Leaves out labels for which names.py has found a species since, and of
+        # the species that Perch has twice the song it likes less.
+        i, pairs, left = {x["name"]: k for k, x in enumerate(o)}, dict(names.TWICE), names.left()
+        better = {a: max((i[a], i[b]), key=lambda k: p["share"][0][k]) for a, b in pairs.items()}
+        rest = [k for k, x in enumerate(o) if x["label"] not in at and x["name"] not in pairs.values()]
+        keep = [better.get(o[k]["name"], k) for k in rest]
+        for x in (o[k] for k in rest):
             at[x["label"]] = len(rows)
+            if x["name"] in left:
+                back[left[x["name"]]] = len(rows)
+            if x["name"] in pairs:
+                at[o[i[pairs[x["name"]]]]["label"]] = len(rows)
             common = x["common"] and " ".join(w if w in ("of", "the", "and", "with", "or", "in") and k else w[0].upper() + w[1:] for k, w in enumerate(x["common"].split())) if x["group"] != "S" else x["common"]
-            rows.append((common or x["name"], x["name"] if common and x["group"] != "S" else "", ""))
+            rows.append((common or x["name"], x["name"] if common and x["group"] != "S" else "", pairs.get(x["name"], "")))
             group.append(x["group"])
         d = {k: np.concatenate([d[k], p[k][0][keep]]) for k in KEYS}
     n = len(group)
     axes = components(np.load(f"{OUT}/bank-page.npz")["p"])
     # First choices that are not one of the rows get a name at the end.
-    back = {j: i for i, j in enumerate(two) if j >= 0}
     extra = {}
     row = lambda name: extra.setdefault(name, n + len(extra))
-    tops = np.stack([d["v3_top"], [back[j] if j in back else row(old[j]) for j in d["v2_top"]], [at[k] if k in at else row(perch[k].replace("_and_", ", ").replace("_", " ")) for k in d["perch_top"]]], 1)
+    tops = np.stack([d["v3_top"], [back[j] if j in back else row(old[j][1]) for j in d["v2_top"]], [at[k] if k in at else row(perch[k].replace("_and_", ", ").replace("_", " ")) for k in d["perch_top"]]], 1)
     assert tops.max() < 65536 and not any("|" in v or "\n" in v for r in rows for v in r)
     data = dict(
         rows="\n".join("|".join(r) for r in rows),
