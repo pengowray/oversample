@@ -32,6 +32,8 @@ pub struct Species {
     pub name: String,
     pub latin: String,
     pub phrases: Vec<String>,
+    /// What a phrase is based on, where it is not recordings of the species: (phrase, note).
+    pub notes: Vec<(String, String)>,
 }
 
 /// A finished recording.
@@ -161,6 +163,13 @@ pub async fn species() -> Result<Vec<Species>, String> {
             phrases: Array::from(&get(&s, "phrases"))
                 .iter()
                 .filter_map(|p| p.as_string())
+                .collect(),
+            notes: Object::entries(&get(&s, "notes").unchecked_into())
+                .iter()
+                .filter_map(|pair| {
+                    let pair = Array::from(&pair);
+                    Some((pair.get(0).as_string()?, pair.get(1).as_string()?))
+                })
                 .collect(),
         })
         .collect();

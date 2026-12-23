@@ -1,4 +1,4 @@
-/* "New synthetic recording" (src/components/bat_voice_dialog.rs). In a file of its own, beside
+/* "Synthetic recording" (src/components/bat_voice_dialog.rs). In a file of its own, beside
    style.css, so the synthesizer's rules are in one place. */
 .modal-dialog.bat-voice-dialog {
     width: min(92vw, 470px);
@@ -7,19 +7,35 @@
     padding: 5px 0;
 }
 /* species names are long: "Large-eared free-tailed bat (Otomops martiensseni)" */
+.bat-voice-dialog .setting-select,
+.bat-voice-dialog .setting-btn {
+    font: inherit;
+}
 .bat-voice-dialog .setting-select {
     max-width: none;
     font-size: 13px;
-    padding: 4px 6px;
+    padding: 4px 24px 4px 6px; /* the arrow is drawn over the right end of the text */
 }
 .bat-voice-intro {
     margin: 0 0 10px;
+}
+.bat-voice-note {
+    margin: 2px 0 6px;
+    font-size: 12px;
+    color: #999;
+}
+/* the height of one status line, so the buttons stay put when a render starts */
+.bat-voice-status-line {
+    display: flex;
+    align-items: center;
+    min-height: 28px;
+    margin-top: 6px;
 }
 .bat-voice-status {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 10px 0 0;
+    margin: 0;
     font-variant-numeric: tabular-nums;
 }
 .bat-voice-status progress {

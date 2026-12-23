@@ -36,7 +36,7 @@ test("bat voice: a synthetic recording opens as a file", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await page.waitForTimeout(3000);
-  await expect(page.locator(".file-item", { hasText: "synthetic_" })).toHaveCount(0);
+  await expect(page.locator(".file-item", { hasText: "_synthetic.wav" })).toHaveCount(0);
 
   // The dialog opens with the species and phrase chosen last.
   dialog = await openDialog(page);
@@ -46,7 +46,7 @@ test("bat voice: a synthetic recording opens as a file", async ({ page }) => {
   await dialog.getByRole("button", { name: "Make recording" }).click();
   await expect(dialog).toBeHidden({ timeout: 30_000 });
   await expect(
-    page.locator(".file-item", { hasText: "synthetic_myotis-daubentonii_search-flight.wav" }),
+    page.locator(".file-item", { hasText: "myotis-daubentonii_search-flight_synthetic.wav" }),
   ).toBeVisible({ timeout: 30_000 });
 
   // Kitti's hog-nosed bat has no feeding buzz: its first phrase is chosen instead.
@@ -54,6 +54,11 @@ test("bat voice: a synthetic recording opens as a file", async ({ page }) => {
   await dialog.locator("#bat-voice-phrase").selectOption("Approach and feeding buzz");
   await dialog.locator("#bat-voice-species").selectOption("craseonycteris-thonglongyai");
   await expect(dialog.locator("#bat-voice-phrase")).toHaveValue("Search flight");
+  // A hypothetical phrase says what it is based on.
+  await expect(dialog.locator(".bat-voice-note")).toHaveCount(0);
+  await dialog.locator("#bat-voice-species").selectOption("otomops-martiensseni");
+  await dialog.locator("#bat-voice-phrase").selectOption("Hypothetical feeding buzz");
+  await expect(dialog.locator(".bat-voice-note")).toContainText("Fenton et al. (2004)");
   await page.keyboard.press("Escape");
 
   expect(errors).toEqual([]);

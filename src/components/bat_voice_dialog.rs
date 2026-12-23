@@ -1,4 +1,4 @@
-//! "New synthetic recording": the dialog that makes a recording with the bat
+//! "Synthetic recording": the dialog that makes a recording with the bat
 //! voice synthesizer (`crate::bat_voice`) and opens it as a file.
 
 use crate::bat_voice::{self, Species};
@@ -64,6 +64,22 @@ pub fn BatVoiceDialog() -> impl IntoView {
             _ => Vec::new(),
         })
     };
+    // the note of the chosen phrase, if it is not based on recordings of the species
+    let note = move || {
+        species.with(|s| match s {
+            Some(Ok(list)) => chosen.with(|id| {
+                let sp = list.iter().find(|s| &s.id == id)?;
+                phrase.with(|p| {
+                    sp.notes
+                        .iter()
+                        .find(|(name, _)| name == p)
+                        .map(|(_, n)| n.clone())
+                })
+            }),
+            _ => None,
+        })
+    };
+    let making = move || matches!(status.get(), Status::Making(..));
     let on_species = move |ev: web_sys::Event| {
         chosen.set(event_target_value(&ev));
         let names = phrases();
@@ -119,10 +135,10 @@ pub fn BatVoiceDialog() -> impl IntoView {
     };
 
     view! {
-        <Modal title="New synthetic recording" on_close=move || close() class="modal-prompt bat-voice-dialog">
+        <Modal title="Synthetic recording" on_close=move || close() class="modal-prompt bat-voice-dialog">
             <div class="modal-body">
                 <p class="bat-voice-intro">
-                    "The sound is made by a computer model of the bat's larynx and vocal tract. Its calls are approximate."
+                    "A computer model of the bat's larynx and vocal tract makes the sound. The search calls' peak frequency and bandwidth match published measurements of the species. Everything else is estimated."
                 </p>
                 {move || match species.get() {
                     None => view! { <p class="bat-voice-status">"Loading the species…"</p> }.into_any(),
@@ -132,7 +148,7 @@ pub fn BatVoiceDialog() -> impl IntoView {
                     Some(Ok(list)) => view! {
                         <div class="setting-row">
                             <label class="setting-label" for="bat-voice-species">"Species"</label>
-                            <select id="bat-voice-species" class="setting-select" on:change=on_species>
+                            <select id="bat-voice-species" class="setting-select" disabled=making on:change=on_species>
                                 {list.into_iter().map(|s| {
                                     let selected = chosen.get_untracked() == s.id;
                                     view! {
@@ -148,6 +164,7 @@ pub fn BatVoiceDialog() -> impl IntoView {
                             <select
                                 id="bat-voice-phrase"
                                 class="setting-select"
+                                disabled=making
                                 prop:value=move || phrase.get()
                                 on:change=move |ev| phrase.set(event_target_value(&ev))
                             >
@@ -157,29 +174,33 @@ pub fn BatVoiceDialog() -> impl IntoView {
                                 }).collect_view()}
                             </select>
                         </div>
+                        {move || note().map(|n| view! { <p class="bat-voice-note">{n}</p> })}
                     }.into_any(),
                 }}
-                {move || match status.get() {
-                    Status::Idle => None,
-                    Status::Making(done, total) => Some(view! {
-                        <p class="bat-voice-status" role="status">
-                            <progress max=total.max(1) value=done></progress>
-                            {if total == 0 { "Making the recording…".to_string() } else { format!("Making call {} of {total}", (done + 1).min(total)) }}
-                        </p>
-                    }.into_any()),
-                    Status::Failed(e) => Some(view! {
-                        <p class="bat-voice-status bat-voice-error" role="alert">{format!("Couldn't make the recording: {e}")}</p>
-                    }.into_any()),
-                }}
+                // always there, so the dialog keeps its height when the render starts
+                <div class="bat-voice-status-line">
+                    {move || match status.get() {
+                        Status::Idle => None,
+                        Status::Making(done, total) => Some(view! {
+                            <p class="bat-voice-status" role="status">
+                                <progress max=total.max(1) value=done></progress>
+                                {if total == 0 { "Making the recording…".to_string() } else { format!("Making call {} of {total}", (done + 1).min(total)) }}
+                            </p>
+                        }.into_any()),
+                        Status::Failed(e) => Some(view! {
+                            <p class="bat-voice-status bat-voice-error" role="alert">{format!("Couldn't make the recording: {e}")}</p>
+                        }.into_any()),
+                    }}
+                </div>
             </div>
             <div class="modal-actions">
                 <button class="setting-btn" on:click=move |_| close()>"Cancel"</button>
                 <button
                     class="setting-btn modal-primary"
-                    disabled=move || matches!(status.get(), Status::Making(..)) || !matches!(species.get(), Some(Ok(_)))
+                    disabled=move || making() || !matches!(species.get(), Some(Ok(_)))
                     on:click=on_make
                 >
-                    {move || if matches!(status.get(), Status::Making(..)) { "Making…" } else { "Make recording" }}
+                    {move || if making() { "Making…" } else { "Make recording" }}
                 </button>
             </div>
         </Modal>
