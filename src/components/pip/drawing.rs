@@ -20,7 +20,7 @@ use crate::state::{AppState, ClassifierStateStoreFields};
 use crate::web_util::{call_js, next_frame};
 use leptos::prelude::*;
 use oversample_ipc::classifier::catalog::BIRDNET_V3;
-use oversample_ipc::moments::{DETAILS, FIRST_MARK, MARKS, REGIONS};
+use oversample_ipc::moments::{DETAILS, FIRST_MARK, MARKS, PER_SECOND, REGIONS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -146,7 +146,7 @@ impl Said {
             return Self::NoSound;
         }
         let rate = m.focus.key.rate;
-        match reading_at(m.focus.key, m.at_s, live) {
+        match reading_of_second(m.focus.key, m.at_s, live) {
             Some(reading) => Self::Heard(reading, rate),
             None if is_partial(state, &m.focus) => Self::Saving,
             None => Self::Waiting,
@@ -412,8 +412,47 @@ fn reading_at(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
     (0..=late(live)).find_map(|before| moments::details(key, now.checked_sub(before)?))
 }
 
+/// The mean of the readings of one second, without those of no sound. `None`
+/// when there are none yet.
+fn mean_of(readings: &[[f32; DETAILS]]) -> Option<[f32; DETAILS]> {
+    let first = *readings.first()?;
+    let heard: Vec<_> = readings
+        .iter()
+        .filter(|r| r[..REGIONS].iter().sum::<f32>() > 0.0)
+        .collect();
+    if heard.is_empty() {
+        return Some(first);
+    }
+    let sum = |i: usize| heard.iter().map(|r| r[i]).sum::<f32>();
+    Some(std::array::from_fn(|i| sum(i) / heard.len() as f32))
+}
+
+/// The reading that the text names at `at_s` seconds: the mean over the whole
+/// second (0 to 1 s, 1 to 2 s and so on), because a name for each reading
+/// changes too fast to read. For the microphone it is the last second with all
+/// its readings.
+fn reading_of_second(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
+    let readings = |second: u32| -> Vec<_> {
+        let first = second * PER_SECOND;
+        (first..first + PER_SECOND)
+            .filter_map(|m| moments::details(key, m))
+            .collect()
+    };
+    let second = at_s.max(0.0) as u32;
+    let mean = if live {
+        (0..=moments::BEHIND / PER_SECOND)
+            .map_while(|before| second.checked_sub(before))
+            .map(readings)
+            .find(|r| r.len() == PER_SECOND as usize)
+            .and_then(|r| mean_of(&r))
+    } else {
+        mean_of(&readings(second))
+    };
+    mean.or_else(|| reading_at(key, at_s, live))
+}
+
 /// "Sounds like insects or a motor": the one or two regions nearest the
-/// moment, or the mark that stands out most. With an ultrasonic recording also
+/// reading, or the mark that stands out most. With an ultrasonic recording also
 /// how much of it the model uses.
 fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     let shares = &reading[..REGIONS];
@@ -710,7 +749,8 @@ impl ForVideo {
         while self.sent.send_sound(state, &m, &self.el).await {}
         self.sent.send_readings(&m, &self.el);
         self.at_s = m.at_s;
-        self.facts = reading_at(focus.key, m.at_s, false).map(|r| sounds_like(&r, focus.key.rate));
+        self.facts =
+            reading_of_second(focus.key, m.at_s, false).map(|r| sounds_like(&r, focus.key.rate));
     }
 
     /// What to tell the user about the video once it is made.
@@ -784,6 +824,21 @@ mod tests {
         let none = [0.0; DETAILS];
         assert_eq!(sounds_like(&none, 256_000), "No sound up to 15\u{a0}kHz");
         assert_eq!(sounds_like(&none, 48_000), "No sound");
+    }
+
+    #[test]
+    fn a_second_s_text_uses_the_mean_of_its_readings_with_sound() {
+        let reading = |region: usize, mark: f32| {
+            let mut w = [0.0; DETAILS];
+            w[region] = 1.0;
+            w[FIRST_MARK + 16] = mark;
+            w
+        };
+        let none = [0.0; DETAILS];
+        let mean = mean_of(&[reading(0, 0.9), none, reading(0, 0.0)]).unwrap();
+        assert_eq!((mean[0], mean[FIRST_MARK + 16]), (1.0, 0.45));
+        assert_eq!(mean_of(&[none, none]), Some(none));
+        assert_eq!(mean_of(&[]), None);
     }
 
     #[test]
