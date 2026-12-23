@@ -9,8 +9,8 @@ use super::classifier_section::RunInfo;
 use super::count;
 use super::parts::{pin_button, section_head};
 use super::rows::{
-    class_name, component_picked, flag_cell, flag_header, low_tag, save_strips, show_window,
-    species_pin, species_swatch, toggle_component,
+    class_name, component_picked, flag_cell, flag_header, low_before, low_tag, save_strips,
+    show_window, species_pin, species_swatch, toggle_component,
 };
 use super::species_search::strip_search;
 use crate::classifier::{self, location, summary, Method, MethodFacts};
@@ -100,7 +100,7 @@ pub(super) fn in_recording_section(
             return Some(if s.low.is_empty() {
                 "No species".to_string()
             } else {
-                format!("No species at {:.2} or above", min_conf())
+                format!("No species above {:.2}", min_conf())
             });
         }
         // Named sounds (Thunder, Dog) are listed with the species but
@@ -253,11 +253,11 @@ pub(super) fn in_recording_section(
         view! {
             <tr class=class title=r.scientific.clone() on:click=move |_| show_window(state, start, end)>
                 <td class="detection-col-kind">
-                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{r.name.clone()}{low.then(low_tag)}</span></span>
+                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{r.name.clone()}</span></span>
                 </td>
                 {flag}
                 <td class="detection-col-num">{r.amount.clone()}</td>
-                <td class="detection-col-num">{r.best.clone()}</td>
+                <td class="detection-col-num">{low.then(low_before)}{r.best.clone()}</td>
                 {species_pin(state, method, r.scientific.clone(), r.name.clone())}
             </tr>
         }
@@ -521,11 +521,10 @@ fn top_three(state: AppState, method: Method, current_file: Memo<Option<u64>>) -
                     <tr class=if low { "detection-row-other" } else { "" }>
                         <td class="detection-col-kind">
                             {class_name(label.as_ref())}
-                            {low.then(low_tag)}
                             {scientific.map(|s| view! { <div class="detection-scientific">{s}</div> })}
                         </td>
                         {flag}
-                        <td class="detection-col-num">{summary::confidence_text(conf, t.min)}</td>
+                        <td class="detection-col-num">{low.then(low_before)}{summary::confidence_text(conf, t.min)}</td>
                         {pin}
                     </tr>
                 }

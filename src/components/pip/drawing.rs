@@ -460,7 +460,7 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     by_share.sort_by(|&a, &b| shares[b].total_cmp(&shares[a]));
     if shares[by_share[0]] <= 0.0 {
         return if rate >= ULTRASONIC_RATE {
-            "No sound up to 15\u{a0}kHz".to_string()
+            "No sound below 15\u{a0}kHz".to_string()
         } else {
             "No sound".to_string()
         };
@@ -481,7 +481,7 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
         |(name, _)| name.to_string(),
     );
     if rate >= ULTRASONIC_RATE {
-        format!("Up to 15\u{a0}kHz: {names}")
+        format!("Below 15\u{a0}kHz: {names}")
     } else {
         format!("Sounds like {names}")
     }
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(sounds_like(&w, 48_000), "Sounds like faint outdoor noise");
         assert_eq!(
             sounds_like(&w, 256_000),
-            "Up to 15\u{a0}kHz: faint outdoor noise"
+            "Below 15\u{a0}kHz: faint outdoor noise"
         );
         // The mark furthest out is named instead.
         w[FIRST_MARK + 16] = 0.4;
@@ -822,7 +822,7 @@ mod tests {
         w[FIRST_MARK + 11] = 0.2;
         assert_eq!(sounds_like(&w, 48_000), "Sounds like faint outdoor noise");
         let none = [0.0; DETAILS];
-        assert_eq!(sounds_like(&none, 256_000), "No sound up to 15\u{a0}kHz");
+        assert_eq!(sounds_like(&none, 256_000), "No sound below 15\u{a0}kHz");
         assert_eq!(sounds_like(&none, 48_000), "No sound");
     }
 

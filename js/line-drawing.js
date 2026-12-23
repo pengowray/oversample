@@ -681,7 +681,10 @@
   // Rings: the newest third of a second in the middle, the 3 s before it
   // around it. A ring lies to the side by how far the reading has moved since.
   function rings(g, W, H, v, t, z) {
-    const R = Math.min(W, H) * 0.165, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
+    // In a small box the newest ring is larger, and the older ones grow less, so
+    // that the outermost has the same size.
+    const least = Math.min(W, H), part = lerp(0.25, 0.165, clamp((least - 60) / 140)), grown = 0.404 / part - 1;
+    const R = least * part, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
       g.save(); g.translate(W / 2 + (dx * 0.9 + sx) * R, H / 2 - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
@@ -697,7 +700,7 @@
       let c = v.kept.get(m);
       if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, m, end, c); }
       const k = age / 3;
-      ring(c.paths, c.st, R * (1 + 1.45 * k ** 0.8), 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t), true, 0.45 * (1 - k) ** 3);
+      ring(c.paths, c.st, R * (1 + grown * k ** 0.8), 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t), true, 0.45 * (1 - k) ** 3);
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
     g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';

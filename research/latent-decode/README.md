@@ -8,8 +8,9 @@ components and regions had to be named first.
 The prototype is in `prototype/` (`.claude/launch.json` has a `latent-drawings`
 server for it). Its 25 recordings are not in git, because most are CC BY-NC-SA:
 `tracks.py build prototype` makes them, and `tracks.js` lists their sources and
-licences. "10 regions" and the uncommon sounds are drawn by the app's scripts
-(`js/line-drawing.js` and `js/line-marks.js`, linked into the folder), "6 axes" by the prototype's own `shapes.js` and `draw.js`.
+licences. "10 regions" and the uncommon sounds are drawn by the app's
+scripts (`js/line-drawing.js` and `js/line-marks.js`, linked into the folder),
+"6 axes" by the prototype's own `shapes.js` and `draw.js`.
 
 ## A reading every 0.33 s, from the runs the app already makes
 
@@ -178,6 +179,9 @@ while a file plays or is paused, or the microphone is on:
   the screen, and going back to a moment draws it as before
   (`e2e/line_drawing.spec.ts`). Loudness is shown against the quietest and
   loudest parts of the 5 s before the moment.
+- The text under the drawing names the mean reading of each whole second. A
+  name for each reading changed 104 times a minute in the prototype's 25
+  recordings, too fast to read; with the mean it is 24.
 
 ### What the details of each shape follow
 

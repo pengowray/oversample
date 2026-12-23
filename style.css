@@ -1598,7 +1598,7 @@ details.da-row > summary:focus-visible {
     color: #eee;
 }
 
-/* On a match below the minimum confidence, beside its name. The word says it,
+/* On a match below the minimum confidence, before the number. The word says it,
    as the grey of the row alone also marks sounds that are not a species. */
 .low-tag {
     flex: none;
@@ -15129,6 +15129,18 @@ body.hfr-nudge-on .hfr-switch {
     padding: 0 4px;
     gap: 4px;
     line-height: 13px;
+}
+/* The box needs it: the fill of the app's primary button. */
+.pip-empty .psd-btn {
+    padding: 4px 10px;
+    font: inherit;
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+.pip-empty .psd-btn:hover {
+    background: #354a85;
+    border-color: #4a5fa0;
 }
 .pip-box.compact .pip-empty .psd-btn {
     flex: none;

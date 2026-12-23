@@ -387,7 +387,7 @@ test("a match below the minimum confidence is listed in grey, marked low", async
   await expect(rows.nth(1).locator(".low-tag")).toHaveAttribute("title", "Below the minimum confidence");
 
   await page.getByText("Every window", { exact: true }).click();
-  const windows = page.locator(".detection-list tbody tr.detection-row", { has: page.locator("td:text-is('0.12')") });
+  const windows = page.locator(".detection-list tbody tr.detection-row", { hasText: "0.12" });
   await expect(windows.last().locator(".low-tag")).toHaveText("low");
   await page.screenshot({ path: "test-results/low-match.png" });
 
@@ -405,7 +405,7 @@ test("a match below the minimum confidence is listed in grey, marked low", async
   expect(x).toBeLessThan(chart.width);
   await page.mouse.click(chart.x + x, chart.y + 8);
   await expect(page.locator(".detection-top3")).toContainText("Top 3 in window");
-  await expect(page.locator(".detection-top3 tr").first()).toContainText("House Cricket low");
+  await expect(page.locator(".detection-top3 tr").first()).toContainText("low 0.12");
 
   // At a minimum of 0.1 it is a match like the others.
   const minimum = page.getByRole("slider", { name: "Minimum confidence" });
