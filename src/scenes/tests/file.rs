@@ -291,3 +291,15 @@ fn a_merge_does_not_depend_on_which_copy_is_which() {
         }
     }
 }
+
+/// Ids are hex digits, so some look like a number in YAML.
+#[test]
+fn an_id_that_looks_like_a_number_stays_text() {
+    for id in ["15476649", "12e45678", "00000012", "1e100000"] {
+        let mut s = with(vec![scene(id, "A", T0)], T0);
+        s.open_with = Some(id.into());
+        let back: AnnotationSet = yaml_serde::from_str(&saved(&s)).unwrap();
+        assert!(back.scenes.get(id).is_some(), "{id}: {}", saved(&s));
+        assert_eq!(back.open_with.as_deref(), Some(id));
+    }
+}

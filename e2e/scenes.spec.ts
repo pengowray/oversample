@@ -366,6 +366,32 @@ test.describe("scenes", () => {
     expect(differences(second, await settings(page), shared)).toEqual([]);
   });
 
+  test("the file is removed while its scene is open: the other file has the user's own settings", async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page, bursts("first.wav"), bursts("second.wav", 30_000));
+    const file = (n: string) => page.locator(".file-item", { hasText: n });
+    await file("second.wav").click();
+    const second = await settings(page);
+    await file("first.wav").click();
+    // The scene's settings differ from the user's own.
+    await save(page, "Calls in 3D");
+    await page.locator(".view-3d-switch .switch-btn-top").click();
+    await page.locator(".hfr-switch .switch-btn-top").click();
+    await gainSwitch(page).click();
+    await inBar(page, "Save change").click();
+    await close(page);
+    const before = await stored(page);
+    await openScene(page, "Calls in 3D");
+    const inScene = await settings(page);
+    expect([inScene["view.three_d"], inScene["hear.hfr"]]).toEqual(["true", "true"]);
+    await file("first.wav").locator(".file-item-close").click();
+    await expect(file("first.wav")).toHaveCount(0);
+    await expect(bar(page)).toHaveCount(0);
+    await expect(notice(page)).toHaveCount(0);
+    expect(differences(second, await settings(page))).toEqual([]);
+    expect(await stored(page)).toBe(before);
+  });
+
   test("closing with a change that is not saved: the notice, and Reopen scene", async ({ page }) => {
     await open(page);
     await save(page, "First calls");
@@ -582,5 +608,19 @@ test.describe("scenes on a phone", () => {
     await expect(notice(page).getByRole("button", { name: "Reopen", exact: true })).toBeVisible();
     await expect(bar(page)).toHaveCount(0);
     await expect(scenesButton(page)).toBeHidden();
+  });
+
+  test("the last row of a menu longer than a sideways phone can be reached", async ({ page }) => {
+    await open(page);
+    for (const called of ["One", "Two", "Three"]) await save(page, called);
+    await page.setViewportSize({ width: 812, height: 375 });
+    await expect(page.locator(".app.sideways")).toBeVisible();
+    await name(page).tap();
+    const last = row(page, "Close scene and keep these settings");
+    await page.locator(".scene-menu").evaluate((e) => e.scrollTo(0, e.scrollHeight));
+    const r = (await last.boundingBox())!;
+    expect(r.y + r.height).toBeLessThanOrEqual(375);
+    await last.tap();
+    await expect(bar(page)).toHaveCount(0);
   });
 });
