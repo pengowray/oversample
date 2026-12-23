@@ -46,7 +46,7 @@ TAU = 0.03
 
 def readings(s, x, start, end):
     """Per 0.33 s moment from `start` to `end` s: axis values, and per window
-    its middle time, best class and confidence."""
+    its middle time and its top 3 classes with their confidences."""
     d, rg = np.load(f"{lib.CACHE}/axes.npz"), np.load(f"{lib.CACHE}/regions.npz")
     first = max(0, int(np.floor((start - 2.5) * 3)) // 2 * 2)
     last = int(min((len(x) - lib.WIN) / lib.RATE, end) * 3)
@@ -55,7 +55,7 @@ def readings(s, x, start, end):
     steps, top, conf = [], [], []
     for i in range(0, len(w), 12):
         _, st, _, t, c = lib.run(s, w[i : i + 12])
-        steps.append(st), top.append(t[:, 0]), conf.append(c[:, 0])
+        steps.append(st), top.append(t), conf.append(c)
     v = lib.prep(np.concatenate(steps)) - d["place"]
     mid = range(lib.STEPS)[lib.MIDDLE]
     out = []
@@ -69,7 +69,7 @@ def readings(s, x, start, end):
     W = np.exp(-(D - D.min(1, keepdims=True)) / TAU)
     W /= W.sum(1, keepdims=True)
     pct = np.stack([np.interp(P[:, k], d["q"][k], np.linspace(0, 1, 21)) for k in range(P.shape[1])], 1)
-    return W, pct, [(i / 3 + 1.5, int(t), float(c)) for i, t, c in zip(at, np.concatenate(top), np.concatenate(conf))]
+    return W, pct, [(i / 3 + 1.5, list(zip(t.tolist(), c.tolist()))) for i, t, c in zip(at, np.concatenate(top), np.concatenate(conf))]
 
 
 def path_of(p):
@@ -123,7 +123,7 @@ def main():
         who, src, url, lic = credit(p)
         rows.append(dict(id=k, name=name, seconds=round(end - start, 3), by=who, source=src, url=url, licence=lic,
                          w=np.round(W.astype(float), 3).tolist(), axes=np.round(pct[:, :8].astype(float), 3).tolist(),
-                         best=[[round(t - start, 2), names[c][2], round(v, 2)] for t, c, v in win if start <= t < end]))  # fmt: skip
+                         matches=[[round(t - start, 2), [[names[c][2], round(v, 3)] for c, v in top]] for t, top in win if start <= t < end]))  # fmt: skip
         print(k, f"{end - start:.1f} s,", len(W), "moments,", REGIONS[W.mean(0).argmax()], "|", who, "|", lic, flush=True)
     with open(f"{out}/tracks.js", "w") as f:
         f.write("// Made by batchi/research/latent-decode/tracks.py\nwindow.TRACKS = [\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n];\n")

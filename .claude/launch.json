@@ -105,7 +105,7 @@
         "http.server",
         "21361",
         "-d",
-        "../batchi-extras/latent-drawings"
+        "research/latent-decode/prototype"
       ],
       "port": 21361
     }
