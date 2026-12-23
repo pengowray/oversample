@@ -29,6 +29,7 @@ pub fn ToastDisplay() -> impl IntoView {
                     <span class="status-toast status-toast-info">"Buffering\u{2026}"</span>
                 }
             })}
+            <crate::components::scene_bar::SceneNotice/>
             // Like "Buffering…", this stays until the work has ended.
             {move || state.mic.slow_save().get().then(|| {
                 let text = if state.mic.start_after_save().get() {

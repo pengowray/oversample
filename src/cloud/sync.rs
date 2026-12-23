@@ -466,6 +466,16 @@ pub fn dismiss_merge_notice(key: &str) {
     });
 }
 
+/// A scene's name in a row of the notice, where the other rows are
+/// annotations: "Scene 1", or `Scene "Two species"`.
+fn scene_label(name: &str) -> String {
+    if name.starts_with("Scene ") {
+        name.to_string()
+    } else {
+        format!("Scene \"{name}\"")
+    }
+}
+
 /// The notice for a three-way merge. `a` is this browser's copy, `b` the
 /// Drive copy.
 fn notice_of(report: &merge::MergeReport, drive_link: Option<String>) -> MergeNotice {
@@ -503,6 +513,20 @@ fn notice_of(report: &merge::MergeReport, drive_link: Option<String>) -> MergeNo
                 what: ConflictWhat::NoiseProfile,
                 name: String::new(),
                 kept_here: *kept == Side::A,
+                count: 0,
+            },
+            Conflict::SceneBothChanged { name, kept, .. } => NoticeConflict {
+                what: ConflictWhat::BothChanged,
+                name: scene_label(name),
+                kept_here: *kept == Side::A,
+                count: 0,
+            },
+            Conflict::SceneChangedAndDeleted {
+                name, deleted_on, ..
+            } => NoticeConflict {
+                what: ConflictWhat::ChangedAndDeleted,
+                name: scene_label(name),
+                kept_here: *deleted_on == Side::B,
                 count: 0,
             },
         })

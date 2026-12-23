@@ -203,6 +203,7 @@ impl RateChange {
         if let Some(meta) = set.audio_metadata.as_mut() {
             self.audio_metadata(meta);
         }
+        set.scenes.convert(self);
     }
 
     /// The times and frequencies of an Annota-JSON set (Xeno-canto's format).
@@ -480,12 +481,17 @@ pub fn set_time_expansion(
     if !audio.set_time_expansion(factor, origin) || audio.sample_rate == old_rate {
         return false;
     }
+    let rc = RateChange::new(old_rate, audio.sample_rate);
+    let is_current = state.library.current_index().get_untracked() == Some(idx);
+    // The user's own settings come back before anything is converted.
+    if is_current {
+        crate::scenes::apply::leave_now(state);
+    }
+    crate::scenes::apply::rate_changed(file_id, rc);
     let hfr_on = state
         .viewmode
         .focus_stack()
         .with_untracked(|s| s.hfr_enabled());
-    let rc = RateChange::new(old_rate, audio.sample_rate);
-    let is_current = state.library.current_index().get_untracked() == Some(idx);
 
     // Chunks already scheduled are at the old rate. Stopping first also puts
     // the scroll position back where playback started, in the old seconds,
@@ -893,6 +899,12 @@ pub fn apply_saved(state: AppState, file_id: u64, saved: Option<SavedTimeExpansi
     });
 }
 
+/// Whether the rate saved with file `file_id` is still to be set
+/// ([`apply_saved`]).
+pub fn saved_rate_pending(file_id: u64) -> bool {
+    SAVED_PENDING.with(|p| p.borrow().contains(&file_id))
+}
+
 fn apply_saved_now(state: AppState, file_id: u64, saved: Option<SavedTimeExpansion>) {
     use crate::state::store_fields::*;
     use leptos::prelude::*;
@@ -1105,6 +1117,8 @@ mod tests {
             source: None,
             unknown: Default::default(),
             generated: Default::default(),
+            scenes: Default::default(),
+            open_with: None,
             noise_profile: None,
         }
     }

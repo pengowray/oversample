@@ -215,15 +215,23 @@ pub fn get_raw(key: &str) -> Option<String> {
 }
 
 /// Write a raw string setting. Errors (storage full/unavailable) are ignored,
-/// matching the previous best-effort behaviour.
+/// matching the previous best-effort behaviour. While a scene is open, a
+/// setting the scene can change is not stored (`scenes::stored`).
 pub fn set_raw(key: &str, value: &str) {
+    if crate::scenes::stored::held(key) {
+        return;
+    }
     if let Some(ls) = local_storage() {
         let _ = ls.set_item(key, value);
     }
 }
 
-/// Remove a setting. Errors are ignored, as in [`set_raw`].
+/// Remove a setting. Errors are ignored and a scene's settings are left
+/// alone, as in [`set_raw`].
 pub fn remove_raw(key: &str) {
+    if crate::scenes::stored::held(key) {
+        return;
+    }
     if let Some(ls) = local_storage() {
         let _ = ls.remove_item(key);
     }

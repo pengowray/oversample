@@ -50,6 +50,7 @@ pub mod rate_notes;
 pub mod recording_folder;
 pub mod recording_place;
 pub mod recovered;
+pub mod scenes;
 pub mod scope;
 pub mod search_client;
 pub mod setting_table;

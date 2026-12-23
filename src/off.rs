@@ -123,6 +123,8 @@ pub enum Off {
     FullRange,
     /// Keep for Birds and bats, with "Include noise" off.
     NoiseLeftOut,
+    /// Saving a new scene: the recording has as many as it can.
+    ScenesFull,
 }
 
 impl Off {
@@ -226,6 +228,10 @@ impl Off {
             Off::NoiseLeftOut => {
                 "Only noise to keep. Turn on \"Include noise\" in the Call detection tab.".into()
             }
+            Off::ScenesFull => format!(
+                "This recording has {} scenes, the most it can have.",
+                crate::scenes::MAX_SCENES
+            ),
         }
     }
 }
@@ -323,6 +329,11 @@ pub fn noise_switch(state: AppState, nr: bool, notch: bool) -> Option<Off> {
     }
 }
 
+/// Saving the settings on screen as a new scene.
+pub fn new_scene(state: AppState) -> Option<Off> {
+    (!crate::scenes::edit::has_room(state)).then_some(Off::ScenesFull)
+}
+
 /// Saving the open recording's annotations to a file.
 pub fn save_annotations(state: AppState) -> Option<Off> {
     one_recording(state).or_else(|| {
@@ -330,7 +341,11 @@ pub fn save_annotations(state: AppState) -> Option<Off> {
             state
                 .annotations
                 .store()
-                .with(|store| store.get(id).is_some_and(|s| !s.annotations.is_empty()))
+                .with(|store| {
+                    store
+                        .get(id)
+                        .is_some_and(|s| !s.annotations.is_empty() || !s.scenes.is_empty())
+                })
         });
         (!has_some).then_some(Off::NoAnnotations)
     })
@@ -748,7 +763,8 @@ mod tests {
             | Off::AtDefaults
             | Off::AtBand(..)
             | Off::FullRange
-            | Off::NoiseLeftOut => {}
+            | Off::NoiseLeftOut
+            | Off::ScenesFull => {}
         }
         vec![
             Off::NoRecording,
@@ -799,6 +815,7 @@ mod tests {
             Off::AtBand(112_500.0, 187_500.0),
             Off::FullRange,
             Off::NoiseLeftOut,
+            Off::ScenesFull,
         ]
     }
 

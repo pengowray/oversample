@@ -562,6 +562,7 @@ pub fn App() -> impl IntoView {
     // stored range, which the Effect below left alone meanwhile.
     Effect::new(move |_| {
         let idx = state.library.current_index().get();
+        crate::scenes::apply::leave_if_file_left(state);
         let (min, max) = if let Some(view) = heard_view.get() {
             (Some(0.0), Some(view.top_hz))
         } else if let Some(i) = idx {
@@ -586,6 +587,11 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         let min = state.view.min_display_freq().get();
         let max = state.view.max_display_freq().get();
+        // An open scene's range is not the file's. After "Close scene and
+        // keep these settings" it is, and this runs again.
+        if state.scenes.open().get().is_some() {
+            return;
+        }
         // The view of a picture of pitch-shifted audio, and the user's zoom
         // inside it, are not the file's range: they are not saved to the
         // file or shared with its group.
@@ -814,6 +820,7 @@ pub fn App() -> impl IntoView {
         let prev_id: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
         Effect::new(move |_| {
             let new_idx = state.library.current_index().get();
+            crate::scenes::apply::leave_if_file_left(state);
             let new_id = new_idx.and_then(|i| {
                 state
                     .library
@@ -1098,6 +1105,8 @@ pub fn App() -> impl IntoView {
             VIEW_FILE.set(new_id);
         });
     }
+
+    crate::scenes::watch::install(state);
 
     // Auto-save annotations to OPFS (browser) or central store (Tauri) when dirty.
     Effect::new(move |_| {
@@ -1937,7 +1946,13 @@ fn MainArea() -> impl IntoView {
     };
 
     view! {
-        <div class="main" on:click=on_main_click on:touchstart=on_main_touchstart>
+        <div
+            class="main"
+            class:scene-open=move || crate::components::scene_bar::is_open(state)
+            data-scene-changed=move || crate::components::scene_bar::changed_words(state)
+            on:click=on_main_click
+            on:touchstart=on_main_touchstart
+        >
             <ToastDisplay />
             {move || {
                 if has_file() {

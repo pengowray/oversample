@@ -707,12 +707,17 @@ pub struct FileEdit {
 /// exceeds this was written by a newer app: still loaded best-effort (serde
 /// fills defaults). Keys this version does not know are kept
 /// ([`AnnotationSet::unknown`]), and saving it writes its own higher version.
-pub const ANNOTATION_FORMAT_VERSION: u32 = 3;
+pub const ANNOTATION_FORMAT_VERSION: u32 = 4;
+
+/// The version of a file with no scenes. Scenes came with version 4, and a
+/// file that has none is written as before, so older versions of the app read
+/// it without a warning.
+pub const VERSION_WITHOUT_SCENES: u32 = 3;
 
 /// Writes a set's format version: the version it was read with, or
-/// [`ANNOTATION_FORMAT_VERSION`] when that is higher.
+/// [`VERSION_WITHOUT_SCENES`] when that is higher.
 fn write_set_version<S: Serializer>(version: &u32, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_u32((*version).max(ANNOTATION_FORMAT_VERSION))
+    serializer.serialize_u32((*version).max(VERSION_WITHOUT_SCENES))
 }
 
 /// Per-file annotation collection — serialized to .batm sidecar files (YAML).
@@ -771,6 +776,18 @@ pub struct AnnotationSet {
     #[serde(skip_serializing_if = "crate::kept::KeptRecords::is_empty", default)]
     pub generated: crate::kept::KeptRecords,
 
+    /// Named display and listening settings ([`crate::scenes`]). A change goes
+    /// through [`AnnotationSet::set_scenes_version`] afterwards.
+    #[serde(skip_serializing_if = "crate::scenes::Scenes::is_empty", default)]
+    pub scenes: crate::scenes::Scenes,
+    /// The id of the scene to open the file with.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::scenes::read_open_with"
+    )]
+    pub open_with: Option<String>,
+
     /// Keys this version of the app does not know (sections added by a
     /// later version), written back on save.
     #[serde(flatten, skip_deserializing)]
@@ -800,10 +817,23 @@ impl AnnotationSet {
         }
     }
 
+    /// Version 4 for a set with scenes, and 3 again when the last one is gone.
+    /// A higher version, from a newer app, stays.
+    pub fn set_scenes_version(&mut self) {
+        if self.version > ANNOTATION_FORMAT_VERSION {
+            return;
+        }
+        self.version = if self.scenes.is_empty() && self.open_with.is_none() {
+            VERSION_WITHOUT_SCENES
+        } else {
+            ANNOTATION_FORMAT_VERSION
+        };
+    }
+
     /// Create a new empty AnnotationSet for a file.
     pub fn new(file_identity: FileIdentity) -> Self {
         Self {
-            version: ANNOTATION_FORMAT_VERSION,
+            version: VERSION_WITHOUT_SCENES,
             id: generate_uuid(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             created_at: Some(now_iso8601()),
@@ -816,6 +846,8 @@ impl AnnotationSet {
             file_edits: Vec::new(),
             source: None,
             generated: Default::default(),
+            scenes: Default::default(),
+            open_with: None,
             unknown: UnknownFields::default(),
             noise_profile: None,
         }
@@ -1303,7 +1335,7 @@ mod tests {
     fn lowest_bat_hz_is_optional_in_batm_files() {
         // Built by hand: AnnotationSet::new reads the browser clock.
         let set = AnnotationSet {
-            version: ANNOTATION_FORMAT_VERSION,
+            version: VERSION_WITHOUT_SCENES,
             id: "test".to_string(),
             app_version: String::new(),
             created_at: None,
@@ -1316,6 +1348,8 @@ mod tests {
             file_edits: Vec::new(),
             source: None,
             generated: Default::default(),
+            scenes: Default::default(),
+            open_with: None,
             unknown: UnknownFields::default(),
             noise_profile: None,
         };

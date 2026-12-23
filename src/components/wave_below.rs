@@ -53,6 +53,11 @@ pub fn WaveBelowSwitch() -> impl IntoView {
     }
 }
 
+/// Stores the pane's height for the next session.
+pub(crate) fn save_pct(pct: f64) {
+    settings::set_raw(keys::WAVE_BELOW_PCT, &format!("{pct:.1}"));
+}
+
 /// The divider and the pane, mounted in the spectrogram's container.
 #[component]
 pub fn WaveBelow() -> impl IntoView {
@@ -69,10 +74,7 @@ pub fn WaveBelow() -> impl IntoView {
             .wave_below_pct()
             .set(pct.clamp(MIN_PCT, MAX_PCT));
     };
-    let save = move || {
-        let pct = state.viewmode.wave_below_pct().get_untracked();
-        settings::set_raw(keys::WAVE_BELOW_PCT, &format!("{pct:.1}"));
-    };
+    let save = move || save_pct(state.viewmode.wave_below_pct().get_untracked());
     let on_down = move |ev: web_sys::PointerEvent| {
         if ev.button() != 0 {
             return;

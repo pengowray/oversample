@@ -1630,6 +1630,11 @@ fn import_annotations(state: AppState) {
                                         imported.generated,
                                         &existing.annotations,
                                     );
+                                    existing.scenes.add_missing(imported.scenes);
+                                    if existing.open_with.is_none() {
+                                        existing.open_with = imported.open_with;
+                                    }
+                                    existing.set_scenes_version();
                                 } else {
                                     store.insert(id, imported);
                                 }

@@ -147,6 +147,7 @@ pub(crate) fn GainCombo() -> impl IntoView {
     view! {
         <SwitchButton
             name="Gain"
+            class="gain-switch"
             on=on
             toggle=toggle
             value=value
@@ -361,6 +362,7 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
     view! {
         <SwitchButton
             name="PASS"
+            class="pass-switch"
             on=active
             toggle=toggle
             value=value

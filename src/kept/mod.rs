@@ -125,7 +125,7 @@ impl Kept {
 }
 
 /// A new, empty annotation set for file `file_id`.
-fn new_set(state: AppState, file_id: u64) -> Option<AnnotationSet> {
+pub(crate) fn new_set(state: AppState, file_id: u64) -> Option<AnnotationSet> {
     state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file_id).map(|f| {
             let id = f.identity.clone().unwrap_or_else(|| {

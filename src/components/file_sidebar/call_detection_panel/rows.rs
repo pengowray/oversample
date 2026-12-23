@@ -102,7 +102,7 @@ pub(super) fn toggle_component(state: AppState, k: usize) {
 
 /// Save the picked rows (species, components and sound clusters) for the
 /// next session.
-pub(super) fn save_strips(state: AppState) {
+pub(crate) fn save_strips(state: AppState) {
     let cd = state.call_detection;
     crate::settings::set_score_strips(&classifier::strips::StripPicks {
         species: cd.strip_species().get_untracked(),
