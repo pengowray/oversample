@@ -1,9 +1,9 @@
 //! Summary measures of a whole track.
 
-use super::{voice_rhythm, Formant, VoiceFrame, VoiceSummary, VoiceTrack};
+use super::{Formant, VoiceFrame, VoiceRhythm, VoiceSummary, VoiceTrack};
 
 /// Summary measures of a track. See [`VoiceSummary`].
-pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
+pub fn summarize_voice(track: &VoiceTrack, rhythm: &VoiceRhythm) -> VoiceSummary {
     let frames = &track.frames;
     let voiced: Vec<&VoiceFrame> = frames.iter().filter(|f| f.f0_hz.is_some()).collect();
     let voiced_fraction = (!frames.is_empty()).then(|| voiced.len() as f32 / frames.len() as f32);
@@ -67,7 +67,6 @@ pub fn summarize_voice(track: &VoiceTrack) -> VoiceSummary {
     let voiced_stretches_per_s =
         (track.duration_s > 0.0).then(|| (voiced_stretches as f64 / track.duration_s) as f32);
 
-    let rhythm = voice_rhythm(track);
     let mut pause_len: Vec<f32> = rhythm
         .pauses_s
         .iter()

@@ -71,9 +71,14 @@ async function openVoice(page: Page, wav = vowelWav(2)) {
   await page.locator(".sidebar-tab-option", { hasText: /^Voice \(beta\)$/ }).click();
 }
 
+/** The table row named `name`. */
+function row(page: Page, name: string) {
+  return page.locator(".voice-table tr", { has: page.locator(`.voice-name:text-is("${name}")`) });
+}
+
 /** The value cell of the table row named `name`. */
 function value(page: Page, name: string) {
-  return page.locator(".voice-table tr", { has: page.locator(`th:text-is("${name}")`) }).locator("td").first();
+  return row(page, name).locator("td").first();
 }
 
 test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
@@ -94,6 +99,16 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(value(page, "Time per syllable")).toHaveText("too few syllables");
   await expect(value(page, "Pauses")).toHaveText("none");
   await expect(value(page, "Median pause")).toHaveText("no pauses");
+  // A press on a row, its name or its value, shows the row's tooltip, for touch
+  // screens.
+  const bubble = page.locator(".off-bubble.shown");
+  await value(page, "Syllable rate").click();
+  await expect(bubble).toHaveText(/^Syllable rate: The number of syllables .* At least 3 syllables are needed\.$/);
+  await page.locator('.voice-name:text-is("Pitch")').click();
+  await expect(bubble).toHaveText(/^Pitch: The median pitch\./);
+  await expect(bubble).toHaveText(`Pitch: ${await row(page, "Pitch").getAttribute("title")}`);
+  // A held vowel is not speech to the speech network.
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /because no speech was detected\.$/);
 
   // The pitch strip under the spectrogram, with its own Hz scale round the
   // 120 Hz pitch, shown only while "Pitch and formants" is on.
@@ -133,12 +148,15 @@ function syllables(t: number): number {
 test("voice: syllables and pauses are counted", async ({ page }) => {
   await openVoice(page, vowelWav(2, syllables));
   await expect(value(page, "Syllables")).toHaveText("about 6", { timeout: 30_000 });
-  // 6 in 1.5 s; 1.0 s without the pause; 0.5 s of pause.
-  await expect(value(page, "Syllable rate")).toHaveText(/^(3\.9|4\.[01])\/s incl\. pauses$/);
-  await expect(value(page, "Time per syllable")).toHaveText(/^0\.1[5-9]\ss excl\. pauses$/);
+  // 6 in 1.5 s; 1.0 s without the pause; 0.5 s of pause. The speech network
+  // gives the times in steps of 32 ms.
+  await expect(value(page, "Syllable rate")).toHaveText(/^(3\.[89]|4\.[0-3])\/s incl\. pauses$/);
+  await expect(value(page, "Time per syllable")).toHaveText(/^0\.1[4-9]\ss excl\. pauses$/);
   await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/);
   await expect(value(page, "Median pause")).toHaveText(/^0\.(4[5-9]|5[0-5])\ss$/);
   await expect(page.locator(".voice-warning")).toHaveCount(0);
+  // These syllables are speech to the speech network.
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /Found with the Silero speech detector\.$/);
 
   // The strip under the spectrogram marks them, and names the mark at the
   // pointer.
@@ -173,11 +191,18 @@ test("voice: syllables and pauses are counted", async ({ page }) => {
 });
 
 test("voice: a noisy recording has a warning at the syllables", async ({ page }) => {
-  await openVoice(page, vowelWav(2, syllables, 0.08));
+  await openVoice(page, vowelWav(2, syllables, 0.18));
   const warning = page.locator(".voice-warning");
   await expect(warning).toHaveText("Unreliable (noise)", { timeout: 30_000 });
-  await expect(warning).toHaveAttribute("title", /noise is only 1\d\sdB below the loud parts of the voice\./);
+  await expect(warning).toHaveAttribute("title", /noise is only (9|1[01])\sdB below the loud parts of the voice\./);
   // Touch screens show no tooltip, so a press shows the same text.
   await warning.click();
-  await expect(page.locator(".off-bubble.shown")).toHaveText(/^The app may miss syllables and pauses or count extra/);
+  await expect(page.locator(".off-bubble.shown")).toHaveText(/^The app may miss syllables or count extra pauses, because/);
+});
+
+test("voice: without the speech network's file the pauses come from the loudness", async ({ page }) => {
+  await page.route("**/silero-vad-*.bin", (route) => route.abort());
+  await openVoice(page, vowelWav(2, syllables));
+  await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/, { timeout: 30_000 });
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/);
 });

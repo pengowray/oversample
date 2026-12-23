@@ -7,9 +7,15 @@
 
 use oversample_core::dsp::voice::{
     analyze_voice, analyze_voice_range, summarize_voice, voice_frame_count, voice_reference_level,
-    voice_reference_level_range, voice_rhythm, VoiceParams, VoiceSummary,
+    voice_reference_level_range, voice_rhythm, PausesBy, Speech, SpeechModel, VoiceParams,
+    VoiceRhythm, VoiceSummary, VoiceTrack,
 };
 use std::f64::consts::{PI, TAU};
+
+/// The summary with the pauses that the app finds without the speech network.
+fn summarize(track: &VoiceTrack) -> VoiceSummary {
+    summarize_voice(track, &voice_rhythm(track, None))
+}
 
 /// Small deterministic noise source (uniform -1..1).
 struct Lcg(u64);
@@ -146,7 +152,7 @@ fn voice_f0_sweep_formant_errors() {
             for &f0 in &f0s {
                 let x = vowel(sr, 1.0, |_| f0, &truth, 0.0);
                 let track = analyze_voice(&x, sr, &params);
-                let s = summarize_voice(&track);
+                let s = summarize(&track);
                 let errs = formant_errors(&s, &truth);
                 let cell = |e: Option<f64>| e.map_or("-".to_string(), |e| format!("{e:+.1}"));
                 let f0_err = s.f0_median_hz.map(|v| (v as f64 - f0) / f0 * 100.0);
@@ -165,7 +171,7 @@ fn voice_f0_sweep_formant_errors() {
                 // (At 300 Hz it drops F3 of /u/ at 48 kHz: LPC makes it wider
                 // than 500 Hz.)
                 if f0 <= 200.0 {
-                    let capped = summarize_voice(&analyze_voice(
+                    let capped = summarize(&analyze_voice(
                         &x,
                         sr,
                         &VoiceParams {
@@ -284,7 +290,7 @@ fn voice_silence_has_no_pitch() {
         assert!(f.formants.is_empty());
         assert!(f.level_db.is_finite());
     }
-    let s = summarize_voice(&track);
+    let s = summarize(&track);
     assert_eq!(s.voiced_fraction, Some(0.0));
     assert_eq!(s.f0_median_hz, None);
     assert_eq!(s.voiced_stretches, 0);
@@ -296,7 +302,7 @@ fn voice_short_and_empty_inputs() {
     let short = sine(48_000, 0.02, |_| 200.0, &[1]);
     let track = analyze_voice(&short, 48_000, &p);
     assert!(track.frames.is_empty());
-    let s = summarize_voice(&track);
+    let s = summarize(&track);
     assert_eq!(s.voiced_fraction, None);
     assert!(analyze_voice(&[], 48_000, &p).frames.is_empty());
     assert!(analyze_voice(&short, 0, &p).frames.is_empty());
@@ -317,7 +323,7 @@ fn voice_scaled_animal_formants() {
         let params = VoiceParams::default().scaled(scale as f32);
         let f0 = 110.0 * scale;
         let x = vowel(sr, 1.0, |_| f0, &truth, 0.0);
-        let s = summarize_voice(&analyze_voice(&x, sr, &params));
+        let s = summarize(&analyze_voice(&x, sr, &params));
         let got_f0 = s.f0_median_hz.expect("voiced") as f64;
         assert!((got_f0 - f0).abs() / f0 < 0.01, "x{scale}: F0 {got_f0}");
         for (k, e) in formant_errors(&s, &truth).iter().enumerate() {
@@ -326,7 +332,7 @@ fn voice_scaled_animal_formants() {
             assert!(e.abs() < 10.0, "x{scale}: F{} error {e:.1}%", k + 1);
         }
         // The human ceiling cannot see these formants' upper half.
-        let human = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
+        let human = summarize(&analyze_voice(&x, sr, &VoiceParams::default()));
         assert_ne!(human.formant_medians, s.formant_medians);
     }
 }
@@ -396,7 +402,7 @@ fn voice_pieces_equal_the_whole() {
             }
         }
         // The track measures something.
-        let s = summarize_voice(&whole);
+        let s = summarize(&whole);
         assert!(s.voiced_fraction.unwrap() > 0.4);
         assert_eq!(s.voiced_stretches, 2, "{s:?}");
     }
@@ -406,7 +412,7 @@ fn voice_pieces_equal_the_whole() {
 fn voice_summary_of_a_steady_vowel() {
     let sr = 16_000;
     let x = vowel(sr, 1.0, |_| 120.0, &vowel_formants("a"), 0.02);
-    let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
+    let s = summarize(&analyze_voice(&x, sr, &VoiceParams::default()));
     println!("{s:#?}");
     assert!((s.f0_median_hz.unwrap() - 120.0).abs() < 1.0);
     assert!(s.f0_p5_hz.unwrap() <= s.f0_median_hz.unwrap());
@@ -427,12 +433,12 @@ fn voice_summary_of_a_steady_vowel() {
 fn voice_noise_lowers_hnr() {
     let sr = 16_000;
     let f = vowel_formants("a");
-    let clean = summarize_voice(&analyze_voice(
+    let clean = summarize(&analyze_voice(
         &vowel(sr, 1.0, |_| 120.0, &f, 0.0),
         sr,
         &VoiceParams::default(),
     ));
-    let noisy = summarize_voice(&analyze_voice(
+    let noisy = summarize(&analyze_voice(
         &vowel(sr, 1.0, |_| 120.0, &f, 1.0),
         sr,
         &VoiceParams::default(),
@@ -450,7 +456,7 @@ fn voice_pitch_at_the_range_limits() {
     for sr in [16_000u32, 48_000, 192_000] {
         for f in [60.0, 600.0] {
             let x = sine(sr, 0.6, |_| f, &[1]);
-            let s = summarize_voice(&analyze_voice(&x, sr, &p));
+            let s = summarize(&analyze_voice(&x, sr, &p));
             assert_eq!(s.voiced_fraction, Some(1.0), "{sr} tone {f}");
             assert!(
                 (s.f0_median_hz.unwrap() as f64 - f).abs() < 0.5,
@@ -459,7 +465,7 @@ fn voice_pitch_at_the_range_limits() {
         }
         for name in ["a", "i", "u"] {
             let x = vowel(sr, 1.0, |_| 600.0, &vowel_formants(name), 0.0);
-            let s = summarize_voice(&analyze_voice(&x, sr, &p));
+            let s = summarize(&analyze_voice(&x, sr, &p));
             let got = s.f0_median_hz.expect("voiced");
             assert!((got - 600.0).abs() < 1.0, "{sr} /{name}/ at 600 Hz: {got}");
         }
@@ -597,7 +603,7 @@ fn voice_vowel_in_10_db_noise_keeps_its_pitch() {
                 .iter()
                 .filter(|fr| fr.formants.len() >= 3)
                 .count();
-            let s = summarize_voice(&track);
+            let s = summarize(&track);
             assert_eq!(s.frames_with_f1_to_f3, with_formants);
         }
     }
@@ -633,7 +639,7 @@ fn voice_tones_of_one_or_two_harmonics_have_no_formants() {
                     marks * 50 <= marks_off.max(1) || marks <= 3,
                     "{f} Hz {harmonics:?} at {snr} dB: {marks_off} -> {marks}"
                 );
-                let s = summarize_voice(&track);
+                let s = summarize(&track);
                 assert!(s.share_with_f1_to_f3.unwrap() < 0.02, "{s:?}");
             }
         }
@@ -726,7 +732,7 @@ fn voice_noisy_vowel_is_not_split_into_pieces() {
     };
     let measure = |p: &VoiceParams| {
         let t = analyze_voice(&x, sr, p);
-        let s = summarize_voice(&t);
+        let s = summarize(&t);
         let wrong = t
             .frames
             .iter()
@@ -842,19 +848,26 @@ fn syllable_train_of(
     formants: &[(f64, f64)],
     groups: usize,
     per_group: usize,
+    shape: (f64, f64, f64, f64),
+) -> Vec<f32> {
+    let pitch = |t: f64| f0 * (1.0 + 0.05 * (TAU * 0.7 * t).sin());
+    syllable_train_with(sr, &pitch, formants, groups, per_group, shape)
+}
+
+/// [`syllable_train_of`] with the pitch at each time given.
+fn syllable_train_with(
+    sr: u32,
+    pitch: &dyn Fn(f64) -> f64,
+    formants: &[(f64, f64)],
+    groups: usize,
+    per_group: usize,
     (on, gap, depth_db, pause): (f64, f64, f64, f64),
 ) -> Vec<f32> {
     let each = on + gap;
     let group = per_group as f64 * each - gap;
     let total = 1.0 + groups as f64 * group + (groups - 1) as f64 * pause;
     let floor = 10f64.powf(-depth_db / 20.0);
-    let carrier = vowel(
-        sr,
-        total,
-        |t| f0 * (1.0 + 0.05 * (TAU * 0.7 * t).sin()),
-        formants,
-        0.0,
-    );
+    let carrier = vowel(sr, total, pitch, formants, 0.0);
     let ramp = 0.04;
     carrier
         .iter()
@@ -884,7 +897,7 @@ fn voice_syllable_trains_are_counted() {
                     for snr in [None, Some(10.0)] {
                         let x = syllable_train(sr, f0, 3, 5, (on, gap, depth, 0.6));
                         let x = snr.map_or(x.clone(), |s| with_noise(&x, s, 31));
-                        let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
+                        let s = summarize(&analyze_voice(&x, sr, &VoiceParams::default()));
                         let case = format!("{sr} {f0} {on}/{gap} {depth} {snr:?}");
                         assert_eq!((s.syllables, s.pauses), (15, 2), "{case}");
                         let group = 5.0 * (on + gap) - gap;
@@ -924,7 +937,7 @@ fn voice_syllable_trains_are_counted_at_other_ceilings() {
                 5,
                 (0.20, 0.10, depth, 0.6),
             );
-            let s = summarize_voice(&analyze_voice(&x, sr, &params));
+            let s = summarize(&analyze_voice(&x, sr, &params));
             assert_eq!((s.syllables, s.pauses), (15, 2), "{factor} {depth}");
         }
     }
@@ -935,7 +948,7 @@ fn voice_syllable_trains_are_counted_at_other_ceilings() {
 #[test]
 fn voice_noisy_background_is_reported() {
     let clean = syllable_train(16_000, 120.0, 3, 5, (0.20, 0.10, 60.0, 0.6));
-    let rhythm = |x: &[f32]| voice_rhythm(&analyze_voice(x, 16_000, &VoiceParams::default()));
+    let rhythm = |x: &[f32]| voice_rhythm(&analyze_voice(x, 16_000, &VoiceParams::default()), None);
     assert_eq!(rhythm(&clean).too_noisy_db(), None);
     for (snr, noisy) in [(40.0, false), (30.0, false), (12.0, true), (6.0, true)] {
         let r = rhythm(&with_noise(&clean, snr, 31));
@@ -965,12 +978,125 @@ fn voice_steady_vowels_are_one_syllable() {
             for snr in [None, Some(20.0), Some(10.0)] {
                 let x = vowel(sr, 2.0, |_| f0, &vowel_formants("a"), 0.0);
                 let x = snr.map_or(x.clone(), |s| with_noise(&x, s, 41));
-                let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
+                let s = summarize(&analyze_voice(&x, sr, &VoiceParams::default()));
                 assert_eq!(s.syllables, 1, "{sr} {f0} {snr:?}");
                 assert_eq!(s.pauses, 0, "{sr} {f0} {snr:?}");
                 assert!(s.paused_share.unwrap().is_sign_positive());
                 assert_eq!(s.syllables_per_s, None);
             }
         }
+    }
+}
+
+/// The network's weights, as the app serves them.
+fn speech_model() -> SpeechModel {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../research/silero-vad/silero-vad-6.3-16k.bin"
+    );
+    SpeechModel::from_bytes(&std::fs::read(path).expect("weights")).expect("right size")
+}
+
+/// Three groups of five syllables with the vowel and the pitch changing, 0.6 s
+/// of silence between the groups. The speech network hears it as speech; one
+/// vowel repeated ([`syllable_train`]) it does not.
+fn babble(sr: u32) -> Vec<f32> {
+    let f0 = |t: f64| 140.0 + 40.0 * (TAU * 0.9 * t).sin() + 15.0 * (TAU * 2.3 * t).sin();
+    let shape = (0.16, 0.08, 40.0, 0.6);
+    let vowels: Vec<Vec<f32>> = ["a", "i", "u"]
+        .iter()
+        .map(|v| {
+            let x = syllable_train_with(sr, &f0, &vowel_formants(v), 3, 5, shape);
+            let rms = (x.iter().map(|v| (v * v) as f64).sum::<f64>() / x.len() as f64).sqrt();
+            x.iter().map(|v| v * (0.05 / rms) as f32).collect()
+        })
+        .collect();
+    // The vowels follow each other within 60 ms, all the time.
+    let weight = |t: f64, k: usize| {
+        let at = (t / 0.12).floor();
+        let next = ((t - at * 0.12) / 0.06).min(1.0);
+        let is = |n: f64| f64::from(u8::from((n as usize * 2 + n as usize / 3) % 3 == k));
+        is(at) * (1.0 - next) + is(at + 1.0) * next
+    };
+    (0..vowels[0].len())
+        .map(|i| {
+            let t = i as f64 / sr as f64;
+            (0..3).map(|k| vowels[k][i] * weight(t, k) as f32).sum()
+        })
+        .collect()
+}
+
+/// Every eighth result for [`babble`] is the one that the original network
+/// gives (silero_vad_16k_op15.onnx of silero-vad 6.3, in onnxruntime).
+#[test]
+fn voice_speech_network_equals_the_original() {
+    let original = [
+        0.011, 0.030, 0.925, 0.997, 0.986, 1.000, 1.000, 0.007, 0.001, 1.000, 1.000, 0.999, 0.997,
+        0.879, 0.006, 0.002, 0.731, 0.935, 0.982, 0.805, 0.027, 0.003,
+    ];
+    let ours = Speech::measure(&speech_model(), &babble(16_000), 16_000).results;
+    assert_eq!(ours.len().div_ceil(8), original.len());
+    for (i, original) in original.iter().enumerate() {
+        let ours = ours[i * 8];
+        assert!((ours - original).abs() < 0.06, "{i}: {ours} {original}");
+    }
+}
+
+/// The pauses come from the network at any sample rate, also in noise that
+/// hides them from the level. In a voice that is not speech they do not.
+#[test]
+fn voice_pauses_come_from_the_speech_network() {
+    let model = speech_model();
+    let measure = |x: &[f32], sr: u32| {
+        let track = analyze_voice(x, sr, &VoiceParams::default());
+        voice_rhythm(&track, Some(&Speech::measure(&model, x, sr)))
+    };
+    for sr in [8_000u32, 16_000, 44_100, 192_000] {
+        for snr in [None, Some(10.0)] {
+            let x = babble(sr);
+            let r = measure(&snr.map_or(x.clone(), |s| with_noise(&x, s, 31)), sr);
+            let case = format!("{sr} {snr:?}: {:?} {:?}", r.pauses_s, r.span_s);
+            assert_eq!(r.pauses_by, PausesBy::Speech, "{case}");
+            assert_eq!(r.pauses_s.len(), 2, "{case}");
+            let (from, to) = r.span_s.expect("speech");
+            let found = [from, r.pauses_s[0].0, r.pauses_s[0].1, r.pauses_s[1].0];
+            for (found, truth) in found.into_iter().zip([0.5, 1.62, 2.22, 3.34]) {
+                assert!((found - truth).abs() < 0.13, "{case}: {found} {truth}");
+            }
+            assert!((to - 5.06).abs() < 0.13, "{case}");
+            assert!(r
+                .syllables_s
+                .iter()
+                .all(|t| !r.pauses_s.iter().any(|(a, b)| a <= t && t < b)));
+        }
+    }
+    // One vowel again and again is no speech to the network.
+    let same = syllable_train(16_000, 120.0, 3, 5, (0.20, 0.10, 60.0, 0.6));
+    let track = analyze_voice(&same, 16_000, &VoiceParams::default());
+    let r = measure(&same, 16_000);
+    assert_eq!(r.pauses_by, PausesBy::Loudness);
+    assert_eq!(r, voice_rhythm(&track, None));
+}
+
+/// With the pauses from the speech network, only noise close enough to spoil
+/// the syllables is warned of.
+#[test]
+fn voice_noise_warning_starts_later_with_the_speech_network() {
+    let rhythm = |by, db| VoiceRhythm {
+        pauses_by: by,
+        over_background_db: Some(db),
+        ..VoiceRhythm::default()
+    };
+    for (by, db, warned) in [
+        (PausesBy::Loudness, 19.0, true),
+        (PausesBy::Loudness, 21.0, false),
+        (PausesBy::Speech, 11.0, true),
+        (PausesBy::Speech, 13.0, false),
+    ] {
+        assert_eq!(
+            rhythm(by, db).too_noisy_db().is_some(),
+            warned,
+            "{by:?} {db}"
+        );
     }
 }

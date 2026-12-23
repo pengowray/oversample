@@ -6,7 +6,7 @@
 //! panel shows the result and the two settings.
 
 use crate::dsp::voice::{
-    voice_frame_count, VoiceCycles, VoiceSummary, MIN_CYCLES, MIN_SYLLABLES_FOR_RATE,
+    voice_frame_count, PausesBy, VoiceCycles, VoiceSummary, MIN_CYCLES, MIN_SYLLABLES_FOR_RATE,
 };
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -93,11 +93,12 @@ struct Row {
     /// Muted words after the value ("excl. pauses").
     note: Option<&'static str>,
     second: Option<String>,
-    value_title: Option<String>,
-    name_title: Option<&'static str>,
-    /// Shown for a `None` value, with its tooltip.
+    /// What the row is: its tooltip, and shown by a press on its name.
+    about: &'static str,
+    /// Added to `about`: how this value was measured, or why there is none.
+    detail: Option<String>,
+    /// Shown for a `None` value.
     missing: &'static str,
-    missing_title: Option<&'static str>,
     needs: Needs,
     mark: Option<Mark>,
 }
@@ -113,18 +114,24 @@ enum Mark {
 }
 
 impl Row {
-    fn one(name: &'static str, needs: Needs, value: Option<String>) -> Self {
+    fn one(name: &'static str, needs: Needs, about: &'static str, value: Option<String>) -> Self {
         Self {
             name,
             value,
             note: None,
             second: None,
-            value_title: None,
-            name_title: None,
+            about,
+            detail: None,
             missing: "not found",
-            missing_title: None,
             needs,
             mark: None,
+        }
+    }
+
+    fn explanation(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{} {detail}", self.about),
+            None => self.about.to_string(),
         }
     }
 }
@@ -179,98 +186,126 @@ struct Rows {
     formants: Vec<Row>,
     spectrum: Vec<Row>,
     syllables: Vec<Row>,
-    /// How far the background is below the voice, in dB, when that is too
-    /// little to trust `syllables`.
-    noise_db: Option<f64>,
+    /// The warning beside the heading of `syllables`: how far the background
+    /// is below the voice, in dB, when that is too little to trust them.
+    noise: Option<(f64, PausesBy)>,
 }
 
 fn rows(r: Option<&VoiceResult>) -> Rows {
     let s = r.map(|r| &r.summary);
     let get = |f: fn(&VoiceSummary) -> Option<String>| s.and_then(f);
     let pitch = vec![
-        Row {
-            value_title: Some("Median pitch of the voiced frames".into()),
-            ..Row::one("Pitch", Needs::Voice, get(|s| s.f0_median_hz.map(hz)))
-        },
-        Row {
-            value_title: Some("5th to 95th percentile of the voiced frames".into()),
-            ..Row::one(
-                "Pitch range",
-                Needs::Voice,
-                get(|s| {
-                    s.f0_p5_hz.zip(s.f0_p95_hz).map(|(lo, hi)| {
-                        // A steady pitch: "120 Hz", not "120 to 120 Hz".
-                        let (lo, hi) = (hz_value(lo), hz_value(hi));
-                        if lo == hi {
-                            format!("{lo}\u{a0}Hz")
-                        } else {
-                            format!("{lo} to {hi}\u{a0}Hz")
-                        }
-                    })
-                }),
-            )
-        },
+        Row::one(
+            "Pitch",
+            Needs::Voice,
+            "The median pitch. Half of the time the pitch is higher, half of the time it is \
+             lower. Parts where no pitch was found are left out.",
+            get(|s| s.f0_median_hz.map(hz)),
+        ),
+        Row::one(
+            "Pitch range",
+            Needs::Voice,
+            "90% of the pitch values are in this range. The lowest 5% and the highest 5% are \
+             left out.",
+            get(|s| {
+                s.f0_p5_hz.zip(s.f0_p95_hz).map(|(lo, hi)| {
+                    // A steady pitch: "120 Hz", not "120 to 120 Hz".
+                    let (lo, hi) = (hz_value(lo), hz_value(hi));
+                    if lo == hi {
+                        format!("{lo}\u{a0}Hz")
+                    } else {
+                        format!("{lo} to {hi}\u{a0}Hz")
+                    }
+                })
+            }),
+        ),
         Row::one(
             "Voiced",
             Needs::Nothing,
+            "How much of the measured part has a pitch. Silence, noise, whispering and \
+             consonants such as s have no pitch.",
             get(|s| s.voiced_fraction.map(|v| format!("{:.0}%", v * 100.0))),
         ),
         Row::one(
             "Harmonics to noise",
             Needs::Voice,
+            "How much stronger the harmonics (the regularly repeating part of the voice) are \
+             than breath and other noise. At 0\u{a0}dB, both are equally strong.",
             get(|s| s.hnr_median_db.map(|v| format!("{}\u{a0}dB", signed(v)))),
         ),
         cycle_row(
             "Jitter (RAP)",
-            "How much the length of each vocal cord cycle differs from the \
-             average of that cycle and the two beside it",
+            "How much vocal cord cycles vary in duration, measured over three cycles at a time.",
             r,
             |c| c.jitter.map(about_percent),
         ),
         cycle_row(
             "Shimmer (APQ3)",
-            "How much the strength of each vocal cord cycle differs from the \
-             average of that cycle and the two beside it",
+            "How much vocal cord cycles vary in amplitude, measured over three cycles at a time.",
             r,
             |c| c.shimmer.map(about_percent),
         ),
     ];
-    let formants = (0..4)
-        .map(|i| {
-            let f = s.and_then(|s| s.formant_medians[i]);
-            Row {
-                second: f.map(|f| hz(f.bandwidth_hz)),
-                mark: Some(Mark::Formant(i)),
-                ..Row::one(
-                    ["F1", "F2", "F3", "F4"][i],
-                    Needs::Formants,
-                    f.map(|f| hz(f.freq_hz)),
-                )
-            }
-        })
-        .collect();
+    let formants = [
+        (
+            "F1",
+            "The lowest formant, a resonance of the throat and mouth: its median frequency and \
+             width (bandwidth). F1 and F2 mostly decide which vowel is heard.",
+        ),
+        (
+            "F2",
+            "The 2nd lowest formant, a resonance of the throat and mouth: its median frequency \
+             and width (bandwidth). F1 and F2 mostly decide which vowel is heard.",
+        ),
+        (
+            "F3",
+            "The 3rd lowest formant, a resonance of the throat and mouth: its median frequency \
+             and width (bandwidth). A formant makes nearby frequencies louder.",
+        ),
+        (
+            "F4",
+            "The 4th lowest formant, a resonance of the throat and mouth: its median frequency \
+             and width (bandwidth). A formant makes nearby frequencies louder.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, about))| {
+        let f = s.and_then(|s| s.formant_medians[i]);
+        Row {
+            second: f.map(|f| hz(f.bandwidth_hz)),
+            mark: Some(Mark::Formant(i)),
+            ..Row::one(name, Needs::Formants, about, f.map(|f| hz(f.freq_hz)))
+        }
+    })
+    .collect();
     let spectrum = vec![
         Row::one(
             "Formant spacing",
             Needs::Formants,
+            "The typical distance between neighbouring formants (resonances of the throat and \
+             mouth), fitted to F1, F2, F3 and F4.",
             get(|s| s.formant_spacing_hz.map(hz)),
         ),
-        Row {
-            name_title: Some("Estimated from the formant spacing"),
-            ..Row::one(
-                "Vocal tract length",
-                Needs::Formants,
-                get(|s| s.vocal_tract_cm.map(cm)),
-            )
-        },
+        Row::one(
+            "Vocal tract length",
+            Needs::Formants,
+            "Estimated length from the vocal cords to the lips, calculated from the formant \
+             spacing. Wider formant spacing means a shorter vocal tract.",
+            get(|s| s.vocal_tract_cm.map(cm)),
+        ),
         Row::one(
             "Spectral centroid",
             Needs::Voice,
+            "The average frequency of the parts that have a pitch. Stronger frequencies count \
+             more. A brighter voice has a higher spectral centroid.",
             get(|s| s.centroid_hz.map(hz)),
         ),
         Row::one(
             "Spectral tilt",
             Needs::Voice,
+            "How the strength of the voice's harmonics changes with each octave upward. A more \
+             negative number means weaker high harmonics.",
             get(|s| {
                 s.tilt_db_per_octave
                     .map(|v| format!("{}\u{a0}dB/octave", signed(v)))
@@ -281,8 +316,8 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
         pitch,
         formants,
         spectrum,
-        syllables: syllable_rows(s),
-        noise_db: r.and_then(|r| r.rhythm.too_noisy_db()),
+        syllables: syllable_rows(r),
+        noise: r.and_then(|r| Some((r.rhythm.too_noisy_db()?, r.rhythm.pauses_by))),
     }
 }
 
@@ -300,37 +335,40 @@ fn about_percent(share: f32) -> String {
     }
 }
 
-/// Jitter or shimmer. The value's tooltip has the number of cycles measured.
+/// Jitter or shimmer.
 fn cycle_row(
     name: &'static str,
-    name_title: &'static str,
+    about: &'static str,
     r: Option<&VoiceResult>,
     value: fn(&VoiceCycles) -> Option<String>,
 ) -> Row {
     let cycles = r.map(|r| &r.cycles);
+    let value = cycles.and_then(value);
     let short = cycles.is_some_and(|c| c.followed < MIN_CYCLES);
-    Row {
-        name_title: Some(name_title),
-        value_title: cycles.map(|c| {
+    let detail = cycles.map(|c| {
+        if value.is_some() {
             format!(
-                "Can be off by about half, depending on the vowel and the pitch. Measured on {} \
-                 of {} vocal cord cycles",
+                "The error can be about half of the value, depending on the vowel and the pitch. \
+                 {} of {} cycles were clear enough to measure.",
                 grouped(c.measured as i64),
                 grouped(c.followed as i64)
             )
-        }),
+        } else if short {
+            format!("At least {MIN_CYCLES} vocal cord cycles are needed.")
+        } else {
+            "Too few cycles are clear enough to measure. Possible causes are noise, echo or a \
+             very rough voice."
+                .to_string()
+        }
+    });
+    Row {
+        detail,
         missing: if short {
             "too little voice"
         } else {
             "unclear voice"
         },
-        missing_title: Some(if short {
-            "Needs at least 30 vocal cord cycles"
-        } else {
-            "Noise, echo or a very rough voice: too few vocal cord cycles are clear enough to \
-             measure"
-        }),
-        ..Row::one(name, Needs::Voice, cycles.and_then(value))
+        ..Row::one(name, Needs::Voice, about, value)
     }
 }
 
@@ -338,22 +376,28 @@ fn cycle_row(
 /// has 191 px for the widest name ("Time per syllable", 95 px) and the widest
 /// value of any row ("too few syllables", 93 px). The notes are smaller text
 /// (`.voice-note`): at the values' size, "0.29 s excl. pauses" is 103 px.
-fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
+fn syllable_rows(r: Option<&VoiceResult>) -> Vec<Row> {
+    let s = r.map(|r| &r.summary);
     // `None` when no voiced sound is long enough to be a syllable.
     let share = s.and_then(|s| s.paused_share);
     // The rate includes the pauses and the time per syllable does not. Said
     // beside the values, only when there are pauses.
     let note = |text: &'static str| s.filter(|s| s.pauses > 0).map(|_| text);
+    let per_syllable = |row: Row| Row {
+        detail: s
+            .filter(|s| s.syllables < MIN_SYLLABLES_FOR_RATE)
+            .map(|_| format!("At least {MIN_SYLLABLES_FOR_RATE} syllables are needed.")),
+        missing: "too few syllables",
+        ..row
+    };
     vec![
         Row {
             mark: Some(Mark::Syllable),
-            name_title: Some("Each peak in loudness that has a pitch is counted as one syllable"),
-            value_title: Some(
-                "An estimate: syllables that run together in fast speech are counted as one".into(),
-            ),
             ..Row::one(
                 "Syllables",
                 Needs::Voice,
+                "An estimate. Each loudness peak that has a pitch is counted as one syllable. \
+                 Syllables that run together in fast speech are counted as one.",
                 s.filter(|s| s.syllables > 0).map(|s| {
                     if s.syllables < MIN_SYLLABLES_FOR_RATE {
                         s.syllables.to_string()
@@ -363,44 +407,36 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
                 }),
             )
         },
-        Row {
-            name_title: Some(
-                "Number of syllables divided by the time from the first voiced sound to the \
-                 last, pauses included",
-            ),
+        per_syllable(Row {
             note: note("incl. pauses"),
-            missing: "too few syllables",
-            missing_title: Some("Needs at least 3 syllables"),
             ..Row::one(
                 "Syllable rate",
                 Needs::Voice,
+                "The number of syllables divided by the time from the first to the last sound of \
+                 the voice, pauses included.",
                 s.and_then(|s| s.syllables_per_s)
                     .map(|v| format!("{v:.1}/s")),
             )
-        },
-        Row {
-            name_title: Some(
-                "Average: the time from the first voiced sound to the last, minus pauses, \
-                 divided by the number of syllables. Gaps shorter than a pause are included.",
-            ),
+        }),
+        per_syllable(Row {
             note: note("excl. pauses"),
-            missing: "too few syllables",
-            missing_title: Some("Needs at least 3 syllables"),
             ..Row::one(
                 "Time per syllable",
                 Needs::Voice,
+                "The average time per syllable, without the pauses (gaps of 0.3\u{a0}s or more). \
+                 Shorter gaps are included.",
                 s.and_then(|s| s.syllable_len_s)
                     .map(|v| format!("{v:.2}\u{a0}s")),
             )
-        },
+        }),
         Row {
             mark: Some(Mark::Pause),
-            name_title: Some("Quiet gaps of 0.3 s or more between voiced sounds"),
-            value_title: note("Share of the time from the first voiced sound to the last")
-                .map(Into::into),
+            detail: r.map(|r| pauses_by_text(r).to_string()),
             ..Row::one(
                 "Pauses",
                 Needs::Voice,
+                "Gaps of 0.3\u{a0}s or more in the voice. The percentage is their share of the \
+                 time from the first to the last sound of the voice.",
                 s.zip(share).map(|(s, share)| {
                     if s.pauses == 0 {
                         "none".to_string()
@@ -411,7 +447,6 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
             )
         },
         Row {
-            name_title: Some("Half of the pauses are shorter than this and half are longer"),
             missing: if share.is_some() {
                 "no pauses"
             } else {
@@ -420,6 +455,8 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
             ..Row::one(
                 "Median pause",
                 Needs::Voice,
+                "The median length of the pauses. Half of the pauses are shorter and half are \
+                 longer.",
                 s.and_then(|s| s.pause_median_s)
                     .map(|v| format!("{v:.2}\u{a0}s")),
             )
@@ -427,11 +464,26 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
     ]
 }
 
-fn noise_title(db: f64) -> String {
+/// How the pauses were found.
+fn pauses_by_text(r: &VoiceResult) -> &'static str {
+    match r.rhythm.pauses_by {
+        PausesBy::Speech => "Found with the Silero speech detector.",
+        PausesBy::Loudness if r.no_speech_model => {
+            "Found by loudness and pitch, because the speech detector couldn't be loaded."
+        }
+        PausesBy::Loudness => "Found by loudness and pitch, because no speech was detected.",
+    }
+}
+
+/// The explanation of the warning beside "Syllables and pauses".
+fn noise_title(db: f64, by: PausesBy) -> String {
+    let what = match by {
+        PausesBy::Loudness => "The app may miss syllables and pauses or count extra pauses",
+        PausesBy::Speech => "The app may miss syllables or count extra pauses",
+    };
     format!(
-        "The app may miss syllables and pauses or count extra pauses, because the background \
-         noise is only {db:.0}\u{a0}dB below the loud parts of the voice. Try a part of the recording with \
-         less noise."
+        "{what}, because the background noise is only {db:.0}\u{a0}dB below the loud parts of \
+         the voice. Try a part of the recording with less noise."
     )
 }
 
@@ -588,14 +640,21 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         for row in &rows.spectrum {
             text.push_str(&line(row, ""));
         }
-        if let Some(db) = rows.noise_db {
+        if let Some((db, _)) = rows.noise {
             text.push_str(&format!(
                 "Syllable and pause values are unreliable: noise is {db:.0}\u{a0}dB below the \
-                 loud parts of the voice\n"
+                 loud parts of the \
+                 voice\n"
             ));
         }
         for row in &rows.syllables {
             text.push_str(&line(row, ""));
+        }
+        if let Some(r) = result.as_deref().filter(|r| r.summary.pauses > 0) {
+            text.push_str(match r.rhythm.pauses_by {
+                PausesBy::Speech => "Pauses found with: Silero VAD 6.3\n",
+                PausesBy::Loudness => "Pauses found with: loudness and pitch\n",
+            });
         }
         super::copy_to_clipboard(text.trim_end());
     };
@@ -614,18 +673,14 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 .note
                 .map(|n| view! { <span class="voice-note">" "{n}</span> });
             match (row.value, measured && !blank.covers(row.needs)) {
-                (Some(value), _) => view! {
-                    <td class="voice-num" title=row.value_title>{value}{note}</td>
+                (Some(value), _) => view! { <td class="voice-num">{value}{note}</td> }.into_any(),
+                (None, true) => {
+                    view! { <td class="voice-num voice-missing">{row.missing}</td> }.into_any()
                 }
-                .into_any(),
-                (None, true) => view! {
-                    <td class="voice-num voice-missing" title=row.missing_title>{row.missing}</td>
-                }
-                .into_any(),
                 (None, false) => view! { <td class="voice-num"></td> }.into_any(),
             }
         };
-        let name = |row: &Row| {
+        let name = move |row: &Row| {
             use crate::canvas::voice_marks::{formant_colors, PAUSE_COLOR, SYLLABLE_COLOR};
             // A formant's dot is before its name, in a column of its own.
             // The other two are after it, so the names stay in line.
@@ -642,12 +697,27 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 Some(Mark::Formant(_)) => (mark, None),
                 _ => (None, mark),
             };
-            view! { <th scope="row" title=row.name_title>{before}{row.name}{after}</th> }
+            // A button, so that the keyboard can press it. The press is
+            // handled by the row.
+            view! {
+                <th scope="row">
+                    {before}
+                    <button class="voice-name">{row.name}</button>
+                    {after}
+                </th>
+            }
+        };
+        // A tap anywhere on a row shows its explanation, which is also its
+        // tooltip. The bubble is over other rows, so it names this one.
+        let press = move |row: &Row| {
+            let text = format!("{}: {}", row.name, row.explanation());
+            move |ev: web_sys::MouseEvent| crate::off::explain(state, &ev, text.clone())
         };
         // Name and value: every row but the formants.
         let two = move |row: Row| {
+            let (text, press) = (row.explanation(), press(&row));
             view! {
-                <tr>
+                <tr title=text on:click=press>
                     {name(&row)}
                     {cell(row)}
                 </tr>
@@ -658,8 +728,9 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         // once.
         let three = move |mut row: Row| {
             let second = row.second.take();
+            let (text, press) = (row.explanation(), press(&row));
             view! {
-                <tr>
+                <tr title=text on:click=press>
                     {name(&row)}
                     {cell(row)}
                     <td class="voice-num voice-second">{second}</td>
@@ -695,14 +766,14 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                             <div class="voice-subhead-line">
                                 <span>"Syllables and pauses"</span>
                                 {rows
-                                    .noise_db
-                                    .map(|db| {
+                                    .noise
+                                    .map(|(db, by)| {
                                         view! {
                                             <button
                                                 class="voice-warning"
-                                                title=noise_title(db)
+                                                title=noise_title(db, by)
                                                 on:click=move |ev| {
-                                                    crate::off::explain(state, &ev, noise_title(db));
+                                                    crate::off::explain(state, &ev, noise_title(db, by));
                                                 }
                                             >
                                                 "Unreliable (noise)"

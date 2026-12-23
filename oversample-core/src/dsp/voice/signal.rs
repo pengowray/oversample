@@ -7,7 +7,7 @@ use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::sync::Arc;
 
 /// Decimated samples per decimation block.
-const DECIM_BLOCK: usize = 8192;
+pub(super) const DECIM_BLOCK: usize = 8192;
 /// Decimated samples of warm-up before each decimation block. The 8th-order
 /// Butterworth in `decimate` settles in about 30.
 const DECIM_WARMUP: usize = 256;

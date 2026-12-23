@@ -96,6 +96,7 @@ mod pitch;
 mod rhythm;
 mod signal;
 mod spectrum;
+mod speech;
 mod summary;
 
 use gates::{Levels, Picked, PickedFrames};
@@ -105,7 +106,8 @@ use signal::{decimated_span, Ffts, Signal};
 use std::f64::consts::TAU;
 
 pub use cycles::{voice_cycles, CycleMeter, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MATCH};
-pub use rhythm::{voice_rhythm, VoiceRhythm, MIN_PAUSE_S, MIN_SYLLABLES_FOR_RATE};
+pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_PAUSE_S, MIN_SYLLABLES_FOR_RATE};
+pub use speech::{Speech, SpeechMeter, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
 
 /// Settings for [`analyze_voice`]. Frequencies in Hz, times in seconds.
@@ -352,16 +354,16 @@ pub struct VoiceSummary {
     pub voiced_stretches_per_s: Option<f32>,
     /// Syllables counted from the level's peaks (see [`voice_rhythm`]).
     pub syllables: usize,
-    /// Syllables per second, pauses included, from the first voiced sound to
-    /// the last. `None` below [`MIN_SYLLABLES_FOR_RATE`] syllables.
+    /// Syllables per second, pauses included, over the time of
+    /// [`VoiceRhythm::span_s`]. `None` below [`MIN_SYLLABLES_FOR_RATE`] syllables.
     pub syllables_per_s: Option<f32>,
     /// Average syllable length, pauses left out. `None` below
     /// [`MIN_SYLLABLES_FOR_RATE`] syllables.
     pub syllable_len_s: Option<f32>,
-    /// Quiet gaps of at least [`MIN_PAUSE_S`] between voiced sounds.
+    /// Gaps of at least [`MIN_PAUSE_S`] (see [`PausesBy`]).
     pub pauses: usize,
-    /// Share of the time from the first voiced sound to the last that is in
-    /// pauses. `None` with no voiced sound.
+    /// Share of [`VoiceRhythm::span_s`] that is in pauses. `None` with no
+    /// voiced sound.
     pub paused_share: Option<f32>,
     /// Median length of the pauses.
     pub pause_median_s: Option<f32>,

@@ -11,8 +11,11 @@
 //! In 30 of them noise 20 dB below the voice took away 4% of the syllables and
 //! changed the pauses little. At 15 dB there were 11% fewer syllables and 12%
 //! more pauses, and at 10 dB 29% fewer and 49% more.
+//!
+//! With [`Speech`], the network's result for the same stretch, the pauses are
+//! the gaps in the speech instead: see [`PausesBy`].
 
-use super::{VoiceFrame, VoiceTrack};
+use super::{Speech, VoiceFrame, VoiceTrack};
 
 /// Width of the Hann window that smooths the levels, in `frame_s` (62.5 ms
 /// at the default 25 ms). The level window holds only 2 or 3 periods of a low
@@ -28,7 +31,7 @@ const SPLIT_GAP_FRAMES: f64 = 2.0;
 /// Voiced stretches shorter than this are not counted as sound, in `frame_s`
 /// (37.5 ms at the default). Noise gives short ones.
 const MIN_SOUND_FRAMES: f64 = 1.5;
-/// The shortest pause, in seconds of quiet. Voiceless consonants and the
+/// The shortest pause, in seconds: of quiet, or of no speech. Voiceless consonants and the
 /// closure of a "t" or "k" are mostly under 0.2 s.
 pub const MIN_PAUSE_S: f64 = 0.3;
 /// Quiet is this far below the voice's loud frames (their 95th percentile).
@@ -49,6 +52,12 @@ const MIN_QUIET_S: f64 = 0.1;
 /// noise rises and falls (crickets, wind, traffic) 20 dB below the voice: about
 /// 80% of those have a wrong pause, and 11 to 32% are warned of.
 const CLEAR_OVER_BACKGROUND_DB: f64 = 20.0;
+/// The same when the pauses are the network's, which noise changes little.
+/// Measured on 48 recordings of speech in 12 languages, and on 960 made from
+/// them with 5 kinds of noise 5 to 20 dB below the voice: this warns of 83% of
+/// those with the syllables more than 20% off, 18% of those with nothing
+/// wrong, and none of the clean recordings.
+const CLEAR_OVER_BACKGROUND_SPEECH_DB: f64 = 12.0;
 /// The quietest moments between voiced sounds: the level that this share of
 /// the frames there is under.
 const QUIETEST_SHARE: f64 = 0.05;
@@ -67,14 +76,33 @@ const MIN_BACKGROUND_S: f64 = 1.0;
 /// With fewer syllables than this there is no rate and no average length.
 pub const MIN_SYLLABLES_FOR_RATE: usize = 3;
 
+/// How the pauses were found. In a test with 88 pauses of known place, in
+/// speech in 12 languages, each found this many (and this many false ones):
+///
+/// | Noise below the voice | `Loudness` | `Speech` |
+/// |---|---|---|
+/// | none | 98% (3) | 97% (4) |
+/// | 20 dB, 5 kinds | 50% (23) | 94% (17) |
+/// | 10 dB, 5 kinds | 46% (59) | 92% (37) |
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PausesBy {
+    /// A gap in the voicing that is also quiet.
+    #[default]
+    Loudness,
+    /// A gap in what the network hears as speech ([`Speech`]).
+    Speech,
+}
+
 /// Where the syllables and pauses of a track are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VoiceRhythm {
+    pub pauses_by: PausesBy,
     /// Time of each syllable's level peak, in seconds, ascending.
     pub syllables_s: Vec<f64>,
     /// Start and end of each pause, in seconds, ascending.
     pub pauses_s: Vec<(f64, f64)>,
-    /// Start of the first voiced sound and end of the last.
+    /// Start of the first voiced sound (or speech, with [`PausesBy::Speech`])
+    /// and end of the last.
     pub span_s: Option<(f64, f64)>,
     /// How far the background is below the voice's loud frames (their 95th
     /// percentile), in dB. `None` when every frame is voiced, and for a
@@ -83,7 +111,8 @@ pub struct VoiceRhythm {
 }
 
 impl VoiceRhythm {
-    /// Time from the first voiced sound to the end of the last.
+    /// Time from the first voiced sound, or the first speech, to the end of
+    /// the last.
     pub fn span_len_s(&self) -> f64 {
         self.span_s.map_or(0.0, |(a, b)| b - a)
     }
@@ -91,8 +120,11 @@ impl VoiceRhythm {
     /// How far the background is below the voice, in dB, when that is too
     /// little to trust the syllables and pauses. `None` otherwise.
     pub fn too_noisy_db(&self) -> Option<f64> {
-        self.over_background_db
-            .filter(|db| *db < CLEAR_OVER_BACKGROUND_DB)
+        let clear = match self.pauses_by {
+            PausesBy::Loudness => CLEAR_OVER_BACKGROUND_DB,
+            PausesBy::Speech => CLEAR_OVER_BACKGROUND_SPEECH_DB,
+        };
+        self.over_background_db.filter(|db| *db < clear)
     }
 
     /// Time in pauses.
@@ -121,10 +153,44 @@ impl VoiceRhythm {
         let span = self.span_len_s();
         (span > 0.0).then(|| self.paused_s() / span)
     }
+
+    /// Takes the span and the pauses from the stretches of speech, and leaves
+    /// out syllables in a pause: noise that the pitch search took for a voice.
+    ///
+    /// A stretch without a single voiced frame, such as a click or a breath
+    /// after the last word, is not counted as speech. In the test recordings
+    /// (see [`PausesBy`]) that removes a third of the false pauses and 1% of
+    /// the true ones.
+    fn use_speech(&mut self, stretches: &[(f64, f64)], frames: &[VoiceFrame]) {
+        let mut spoken: Vec<(f64, f64)> = Vec::new();
+        for &(from, to) in stretches {
+            match spoken.last_mut() {
+                // The gaps are whole steps of 32 ms: 0.288 s is under a pause.
+                Some(last) if from - last.1 < MIN_PAUSE_S => last.1 = to,
+                _ => spoken.push((from, to)),
+            }
+        }
+        spoken.retain(|(from, to)| {
+            frames
+                .iter()
+                .any(|f| f.f0_hz.is_some() && (*from..*to).contains(&f.time_s))
+        });
+        let (Some(first), Some(last)) = (spoken.first(), spoken.last()) else {
+            return;
+        };
+        self.pauses_by = PausesBy::Speech;
+        self.span_s = Some((first.0, last.1));
+        self.pauses_s = spoken.windows(2).map(|w| (w[0].1, w[1].0)).collect();
+        let pauses = &self.pauses_s;
+        self.syllables_s
+            .retain(|t| !pauses.iter().any(|(a, b)| (*a..*b).contains(t)));
+    }
 }
 
-/// Finds the syllables and pauses of `track`.
-pub fn voice_rhythm(track: &VoiceTrack) -> VoiceRhythm {
+/// Finds the syllables and pauses of `track`. With `speech`, the network's
+/// result for the same samples, the pauses come from it when the voice is a
+/// person speaking.
+pub fn voice_rhythm(track: &VoiceTrack, speech: Option<&Speech>) -> VoiceRhythm {
     let frames = &track.frames;
     let hop = track.hop_s as f64;
     let frame_s = track.params.frame_s as f64;
@@ -196,12 +262,17 @@ pub fn voice_rhythm(track: &VoiceTrack) -> VoiceRhythm {
             }
         }
     }
-    VoiceRhythm {
+    let mut rhythm = VoiceRhythm {
+        pauses_by: PausesBy::Loudness,
         syllables_s: peaks.iter().map(|&(i, _)| frames[i].time_s).collect(),
         pauses_s,
         span_s,
         over_background_db: background.map(|b| loud - b),
+    };
+    if let Some(speech) = speech.filter(|s| s.covers(track)) {
+        rhythm.use_speech(&speech.stretches(), frames);
     }
+    rhythm
 }
 
 /// The level of the voice's loud frames (their 95th percentile), and the
@@ -234,7 +305,7 @@ pub(super) fn voiced_runs(frames: &[VoiceFrame], min_len: usize) -> Vec<(usize, 
 }
 
 /// First and last index of each run of `true`.
-fn runs_of(flags: impl Iterator<Item = bool>) -> Vec<(usize, usize)> {
+pub(super) fn runs_of(flags: impl Iterator<Item = bool>) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
     let mut from = None;
     for (i, on) in flags.chain(std::iter::once(false)).enumerate() {
@@ -273,4 +344,38 @@ fn smoothed_db(frames: &[VoiceFrame], len: usize) -> Vec<f64> {
             10.0 * (sum / total).log10()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Voice from 0 to 1 s and from 2 to 3 s, and a click at 4 s that the
+    /// network took for speech.
+    #[test]
+    fn speech_without_a_voiced_frame_is_left_out() {
+        let frames: Vec<VoiceFrame> = (0..500)
+            .map(|i| VoiceFrame {
+                time_s: i as f64 * 0.01,
+                level_db: -20.0,
+                f0_hz: (i < 100 || (200..300).contains(&i)).then_some(120.0),
+                voicing: 1.0,
+                hnr_db: None,
+                formants: Vec::new(),
+                centroid_hz: None,
+                tilt_db_per_octave: None,
+                harmonics: None,
+            })
+            .collect();
+        let mut r = VoiceRhythm {
+            syllables_s: vec![0.5, 1.5, 2.5],
+            ..VoiceRhythm::default()
+        };
+        // The gap of 0.2 s in the second voice is no pause.
+        r.use_speech(&[(0.0, 1.0), (2.0, 2.4), (2.6, 3.0), (4.0, 4.2)], &frames);
+        assert_eq!(r.pauses_by, PausesBy::Speech);
+        assert_eq!(r.span_s, Some((0.0, 3.0)));
+        assert_eq!(r.pauses_s, [(1.0, 2.0)]);
+        assert_eq!(r.syllables_s, [0.5, 2.5]);
+    }
 }

@@ -15,12 +15,14 @@ use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::read_views_ready;
 use crate::dsp::voice::{
     analyze_voice_range, summarize_voice, voice_frame_count, voice_reference_level_range,
-    voice_rhythm, CycleMeter, VoiceCycles, VoiceParams, VoiceRhythm, VoiceSummary, VoiceTrack,
-    LEVEL_FLOOR_DB, VITERBI_BLOCK,
+    voice_rhythm, CycleMeter, SpeechMeter, SpeechModel, VoiceCycles, VoiceParams, VoiceRhythm,
+    VoiceSummary, VoiceTrack, LEVEL_FLOOR_DB, VITERBI_BLOCK,
 };
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
@@ -177,6 +179,9 @@ pub struct VoiceResult {
     pub rhythm: VoiceRhythm,
     /// Jitter and shimmer.
     pub cycles: VoiceCycles,
+    /// The speech network's file couldn't be loaded, so the pauses in
+    /// `rhythm` are from the loudness also when the sound is speech.
+    pub no_speech_model: bool,
 }
 
 /// Why a stretch has no result.
@@ -199,9 +204,9 @@ pub struct NotMeasured {
 /// pitch path's blocks, so no piece repeats another's work.
 const PIECE_FRAMES: usize = VITERBI_BLOCK * 4;
 
-/// Jitter and shimmer are measured for this long between yields to the
-/// browser, in ms.
-const CYCLE_SLICE_MS: f64 = 12.0;
+/// Jitter and shimmer are measured, and the speech network is run, for this
+/// long between yields to the browser, in ms.
+const SLICE_MS: f64 = 12.0;
 
 /// The longest stretch measured, in seconds. Longer ones are measured from
 /// their start to this length, and the caption says so. See [`cap_secs`].
@@ -364,6 +369,69 @@ pub fn install(state: AppState) {
     });
 }
 
+/// The speech network's weights, a file of the app (0.5 MB, see
+/// `research/silero-vad/export.py`), fetched at the first measurement.
+const SPEECH_MODEL_ASSET: &str = "silero-vad-6.3-16k.bin";
+/// A measurement waits this long for the weights, in ms. After that it takes
+/// the pauses from the loudness, and a later measurement uses the weights.
+const SPEECH_MODEL_WAIT_MS: f64 = 10_000.0;
+/// After a failed fetch, in ms, no other one is started for this long.
+const SPEECH_MODEL_RETRY_MS: f64 = 30_000.0;
+
+#[derive(Clone)]
+enum SpeechModelState {
+    NotLoaded,
+    Loading,
+    Loaded(Rc<SpeechModel>),
+    /// At this time (`Date.now()`).
+    Failed(f64),
+}
+
+thread_local! {
+    static SPEECH_MODEL: RefCell<SpeechModelState> =
+        const { RefCell::new(SpeechModelState::NotLoaded) };
+}
+
+fn start_loading_speech_model(state: AppState) {
+    let wanted = match SPEECH_MODEL.with_borrow(Clone::clone) {
+        SpeechModelState::NotLoaded => true,
+        SpeechModelState::Failed(at) => js_sys::Date::now() - at > SPEECH_MODEL_RETRY_MS,
+        SpeechModelState::Loading | SpeechModelState::Loaded(_) => false,
+    };
+    if !wanted {
+        return;
+    }
+    SPEECH_MODEL.set(SpeechModelState::Loading);
+    spawn_local(async move {
+        let bytes = crate::components::file_sidebar::fetch_bytes(SPEECH_MODEL_ASSET).await;
+        let model = bytes.and_then(|b| {
+            SpeechModel::from_bytes(&b).ok_or_else(|| format!("{} bytes, not the model", b.len()))
+        });
+        SPEECH_MODEL.set(match model {
+            Ok(model) => SpeechModelState::Loaded(Rc::new(model)),
+            Err(e) => {
+                state.log_debug("warn", format!("Voice: {SPEECH_MODEL_ASSET}: {e}"));
+                SpeechModelState::Failed(js_sys::Date::now())
+            }
+        });
+    });
+}
+
+/// The speech network. `None` when its weights can't be loaded.
+async fn speech_model(state: AppState) -> Option<Rc<SpeechModel>> {
+    start_loading_speech_model(state);
+    let started = js_sys::Date::now();
+    loop {
+        match SPEECH_MODEL.with_borrow(Clone::clone) {
+            SpeechModelState::Loaded(model) => return Some(model),
+            SpeechModelState::Loading if js_sys::Date::now() - started < SPEECH_MODEL_WAIT_MS => {
+                crate::web_util::sleep_ms(50).await;
+            }
+            _ => return None,
+        }
+    }
+}
+
 async fn measure(
     state: AppState,
     request: Request,
@@ -378,6 +446,8 @@ async fn measure(
     }
     let _ = state.voice.progress().try_set(Some(0.0));
     let started = js_sys::Date::now();
+    // It arrives while the voice is measured.
+    start_loading_speech_model(state);
 
     // The file must still be the one asked for, at the same rate.
     let source = state
@@ -488,8 +558,6 @@ async fn measure(
         duration_s: samples.len() as f64 / f64::from(rate),
         params,
     };
-    let summary = summarize_voice(&track);
-    let rhythm = voice_rhythm(&track);
     let frames_done = js_sys::Date::now();
 
     // Jitter and shimmer, in pieces.
@@ -497,7 +565,7 @@ async fn measure(
     if let Some(mut meter) = CycleMeter::new(&track, samples.len(), rate) {
         let mut slice_start = js_sys::Date::now();
         while meter.step(&samples, &track) {
-            if js_sys::Date::now() - slice_start < CYCLE_SLICE_MS {
+            if js_sys::Date::now() - slice_start < SLICE_MS {
                 continue;
             }
             crate::web_util::yield_now().await;
@@ -508,13 +576,38 @@ async fn measure(
         }
         cycles = meter.result();
     }
+    let cycles_done = js_sys::Date::now();
+
+    // Where there is speech, for the pauses.
+    let model = speech_model(state).await;
+    if !is_latest() {
+        return;
+    }
+    let mut speech = None;
+    if let Some(model) = &model {
+        let mut meter = SpeechMeter::new(samples.len(), rate);
+        let mut slice_start = js_sys::Date::now();
+        while meter.step(model, &samples) {
+            if js_sys::Date::now() - slice_start < SLICE_MS {
+                continue;
+            }
+            crate::web_util::yield_now().await;
+            if !is_latest() {
+                return;
+            }
+            slice_start = js_sys::Date::now();
+        }
+        speech = Some(meter.result());
+    }
+    let rhythm = voice_rhythm(&track, speech.as_ref());
+    let summary = summarize_voice(&track, &rhythm);
     let now = js_sys::Date::now();
     state.log_debug(
         "info",
         format!(
             "Voice: {} at {} Hz, {} frames, {} kHz option: {:.0} ms \
              (reading {:.0} ms, finding the loudest frame {:.0} ms, measuring {:.0} ms, \
-             jitter and shimmer {:.0} ms from {} of {} cycles)",
+             jitter and shimmer {:.0} ms from {} of {} cycles, speech {:.0} ms, pauses by {:?})",
             secs_text(measured_s),
             rate,
             n_frames,
@@ -523,9 +616,11 @@ async fn measure(
             read_done - started,
             reference_done - read_done,
             frames_done - reference_done,
-            now - frames_done,
+            cycles_done - frames_done,
             cycles.measured,
             cycles.followed,
+            now - cycles_done,
+            rhythm.pauses_by,
         ),
     );
     let _ = state.voice.not_measured().try_set(None);
@@ -536,6 +631,7 @@ async fn measure(
         summary,
         rhythm,
         cycles,
+        no_speech_model: model.is_none(),
     })));
     let _ = state.voice.progress().try_set(None);
     running.try_set_value(None);
