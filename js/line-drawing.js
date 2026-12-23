@@ -9,7 +9,7 @@
 //                                                   without a reading uses the last one of the
 //                                                   `late` moments before it
 //   oversampleLineDrawing.sound(el, piece, samples) 0.1 s of sound, the piece'th from the start
-//   oversampleLineDrawing.readings(el, first, w)    32 values for each 1/3 s from `first` on
+//   oversampleLineDrawing.readings(el, first, w)    VALUES numbers for each 1/3 s from `first` on
 //                                                   (Table::details in oversample-ipc/src/
 //                                                   moments.rs): NaN not read yet, all 0
 //                                                   no sound
@@ -46,7 +46,9 @@
   // width: line width; strands: lines drawn side by side; dots: 0 solid, 1 dotted;
   // wave: how much of the sound's own waveform shows; copies: copies around the middle in Scope.
   // f: the height at u along strand s. D is `detail`, and z the region's two traits, -1 to 1.
-  const N = 10, VALUES = N + 2 * N + 2;
+  // After them: how far out the moment is towards each of the marks' kinds of sound.
+  const { MARKS, SHAPES } = window.oversampleLineMarks;
+  const N = 10, MOVES = N + 2 * N, FAR = MOVES + 2, VALUES = FAR + MARKS.length;
   const REGIONS = [
     { id: "insects", colour: "#b4e33d", width: 1.3, strands: 2, dots: 0, wave: 0.35, copies: 5,
       // Teeth, more of them the higher the pitch, as tall as the sound is loud
@@ -139,7 +141,17 @@
   // apart from people talking.
   const turned = ([L, a, b], z) => { const q = 0.2 * z, c = Math.cos(q), d = Math.sin(q); return [L, a * c - b * d, a * d + b * c]; };
 
-  // The style of the line for the 32 values of a moment.
+  // The two marks that stand out most, as [index, how strongly]. A value is 0
+  // for the 97% of all moments that are nearest the middle on that direction and
+  // 1 at the 99.5th percentile, so the values of different marks compare how
+  // uncommon the moment is. The second one goes as the third catches up, so
+  // nothing jumps when they change places.
+  function standouts(v) {
+    const all = MARKS.map((_, i) => [i, v[FAR + i] || 0]).filter((m) => m[1] > 0).sort((a, b) => b[1] - a[1]), next = (k) => (all[k] ? all[k][1] : 0);
+    return all.slice(0, 2).map(([i, x]) => [i, smooth(clamp(x)) * clamp((x - next(2)) / 0.12)]).filter((m) => m[1] > 0.02);
+  }
+
+  // The style of the line for the VALUES of a moment.
   function fromReading(v) {
     const w = v.slice(0, N);
     let c = w.map((x) => x ** 1.6);
@@ -150,10 +162,12 @@
     const on = REGIONS.map((r, i) => [r.f, w[i], traits[i]]).filter((x) => x[1] > 0.03);
     const strands = Math.max(1, Math.round(avg("strands"))), middle = (strands - 1) / 2;
     const apart = clamp((w[CALLS] - 0.05) / 0.9), tilt = 0.5 * traits[CALLS][0];
-    return { rgb: mix(REGIONS.map((r, i) => turned(r.lab, traits[i][0])), c), width: avg("width"), strands, dots: avg("dots"), wave: avg("wave"), copies: Math.max(1, Math.round(avg("copies"))),
+    const lab = [0, 1, 2].map((i) => REGIONS.reduce((x, r, k) => x + turned(r.lab, traits[k][0])[i] * c[k], 0));
+    return { rgb: toRgb(lab), width: avg("width"), strands, dots: avg("dots"), wave: avg("wave"), copies: Math.max(1, Math.round(avg("copies"))),
       // Half of the way between the two figures, against the radius.
       split: [0.5 * apart * Math.cos(tilt), 0.5 * apart * Math.sin(tilt)],
       rain: { much: smooth(clamp((w[RAIN] - 0.05) / 0.5)), spread: 0.55 + 0.25 * traits[RAIN][0], rgb: toRgb(turned(REGIONS[RAIN].lab, traits[RAIN][0])) },
+      marks: standouts(v), light: toRgb([lerp(lab[0], 1, 0.6), 0.55 * lab[1], 0.55 * lab[2]]),
       // The strands come apart while the reading moves.
       f: (u, s, D) => { let y = 0.16 * D.stir * (s - middle); for (const [f, x, z] of on) y += x * f(u, s, D, z); return y; } };
   }
@@ -359,7 +373,7 @@
   //   band(q, u)  the same for the band around q (0 to 1, by octaves), against its mean
   //   tone(u)     pitch curve: 0 with no sound, up to 1 for a loud high one
   //   clicks      { at, pitch, size, fade, wide } of each sudden rise in loudness
-  //   partials    { level, humps } of the 5 strongest partials, lowest first
+  //   partials    { at, level, humps } of the 5 strongest partials, lowest first
   //   lows        share of each of the 4 octaves from 100 Hz
   //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
   //   teeth       12 to 60, by pitch
@@ -370,7 +384,7 @@
     const time = along === "time", span = time ? 1 / 3 : 1 / 9, a = now(S, t);
     const last = Math.max(0, Math.floor(t / STEP)), frames = Math.round(span / STEP);
     const ok = (k) => k >= 0 && S.done[k % FRAMES] === k;
-    const D = { loud: a.loud, pitch: a.pitch, spot: [0, 0] };
+    const D = { loud: a.loud, pitch: a.pitch, spot: [0, 0], closed: time };
 
     // The mean spectrum, and from it the partials and the low octaves.
     const mean = new Float32Array(BINS); let n = 0;
@@ -380,7 +394,7 @@
     for (let b = 2; b < BINS - 2; b++) if (mean[b] > 0.3 && mean[b] >= mean[b - 1] && mean[b] > mean[b + 1] && mean[b] > Math.max(Math.min(mean[b - 2], mean[b + 2]), 0) + 0.02) tops.push([mean[b], b]);
     tops.sort((p, q) => q[0] - p[0]); tops.length = Math.min(5, tops.length); tops.sort((p, q) => p[1] - q[1]);
     const octave = BINS / Math.log2(HIGH / LOW);
-    D.partials = tops.map(([level, b]) => ({ level: clamp((level - 0.2) / 0.7), humps: Math.min(18, 2 * 2 ** ((b - tops[0][1]) / octave)) }));
+    D.partials = tops.map(([level, b]) => ({ at: b / BINS, level: clamp((level - 0.2) / 0.7), humps: Math.min(18, 2 * 2 ** ((b - tops[0][1]) / octave)) }));
     const low = [0, 1, 2, 3].map((o) => { let v = 0; for (let b = Math.floor(o * octave); b < (o + 1) * octave; b++) v += mean[b] ** 2; return v + 1e-6; }), all = low.reduce((p, q) => p + q);
     D.lows = low.map((v) => v / all);
 
@@ -456,6 +470,34 @@
     }
     D.clicks.sort((p, q) => q.size - p.size); D.clicks.length = Math.min(24, D.clicks.length);
 
+    // Pitch curves: runs of [u, h, loudness, width] while one frequency over 800 Hz
+    // stands out and does not jump, the oldest first. The bends are drawn 3.5
+    // times as large as they are, since a third of an octave is a clear one to
+    // the ear.
+    D.contour = () => {
+      const out = []; let run = [];
+      const end = () => {
+        if (run.length > 4) {
+          const mid = run.reduce((a, p) => a + p[1], 0) / run.length;
+          out.push(run.map(([k, p, e], i) => {
+            const near = run.slice(Math.max(0, i - 1), i + 2), q = near.reduce((a, r) => a + r[1], 0) / near.length;
+            return time ? [3 * k * STEP - Math.floor(3 * run[0][0] * STEP), clamp(0.2 + 0.5 * mid + 3.5 * (q - mid), 0.08, 1.15), e, S.wide[k % FRAMES]] : [q, 0.15 + (0.9 * (k - last + frames)) / frames, e, S.wide[k % FRAMES]];
+          }));
+        }
+        run = [];
+      };
+      for (let k = last - frames + 1; k <= last; k++) {
+        let e = 0, p = 0, sum = 0;
+        const from = Math.round(BINS * pos(800));
+        if (ok(k)) for (let b = from; b < BINS; b++) { const x = S.level(k, b); sum += x; if (x > e) { e = x; p = b / BINS; } }
+        const on = e > 0.4 && e - sum / (BINS - from) > 0.22;
+        if (!on || (run.length && Math.abs(p - run[run.length - 1][1]) > 0.06)) end();
+        if (on) run.push([k, p, e]);
+      }
+      end();
+      return out;
+    };
+
     // Drops: a peak in time in one of 20 frequency bands, 12% of the levels'
     // range or more over the 40 ms before. The newest frame has none, since
     // the one after it may not be measured yet.
@@ -494,7 +536,7 @@
 
   // ---- the readings -----------------------------------------------------
   // Not read yet, or no sound: a plain grey line.
-  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, f: () => 0 };
+  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0 };
 
   // The style at t, between the readings at the middles of the two nearest
   // moments. `null` when neither is there, nor one of the `late` moments
@@ -518,6 +560,7 @@
     wave: lerp(PLAIN.wave, st.wave, much),
     split: st.split.map((x) => x * much),
     rain: { ...st.rain, much: st.rain.much * much },
+    marks: st.marks.map(([i, x]) => [i, x * much]),
     f: (u, s, D) => much * st.f(u, s, D),
   });
   const heard = (v) => v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7] + v[8] + v[9] > 0;
@@ -528,7 +571,7 @@
     const k = t * 3 - 0.5; let x = 0, y = 0, n = 0;
     for (let i = Math.ceil(k - 2); i < k + 2; i++) {
       const r = v.shares.get(i); if (!r || !heard(r)) continue;
-      const w = 1 - Math.abs(k - i) / 2; x += w * r[VALUES - 2]; y += w * r[VALUES - 1]; n += w;
+      const w = 1 - Math.abs(k - i) / 2; x += w * r[MOVES]; y += w * r[MOVES + 1]; n += w;
     }
     return n > 0 ? [x / n, y / n] : null;
   }
@@ -578,11 +621,46 @@
     drops.forEach((p, i) => { g.lineWidth = [2.6, 4.2, 6.4][i] * z; g.stroke(p); });
     g.restore();
   }
+  // The marks of a moment as paths, by line width. `place` gives x and y of a
+  // point u, h of the shape (js/line-marks.js), `flat` how far along u is as
+  // long as 1 of h, and `round` whether circles stay circles in these
+  // coordinates.
+  function markPaths(st, D, place, flat) {
+    return st.marks.map(([i, much]) => {
+      const lines = new Map(), at = (w) => { const k = Math.round(w * 5) / 5; if (!lines.has(k)) lines.set(k, new Path2D()); return lines.get(k); };
+      const pen = {
+        flat,
+        // In steps of 0.02 along u, so that it bends with the line it is over.
+        line(points, width = 1.4, straight = false) {
+          const p = at(width); p.moveTo(...place(...points[0]));
+          for (let n = 1; n < points.length; n++) {
+            const [a, b] = [points[n - 1], points[n]], steps = straight ? 1 : Math.max(1, Math.ceil(Math.abs(b[0] - a[0]) / 0.02));
+            for (let k = 1; k <= steps; k++) p.lineTo(...place(lerp(a[0], b[0], k / steps), lerp(a[1], b[1], k / steps)));
+          }
+        },
+        dot(u, h, size) { const p = at(1.5 + 6 * size), [x, y] = place(u, h); p.moveTo(x, y); p.lineTo(x + 1e-4, y); },
+        circle(u, h, r, width = 1.3) { const p = at(width); for (let n = 0; n <= 20; n++) { const q = (TAU * n) / 20; p[n ? "lineTo" : "moveTo"](...place(u + r * flat * Math.cos(q), h + r * Math.sin(q))); } },
+      };
+      SHAPES[MARKS[i].shape](D, pen);
+      return { much, lines };
+    });
+  }
+  function drawMarks(g, st, marks, alpha, z, path = (p) => p) {
+    if (!marks.length) return;
+    g.save(); g.setLineDash([]); g.lineCap = g.lineJoin = 'round';
+    for (const { much, lines } of marks) { g.strokeStyle = css(st.light, alpha * much); for (const [w, p] of lines) { g.lineWidth = 1.5 * w * z; g.stroke(path(p)); } }
+    g.restore();
+  }
+  // Around a figure of radius 1.
+  const aroundRing = (tall) => (u, h) => { const q = TAU * u + Math.PI / 2, r = 1 + tall * h; return [Math.cos(q) * r, Math.sin(q) * r]; };
+
   // Around a figure of radius 1: at the drop's own time, further out the
   // higher it is. Trait 1 (loud and splashing to faint and wide) spreads them.
   const dropsAround = (st) => (d) => { const q = TAU * d.at + Math.PI / 2, r = 1.14 + st.rain.spread * d.pitch; return [Math.cos(q) * r, Math.sin(q) * r]; };
 
-  // The lines of one ring, as paths of radius about 1, and its dots.
+  // How high 1 of a mark's height is against the radius.
+  const TALL = 0.62;
+  // The lines of one ring, as paths of radius about 1, its dots and its marks.
   function ringPaths(v, st, t, points) {
     const D = details(v, t, "time"), w = wave(v.sound, t), out = [];
     for (let s = 0; s < st.strands; s++) {
@@ -594,6 +672,7 @@
       out.push(p);
     }
     out.drops = dropPaths(st, D, dropsAround(st));
+    out.marks = markPaths(st, D, aroundRing(TALL), TALL / TAU);
     return out;
   }
 
@@ -601,23 +680,26 @@
   // around it. A ring lies to the side by how far the reading has moved since.
   function rings(g, W, H, v, t, z) {
     const R = Math.min(W, H) * 0.165, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
-    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true) => twice(st.split, (sx, sy, faint) => {
+    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
       g.save(); g.translate(W / 2 + (dx * 0.9 + sx) * R, H / 2 - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
       if (dots) drawDrops(g, st, paths.drops, faint * alpha, z / r);
+      if (marks) drawMarks(g, st, paths.marks, faint * marks, z / r);
       g.restore();
     });
+    // The older rings lie where the marks are: they are fainter under a strong mark.
+    const st = styleAt(v, t) || PLAIN, under = 1 - 0.6 * Math.max(0, ...st.marks.map((m) => m[1]));
     for (let j = KEEP; j >= 1; j--) {
       const m = m0 - j, end = (m + 1) / 3 - 0.001, age = t - end;
       if (m < 0 || age > 3) continue;
       let c = v.kept.get(m);
       if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, m, end, c); }
       const k = age / 3;
-      ring(c.paths, c.st, R * (1 + 1.45 * k ** 0.8), 0.72 * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t));
+      ring(c.paths, c.st, R * (1 + 1.45 * k ** 0.8), 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t), true, 0.45 * (1 - k) ** 3);
     }
-    const st = styleAt(v, t) || PLAIN, a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
+    const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
     g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';
-    ring(paths, st, r, 1, st.width + 0.4);
+    ring(paths, st, r, 1, st.width + 0.4, [0, 0], true, 1);
   }
 
   // Traces: the spectrum nine times a second, the newest in front, bent by
@@ -646,6 +728,8 @@
         }
         // A dot over the line for each drop, at its frequency: a sudden one is higher.
         lines.drops = dropPaths(st, D, (d) => [d.pitch, -0.3 - (0.4 + 0.5 * st.rain.spread) * d.size]);
+        const flat = (0.8 * tall) / (W - 2 * pad);
+        lines.marks = markPaths(st, D, (u, h) => [u, -0.12 - 0.8 * h], flat);
         c = { st, lines }; if (!live) keep(v, k, tk, c);
       }
       const depth = back / KEEP, squeeze = 1 - 0.3 * depth, x0 = W / 2 - (W / 2 - pad) * squeeze + (live ? 0 : moved(v, tk, t)[0] * W * 0.07), wide = (W - 2 * pad) * squeeze, y0 = front - back * step, high = tall * (1 - 0.35 * depth);
@@ -660,6 +744,7 @@
         g.strokeStyle = css(c.st.rgb, (1 - depth) ** 0.9 * (s ? 0.6 : 1)); g.stroke(place(line.p));
       });
       drawDrops(g, c.st, c.lines.drops.map(place), (1 - depth) ** 0.9, z);
+      drawMarks(g, c.st, c.lines.marks, live ? 1 : 0.7 * (1 - depth) ** 4, z, place);
     }
     g.setLineDash([]);
   }
@@ -681,7 +766,7 @@
           const x = o[2 * i], y = o[2 * i + 1], q = 1 + 0.45 * st.f(Math.atan2(y, x) / TAU + 0.5, 0, D);
           p.lineTo(x * q, y * q);
         }
-        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)) }; if (j) keep(v, k, tk, c);
+        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, k, tk, c);
       }
       const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1, r = R * c.size * (1 + 0.35 * age);
       twice(st.split, (sx, sy, faint) => {
@@ -692,7 +777,7 @@
           let q = r; if (st.copies > 1) { g.translate(r * 0.28, 0); q *= 0.78; }
           g.scale(q, q); dash(g, st, z / q); g.lineWidth = (Math.min(4, st.width) * (j ? 0.7 : 1) * z) / q; g.stroke(c.p); g.restore();
         }
-        if (c.drops) { g.scale(r, r); drawDrops(g, st, c.drops, faint * fade, z / r); }
+        if (c.drops) { g.scale(r, r); drawDrops(g, st, c.drops, faint * fade, z / r); drawMarks(g, st, c.marks, faint * fade, z / r); }
         g.restore();
       });
     }
@@ -772,7 +857,8 @@
   function draw(el, v, t, style, dpr) {
     if (!v.sound.measured(t)) return;
     const c = v.canvas, W = el.clientWidth, H = el.clientHeight, w = Math.round(W * dpr), h = Math.round(H * dpr);
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    // The marks of Traces are made for the box's shape.
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; v.kept.clear(); }
     const g = c.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);

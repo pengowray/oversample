@@ -1,8 +1,9 @@
 //! What BirdNET+ V3.0 hears in each 1/3 s: from the model's 9 readings of a
 //! 3 s window ([`V3_STEPS`]) to a place on 12 axes and how near that place is
 //! to each of 10 regions of its latent space, with how it differs from others
-//! in the same region. How the axes, regions and traits were found, and what
-//! they stand for: `research/latent-decode/README.md`.
+//! in the same region. Beside the axes, 26 directions towards uncommon kinds of
+//! sound ([`MARKS`]). How the axes, regions, traits and directions were found,
+//! and what they stand for: `research/latent-decode/README.md`.
 //!
 //! The numbers are in `v3-moments.bin`, made by
 //! `research/latent-decode/bundle.py`.
@@ -15,8 +16,44 @@ pub const AXES: usize = 12;
 pub const REGIONS: usize = 10;
 /// Directions inside each region that its moments spread along most.
 pub const TRAITS: usize = 2;
+/// Uncommon kinds of sound, in the order of `js/line-marks.js`, which draws
+/// them, and `research/latent-decode/bundle.py`.
+pub const MARKS: [&str; 26] = [
+    "chords",
+    "two-notes",
+    "slides",
+    "caws",
+    "talking",
+    "rising",
+    "music",
+    "low-whistle",
+    "machines",
+    "whistle-buzz",
+    "night-insects",
+    "hiss",
+    "water",
+    "falling",
+    "clatter",
+    "rasping",
+    "chirps",
+    "squeaks",
+    "high-buzz",
+    "frogs",
+    "cricket-trill",
+    "rustling",
+    "click-bursts",
+    "wind",
+    "level-whistles",
+    "long-hiss",
+];
+/// Where the marks' values start in what [`Table::details`] gives.
+pub const FIRST_MARK: usize = REGIONS + REGIONS * TRAITS + 2;
 /// Values [`Table::details`] gives.
-pub const DETAILS: usize = REGIONS + REGIONS * TRAITS + 2;
+pub const DETAILS: usize = FIRST_MARK + MARKS.len();
+/// The largest value of a mark in [`Table::details`].
+const FARTHEST: f32 = 3.0;
+/// Values in a [`Place`].
+pub const PLACE: usize = AXES + MARKS.len();
 /// The steps of a window that read a moment as other windows do. The first
 /// two and last two hear too little of the sound on one side of them
 /// (`steps_check.txt`).
@@ -24,15 +61,16 @@ pub const MIDDLE: std::ops::Range<usize> = 2..7;
 /// How fast a region's share falls with the squared distance from it.
 const SPREAD: f32 = 0.03;
 
-/// A moment's place on the axes.
-pub type Place = [f32; AXES];
+/// A moment's place on the axes, then how far out it is towards each of
+/// [`MARKS`]: 0 at the 97th percentile of all moments, 1 at the 99.5th.
+pub type Place = [f32; PLACE];
 
 pub struct Table {
     /// Per step, what its position in the window adds whatever the sound,
     /// plus the mean reading: subtracted from it.
     offset: Vec<f32>,
     axes: Vec<f32>,
-    centres: [Place; REGIONS],
+    centres: [[f32; AXES]; REGIONS],
     /// Each region's mean place, and its traits' directions over their
     /// standard deviations.
     middles: Vec<f32>,
@@ -40,6 +78,9 @@ pub struct Table {
     /// The two directions that sounds move along most inside a recording,
     /// over their standard deviations.
     moves: Vec<f32>,
+    /// The marks' directions, and what is subtracted along each.
+    marks: Vec<f32>,
+    marks_from: Vec<f32>,
 }
 
 fn dot(a: &[f32], b: impl Iterator<Item = f32>) -> f32 {
@@ -69,6 +110,8 @@ impl Table {
         let middles = block(REGIONS * AXES)?;
         let traits = block(REGIONS * TRAITS * AXES)?;
         let moves = block(2 * AXES)?;
+        let marks = block(MARKS.len() * V3_EMBEDDING_LEN)?;
+        let marks_from = block(MARKS.len())?;
         if at != bytes.len() {
             return None;
         }
@@ -83,6 +126,8 @@ impl Table {
             middles,
             traits,
             moves,
+            marks,
+            marks_from,
         })
     }
 
@@ -96,17 +141,19 @@ impl Table {
             return None;
         }
         let offset = self.offset.chunks_exact(V3_EMBEDDING_LEN).nth(step)?;
-        let mut place = [0.0; AXES];
-        for (p, axis) in place
-            .iter_mut()
-            .zip(self.axes.chunks_exact(V3_EMBEDDING_LEN))
-        {
-            *p = reading
-                .iter()
-                .zip(offset)
-                .zip(axis)
-                .map(|((v, o), a)| (v.max(0.0).sqrt() / length - o) * a)
-                .sum();
+        let reading: Vec<f32> = reading
+            .iter()
+            .zip(offset)
+            .map(|(v, o)| v.max(0.0).sqrt() / length - o)
+            .collect();
+        let mut place = [0.0; PLACE];
+        let directions = self.axes.chunks_exact(V3_EMBEDDING_LEN);
+        let directions = directions.chain(self.marks.chunks_exact(V3_EMBEDDING_LEN));
+        for (p, d) in place.iter_mut().zip(directions) {
+            *p = dot(&reading, d.iter().copied());
+        }
+        for (p, from) in place[AXES..].iter_mut().zip(&self.marks_from) {
+            *p -= from;
         }
         Some(place)
     }
@@ -128,7 +175,8 @@ impl Table {
     /// What the drawings use of `place`: each region's share, then for each
     /// region its [`TRAITS`] (how the place differs from the region's mean,
     /// in standard deviations), then the place on the two directions of
-    /// movement.
+    /// movement, then how far out it is towards each of [`MARKS`], 0 to
+    /// [`FARTHEST`].
     pub fn details(&self, place: &Place) -> [f32; DETAILS] {
         let mut out = [0.0; DETAILS];
         out[..REGIONS].copy_from_slice(&self.regions(place));
@@ -138,6 +186,9 @@ impl Table {
         }
         for (i, direction) in self.moves.chunks_exact(AXES).enumerate() {
             out[REGIONS + REGIONS * TRAITS + i] = dot(direction, place.iter().copied());
+        }
+        for (out, far) in out[FIRST_MARK..].iter_mut().zip(&place[AXES..]) {
+            *out = far.clamp(0.0, FARTHEST);
         }
         out
     }
@@ -158,7 +209,9 @@ mod tests {
     fn a_region_s_centre_is_mostly_that_region() {
         let t = table();
         for (i, c) in t.centres.iter().enumerate() {
-            let r = t.regions(c);
+            let mut p: Place = [0.0; PLACE];
+            p[..AXES].copy_from_slice(c);
+            let r = t.regions(&p);
             assert!((r.iter().sum::<f32>() - 1.0).abs() < 1e-5);
             assert!(r[i] > 0.5, "region {i}: {r:?}");
         }
@@ -178,7 +231,8 @@ mod tests {
     fn traits_are_0_at_a_region_s_mean_and_1_a_standard_deviation_away() {
         let t = table();
         for r in 0..REGIONS {
-            let mut p: Place = t.middles[r * AXES..][..AXES].try_into().unwrap();
+            let mut p: Place = [0.0; PLACE];
+            p[..AXES].copy_from_slice(&t.middles[r * AXES..][..AXES]);
             let at = REGIONS + r * TRAITS;
             assert!(t.details(&p)[at..][..TRAITS].iter().all(|v| v.abs() < 1e-3));
             // The directions are of length 1 / SD.
@@ -193,6 +247,41 @@ mod tests {
                 "{out:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_mark_is_0_up_to_its_start_and_grows_along_its_direction() {
+        let t = table();
+        for (i, from) in t.marks_from.iter().enumerate() {
+            // The place of a reading `far` along the mark's direction.
+            let d = &t.marks[i * V3_EMBEDDING_LEN..][..V3_EMBEDDING_LEN];
+            let square: f32 = d.iter().map(|v| v * v).sum();
+            let at = |far: f32| {
+                let x: Vec<f32> = d.iter().map(|v| v * (far + from) / square).collect();
+                let mut p: Place = [0.0; PLACE];
+                p[AXES + i] = dot(&x, d.iter().copied()) - from;
+                t.details(&p)[FIRST_MARK + i]
+            };
+            assert_eq!(at(-1.0), 0.0, "{}", MARKS[i]);
+            assert!((at(1.0) - 1.0).abs() < 1e-3, "{}: {}", MARKS[i], at(1.0));
+            assert_eq!(at(9.0), FARTHEST);
+        }
+    }
+
+    /// The table's script and the drawing's have the same marks in the same
+    /// order.
+    #[test]
+    fn the_scripts_have_the_same_marks() {
+        let ids = |text: &str, from: &str, to: &str| -> Vec<String> {
+            let list = text.split_once(from).unwrap().1.split_once(to).unwrap().0;
+            list.lines()
+                .filter_map(|l| Some(l.split_once('"')?.1.split_once('"')?.0.to_string()))
+                .collect()
+        };
+        let py = include_str!("../../research/latent-decode/bundle.py");
+        assert_eq!(ids(py, "MARKS = {", "\n}"), MARKS);
+        let js = include_str!("../../js/line-marks.js");
+        assert_eq!(ids(js, "const MARKS = [", "\n  ]"), MARKS);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::{catalog, store, ClassifierError, Method};
 use crate::pip::focus::{Focus, SoundKey, Why};
 use crate::state::AppState;
 use oversample_ipc::classifier::{live_cut, V3_EMBEDDING_LEN};
-use oversample_ipc::moments::{Place, Table, AXES, DETAILS, MIDDLE, PER_SECOND};
+use oversample_ipc::moments::{Place, Table, DETAILS, MIDDLE, PER_SECOND, PLACE};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -148,9 +148,14 @@ pub async fn start(state: AppState) -> Status {
     }
 }
 
+/// How long the model stays loaded after its last user has gone, ms. Opening
+/// another recording closes the box and opens it again, and loading the model
+/// takes seconds.
+const LOADED_FOR_MS: i32 = 15_000;
+
 /// Kept by each user of the readings: the box on screen and a video export.
-/// The worker stops, and frees its memory, with the last one. The readings are
-/// kept.
+/// The worker stops, and frees its memory, soon after the last one
+/// ([`LOADED_FOR_MS`]). The readings are kept.
 pub struct InUse(());
 
 impl InUse {
@@ -164,7 +169,12 @@ impl Drop for InUse {
     fn drop(&mut self) {
         USERS.with(|u| u.set(u.get() - 1));
         if USERS.with(Cell::get) == 0 {
-            worker::terminate_in(Lane::Drawing);
+            wasm_bindgen_futures::spawn_local(async {
+                crate::web_util::sleep_ms(LOADED_FOR_MS).await;
+                if USERS.with(Cell::get) == 0 {
+                    worker::terminate_in(Lane::Drawing);
+                }
+            });
         }
     }
 }
@@ -285,7 +295,7 @@ pub fn details(key: SoundKey, m: u32) -> Option<[f32; DETAILS]> {
         let Some(moment) = moment else {
             return Some([0.0; DETAILS]);
         };
-        let mut place: Place = [0.0; AXES];
+        let mut place: Place = [0.0; PLACE];
         for (p, s) in place.iter_mut().zip(moment.sum) {
             *p = s / moment.windows as f32;
         }
@@ -314,7 +324,7 @@ mod tests {
             order.push(w);
             r.windows.insert(w);
             for k in 0..9 {
-                r.add(w + k as u32, k, Some([w as f32; AXES]));
+                r.add(w + k as u32, k, Some([w as f32; PLACE]));
             }
             assert!(order.len() < 100, "{order:?}");
         }
@@ -350,15 +360,15 @@ mod tests {
     #[test]
     fn a_middle_step_replaces_an_edge_step_and_silence() {
         let mut r = Readings::default();
-        r.add(4, 8, Some([9.0; AXES]));
-        r.add(4, 4, Some([1.0; AXES]));
-        r.add(4, 8, Some([9.0; AXES]));
-        r.add(4, 3, Some([3.0; AXES]));
+        r.add(4, 8, Some([9.0; PLACE]));
+        r.add(4, 4, Some([1.0; PLACE]));
+        r.add(4, 8, Some([9.0; PLACE]));
+        r.add(4, 3, Some([3.0; PLACE]));
         let m = r.moments[&4].unwrap();
         assert_eq!((m.windows, m.sum[0]), (2, 4.0));
         r.add(5, 4, None);
         assert!(r.moments[&5].is_none());
-        r.add(5, 4, Some([1.0; AXES]));
+        r.add(5, 4, Some([1.0; PLACE]));
         assert!(r.moments[&5].is_some());
     }
 

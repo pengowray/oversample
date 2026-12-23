@@ -121,5 +121,35 @@
       } };
   }
 
-  window.Shapes = { REGIONS, AXES, fromRegions, fromAxes, clamp, lerp, smooth, hash };
+  // The uncommon sounds, in the order of js/line-marks.js: name, and what is drawn.
+  const MARKS = [
+    ["Fluting bird song", "curls along the pitch"],
+    ["Two-note whistle", "a line that follows each whistle"],
+    ["Sliding whistles", "a widening line that follows each slide"],
+    ["Cawing crows", "nested arcs over each caw"],
+    ["One person talking", "a stack of lines, one for each harmonic"],
+    ["Rising bird call", "a row of strokes that follows the call"],
+    ["Music", "polygons, one for each strong note"],
+    ["Short low whistles", "domes over each whistle"],
+    ["Machinery", "square steps, one for each throb"],
+    ["A whistle, then a buzz", "a saw along each note"],
+    ["Steady insect noise", "a closed ring for each band"],
+    ["A steady hiss", "fine hairs"],
+    ["Running water", "a bubble for each drop"],
+    ["Fast falling notes", "a line for each note, with strings to the ring"],
+    ["Noisy indoor crowd", "ripples around each knock"],
+    ["Rasping grasshoppers", "a bar for each pulse"],
+    ["Chirping crickets", "a petal for each pulse"],
+    ["Very high squeaks", "a star for each squeak"],
+    ["High insect buzz", "a band of teeth"],
+    ["Trilling frogs", "a coil, with a turn for each pulse"],
+    ["Steady cricket trill", "beads on a ring"],
+    ["Rustling", "a triangle for each crackle"],
+    ["Bursts of clicks", "a jagged bolt for each click"],
+    ["Wind", "slow veils around the ring"],
+    ["High whistles", "a stair with a step for each note"],
+    ["Bursts of hissing", "long rays"],
+  ];
+
+  window.Shapes = { REGIONS, MARKS, AXES, fromRegions, fromAxes, clamp, lerp, smooth, hash };
 }

@@ -582,12 +582,13 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   await expect.poll(async () => (await drawn(page)).sum).not.toBe(first);
   await expect(facts(page, "drawing")).toHaveText("Sounds like clicks", { timeout: 15_000 });
 
-  // Closing the box stops the model and its worker, which holds 400 MB.
+  // 15 s after the box is closed the model and its worker, which holds 400 MB,
+  // stop.
   const models = () => page.workers().filter((w) => w.url().includes("birdnet-worker_loader")).length;
   expect(models()).toBe(1);
   await drawing.getByRole("button", { name: "Close Line drawing" }).click();
   await expect(drawing).toHaveCount(0);
-  await expect.poll(models).toBe(0);
+  await expect.poll(models, { timeout: 25_000 }).toBe(0);
   await page.waitForTimeout(300);
   const n = asked.length;
   await page.waitForTimeout(1000);

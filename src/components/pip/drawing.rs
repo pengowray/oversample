@@ -20,7 +20,7 @@ use crate::state::{AppState, ClassifierStateStoreFields};
 use crate::web_util::{call_js, next_frame};
 use leptos::prelude::*;
 use oversample_ipc::classifier::catalog::BIRDNET_V3;
-use oversample_ipc::moments::{DETAILS, REGIONS};
+use oversample_ipc::moments::{DETAILS, FIRST_MARK, MARKS, REGIONS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -70,6 +70,38 @@ const NAMES: [&str; REGIONS] = [
 ];
 /// The second region is named from this share of the moment.
 const NAMED_FROM: f32 = 0.25;
+/// The same for the marks, in the order of [`MARKS`]. They describe the sound
+/// and not a species: the model's species are often wrong.
+const MARK_NAMES: [&str; MARKS.len()] = [
+    "a fluting bird song",
+    "a two-note whistle",
+    "sliding whistles",
+    "cawing crows",
+    "one person talking",
+    "a rising bird call",
+    "music",
+    "short low whistles",
+    "machinery",
+    "a whistle, then a buzz",
+    "steady insect noise",
+    "a steady hiss",
+    "running water",
+    "fast falling notes",
+    "a noisy indoor crowd",
+    "rasping grasshoppers",
+    "chirping crickets",
+    "very high squeaks",
+    "a high insect buzz",
+    "trilling frogs",
+    "a steady cricket trill",
+    "rustling",
+    "bursts of clicks",
+    "wind",
+    "high whistles",
+    "bursts of hissing",
+];
+/// A mark is named from this value: its shape is easy to see from there on.
+const MARK_NAMED_FROM: f32 = 0.3;
 
 /// What the box remembers between ticks.
 #[derive(Default)]
@@ -381,7 +413,8 @@ fn reading_at(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
 }
 
 /// "Sounds like insects or a motor": the one or two regions nearest the
-/// moment. With an ultrasonic recording also how much of it the model uses.
+/// moment, or the mark that stands out most. With an ultrasonic recording also
+/// how much of it the model uses.
 fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     let shares = &reading[..REGIONS];
     let mut by_share: Vec<usize> = (0..REGIONS).collect();
@@ -393,13 +426,21 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
             "No sound".to_string()
         };
     }
-    let names: Vec<&str> = by_share
-        .into_iter()
-        .enumerate()
-        .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
-        .map(|(_, r)| NAMES[r])
-        .collect();
-    let names = names.join(" or ");
+    let marks = MARK_NAMES.iter().zip(&reading[FIRST_MARK..]);
+    let mark = marks
+        .filter(|(_, &far)| far >= MARK_NAMED_FROM)
+        .max_by(|a, b| a.1.total_cmp(b.1));
+    let names = mark.map_or_else(
+        || {
+            let of_regions = by_share.into_iter().enumerate();
+            of_regions
+                .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
+                .map(|(_, r)| NAMES[r])
+                .collect::<Vec<_>>()
+                .join(" or ")
+        },
+        |(name, _)| name.to_string(),
+    );
     if rate >= ULTRASONIC_RATE {
         format!("Up to 15\u{a0}kHz: {names}")
     } else {
@@ -733,6 +774,13 @@ mod tests {
             sounds_like(&w, 256_000),
             "Up to 15\u{a0}kHz: faint outdoor noise"
         );
+        // The mark furthest out is named instead.
+        w[FIRST_MARK + 16] = 0.4;
+        w[FIRST_MARK + 11] = 0.35;
+        assert_eq!(sounds_like(&w, 48_000), "Sounds like chirping crickets");
+        w[FIRST_MARK + 16] = 0.2;
+        w[FIRST_MARK + 11] = 0.2;
+        assert_eq!(sounds_like(&w, 48_000), "Sounds like faint outdoor noise");
         let none = [0.0; DETAILS];
         assert_eq!(sounds_like(&none, 256_000), "No sound up to 15\u{a0}kHz");
         assert_eq!(sounds_like(&none, 48_000), "No sound");

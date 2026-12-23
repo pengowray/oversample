@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Latent space drawings</title>
-<meta name="claude:search" content="Prototype of live line drawings driven by BirdNET's latent space while a sound plays. A viewer picks one of 14 animal, weather and people recordings, switches between Rings, Traces and Scope, and holds a region or axis to see its shape. Dark page, like an oscilloscope or music visualizer.">
+<meta name="claude:search" content="Prototype of live line drawings driven by BirdNET's latent space while a sound plays. A viewer picks one of 25 animal, weather and people recordings, switches between Rings, Traces and Scope, and holds a region, an axis or one of 26 uncommon sounds to see its shape. Dark page, like an oscilloscope or music visualizer.">
 <style>
 :root{color-scheme:dark;--bg:#111;--panel:#1a1a1a;--line:#333;--ink:#e0e0e0;--soft:#a0a0a0;--on:#354a85;--onink:#e6ecff;--focus:#6ea8fe}
 *{box-sizing:border-box;min-width:0}
@@ -24,18 +24,23 @@ header{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;margin-botto
 #strip{display:block;width:100%;height:84px;background:#0a0a0a;border-radius:0 0 8px 8px;border-top:1px solid #262626;cursor:pointer;touch-action:none}
 #bar{display:flex;gap:16px;align-items:flex-start;padding:10px 0}
 #play{width:88px;background:#e0e0e0;color:#111;font-weight:600}#play:hover{background:#fff}
-#clip{font-weight:600;padding-top:7px;width:210px}#guess{flex:1;font-size:14px}#guess>span{color:var(--soft)}
+#clip{font-weight:600;width:210px;line-height:1.35}#clip span{display:block;font-weight:400;font-size:14px;color:var(--soft)}#guess{flex:1;font-size:14px}#guess>span{color:var(--soft)}
 /* Fixed columns, so nothing moves when the matches change. */
 .match{display:grid;grid-template-columns:40px var(--bar,90px) 26px 1fr;gap:8px;align-items:center;line-height:22px;height:22px;white-space:nowrap}.match span:first-child{text-align:right;font-variant-numeric:tabular-nums}
 .match i{height:6px;border-radius:3px;background:#2a2a2a;overflow:hidden}.match i b{display:block;height:100%;background:#c8c8c8}.match em{font-style:italic;color:#8a8a8a}
 .match.low{color:#8a8a8a}.match.low i b{background:#6a6a6a}
 #clips{display:flex;flex-wrap:wrap;gap:6px}
-#side h2{font-size:15px;display:flex;justify-content:space-between;align-items:baseline;min-height:30px}
-#free{padding:3px 10px;font-size:13px;font-weight:400}
+#sideHead{display:flex;gap:4px;height:30px;margin-bottom:8px;font-size:13px}#sideHead button{padding:3px 8px;white-space:nowrap}#free{margin-left:auto}
+#regs[hidden],#marks[hidden]{display:none}
 .reg{display:grid;grid-template-columns:52px 1fr;gap:10px;align-items:center;width:100%;text-align:left;padding:3px 10px 3px 4px;margin-bottom:4px;background:#1c1c1c}.reg:hover:not([aria-pressed=true]){background:#262626}
 .reg canvas{width:52px;height:46px;display:block}
 .meter{display:block;height:5px;border-radius:3px;background:#2a2a2a;margin-top:4px;overflow:hidden}.meter i{display:block;height:100%;width:100%;transform-origin:0 0;transform:scaleX(0)}
 .reg[aria-pressed=true] .meter{background:#22315c}
+#marks{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.mark{display:grid;grid-template-columns:40px 1fr;gap:0 8px;align-items:center;text-align:left;padding:2px 8px 2px 2px;height:46px;background:#1c1c1c;font-size:13px;line-height:1.25}.mark:hover:not([aria-pressed=true]){background:#262626}.mark .meter{margin-top:3px;height:4px}.mark .meter i{background:#e8e8e8}.mark[aria-pressed=true] .meter{background:#22315c}
+.mark .pic{filter:brightness(1.7)}
+.pic{display:block;width:100%;aspect-ratio:1;background:#101010 url(shapes.webp) 0 0/700% 400%;border-radius:4px}
+#shapes{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:18px 14px}#shapes b{display:block;font-weight:600;line-height:1.3;margin-top:6px}#shapes span{display:block;font-size:13px;line-height:1.35;color:var(--soft)}
 .axis{padding:8px 0 10px}.axis div{display:flex;justify-content:space-between;gap:12px}.axis .ends{color:var(--soft);font-size:13px}.ends b{color:var(--focus);font-weight:600;visibility:hidden}.held .ends b{visibility:visible}
 /* Each axis runs between two kinds of sound, so the track has a middle mark and no fill. */
 input[type=range]{appearance:none;width:100%;height:24px;margin:0;background:linear-gradient(#555,#555) center/2px 12px no-repeat,linear-gradient(#3a3a3a,#3a3a3a) center/100% 4px no-repeat;cursor:pointer}
@@ -50,7 +55,7 @@ td:first-child{white-space:nowrap}td:first-child::before{content:"";display:inli
 footer{color:var(--soft);font-size:14px;padding-bottom:48px}footer h2{color:var(--ink)}footer ul{padding:0;margin:0;list-style:none;columns:2;column-gap:40px}footer li{padding:2px 0;break-inside:avoid}
 /* One column: the drawing stays at the top while the regions under it scroll. */
 @media(max-width:1200px){#clip{width:140px}#guess{--bar:40px}}
-@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr);gap:20px}#stage{display:block}#stage>div:first-child{display:contents}#side{margin-top:14px}#regs{display:grid;grid-template-columns:1fr 1fr}#regs{gap:4px}.reg{margin:0}#view{height:min(92vw,42vh);position:sticky;top:0;z-index:1}#clips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}#clips button{flex:none}footer ul{columns:1}}
+@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr);gap:20px}#stage{display:block}#stage>div:first-child{display:contents}#side{margin-top:14px}#regs{display:grid;grid-template-columns:1fr 1fr;gap:4px}.reg{margin:0}#view,#lines{height:min(92vw,42vh);position:sticky;top:0;z-index:1}#clips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}#clips button{flex:none}footer ul{columns:1}}
 @media(max-width:600px){.row{grid-template-columns:130px 1fr 62px}thead{display:none}tr{display:block;padding:8px 0;border-bottom:1px solid #262626}td{display:block;border:0;padding:1px 0}td:nth-child(2)::before{content:"Typical sounds: ";color:var(--soft)}td:nth-child(3)::before{content:"Drawn as: ";color:var(--soft)}#bar{flex-wrap:wrap}#clip{width:auto;flex:1}#guess{flex:1 0 100%}}
 </style>
 </head>
@@ -70,11 +75,16 @@ footer{color:var(--soft);font-size:14px;padding-bottom:48px}footer h2{color:var(
       <div id="clips"></div>
     </div>
     <div id="side">
-      <h2><span id="sideName"></span><button id="free" hidden>Follow the sound</button></h2>
-      <div id="regs"></div><div id="axes" hidden></div>
+      <div id="sideHead"><button data-v="regs">Regions</button><button data-v="marks">Uncommon sounds</button><button id="free" hidden>Follow the sound</button></div>
+      <div id="regs"></div><div id="marks" hidden></div><div id="axes" hidden></div>
     </div>
   </div>
 </main>
+<section>
+  <h2>26 uncommon sounds each add their own shape</h2>
+  <p>Each is a direction in the latent space, named after the recordings furthest along it. A shape is drawn on the region’s line when the sound is among the 3% furthest along its direction, and at most two show at once.</p>
+  <div id="shapes"></div>
+</section>
 <section class="two">
   <div>
     <h2>A different recording moves the axes about twice as far as any change to the same one</h2>
@@ -92,6 +102,7 @@ footer{color:var(--soft);font-size:14px;padding-bottom:48px}footer h2{color:var(
 <script src="shapes.js"></script>
 <script src="sound.js"></script>
 <script src="draw.js"></script>
+<script src="line-marks.js"></script>
 <script src="line-drawing.js"></script>
 <script src="app.js"></script>
 </body>

@@ -7,12 +7,16 @@ import { test, expect, type Page } from "@playwright/test";
  */
 
 const STYLES = ["rings", "traces", "scope"] as const;
+/** `DETAILS` of oversample-ipc/src/moments.rs: 10 regions, 2 traits for each, 2
+ * for movement, then the marks. */
+const FIRST_MARK = 32, MARKS = 26, VALUES = FIRST_MARK + MARKS;
 
 /** Puts a class `Box` in the page: one drawing, with the app's sending order. */
 async function open(page: Page) {
   await page.setContent("<style>div{width:240px;height:160px}canvas{display:block;width:100%;height:100%}</style>");
+  await page.addScriptTag({ path: "js/line-marks.js" });
   await page.addScriptTag({ path: "js/line-drawing.js" });
-  await page.evaluate(() => {
+  await page.evaluate(({ VALUES, FIRST_MARK }) => {
     // The script draws at most every 30 ms: each `frame` here is 33 ms after
     // the last one.
     let clock = 0;
@@ -25,11 +29,12 @@ async function open(page: Page) {
       const click = i % 11_200 < 40 ? 1 - (i % 11_200) / 40 : 0;
       return loud * (chirp + 0.8 * click + 0.2 * Math.sin(2 * Math.PI * 220 * t) + 0.05 * Math.sin(i * i));
     };
-    // Moves from one region to the next every 2 s, with traits and a place that change.
+    // Moves from one region to the next every 2 s, with traits, a place and marks that change.
     const reading = (m: number) => {
-      const v = new Array(32).fill(0), r = Math.floor(m / 6) % 10, f = (m % 6) / 6;
+      const v = new Array(VALUES).fill(0), r = Math.floor(m / 6) % 10, f = (m % 6) / 6;
       v[r] = 1 - f; v[(r + 1) % 10] = f;
-      for (let i = 10; i < 32; i++) v[i] = Math.sin(m * 0.7 + i);
+      for (let i = 10; i < FIRST_MARK; i++) v[i] = Math.sin(m * 0.7 + i);
+      for (let i = FIRST_MARK; i < VALUES; i++) v[i] = Math.max(0, 1.3 * Math.sin(m * 0.4 + i));
       return v;
     };
     const app = (window as any).oversampleLineDrawing;
@@ -77,7 +82,7 @@ async function open(page: Page) {
       return n;
     };
     (window as any).unlike = (a: Uint8ClampedArray, b: Uint8ClampedArray) => a.reduce((n, v, i) => n + (v !== b[i] ? 1 : 0), 0);
-  });
+  }, { VALUES, FIRST_MARK });
 }
 
 for (const style of STYLES) {
@@ -156,9 +161,9 @@ test("live sound whose start is gone is drawn from what there is, and older ring
 
 test("separate calls draw the ring twice, further apart the larger their share", async ({ page }) => {
   await open(page);
-  const out = await page.evaluate(() =>
+  const out = await page.evaluate((VALUES) =>
     [0, 0.05, 0.5, 0.95].map((share) => {
-      const v = new Array(32).fill(0);
+      const v = new Array(VALUES).fill(0);
       v[7] = share;
       v[9] = 1 - share;
       // In the first 1/3 s there are no older rings.
@@ -172,6 +177,7 @@ test("separate calls draw the ring twice, further apart the larger their share",
       }
       return { wide: right - left, high: bottom - top };
     }),
+    VALUES,
   );
   const [none, least, half, most] = out;
   // A twentieth is what any moment has of it.
@@ -183,10 +189,10 @@ test("separate calls draw the ring twice, further apart the larger their share",
 
 test("rain has a dot around the ring for each drop, at the drop's time", async ({ page }) => {
   await open(page);
-  const out = await page.evaluate(() => {
+  const out = await page.evaluate((VALUES) => {
     // One drop, 0.2 s after the start.
     const drop = (i: number) => 0.0005 * Math.sin(i * i) + (i >= 6_400 && i < 6_440 ? 0.5 * Math.sin(i * i * 0.7) : 0);
-    const only = (r: number) => { const v = new Array(32).fill(0); v[r] = 1; return () => v; };
+    const only = (r: number) => { const v = new Array(VALUES).fill(0); v[r] = 1; return () => v; };
     return [2, 9].map((region) => {
       const a: Uint8ClampedArray = new (window as any).Box("rings", 0, only(region), drop).rest(0.3);
       let [dots, astray] = [0, 0];
@@ -201,16 +207,45 @@ test("rain has a dot around the ring for each drop, at the drop's time", async (
       }
       return { dots: dots > 8, astray };
     });
-  });
+  }, VALUES);
   expect(out).toEqual([{ dots: true, astray: 0 }, { dots: false, astray: 0 }]);
+});
+
+test("each uncommon kind of sound adds a shape of its own, and the two highest are drawn", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(({ VALUES, FIRST_MARK, MARKS, STYLES }) => {
+    const { Box, unlike } = window as any;
+    const ids: string[] = (window as any).oversampleLineMarks.MARKS.map((m: { id: string }) => m.id);
+    const wrong: string[] = [];
+    for (const style of STYLES) {
+      const box = new Box(style);
+      const picture = (marks: Record<number, number>) => {
+        const v = new Array(VALUES).fill(0);
+        v[9] = 1;
+        for (const [k, x] of Object.entries(marks)) v[FIRST_MARK + +k] = x;
+        box.reads = () => v;
+        box.sent.clear();
+        // Just after the click at 7.35 s.
+        return box.video(7.42);
+      };
+      const none = picture({}), alone = ids.map((_, k) => picture({ [k]: 1 }));
+      alone.forEach((a, k) => { if (unlike(none, a) < 40) wrong.push(`${style}: ${ids[k]} draws nothing`); });
+      alone.forEach((a, k) => alone.forEach((b, j) => { if (j < k && unlike(a, b) < 40) wrong.push(`${style}: ${ids[j]} and ${ids[k]} look the same`); }));
+      const two = picture({ 3: 1, 16: 0.9 });
+      if (unlike(two, alone[3]) < 40 || unlike(two, alone[16]) < 40) wrong.push(`${style}: one of the two is missing`);
+      if (unlike(two, picture({ 3: 1, 16: 0.9, 20: 0.7 })) > 0) wrong.push(`${style}: a third shape`);
+    }
+    return { marks: ids.length === MARKS, wrong };
+  }, { VALUES, FIRST_MARK, MARKS, STYLES });
+  expect(out).toEqual({ marks: true, wrong: [] });
 });
 
 test("digital silence is a plain grey line", async ({ page }) => {
   await open(page);
-  const out = await page.evaluate(() => {
+  const out = await page.evaluate((VALUES) => {
     const { Box } = window as any;
     return ["rings", "traces"].map((style) => {
-      const a: Uint8ClampedArray = new Box(style, 0, () => new Array(32).fill(0)).rest(7.13);
+      const a: Uint8ClampedArray = new Box(style, 0, () => new Array(VALUES).fill(0)).rest(7.13);
       let grey = 0, other = 0;
       for (let i = 0; i < a.length; i += 4) {
         const c = [a[i], a[i + 1], a[i + 2]], most = Math.max(...c);
@@ -220,7 +255,7 @@ test("digital silence is a plain grey line", async ({ page }) => {
       }
       return { style, grey: grey > 50, other };
     });
-  });
+  }, VALUES);
   expect(out).toEqual(["rings", "traces"].map((style) => ({ style, grey: true, other: 0 })));
 });
 

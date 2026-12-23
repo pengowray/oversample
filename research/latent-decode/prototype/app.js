@@ -1,8 +1,8 @@
 {
-  const { REGIONS, AXES, fromRegions, fromAxes, clamp, lerp, smooth } = Shapes;
+  const { REGIONS, MARKS, AXES, fromRegions, fromAxes, clamp, lerp, smooth } = Shapes;
   const $ = (id) => document.getElementById(id);
   const GROUND = "#0a0a0a";
-  let look = "rings", drive = "regions", clip = null, at = 0, playing = false, held = null, pins = AXES.map(() => null);
+  let look = "rings", drive = "regions", list = "regs", clip = null, at = 0, playing = false, held = null, pins = AXES.map(() => null);
   let ctx = null, node = null, startedAt = 0, cache = new Map(), dirty = true;
 
   // Readings between moments: each moment's reading is at its middle.
@@ -16,14 +16,18 @@
   const redo = () => { cache = new Map(); dirty = true; };
 
   // The app's own drawing script draws "10 regions". It gets the clip as the app
-  // sends it: pieces of 0.1 s, silence after the end, and 32 values a moment.
-  const Lines = window.oversampleLineDrawing, RATE = 32000, PIECE = RATE / 10;
+  // sends it: pieces of 0.1 s, silence after the end, and 58 values a moment.
+  const Lines = window.oversampleLineDrawing, RATE = 32000, PIECE = RATE / 10, IDS = window.oversampleLineMarks.MARKS.map((m) => m.id);
+  for (const c of TRACKS) c.marks = c.marks.map((m) => IDS.map((id) => m[id] ?? 0));
+  // The marks held on the drawing, at most the 2 that it can show at once.
+  let added = [];
   function sendSound(el, key, x) {
     Lines.start(el, key, RATE);
     for (let p = 0; p * PIECE < x.length + 12 * PIECE; p++) { const y = new Float32Array(PIECE); y.set(x.subarray(p * PIECE, (p + 1) * PIECE)); Lines.sound(el, p, y); }
   }
-  const values = (w, details, only) => [...(only === null ? w : w.map((_, i) => +(i === only))), ...details];
-  const sendReadings = () => clip?.sound && Lines.readings($("lines"), 0, Float32Array.from(clip.w.flatMap((w, i) => values(w, clip.details[i], held))));
+  const values = (w, details, marks, only) => [...(only === null ? w : w.map((_, i) => +(i === only))), ...details, ...marks];
+  const marksAt = (i) => (added.length ? IDS.map((_, k) => +added.includes(k)) : held === null ? clip.marks[i] : IDS.map(() => 0));
+  const sendReadings = () => clip?.sound && Lines.readings($("lines"), 0, Float32Array.from(clip.w.flatMap((w, i) => values(w, clip.details[i], marksAt(i), held))));
 
   const fit = (c) => {
     const r = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, h = c.clientHeight;
@@ -64,7 +68,7 @@
     });
   }
 
-  const bars = [], ranges = [];
+  const bars = [], ranges = [], markBars = [];
   function draw() {
     if (drive === "axes") {
       const [g, W, H] = fit($("view"));
@@ -76,7 +80,13 @@
     drawStrip();
     const w = between(clip.w, at), p = between(clip.axes, at);
     bars.forEach((b, i) => (b.style.transform = `scaleX(${w[i]})`));
+    const m = between(clip.marks, at);
+    markBars.forEach((b, i) => (b.style.transform = `scaleX(${clamp(m[i])})`));
     ranges.forEach((r, i) => { if (pins[i] === null) r.value = p[i]; });
+    // As under the drawing in the app: the uncommon sound that is furthest out, or the regions.
+    const top = m.indexOf(Math.max(...m)), order = w.map((_, i) => i).sort((a, b) => w[b] - w[a]);
+    const says = m[top] >= 0.3 ? MARKS[top][0] : w[order[1]] >= 0.25 ? `${REGIONS[order[0]].name}; ${REGIONS[order[1]].name.toLowerCase()}` : REGIONS[order[0]].name;
+    if ($("clip").lastChild.textContent !== says) $("clip").lastChild.textContent = says;
     showMatches(clip.matches.reduce((a, c) => (Math.abs(c[0] - at) < Math.abs(a[0] - at) ? c : a))[1]);
     $("strip").setAttribute("aria-valuenow", at.toFixed(1));
   }
@@ -94,7 +104,7 @@
   async function choose(i, t = 0, go = false) {
     stop(); const c = TRACKS[i]; clip = c; at = t; stripPic = null;
     [...$("clips").children].forEach((b, k) => b.setAttribute("aria-pressed", k === i));
-    $("clip").textContent = c.name;
+    $("clip").innerHTML = "<div></div><span></span>"; $("clip").firstChild.textContent = c.name;
     if (!c.sound) {
       const bytes = await (await fetch(`clips/${c.id}.mp3`)).arrayBuffer();
       c.buffer = await new OfflineAudioContext(1, 1, 32000).decodeAudioData(bytes);
@@ -116,17 +126,19 @@
   const press = (box, v) => [...box.querySelectorAll("button")].forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v));
   function sync() {
     press($("looks"), look); press($("drives"), drive);
-    $("regs").hidden = drive !== "regions"; $("regs").style.display = drive === "regions" ? "" : "none"; $("axes").hidden = drive !== "axes";
+    $("regs").hidden = drive !== "regions" || list !== "regs"; $("marks").hidden = drive !== "regions" || list !== "marks"; $("axes").hidden = drive !== "axes";
+    [...$("sideHead").children].forEach((b) => { if (b.dataset.v) { b.hidden = drive !== "regions"; b.setAttribute("aria-pressed", b.dataset.v === list); } });
     $("lines").hidden = drive !== "regions"; $("view").hidden = drive === "regions"; sendReadings();
-    $("sideName").textContent = drive === "axes" ? "Axes now" : held === null ? "Regions now" : `Drawing held on ${REGIONS[held].name}`;
     [...$("axes").children].forEach((d, i) => d.classList.toggle("held", pins[i] !== null));
     [...$("regs").children].forEach((b, i) => b.setAttribute("aria-pressed", i === held));
-    $("free").hidden = drive === "regions" ? held === null : pins.every((p) => p === null);
+    [...$("marks").children].forEach((b, i) => b.setAttribute("aria-pressed", added.includes(i)));
+    $("free").hidden = drive === "regions" ? held === null && !added.length : pins.every((p) => p === null);
     redo();
   }
   $("looks").onclick = (e) => { if (e.target.dataset.v) { look = e.target.dataset.v; sync(); } };
   $("drives").onclick = (e) => { if (e.target.dataset.v) { drive = e.target.dataset.v; sync(); } };
-  $("free").onclick = () => { held = null; pins = pins.map(() => null); sync(); };
+  $("sideHead").onclick = (e) => { if (e.target.dataset.v) { list = e.target.dataset.v; sync(); } };
+  $("free").onclick = () => { held = null; added = []; pins = pins.map(() => null); sync(); };
   $("play").onclick = () => { if (!clip?.sound) return; playing ? stop() : play(); dirty = true; };
   const strip = $("strip"), toTime = (e) => { const r = strip.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * clip.seconds; };
   strip.onpointerdown = (e) => { strip.setPointerCapture(e.pointerId); seek(toTime(e)); };
@@ -146,6 +158,15 @@
     b.innerHTML = `<canvas></canvas><span>${r.name}<span class="meter"><i style="background:${r.colour}"></i></span></span>`;
     b.onclick = () => { held = held === i ? null : i; sync(); };
     $("regs").append(b); bars.push(b.querySelector("i"));
+  });
+  // The uncommon sounds. shapes.webp has a picture of each, in the same order.
+  MARKS.forEach(([name, drawn], i) => {
+    const pic = `<i class="pic" style="background-position:${(i % 7) * (100 / 6)}% ${Math.floor(i / 7) * (100 / 3)}%"></i>`;
+    const b = document.createElement("button"); b.className = "mark"; b.title = `Add this shape: ${drawn}`;
+    b.innerHTML = `${pic}<span>${name}<span class="meter"><i></i></span></span>`;
+    b.onclick = () => { added = added.includes(i) ? added.filter((k) => k !== i) : [...added, i].slice(-2); sync(); };
+    $("marks").append(b); markBars.push(b.querySelector(".meter i"));
+    const d = document.createElement("div"); d.innerHTML = `${pic}<b>${name}</b><span>${drawn[0].toUpperCase()}${drawn.slice(1)}</span>`; $("shapes").append(d);
   });
   AXES.forEach((a, i) => {
     const d = document.createElement("div"); d.className = "axis";
@@ -167,7 +188,7 @@
     document.querySelectorAll(".reg canvas").forEach((c, k) => {
       const [g, W, H] = fit(c), r = c.width / W, wide = 96;
       sendSound(el, k, Float32Array.from({ length: RATE / 2 }, (_, i) => 0.4 * SOUNDS[REGIONS[k].id](i / RATE, i)));
-      Lines.readings(el, 0, Float32Array.from([0, 1, 2].flatMap(() => values(REGIONS, Array(22).fill(0), k))));
+      Lines.readings(el, 0, Float32Array.from([0, 1, 2].flatMap(() => values(REGIONS, Array(22).fill(0), IDS.map(() => 0), k))));
       // In the first third of a second there are no older rings.
       const scale = (r * W) / wide * 2, from = ((160 - wide) / 2) * scale, top = (160 - (wide * H) / W) / 2 * scale;
       g.clearRect(0, 0, W, H); g.drawImage(Lines.picture(el, 0.32, "rings", scale), from, top, wide * scale, ((wide * H) / W) * scale, 0, 0, W, H);
@@ -183,7 +204,7 @@
     a.href = c.url; a.textContent = `${c.name}, ${c.source}`; li.append(a, `, ${c.by}, ${m ? `CC ${m[1].toUpperCase()} ${m[2]}`.replaceAll(" ", "\u00a0").replaceAll("-", "\u2011") : c.licence}`); $("credits").append(li);
   }
   $("matches").innerHTML = '<div class="match"><span></span><i><b></b></i><em></em><span></span></div>'.repeat(3);
-  sync(); tiles(); choose(3, 6); frame();
+  sync(); tiles(); choose(TRACKS.findIndex((c) => c.id === "cricket"), 6); frame();
   // For checking the drawings at fixed times.
   window.__proto = { draw, seek, choose, set: (l, d) => { look = l; drive = d; sync(); } };
 }
