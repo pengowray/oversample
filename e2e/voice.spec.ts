@@ -3,12 +3,13 @@ import { xformSwitch } from "./xform_util";
 
 /**
  * The Voice tab. Opens a generated vowel (harmonics of 120 Hz shaped by three
- * resonances near 700, 1200 and 2600 Hz) and checks the pitch and that F1 is
- * found.
+ * resonances near 700, 1200 and 2600 Hz) and checks the pitch, that F1 is
+ * found, and the rows for jitter, shimmer, syllables and pauses.
  */
 
-/** A steady vowel-like sound: 44.1 kHz, 16-bit, mono, `secs` long. */
-function vowelWav(secs: number): Buffer {
+/** A steady vowel-like sound: 44.1 kHz, 16-bit, mono, `secs` long. Its
+ * loudness at a time in seconds is `envelope`, 0 to 1. */
+function vowelWav(secs: number, envelope: (t: number) => number = () => 1): Buffer {
   const sr = 44_100;
   const f0 = 120;
   const frames = Math.round(sr * secs);
@@ -46,18 +47,18 @@ function vowelWav(secs: number): Buffer {
   for (let i = 0; i < frames; i++) {
     let v = 0;
     for (const h of harmonics) v += h.a * Math.sin((2 * Math.PI * h.f * i) / sr);
-    b.writeInt16LE(Math.round((0.5 * 32767 * v) / peak), 44 + i * 2);
+    b.writeInt16LE(Math.round((0.5 * 32767 * v * envelope(i / sr)) / peak), 44 + i * 2);
   }
   return b;
 }
 
-async function openVoice(page: Page) {
+async function openVoice(page: Page, wav = vowelWav(2)) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page
     .locator('input[type="file"][accept*=".wav"]')
     .first()
-    .setInputFiles({ name: "vowel.wav", mimeType: "audio/wav", buffer: vowelWav(2) });
+    .setInputFiles({ name: "vowel.wav", mimeType: "audio/wav", buffer: wav });
   await expect(page.locator(".file-item", { hasText: "vowel.wav" })).toBeVisible({ timeout: 30_000 });
   const showInfo = page.locator('button[title="Show info panel"]').first();
   await expect(showInfo).toBeVisible({ timeout: 30_000 });
@@ -81,6 +82,14 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   expect(hz).toBeLessThanOrEqual(123);
   await expect(value(page, "F1")).toHaveText(/^\d[\d,]* Hz$/);
   await expect(page.locator(".voice-message")).toHaveText("");
+  // Every cycle is the same, and there is one long syllable.
+  await expect(value(page, "Jitter (RAP)")).toHaveText("0.00%");
+  await expect(value(page, "Shimmer (APQ3)")).toHaveText("0.0%");
+  await expect(value(page, "Syllables")).toHaveText("1");
+  await expect(value(page, "Syllable rate")).toHaveText("too few syllables");
+  await expect(value(page, "Syllable length")).toHaveText("too few syllables");
+  await expect(value(page, "Pauses")).toHaveText("none");
+  await expect(value(page, "Median pause")).toHaveText("no pauses");
 
   // The pitch strip under the spectrogram, with its own Hz scale round the
   // 120 Hz pitch, shown only while "Pitch and formants" is on.
@@ -105,4 +114,24 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(strip).toBeHidden();
   await xformSwitch(page).click();
   await expect(strip).toBeVisible();
+});
+
+/** Two groups of three 0.1 s syllables 0.1 s apart, with 0.5 s between the
+ * groups. The first starts at 0.25 s and the last ends at 1.75 s. */
+function syllables(t: number): number {
+  const inGroup = t < 1 ? t - 0.25 : t - 1.25;
+  if (inGroup < 0 || inGroup > 0.5) return 0;
+  const x = inGroup % 0.2;
+  const ramp = Math.max(0, Math.min(1, x / 0.02, (0.1 - x) / 0.02));
+  return 0.5 - 0.5 * Math.cos(Math.PI * ramp);
+}
+
+test("voice: syllables and pauses are counted", async ({ page }) => {
+  await openVoice(page, vowelWav(2, syllables));
+  await expect(value(page, "Syllables")).toHaveText("about 6", { timeout: 30_000 });
+  // 6 in 1.5 s; 1.0 s without the pause; 0.5 s of pause.
+  await expect(value(page, "Syllable rate")).toHaveText(/^(3\.9|4\.[01])\sper\ss overall$/);
+  await expect(value(page, "Syllable length")).toHaveText(/^0\.1[5-9]\ss excl\. pauses$/);
+  await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/);
+  await expect(value(page, "Median pause")).toHaveText(/^0\.(4[5-9]|5[0-5])\ss$/);
 });

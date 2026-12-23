@@ -8,8 +8,9 @@
 //!
 //! Checked on 47 stretches of recorded English speech with known words: 13%
 //! fewer syllables than the words have, and half of the stretches within 12%.
-//! Noise 15 dB below the voice takes away a tenth of the syllables and adds a
-//! sixth to the pauses; at 10 dB it is a third and a half.
+//! In 30 of them noise 20 dB below the voice took away 4% of the syllables and
+//! changed the pauses little. At 15 dB there were 11% fewer syllables and 12%
+//! more pauses, and at 10 dB 29% fewer and 49% more.
 
 use super::{VoiceFrame, VoiceTrack};
 
@@ -61,7 +62,8 @@ impl VoiceRhythm {
 
     /// Time in pauses.
     pub fn paused_s(&self) -> f64 {
-        self.pauses_s.iter().map(|(a, b)| b - a).sum()
+        // `sum` of no pauses would be -0.0.
+        self.pauses_s.iter().fold(0.0, |s, (a, b)| s + (b - a))
     }
 
     /// Syllables per second of the span, pauses included.

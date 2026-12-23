@@ -1,0 +1,140 @@
+V2.4 in torch: largest difference in a score 0.0299, scores up to 8.3
+
+real                            V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.808  1.000            1  Black-capped Chickadee 0.60
+  Eastern Towhee               0.935  0.977            1  Eastern Towhee 0.77
+  Ovenbird                     0.930  0.999            1  Ovenbird 0.92
+  Wood Thrush                  0.924  0.995            1  Wood Thrush 0.88
+  Blue Jay                     0.940  0.714            1  Blue Jay 0.69
+  American Crow                0.852  0.999            1  American Crow 0.60
+
+plain                           V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       1.000  0.002            2  Willow Tit 0.08
+  Eastern Towhee               1.000  0.104            1  Eastern Towhee 0.33
+  Ovenbird                     1.000  0.002           25  Northern House Wren 0.07
+  Wood Thrush                  1.000  0.019            1  Wood Thrush 0.03
+  Blue Jay                     1.000  0.012            1  Blue Jay 0.10
+  American Crow                1.000  0.033            6  Chuck-will's-widow 0.12
+  Tawny Owl                    1.000  0.155            1  Tawny Owl 0.15
+  American Bullfrog            1.000  0.001            2  Black-headed Oriole 0.02
+
+simple                          V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.999  0.625            1  Black-capped Chickadee 0.11
+  Eastern Towhee               0.999  0.058            3  Bobolink 0.04
+  Ovenbird                     1.000  0.262           40  Eurasian Curlew 0.02
+  Wood Thrush                  0.999  0.039            1  Wood Thrush 0.18
+  Blue Jay                     0.994  0.137            1  Blue Jay 0.15
+  American Crow                1.000  0.010            2  White-breasted Waterhen 0.03
+  Tawny Owl                    1.000  0.078            1  Tawny Owl 0.59
+  American Bullfrog            1.000  0.000            2  Brown Thrasher 0.06
+
+both                            V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       1.000  1.000            3  Ring-billed Gull 0.07
+  Eastern Towhee               1.000  0.999            1  Eastern Towhee 0.53
+  Ovenbird                     0.999  1.000            9  Black-legged Kittiwake 0.07
+  Wood Thrush                  1.000  1.000            1  Wood Thrush 0.26
+  Blue Jay                     0.996  0.999            1  Blue Jay 0.51
+  American Crow                0.998  1.000            1  American Crow 0.18
+  Tawny Owl                    1.000  0.999            1  Tawny Owl 0.35
+  American Bullfrog            1.000  0.999            1  American Bullfrog 0.58
+
+clean                           V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.999  0.999            1  Black-capped Chickadee 0.11
+  Eastern Towhee               0.999  0.996            1  Eastern Towhee 0.64
+  Ovenbird                     0.998  0.997            1  Ovenbird 0.04
+  Wood Thrush                  0.999  1.000            1  Wood Thrush 0.39
+  Blue Jay                     0.992  0.993            1  Blue Jay 0.27
+  American Crow                0.998  0.994            1  American Crow 0.12
+  Tawny Owl                    1.000  0.999            1  Tawny Owl 0.92
+  American Bullfrog            1.000  0.996            1  American Bullfrog 0.62
+
+clean-seed1                     V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.999  0.998            3  Greater Blue-eared Starling 0.05
+  Eastern Towhee               0.998  0.998            1  Eastern Towhee 0.15
+  Ovenbird                     0.998  0.994            3  Coyote 0.10
+  Wood Thrush                  0.999  0.999            1  Wood Thrush 0.55
+  Blue Jay                     0.992  0.996            1  Blue Jay 0.42
+  American Crow                0.999  0.999            1  American Crow 0.31
+  Tawny Owl                    0.999  0.997            1  Tawny Owl 0.61
+  American Bullfrog            1.000  0.997            1  American Bullfrog 0.71
+
+clean-seed2                     V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.999  0.998            1  Black-capped Chickadee 0.18
+  Eastern Towhee               0.996  0.998            1  Eastern Towhee 0.54
+  Ovenbird                     0.998  0.998            4  Coyote 0.04
+  Wood Thrush                  0.999  0.995            1  Wood Thrush 0.58
+  Blue Jay                     0.986  0.996            1  Blue Jay 0.48
+  American Crow                0.999  0.997            1  American Crow 0.20
+  Tawny Owl                    1.000  0.992            1  Tawny Owl 0.90
+  American Bullfrog            1.000  0.990            6  Smooth-billed Ani 0.04
+
+keep3                           V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.965  0.993            1  Black-capped Chickadee 0.36
+  Eastern Towhee               0.972  0.850            1  Eastern Towhee 0.24
+  Ovenbird                     0.941  0.949           81  Brown Quail 0.04
+  Wood Thrush                  0.979  0.985            1  Wood Thrush 0.63
+  Blue Jay                     0.934  0.840            1  Blue Jay 0.32
+  American Crow                0.955  0.611            1  American Crow 0.18
+  Tawny Owl                    0.985  0.950            1  Tawny Owl 0.88
+  American Bullfrog            0.965  0.104            1  American Bullfrog 0.08
+
+keep1                           V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.748  0.785            1  Black-capped Chickadee 0.12
+  Eastern Towhee               0.945  0.703            1  Eastern Towhee 0.33
+  Ovenbird                     0.715  0.001          119  Eastern Meadowlark 0.05
+  Wood Thrush                  0.972  0.908            1  Wood Thrush 0.43
+  Blue Jay                     0.821  0.410            1  Blue Jay 0.22
+  American Crow                0.685  0.057           44  Coyote 0.10
+  Tawny Owl                    0.994  0.987            1  Tawny Owl 0.41
+  American Bullfrog            0.862  0.114            4  European Fire-Bellied Toad 0.06
+
+synth                           V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.792  0.101            2  Grass Wren 0.07
+  Eastern Towhee               0.962  0.238            1  Eastern Towhee 0.08
+  Ovenbird                     0.942  0.045            6  Grassland Yellow Finch 0.08
+  Wood Thrush                  0.936  0.031            1  Wood Thrush 0.63
+  Blue Jay                     0.159  0.000          263  Black-and-white Warbler 0.06
+  American Crow                0.147  0.000          196  Chipping Sparrow 0.11
+  Tawny Owl                    0.902  0.817            1  Tawny Owl 0.52
+  American Bullfrog            0.802  0.969            1  American Bullfrog 0.21
+
+song                            V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.071  0.039           10  Western Black-eared Wheatear 0.03
+  Eastern Towhee               0.982  0.981            1  Eastern Towhee 0.81
+  Ovenbird                     0.954  0.005           22  Hawfinch 0.08
+  Wood Thrush                  0.729  0.956            2  Common Quail 0.25
+  Blue Jay                     0.918  0.982            1  Blue Jay 0.57
+  American Crow                0.834  0.075           14  Boat-tailed Grackle 0.41
+  Tawny Owl                    0.936  0.998            1  Tawny Owl 0.45
+  American Bullfrog            0.861  0.984            1  American Bullfrog 0.58
+
+song-seed1                      V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.652  0.637            1  Black-capped Chickadee 0.12
+  Eastern Towhee               0.993  1.000            1  Eastern Towhee 0.51
+  Ovenbird                     0.974  0.011           56  Northern Raven 0.05
+  Wood Thrush                  0.947  0.991            1  Wood Thrush 0.39
+  Blue Jay                     0.405  0.541            1  Blue Jay 0.35
+  American Crow                0.902  0.625            1  American Crow 0.42
+  Tawny Owl                    0.980  1.000            1  Tawny Owl 0.66
+  American Bullfrog            0.215  0.981            1  American Bullfrog 0.10
+
+song-seed2                      V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.095  0.727            4  Cuvier’s Foam Frog 0.09
+  Eastern Towhee               0.959  0.974            1  Eastern Towhee 0.64
+  Ovenbird                     0.937  0.005           34  Wild Turkey 0.06
+  Wood Thrush                  0.968  0.994            1  Wood Thrush 0.25
+  Blue Jay                     0.896  0.969            1  Blue Jay 0.16
+  American Crow                0.823  0.043           19  Spotted Marsh Frog 0.26
+  Tawny Owl                    0.980  0.998            1  Tawny Owl 0.73
+  American Bullfrog            0.934  0.997            1  American Bullfrog 0.85
+
+noise                           V3.0   V2.4  Perch place  Perch's first choice
+  Black-capped Chickadee       0.007  0.000          236  Tawny Owl 0.05
+  Eastern Towhee               0.007  0.000          210  Roesel's Bush-cricket 0.04
+  Ovenbird                     0.004  0.001          109  Tawny Owl 0.07
+  Wood Thrush                  0.004  0.000          182  Little Bittern 0.07
+  Blue Jay                     0.008  0.001           53  Tawny Owl 0.06
+  American Crow                0.009  0.000          195  Tawny Owl 0.07
+  Tawny Owl                    0.006  0.005            1  Tawny Owl 0.04
+  American Bullfrog            0.000  0.000          244  Metaplastes ornatus 0.04
+

@@ -1039,6 +1039,10 @@ details.da-row > summary:focus-visible {
 .voice-table.voice-formants th[scope="row"] {
     width: auto;
 }
+/* The same space above its heading as above "Formant". */
+.voice-table.voice-syllables {
+    margin-top: 4px;
+}
 .voice-table col.voice-col-formant {
     width: 30%;
 }
@@ -1072,6 +1076,10 @@ details.da-row > summary:focus-visible {
 .voice-table .voice-missing {
     color: #999;
     font-style: italic;
+}
+/* "excl. pauses" after a value: upright, unlike a missing value. */
+.voice-table .voice-note {
+    color: #999;
 }
 .voice-table .voice-subhead th {
     padding-top: 8px;

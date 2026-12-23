@@ -5,10 +5,12 @@
 //! over the spectrogram stay up to date while another tab is shown. This
 //! panel shows the result and the two settings.
 
-use crate::dsp::voice::{voice_frame_count, VoiceSummary};
+use crate::dsp::voice::{
+    voice_frame_count, VoiceCycles, VoiceSummary, MIN_CYCLES, MIN_SYLLABLES_FOR_RATE,
+};
 use crate::state::store_fields::*;
 use crate::state::AppState;
-use crate::voice::{NotMeasuredReason, VoiceCeiling};
+use crate::voice::{NotMeasuredReason, VoiceCeiling, VoiceResult};
 use leptos::prelude::*;
 
 /// Whether the current file can be measured.
@@ -83,14 +85,19 @@ enum Needs {
 }
 
 /// One row of a table: name, value, and (formant rows only) bandwidth. A
-/// `None` value shows "not found", unless the line above the table gives
-/// the reason for the whole group (see [`Blank`]).
+/// `None` value shows `missing`, unless the line above the table gives the
+/// reason for the whole group (see [`Blank`]).
 struct Row {
     name: &'static str,
     value: Option<String>,
+    /// Muted words after the value ("excl. pauses").
+    note: Option<&'static str>,
     second: Option<String>,
-    value_title: Option<&'static str>,
+    value_title: Option<String>,
     name_title: Option<&'static str>,
+    /// Shown for a `None` value, with its tooltip.
+    missing: &'static str,
+    missing_title: Option<&'static str>,
     needs: Needs,
     /// F1 to F4 (0 to 3): the name has a swatch of the formant's colour
     /// on the spectrogram, so the table is the marks' legend.
@@ -102,9 +109,12 @@ impl Row {
         Self {
             name,
             value,
+            note: None,
             second: None,
             value_title: None,
             name_title: None,
+            missing: "not found",
+            missing_title: None,
             needs,
             formant: None,
         }
@@ -124,7 +134,7 @@ enum Blank {
 }
 
 impl Blank {
-    fn of(r: &crate::voice::VoiceResult) -> Self {
+    fn of(r: &VoiceResult) -> Self {
         let s = &r.summary;
         if s.f0_median_hz.is_none() {
             return Self::NoVoice;
@@ -155,16 +165,24 @@ impl Blank {
     }
 }
 
-/// The rows above the formants and the rows below them.
-fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
+/// The rows of the panel's tables, in order.
+struct Rows {
+    pitch: Vec<Row>,
+    formants: Vec<Row>,
+    spectrum: Vec<Row>,
+    syllables: Vec<Row>,
+}
+
+fn rows(r: Option<&VoiceResult>) -> Rows {
+    let s = r.map(|r| &r.summary);
     let get = |f: fn(&VoiceSummary) -> Option<String>| s.and_then(f);
-    let top = vec![
+    let pitch = vec![
         Row {
-            value_title: Some("Median pitch of the voiced frames"),
+            value_title: Some("Median pitch of the voiced frames".into()),
             ..Row::one("Pitch", Needs::Voice, get(|s| s.f0_median_hz.map(hz)))
         },
         Row {
-            value_title: Some("5th to 95th percentile of the voiced frames"),
+            value_title: Some("5th to 95th percentile of the voiced frames".into()),
             ..Row::one(
                 "Pitch range",
                 Needs::Voice,
@@ -191,22 +209,36 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
             Needs::Voice,
             get(|s| s.hnr_median_db.map(|v| format!("{}\u{a0}dB", signed(v)))),
         ),
+        cycle_row(
+            "Jitter (RAP)",
+            "How much the length of each vocal cord cycle differs from the \
+             average of that cycle and the two beside it",
+            r,
+            |c| c.jitter.map(|v| format!("{:.2}%", v * 100.0)),
+        ),
+        cycle_row(
+            "Shimmer (APQ3)",
+            "How much the strength of each vocal cord cycle differs from the \
+             average of that cycle and the two beside it",
+            r,
+            |c| c.shimmer.map(|v| format!("{:.1}%", v * 100.0)),
+        ),
     ];
     let formants = (0..4)
         .map(|i| {
             let f = s.and_then(|s| s.formant_medians[i]);
             Row {
-                name: ["F1", "F2", "F3", "F4"][i],
-                value: f.map(|f| hz(f.freq_hz)),
                 second: f.map(|f| hz(f.bandwidth_hz)),
-                value_title: None,
-                name_title: None,
-                needs: Needs::Formants,
                 formant: Some(i),
+                ..Row::one(
+                    ["F1", "F2", "F3", "F4"][i],
+                    Needs::Formants,
+                    f.map(|f| hz(f.freq_hz)),
+                )
             }
         })
         .collect();
-    let bottom = vec![
+    let spectrum = vec![
         Row::one(
             "Formant spacing",
             Needs::Formants,
@@ -233,18 +265,135 @@ fn rows(s: Option<&VoiceSummary>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
                     .map(|v| format!("{}\u{a0}dB/octave", signed(v)))
             }),
         ),
-        Row::one(
-            "Voiced stretches",
-            Needs::Nothing,
-            s.map(|s| match s.voiced_stretches_per_s {
-                Some(rate) if s.voiced_stretches > 0 => {
-                    format!("{} ({rate:.1}\u{a0}per\u{a0}s)", s.voiced_stretches)
-                }
-                _ => s.voiced_stretches.to_string(),
-            }),
-        ),
     ];
-    (top, formants, bottom)
+    Rows {
+        pitch,
+        formants,
+        spectrum,
+        syllables: syllable_rows(s),
+    }
+}
+
+/// Jitter or shimmer. The value's tooltip has the number of cycles measured.
+fn cycle_row(
+    name: &'static str,
+    name_title: &'static str,
+    r: Option<&VoiceResult>,
+    value: fn(&VoiceCycles) -> Option<String>,
+) -> Row {
+    let cycles = r.map(|r| &r.cycles);
+    let short = cycles.is_some_and(|c| c.followed < MIN_CYCLES);
+    Row {
+        name_title: Some(name_title),
+        value_title: cycles.map(|c| {
+            format!(
+                "Measured on {} of {} vocal cord cycles",
+                grouped(c.measured as i64),
+                grouped(c.followed as i64)
+            )
+        }),
+        missing: if short {
+            "too little voice"
+        } else {
+            "unclear voice"
+        },
+        missing_title: Some(if short {
+            "Needs at least 30 vocal cord cycles"
+        } else {
+            "Noise, echo or a very rough voice: too few vocal cord cycles are clear enough to \
+             measure"
+        }),
+        ..Row::one(name, Needs::Voice, cycles.and_then(value))
+    }
+}
+
+/// Names and values here fit on one line in the default sidebar (220 px): the
+/// widest name and the widest value together are 188 px of the 191 there are.
+fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
+    // `None` when no voiced sound is long enough to be a syllable.
+    let share = s.and_then(|s| s.paused_share);
+    // The rate includes the pauses and the length does not. Said beside the
+    // values, only when there are pauses.
+    let note = |text: &'static str| s.filter(|s| s.pauses > 0).map(|_| text);
+    vec![
+        Row {
+            name_title: Some("Each peak in loudness that has a pitch is counted as one syllable"),
+            value_title: Some(
+                "An estimate: syllables that run together in fast speech are counted as one".into(),
+            ),
+            ..Row::one(
+                "Syllables",
+                Needs::Voice,
+                s.filter(|s| s.syllables > 0).map(|s| {
+                    if s.syllables < MIN_SYLLABLES_FOR_RATE {
+                        s.syllables.to_string()
+                    } else {
+                        format!("about {}", s.syllables)
+                    }
+                }),
+            )
+        },
+        Row {
+            name_title: Some(
+                "Number of syllables divided by the time from the first voiced sound to the \
+                 last, pauses included",
+            ),
+            note: note("overall"),
+            missing: "too few syllables",
+            missing_title: Some("Needs at least 3 syllables"),
+            ..Row::one(
+                "Syllable rate",
+                Needs::Voice,
+                s.and_then(|s| s.syllables_per_s)
+                    .map(|v| format!("{v:.1}\u{a0}per\u{a0}s")),
+            )
+        },
+        Row {
+            name_title: Some(
+                "Average length: the time from the first voiced sound to the last, minus \
+                 pauses, divided by the number of syllables",
+            ),
+            note: note("excl. pauses"),
+            missing: "too few syllables",
+            missing_title: Some("Needs at least 3 syllables"),
+            ..Row::one(
+                "Syllable length",
+                Needs::Voice,
+                s.and_then(|s| s.syllable_len_s)
+                    .map(|v| format!("{v:.2}\u{a0}s")),
+            )
+        },
+        Row {
+            name_title: Some("Quiet gaps of 0.3 s or more between voiced sounds"),
+            value_title: note("Share of the time from the first voiced sound to the last")
+                .map(Into::into),
+            ..Row::one(
+                "Pauses",
+                Needs::Voice,
+                s.zip(share).map(|(s, share)| {
+                    if s.pauses == 0 {
+                        "none".to_string()
+                    } else {
+                        format!("{} ({:.0}% of time)", s.pauses, share * 100.0)
+                    }
+                }),
+            )
+        },
+        Row {
+            name_title: Some("Half of the pauses are shorter than this and half are longer"),
+            missing: if share.is_some() {
+                "no pauses"
+            } else {
+                "not found"
+            },
+            ..Row::one(
+                "Median pause",
+                Needs::Voice,
+                s.and_then(|s| s.pause_median_s)
+                    .map(|v| format!("{v:.2}\u{a0}s")),
+            )
+        },
+    ]
 }
 
 /// The shortest stretch with one frame at `rate`, in seconds.
@@ -374,28 +523,30 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             text.push_str(&m);
             text.push('\n');
         }
-        let summary = result.as_ref().map(|r| &r.summary);
         let blank = result.as_deref().map_or(Blank::None, Blank::of);
-        let (top, formants, bottom) = rows(summary);
+        let rows = rows(result.as_deref());
         // Rows left blank in the table are left out: the line above says why.
         let line = |row: &Row, second_name: &str| {
             let value = match (&row.value, blank.covers(row.needs)) {
-                (Some(v), _) => v.clone(),
+                (Some(v), _) => match row.note {
+                    Some(note) => format!("{v} {note}"),
+                    None => v.clone(),
+                },
                 (None, true) => return String::new(),
-                (None, false) => "not found".to_string(),
+                (None, false) => row.missing.to_string(),
             };
             match &row.second {
                 Some(second) => format!("{}: {value} ({second_name}{second})\n", row.name),
                 None => format!("{}: {value}\n", row.name),
             }
         };
-        for row in &top {
+        for row in &rows.pitch {
             text.push_str(&line(row, ""));
         }
-        for row in &formants {
+        for row in &rows.formants {
             text.push_str(&line(row, "bandwidth: "));
         }
-        for row in &bottom {
+        for row in rows.spectrum.iter().chain(&rows.syllables) {
             text.push_str(&line(row, ""));
         }
         super::copy_to_clipboard(text.trim_end());
@@ -404,23 +555,26 @@ pub(crate) fn VoicePanel() -> impl IntoView {
     let table = move || {
         let result = state.voice.result().get();
         let blank = result.as_deref().map_or(Blank::None, Blank::of);
-        let (top, formants, bottom) = rows(result.as_ref().map(|r| &r.summary));
+        let rows = rows(result.as_deref());
         // Before the first result the value cells are empty. Afterwards a
-        // missing value says "not found", unless the line above the table
-        // gives the reason for its whole group; then the cell is blank and
-        // the row stays, so nothing moves.
+        // missing value says "not found" or why it is missing, unless the
+        // line above the table gives the reason for its whole group; then the
+        // cell is blank and the row stays, so nothing moves.
         let measured = result.is_some();
-        let cell = move |text: Option<String>,
-                         title: Option<&'static str>,
-                         needs: Needs,
-                         class: &'static str| {
-            match (text, measured && !blank.covers(needs)) {
-                (Some(t), _) => view! { <td class=class title=title>{t}</td> }.into_any(),
-                (None, true) => view! {
-                    <td class=format!("{class} voice-missing")>"not found"</td>
+        let cell = move |row: Row| {
+            let note = row
+                .note
+                .map(|n| view! { <span class="voice-note">" "{n}</span> });
+            match (row.value, measured && !blank.covers(row.needs)) {
+                (Some(value), _) => view! {
+                    <td class="voice-num" title=row.value_title>{value}{note}</td>
                 }
                 .into_any(),
-                (None, false) => view! { <td class=class></td> }.into_any(),
+                (None, true) => view! {
+                    <td class="voice-num voice-missing" title=row.missing_title>{row.missing}</td>
+                }
+                .into_any(),
+                (None, false) => view! { <td class="voice-num"></td> }.into_any(),
             }
         };
         let name = |row: &Row| {
@@ -430,30 +584,31 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             });
             view! { <th scope="row" title=row.name_title>{swatch}{row.name}</th> }
         };
-        // Name and value: the rows above and below the formants.
+        // Name and value: every row but the formants.
         let two = move |row: Row| {
             view! {
                 <tr>
                     {name(&row)}
-                    {cell(row.value, row.value_title, row.needs, "voice-num")}
+                    {cell(row)}
                 </tr>
             }
         };
         // Name, frequency and bandwidth. A bandwidth exists only with its
         // frequency, so a missing one is blank: the row says "not found"
         // once.
-        let three = move |row: Row| {
+        let three = move |mut row: Row| {
+            let second = row.second.take();
             view! {
                 <tr>
                     {name(&row)}
-                    {cell(row.value, row.value_title, row.needs, "voice-num")}
-                    <td class="voice-num voice-second">{row.second}</td>
+                    {cell(row)}
+                    <td class="voice-num voice-second">{second}</td>
                 </tr>
             }
         };
         view! {
             <table class="voice-table">
-                <tbody>{top.into_iter().map(two).collect_view()}</tbody>
+                <tbody>{rows.pitch.into_iter().map(two).collect_view()}</tbody>
             </table>
             <table class="voice-table voice-formants">
                 <colgroup>
@@ -468,10 +623,18 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                         <th scope="col" class="voice-num">"Bandwidth"</th>
                     </tr>
                 </thead>
-                <tbody>{formants.into_iter().map(three).collect_view()}</tbody>
+                <tbody>{rows.formants.into_iter().map(three).collect_view()}</tbody>
             </table>
             <table class="voice-table">
-                <tbody>{bottom.into_iter().map(two).collect_view()}</tbody>
+                <tbody>{rows.spectrum.into_iter().map(two).collect_view()}</tbody>
+            </table>
+            <table class="voice-table voice-syllables">
+                <thead>
+                    <tr class="voice-subhead">
+                        <th scope="colgroup" colspan="2">"Syllables and pauses"</th>
+                    </tr>
+                </thead>
+                <tbody>{rows.syllables.into_iter().map(two).collect_view()}</tbody>
             </table>
         }
     };

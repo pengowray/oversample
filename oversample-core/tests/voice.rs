@@ -830,6 +830,18 @@ fn syllable_train(
     f0: f64,
     groups: usize,
     per_group: usize,
+    shape: (f64, f64, f64, f64),
+) -> Vec<f32> {
+    syllable_train_of(sr, f0, &vowel_formants("a"), groups, per_group, shape)
+}
+
+/// [`syllable_train`] with the vowel's formants given.
+fn syllable_train_of(
+    sr: u32,
+    f0: f64,
+    formants: &[(f64, f64)],
+    groups: usize,
+    per_group: usize,
     (on, gap, depth_db, pause): (f64, f64, f64, f64),
 ) -> Vec<f32> {
     let each = on + gap;
@@ -840,7 +852,7 @@ fn syllable_train(
         sr,
         total,
         |t| f0 * (1.0 + 0.05 * (TAU * 0.7 * t).sin()),
-        &vowel_formants("a"),
+        formants,
         0.0,
     );
     let ramp = 0.04;
@@ -892,6 +904,32 @@ fn voice_syllable_trains_are_counted() {
     }
 }
 
+/// The same syllables at the other "Formants up to" options, with the pitch
+/// and the formants scaled as the option scales the analysis.
+#[test]
+fn voice_syllable_trains_are_counted_at_other_ceilings() {
+    let sr = 96_000;
+    for factor in [0.5, 1.5, 2.0, 4.0] {
+        let params = VoiceParams::default().scaled(factor as f32);
+        for depth in [6.0, 60.0] {
+            let formants: Vec<_> = vowel_formants("a")
+                .iter()
+                .map(|(f, b)| (f * factor, b * factor))
+                .collect();
+            let x = syllable_train_of(
+                sr,
+                120.0 * factor,
+                &formants,
+                3,
+                5,
+                (0.20, 0.10, depth, 0.6),
+            );
+            let s = summarize_voice(&analyze_voice(&x, sr, &params));
+            assert_eq!((s.syllables, s.pauses), (15, 2), "{factor} {depth}");
+        }
+    }
+}
+
 #[test]
 fn voice_steady_vowels_are_one_syllable() {
     for sr in [16_000u32, 48_000] {
@@ -902,6 +940,7 @@ fn voice_steady_vowels_are_one_syllable() {
                 let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
                 assert_eq!(s.syllables, 1, "{sr} {f0} {snr:?}");
                 assert_eq!(s.pauses, 0, "{sr} {f0} {snr:?}");
+                assert!(s.paused_share.unwrap().is_sign_positive());
                 assert_eq!(s.syllables_per_s, None);
             }
         }

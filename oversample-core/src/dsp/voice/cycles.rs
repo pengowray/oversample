@@ -13,6 +13,22 @@
 //! the mean difference between a cycle's length (or amplitude) and the mean
 //! of it and its two neighbours, over the mean. A steady rise or fall in
 //! pitch or loudness cancels out, so intonation adds little.
+//!
+//! Known limits:
+//!
+//! - The vowel rings on from one cycle into the next, which changes both
+//!   values. On 54 synthetic steady vowels (3 vowels, 85 to 330 Hz) 8 in 10
+//!   read 0.5 to 1.0 times the true jitter and 0.5 to 1.4 times the true
+//!   shimmer. Another window centre or width changed this little. Matching
+//!   the pre-emphasized signal helped clean voices, but found no clear cycles
+//!   with noise 20 dB below the voice.
+//! - Noise adds shimmer. With noise 30 dB below recorded speech shimmer read
+//!   0.3 points higher (2.4% without the noise), at 20 dB 1.4 points. Jitter
+//!   read 0.1 points higher at 20 dB. See [`MIN_CLEAR_SHARE`].
+//! - Echo mixes cycles together: in a synthetic room with a 0.4 s echo as
+//!   strong as the voice, jitter read about half of its true value.
+//! - A very rough voice (jitter over about 1.5%) reads too low, because its
+//!   least regular cycles are left out.
 
 use super::signal::{decimated_span, Signal};
 use super::{Setup, VoiceTrack};
@@ -25,9 +41,7 @@ const WINDOW_PERIODS: f64 = 1.5;
 const LAG_LO: f64 = 0.8;
 const LAG_HI: f64 = 1.25;
 /// Neighbouring cycles must match this well (normalized correlation) to be
-/// used. Noise lowers the match, and adds jitter and shimmer that the voice
-/// does not have: 0.05 to 0.1% and 1% with noise 15 dB below the voice, and
-/// most cycles are dropped at 10 dB. A rough voice lowers it too, so a higher
+/// used. Noise lowers the match. A rough voice lowers it too, so a higher
 /// limit drops its cycles: at 0.98 a jitter of 0.8% read 0.4 to 0.55%.
 pub const MIN_CYCLE_MATCH: f64 = 0.90;
 /// Neighbouring cycles whose lengths differ by more than this factor, or
@@ -37,6 +51,11 @@ const MAX_PERIOD_FACTOR: f64 = 1.3;
 const MAX_AMPLITUDE_FACTOR: f64 = 1.6;
 /// Values are given only with at least this many cycles measured.
 pub const MIN_CYCLES: usize = 30;
+/// Values are given only when at least this share of the cycles is measured,
+/// so that noisy sound has no values. Of 47 stretches of recorded speech 44
+/// have values. Of 30 with noise added, 30 have values with the noise 30 dB
+/// below the voice, 25 at 20 dB, 4 at 15 dB and 1 at 10 dB.
+pub const MIN_CLEAR_SHARE: f64 = 0.7;
 /// Longer voiced stretches are measured in pieces of up to this length, in
 /// seconds, so that one [`CycleMeter::step`] is short. The two cycles at each
 /// cut are not measured.
@@ -47,15 +66,16 @@ const TAPS: isize = 8;
 /// Jitter and shimmer of a stretch.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VoiceCycles {
-    /// Cycles followed in the voiced stretches.
+    /// Cycles followed in the voiced stretches that have a neighbour on both
+    /// sides, so that they can be measured if they are clear.
     pub followed: usize,
     /// Cycles that matched both neighbours well enough to be measured.
     pub measured: usize,
     /// Relative average perturbation of the cycles' lengths, as a fraction.
-    /// `None` below [`MIN_CYCLES`] measured cycles.
+    /// `None` with too few measured: [`MIN_CYCLES`], [`MIN_CLEAR_SHARE`].
     pub jitter: Option<f32>,
-    /// Three-point amplitude perturbation quotient, as a fraction. `None`
-    /// below [`MIN_CYCLES`] measured cycles.
+    /// Three-point amplitude perturbation quotient, as a fraction. `None` as
+    /// for `jitter`.
     pub shimmer: Option<f32>,
 }
 
@@ -117,7 +137,8 @@ impl CycleMeter {
 
     /// The result for the pieces measured so far.
     pub fn result(&self) -> VoiceCycles {
-        let mean = |(sum, n): (f64, usize)| (n >= MIN_CYCLES).then(|| (sum / n as f64) as f32);
+        let needed = MIN_CYCLES.max((MIN_CLEAR_SHARE * self.followed as f64).ceil() as usize);
+        let mean = |(sum, n): (f64, usize)| (n >= needed).then(|| (sum / n as f64) as f32);
         VoiceCycles {
             followed: self.followed,
             measured: self.jitter.1,
@@ -127,7 +148,7 @@ impl CycleMeter {
     }
 
     fn add(&mut self, pairs: &[Pair]) {
-        self.followed += pairs.len();
+        self.followed += pairs.len().saturating_sub(2);
         let good = |p: &Pair| p.matched >= MIN_CYCLE_MATCH;
         let near = |a: f64, b: f64, factor: f64| a / b < factor && b / a < factor;
         for w in pairs.windows(3) {
