@@ -148,9 +148,10 @@ test.describe("Info panel device drawing", () => {
     const rust = readFileSync("oversample-core/src/device_drawings.rs", "utf8");
     const caseOnly = new Set([
       ...rust.match(/SIZE_IS_CASE: &\[&str\] = &\[([^\]]*)\]/)![1].match(/[\w-]+/g)!,
-      ...[...rust.matchAll(/id: "([\w-]+)",(?:(?!id: ")[^])*?size_is_case: true/g)].map((m) => m[1]),
+      ...[...rust.matchAll(/model\(\s*"([\w-]+)"(?:(?!model\()[^])*?\.case_size\(/g)].map((m) => m[1]),
     ]);
     expect(caseOnly).toContain("sm3bat");
+    expect(caseOnly).not.toContain("tascam-fr-av2");
     await page.goto("/");
     await page.waitForFunction(() => "oversampleDevices" in window);
     const devices = await page.evaluate(() => {
@@ -162,7 +163,7 @@ test.describe("Info panel device drawing", () => {
           return { id, size: m.size, ratio: m.size.map((v: number, k: number) => (hi[k] - lo[k]) / v) };
         });
     });
-    expect(devices.length).toBeGreaterThan(35);
+    expect(devices.length).toBeGreaterThan(50);
     // Knobs and microphones may stick out a little, or a lot when only the
     // case was measured.
     const wrong = devices.filter(
@@ -172,8 +173,8 @@ test.describe("Info panel device drawing", () => {
   });
 
   test("an unknown device has none", async ({ page }) => {
-    await open(page, "unknown.wav", guanoWav([["Make", "Racal"], ["Model", "Store 4"]]));
-    await expect(page.locator(".right-sidebar")).toContainText("Store 4");
+    await open(page, "unknown.wav", guanoWav([["Make", "Fostex"], ["Model", "FR-2LE"]]));
+    await expect(page.locator(".right-sidebar")).toContainText("FR-2LE");
     await expect(drawing(page)).toHaveCount(0);
   });
 

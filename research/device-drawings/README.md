@@ -29,8 +29,10 @@ shape. It is in `../batchi-extras/device-drawings`.
    and the front faces `+z`.
 3. Add `D["the-id"] = { size, view, build }` to `js/device-models.js`. For a
    device that is not in `oversample-core/src/devices_table.rs`, also add its id
-   and names to `device_drawings.rs`. Tests there fail if either is missing, or
-   if the two sizes differ.
+   and names to `device_drawings.rs`, with the page its size came from. Tests
+   there fail if either is missing, or if the two sizes differ. A name is found
+   anywhere in a text, so try short ones on real texts: "TCM-5000" contains
+   "M500".
 4. Look at it from several sides, beside a photo:
 
    ```sh
@@ -41,10 +43,11 @@ shape. It is in `../batchi-extras/device-drawings`.
    With no `ids`, every device is drawn. In a worktree without `node_modules`,
    set `OVERSAMPLE_MODULES` to the main checkout.
 5. Compare the drawn size with the stated one. `e2e/device_drawing.spec.ts`
-   fails if a drawing is smaller, or much larger. Parts such as microphones, plugs and knobs that the maker's
-   size leaves out make a drawing larger than its stated size. For a microphone
-   or plug, add the device to `SIZE_IS_CASE` in `device_drawings.rs`, and the
-   caption reads "Case 80 × 170 × 35 mm":
+   fails if a drawing is smaller, or much larger. Parts such as microphones,
+   plugs and knobs that the maker's size leaves out make a drawing larger than
+   its stated size. For a microphone or plug, use `case_size` in
+   `device_drawings.rs`, or `SIZE_IS_CASE` there if the device is in
+   `devices_table.rs`. The caption then reads "Case 80 × 170 × 35 mm":
 
    ```sh
    node research/device-drawings/shot.mjs --sizes
@@ -52,19 +55,33 @@ shape. It is in `../batchi-extras/device-drawings`.
 
 ## Where the sizes come from
 
-Sizes and their sources are in `../batchi-extras/mic-analysis/09-device-specs.md`.
+Sizes and their sources are in `../batchi-extras/mic-analysis/09-device-specs.md`
+for devices in `devices_table.rs`, and beside each entry in `device_drawings.rs`
+for the rest.
 Part positions were measured from product photos in December 2026. These are the
 drawings to trust least:
 
 - **Song Meter Mini Bat** (first generation) is based on one photo.
-- **EM3 and Pipistrelle** have no size from the maker. Theirs is estimated from
-  photos.
+- **EM3, Pipistrelle, SMM-U2, SM2 and SM2BAT, Magenta Bat 5, Teensy Active
+  Recorder and Zoom H1 XLR** have no stated size that could be found. Theirs is
+  estimated from photos, and the caption gives none.
+- **Titley Ranger and Song Meter SM4** have their sizes from dealers and a
+  device directory. Those give the SM4 both without its microphones (152 mm
+  wide, used here) and with them (186 mm).
+- **Song Meter Mini and Mini 2** share the drawings of the Mini Bats.
+- **Pettersson u256, and Ultramic 192K to 384K models without BLE in the name,**
+  share the drawings of the u384 and the Ultramic 384K. Their own cases were not
+  compared.
 - **Avisoft UltraSoundGate 116H** shows the 116Hme with a CM16/CMPA microphone,
   the model most Xeno-canto recordings name. The 116H has two knobs on its end.
 - **Song Meter SM3BAT** has its size from a dealer's page. The maker's guide was
   not reachable.
-- **Phone, tablet, shotgun microphone and parabolic microphone** show a kind of device,
-  not a model, and the Info tab's caption says "Typical".
+- **Kinds of device**, such as a phone, laptop, camera, voice recorder or shotgun
+  microphone, show no particular model, and the Info tab's caption says
+  "Typical". The voice recorder is based on the Olympus VN-8600PC, the cassette
+  recorder on the Sony TCM-5000EV and the reel-to-reel on the Racal Store 4.
+  "Raspberry Pi" covers WURB recorders, which often have a Pettersson
+  microphone plugged in.
 
 The Echo Meter Touch 2 and 2 Pro, Mini Bat 2 and Micro 2 were measured in the
 3D models (.stl) that Wildlife Acoustics publishes on its "Downloadable 3D
