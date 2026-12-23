@@ -155,16 +155,23 @@ pub fn BatVoiceDialog() -> impl IntoView {
             _ => Vec::new(),
         })
     };
-    // the note of the chosen call sequence, if it is not based on recordings of the species
-    let note = move || {
+    // what the chosen call sequence is based on: (the line on what is measured, its sources,
+    // and the note of a sequence that no recording of the species backs)
+    let about = move || {
         catalog.with(|c| match c {
             Some(Ok(c)) => recipe.with(|r| {
                 let r = r.as_ref()?;
                 let sp = c.species.iter().find(|s| s.id == r.species)?;
-                sp.notes
-                    .iter()
-                    .find(|(name, _)| *name == r.phrase)
-                    .map(|(_, n)| n.clone())
+                let of = |list: &[(String, String)]| {
+                    list.iter()
+                        .find(|(name, _)| *name == r.phrase)
+                        .map(|(_, text)| text.clone())
+                };
+                Some((
+                    of(&sp.basis).unwrap_or_default(),
+                    of(&sp.sources).unwrap_or_default(),
+                    of(&sp.notes),
+                ))
             }),
             _ => None,
         })
@@ -261,9 +268,7 @@ pub fn BatVoiceDialog() -> impl IntoView {
     view! {
         <Modal title="Synthetic recording" on_close=move || close() class="modal-prompt bat-voice-dialog">
             <div class="modal-body">
-                <p class="bat-voice-intro">
-                    "Only the search calls' peak frequency and bandwidth come from published measurements of the chosen species. Everything else is estimated, including approach calls, feeding buzzes, social calls, harmonics and call shapes."
-                </p>
+
                 {move || match catalog.with(|c| c.as_ref().map(|c| c.as_ref().map(|_| ()).map_err(|e| e.clone()))) {
                     None => view! { <p class="bat-voice-status">"Loading the species…"</p> }.into_any(),
                     Some(Err(e)) => view! {
@@ -298,9 +303,12 @@ pub fn BatVoiceDialog() -> impl IntoView {
                                     }).collect_view()}
                                 </select>
                             </div>
-                            {move || note().map(|n| view! { <p class="bat-voice-note">{n}</p> })}
+                            {move || about().map(|(line, sources, note)| view! {
+                                <p class="bat-voice-basis" title=sources>{line}</p>
+                                {note.map(|n| view! { <p class="bat-voice-note">{n}</p> })}
+                            })}
                             <div class="setting-row">
-                                <label class="setting-label" for="bat-voice-flight">"Flight"</label>
+                                <label class="setting-label" for="bat-voice-flight">"Movement"</label>
                                 <select id="bat-voice-flight" class="setting-select"
                                     prop:value=flight
                                     on:change=move |ev| { let f = event_target_value(&ev); edit(Box::new(move |r| r.flight = f)) }

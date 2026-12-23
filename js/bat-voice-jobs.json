@@ -1,0 +1,69 @@
+{
+  "about": "Written by tools/bundle_oversample.mjs in bat-voice-synth from embed/jobs.js: the jobs that bat-voice-worker.js takes and the fields of each message. Do not edit.",
+  "jobs": {
+    "species": {
+      "send": [],
+      "answerKind": "species",
+      "answer": [
+        "list",
+        "flights",
+        "echoes",
+        "nearM",
+        "farM"
+      ]
+    },
+    "plan": {
+      "send": [
+        "speciesId",
+        "phrase",
+        "flight",
+        "distanceM",
+        "echo"
+      ],
+      "answerKind": "plan",
+      "answer": [
+        "seconds",
+        "calls",
+        "nearM",
+        "farM"
+      ]
+    },
+    "make": {
+      "send": [
+        "speciesId",
+        "phrase",
+        "flight",
+        "distanceM",
+        "echo",
+        "fs"
+      ],
+      "answerKind": "made",
+      "answer": [
+        "wav",
+        "fileName",
+        "seconds",
+        "calls"
+      ]
+    }
+  },
+  "speciesFields": [
+    "id",
+    "name",
+    "latin",
+    "phrases",
+    "notes",
+    "basis",
+    "sources"
+  ],
+  "choiceFields": [
+    "id",
+    "name"
+  ],
+  "progressFields": [
+    "done",
+    "total"
+  ],
+  "errorFields": [
+    "message"
+  ]
+}
