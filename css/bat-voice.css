@@ -89,3 +89,34 @@
         min-height: 2lh;
     }
 }
+/* the distance field looks like the selects beside it */
+.bat-voice-dialog .typed-number .factor-input {
+    background: #222;
+    border: 1px solid #444;
+    color: #ccc;
+    font-size: 13px;
+}
+/* "Make recording" and "Making…" in one grid cell: the button keeps its width */
+.bat-voice-make {
+    display: inline-grid;
+    justify-items: center;
+}
+.bat-voice-make > span {
+    grid-area: 1 / 1;
+}
+.bat-voice-make > .bat-voice-unseen {
+    visibility: hidden;
+}
+/* Phones: the selects are as tall as the distance field, and the label column is narrower so
+   more of the species name fits ("Closest distance" takes two lines). */
+@media (pointer: coarse), (max-width: 640px) {
+    .bat-voice-dialog .setting-select {
+        min-height: 40px;
+    }
+}
+@media (max-width: 520px) {
+    .bat-voice-dialog .setting-label {
+        min-width: 0;
+        flex: 0 0 76px;
+    }
+}

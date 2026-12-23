@@ -24,9 +24,8 @@ enum Status {
     Failed(String),
 }
 
-/// A number with at most two decimals, and none from 10 up: "0.5", "6.75", "12".
-fn short(x: f64) -> String {
-    let places = if x < 10.0 { 2 } else { 0 };
+/// `x` with `places` decimals, less any zeros at the end: "0.5", "3".
+fn trimmed(x: f64, places: usize) -> String {
     let text = format!("{x:.places$}");
     if text.contains('.') {
         text.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -35,12 +34,30 @@ fn short(x: f64) -> String {
     }
 }
 
-/// "2.5 s recording · 59 calls · 3 to 6.75 m from the microphone"
-fn plan_text(p: &Plan) -> String {
-    let distance = if p.far_m - p.near_m < 0.005 {
-        format!("{}\u{a0}m", short(p.near_m))
+/// A typed distance as the field shows it: at most two decimals, "0.75", "12.5".
+fn typed(x: f64) -> String {
+    trimmed(x, 2)
+}
+
+/// A length or a distance in the status line: two decimals under 1, one under 10, none
+/// from 10 up: "0.41", "6.8", "12".
+fn rounded(x: f64) -> String {
+    let places = if x < 1.0 {
+        2
+    } else if x < 10.0 {
+        1
     } else {
-        format!("{} to {}\u{a0}m", short(p.near_m), short(p.far_m))
+        0
+    };
+    trimmed(x, places)
+}
+
+/// "2.5 s recording · 59 calls · 3 to 6.8 m from the microphone"
+fn plan_text(p: &Plan) -> String {
+    let distance = if rounded(p.near_m) == rounded(p.far_m) {
+        format!("{}\u{a0}m", rounded(p.near_m))
+    } else {
+        format!("{} to {}\u{a0}m", rounded(p.near_m), rounded(p.far_m))
     };
     let calls = if p.calls == 1 {
         "1 call".to_string()
@@ -49,7 +66,7 @@ fn plan_text(p: &Plan) -> String {
     };
     format!(
         "{}\u{a0}s recording · {calls} · {distance} from the microphone",
-        short(p.seconds)
+        rounded(p.seconds)
     )
 }
 
@@ -305,7 +322,7 @@ pub fn BatVoiceDialog() -> impl IntoView {
                                             } else {
                                                 "From the bat to the microphone when the bat is straight above it"
                                             })
-                                            text=Signal::derive(move || recipe.with(|r| r.as_ref().map(|r| short(r.distance_m)).unwrap_or_default()))
+                                            text=Signal::derive(move || recipe.with(|r| r.as_ref().map(|r| typed(r.distance_m)).unwrap_or_default()))
                                             set=on_distance
                                         />
                                     }.into_any()
@@ -344,12 +361,14 @@ pub fn BatVoiceDialog() -> impl IntoView {
             </div>
             <div class="modal-actions">
                 <button class="setting-btn" on:click=move |_| close()>"Cancel"</button>
+                // both labels take the same place, so the button keeps the width of the longer one
                 <button
-                    class="setting-btn modal-primary"
+                    class="setting-btn modal-primary bat-voice-make"
                     disabled=move || making() || recipe.with(|r| r.is_none())
                     on:click=on_make
                 >
-                    {move || if making() { "Making…" } else { "Make recording" }}
+                    <span class:bat-voice-unseen=making>"Make recording"</span>
+                    <span class:bat-voice-unseen=move || !making()>"Making…"</span>
                 </button>
             </div>
         </Modal>
@@ -362,10 +381,12 @@ mod tests {
 
     #[test]
     fn numbers_and_plans_read_short() {
-        assert_eq!(short(0.5), "0.5");
-        assert_eq!(short(1.0), "1");
-        assert_eq!(short(6.75), "6.75");
-        assert_eq!(short(12.34), "12");
+        assert_eq!(rounded(0.413), "0.41");
+        assert_eq!(rounded(1.0), "1");
+        assert_eq!(rounded(6.77), "6.8");
+        assert_eq!(rounded(12.34), "12");
+        assert_eq!(typed(12.5), "12.5");
+        assert_eq!(typed(0.75), "0.75");
         let p = Plan {
             seconds: 2.46,
             calls: 59,
@@ -374,7 +395,7 @@ mod tests {
         };
         assert_eq!(
             plan_text(&p),
-            "2.46\u{a0}s recording · 59 calls · 3 to 6.75\u{a0}m from the microphone"
+            "2.5\u{a0}s recording · 59 calls · 3 to 6.8\u{a0}m from the microphone"
         );
         let still = Plan {
             seconds: 0.413,
