@@ -61,7 +61,8 @@ impl VoiceRhythm {
 
     /// Time in pauses.
     pub fn paused_s(&self) -> f64 {
-        self.pauses_s.iter().map(|(a, b)| b - a).sum()
+        // `sum` of no pauses would be -0.0.
+        self.pauses_s.iter().fold(0.0, |s, (a, b)| s + (b - a))
     }
 
     /// Syllables per second of the span, pauses included.
