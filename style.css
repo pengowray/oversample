@@ -15593,10 +15593,14 @@ svg.pip-pulse-mark-3d {
 .main[data-scene-changed~="noise"] .noise-switch,
 .main[data-scene-changed~="channels"] .ch-btn {
     outline: 2px solid #b9a2ff;
-    outline-offset: 0;
+    outline-offset: var(--scene-outline-offset, 0px);
 }
 
 /* Phones, both ways up. */
+/* The bars scroll there and cut off what is outside a button. */
+.app.mobile .main[data-scene-changed] {
+    --scene-outline-offset: -2px;
+}
 .app.mobile .overview-toolbar {
     height: 32px;
 }
