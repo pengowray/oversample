@@ -15121,6 +15121,11 @@ svg.pip-pulse-mark-3d {
     position: absolute;
     inset: 0;
 }
+.pip-drawing-host {
+    position: absolute;
+    inset: 0;
+}
+.pip-drawing .pip-empty,
 .pip-map .pip-empty {
     flex-direction: column;
     gap: 8px;

@@ -1,0 +1,645 @@
+// The Line drawing box (src/components/pip/drawing.rs): three moving line
+// drawings of what BirdNET+ V3.0 hears. Made in research/latent-decode, where
+// the README has what the regions are and why each has its shape.
+//
+// The box calls, each with its element:
+//   oversampleLineDrawing.start(el, key, rate)      another sound: forget the last one
+//   oversampleLineDrawing.sound(el, piece, samples) 0.1 s of sound, the piece'th from the start
+//   oversampleLineDrawing.readings(el, first, w)    32 values for each 1/3 s from `first` on
+//                                                   (Table::details in oversample-ipc/src/
+//                                                   moments.rs): NaN not read yet, all 0
+//                                                   digital silence
+//   oversampleLineDrawing.frame(el, t, style)       draw the moment t, in seconds
+//   oversampleLineDrawing.dispose(el)
+// Every drawing is a function of t, so a moment looks the same however the
+// play position came to it.
+//
+// The region says which kind of line is drawn. Its details are never random:
+//   the sound itself     clicks, loudness, pitch, partials, bands, throb (`detail`)
+//   the two traits       how the moment differs from others of its region: the
+//                        lean and spacing of the lines, and their hue
+//   the movement         how far the reading has moved: older lines lie that far
+//                        to the side, and the strands come apart while it moves
+// One trip around in Rings and Scope is 1/3 s, so a click has its spike at its
+// own time. Along a line of Traces it is frequency.
+(function () {
+  const TAU = Math.PI * 2;
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = (t) => t * t * (3 - 2 * t);
+  const frac = (x) => x - Math.floor(x);
+  const sin = (u, n, ph = 0) => Math.sin(TAU * (n * u + ph));
+
+  // A wave with `n` humps along the line, any number of them, joined at the ends.
+  const lobes = (u, n, ph) => (u < 0.1 ? lerp(sin(1 + u, n, ph), sin(u, n, ph), smooth(u / 0.1)) : sin(u, n, ph));
+  // Distance along the line from `at` to u, -0.5 to 0.5: past it is positive.
+  const from = (u, at) => frac(u - at + 0.5) - 0.5;
+
+  // width: line width; strands: lines drawn side by side; dots: 0 solid, 1 dotted;
+  // wave: how much of the sound's own waveform shows; copies: copies around the middle in Scope.
+  // f: the height at u along strand s. D is `detail`, and z the region's two traits, -1 to 1.
+  const N = 10, VALUES = N + 2 * N + 2;
+  const REGIONS = [
+    { id: "insects", colour: "#b4e33d", width: 1.3, strands: 2, dots: 0, wave: 0.35, copies: 5,
+      // Teeth, more of them the higher the pitch, as tall as the sound is loud
+      // at that time: chirps are bunches of teeth. Trait 1 (dark to bright)
+      // leans them, trait 2 sets the second strand's place between them.
+      f: (u, s, D, z) => {
+        const x = frac(D.teeth * u + s * (0.5 + 0.3 * z[1])), top = 0.5 + 0.42 * z[0];
+        return (0.1 + 0.95 * D.env(u)) * (2 * (x < top ? x / top : (1 - x) / (1 - top)) - 1);
+      } },
+    { id: "music", colour: "#ad8bff", width: 1.5, strands: 5, dots: 0, wave: 0.5, copies: 3,
+      // A strand for each of the strongest partials: twice the frequency has
+      // twice the humps, and a stronger partial has higher ones.
+      f: (u, s, D, z) => {
+        const p = D.partials[s];
+        return p ? 0.75 * p.level * lobes(u, p.humps, s * (0.2 + 0.1 * z[1]) + 0.15 * z[0]) : 0;
+      } },
+    { id: "rain", colour: "#63b4dc", width: 1.7, strands: 6, dots: 1, wave: 0.15, copies: 2,
+      // Rows of dots, a row for each frequency band, moved by the band's
+      // loudness and by single drops. Trait 1 (loud and splashing to faint
+      // and wide) sets the space between the rows.
+      f: (u, s, D, z) => (s - 2.5) * (0.15 + 0.06 * z[0]) + 1.1 * D.band(s / 5, u) + 0.5 * D.grain(u) },
+    { id: "rumble", colour: "#4d79ff", width: 5.5, strands: 1, dots: 0, wave: 0.12, copies: 1,
+      // One thick bend: 2 humps for 100 to 200 Hz, 3 for the octave above, 4
+      // and 5 for the next ones, each as high as its octave is loud. The
+      // traits turn them against each other.
+      f: (u, s, D, z) => {
+        let y = 0;
+        for (let i = 0; i < 4; i++) y += D.lows[i] * sin(u, i + 2, (i % 2 ? -0.2 : 0.2) * z[0] + 0.12 * i * z[1]);
+        return (0.45 + 0.65 * D.loud) * y;
+      } },
+    { id: "clicks", colour: "#ffd23a", width: 1.6, strands: 1, dots: 0, wave: 0.25, copies: 2,
+      // A spike for each click: louder and more sudden is taller, lower is
+      // blunter, and the line falls behind it as slowly as the click fades. A
+      // click of many frequencies also points inwards. Between them the line
+      // is as rough as the sound.
+      f: (u, s, D, z) => {
+        let y = -0.12 - 0.06 * z[0] + 0.5 * D.grain(u);
+        for (const c of D.clicks) {
+          const d = from(u, c.at), w = lerp(0.026, 0.008, c.pitch);
+          y += c.size * (1.5 * Math.max(0, 1 - Math.abs(d) / w) - 0.8 * c.wide * Math.max(0, 1 - Math.abs(d + 2 * w) / w));
+          if (d > 0 && d < 0.5) y += 0.5 * c.size * Math.exp((-3 * d) / (w + c.fade)) * smooth(clamp((0.5 - d) / 0.1));
+        }
+        return y;
+      } },
+    { id: "motors", colour: "#ff6a45", width: 2.4, strands: 3, dots: 0, wave: 0.3, copies: 4,
+      // A cog with a tooth for each throb, as deep as the throb. A steady
+      // whine has shallow teeth, more of them the higher it is. The cog turns
+      // as the reading moves.
+      f: (u, s, D, z) => (0.16 + 0.42 * D.throb.depth) * clamp((2 + 2.5 * D.throb.depth) * sin(u, D.throb.humps, 0.4 * D.spot[0] + s * 0.05), -1, 1) - s * (0.15 + 0.05 * z[0]) },
+    { id: "dawn", colour: "#3fd3a4", width: 1.6, strands: 4, dots: 0, wave: 0.4, copies: 2,
+      // Ribbons, each following one band of the birds' range, so birds at
+      // different pitches move different ribbons. In this region the traits
+      // change within a recording, so they make the ribbons drift.
+      f: (u, s, D, z) => 2.2 * D.band(0.4 + s * 0.18, u) + (0.26 + 0.1 * z[1]) * sin(u, 3 + s, 0.25 * z[0] * (s % 2 ? 1 : -1) + s * 0.3) },
+    { id: "calls", colour: "#fff4dc", width: 3, strands: 1, dots: 0, wave: 0.7, copies: 1,
+      // The call's own pitch curve: higher is further out, and where there is
+      // no call the line is at rest. Trait 2 (clean to noisy) roughens it.
+      f: (u, s, D, z) => 1.5 * D.tone(u) - 0.1 + (0.25 + 0.2 * z[1]) * D.grain(u) },
+    { id: "crowd", colour: "#ff86bd", width: 1.2, strands: 7, dots: 0, wave: 0.35, copies: 3,
+      // A tangle: each line follows one band of the voices, every second one
+      // the other way round so that they cross. Trait 2 (separate voices to a
+      // steady murmur) draws them together.
+      f: (u, s, D, z) => (2.6 - 0.7 * z[1]) * (s % 2 ? 1 : -1) * D.band(0.15 + s * 0.11, u) + (s - 3) * (0.07 - 0.03 * z[1]) },
+    { id: "quiet", colour: "#8b909e", width: 1, strands: 1, dots: 0, wave: 0.12, copies: 1,
+      // A thin line with a small bump where something is heard.
+      f: (u, s, D) => 0.35 * D.tone(u) + 0.12 * D.grain(u) },
+  ];
+
+  // Colour mixing in OKLab, so mixes stay as bright as their parts.
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const gam = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+  const toLab = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255));
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+  };
+  const toRgb = ([L, a, b]) => {
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s]
+      .map((c) => Math.round(255 * clamp(gam(clamp(c)))));
+  };
+  const mix = (labs, w) => toRgb([0, 1, 2].map((i) => labs.reduce((v, l, k) => v + l[i] * w[k], 0)));
+  for (const r of REGIONS) r.lab = toLab(r.colour);
+
+  // A region's colour, turned up to 11 degrees by its first trait: motors stay
+  // apart from people talking.
+  const turned = ([L, a, b], z) => { const q = 0.2 * z, c = Math.cos(q), d = Math.sin(q); return [L, a * c - b * d, a * d + b * c]; };
+
+  // The style of the line for the 32 values of a moment.
+  function fromReading(v) {
+    const w = v.slice(0, N);
+    let c = w.map((x) => x ** 1.6);
+    const sum = c.reduce((a, b) => a + b, 0) || 1;
+    c = c.map((x) => x / sum);
+    const traits = REGIONS.map((_, i) => [0, 1].map((k) => clamp(v[N + 2 * i + k] / 2, -1, 1)));
+    const avg = (k) => REGIONS.reduce((x, r, i) => x + r[k] * c[i], 0);
+    const on = REGIONS.map((r, i) => [r.f, w[i], traits[i]]).filter((x) => x[1] > 0.03);
+    const strands = Math.max(1, Math.round(avg("strands"))), middle = (strands - 1) / 2;
+    return { rgb: mix(REGIONS.map((r, i) => turned(r.lab, traits[i][0])), c), width: avg("width"), strands, dots: avg("dots"), wave: avg("wave"), copies: Math.max(1, Math.round(avg("copies"))),
+      // The strands come apart while the reading moves.
+      f: (u, s, D) => { let y = 0.16 * D.stir * (s - middle); for (const [f, x, z] of on) y += x * f(u, s, D, z); return y; } };
+  }
+
+  // ---- the sound --------------------------------------------------------
+  // The last KEEP_S seconds, by time from the sound's start. For every 10 ms
+  // the loudness, the loudest frequency, and a spectrum of BINS values from
+  // LOW to HIGH Hz (BirdNET hears up to 15 kHz), spaced by octaves.
+  const FFT = 1024, STEP = 0.01, BINS = 160, LOW = 100, HIGH = 15000, KEEP_S = 16, PIECE_S = 0.1;
+  const FRAMES = KEEP_S / STEP, PIECES = KEEP_S / PIECE_S;
+  // Loudness every 2 ms, for single clicks: of the change from sample to
+  // sample, so that a hum does not hide them.
+  const FINE = 0.002, FINES = KEEP_S / FINE, FINE_IN_PIECE = PIECE_S / FINE;
+  const cos = new Float32Array(FFT / 2), sine = new Float32Array(FFT / 2), hann = new Float32Array(FFT);
+  for (let i = 0; i < FFT / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / FFT); sine[i] = -Math.sin((2 * Math.PI * i) / FFT); }
+  for (let i = 0; i < FFT; i++) hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT);
+  const rev = Uint16Array.from({ length: FFT }, (_, i) => { let r = 0; for (let b = 1; b < FFT; b <<= 1) { r = (r << 1) | (i & 1); i >>= 1; } return r; });
+  const re = new Float32Array(FFT), im = new Float32Array(FFT);
+  function power(S, at, out) {
+    for (let i = 0; i < FFT; i++) { re[rev[i]] = S.at(at + i) * hann[i]; im[i] = 0; }
+    for (let n = 2; n <= FFT; n <<= 1) {
+      const h = n >> 1, st = FFT / n;
+      for (let i = 0; i < FFT; i += n) for (let j = 0, k = 0; j < h; j++, k += st) {
+        const a = i + j, b = a + h, xr = re[b] * cos[k] - im[b] * sine[k], xi = re[b] * sine[k] + im[b] * cos[k];
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+      }
+    }
+    for (let i = 0; i < FFT / 2; i++) out[i] = re[i] * re[i] + im[i] * im[i];
+  }
+
+  const pct = (a, p) => a.sort()[Math.floor(p * (a.length - 1))];
+  const pos = (f) => clamp(Math.log(f / LOW) / Math.log(HIGH / LOW));
+
+  class Sound {
+    constructor(rate) {
+      this.rate = rate;
+      this.x = new Float32Array(Math.round(KEEP_S * rate));
+      this.have = new Int32Array(PIECES).fill(-1);
+      this.done = new Int32Array(FRAMES).fill(-1);
+      this.db = new Float32Array(FRAMES);
+      this.pitch = new Float32Array(FRAMES);
+      this.peak = new Float32Array(FRAMES); // the loudest frequency, not smoothed
+      this.wide = new Float32Array(FRAMES); // share of the spectrum within 15 dB of it
+      this.fine = new Float32Array(FINES).fill(-120);
+      this.spec = new Float32Array(FRAMES * BINS);
+      this.edge = Array.from({ length: BINS + 1 }, (_, i) => (LOW * (HIGH / LOW) ** (i / BINS) * FFT) / rate);
+      this.P = new Float32Array(FFT / 2);
+      this.scale = null;
+      this.scaledAt = 0;
+    }
+    at(i) { return i < 0 ? 0 : this.x[i % this.x.length]; }
+    add(piece, samples) {
+      const n = this.x.length;
+      let to = Math.round(piece * PIECE_S * this.rate) % n;
+      for (let i = 0; i < samples.length; i++) { this.x[to] = samples[i]; if (++to === n) to = 0; }
+      this.have[piece % PIECES] = piece;
+      for (let k = 0; k < FINE_IN_PIECE; k++) {
+        const a = Math.round((k * samples.length) / FINE_IN_PIECE), z = Math.round(((k + 1) * samples.length) / FINE_IN_PIECE);
+        let sum = 1e-12;
+        for (let i = Math.max(1, a); i < z; i++) sum += (samples[i] - 0.95 * samples[i - 1]) ** 2 / (z - a);
+        this.fine[(piece * FINE_IN_PIECE + k) % FINES] = 10 * Math.log10(sum);
+      }
+    }
+    has(s0, s1) {
+      for (let p = Math.max(0, Math.floor(s0 / PIECE_S)); p * PIECE_S < s1; p++) if (this.have[p % PIECES] !== p) return false;
+      return true;
+    }
+    // Measures the frames up to `t` that the drawings use, at most 150 a
+    // call: a seek needs 340, about 15 ms of work.
+    measure(t) {
+      let left = 150;
+      const half = FFT / 2 / this.rate, last = Math.floor(t / STEP) + 1;
+      for (let k = Math.max(0, last - 340); k <= last && left; k++) {
+        const j = k % FRAMES;
+        if (this.done[j] === k) continue;
+        const mid = (k + 0.5) * STEP;
+        if (!this.has(mid - half, mid + half)) continue;
+        left--;
+        const P = this.P; power(this, Math.round(mid * this.rate) - FFT / 2, P);
+        let sum = 1e-12, top = 0, ti = 3;
+        const high = Math.min(FFT / 2, Math.ceil(this.edge[BINS]));
+        for (let i = 3; i < high; i++) { sum += P[i]; if (P[i] > top) { top = P[i]; ti = i; } }
+        this.db[j] = 10 * Math.log10(sum);
+        for (let b = 0; b < BINS; b++) {
+          const a = Math.min(FFT / 2 - 1, Math.floor(this.edge[b])), z = Math.min(FFT / 2, Math.max(a + 1, Math.ceil(this.edge[b + 1])));
+          let v = 0; for (let i = a; i < z; i++) v = Math.max(v, P[i]);
+          this.spec[j * BINS + b] = 10 * Math.log10(v + 1e-9);
+        }
+        let near = 0; const line = 10 * Math.log10(top + 1e-9) - 15;
+        for (let b = 0; b < BINS; b++) if (this.spec[j * BINS + b] > line) near++;
+        this.wide[j] = near / BINS; this.peak[j] = pos((ti * this.rate) / FFT);
+        this.done[j] = k;
+        if (!this.scale) this.rescale(k);
+        // Pitch follows the loud parts and holds still in the quiet ones.
+        const before = (k - 1) % FRAMES, q = this.peak[j];
+        this.pitch[j] = k && this.done[before] === k - 1 ? lerp(this.pitch[before], q, 0.45 * this.loud(j) ** 1.5) : q;
+      }
+      const clock = performance.now();
+      if (left < 150 && clock - this.scaledAt > 250) { this.scaledAt = clock; this.rescale(last); }
+      return left > 0;
+    }
+    // Loudness and spectrum are shown against the 10 s before: a quiet
+    // recording moves as much as a loud one.
+    rescale(k) {
+      const db = [], sp = [];
+      for (let i = Math.max(0, k - 1000); i <= k; i++) {
+        const j = i % FRAMES;
+        if (this.done[j] !== i) continue;
+        db.push(this.db[j]);
+        if (i % 4 === 0 || !sp.length) for (let b = i % 7; b < BINS; b += 7) sp.push(this.spec[j * BINS + b]);
+      }
+      if (!db.length || !sp.length) return;
+      const D = Float32Array.from(db), S = Float32Array.from(sp);
+      // -45 dB here is the noise of a 16-bit file: anything under it stays small.
+      const top = Math.max(-45, pct(D, 0.985)), st = Math.max(-60, pct(S, 0.997));
+      const fine = [];
+      for (let i = Math.max(0, Math.floor(((k - 1000) * STEP) / FINE)); i < (k * STEP) / FINE; i += 5) if (this.has(i * FINE, i * FINE + FINE / 2)) fine.push(this.fine[i % FINES]);
+      const E = Float32Array.from(fine.length ? fine : [-120]), et = Math.max(-90, pct(E, 0.99));
+      this.scale = { top, low: Math.min(top - 14, pct(D, 0.1)), st, sl: Math.max(st - 65, pct(S, 0.3)), et, el: Math.min(et - 14, pct(E, 0.1)) };
+    }
+    loud(j) { const c = this.scale; return clamp((this.db[j] - c.low) / (c.top - c.low)); }
+    fineLoud(i) { const c = this.scale; return clamp((this.fine[((i % FINES) + FINES) % FINES] - c.el) / (c.et - c.el)); }
+    level(k, b) { const c = this.scale; return clamp((this.spec[(k % FRAMES) * BINS + b] - c.sl) / (c.st - c.sl)); }
+    measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return !!this.scale && this.done[k % FRAMES] === k; }
+  }
+
+  // Loudness and pitch at t, 0 to 1.
+  function now(s, t) {
+    const k = Math.max(0, t / STEP - 0.5), i = Math.floor(k), a = i % FRAMES, b = (i + 1) % FRAMES, f = s.done[b] === i + 1 ? k - i : 0;
+    if (s.done[a] !== i) return { loud: 0, pitch: 0.5 };
+    return { loud: lerp(s.loud(a), s.loud(b), f), pitch: lerp(s.pitch[a], s.pitch[b], f) };
+  }
+  // About 4 to 45 waves of the sound at t, as a function of the place along the
+  // line that joins up at the ends. Starts where the wave rises through zero, so a
+  // steady tone stands still, as on an oscilloscope.
+  function wave(s, t, u0 = 0.08) {
+    const hz = LOW * (HIGH / LOW) ** now(s, t).pitch, len = Math.max(48, Math.min(6000, ((4 * Math.sqrt(hz / 100)) / hz) * s.rate));
+    let i0 = Math.round(t * s.rate);
+    for (let i = 0; i < s.rate / Math.max(hz, 80); i++) if (s.at(i0 + i) <= 0 && s.at(i0 + i + 1) > 0) { i0 += i; break; }
+    let top = 1e-4; for (let i = 0; i < len; i += 2) top = Math.max(top, Math.abs(s.at(i0 + i)));
+    const get = (v) => { const k = i0 + v * len, i = Math.floor(k); return lerp(s.at(i), s.at(i + 1), k - i) / top; };
+    return (u) => (u < u0 ? lerp(get(1 + u), get(u), u / u0) : get(u));
+  }
+  // x against x a quarter wave later, for about 5 waves: a pure tone is a circle, a
+  // call that slides in pitch is a spiral, noise is a loose knot. Only the sound around
+  // the loudest frequency is used, or the figure fills in.
+  function orbit(s, t, points) {
+    const per = s.rate / (LOW * (HIGH / LOW) ** now(s, t).pitch), len = Math.min(5.2 * per, 0.03 * s.rate);
+    const n = Math.ceil(len + per / 4) + 4, i0 = Math.round(t * s.rate - len / 2) - 1, near = Math.max(0, Math.round(per / 10)), far = Math.max(2, Math.round(per * 1.5)), y = new Float32Array(n);
+    const mean = (i, h) => { let v = 0; const st = Math.max(1, Math.floor(h / 12)); let c = 0; for (let k = -h; k <= h; k += st) { v += s.at(i + k); c++; } return v / c; };
+    for (let i = 0; i < n; i++) y[i] = mean(i0 + i, near) - mean(i0 + i, far);
+    // Curved steps between samples, since a high sound has only a few samples a wave.
+    const get = (k) => { const i = Math.floor(k), f = k - i, p = y[Math.max(0, i - 1)], a = y[i], b = y[Math.min(n - 1, i + 1)], q = y[Math.min(n - 1, i + 2)]; return a + 0.5 * f * (b - p + f * (2 * p - 5 * a + 4 * b - q + f * (3 * (a - b) + q - p))); };
+    const out = new Float32Array(points * 2); let top = 1e-6;
+    for (let i = 0; i < points; i++) { const k = (i / points) * len; out[2 * i] = get(k); out[2 * i + 1] = get(k + per / 4); top = Math.max(top, Math.hypot(out[2 * i], out[2 * i + 1])); }
+    for (let i = 0; i < out.length; i++) out[i] /= top;
+    return out;
+  }
+
+
+  // ---- what the sound does ----------------------------------------------
+  // What the shapes use of the sound in the 1/3 s before t (`along` "time") or
+  // the 1/9 s before it (`along` "frequency"). `u` is the place along the line:
+  //   env(u)      loudness there, 0 to 1
+  //   grain(u)    how far the loudness there is over or under its surroundings
+  //   band(q, u)  the same for the band around q (0 to 1, by octaves), against its mean
+  //   tone(u)     pitch curve: 0 with no sound, up to 1 for a loud high one
+  //   clicks      { at, pitch, size, fade, wide } of each sudden rise in loudness
+  //   partials    { level, humps } of the 5 strongest partials, lowest first
+  //   lows        share of each of the 4 octaves from 100 Hz
+  //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
+  //   teeth       12 to 60, by pitch
+  const SLOTS = 160, BANDS = 12;
+  function detail(S, t, along) {
+    const time = along === "time", span = time ? 1 / 3 : 1 / 9, a = now(S, t);
+    const last = Math.max(0, Math.floor(t / STEP)), frames = Math.round(span / STEP);
+    const ok = (k) => k >= 0 && S.done[k % FRAMES] === k;
+    const D = { loud: a.loud, pitch: a.pitch, spot: [0, 0] };
+
+    // The mean spectrum, and from it the partials and the low octaves.
+    const mean = new Float32Array(BINS); let n = 0;
+    for (let k = last - frames + 1; k <= last; k++) if (ok(k)) { n++; for (let b = 0; b < BINS; b++) mean[b] += S.level(k, b); }
+    for (let b = 0; b < BINS; b++) mean[b] /= n || 1;
+    const tops = [];
+    for (let b = 2; b < BINS - 2; b++) if (mean[b] > 0.3 && mean[b] >= mean[b - 1] && mean[b] > mean[b + 1] && mean[b] > Math.max(Math.min(mean[b - 2], mean[b + 2]), 0) + 0.02) tops.push([mean[b], b]);
+    tops.sort((p, q) => q[0] - p[0]); tops.length = Math.min(5, tops.length); tops.sort((p, q) => p[1] - q[1]);
+    const octave = BINS / Math.log2(HIGH / LOW);
+    D.partials = tops.map(([level, b]) => ({ level: clamp((level - 0.2) / 0.7), humps: Math.min(18, 2 * 2 ** ((b - tops[0][1]) / octave)) }));
+    const low = [0, 1, 2, 3].map((o) => { let v = 0; for (let b = Math.floor(o * octave); b < (o + 1) * octave; b++) v += mean[b] ** 2; return v + 1e-6; }), all = low.reduce((p, q) => p + q);
+    D.lows = low.map((v) => v / all);
+
+    // Pitch over the last second, weighted by loudness: too slow for the
+    // number of teeth to flicker.
+    let sum = 0, weight = 1e-6;
+    for (let k = last - 99; k <= last; k += 2) if (ok(k)) { const w = S.loud(k % FRAMES) ** 2; sum += w * S.pitch[k % FRAMES]; weight += w; }
+    D.teeth = 2 * Math.round(lerp(6, 30, sum / weight));
+
+    // Slot i of the line is at u = i / SLOTS. In time, that is the newest
+    // moment whose place in its third of a second is u; the oldest tenth
+    // fades into the newest, so the line has no step where they meet.
+    const back = (u) => frac(3 * t - u) / 3;
+    const around = (get, size) => {
+      const v = new Float32Array(size);
+      for (let i = 0; i < size; i++) {
+        const b = back(i / size), f = smooth(clamp((b * 3 - 0.9) / 0.1));
+        v[i] = f ? lerp(get(t - b), get(t), f) : get(t - b);
+      }
+      return v;
+    };
+    const look = (v) => (u) => { const x = frac(u) * v.length, i = Math.floor(x); return lerp(v[i % v.length], v[(i + 1) % v.length], x - i); };
+    const frame = (s) => Math.max(0, Math.floor(s / STEP));
+    let env;
+    if (time) env = around((s) => S.fineLoud(Math.floor(s / FINE)), SLOTS);
+    else env = Float32Array.from({ length: SLOTS }, (_, i) => mean[Math.min(BINS - 1, Math.round((i / SLOTS) * BINS))]);
+    D.env = look(env);
+    const grain = env.map((v, i) => { let m = 0; for (let k = -6; k <= 6; k++) m += env[(i + k + SLOTS) % SLOTS]; return v - m / 13; });
+    D.grain = look(grain);
+    const bands = [];
+    D.band = (q, u) => {
+      const k = Math.round(clamp(q) * (BANDS - 1));
+      if (!bands[k]) {
+        let v;
+        if (time) {
+          const from = Math.floor((k * BINS) / BANDS), to = Math.floor(((k + 1) * BINS) / BANDS);
+          v = around((s) => { const j = frame(s); if (!ok(j)) return 0; let m = 0; for (let b = from; b < to; b++) m += S.level(j, b); return m / (to - from); }, 40);
+        } else {
+          // The spectrum at one time in the span: the lines are its changes.
+          const j = Math.max(0, last - Math.round((1 - q) * (frames - 1)));
+          v = Float32Array.from({ length: 80 }, (_, i) => (ok(j) ? S.level(j, i * 2) : 0));
+        }
+        let m = 0; for (const x of v) m += x / v.length;
+        bands[k] = look(v.map((x) => x - m));
+      }
+      return bands[k](u);
+    };
+    if (time) D.tone = look(around((s) => { const j = frame(s); return ok(j) ? S.loud(j % FRAMES) ** 1.5 * lerp(0.2, 1, S.peak[j % FRAMES]) : 0; }, 48));
+    else {
+      const v = new Float32Array(SLOTS);
+      for (let k = last - frames + 1; k <= last; k++) if (ok(k)) {
+        const j = k % FRAMES, h = S.loud(j) ** 1.5;
+        for (let i = 0; i < SLOTS; i++) v[i] = Math.max(v[i], h * Math.exp(-(((i / SLOTS - S.peak[j]) / 0.04) ** 2)));
+      }
+      D.tone = look(v);
+    }
+
+    // Clicks: 8 dB or more over the 16 ms before, and the highest for 8 ms on
+    // both sides.
+    D.clicks = [];
+    const end = Math.floor(t / FINE), first = Math.max(8, end - Math.round(span / FINE)), x = (i) => S.fine[((i % FINES) + FINES) % FINES];
+    for (let i = first; i <= end; i++) {
+      const v = x(i), size = S.fineLoud(i); if (size < 0.2) continue;
+      let least = v, top = true;
+      for (let k = 1; k <= 8; k++) least = Math.min(least, x(i - k));
+      for (let k = 1; k <= 4 && top; k++) top = v >= x(i + k) && v > x(i - k);
+      if (!top || v - least < 8 || !S.has((i - 8) * FINE, (i + 4) * FINE)) continue;
+      let fade = 0; while (fade < 30 && x(i + fade + 1) > v - 12) fade++;
+      const j = frame(i * FINE) % FRAMES;
+      // New at the front of the span and gone at its end, not all at once.
+      const age = (t - i * FINE) / span, edge = smooth(clamp((1 - age) / 0.1));
+      D.clicks.push({ at: time ? frac(3 * i * FINE) : S.peak[j], pitch: S.peak[j], wide: S.wide[j], size: edge * lerp(0.35, 1, size) * clamp((v - least) / 24, 0.35), fade: time ? 3 * fade * FINE : 0.4 * S.wide[j] });
+    }
+    D.clicks.sort((p, q) => q.size - p.size); D.clicks.length = Math.min(24, D.clicks.length);
+
+    // Throb: how well the loudness of the last 0.5 s repeats after 10 to 110 ms.
+    const M = 250, e = new Float32Array(M); let avg = 0;
+    for (let i = 0; i < M; i++) { e[i] = S.fineLoud(end - M + 1 + i); avg += e[i] / M; }
+    let own = 1e-6; for (let i = 0; i < M; i++) { e[i] -= avg; own += e[i] * e[i]; }
+    let best = 0, lag = 0, before = 1, falling = true;
+    for (let l = 3; l <= 55; l++) {
+      let c = 0; for (let i = l; i < M; i++) c += e[i] * e[i - l];
+      c /= own * (1 - l / M);
+      if (falling && c > before) falling = false;
+      if (!falling && c > best + 0.08) { best = c; lag = l; }
+      before = c;
+    }
+    const swing = clamp(Math.sqrt(own / M) / 0.18), depth = lag ? clamp((best - 0.2) / 0.5) * swing : 0;
+    D.throb = { depth, humps: depth > 0.15 ? Math.max(3, Math.round(1 / (lag * FINE) / 3)) : 2 * Math.round(D.teeth / 3) };
+    return D;
+  }
+
+  // ---- the readings -----------------------------------------------------
+  // Not read yet, or digital silence: a plain grey line.
+  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, f: () => 0 };
+
+  // The style at t, between the readings at the middles of the two nearest
+  // moments. `null` when neither is there. While the microphone is on the
+  // readings come up to 2 s after the sound, so the newest one is used.
+  function styleAt(v, t) {
+    const k = t * 3 - 0.5, i = Math.floor(k), a = v.shares.get(i), b = v.shares.get(i + 1);
+    if (a && b) { const f = smooth(k - i); return fromReading(a.map((x, j) => lerp(x, b[j], f))); }
+    let w = a || b;
+    for (let m = i - 1; !w && m >= i - 6; m--) w = v.shares.get(m);
+    return w && (heard(w) ? fromReading(w) : PLAIN);
+  }
+  const heard = (v) => v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7] + v[8] + v[9] > 0;
+
+  // Where the reading is on the two directions of movement at t, averaged
+  // over about a second. `null` when none is in.
+  function spotAt(v, t) {
+    const k = t * 3 - 0.5; let x = 0, y = 0, n = 0;
+    for (let i = Math.ceil(k - 2); i < k + 2; i++) {
+      const r = v.shares.get(i); if (!r || !heard(r)) continue;
+      const w = 1 - Math.abs(k - i) / 2; x += w * r[VALUES - 2]; y += w * r[VALUES - 1]; n += w;
+    }
+    return n > 0 ? [x / n, y / n] : null;
+  }
+  // How far the reading had moved from its place at t0 to its place at t, up to 1.
+  function moved(v, t0, t) {
+    const a = spotAt(v, t0), b = spotAt(v, t); if (!a || !b) return [0, 0];
+    const x = a[0] - b[0], y = a[1] - b[1], far = Math.hypot(x, y) + 1.5;
+    return [x / far, y / far];
+  }
+  // `detail` with the movement at t: `stir` is 0 while the reading holds still.
+  function details(v, t, along) {
+    const D = detail(v.sound, t, along);
+    D.spot = spotAt(v, t) || [0, 0];
+    D.stir = clamp(Math.hypot(...moved(v, t - 1 / 3, t + 1 / 3)) * 1.4);
+    return D;
+  }
+
+  // ---- the drawings -----------------------------------------------------
+  // `z` is the box's size against the 420 px the line widths were chosen at.
+  const css = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+  const dash = (g, st, k) => { g.setLineDash(st.dots > 0.25 ? [lerp(14, 0.4, st.dots) * k, lerp(3, 5.5, st.dots) * k] : []); g.lineCap = st.dots > 0.25 ? 'round' : 'butt'; };
+  // The style of a moment in the past, once its sound is measured.
+  const past = (v, t) => (v.sound.measured(t) && v.sound.has(t - 0.05, t) ? styleAt(v, t) : null);
+  // Its picture is kept once its own reading is in.
+  const keep = (v, key, t, c) => { if (v.shares.has(Math.floor(t * 3))) v.kept.set(key, c); };
+
+  // The lines of one ring, as paths of radius about 1.
+  function ringPaths(v, st, t, points) {
+    const D = details(v, t, "time"), w = wave(v.sound, t), out = [];
+    for (let s = 0; s < st.strands; s++) {
+      const p = new Path2D();
+      for (let i = 0; i <= points; i++) {
+        const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * st.wave * D.loud * w(u), q = TAU * u + Math.PI / 2;
+        p.lineTo(Math.cos(q) * r, Math.sin(q) * r);
+      }
+      out.push(p);
+    }
+    return out;
+  }
+
+  // Rings: the newest third of a second in the middle, the 3 s before it
+  // around it. A ring lies to the side by how far the reading has moved since.
+  function rings(g, W, H, v, t, z) {
+    const R = Math.min(W, H) * 0.165, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
+    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0]) => {
+      g.save(); g.translate(W / 2 + dx * R * 0.9, H / 2 - dy * R * 0.9); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
+      paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, alpha * (s ? 0.75 : 1)); g.stroke(p); });
+      g.restore();
+    };
+    for (let j = KEEP; j >= 1; j--) {
+      const m = m0 - j, end = (m + 1) / 3 - 0.001, age = t - end;
+      if (m < 0 || age > 3) continue;
+      let c = v.kept.get(m);
+      if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, m, end, c); }
+      const k = age / 3;
+      ring(c.paths, c.st, R * (1 + 1.45 * k ** 0.8), 0.72 * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t));
+    }
+    const st = styleAt(v, t) || PLAIN, a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
+    g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3); g.globalCompositeOperation = 'source-over';
+    ring(paths, st, r, 1, st.width + 0.4);
+  }
+
+  // Traces: the spectrum nine times a second, the newest in front, bent by
+  // the shape. Older lines lie to the side as in Rings.
+  function traces(g, W, H, v, t, z) {
+    const RATE = 9, S = v.sound, KEEP = Math.round(clamp((H * 0.66) / 6, 9, 27)), k0 = Math.floor(t * RATE), pad = Math.max(8, W * 0.05);
+    const front = H * 0.92, step = (H * 0.66) / KEEP, tall = H * 0.22;
+    for (let j = KEEP; j >= 0; j--) {
+      const k = k0 - j, live = j === 0, tk = live ? t : (k + 1) / RATE - 0.001, back = live ? 0 : (t - tk) * RATE;
+      if (k < 0 || back > KEEP) continue;
+      let c = live ? null : v.kept.get(k);
+      if (!c) {
+        const st = live ? styleAt(v, t) || PLAIN : past(v, tk);
+        if (!st || !S.measured(tk)) continue;
+        const D = details(v, tk, "frequency"), w = wave(S, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
+        for (let s = 0; s < Math.min(st.strands, 4); s++) {
+          const p = new Path2D(); let fill = null;
+          for (let i = 0; i <= points; i++) {
+            const u = i / points, b = u * (BINS - 1), bi = Math.floor(b), sp = lerp(S.level(row, bi), S.level(row, Math.min(BINS - 1, bi + 1)), b - bi), fade = smooth(clamp(Math.min(u, 1 - u) / 0.06));
+            p.lineTo(u, -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp) + 0.1 * st.wave * D.loud * w(u)));
+          }
+          if (!s) { fill = new Path2D(p); fill.lineTo(1, 1); fill.lineTo(0, 1); }
+          lines.push({ p, fill });
+        }
+        c = { st, lines }; if (!live) keep(v, k, tk, c);
+      }
+      const depth = back / KEEP, squeeze = 1 - 0.3 * depth, x0 = W / 2 - (W / 2 - pad) * squeeze + (live ? 0 : moved(v, tk, t)[0] * W * 0.07), wide = (W - 2 * pad) * squeeze, y0 = front - back * step, high = tall * (1 - 0.35 * depth);
+      // The paths are 1 wide and 1 high; placing them here, not with g.scale,
+      // keeps the line the same thickness in both directions.
+      const place = (path) => { const q = new Path2D(); q.addPath(path, new DOMMatrix([wide, 0, 0, high, x0, y0])); return q; };
+      dash(g, c.st, z); g.lineWidth = (Math.min(4, c.st.width) * (1 - 0.4 * depth) + (live ? 0.6 : 0)) * z;
+      c.lines.forEach((line, s) => {
+        if (s > (back < 6 ? 3 : back < 14 ? 2 : 1)) return;
+        // The fill hides the older lines behind this one.
+        if (line.fill) { g.save(); g.beginPath(); g.rect(x0, 0, wide, y0 + step * 1.2); g.clip(); g.fillStyle = GROUND; g.fill(place(line.fill)); g.restore(); }
+        g.strokeStyle = css(c.st.rgb, (1 - depth) ** 0.9 * (s ? 0.6 : 1)); g.stroke(place(line.p));
+      });
+    }
+    g.setLineDash([]);
+  }
+
+  // Scope: the waveform against itself a quarter wave later, as an
+  // oscilloscope in XY mode draws it, bent by the shape and repeated around
+  // the middle. Older figures grow and fade, and the figure turns as the
+  // reading moves.
+  function scope(g, W, H, v, t, z) {
+    const R = Math.min(W, H) * 0.33, KEEP = 9, GAP = 0.05, S = v.sound, k0 = Math.floor(t / GAP), points = 360;
+    g.save(); g.translate(W / 2, H / 2); g.lineJoin = 'round';
+    for (let j = KEEP; j >= 0; j--) {
+      const k = k0 - j + 1, tk = j ? k * GAP : t; if (tk < 0) continue;
+      let c = j ? v.kept.get(k) : null;
+      if (!c) {
+        const st = j ? past(v, tk) : styleAt(v, t) || PLAIN; if (!st) continue;
+        const D = details(v, tk, "time"), o = orbit(S, tk, points), p = new Path2D();
+        for (let i = 0; i < points; i++) {
+          const x = o[2 * i], y = o[2 * i + 1], q = 1 + 0.45 * st.f(Math.atan2(y, x) / TAU + 0.5, 0, D);
+          p.lineTo(x * q, y * q);
+        }
+        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot }; if (j) keep(v, k, tk, c);
+      }
+      const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1, r = R * c.size * (1 + 0.35 * age);
+      g.strokeStyle = css(st.rgb, fade / st.copies ** 0.35);
+      for (let n = 0; n < st.copies; n++) {
+        g.save(); g.rotate((TAU * n) / st.copies + 0.35 * c.spot[0]);
+        let q = r; if (st.copies > 1) { g.translate(r * 0.28, 0); q *= 0.78; }
+        g.scale(q, q); dash(g, st, z / q); g.lineWidth = (Math.min(4, st.width) * (j ? 0.7 : 1) * z) / q; g.stroke(c.p); g.restore();
+      }
+    }
+    g.restore();
+  }
+
+  // ---- the box ----------------------------------------------------------
+  const GROUND = '#101010'; // .pip-box
+  const DRAW = { rings, traces, scope };
+  const views = new WeakMap();
+  // Drawn at most this often, so the spectrogram's own work keeps its share.
+  const GAP_MS = 30;
+
+  function start(el, key, rate) {
+    let v = views.get(el);
+    if (v && v.key === key) return;
+    if (!v) {
+      const canvas = document.createElement('canvas');
+      el.append(canvas);
+      v = { canvas, seen: new ResizeObserver(() => { v.dirty = true; }) };
+      v.seen.observe(el);
+      views.set(el, v);
+    }
+    Object.assign(v, { key, sound: new Sound(rate), shares: new Map(), kept: new Map(), t: -1, style: '', drawnAt: 0, dirty: true });
+  }
+
+  function sound(el, piece, samples) {
+    const v = views.get(el);
+    if (v) { v.sound.add(piece, samples); v.dirty = true; }
+  }
+
+  function readings(el, first, w) {
+    const v = views.get(el);
+    if (!v) return;
+    for (let i = 0; i * VALUES < w.length; i++) {
+      const row = Array.from(w.subarray(i * VALUES, (i + 1) * VALUES));
+      if (Number.isNaN(row[0])) continue;
+      const m = first + i, old = v.shares.get(m);
+      // A second reading of a moment moves it a little; what was drawn from
+      // the first is drawn again only when it moved a lot.
+      if (old && row.some((x, j) => j < N && Math.abs(x - old[j]) > 0.2)) v.kept.clear();
+      v.shares.set(m, row);
+      v.dirty = true;
+    }
+    for (const m of v.shares.keys()) { if (v.shares.size <= 200) break; v.shares.delete(m); }
+  }
+
+  function frame(el, t, style) {
+    const v = views.get(el);
+    if (!v) return;
+    if (style !== v.style) { v.style = style; v.kept.clear(); v.dirty = true; }
+    const clock = performance.now();
+    if ((t === v.t && !v.dirty) || clock - v.drawnAt < GAP_MS) return;
+    const c = v.canvas, W = el.clientWidth, H = el.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    if (!W || !H) return;
+    v.t = t; v.drawnAt = clock;
+    // Not all of the sound before t is measured yet: again next frame.
+    v.dirty = !v.sound.measure(t);
+    const w = Math.round(W * dpr), h = Math.round(H * dpr);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    if (!v.sound.scale) return;
+    DRAW[style](g, W, H, v, t, clamp(Math.min(W, H) / 420, 0.45, 1.2));
+    if (v.kept.size > 300) v.kept.clear();
+  }
+
+  function dispose(el) {
+    const v = views.get(el);
+    if (v) { v.seen.disconnect(); v.canvas.remove(); views.delete(el); }
+  }
+
+  window.oversampleLineDrawing = { start, sound, readings, frame, dispose };
+})();

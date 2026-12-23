@@ -118,15 +118,16 @@ impl PipPlaces {
     }
 }
 
-/// Each box starts in its own corner, so opening a second one covers none of
-/// the first. The right side first: the play position is at the left or in
-/// the middle of the view.
+/// Each box starts in a corner of its own, so opening a second one covers none
+/// of the first, and the fifth between the two at the bottom. The right side
+/// first: the play position is at the left or in the middle of the view.
 fn default_place(b: PipBox) -> Place {
     let (x, y) = match b {
         PipBox::Pulse => (1.0, 0.0),
         PipBox::Spectrum => (1.0, 1.0),
         PipBox::Map => (0.0, 0.0),
         PipBox::Formants => (0.0, 1.0),
+        PipBox::Drawing => (0.5, 1.0),
     };
     Place {
         x,

@@ -11,6 +11,7 @@ use crate::v3;
 use crate::windows::{Window, Windower};
 use oversample_ipc::classifier::{
     ClassifierError, FromWorker, Method, ModelPart, ModelSlot, ToWorker, WindowFilter,
+    V3_EMBEDDING_LEN, V3_STEPS,
 };
 
 /// Arrays that arrive next to a [`ToWorker`] message.
@@ -524,6 +525,34 @@ impl Session {
                         },
                         Some(&payload),
                     ),
+                    Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
+                }
+            }
+            ToWorker::Steps {
+                req,
+                source_rate,
+                at,
+            } => {
+                let Some(AudioModel::BirdNetV3(model)) = self.audio.as_ref().map(|(_, m)| m) else {
+                    out.send(
+                        inference_error(req, "BirdNET+ V3.0 is not loaded".into()),
+                        None,
+                    );
+                    return;
+                };
+                if source_rate == 0 {
+                    out.send(inference_error(req, "no sample rate".into()), None);
+                    return;
+                }
+                let samples = att.samples.as_deref().unwrap_or_default();
+                let window = live_window_at(samples, source_rate, Method::BirdNetV3, at as usize);
+                let steps = if v3::is_digital_silence(&window) {
+                    Ok(vec![0.0; V3_STEPS * V3_EMBEDDING_LEN])
+                } else {
+                    model.run_steps(&window).map(|(_, steps)| steps)
+                };
+                match steps {
+                    Ok(steps) => out.send(FromWorker::Steps { req }, Some(&steps)),
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
                 }
             }

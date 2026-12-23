@@ -120,6 +120,15 @@ impl Focus {
         })
     }
 
+    /// The sound is still the one of its file or live session: a recording's
+    /// file gets another one when it is saved.
+    pub fn is_open(&self, state: AppState) -> bool {
+        match (&self.source, self.key.file) {
+            (Some(source), Some(file)) => state.file_has_source(file, source),
+            _ => self.key.session == state.mic.processing_gen().get_untracked(),
+        }
+    }
+
     /// The sample at `s` seconds, within the sound.
     pub fn sample(&self, s: f64) -> u64 {
         ((s.max(0.0) * f64::from(self.key.rate)) as u64).min(self.end)

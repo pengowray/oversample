@@ -1,0 +1,117 @@
+move to the next moment, distance on the 12 axes (10%, 50%, 90%): 0.107 0.218 0.405
+
+insects: 936 moments, 189 recordings; next move 0.211 (90%: 0.370)
+  1: 31% of variation, 34% inside recordings, halves agree 0.99; peak_freq +0.27, centroid +0.24, tonality -0.19, high_share +0.13, low_share -0.11
+     low: HSN/HSN_068_20150711_080805 / inat_40133746_1 / Door_Back_and_Forth_Various_CO100k / inat_183220148_0
+     high: ian Serotine - Eptesicus serotinus / -cricket - Metrioptera brachyptera / 65208 -  - Platycleis albopunctata /  Western Red Deer - Cervus elaphus
+  2: 13% of variation, 27% inside recordings, halves agree 0.72; mid_share -0.26, tonality -0.24, high_share +0.19, mod_mid +0.19, duty -0.18
+     low: XC992981 - Jaguar - Panthera onca / _crickets_multiple_south_france_04 / HSN/HSN_061_20150711_071805
+     high: inat_377828073_0 / inat_279161425_0 / inat_204876155_0
+  3: 11% of variation, 17% inside recordings, halves agree 0.63; spread -0.47, flux +0.46, wobble -0.45, level +0.43, harmonic +0.37
+     low: HSN/HSN_033_20150710_072105 / HSN/HSN_025_20150710_061806 / HSN/HSN_072_20150711_083805 / HSN/HSN_034_20150710_075105
+     high: inat_260563339_0 / XC992981 - Jaguar - Panthera onca / d Spider Monkey - Ateles fusciceps / epia Bush-cricket - Sepiana sepium / orseshoe Bat - Rhinol
+
+music: 91 moments, 14 recordings; next move 0.202 (90%: 0.327)
+  1: 42% of variation, 20% inside recordings, halves agree 0.73; level -0.65, duty -0.54, flux +0.27, mod_fast +0.26, high_share +0.25
+     low: The Beatles - Help! (60-90 s) / A1 - The Grudge (60-90 s) / adiohead - 05 - Let Down (60-90 s) / 07 Us and Them (60-90 s)
+     high: Door_Back_and_Forth_Various_CO100k / Sonniss - SBttp_Typewriter 001 /  Saw - On Off Close [Dynamic Mono]
+  2: 16% of variation, 56% inside recordings, halves agree 0.38; low_share -0.55, tonality -0.55, centroid +0.54, high_share +0.54, mid_share +0.47
+     low: inat_114178200_4 / Fall Rain (Antti Luode) / 07 Us and Them (60-90 s) / Sonniss - EMF_Toaster
+     high: adiohead - 05 - Let Down (60-90 s) / Sonniss - SBttp_Typewriter 001 /  Saw - On Off Close [Dynamic Mono] / Door_Back_and_Forth_Various_CO100k
+  3: 12% of variation, 57% inside recordings, halves agree 0.50; spread +0.37, mod_mid +0.33, harmonic +0.30, centroid +0.27, mod_slow +0.26
+     low:  Saw - On Off Close [Dynamic Mono] / Fall Rain (Antti Luode) / Sonniss - EMF_Toaster / Sonniss - SBttp_Typewriter 001
+     high: inat_285233142_0 / The Beatles - Help! (60-90 s) / A1 - The Grudge (60-90 s) / inat_284174585_0
+
+rain: 1100 moments, 224 recordings; next move 0.288 (90%: 0.491)
+  1: 24% of variation, 18% inside recordings, halves agree 0.85; level -0.69, spread +0.59, flux -0.55, high_share +0.51, tonality -0.51
+     low: inat_217652934_0 / inat_101604668_0 / Heavy Rain in Summer / ow small river with stony riverbed
+     high: HSN/HSN_049_20150711_062805 / HSN/HSN_053_20150711_065105 / HSN/HSN_035_20150710_075805 / HSN/HSN_012_20150709_080105
+  2: 19% of variation, 40% inside recordings, halves agree 0.87; mid_share -0.29, loudest_over_floor +0.25, wobble -0.20, high_share +0.19, duty -0.14
+     low: ow small river with stony riverbed / RAIN-1 / inat_101604668_0
+     high: inat_184946795_0 / HSN/HSN_062_20150711_072105 / inat_310049407_1 / inat_389297347_0 / POW/Recording_4_Segment_06
+  3: 15% of variation, 56% inside recordings, halves agree 0.98; tonality -0.25, flux -0.24, level -0.22, centroid +0.22, low_share -0.21
+     low: osk In Shopping Centre Ambience-32 / inat_284315857_3 / HSN/HSN_012_20150709_080105 / inat_214476833_0
+     high: HSN/HSN_019_20150709_083105 / HSN/HSN_034_20150710_075105 / HSN/HSN_073_20150711_085105 / HSN/HSN_079_20150712_065105
+
+rumble: 1390 moments, 297 recordings; next move 0.214 (90%: 0.353)
+  1: 22% of variation, 18% inside recordings, halves agree 0.93; centroid +0.43, peak_freq +0.40, low_share -0.36, flux -0.35, tonality -0.35
+     low: inat_259392533_0 / inat_254865060_0 / inat_313961342_0 / inat_229662417_0
+     high: HSN/HSN_061_20150711_071805 /  Pauraque - Nyctidromus albicollis
+  2: 14% of variation, 29% inside recordings, halves agree 0.78; level +0.24, loudest_over_floor +0.22, mod_slow +0.17, peak_freq +0.16, wobble -0.15
+     low: HSN/HSN_034_20150710_075105 / HSN/HSN_086_20150712_073105 / HSN/HSN_055_20150711_065805 / inat_70181282_0 / inat_331690116_0
+     high: over Maneuver Hover Land Drone Off / inat_313066102_0 / inat_315666886_0 / inat_105472266_0
+  3: 12% of variation, 24% inside recordings, halves agree 0.19; low_share -0.35, centroid +0.33, high_share +0.28, level -0.26, peak_freq +0.26
+     low: Heavy Rain in Summer / inat_101604668_0 / Rain and wind in London 2026 08 28
+     high: 1180464 -  - Hexacentrus japonicus / obsorg_172609638_0 / HSN/HSN_016_20150709_081805 / HSN/HSN_039_20150710_084105 / d Tomb Bat - Taphozous melanopog
+
+clicks: 343 moments, 74 recordings; next move 0.171 (90%: 0.315)
+  1: 32% of variation, 10% inside recordings, halves agree 0.87; mod_slow +0.56, loudest_over_floor +0.55, duty -0.50, mod_mid +0.41, flux +0.39
+     low: ow small river with stony riverbed / Palm Swift - Cypsiurus balasiensis / RAIN-1
+     high: inat_129019305_0 / inat_279177455_0
+  2: 18% of variation, 15% inside recordings, halves agree 0.42; mid_share -0.28, harmonic +0.21, flux -0.20, duty +0.19, high_share +0.19
+     low: Door_Back_and_Forth_Various_CO100k / Sonniss - SBttp_Typewriter 001 / ng_engine_running_chopping_Long_02
+     high: inat_379825766_0 / inat_300352469_0
+  3: 11% of variation, 26% inside recordings, halves agree 0.76; tonality -0.40, low_share -0.40, centroid +0.39, peak_freq +0.38, level -0.37
+     low: inat_377123022_0 / Sonniss - EMF_051_Smartphone /  Yellow Bat - Scotophilus dinganii / inat_312279642_0
+     high: niss - SBAv_Tram Interior Ride 003 / 84 - European Badger - Meles meles / iss - PM_RD_RAIN_8_MODERATE_DRIPPY / oadleaf reeds manipulation LOOP.LR
+
+motors: 194 moments, 27 recordings; next move 0.163 (90%: 0.303)
+  1: 21% of variation, 17% inside recordings, halves agree 0.50; loudest_over_floor +0.59, wobble -0.33, mod_slow +0.32, mid_share -0.30, spread -0.27
+     low: Sonniss - EMF_164_Desktop_Computer
+     high: XC992981 - Jaguar - Panthera onca / over Maneuver Hover Land Drone Off
+  2: 20% of variation, 20% inside recordings, halves agree 0.55; harmonic -0.29, peak_freq +0.26, loudest_over_floor +0.24, mod_fast -0.23, level +0.22
+     low: Heavy Rain in Summer / n Neutral Stereo Rode NT5 ORTF MCU / - Quadcopter YTG Fly By Slow Ext 2
+     high:  Saw - On Off Close [Dynamic Mono] / Sonniss - Milling-Machine_02_04
+  3: 15% of variation, 37% inside recordings, halves agree 0.59; mod_slow -0.38, duty +0.38, high_share +0.29, loudest_over_floor -0.27, harmonic -0.24
+     low: Door_Back_and_Forth_Various_CO100k / - Quadcopter YTG Fly By Slow Ext 2 / ng_engine_running_chopping_Long_02 / inat_372325081_0
+     high: inat_400351120_0 / over Maneuver Hover Land Drone Off / 00RPM 3000RPM 4000RPM 002 Exterior
+
+dawn: 982 moments, 99 recordings; next move 0.199 (90%: 0.399)
+  1: 51% of variation, 74% inside recordings, halves agree 1.00; mid_share +0.43, low_share -0.28, wobble -0.23, peak_freq +0.22, centroid +0.21
+     low: inat_243890062_0 / POW/Recording_1_Segment_33 / inat_311141712_0 / inat_121075322_0
+     high: POW/Recording_4_Segment_08 / POW/Recording_4_Segment_14 / POW/Recording_1_Segment_23 / POW/Recording_1_Segment_10 / POW/Recording_4_Segment_26
+  2: 16% of variation, 68% inside recordings, halves agree 0.99; harmonic -0.38, level +0.30, peak_freq +0.28, wobble -0.26, spread -0.26
+     low: POW/Recording_2_Segment_02 / POW/Recording_1_Segment_12 / inat_233160228_0 / inat_204876155_0 / POW/Recording_4_Segment_05
+     high: POW/Recording_1_Segment_26 / POW/Recording_1_Segment_27 / POW/Recording_1_Segment_12
+  3: 13% of variation, 73% inside recordings, halves agree 0.98; high_share +0.35, centroid +0.30, loudest_over_floor +0.25, low_share -0.22, peak_freq +0.21
+     low: POW/Recording_1_Segment_09 / POW/Recording_1_Segment_33 / POW/Recording_1_Segment_10 / POW/Recording_1_Segment_15 / POW/Recording_1_Segment_04
+     high: POW/Recording_2_Segment_02 / POW/Recording_1_Segment_12 / POW/Recording_4_Segment_02 / inat_233160228_0 / inat_204876155_0
+
+calls: 3021 moments, 461 recordings; next move 0.193 (90%: 0.361)
+  1: 32% of variation, 15% inside recordings, halves agree 0.97; level -0.44, flux -0.33, duty +0.29, loudest_over_floor -0.24, mod_slow -0.24
+     low: inat_313961342_0 / inat_254865060_0 / inat_97270185_0 / inat_372040037_1 / inat_219058913_0
+     high: HSN/HSN_015_20150709_081805 / HSN/HSN_039_20150710_084105 / HSN/HSN_048_20150711_062105 / HSN/HSN_082_20150712_071105 / HSN/HSN_019_20150709_083105
+  2: 19% of variation, 40% inside recordings, halves agree 0.96; mod_fast -0.20, tonality -0.19, loudest_over_floor +0.14, centroid +0.13, high_share +0.13
+     low: inat_388036334_0 / inat_314558124_0 / inat_311141712_0
+     high: inat_141977859_0 / inat_124173110_0 / XC874892 -  - Hexacentrus unicolor / inat_114313281_0
+  3: 12% of variation, 19% inside recordings, halves agree 0.97; low_share -0.35, peak_freq +0.34, spread -0.31, centroid +0.29, mid_share +0.21
+     low: inat_368096890_0 / inat_254865060_0 / inat_352919171_0
+     high: inat_404392035_0 / inat_339443675_0 / XC992981 - Jaguar - Panthera onca / orseshoe Bat - Rhinolophus alcyone
+
+crowd: 262 moments, 42 recordings; next move 0.252 (90%: 0.389)
+  1: 22% of variation, 27% inside recordings, halves agree 0.60; high_share +0.36, centroid +0.32, tonality -0.31, harmonic -0.29, peak_freq +0.29
+     low: inat_255448945_0 / inat_259392533_0 / inat_286557435_0 / inat_330303625_0
+     high: Group discussion 1 / osk In Shopping Centre Ambience-30 / osk In Shopping Centre Ambience-32
+  2: 18% of variation, 53% inside recordings, halves agree 0.68; duty +0.43, mod_slow -0.42, loudest_over_floor -0.32, wobble +0.31, flux -0.14
+     low: -toothed Shrew - Crocidura russula / inat_359686955_3 / inat_259392533_0 / Group discussion 1
+     high: osk In Shopping Centre Ambience-24 / kground Ambience Full Recording-18 / osk In Shopping Centre Ambience-23
+  3: 14% of variation, 70% inside recordings, halves agree 0.62; level +0.16, wobble +0.12, duty +0.12, mod_slow -0.08, loudest_over_floor +0.06
+     low: Group discussion 1 / kground Ambience Full Recording-11 / kground Ambience Full Recording-10 / d street traffic Berlin 2026-05-17
+     high: minute at the alexa mall in berlin / -toothed Shrew - Crocidura russula / kground Ambience Full Recording-15 / osk In Shopping Centre Ambience-24
+
+quiet: 1903 moments, 346 recordings; next move 0.262 (90%: 0.450)
+  1: 28% of variation, 12% inside recordings, halves agree 0.99; level -0.53, duty +0.50, mod_slow -0.49, flux -0.49, mod_mid -0.45
+     low: inat_389297347_0 / inat_184946795_0 / POW/Recording_4_Segment_18 / inat_380174115_0 / POW/Recording_4_Segment_13
+     high: HSN/HSN_001_20150708_061805 / HSN/HSN_043_20150710_090805 / HSN/HSN_083_20150712_072105 / HSN/HSN_061_20150711_071805 / HSN/HSN_019_20150709_083105
+  2: 20% of variation, 68% inside recordings, halves agree 0.99; loudest_over_floor -0.25, harmonic +0.20, mod_slow -0.13, mod_mid -0.11, duty +0.11
+     low: HSN/HSN_055_20150711_065805 / HSN/HSN_033_20150710_072105 / HSN/HSN_082_20150712_071105 / HSN/HSN_019_20150709_083105
+     high: HSN/HSN_020_20150709_084105 / HSN/HSN_038_20150710_082105 /  Gentoo Penguin - Pygoscelis papua / HSN/HSN_082_20150712_071105 / HSN/HSN_070_20150711_08
+  3: 13% of variation, 28% inside recordings, halves agree 0.97; spread +0.26, mod_slow -0.23, harmonic +0.23, wobble +0.20, mid_share +0.19
+     low: 754 - Common Shrew - Sorex araneus / inat_280642508_0 / 013 - Common Shrew - Sorex araneus / inat_141139553_0 / inat_400958688_0
+     high: HSN/HSN_082_20150712_071105 / HSN/HSN_014_20150709_081105 / HSN/HSN_033_20150710_072105 / HSN/HSN_051_20150711_063105
+
+movement inside recordings
+  1: 26% of it, halves agree 1.00; loudest_over_floor +0.40, level +0.29, peak_freq +0.26, wobble -0.23, low_share -0.23, centroid +0.21
+  2: 17% of it, halves agree 1.00; level -0.04, loudest_over_floor -0.04, harmonic -0.04, mid_share +0.03, duty +0.03, high_share -0.03
+  3: 11% of it, halves agree 0.92; high_share +0.15, mid_share -0.08, wobble +0.04, spread +0.04, flux +0.04, mod_fast +0.04
+  step on the first two (10%, 50%, 90%): 0.041 0.134 0.316

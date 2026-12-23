@@ -1,0 +1,202 @@
+//! What BirdNET+ V3.0 hears in each 1/3 s: from the model's 9 readings of a
+//! 3 s window ([`V3_STEPS`]) to a place on 12 axes and how near that place is
+//! to each of 10 regions of its latent space, with how it differs from others
+//! in the same region. How the axes, regions and traits were found, and what
+//! they stand for: `research/latent-decode/README.md`.
+//!
+//! The numbers are in `v3-moments.bin`, made by
+//! `research/latent-decode/bundle.py`.
+
+use crate::classifier::{V3_EMBEDDING_LEN, V3_STEPS};
+
+/// Moments in a second.
+pub const PER_SECOND: u32 = 3;
+pub const AXES: usize = 12;
+pub const REGIONS: usize = 10;
+/// Directions inside each region that its moments spread along most.
+pub const TRAITS: usize = 2;
+/// Values [`Table::details`] gives.
+pub const DETAILS: usize = REGIONS + REGIONS * TRAITS + 2;
+/// The steps of a window that read a moment as other windows do. The first
+/// two and last two hear too little of the sound on one side of them
+/// (`steps_check.txt`).
+pub const MIDDLE: std::ops::Range<usize> = 2..7;
+/// How fast a region's share falls with the squared distance from it.
+const SPREAD: f32 = 0.03;
+
+/// A moment's place on the axes.
+pub type Place = [f32; AXES];
+
+pub struct Table {
+    /// Per step, what its position in the window adds whatever the sound,
+    /// plus the mean reading: subtracted from it.
+    offset: Vec<f32>,
+    axes: Vec<f32>,
+    centres: [Place; REGIONS],
+    /// Each region's mean place, and its traits' directions over their
+    /// standard deviations.
+    middles: Vec<f32>,
+    traits: Vec<f32>,
+    /// The two directions that sounds move along most inside a recording,
+    /// over their standard deviations.
+    moves: Vec<f32>,
+}
+
+fn dot(a: &[f32], b: impl Iterator<Item = f32>) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+impl Table {
+    /// Read `v3-moments.bin`: per block its scale (f32) and its values
+    /// (i16, times the scale), little-endian. The blocks are the fields of
+    /// [`Table`], in order.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut at = 0;
+        let mut block = |len: usize| -> Option<Vec<f32>> {
+            let raw = bytes.get(at..at + 4 + 2 * len)?;
+            at += 4 + 2 * len;
+            let scale = f32::from_le_bytes(raw[..4].try_into().ok()?);
+            Some(
+                raw[4..]
+                    .chunks_exact(2)
+                    .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) * scale)
+                    .collect(),
+            )
+        };
+        let offset = block(V3_STEPS * V3_EMBEDDING_LEN)?;
+        let axes = block(AXES * V3_EMBEDDING_LEN)?;
+        let flat = block(REGIONS * AXES)?;
+        let middles = block(REGIONS * AXES)?;
+        let traits = block(REGIONS * TRAITS * AXES)?;
+        let moves = block(2 * AXES)?;
+        if at != bytes.len() {
+            return None;
+        }
+        let mut centres = [[0.0; AXES]; REGIONS];
+        for (c, row) in centres.iter_mut().zip(flat.chunks_exact(AXES)) {
+            c.copy_from_slice(row);
+        }
+        Some(Self {
+            offset,
+            axes,
+            centres,
+            middles,
+            traits,
+            moves,
+        })
+    }
+
+    /// The place of `reading` ([`V3_EMBEDDING_LEN`] values), which is step
+    /// `step` of its window. `None` for a reading of digital silence.
+    pub fn place(&self, step: usize, reading: &[f32]) -> Option<Place> {
+        // The square root keeps the few largest values from deciding
+        // everything, and only the direction counts, not the length.
+        let length = reading.iter().map(|v| v.max(0.0)).sum::<f32>().sqrt();
+        if length < 1e-6 {
+            return None;
+        }
+        let offset = self.offset.chunks_exact(V3_EMBEDDING_LEN).nth(step)?;
+        let mut place = [0.0; AXES];
+        for (p, axis) in place
+            .iter_mut()
+            .zip(self.axes.chunks_exact(V3_EMBEDDING_LEN))
+        {
+            *p = reading
+                .iter()
+                .zip(offset)
+                .zip(axis)
+                .map(|((v, o), a)| (v.max(0.0).sqrt() / length - o) * a)
+                .sum();
+        }
+        Some(place)
+    }
+
+    /// Each region's share of `place`, 0 to 1, adding up to 1.
+    pub fn regions(&self, place: &Place) -> [f32; REGIONS] {
+        let far = self.centres.map(|c| {
+            c.iter()
+                .zip(place)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f32>()
+        });
+        let nearest = far.iter().copied().fold(f32::INFINITY, f32::min);
+        let near = far.map(|d| (-(d - nearest) / SPREAD).exp());
+        let sum: f32 = near.iter().sum();
+        near.map(|n| n / sum)
+    }
+
+    /// What the drawings use of `place`: each region's share, then for each
+    /// region its [`TRAITS`] (how the place differs from the region's mean,
+    /// in standard deviations), then the place on the two directions of
+    /// movement.
+    pub fn details(&self, place: &Place) -> [f32; DETAILS] {
+        let mut out = [0.0; DETAILS];
+        out[..REGIONS].copy_from_slice(&self.regions(place));
+        for (i, direction) in self.traits.chunks_exact(AXES).enumerate() {
+            let middle = &self.middles[i / TRAITS * AXES..][..AXES];
+            out[REGIONS + i] = dot(direction, place.iter().zip(middle).map(|(p, m)| p - m));
+        }
+        for (i, direction) in self.moves.chunks_exact(AXES).enumerate() {
+            out[REGIONS + REGIONS * TRAITS + i] = dot(direction, place.iter().copied());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Table {
+        Table::parse(include_bytes!(
+            "../../research/latent-decode/v3-moments.bin"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_region_s_centre_is_mostly_that_region() {
+        let t = table();
+        for (i, c) in t.centres.iter().enumerate() {
+            let r = t.regions(c);
+            assert!((r.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            assert!(r[i] > 0.5, "region {i}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn loudness_does_not_move_a_reading_and_silence_has_no_place() {
+        let t = table();
+        let reading: Vec<f32> = (0..V3_EMBEDDING_LEN).map(|i| (i % 7) as f32).collect();
+        let louder: Vec<f32> = reading.iter().map(|v| v * 4.0).collect();
+        let (a, b) = (t.place(4, &reading).unwrap(), t.place(4, &louder).unwrap());
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4));
+        assert!(t.place(4, &vec![0.0; V3_EMBEDDING_LEN]).is_none());
+    }
+
+    #[test]
+    fn traits_are_0_at_a_region_s_mean_and_1_a_standard_deviation_away() {
+        let t = table();
+        for r in 0..REGIONS {
+            let mut p: Place = t.middles[r * AXES..][..AXES].try_into().unwrap();
+            let at = REGIONS + r * TRAITS;
+            assert!(t.details(&p)[at..][..TRAITS].iter().all(|v| v.abs() < 1e-3));
+            // The directions are of length 1 / SD.
+            let d = &t.traits[r * TRAITS * AXES..][..AXES];
+            let square: f32 = d.iter().map(|v| v * v).sum();
+            for (p, d) in p.iter_mut().zip(d) {
+                *p += d / square;
+            }
+            let out = t.details(&p);
+            assert!(
+                (out[at] - 1.0).abs() < 1e-3 && out[at + 1].abs() < 1e-2,
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_of_another_length_is_refused() {
+        assert!(Table::parse(&[0; 100]).is_none());
+    }
+}

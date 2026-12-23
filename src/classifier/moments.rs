@@ -1,0 +1,326 @@
+//! What BirdNET+ V3.0 hears in each 1/3 s of the sound shown, for the Line
+//! drawing box (`components::pip::drawing`).
+//!
+//! The model runs in a worker of its own ([`Lane::Drawing`]) while the box is
+//! open, and reads ahead of the play position. It is not the live view's
+//! worker (`crate::live_embedding`): that one runs the model picked in the
+//! Call detection tab, reads the 3 s before the play position, and does not
+//! run it where the file's results have the window already.
+
+pub use super::worker::Stopped;
+use super::worker::{self, Lane, Reply};
+use super::{catalog, store, ClassifierError, Method};
+use crate::pip::focus::{Focus, SoundKey, Why};
+use crate::state::AppState;
+use oversample_ipc::classifier::{live_cut, V3_EMBEDDING_LEN};
+use oversample_ipc::moments::{Place, Table, AXES, DETAILS, MIDDLE, PER_SECOND};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+
+/// Moments read ahead of the play position: 10 s while playing, 2 s while
+/// the drawing stands still.
+const AHEAD_PLAYING: u32 = 30;
+const AHEAD_STILL: u32 = 6;
+/// Moments before it that the drawings show: 3 s, and one for blending.
+const BEHIND: u32 = 10;
+/// Sounds whose readings are kept.
+const SOUNDS: usize = 6;
+
+/// What the reader is doing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Status {
+    #[default]
+    Loading,
+    /// BirdNET+ V3.0 is not on this device yet.
+    NeedsDownload,
+    Ready,
+    Failed(String),
+}
+
+/// The readings of one moment. Its place is the mean over the windows that
+/// have it among their middle steps; a step at a window's edge is used until
+/// there is one, and at a file's ends for good.
+#[derive(Clone, Copy)]
+struct Moment {
+    sum: Place,
+    windows: u32,
+    middle: bool,
+}
+
+#[derive(Default)]
+struct Readings {
+    /// Windows read, by the moment each starts at.
+    windows: HashSet<u32>,
+    /// `None` for digital silence.
+    moments: BTreeMap<u32, Option<Moment>>,
+}
+
+impl Readings {
+    fn add(&mut self, moment: u32, step: usize, place: Option<Place>) {
+        let middle = MIDDLE.contains(&step);
+        let Some(place) = place else {
+            self.moments.entry(moment).or_insert(None);
+            return;
+        };
+        match self.moments.get_mut(&moment) {
+            Some(Some(m)) if m.middle == middle => {
+                for (s, p) in m.sum.iter_mut().zip(place) {
+                    *s += p;
+                }
+                m.windows += 1;
+            }
+            Some(Some(m)) if m.middle => {}
+            _ => {
+                self.moments.insert(
+                    moment,
+                    Some(Moment {
+                        sum: place,
+                        windows: 1,
+                        middle,
+                    }),
+                );
+            }
+        }
+    }
+
+    /// The window to read next for a play position in moment `now`, of a
+    /// sound whose last whole window starts at moment `last`.
+    fn next(&self, now: u32, last: u32, why: Why) -> Option<u32> {
+        if why == Why::Live {
+            return (!self.windows.contains(&last)).then_some(last);
+        }
+        let ahead = if why == Why::Playing {
+            AHEAD_PLAYING
+        } else {
+            AHEAD_STILL
+        };
+        let until = now + ahead;
+        let behind = now.saturating_sub(BEHIND);
+        // One window every 1.67 s gives each moment one middle step. Then
+        // the windows halfway between, for a second reading of each.
+        [0, 2].into_iter().find_map(|phase| {
+            (now..=until)
+                .chain((behind..now).rev())
+                .map(|m| window_with(m, phase).min(last))
+                .find(|w| !self.windows.contains(w))
+        })
+    }
+}
+
+/// The window that has `moment` among its middle steps, of those that start
+/// every 5 moments from `phase` on; the first window for the sound's start.
+fn window_with(moment: u32, phase: u32) -> u32 {
+    let every = MIDDLE.len() as u32;
+    moment
+        .checked_sub(MIDDLE.start as u32 + phase)
+        .map_or(0, |m| m / every * every + phase)
+}
+
+thread_local! {
+    static READINGS: RefCell<Vec<(SoundKey, Readings)>> = const { RefCell::new(Vec::new()) };
+    static TABLE: RefCell<Option<Rc<Table>>> = const { RefCell::new(None) };
+    static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Start the worker and give it the model.
+pub async fn start(state: AppState) -> Status {
+    if !store::is_downloaded(&catalog::BIRDNET_V3).await {
+        return Status::NeedsDownload;
+    }
+    let loaded = async {
+        if TABLE.with(|t| t.borrow().is_none()) {
+            let table = crate::components::file_sidebar::fetch_bytes("v3-moments.bin")
+                .await
+                .ok()
+                .and_then(|b| Table::parse(&b))
+                .ok_or_else(|| ClassifierError::Worker {
+                    message: "v3-moments.bin could not be read".into(),
+                })?;
+            TABLE.with(|t| *t.borrow_mut() = Some(Rc::new(table)));
+        }
+        worker::ensure_started_in(Lane::Drawing, state).await?;
+        worker::ensure_model_in(Lane::Drawing, &catalog::BIRDNET_V3).await
+    };
+    match loaded.await {
+        Ok(()) => Status::Ready,
+        Err(Stopped::Superseded) => Status::Loading,
+        Err(Stopped::Failed(e)) => Status::Failed(e.to_string()),
+    }
+}
+
+/// Stop the worker and free its memory. The readings are kept.
+pub fn stop() {
+    worker::terminate_in(Lane::Drawing);
+}
+
+/// The moment `s` seconds from a sound's start is in.
+pub fn moment_at(s: f64) -> u32 {
+    (s.max(0.0) * f64::from(PER_SECOND)) as u32
+}
+
+/// The start of the last whole window of a sound of `end_s` seconds.
+fn last_window(end_s: f64) -> u32 {
+    moment_at(end_s - Method::BirdNetV3.window_secs())
+}
+
+/// The window [`read`] would read next for `focus`, if any is missing.
+pub fn wanted(focus: &Focus) -> Option<u32> {
+    let end_s = focus.end as f64 / f64::from(focus.key.rate);
+    // The microphone's first window is read once it is whole.
+    if focus.why == Why::Live && end_s < Method::BirdNetV3.window_secs() {
+        return None;
+    }
+    let (now, last) = (moment_at(focus.at_s), last_window(end_s));
+    READINGS.with(|r| match r.borrow().iter().find(|(k, _)| *k == focus.key) {
+        Some((_, r)) => r.next(now, last, focus.why),
+        None => Readings::default().next(now, last, focus.why),
+    })
+}
+
+/// Read the window that starts at moment `window`. False when its sound is
+/// not there yet or is no longer the one open.
+pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, Stopped> {
+    let method = Method::BirdNetV3;
+    let rate = focus.key.rate;
+    let start_s = f64::from(window) / f64::from(PER_SECOND);
+    // The last window can end a part of a sample after the sound, because
+    // its start is rounded to a sample.
+    let cut = live_cut(method, rate, start_s, focus.end)
+        .or_else(|| live_cut(method, rate, start_s - 1e-4, focus.end));
+    // A sound shorter than a window is read with silence after it.
+    let whole = (method.window_secs() * 1.1 * f64::from(rate)) as u64;
+    let (from, len, skip) = cut.map_or((0, focus.end.min(whole), 0), |c| (c.from, c.len, c.skip));
+    let Some(mut samples) = focus.read(state, from, len as usize).await else {
+        return Ok(false);
+    };
+    if cut.is_none() {
+        samples.resize(whole as usize, 0.0);
+    }
+    let req = NEXT_REQ.with(|n| {
+        n.set(n.get().wrapping_add(1));
+        n.get()
+    });
+    let Reply::Steps(steps) = worker::wait(worker::steps(req, rate, skip, &samples)?).await? else {
+        return Ok(false);
+    };
+    let Some(table) = TABLE.with(|t| t.borrow().clone()) else {
+        return Ok(false);
+    };
+    if !focus.is_open(state) {
+        return Ok(false);
+    }
+    READINGS.with(|r| {
+        let mut r = r.borrow_mut();
+        let at = r.iter().position(|(k, _)| *k == focus.key);
+        // The sound read last is at the end; the oldest one goes.
+        let mut of_sound = at.map_or_else(|| (focus.key, Readings::default()), |i| r.remove(i));
+        of_sound.1.windows.insert(window);
+        for (k, reading) in steps.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
+            of_sound
+                .1
+                .add(window + k as u32, k, table.place(k, reading));
+        }
+        r.push(of_sound);
+        if r.len() > SOUNDS {
+            r.remove(0);
+        }
+    });
+    Ok(true)
+}
+
+/// [`Table::details`] of moment `m` of the sound `key`: all 0 for digital
+/// silence, `None` when it is not read yet.
+pub fn details(key: SoundKey, m: u32) -> Option<[f32; DETAILS]> {
+    READINGS.with(|r| {
+        let r = r.borrow();
+        let moment = r.iter().find(|(k, _)| *k == key)?.1.moments.get(&m)?;
+        let Some(moment) = moment else {
+            return Some([0.0; DETAILS]);
+        };
+        let mut place: Place = [0.0; AXES];
+        for (p, s) in place.iter_mut().zip(moment.sum) {
+            *p = s / moment.windows as f32;
+        }
+        TABLE.with(|t| t.borrow().as_ref().map(|t| t.details(&place)))
+    })
+}
+
+/// The moments the drawings use around `now`.
+pub fn around(now: u32) -> std::ops::RangeInclusive<u32> {
+    now.saturating_sub(BEHIND)..=now + 2
+}
+
+/// The sound of file `file` has changed, or the file is closed.
+pub fn forget_file(file: u64) {
+    READINGS.with(|r| r.borrow_mut().retain(|(k, _)| k.file != Some(file)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads windows as the box does until none is missing.
+    fn read_all(r: &mut Readings, now: u32, last: u32) -> Vec<u32> {
+        let mut order = Vec::new();
+        while let Some(w) = r.next(now, last, Why::Playing) {
+            order.push(w);
+            r.windows.insert(w);
+            for k in 0..9 {
+                r.add(w + k as u32, k, Some([w as f32; AXES]));
+            }
+            assert!(order.len() < 100, "{order:?}");
+        }
+        order
+    }
+
+    #[test]
+    fn the_play_position_is_read_first_and_each_moment_from_middle_steps() {
+        let mut r = Readings::default();
+        let order = read_all(&mut r, 20, 300);
+        assert_eq!(&order[..2], &[15, 20]);
+        for m in 10..=50 {
+            assert!(r.moments[&m].unwrap().middle, "moment {m}");
+            assert!(r.moments[&m].unwrap().windows >= 2 || m == 10, "moment {m}");
+        }
+    }
+
+    #[test]
+    fn a_file_s_ends_use_the_edge_steps() {
+        let mut r = Readings::default();
+        // 5 s: the last window starts at moment 6 and ends with moment 14.
+        read_all(&mut r, 0, 6);
+        read_all(&mut r, 14, 6);
+        for m in [0, 1, 13, 14] {
+            assert!(!r.moments[&m].unwrap().middle, "moment {m}");
+        }
+        assert!((2..=12).all(|m| r.moments[&m].unwrap().middle));
+        // One window only.
+        let mut r = Readings::default();
+        assert_eq!(read_all(&mut r, 3, 0), [0]);
+    }
+
+    #[test]
+    fn a_middle_step_replaces_an_edge_step_and_silence() {
+        let mut r = Readings::default();
+        r.add(4, 8, Some([9.0; AXES]));
+        r.add(4, 4, Some([1.0; AXES]));
+        r.add(4, 8, Some([9.0; AXES]));
+        r.add(4, 3, Some([3.0; AXES]));
+        let m = r.moments[&4].unwrap();
+        assert_eq!((m.windows, m.sum[0]), (2, 4.0));
+        r.add(5, 4, None);
+        assert!(r.moments[&5].is_none());
+        r.add(5, 4, Some([1.0; AXES]));
+        assert!(r.moments[&5].is_some());
+    }
+
+    #[test]
+    fn the_microphone_reads_the_newest_window() {
+        let mut r = Readings::default();
+        assert_eq!(r.next(12, 3, Why::Live), Some(3));
+        r.windows.insert(3);
+        assert_eq!(r.next(12, 3, Why::Live), None);
+        assert_eq!(r.next(13, 4, Why::Live), Some(4));
+    }
+}

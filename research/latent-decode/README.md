@@ -98,14 +98,76 @@ easier to tell apart than the axes do.
 - The GPU gives slightly different embeddings from the CPU (cosine 0.98 or more
   on 16 windows). The fits used the GPU, the prototype's readings the CPU.
 
-## What the app would need
+## In the app
 
-`birdnet-worker/src/v3.rs` picks the model's outputs by name (`embeddings`,
-`predictions`). It would also pick `clamp_4`, reduce each of the 9 steps over
-the 7 bands, subtract the place offsets and send 12 axis values or 10 region
-weights per step. The bundled numbers (offsets, mean, 12 axes, 10 centres) are
-about 28,000 values. tract may rename or fuse that tensor while it optimises the
-model; this has not been tried.
+The Line drawing box (Overlays menu, "Picture in picture") uses these readings
+while a file plays or the microphone is on:
+
+- `bundle.py` writes `v3-moments.bin` (55 KB): place offsets plus mean, 12 axes,
+  10 centres, and the traits and movement of `inside.py`. Run it again after
+  `decode.py`, `regions.py` or `inside.py`.
+- `birdnet-worker/src/v3.rs` takes `clamp_4` as a third output and reduces the
+  7 bands of each step (`run_steps`).
+- `oversample-ipc/src/moments.rs` turns a reading into a place, and that into
+  32 values: the regions' shares, two traits for each region, and the place on
+  the two directions of movement.
+- `src/classifier/moments.rs` chooses which windows to read, ahead of the play
+  position, and averages the readings of a moment.
+- `js/line-drawing.js` draws. The regions' colours come from `prototype/`. It
+  measures the details below in the sound itself.
+
+### What the details of each shape follow
+
+The region chooses the kind of line. Nothing in a line is random: its details
+come from the sound of the same moment, or from where the reading lies.
+
+| Region | Line | From the sound | From the two traits |
+|---|---|---|---|
+| insects | teeth | number: pitch; height: loudness at that time, so chirps are bunches of teeth | lean of the teeth; place of the second strand |
+| music | 5 strands | a strand for each of the 5 strongest partials: humps from its frequency, height from its level | turn of the strands against each other |
+| rain | 6 rows of dots | each row moves with the loudness of one frequency band, and with single drops | space between the rows |
+| rumble | one thick bend | 2, 3, 4 and 5 humps for the 4 octaves from 100 Hz, each as high as its octave's share | turn of the humps against each other |
+| clicks | spikes | a spike for each click, at its time (Traces: at its frequency). Height: loudness and suddenness; width: frequency; slope behind it: how slowly it fades; a part that points inwards: how many frequencies it has | height of the line between the spikes |
+| motors | cog | a tooth for each throb, as deep as the throb | space between the strands |
+| dawn | 4 ribbons | each ribbon follows one frequency band | drift and height of the ribbons |
+| calls | one line | the call's pitch curve | roughness |
+| crowd | 7 crossing lines | each line follows one frequency band of the voices | how close together the lines are |
+| quiet | a thin line | a small bump where something is heard | |
+
+A region's first trait also turns its colour by up to 11 degrees of hue.
+
+For all regions, an older line (Rings, Traces) lies to the side by how far the
+reading has moved since, so a steady sound gives rings with one centre and a
+changing one a trail. Scope turns by the same movement. The strands come apart
+while the reading moves.
+
+### Traits and movement (`inside.txt`)
+
+A trait is one of the two directions that a region's moments spread along most,
+in standard deviations from the region's mean. "Agree" compares the directions
+of two halves of the recordings: 1 is the same direction.
+
+| Region | Trait 1, from low to high | Agree | Trait 2, from low to high | Agree |
+|---|---|---|---|---|
+| insects | lower to higher pitch | 0.99 | tonal to fast pulses | 0.72 |
+| music | dense, loud music to single struck sounds | 0.73 | dark and tonal to bright | 0.38 |
+| rain | loud and splashing to faint and wide | 0.85 | steady to uneven | 0.87 |
+| rumble | lower to higher | 0.93 | fainter to louder | 0.78 |
+| clicks | steady water or rustling to separate clicks | 0.87 | not used | 0.42 |
+| motors | steady to uneven | 0.50 | not used | 0.55 |
+| dawn | few and far birds to many and close ones | 1.00 | harmonic to loud and high | 0.99 |
+| calls | close and abrupt to far and long | 0.97 | tonal to less tonal | 0.96 |
+| crowd | one voice to many people | 0.60 | separate voices to a steady murmur | 0.68 |
+| quiet | uneven to faint and steady | 0.99 | not used | 0.99 |
+
+The words are the measurements that go with each direction most (`inside.txt`),
+and most of those links are weak (rank correlation 0.2 to 0.6). Traits below
+0.7 only set the space between strands, their turn and the hue.
+
+Movement is the place on the two directions that sounds move along most inside
+a recording. They hold 26% and 17% of the movement and are the same in both
+halves of the recordings (1.00). The first goes with loudness (0.40); no
+measurement here explains the second.
 
 ## Running it
 
@@ -121,7 +183,9 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `dense.py` | averaged readings of 1,333 excerpts of 9 s |
 | `decode.py > decode.txt` | axes, and what each follows |
 | `regions.py 10 > regions.txt` | regions |
+| `inside.py > inside.txt` | traits inside each region, and movement |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
+| `bundle.py` | the app's `v3-moments.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |
 | `tracks.py look`, `tracks.py build prototype` | picks and writes the prototype's clips and `tracks.js` |
 
 The recordings are not in this repository. Some (Sonniss, commercial music) may

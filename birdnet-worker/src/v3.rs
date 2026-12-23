@@ -15,12 +15,20 @@
 //! The scores come out of the model's own sigmoid, so they are confidences
 //! already: [`crate::engine::top_confidences`] ranks them without another one.
 
-use oversample_ipc::classifier::{V3_EMBEDDING_LEN, V3_WINDOW_SAMPLES};
+use oversample_ipc::classifier::{V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES};
 use tract_onnx::prelude::*;
 
 const ONNX_FLOAT: i32 = 1;
 const ONNX_FLOAT16: i32 = 10;
 const ATTR_TENSOR: i32 = 4;
+
+/// The tensor the embedding is averaged from: 1,280 values x 7 frequency
+/// bands x 9 time steps, a step every 1/3 s (`research/latent-decode`).
+const GRID: &str = "clamp_4";
+/// The power of the model's average over the grid (a generalised mean), and
+/// the smallest value it uses.
+const GRID_POWER: f32 = 6.635_971_5;
+const GRID_MIN: f32 = 6.103_515_6e-5;
 
 /// What [`patch_proto`] changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -127,7 +135,7 @@ impl Model {
         // tract optimises.
         drop(proto);
         let outlets = m.output_outlets()?.to_vec();
-        let mut keep = Vec::with_capacity(2);
+        let mut keep = Vec::with_capacity(3);
         for want in ["embeddings", "predictions"] {
             let o = outlets
                 .iter()
@@ -135,6 +143,12 @@ impl Model {
                 .ok_or_else(|| TractError::msg(format!("the model has no {want} output")))?;
             keep.push(*o);
         }
+        // Every run works the grid out anyway, so giving it out takes no
+        // model time.
+        keep.push(
+            m.find_outlet_label(GRID)
+                .ok_or_else(|| TractError::msg(format!("the model has no {GRID} tensor")))?,
+        );
         m.select_output_outlets(&keep)?;
         let plan = m
             .into_typed()?
@@ -145,8 +159,21 @@ impl Model {
     }
 
     pub fn run(&self, window: &[f32]) -> TractResult<ModelOut> {
+        self.run_grid(window).map(|(out, _)| out)
+    }
+
+    /// [`Model::run`], and the reading of each 1/3 s of the window: the
+    /// [`V3_STEPS`] steps one after another, [`V3_EMBEDDING_LEN`] values each.
+    pub fn run_steps(&self, window: &[f32]) -> TractResult<(ModelOut, Vec<f32>)> {
+        let (out, grid) = self.run_grid(window)?;
+        let grid = grid.cast_to::<f32>()?;
+        let steps = steps_of(grid.shape(), grid.to_plain_array_view::<f32>()?.iter())?;
+        Ok((out, steps))
+    }
+
+    fn run_grid(&self, window: &[f32]) -> TractResult<(ModelOut, TValue)> {
         let input = Tensor::from_shape(&[1, V3_WINDOW_SAMPLES], window)?;
-        let out = self.plan.run(tvec!(input.into()))?;
+        let mut out = self.plan.run(tvec!(input.into()))?;
         let flat = |i: usize| -> TractResult<Vec<f32>> {
             let t = out[i].cast_to::<f32>()?;
             Ok(t.to_plain_array_view::<f32>()?.iter().copied().collect())
@@ -158,11 +185,36 @@ impl Model {
                 embedding.len()
             )));
         }
-        Ok(ModelOut {
-            embedding,
-            confidences: flat(1)?,
-        })
+        let confidences = flat(1)?;
+        Ok((
+            ModelOut {
+                embedding,
+                confidences,
+            },
+            out.remove(2),
+        ))
     }
+}
+
+/// The grid (`shape`: 1 x values x bands x steps) averaged over its frequency
+/// bands the way the model averages the whole grid: per step, all its values.
+fn steps_of<'a>(shape: &[usize], grid: impl Iterator<Item = &'a f32>) -> TractResult<Vec<f32>> {
+    let &[1, V3_EMBEDDING_LEN, bands, V3_STEPS] = shape else {
+        return Err(TractError::msg(format!("{GRID} has the shape {shape:?}")));
+    };
+    let grid: Vec<f32> = grid.copied().collect();
+    let mut steps = vec![0.0; V3_STEPS * V3_EMBEDDING_LEN];
+    for (v, value) in grid.chunks_exact(bands * V3_STEPS).enumerate() {
+        for step in 0..V3_STEPS {
+            let column = || (0..bands).map(|b| value[b * V3_STEPS + step]);
+            let top = column().fold(GRID_MIN, f32::max);
+            let sum: f32 = column()
+                .map(|x| (x / top).clamp(GRID_MIN, 1.0).powf(GRID_POWER))
+                .sum();
+            steps[step * V3_EMBEDDING_LEN + v] = top * (sum / bands as f32).powf(1.0 / GRID_POWER);
+        }
+    }
+    Ok(steps)
 }
 
 #[cfg(test)]
@@ -178,6 +230,25 @@ mod tests {
         assert!(is_digital_silence(&w));
         w[V3_WINDOW_SAMPLES - 1] = -3e-5;
         assert!(!is_digital_silence(&w));
+    }
+
+    #[test]
+    fn steps_average_the_bands_of_each_step() {
+        // Value 0 is 1 in band 0 of step 0; value 1 is 2 in every band of the
+        // last step.
+        let bands = 2;
+        let mut grid = vec![0.0; V3_EMBEDDING_LEN * bands * V3_STEPS];
+        grid[0] = 1.0;
+        for b in 0..bands {
+            grid[bands * V3_STEPS + b * V3_STEPS + V3_STEPS - 1] = 2.0;
+        }
+        let shape = [1, V3_EMBEDDING_LEN, bands, V3_STEPS];
+        let steps = steps_of(&shape, grid.iter()).unwrap();
+        assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
+        assert!((steps[0] - 0.5f32.powf(1.0 / GRID_POWER)).abs() < 1e-5);
+        assert!((steps[(V3_STEPS - 1) * V3_EMBEDDING_LEN + 1] - 2.0).abs() < 1e-5);
+        assert!(steps[1] <= GRID_MIN * 1.01);
+        assert!(steps_of(&[1, 3, bands, V3_STEPS], grid.iter()).is_err());
     }
 
     #[test]

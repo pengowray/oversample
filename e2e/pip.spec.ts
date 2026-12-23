@@ -2,12 +2,13 @@ import { test, expect, type Page } from "@playwright/test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { LEFT, RIGHT, storeModels, wav as toneWav } from "./fake_classifier";
+import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
  * The picture-in-picture boxes over the main view (src/components/pip/):
  * their switches in the Overlays menu, moving, resizing and closing them,
- * and what the pulse, power spectrum and formants boxes measure.
+ * what the pulse, power spectrum and formants boxes measure, and what the
+ * Line drawing box draws and says with a stand-in for its model.
  */
 
 // Fake audio capture, for the test that listens.
@@ -440,6 +441,100 @@ test("the latent space box offers the model, then shows the best match while pla
   // Closing the box stops the model's readings.
   await map.getByRole("button", { name: "Close Latent space" }).click();
   await expect(map).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+/** How much of the Line drawing box is drawn on, 0 to 1, and a sum that
+ * changes when the drawing does. */
+const drawn = (page: Page) =>
+  box(page, "drawing")
+    .locator("canvas")
+    .evaluate((c: HTMLCanvasElement) => {
+      const px = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let [on, sum] = [0, 0];
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i + 3] > 40 && px[i] + px[i + 1] + px[i + 2] > 90) on++;
+        sum = (sum * 31 + px[i] + px[i + 1] * 3 + px[i + 2] * 7) % 1_000_003;
+      }
+      return { share: on / (px.length / 4), sum };
+    });
+
+test("the line drawing box offers the model, then follows the kind of sound", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const drawing = box(page, "drawing");
+  // 0 to 4 s: a 3 kHz tone. 4 to 8 s: a 5 kHz tone. Then nothing but noise.
+  const secs = 12;
+  const tones = wav(secs, 48_000, (t) => noise() + 0.1 * Math.sin(2 * Math.PI * (t < 4 ? LEFT.tone : RIGHT.tone) * t) * (t < 8 ? 1 : 0));
+  const options = {
+    analyse: false,
+    waitMs: 0,
+    tones: [LEFT.tone, RIGHT.tone],
+    classes: V3_CLASSES,
+    steps: { left: readingOf(0), right: readingOf(4), neither: readingOf(9) },
+  };
+
+  await storeModels(page, options, []);
+  await load(page, "tones.wav", tones);
+  await toggle(page, "drawing");
+  await expect(drawing.getByRole("button", { name: "Download BirdNET+ V3.0 (72 MB)" })).toBeVisible();
+
+  const asked = await storeModels(page, options, [{ name: V3_FILE, bytes: V3_BYTES }]);
+  await page.goto("/");
+  await load(page, "tones.wav", tones);
+  await expect(drawing).toBeVisible();
+  await expect(drawing.locator(".pip-empty")).toHaveCount(0);
+
+  // At the pointer, on a paused file.
+  for (const [t, name] of [
+    [2, "Sounds like insects"],
+    [6, "Sounds like clicks"],
+    [10, "Sounds like faint outdoor noise"],
+  ] as const) {
+    await pointAt(page, t, secs);
+    await expect(facts(page, "drawing")).toHaveText(name, { timeout: 15_000 });
+  }
+
+  // Each style draws something else, and nothing moves while paused.
+  await pointAt(page, 2, secs);
+  await expect(facts(page, "drawing")).toHaveText("Sounds like insects");
+  const sums: number[] = [];
+  for (const style of ["Rings", "Traces", "Scope"]) {
+    await drawing.getByRole("button", { name: style, exact: true }).click();
+    await expect(drawing.getByRole("button", { name: style, exact: true })).toHaveAttribute("aria-pressed", "true");
+    await pointAt(page, 2, secs);
+    await expect.poll(async () => (await drawn(page)).share).toBeGreaterThan(0.01);
+    // The windows around the pointer have all been read once this holds.
+    await expect
+      .poll(async () => {
+        const a = (await drawn(page)).sum;
+        await page.waitForTimeout(700);
+        return (await drawn(page)).sum === a;
+      })
+      .toBe(true);
+    sums.push((await drawn(page)).sum);
+    await page.screenshot({ path: `test-results/pip-drawing-${style.toLowerCase()}.png` });
+  }
+  expect(new Set(sums).size).toBe(3);
+
+  // The style is kept, and the drawing moves while playing.
+  await page.reload();
+  await load(page, "tones.wav", tones);
+  await expect(drawing.getByRole("button", { name: "Scope", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Space");
+  await expect(facts(page, "drawing")).toHaveText("Sounds like insects", { timeout: 15_000 });
+  const first = (await drawn(page)).sum;
+  await expect.poll(async () => (await drawn(page)).sum).not.toBe(first);
+  await expect(facts(page, "drawing")).toHaveText("Sounds like clicks", { timeout: 15_000 });
+
+  // Closing the box stops the model.
+  await drawing.getByRole("button", { name: "Close Line drawing" }).click();
+  await expect(drawing).toHaveCount(0);
+  await page.waitForTimeout(300);
+  const n = asked.length;
+  await page.waitForTimeout(1000);
+  expect(asked.length).toBe(n);
   expect(errors).toEqual([]);
 });
 
