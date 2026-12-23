@@ -1,6 +1,6 @@
 # Sounds dreamed from BirdNET
 
-Work done on 2026-12-23. The question was whether a sound recognition model can
+Work done on 2026-12-23 and 24. The question was whether a sound recognition model can
 be run backwards: start from noise, or from a place in its latent space that no
 recording is near, and make a sound that fits.
 
@@ -12,7 +12,8 @@ scores no search sees, puts the right species 1st of 14,795 for 26 of 28
 species when BirdNET picks the better of two songs. (All counts take two names of one
 species as one, see below.)
 
-There were three rounds, and the owner listened after each of the first two.
+There were four rounds. The owner judged the sounds after each of the first two, and
+used the page with sliders after the third.
 
 1. Sounds could be anything, with a price for a full spectrogram. The free ones
    all sounded roughly the same, the sparse ones were still covered by
@@ -21,11 +22,14 @@ There were three rounds, and the owner listened after each of the first two.
    better, but like "a nightmarish music box" that mostly has the same shape.
 3. The synthesizer got echo and up to four voices, 20 more species, places that
    two models agree on, and a page with sliders.
+4. A song for every species that BirdNET+ V3.0 knows, to start from on the page
+   with sliders. A song goes on while a slider moves, and there are more sliders
+   for the latent space.
 
 `page/index.html` is a listening page, which also shows step by step how one song
 is found and what is thrown out. `page/explore.html` has the synthesizer itself
-with sliders for its settings and for six axes of the latent space. The data of
-both is not in git: `build_page.py` and `build_explore.py` make it.
+with sliders for its settings and for its place in the latent space. The data of
+both is not in git: `build_page.py`, `build_explore.py` and `build_species.py` make it.
 
 ## How it works
 
@@ -111,6 +115,64 @@ species. The 20 new species were chosen before any of them was tried.
 - All three models learned mostly from the same public recordings, so Perch is
   a second opinion, not an independent one.
 
+## A song for every species
+
+A search of its own (`sing.py`) takes about a minute per species, so all 11,725
+labels of V3.0 would take nine days. `every.py` searches for all of them at
+once: each song that is played is scored for every species, and each species keeps
+the best song it has had (MAP-Elites). A new song is a changed copy of a species'
+best, or a mix of two, and may turn out to be the best for a third.
+
+It played 2.37 million songs in a little under six hours, and 297,000 more in 2.8 hours for
+the 3,612 labels that only Perch has. `finish` then hears each species' song again over six
+windows with faint noise that the search has not used, with the settings rounded as the page
+stores them. Perch hears each song once. These are the songs that the page has (the second
+kind below, `apart` in `every.txt`):
+
+| Share of the species | V3.0 more than 50% sure | V3.0 puts it 1st | V2.4 more than 50% sure | Perch puts it 1st | Perch: top 5 |
+|---|---|---|---|---|---|
+| All 11,725 | 23% | 60% | 35% | 18% | 33% |
+| The 6,475 that V2.4 has too | 33% | 69% | 35% | 28% | 50% |
+| The 5,250 that it lacks | 10% | 48% | | 5% | 11% |
+| Both BirdNETs more than 50% sure (1,385) | 100% | 100% | 100% | 66% | 88% |
+| Only V3.0 more than 50% sure (764 that V2.4 has) | 100% | 99% | 0% | 36% | 67% |
+
+- V2.4's and Perch's shares count only the species that they know (6,475 and 11,191).
+- Perch had no part in this search. It chooses among 14,795 labels, and the right one is
+  in 26th place in the median.
+- **Three of four songs are weak**: V3.0 is not sure of them. The page shows those
+  species in grey and does not leave them out.
+- **Heard again, the songs score lower than during the search**: V3.0 is more than 50%
+  sure for 23% of the species, not 36%. The search keeps the highest score a song has
+  had, and part of a high score is luck with the noise.
+- More time helps less and less: after 362,000 songs it was 10%, after 1.67 million 20%,
+  after 2.37 million 23%. Perch's 1st places went from 17% to 18% in the last hour.
+- Perch puts 27 of the 28 species of `sing.py` first, with the songs of this search and
+  with their own. This does not show what a longer search for one species gains: they are
+  mostly well-known species, and this search started from the songs of `sing.py` and still
+  has 11 of them unchanged.
+- Each species keeps two songs: one that both BirdNETs are sure of, and one that is also
+  ahead of all other species. They do equally well (Perch puts 18.0% of both first, on
+  the species with an odd number). The page has the second kind, chosen on the
+  species with an even number. Taking the better one for each species, by the BirdNETs'
+  scores, changes the shares by less than 1 point.
+- **Labels that only Perch has** did badly: heard again, Perch is more than 50% sure of 0.2%
+  and puts 3.3% first. V2.4 has 17 of these labels and is not more than 50% sure of any.
+  Of the 3,612 that were searched, 35 turned out to be species of V3.0 under another name and
+  three are in Perch's list twice, so the page has 3,574.
+
+- **What counts as the same species** is in `names.py`. The three models use
+  different lists: 6,475 of V2.4's 6,522 labels and 11,191 of V3.0's 11,725 have a
+  partner. Some are the same species under a new name, found by common name, by the
+  same last word in another genus, in the Oversample server's list of names, or by
+  hand (most of those checked in the Catalogue of Life). The last two are in
+  `same-species.tsv`. `names.txt` lists the pairs that are not plain matches.
+- Tried and dropped: steps along the gradient of the models' scores were no better
+  than steps against it, and a small network that picks the most promising changes
+  gained 1.4 times per song played but took over a quarter of the GPU. Hearing a
+  song again only if it beats a species' best by 5% did as well as the
+  two other rules that were compared.
+
 ## Places in the latent space
 
 `sing.py places` and `spots.py keep3`, on the grid of V3.0 that
@@ -158,31 +220,53 @@ to judge (`places.txt`).
 ## Sliders
 
 `page/explore.html` runs the synthesizer in the browser (`page/synth.js`, a port
-of `song.py`). In `check_js.txt` the spectrograms of the two correlate at 0.99, and
-BirdNET's top scores differ by 0.14 (V3.0) and 0.35 (V2.4) in the median, with the same
-noise behind both. Other noise alone changes them by 0.22 and 0.27. No model runs in the
+of `song.py`). In `check_js.txt` the spectrograms of the two correlate at 0.9999, and
+BirdNET's top scores (logits) differ by 0.01 (V3.0) and 0.02 (V2.4) in the median, with the
+same noise behind both. Other noise alone changes them by 0.22 and 0.27. No model runs in the
 page. Instead:
 
 - `bank.py grow` changes songs towards places where real sounds are, 33,600 in
   all, and `measure` picks 6,000 that are spread out and measures each over six
-  windows. A slider of the latent space goes to the nearest of these songs.
-- On the six axes that have a slider, songs reach 62 to 76% of the range of
-  real sounds, and all of it on the fifth (2nd to 98th percentile, `bank.py reach`). So
-  the ends of most sliders are not the most extreme sounds.
+  windows. A slider of the latent space goes to the nearest of these songs and
+  of those of the species.
+- The sliders are the first six axes, which have names, then the uncommon kinds of
+  sound of `../latent-decode` and axes 7 to 12 ("PC 7"). Of the 26 kinds, the page
+  has the 11 that songs get at least half as far towards as real sounds do
+  (98th percentiles). Towards the other 15, songs go 8 to 50% as far: caws 8%, frogs
+  21%, talking 32%, clatter 47%.
+- **Local components.** For the song at hand, the page asks the network below how
+  its place changes with each setting, and takes the six directions that change
+  it most (singular vectors). These sliders change the settings a little at a time,
+  so the sound changes gradually. In `check_local.txt` the first one, moved to
+  its end, takes a song a little further (1.57 standard deviations on the 12 axes)
+  than a change of random settings that is nearly twice as large (1.45). The later ones need
+  larger changes for the same distance. 80 to 90% of the moves go in the direction that the
+  network says, but only roughly (cosine 0.37 to 0.44), so the sliders have no
+  names.
+- While a song plays, each new version of it starts at the same point of the 3 s
+  and the two overlap for 0.15 s. `synth.js` works out pitch, loudness and overtones
+  2,000 times a second instead of for each sample, which takes half the time. In
+  between they run in straight lines. At first the overtones jumped from step to step and
+  each note began at the same point of its wave: 1% of the strong songs then lost more than 20
+  points of V3.0's score, one of them 54. Now none of 600 does.
+- On the twelve axes songs reach 55 to 77% of the range of real sounds, and all of it
+  on the fifth (2nd to 98th percentile, `bank.py reach`). So the ends of most sliders are
+  not the most extreme sounds.
 - For songs changed by hand, a small network guesses the place from the settings
   (`learn`), and the page calls it an estimate. On 1,500 songs of the bank that were
-  kept out of the training it explains 54 to 69% of the variation on the six axes,
+  kept out of the training it explains 54 to 71% of the variation on the six axes,
   but 74% of them share half or more of their settings with a song in the training.
   Trained without any song that shares 8 or more settings with one of the 1,500, it
-  explains 36% at most and nothing on two of the axes (`bank.py apart`). So the guess is only of use near songs that were
+  explains 16 to 49% (`bank.py apart`). So the guess is only of use near songs that were
   measured.
 - That is how the page uses it: the network's error for the measured song that a
   sound was made from is taken off, less the more the settings have changed. In
-  `check_moves.txt` the median error on the six axes together is 0.41 to 0.44
-  standard deviations of real sounds after one slider was moved, 0.47 to 0.90 for
-  variations and 0.70 for blends. Always guessing the mean gives 1.1 to 1.4. After one
-  move the place of the song before the move is still a little better (0.32 to 0.37);
-  after two it is not.
+  `check_moves.txt` the median error on the six axes together is 0.34 and 0.38
+  standard deviations of real sounds after one slider was moved, 0.51 to 0.93 for
+  variations and 0.70 for blends. Always guessing the mean gives 1.0 to 1.3. The estimate
+  is clearly better than keeping the old place for blends and medium variations (0.70 against
+  1.07, 0.64 against 0.72). For a species' song with two or four sliders moved, and for small
+  variations, it is no better (0.53 against 0.47, 0.76 against 0.75, 0.51 against 0.49).
 
 ## Control: rebuilding a real clip
 
@@ -195,8 +279,8 @@ it went, and the constraints decide how a dream sounds.
 
 ## Limits
 
-- Judged by models and by looking at spectrograms. The owner has not heard round 3
-  yet.
+- Judged by models and by looking at spectrograms. The owner has not said yet how the
+  songs of rounds 3 and 4 sound.
 - Real recordings were taken for 9 of the 28 species only (CC0, from BirdSet's POW
   set, which has 3 calls of the wood pewee and none of the others).
 - The synthesizer's search is random and depends on its start: make two songs or
@@ -229,14 +313,23 @@ Needs the files of `../latent-decode`. About 5 GB of GPU memory.
 | `second.py judge FILES > places.txt` | which region each model hears | 1 min |
 | `spots.py keep3 0 9`, then `9 18` | sparse dreams of the 18 places | not timed alone |
 | `making.py` | records the search for three songs | 5 min |
-| `bank.py grow`, `measure`, `near`, `learn`, `apart` | songs and network for the sliders | about 12 min |
-| `check_js.py > check_js.txt` | synth.js against song.py | not timed alone |
-| `check_moves.py > check_moves.txt` | the slider page's estimates against measured places | 2 min |
+| `bank.py grow`, `measure` | songs for the sliders of the latent space | about 9 min |
+| `names.py > names.txt` | which labels of the three models are the same species | 4 s |
+| `every.py search MINUTES`, `finish` | songs for all of V3.0's labels, their scores | the minutes given, then 28 min |
+| `names.py others NAMES.sqlite COL.zip` | the labels that only Perch has, needed once before the next row. The first file is the name list of the Oversample server (built in `../batchi-backend`), the second the ColDP download of the Catalogue of Life | not timed |
+| `every.py search MINUTES perch`, `finish perch` | songs for the labels that only Perch has | the minutes given, then 5 min |
+| `every.py show > every.txt` | the results of both | 2 s |
+| `bank.py near`, `learn`, `apart` | the network that guesses places, from the songs of the page and changed copies of them | 3 min |
+| `build_page.py [address]`, `build_explore.py [address]` | data of the two pages; the address is that of the other page | 2 min |
+| `build_species.py` | the slider page's songs per species. Always run it after `build_explore.py`: the page stops if the two files do not belong together | 5 s |
+| `check_js.py > check_js.txt` | synth.js against song.py | 5 min |
+| `check_moves.py > check_moves.txt` | the slider page's estimates against measured places | 1 min |
+| `check_local.py > check_local.txt` | what the local components move | 80 s |
+| `node check_page.cjs [folder]` | the slider page in a browser: states, keyboard, sound, touch, six widths; screenshots go to the folder | 5 min |
 | `imitate.py` | the synthesizer fitted to real clips | 1 min |
 | `compare.py > compare.txt` | three models on every sound | 4 min |
 | `likeness.py > likeness.txt` | dreams beside real clips, and how full they are | 10 s |
 | `control.py grid\|embedding` | rebuilds real clips | 1 min |
-| `build_page.py [address]`, `build_explore.py [address]` | data of the two pages; the address is that of the other page | 2 min |
 
 A script that finds results of an earlier run with another split (such as `0 9` after
 `0 18`) stops and names the file to delete.
