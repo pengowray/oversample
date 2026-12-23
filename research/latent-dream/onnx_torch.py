@@ -239,6 +239,15 @@ class Net:
     def op_ReduceMax(self, x, axes=None, keepdims=1, noop_with_empty_axes=0):
         return self.reduce(lambda x, d, k: x.amax(d, keepdim=k), x, axes, keepdims)
 
+    def op_ReduceL2(self, x, axes=None, keepdims=1, noop_with_empty_axes=0):
+        return self.reduce(lambda x, d, k: x.square().sum(d, keepdim=k).sqrt(), x, axes, keepdims)
+
+    def op_DFT(self, x, length=None, axis=1, inverse=0, onesided=0):
+        """Of real sounds [..., n, 1] -> [..., n // 2 + 1, 2], as Perch 2.0 has it."""
+        if inverse or not onesided or axis % x.ndim != x.ndim - 2 or x.shape[-1] != 1:
+            raise NotImplementedError("DFT other than one-sided of real values")
+        return torch.view_as_real(torch.fft.rfft(x[..., 0], None if length is None else int(length)))
+
     def op_ReduceMin(self, x, axes=None, keepdims=1, noop_with_empty_axes=0):
         return self.reduce(lambda x, d, k: x.amin(d, keepdim=k), x, axes, keepdims)
 
