@@ -334,15 +334,15 @@ fn cycle_row(
     }
 }
 
-/// Names and values here fit on one line in the default sidebar (220 px): the
-/// widest name ("Syllable length") and the widest value of any row ("0.29 s
-/// excl. pauses") together are 188 px of the 191 there are. "2.6 per s incl.
-/// pauses" is too wide.
+/// Names and values here fit on one line in the default sidebar (220 px), which
+/// has 191 px for the widest name ("Time per syllable", 95 px) and the widest
+/// value of any row ("too few syllables", 93 px). The notes are smaller text
+/// (`.voice-note`): at the values' size, "0.29 s excl. pauses" is 103 px.
 fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
     // `None` when no voiced sound is long enough to be a syllable.
     let share = s.and_then(|s| s.paused_share);
-    // The rate includes the pauses and the length does not. Said beside the
-    // values, only when there are pauses.
+    // The rate includes the pauses and the time per syllable does not. Said
+    // beside the values, only when there are pauses.
     let note = |text: &'static str| s.filter(|s| s.pauses > 0).map(|_| text);
     vec![
         Row {
@@ -380,14 +380,14 @@ fn syllable_rows(s: Option<&VoiceSummary>) -> Vec<Row> {
         },
         Row {
             name_title: Some(
-                "Average length: the time from the first voiced sound to the last, minus \
-                 pauses, divided by the number of syllables",
+                "Average: the time from the first voiced sound to the last, minus pauses, \
+                 divided by the number of syllables. Gaps shorter than a pause are included.",
             ),
             note: note("excl. pauses"),
             missing: "too few syllables",
             missing_title: Some("Needs at least 3 syllables"),
             ..Row::one(
-                "Syllable length",
+                "Time per syllable",
                 Needs::Voice,
                 s.and_then(|s| s.syllable_len_s)
                     .map(|v| format!("{v:.2}\u{a0}s")),
@@ -698,9 +698,15 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                                     .noise_db
                                     .map(|db| {
                                         view! {
-                                            <span class="voice-warning" title=noise_title(db)>
+                                            <button
+                                                class="voice-warning"
+                                                title=noise_title(db)
+                                                on:click=move |ev| {
+                                                    crate::off::explain(state, &ev, noise_title(db));
+                                                }
+                                            >
                                                 "Unreliable (noise)"
-                                            </span>
+                                            </button>
                                         }
                                     })}
                             </div>

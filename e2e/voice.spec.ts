@@ -91,7 +91,7 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(value(page, "Shimmer (APQ3)")).toHaveText("under 0.1%");
   await expect(value(page, "Syllables")).toHaveText("1");
   await expect(value(page, "Syllable rate")).toHaveText("too few syllables");
-  await expect(value(page, "Syllable length")).toHaveText("too few syllables");
+  await expect(value(page, "Time per syllable")).toHaveText("too few syllables");
   await expect(value(page, "Pauses")).toHaveText("none");
   await expect(value(page, "Median pause")).toHaveText("no pauses");
 
@@ -135,7 +135,7 @@ test("voice: syllables and pauses are counted", async ({ page }) => {
   await expect(value(page, "Syllables")).toHaveText("about 6", { timeout: 30_000 });
   // 6 in 1.5 s; 1.0 s without the pause; 0.5 s of pause.
   await expect(value(page, "Syllable rate")).toHaveText(/^(3\.9|4\.[01])\/s incl\. pauses$/);
-  await expect(value(page, "Syllable length")).toHaveText(/^0\.1[5-9]\ss excl\. pauses$/);
+  await expect(value(page, "Time per syllable")).toHaveText(/^0\.1[5-9]\ss excl\. pauses$/);
   await expect(value(page, "Pauses")).toHaveText(/^1 \(3\d% of time\)$/);
   await expect(value(page, "Median pause")).toHaveText(/^0\.(4[5-9]|5[0-5])\ss$/);
   await expect(page.locator(".voice-warning")).toHaveCount(0);
@@ -146,9 +146,13 @@ test("voice: syllables and pauses are counted", async ({ page }) => {
   const box = (await strip.boundingBox())!;
   const tip = page.locator(".pitch-strip-tip");
   const seen = new Set<string>();
+  let firstTick = 0;
   for (let x = 2; x < box.width; x += 3) {
     await page.mouse.move(box.x + x, box.y + box.height - 4);
-    for (const t of await tip.allTextContents()) seen.add(t);
+    for (const t of await tip.allTextContents()) {
+      seen.add(t);
+      if (!firstTick && t.startsWith("Syllable 1: ")) firstTick = x;
+    }
   }
   const named = (n: number) => [...seen].filter((t) => t.startsWith(`Syllable ${n}: `));
   for (let n = 1; n <= 6; n++) expect(named(n), `syllable ${n}`).toHaveLength(1);
@@ -157,6 +161,15 @@ test("voice: syllables and pauses are counted", async ({ page }) => {
   const pauses = [...seen].filter((t) => t.startsWith("Pause"));
   expect(pauses).toHaveLength(1);
   expect(pauses[0]).toMatch(/^Pause, 0\.(4[5-9]|5[0-5])\ss long$/);
+
+  // A tap near a mark names it too, and the name stays after the finger is up.
+  await page.mouse.move(0, 0);
+  await expect(tip).toHaveCount(0);
+  // 6 to 9 px left of the tick, too far for the mouse.
+  const at = { clientX: box.x + firstTick - 5, clientY: box.y + 20, pointerType: "touch" };
+  await strip.dispatchEvent("pointerdown", at);
+  await strip.dispatchEvent("pointerleave", at);
+  await expect(tip).toHaveText(/^Syllable 1: /);
 });
 
 test("voice: a noisy recording has a warning at the syllables", async ({ page }) => {
@@ -164,4 +177,7 @@ test("voice: a noisy recording has a warning at the syllables", async ({ page })
   const warning = page.locator(".voice-warning");
   await expect(warning).toHaveText("Unreliable (noise)", { timeout: 30_000 });
   await expect(warning).toHaveAttribute("title", /noise is only 1\d\sdB below the loud parts of the voice\./);
+  // Touch screens show no tooltip, so a press shows the same text.
+  await warning.click();
+  await expect(page.locator(".off-bubble.shown")).toHaveText(/^The app may miss syllables and pauses or count extra/);
 });

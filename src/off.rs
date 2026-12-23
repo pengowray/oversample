@@ -675,11 +675,27 @@ pub fn key_refused(state: AppState, control: &str, rule: impl FnOnce() -> Option
     true
 }
 
+/// Shows `text` in the bubble beside the button that was pressed: for a short
+/// label whose explanation is a tooltip, which touch screens don't show.
+pub fn explain(state: AppState, ev: &web_sys::MouseEvent, text: String) {
+    let button = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+    if let Some(button) = button {
+        show_text(state, text, &button);
+    }
+}
+
 /// Shows the reason beside `control`.
 fn show(state: AppState, off: Off, touch: bool, control: &web_sys::Element) {
+    let text = off.text(touch, untrack(|| files_hidden(state)));
+    show_text(state, text, control);
+}
+
+fn show_text(state: AppState, text: String, control: &web_sys::Element) {
     let r = control.get_bounding_client_rect();
     state.status.off_bubble().set(Some(Bubble {
-        text: off.text(touch, untrack(|| files_hidden(state))),
+        text,
         anchor: (r.left(), r.top(), r.right(), r.bottom()),
     }));
 }

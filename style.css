@@ -1080,6 +1080,7 @@ details.da-row > summary:focus-visible {
 /* "excl. pauses" after a value: upright, unlike a missing value. */
 .voice-table .voice-note {
     color: #999;
+    font-size: 10px;
 }
 .voice-table .voice-subhead th {
     padding-top: 8px;
@@ -1119,9 +1120,18 @@ details.da-row > summary:focus-visible {
     gap: 6px;
     white-space: nowrap;
 }
-/* The warning colour of .bit-warning. */
+/* The warning colour of .bit-warning. A button, so that a tap shows the
+   explanation; the padding makes it easier to hit and takes no room. */
 .voice-table .voice-warning {
+    margin: -8px 0 -3px;
+    padding: 8px 0 3px;
+    background: none;
+    border: none;
     color: #fc8;
+    font: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: help;
 }
 .voice-table .voice-subhead th.voice-num {
     text-align: right;
