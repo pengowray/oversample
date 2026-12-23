@@ -1907,6 +1907,9 @@ pub fn App() -> impl IntoView {
             {move || state.dialogs.find_recordings_open().get().then(|| view! {
                 <crate::components::find_recordings::FindRecordings />
             })}
+            {move || state.dialogs.bat_voice_open().get().then(|| view! {
+                <crate::components::bat_voice_dialog::BatVoiceDialog />
+            })}
             <crate::components::surface_3d::Surface3dDialog />
             <crate::components::hfr_tour::HfrTour />
             <crate::components::off_bubble::OffBubble />

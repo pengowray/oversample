@@ -3,6 +3,7 @@ pub mod after_mode;
 pub mod annota;
 pub mod annotations;
 pub mod audio;
+pub mod bat_voice;
 pub mod bat_book;
 pub mod call_annotations;
 pub mod call_scan;

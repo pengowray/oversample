@@ -55,6 +55,7 @@
     <link data-trunk rel="copy-file" href="android-chrome-512x512.png"/>
     <link data-trunk rel="copy-file" href="about-icon.png"/>
     <link data-trunk rel="css" href="style.css"/>
+    <link data-trunk rel="css" href="css/bat-voice.css"/>
     <!-- Species map (src/components/file_sidebar/species_map.rs): BirdNET's
          class positions (research/species-map, 26 KB), the glue, and Apache
          ECharts, which species-map.js loads only when a map opens. -->
@@ -110,6 +111,8 @@
          runtime from jsDelivr and reads the downloaded model from OPFS (or
          the dev-models/ file on localhost). -->
     <link data-trunk rel="copy-file" href="js/source-layers-worker.js"/>
+    <!-- Made in the bat-voice-synth repository by tools/bundle_oversample.mjs; src/bat_voice.rs -->
+    <link data-trunk rel="copy-file" href="js/bat-voice-worker.js"/>
     <!-- The scripts above have `defer`, so the page does not wait for them
          before it shows the start-up screen. The app's own script comes after
          them here because deferred and module scripts run in page order, and
