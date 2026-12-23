@@ -79,7 +79,7 @@ test.describe("Info panel device drawing", () => {
     );
     await expect(drawing(page)).toHaveCount(1);
     await expect(drawing(page)).toHaveAttribute("data-device", "sm-mini-bat");
-    await expect(drawing(page).locator("figcaption")).toHaveText("134.6 × 124.4 × 35.5\u{a0}mm");
+    await expect(drawing(page).locator("figcaption")).toHaveText("135 × 124 × 36\u{a0}mm");
     const above = drawing(page).locator("xpath=preceding-sibling::*[1]");
     await expect(above).toContainText("Song Meter Mini Bat");
 

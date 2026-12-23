@@ -8,9 +8,12 @@ use oversample_core::device_drawings::{drawing_for, Drawing};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
-/// "134.6 × 124.4 × 35.5 mm": width, height and depth.
-fn size_text(size: [f32; 3]) -> String {
-    format!("{} × {} × {}\u{a0}mm", size[0], size[1], size[2])
+/// "135 × 124 × 36 mm": width, height and depth. "Case 80 × 170 × 35 mm" when
+/// the drawing has more than the case.
+fn size_text(size: [f32; 3], is_case: bool) -> String {
+    let [w, h, d] = size.map(|v| v.round());
+    let case = if is_case { "Case " } else { "" };
+    format!("{case}{w} × {h} × {d}\u{a0}mm")
 }
 
 /// "Typical shotgun microphone", or the model's name when the row above gives
@@ -83,7 +86,7 @@ fn DeviceDrawing(drawing: Drawing, row_gives_name: bool) -> impl IntoView {
         .map(|n| view! { <span class="device-drawing-name">{n}</span> });
     let size = drawing.size_mm.map(|s| {
         view! {
-            <span class="device-drawing-size" title="Width × height × depth">{size_text(s)}</span>
+            <span class="device-drawing-size" title="Width × height × depth">{size_text(s, drawing.size_is_case)}</span>
         }
     });
     view! {
@@ -111,16 +114,19 @@ mod tests {
     #[test]
     fn captions_read_naturally() {
         assert_eq!(
-            size_text([134.6, 124.4, 35.5]),
-            "134.6 × 124.4 × 35.5\u{a0}mm"
+            size_text([134.6, 124.4, 35.5], false),
+            "135 × 124 × 36\u{a0}mm"
         );
-        assert_eq!(size_text([142.0, 120.0, 40.0]), "142 × 120 × 40\u{a0}mm");
+        assert_eq!(
+            size_text([80.0, 170.0, 35.0], true),
+            "Case 80 × 170 × 35\u{a0}mm"
+        );
         let cap = |t: &str| {
             let (d, full) = of(t);
             caption(&d, full)
         };
         assert_eq!(cap("Song Meter Mini Bat"), None);
-        assert_eq!(cap("SM4BAT").as_deref(), Some("Song Meter SM4BAT FS"));
+        assert_eq!(cap("Petterson D1000").as_deref(), Some("Pettersson D1000X"));
         assert_eq!(cap("iPhone 13").as_deref(), Some("Typical smartphone"));
     }
 

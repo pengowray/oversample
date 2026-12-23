@@ -2,10 +2,12 @@
 // their own colours, with a line along every edge, on a clear background.
 //
 //   oversampleDevices.has(id)                 whether there is a drawing
-//   oversampleDevices.mount(canvas, id)       draws it, sized to the canvas's
-//                                             box; dragging or the left and
-//                                             right arrow keys turn it, and it
-//                                             turns back when let go
+//   oversampleDevices.mount(canvas, id)       draws it at the canvas's width;
+//                                             dragging or the left and right
+//                                             arrow keys turn it, and it turns
+//                                             back when let go. The CSS height
+//                                             is the greatest height: a wide
+//                                             device gets a lower canvas
 //   oversampleDevices.unmount(canvas)
 //   oversampleDevices.paint(canvas, id, view) one still picture; view is
 //                                             { yaw, pitch } in degrees
@@ -234,6 +236,11 @@
     }
     return { far, cx, cy };
   }
+  // Width over height of the device in its resting view.
+  function restShape(m) {
+    const [X, Y] = rotation(m.view), across = (r) => { const v = m.points.map((p) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2]); return Math.max(...v) - Math.min(...v); };
+    return across(X) / across(Y);
+  }
   function render(g, m, view, W, H) {
     const { gl } = g, w = W * SCALE, h = H * SCALE, aspect = W / H;
     if (g.canvas.width < W || g.canvas.height < H) { g.canvas.width = Math.max(W, g.canvas.width); g.canvas.height = Math.max(H, g.canvas.height); }
@@ -306,9 +313,12 @@
     unmount(canvas);
     const g = setup(), m = g && model(g, id);
     if (!m) { canvas.style.display = "none"; return false; }
-    const rest = m.view, now = { ...rest };
+    canvas.style.height = "";
+    const rest = m.view, now = { ...rest }, tallest = parseFloat(getComputedStyle(canvas).height), shape = restShape(m);
     let drag = null, settle = null, frame = 0;
     const draw = () => {
+      const wanted = Math.min(tallest, Math.ceil(canvas.clientWidth / shape));
+      if (wanted && canvas.clientHeight !== wanted) canvas.style.height = wanted + "px";
       const dpr = Math.min(3, window.devicePixelRatio || 1), W = Math.round(canvas.clientWidth * dpr), H = Math.round(canvas.clientHeight * dpr);
       if (!W || !H) return;
       if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }

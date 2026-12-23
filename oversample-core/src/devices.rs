@@ -58,7 +58,8 @@ pub struct KnownDevice {
     pub measured: &'static str,
     /// Maker's documents: label and address.
     pub sources: &'static [(&'static str, &'static str)],
-    /// Body size in millimetres: width, height, depth.
+    /// Body size in millimetres: width, height and depth, standing as in its
+    /// drawing.
     pub size_mm: Option<[f32; 3]>,
 }
 
@@ -166,6 +167,7 @@ mod tests {
             ("EM3", "em3"),
             ("F3", "zoom-f3"),
             ("SM Micro2", "sm-micro-2"),
+            ("SoundDevice Mix 3", "mixpre-3-ii"),
         ];
         for (claim, id) in cases {
             assert_eq!(identify(claim).map(|d| d.id), Some(id), "{claim}");

@@ -2770,6 +2770,7 @@ a.open-link-btn {
 .device-drawing canvas {
     display: block;
     width: 100%;
+    /* The greatest height; device-view.js lowers it for wide devices. */
     height: 160px;
     touch-action: pan-y;
     cursor: grab;

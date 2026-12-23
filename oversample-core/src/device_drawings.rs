@@ -16,9 +16,24 @@ pub struct Drawing {
     pub name: &'static str,
     /// The drawing shows a kind of device, not the model the text names.
     pub typical: bool,
-    /// Body size in millimetres: width, height, depth.
+    /// Size in millimetres: width, height, depth.
     pub size_mm: Option<[f32; 3]>,
+    /// The size is the case's alone, and the drawing also has a microphone,
+    /// plug or cable that sticks out of it.
+    pub size_is_case: bool,
 }
+
+/// Devices with [`Drawing::size_is_case`].
+const SIZE_IS_CASE: &[&str] = &[
+    "avisoft-usg-116h",
+    "batlogger-m",
+    "emt2",
+    "emt2-pro",
+    "pettersson-d1000x",
+    "pettersson-d500x",
+    "pettersson-u384",
+    "zoom-h5",
+];
 
 struct DrawnOnly {
     drawing: Drawing,
@@ -33,6 +48,7 @@ const MODELS: &[DrawnOnly] = &[
             name: "Dodotronic Ultramic 384K EVO",
             typical: false,
             size_mm: None,
+            size_is_case: false,
         },
         aliases: &["ultramic384kevo", "ultramic384evo", "ultramicevo"],
     },
@@ -43,6 +59,7 @@ const MODELS: &[DrawnOnly] = &[
             typical: false,
             // https://zoomcorp.com/media/documents/E_H1n_Specifications.pdf
             size_mm: Some([50.0, 137.5, 32.0]),
+            size_is_case: false,
         },
         aliases: &["zoomh1n"],
     },
@@ -57,6 +74,7 @@ const KINDS: &[DrawnOnly] = &[
             name: "parabolic microphone",
             typical: true,
             size_mm: None,
+            size_is_case: false,
         },
         aliases: &["telinga", "parabol", "wildtronics"],
     },
@@ -66,6 +84,7 @@ const KINDS: &[DrawnOnly] = &[
             name: "shotgun microphone",
             typical: true,
             size_mm: None,
+            size_is_case: false,
         },
         aliases: &[
             "shotgun",
@@ -93,6 +112,7 @@ const KINDS: &[DrawnOnly] = &[
             name: "smartphone",
             typical: true,
             size_mm: None,
+            size_is_case: false,
         },
         aliases: &[
             "smartphone",
@@ -142,6 +162,7 @@ pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
             name: d.name,
             typical: false,
             size_mm: d.size_mm,
+            size_is_case: SIZE_IS_CASE.contains(&d.id),
         };
         (longest(d.aliases).unwrap_or(0), drawing, d.aliases[0])
     });
@@ -150,7 +171,9 @@ pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
         .chain(known)
         .max_by_key(|(len, ..)| *len)
     {
-        return Some((drawing, text.contains(full_name)));
+        // The SM4BAT FS and ZC look the same, so "SM4BAT" is name enough.
+        let full = text.contains(full_name) || drawing.id == "sm4bat-fs";
+        return Some((drawing, full));
     }
     KINDS
         .iter()
@@ -184,6 +207,9 @@ mod tests {
             .collect();
         for id in &named {
             assert!(drawn.contains(id), "no drawing of {id}");
+        }
+        for id in SIZE_IS_CASE {
+            assert!(named.contains(id), "no device {id}");
         }
         for id in &drawn {
             assert!(named.contains(id), "nothing shows the drawing {id}");
@@ -237,7 +263,7 @@ mod tests {
     fn knows_when_the_text_gives_the_full_name() {
         let full = |t: &str| drawing_for(t).map(|(_, full)| full);
         assert_eq!(full("Wildlife Acoustics SM4BAT-FS"), Some(true));
-        assert_eq!(full("SM4BAT"), Some(false));
+        assert_eq!(full("SM4BAT"), Some(true));
         assert_eq!(full("Petterson D1000"), Some(false));
         assert_eq!(full("Samsung J4+"), Some(false));
     }

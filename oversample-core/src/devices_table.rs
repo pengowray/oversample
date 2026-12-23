@@ -159,7 +159,7 @@ pub const DEVICES: &[KnownDevice] = &[
         telltale_rates: &[],
         measured: "1 of the 14 files from this recorder in the app's test library passes the low-bit test at 16 bits; the test gave no result on the other 13.",
         sources: &[("Pettersson manual", "https://batsound.com/inc/files/pdf/D500X_UsersManual_V228.pdf")],
-        size_mm: Some([165.0, 53.0, 170.0]),
+        size_mm: Some([165.0, 170.0, 53.0]),
     },
     KnownDevice {
         id: "pettersson-d240x",
@@ -257,7 +257,7 @@ pub const DEVICES: &[KnownDevice] = &[
         telltale_rates: &[],
         measured: "",
         sources: &[("Titley specifications", "https://www.titley-scientific.com/wp-content/uploads/2023/03/anabat_swift.pdf")],
-        size_mm: Some([182.0, 119.0, 43.0]),
+        size_mm: Some([119.0, 182.0, 43.0]),
     },
     // The Pippyg and the Pipistrelle detectors run the same firmware but
     // differ in shape. The size is the Apodemus PippyG's 60 x 50 x 24 mm,
@@ -387,7 +387,7 @@ pub const DEVICES: &[KnownDevice] = &[
         telltale_rates: &[],
         measured: "",
         sources: &[("Zoom product page", "https://zoomcorp.com/en/us/field-recorders/field-recorders/f3/")],
-        size_mm: Some([75.0, 47.8, 77.3]),
+        size_mm: Some([75.0, 77.3, 47.8]),
     },
     KnownDevice {
         id: "sony-pcm-a10",
@@ -435,7 +435,7 @@ pub const DEVICES: &[KnownDevice] = &[
         id: "mixpre-3-ii",
         name: "Sound Devices MixPre-3 II",
         kind: DeviceKind::FieldRecorder,
-        aliases: &["mixpre3"],
+        aliases: &["mixpre3", "sounddevicemix3", "sounddevicesmix3"],
         adc_bits: Some(32),
         files: "16-bit, 24-bit or 32-bit float WAV files",
         expect: Expect::Unknown,

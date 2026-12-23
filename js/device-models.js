@@ -5,7 +5,8 @@
 //
 // In a `build`, y = 0 is the bottom of the device, x = 0 its middle, and z = 0
 // the middle of its thickness unless a comment says otherwise. Black plastic is
-// drawn as dark grey so its edges show on the app's black background.
+// drawn as dark grey so its edges show on the app's black background. Screens
+// show 00:00:00 or 88.8, so that nobody takes them for the file's own values.
 (function () {
   const { poly, rect, circle, sector, mirrored, shift, slab, box, lathe, cyl, knob, gripKnob, ball, tube, text, sheet, Mesh } = window.oversampleDeviceKit;
 
@@ -39,14 +40,14 @@
     const word = (s, size, px, py, colour = ink, opts) => d.ink(text(s, size, opts).at(x + px, y + py, z + 0.08), colour, "screen");
     if (kind === "recorder") {
       const digits = Math.min(h * 0.2, w * 0.115);
-      word("REC", digits * 0.62, -w * 0.45, h * 0.33, ink, { align: -1 }); word("00:12:34", digits, w * 0.45, h * 0.33, ink, { align: 1 });
+      word("REC", digits * 0.62, -w * 0.45, h * 0.33, ink, { align: -1 }); word("00:00:00", digits, w * 0.45, h * 0.33, ink, { align: 1 });
       put(rect(w * 0.88, h * 0.02, 0, 0, h * 0.16));
       put(rect(w * 0.6, h * 0.11, 0, -w * 0.13, 0)); put(rect(w * 0.5, h * 0.11, 0, -w * 0.18, -h * 0.17));
       for (let i = 0; i < 9; i++) put(rect(w * 0.012, h * 0.05, 0, w * (-0.42 + i * 0.1), -h * 0.29));
       put(rect(w * 0.88, h * 0.1, 0, 0, -h * 0.41));
     } else if (kind === "wave") {
       for (let i = 0; i < 26; i++) { const a = Math.abs(Math.sin(i * 1.7) * Math.sin(i * 0.43 + 0.6)); put(rect(w * 0.022, h * (0.05 + 0.6 * a), 0, w * (-0.44 + i * 0.0352), -h * 0.06)); }
-      word("00:05:26", h * 0.13, -w * 0.12, h * 0.4);
+      word("00:00:00", h * 0.13, -w * 0.12, h * 0.4);
     } else if (kind === "text") {
       [0.8, 0.62, 0.72, 0.5].forEach((f, i) => put(rect(w * f, h * 0.11, 0, -w * (0.45 - f / 2), h * (0.33 - i * 0.22))));
     } else if (kind === "spectrogram") {
@@ -266,8 +267,8 @@
     for (const x of [-17.5, 0, 17.5]) { d.ink(sheet(rect(8, 3, 0.4, x, 153)).at(0, 0, z), "#15161a"); d.add(box(4, 2.6, 1.6, 0.4).at(x + 1.4, 153, z + 0.4), WHITE); }
     d.label("Pettersson", 4, 0, 143, z, WHITE);
     const lcd = display(d, 31, 58, -7, 107, z, "none", { back: "#a7b93d", ink: "#2c3410" });
-    ["MAN", "fs=384kHz", "TE=x10", "PRE POST"].forEach((t, i) => lcd.word(t, 3.4, -13.5, 23 - i * 7, "#2c3410", { align: -1 }));
-    for (const y of [-6, -10.5]) lcd.put(rect(26, 3, 0, 0, y)); lcd.word("28.6", 8, 0, -20);
+    [13, 23, 17, 25].forEach((w, i) => lcd.put(rect(w, 2.4, 0, w / 2 - 13.5, 23 - i * 7)));
+    for (const y of [-6, -10.5]) lcd.put(rect(26, 3, 0, 0, y)); lcd.word("88.8", 8, 0, -20);
     const key = (x, y) => d.add(slab(rect(10, 10, 1.8), 1.8, 0.6).at(x, y, z + 0.6), WHITE);
     d.ink(sheet(rect(14.4, 60, 6, 23.5, 107), [rect(13.6, 59.2, 5.6, 23.5, 107)]).at(0, 0, z), PRINT);
     for (const y of [130, 114.7, 99.3, 84]) key(23.5, y);
@@ -319,7 +320,7 @@
     for (const s of [-1, 1]) for (let i = 0; i < 9; i++) d.add(box(2, 2.2, 17, 0.5, 0.4).at(s * 29.6, 35 + i * 3.4, 0), "#2d3035");
     const z = 12.26;
     display(d, 48, 17, 0, 101, z, "none", { back: "#b9c79c", frame: 1.6 });
-    d.ink(text("52.6", 11).at(5, 101, z + 0.08), "#20261a", "screen");
+    d.ink(text("88.8", 11).at(5, 101, z + 0.08), "#20261a", "screen");
     d.ink(sheet(rect(49, 52, 1, 0, 59)).at(0, 0, z), "#232529");
     d.add(ball(1.9).at(0, 86.8, z), RED);
     d.add(knob(2.4, 1.2, 0.3).at(0, 80, z), PALE, { mat: "metal" });
@@ -674,7 +675,7 @@
     d.add(slab(rect(62, 90, 2, 0, 95), 1.2, 0.4).at(0, 0, z), "#0e0f12");
     const s = z + 0.7, put = (o, c) => d.ink(sheet(o).at(0, 0, s), c, "screen"), word = (t, h, x, y, c) => d.ink(text(t, h).at(x, y, s + 0.06), c, "screen");
     put(rect(54, 7, 0, 0, 130), "#1c4fb0"); word("MANUAL", 3, 0, 130, WHITE);
-    put(rect(52, 12, 0, 0, 119), "#d02a2e"); word("01:23:45", 5.4, 6, 119, WHITE);
+    put(rect(52, 12, 0, 0, 119), "#d02a2e"); word("00:00:00", 5.4, 6, 119, WHITE);
     for (const y of [109.6, 106.4]) { put(rect(34, 2, 0, -8, y), "#36b449"); put(rect(9, 2, 0, 13.5, y), "#e6c62e"); }
     [22, 27, 25, 30, 24, 21].forEach((h, i) => { const x = -21 + i * 8.4; put(rect(5, h * 0.72, 0, x, 70 + h * 0.36), "#36b449"); put(rect(5, h * 0.28, 0, x, 70 + h * 0.86), "#e6c62e"); put(rect(7, 3.6, 0.4, x, 65.4), i > 1 ? "#5a2024" : "#7d2a2e"); });
     for (const x of [-18, 0, 18]) put(rect(17, 6, 0, x, 57.6), x ? "#3b3f46" : "#6b7076");
@@ -883,8 +884,7 @@
     const s = 4.26, put = (o, c) => d.ink(sheet(o).at(0, 0, s), c, "screen"), word = (t, h, x, y, c) => d.ink(text(t, h).at(x, y, s + 0.05), c, "screen");
     d.ink(sheet(rect(65, 143, 8.5, 0, 75)).at(0, 0, s - 0.05), "#191c24", "screen");
     put(rect(18, 5, 2.5, 0, 141), "#050506");
-    word("00:12", 9, 0, 118, WHITE);
-    for (let i = 0; i < 25; i++) { const a = Math.abs(Math.sin(i * 1.3) * Math.sin(i * 0.37 + 0.5)); put(rect(1.3, 3 + 34 * a, 0.6, -27.6 + i * 2.3, 80), i < 15 ? "#ff6a5c" : "#5b6067"); }
+    for (let i = 0; i < 25; i++) { const a = Math.abs(Math.sin(i * 1.3) * Math.sin(i * 0.37 + 0.5)); put(rect(1.3, 4 + 44 * a, 0.6, -27.6 + i * 2.3, 88), i < 15 ? "#ff6a5c" : "#5b6067"); }
     put(circle(10, 0, 27, 36), WHITE); d.ink(sheet(circle(8.4, 0, 27, 36)).at(0, 0, s + 0.12), "#191c24", "screen"); d.ink(sheet(rect(8.4, 8.4, 1.8, 0, 27)).at(0, 0, s + 0.24), "#ff4b3c", "screen");
     put(rect(24, 1.2, 0.6, 0, 7), "#aeb3b9");
     onRight(d, 36, () => d.add(box(2.6, 16, 0.8, 0.8, 0.3).at(0, 98, 0.2), PALE)); onLeft(d, -36, () => { for (const y of [112, 96]) d.add(box(2.6, 11, 0.8, 0.8, 0.3).at(0, y, 0.2), PALE); });
