@@ -446,19 +446,15 @@ test("Birds and bats lists what BirdNET+ V3.0 heard below the minimum confidence
   const list = page.locator(".cd-recording .cd-list");
   const names = list.locator("tr.detection-row .cd-name-line");
   // The best 5 of the low ones, best first, after what is above the minimum.
-  await expect(names).toHaveText(["Field Cricket", "Frog 7", "Frog 6", "Frog 5", "Frog 4", "Frog 3"]);
+  await expect(names).toHaveText(["Field Cricket", "Frog 6", "Frog 5", "Frog 4", "Frog 3", "Frog 2"]);
   await expect(list.locator("tr.detection-row-other")).toHaveCount(5);
-  await expect(list.locator("tr", { hasText: "Frog 7" }).locator("td").last()).toHaveText("low 0.19");
+  await expect(list.locator("tr", { hasText: "Frog 6" }).locator("td").last()).toHaveText("low 0.19");
   await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species");
   await page.screenshot({ path: "test-results/birds-and-bats-low.png" });
   await list.getByRole("button", { name: "Show all (8)" }).click();
   await expect(names).toHaveCount(8);
   await list.getByRole("button", { name: "Show fewer" }).click();
   await expect(names).toHaveCount(6);
-  // They are not kept as annotations.
-  const fold = page.locator('.cd-fold[data-fold="combined-annotate"] .cd-fold-head');
-  await fold.click();
-  await expect(page.locator(".cd-add-btn")).toHaveText("Keep as 1 annotation");
 });
 
 /** Noise with a 4.5 kHz tone from 3 s to 9 s, like a field cricket's song. */

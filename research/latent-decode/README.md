@@ -49,8 +49,9 @@ No axis is a sound measurement. The strongest link to one is 0.49 (rank
 correlation, axis 1 with loudness), and part of that is which recordings are
 loud: making a clip 12 dB louder or quieter moves no axis at all. All 1,280
 values together predict the centre frequency with R² 0.49 and the loudness with
-0.37 in recordings that were left out, and the direction of a pitch sweep not
-at all (0.01).
+0.37 in recordings that were left out. The slide measured in a real moment can't
+be predicted (0.01), but that says more about the measurement: in made sounds the
+model tells a rising note from a falling one 98% of the time ("The other layers").
 
 Changing one thing about 90 clips (`alter.txt`; the axis of the first six that
 moved most, median clip, in standard deviations of that axis):
@@ -141,6 +142,41 @@ least one is over 0 in 58% of moments, two in 25%.
 The names describe the sound, not the species: the bird directions rest mostly
 on one site (BirdSet POW, Pennsylvania, or HSN, California), some of them maybe
 on a few birds, and other species with a like song get the same value.
+
+## The other layers
+
+Everything above reads the last layer. The model has 6 stages before it, and a
+run computes them all, so reading one adds no model time. `layers.py` compares
+them (`layers.txt`), each read the same way with a linear fit and scored on
+recordings that were left out.
+
+| | 1st | 2nd | 3rd | 4th | 5th | 6th | last |
+|---|---|---|---|---|---|---|---|
+| one cell | 21 ms | 42 ms | 83 ms | 167 ms | 167 ms | 333 ms | 333 ms |
+| a 3 ms click is spread over | 85 ms | 169 ms | 250 ms | 333 ms | 667 ms | 1 s | 1 s |
+| real sounds, R²: centre frequency | 0.72 | 0.72 | 0.73 | 0.75 | 0.76 | 0.64 | 0.18 |
+| real sounds, R²: tonality | 0.63 | 0.64 | 0.64 | 0.68 | 0.68 | 0.57 | 0.17 |
+| real sounds, R²: pulses, 8 to 25 a second | 0.45 | 0.50 | 0.50 | 0.52 | 0.50 | 0.38 | 0.11 |
+| made sounds, R²: length of a note | 0.28 | 0.41 | 0.60 | 0.59 | 0.69 | 0.74 | 0.61 |
+| made sounds, right: rising or falling | 0.97 | 0.99 | 0.99 | 0.99 | 1.00 | 1.00 | 0.98 |
+
+- **The 2nd and 3rd stages hold strokes.** `patterns.py` groups their cells: a
+  click, a level line, a line going up or down, the start of a note, a patch of
+  noise. The 4th also has groups for stacks of harmonics (voices) and for the
+  holes that MP3 compression leaves.
+- **A drawing can be made from them.** `strokes.py` reads from each cell of the
+  2nd stage whether a line, a click or noise is in it, and a line's height and
+  slope. It is fitted on made sounds only, and draws real recordings
+  recognisably. It finds 96% of the lines that are about as loud as the
+  background (`strokes.txt`). For a line's direction it is no better than
+  ordinary image processing on the spectrogram (right 98% and 99% of the time).
+- **The last layer says when a species is heard.** With one recording in the
+  first half of the 3 s and another in the second half, the class scores of the
+  0.33 s steps put each species in the right half in 99% of 1,200 cases,
+  insects, frogs and mammals included. The app gives those one time for the
+  whole 3 s.
+
+None of this is in the app.
 
 ## Limits
 
@@ -279,6 +315,9 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `inside.py > inside.txt` | traits inside each region, and movement |
 | `dense.py more`, `more.py > more.txt` | the uncommon sounds |
 | `sheet.py DIR PART` | spectrograms of the moments furthest out on each |
+| `layers.py expose`, then `layers.py blur`, `known`, `real`, `when` (`layers.txt`) | what each layer holds |
+| `patterns.py DIR` | pieces of sound that one cell of a middle layer answers to |
+| `strokes.py fit > strokes.txt`, `strokes.py draw OUT.png FILE:START:TITLE` | a drawing read from the 2nd stage |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
 | `bundle.py` | the app's `v3-moments.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |
 | `tracks.py look`, `tracks.py build prototype` | picks and writes the prototype's clips and `tracks.js` |
