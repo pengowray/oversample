@@ -1581,6 +1581,20 @@ fn import_annota_json(state: AppState, text: &str) {
     state.show_info_toast(msg);
 }
 
+/// The message after importing a `.batm` file.
+fn batm_import_text(annotations: usize, scenes: usize) -> String {
+    let scenes = match scenes {
+        0 => return "Annotations imported".to_string(),
+        1 => "1 scene".to_string(),
+        n => format!("{n} scenes"),
+    };
+    if annotations == 0 {
+        format!("{scenes} imported")
+    } else {
+        format!("Annotations and {scenes} imported")
+    }
+}
+
 fn import_annotations(state: AppState) {
     let doc = web_sys::window().unwrap().document().unwrap();
     let input: web_sys::HtmlInputElement = doc.create_element("input").unwrap().unchecked_into();
@@ -1621,26 +1635,39 @@ fn import_annotations(state: AppState) {
                                 None => imported,
                             };
                             state.snapshot_annotations();
+                            let annotations = imported.annotations.len();
+                            let mut scenes = 0;
+                            // The scene to open now: the one the imported file
+                            // opens with, unless this recording has its own.
+                            let mut open_scene = None;
                             state.annotations.store().update(|store| {
                                 if let Some(existing) = store.get_mut(id) {
+                                    let scenes_before = existing.scenes.entries.len();
                                     existing.annotations.extend(imported.annotations);
                                     // The records of the imported kept sets come too,
                                     // unless this recording has its own of that set.
-                                    existing.generated.add_missing(
-                                        imported.generated,
-                                        &existing.annotations,
-                                    );
+                                    existing
+                                        .generated
+                                        .add_missing(imported.generated, &existing.annotations);
                                     existing.scenes.add_missing(imported.scenes);
                                     if existing.open_with.is_none() {
                                         existing.open_with = imported.open_with;
+                                        open_scene = existing.open_with.clone();
                                     }
                                     existing.set_scenes_version();
+                                    scenes = existing.scenes.entries.len() - scenes_before;
                                 } else {
+                                    scenes = imported.scenes.entries.len();
+                                    open_scene = imported.open_with.clone();
                                     store.insert(id, imported);
                                 }
                             });
                             state.annotations.dirty().set(true);
-                            state.show_info_toast("Annotations imported");
+                            state.show_info_toast(batm_import_text(annotations, scenes));
+                            let none_open = state.scenes.open().with_untracked(Option::is_none);
+                            if let Some(scene) = open_scene.filter(|_| none_open) {
+                                crate::scenes::apply::open(state, &scene);
+                            }
                         }
                         Err(e) => {
                             state.show_error_toast(format!("Import error: {e}"));

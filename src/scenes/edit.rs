@@ -140,7 +140,7 @@ pub(super) fn with_changes(state: AppState) -> Option<Scene> {
     Some(scene)
 }
 
-/// Save change: the changed settings go into the scene. Its position and
+/// Save changes: the changed settings go into the scene. Its position and
 /// everything else in it stay.
 pub fn save_change(state: AppState) {
     let (Some(open), Some(scene)) = (open_scene(state), with_changes(state)) else {

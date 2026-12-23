@@ -3,7 +3,7 @@
 //! the notice after a scene closes.
 //!
 //!   ┌──────────────────────────────────────────────────────────────┐
-//!   │ Scene  First calls ▾        [Save change] [Undo] [× Close scene] │
+//!   │ Scene  First calls ▾        [Save changes] [Undo] [× Close scene] │
 //!   └──────────────────────────────────────────────────────────────┘
 //!
 //! The View and Hear bars take their violet tint from `.main.scene-open`, and
@@ -274,7 +274,7 @@ pub fn SceneBar() -> impl IntoView {
             <span class="scene-bar-space"></span>
             <Show when=move || changed.get() && !naming()>
                 <button class="scene-bar-btn primary" on:click=move |_| edit::save_change(state)>
-                    "Save change"
+                    "Save changes"
                 </button>
                 <button class="scene-bar-btn" on:click=move |_| apply::put_back(state)>
                     "Undo"

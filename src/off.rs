@@ -334,18 +334,26 @@ pub fn new_scene(state: AppState) -> Option<Off> {
     (!crate::scenes::edit::has_room(state)).then_some(Off::ScenesFull)
 }
 
-/// Saving the open recording's annotations to a file.
+/// Saving the open recording's annotations and scenes to a .batm file.
 pub fn save_annotations(state: AppState) -> Option<Off> {
+    has_in_set(state, |s| !s.annotations.is_empty() || !s.scenes.is_empty())
+}
+
+/// "Export for XC", which has annotations only.
+pub fn export_xc(state: AppState) -> Option<Off> {
+    has_in_set(state, |s| !s.annotations.is_empty())
+}
+
+fn has_in_set(
+    state: AppState,
+    has: impl Fn(&crate::annotations::AnnotationSet) -> bool,
+) -> Option<Off> {
     one_recording(state).or_else(|| {
         let has_some = state.current_file_id_tracked().is_some_and(|id| {
             state
                 .annotations
                 .store()
-                .with(|store| {
-                    store
-                        .get(id)
-                        .is_some_and(|s| !s.annotations.is_empty() || !s.scenes.is_empty())
-                })
+                .with(|store| store.get(id).is_some_and(has))
         });
         (!has_some).then_some(Off::NoAnnotations)
     })

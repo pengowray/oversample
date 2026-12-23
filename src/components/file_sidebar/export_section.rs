@@ -776,7 +776,7 @@ pub fn AnnotationFilesSection(
                         on_press=Callback::new(move |_| xc_form_open.update(|o| *o = !*o))
                         // The open form can always be closed.
                         off=Signal::derive(move || {
-                            if xc_form_open.get() { None } else { off::save_annotations(state) }
+                            if xc_form_open.get() { None } else { off::export_xc(state) }
                         })
                         title="Save this recording's annotations as an Annota-JSON file, the format Xeno-canto accepts for uploads."
                     >

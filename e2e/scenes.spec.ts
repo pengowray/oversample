@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
+import fs from "fs";
 import path from "path";
 
 /**
@@ -190,20 +191,20 @@ test.describe("scenes", () => {
     await inBar(page, "Done").click();
     await expect(name(page)).toHaveText("First calls");
     await settle(page);
-    await expect(inBar(page, "Save change")).toHaveCount(0);
+    await expect(inBar(page, "Save changes")).toHaveCount(0);
     expect(await outlined(page)).toBeNull();
 
     const before = await settings(page);
     await gainSwitch(page).click();
-    await expect(inBar(page, "Save change")).toBeVisible();
+    await expect(inBar(page, "Save changes")).toBeVisible();
     expect(await outlined(page)).toBe("gain");
     await inBar(page, "Undo").click();
-    await expect(inBar(page, "Save change")).toHaveCount(0);
+    await expect(inBar(page, "Save changes")).toHaveCount(0);
     expect(differences(before, await settings(page))).toEqual([]);
 
     await gainSwitch(page).click();
-    await inBar(page, "Save change").click();
-    await expect(inBar(page, "Save change")).toHaveCount(0);
+    await inBar(page, "Save changes").click();
+    await expect(inBar(page, "Save changes")).toHaveCount(0);
     const changed = await settings(page);
     await close(page);
     await expect(notice(page)).toHaveCount(0);
@@ -271,7 +272,7 @@ test.describe("scenes", () => {
       await settle(page);
       const opened = await hook(page);
       expect(differences(plain, opened.settings, opened.governed), "the scene as it was saved").toEqual([]);
-      await expect(inBar(page, "Save change")).toHaveCount(0);
+      await expect(inBar(page, "Save changes")).toHaveCount(0);
       // From one scene to another, and back out to the user's own.
       await openScene(page, "Samples");
       // A scene's range has the selection's times, not its frequencies.
@@ -315,7 +316,7 @@ test.describe("scenes", () => {
     await open(page);
     await save(page, "First calls");
     await gainSwitch(page).click();
-    await inBar(page, "Save change").click();
+    await inBar(page, "Save changes").click();
     const changed = await settings(page);
     await name(page).click();
     await row(page, "Open the file with this scene").click();
@@ -339,6 +340,44 @@ test.describe("scenes", () => {
     await expect(scenesButton(page)).toHaveText("Scenes (1)");
     await page.waitForTimeout(1000);
     await expect(bar(page)).toHaveCount(0);
+  });
+
+  test("an imported .batm opens the scene its author chose", async ({ page, browser }) => {
+    test.setTimeout(120_000);
+    const files = async (p: Page) => {
+      await p.locator(".toolbar-sidebar-tab-right").click();
+      await p.locator(".sidebar-tab-dropdown").last().click();
+      await p.locator(".sidebar-tab-option", { hasText: "Annotations" }).dispatchEvent("mousedown");
+      await p.locator(".export-section-header", { hasText: "Annotation files" }).click();
+    };
+    const importButton = (p: Page) => p.locator("button", { hasText: "Import .batm/.json" });
+    await open(page);
+    await gainSwitch(page).click();
+    await save(page, "Louder");
+    const louder = await settings(page);
+    await name(page).click();
+    await row(page, "Open the file with this scene").click();
+    await files(page);
+    // It has a scene and no annotations.
+    await expect(page.locator("button", { hasText: "Export for XC" })).toHaveAttribute("aria-disabled", "true");
+    const [exported] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("button", { hasText: "Export .batm" }).click(),
+    ]);
+    const batm = fs.readFileSync((await exported.path())!);
+
+    const other = await (await browser.newContext()).newPage();
+    await open(other);
+    const own = await settings(other);
+    await files(other);
+    const [chooser] = await Promise.all([other.waitForEvent("filechooser"), importButton(other).click()]);
+    await chooser.setFiles({ name: "first.batm", mimeType: "text/yaml", buffer: batm });
+    await expect(name(other)).toHaveText("Louder");
+    await expect(other.getByText("1 scene imported")).toBeVisible();
+    expect(differences(louder, await settings(other), ["view.zoom", "view.scroll_secs"])).toEqual([]);
+    await close(other);
+    expect(differences(own, await settings(other))).toEqual([]);
+    await other.context().close();
   });
 
   test("another file: the scene closes, and both files keep their own settings", async ({ page }) => {
@@ -378,7 +417,7 @@ test.describe("scenes", () => {
     await page.locator(".view-3d-switch .switch-btn-top").click();
     await page.locator(".hfr-switch .switch-btn-top").click();
     await gainSwitch(page).click();
-    await inBar(page, "Save change").click();
+    await inBar(page, "Save changes").click();
     await close(page);
     const before = await stored(page);
     await openScene(page, "Calls in 3D");
@@ -396,14 +435,14 @@ test.describe("scenes", () => {
     await open(page);
     await save(page, "First calls");
     await gainSwitch(page).click();
-    await expect(inBar(page, "Save change")).toBeVisible();
+    await expect(inBar(page, "Save changes")).toBeVisible();
     const changed = await settings(page);
     await close(page);
     await expect(notice(page).locator("span")).toHaveText("Scene closed. Gain change not saved.");
     await notice(page).getByRole("button", { name: "Reopen scene" }).click();
     await expect(name(page)).toHaveText("First calls");
     await expect(notice(page)).toHaveCount(0);
-    await expect(inBar(page, "Save change")).toBeVisible();
+    await expect(inBar(page, "Save changes")).toBeVisible();
     expect(differences(changed, await settings(page))).toEqual([]);
 
     await page.locator(".noise-switch .switch-btn-top").click();
@@ -452,7 +491,7 @@ test.describe("scenes", () => {
     await page.keyboard.press("Escape");
     await hook(page, "sample:view.zoom");
     await settle(page);
-    await expect(inBar(page, "Save change")).toHaveCount(0);
+    await expect(inBar(page, "Save changes")).toHaveCount(0);
     const moved = await settings(page);
     await name(page).click();
     await row(page, "Save this position in the scene").click();
@@ -489,7 +528,7 @@ test.describe("scenes", () => {
     const before = await settings(page);
     await save(page, "First calls");
     await gainSwitch(page).click();
-    await expect(inBar(page, "Save change")).toBeVisible();
+    await expect(inBar(page, "Save changes")).toBeVisible();
     await page.keyboard.press("l");
     await expect(bar(page)).toHaveCount(0, { timeout: 20_000 });
     await expect(scenesButton(page)).toHaveCount(0);
@@ -594,7 +633,7 @@ test.describe("scenes on a phone", () => {
     await expect(page.locator(".scene-bar-label")).toBeHidden();
     await settle(page);
     await gainSwitch(page).tap();
-    await expect(inBar(page, "Save change")).toBeVisible();
+    await expect(inBar(page, "Save changes")).toBeVisible();
     for (const button of await bar(page).getByRole("button").all()) {
       const r = (await button.boundingBox())!;
       expect(r.height, await button.innerText()).toBeGreaterThanOrEqual(32);
