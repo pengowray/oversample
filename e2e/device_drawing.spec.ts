@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 
 /**
@@ -115,6 +116,34 @@ test.describe("Info panel device drawing", () => {
     await expect(drawing(page).nth(0)).toHaveAttribute("data-device", "phone");
     await expect(drawing(page).nth(0).locator("figcaption")).toHaveText("Typical smartphone");
     await expect(drawing(page).nth(1)).toHaveAttribute("data-device", "ultramic-384k-evo");
+  });
+
+  test("every device is drawn as large as its stated size", async ({ page }) => {
+    // Devices whose size leaves out a microphone or plug that is drawn.
+    const rust = readFileSync("oversample-core/src/device_drawings.rs", "utf8");
+    const caseOnly = new Set([
+      ...rust.match(/SIZE_IS_CASE: &\[&str\] = &\[([^\]]*)\]/)![1].match(/[\w-]+/g)!,
+      ...[...rust.matchAll(/id: "([\w-]+)",(?:(?!id: ")[^])*?size_is_case: true/g)].map((m) => m[1]),
+    ]);
+    expect(caseOnly).toContain("sm3bat");
+    await page.goto("/");
+    await page.waitForFunction(() => "oversampleDevices" in window);
+    const devices = await page.evaluate(() => {
+      const w = window as any;
+      return Object.entries<any>(w.oversampleDeviceModels)
+        .filter(([, m]) => m.size)
+        .map(([id, m]) => {
+          const [lo, hi] = w.oversampleDevices.info(id).bounds;
+          return { id, size: m.size, ratio: m.size.map((v: number, k: number) => (hi[k] - lo[k]) / v) };
+        });
+    });
+    expect(devices.length).toBeGreaterThan(35);
+    // Knobs and microphones may stick out a little, or a lot when only the
+    // case was measured.
+    const wrong = devices.filter(
+      ({ id, ratio }) => Math.min(...ratio) < 0.95 || Math.max(...ratio) > (caseOnly.has(id) ? 1.6 : 1.3),
+    );
+    expect(wrong).toEqual([]);
   });
 
   test("an unknown device has none", async ({ page }) => {

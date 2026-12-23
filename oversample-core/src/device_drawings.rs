@@ -25,6 +25,7 @@ pub struct Drawing {
 
 /// Devices with [`Drawing::size_is_case`].
 const SIZE_IS_CASE: &[&str] = &[
+    "anabat-swift",
     "avisoft-usg-116h",
     "batlogger-m",
     "emt2",
@@ -62,6 +63,105 @@ const MODELS: &[DrawnOnly] = &[
             size_is_case: false,
         },
         aliases: &["zoomh1n"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "sony-pcm-m10",
+            name: "Sony PCM-M10",
+            typical: false,
+            // https://www.sony-asia.com/electronics/support/digital-voice-recorders-pcm-series/pcm-m10/specifications
+            size_mm: Some([62.0, 114.0, 21.8]),
+            size_is_case: false,
+        },
+        aliases: &["sonypcmm10", "pcmm10", "sonym10"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "olympus-ls14",
+            name: "Olympus LS-14",
+            typical: false,
+            // https://www.manualsdir.com/manuals/483024/olympus-ls-14-ls-12.html?page=95
+            size_mm: Some([52.5, 138.7, 23.5]),
+            size_is_case: false,
+        },
+        aliases: &["olympusls14"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "olympus-ls14",
+            name: "Olympus LS-12",
+            typical: false,
+            // The LS-14 without its third microphone; the two share a manual.
+            size_mm: Some([52.5, 138.7, 23.5]),
+            size_is_case: false,
+        },
+        aliases: &["olympusls12"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "olympus-lsp5",
+            name: "Olympus LS-P5",
+            typical: false,
+            // https://explore.omsystem.com/us/en/ls-p5-black
+            size_mm: Some([39.6, 112.2, 16.1]),
+            size_is_case: false,
+        },
+        aliases: &["olympuslsp5", "omsystemlsp5", "lsp5"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "tascam-dr07x",
+            name: "TASCAM DR-07X",
+            typical: false,
+            // https://www.fullcompass.com/common/files/39195-DR07XDatasheet.pdf
+            size_mm: Some([68.0, 158.0, 26.0]),
+            size_is_case: false,
+        },
+        aliases: &["tascamdr07x", "dr07x"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "tascam-dr40",
+            name: "TASCAM DR-40",
+            typical: false,
+            // The DR-40X, which has the same case: https://www.fullcompass.com/common/files/39208-DR40XDatasheet.pdf
+            size_mm: Some([70.0, 155.0, 35.0]),
+            size_is_case: false,
+        },
+        aliases: &["tascamdr40", "dr40"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "pettersson-d980",
+            name: "Pettersson D980",
+            typical: false,
+            // https://batsound.com/inc/files/pdf/D980UsersManual.pdf
+            size_mm: Some([100.0, 170.0, 65.0]),
+            size_is_case: true,
+        },
+        aliases: &["petterssond980", "d980"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "sm3bat",
+            name: "Song Meter SM3BAT",
+            typical: false,
+            // https://www.global.bioweb.co/products/song-meter-sm3bat (12.75 x 7.875 x 2.56 inches)
+            size_mm: Some([200.0, 324.0, 65.0]),
+            size_is_case: true,
+        },
+        aliases: &["sm3bat"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "sm3bat",
+            name: "Song Meter SM3",
+            typical: false,
+            // The same case as the SM3BAT.
+            size_mm: Some([200.0, 324.0, 65.0]),
+            size_is_case: true,
+        },
+        aliases: &["sm3", "songmetersm3", "songmeter3", "wildlifeacousticssm3"],
     },
 ];
 
@@ -108,6 +208,16 @@ const KINDS: &[DrawnOnly] = &[
     },
     DrawnOnly {
         drawing: Drawing {
+            id: "tablet",
+            name: "tablet",
+            typical: true,
+            size_mm: None,
+            size_is_case: false,
+        },
+        aliases: &["tablet", "ipad", "galaxytab", "samsungtab"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
             id: "phone",
             name: "smartphone",
             typical: true,
@@ -144,11 +254,11 @@ const NOT_A_PHONE: &[&str] = &["tab", "ipad", "watch", "buds"];
 pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
     let text = reduce(text);
     // The longest alias in the text, among the known devices and the ones
-    // that are only drawn.
+    // that are only drawn. One as short as "SM3" has to be the whole text.
     let longest = |aliases: &[&'static str]| {
         aliases
             .iter()
-            .filter(|a| text.contains(**a))
+            .filter(|a| text == **a || (a.len() > 3 && text.contains(**a)))
             .map(|a| a.len())
             .max()
     };
@@ -216,6 +326,25 @@ mod tests {
         }
     }
 
+    /// The size in the caption, from here or the device table, is the one the
+    /// device was drawn to, in the same order: width, height, depth.
+    #[test]
+    fn sizes_match_the_drawings() {
+        let js = include_str!("../../js/device-models.js");
+        let drawn_to = |id: &str| -> Option<Vec<f32>> {
+            let line = js.lines().find(|l| l.contains(&format!("D[\"{id}\"] =")))?;
+            let (size, _) = line.split_once("size: [")?.1.split_once(']')?;
+            Some(size.split(", ").map(|v| v.parse().unwrap()).collect())
+        };
+        let table = devices::DEVICES.iter().map(|d| (d.id, d.size_mm));
+        let here = MODELS.iter().map(|m| (m.drawing.id, m.drawing.size_mm));
+        for (id, size) in table.chain(here) {
+            // Nothing is shown for a device whose maker gives no size.
+            let Some(size) = size else { continue };
+            assert_eq!(Some(size.to_vec()), drawn_to(id), "{id}");
+        }
+    }
+
     /// Device and microphone texts as they are in Xeno-canto recordings.
     #[test]
     fn finds_the_drawing_for_real_texts() {
@@ -240,8 +369,10 @@ mod tests {
             ),
             ("Mobile phone with a JBL microphone", Some("phone")),
             ("phone", Some("phone")),
-            ("Samsung Galaxy Tab S7", None),
-            ("ASUS K013 Tablet", None),
+            ("Samsung Galaxy Tab S7", Some("tablet")),
+            ("ASUS K013 Tablet", Some("tablet")),
+            ("iPad with Echo Meter Touch 2 Pro", Some("emt2-pro")),
+            ("Galaxy Watch", None),
             ("Sennheiser 67", Some("shotgun-mic")),
             ("sennheiser MKH8060", Some("shotgun-mic")),
             ("Sennheiser MKH8020", None),
@@ -249,7 +380,18 @@ mod tests {
             ("Telinga Pro-X", Some("parabolic-mic")),
             ("Telinga dish with Sennheiser ME66", Some("parabolic-mic")),
             ("Omnidirectional microphone", None),
-            ("Pettersson D980", None),
+            ("Pettersson D980", Some("pettersson-d980")),
+            ("Sony PCM-M10", Some("sony-pcm-m10")),
+            ("Olympus LS-12", Some("olympus-ls14")),
+            ("OM System LS-P5", Some("olympus-lsp5")),
+            ("Tascam DR-07X", Some("tascam-dr07x")),
+            ("Tascam DR-07", None),
+            ("TASCAM DR-40", Some("tascam-dr40")),
+            ("TASCAM DR-40X", Some("tascam-dr40")),
+            ("SM3BAT", Some("sm3bat")),
+            ("SM3", Some("sm3bat")),
+            ("Song Meter SM3", Some("sm3bat")),
+            ("Samsung SM-G973F", Some("phone")),
             ("built-in", None),
             ("Nikon D7000", None),
             ("", None),
@@ -266,6 +408,7 @@ mod tests {
         assert_eq!(full("SM4BAT"), Some(true));
         assert_eq!(full("Petterson D1000"), Some(false));
         assert_eq!(full("Samsung J4+"), Some(false));
+        assert_eq!(full("Tascam DR-40X"), Some(true));
     }
 
     #[test]

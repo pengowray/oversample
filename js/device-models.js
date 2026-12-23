@@ -63,6 +63,26 @@
     d.add(knob(r * 0.42, high + 0.7, 0.4).at(x, y, z), centre);
     d.ink(sheet([[-r * 0.1, -r * 0.15], [r * 0.17, 0], [-r * 0.1, r * 0.15]]).at(x, y, z + high + 0.77), mark);
   }
+  // TASCAM's pad: four wide keys around a centre one.
+  function ringPad(d, x, y, z) {
+    d.add(knob(19, 0.9, 0.4).at(x, y, z - 0.2), "#1b1c20");
+    for (let k = 0; k < 4; k++) d.in((m) => m.rz(k * 90).at(x, y, z + 0.9), () => { d.add(slab(sector(8.4, 17.6, -32, 32), 1.4, 0.5), BLACK); d.ink(sheet([[12, -1.6], [15, 0], [12, 1.6]]).at(0, 0, 0.76), PRINT); });
+    d.add(knob(6.6, 1.9, 0.7).at(x, y, z), BLACK); d.ink(sheet([[-1.6, -2.2], [2.4, 0], [-1.6, 2.2]]).at(x, y, z + 1.96), PRINT);
+  }
+  // Their microphones that turn, standing on y = 0: a can with a red band.
+  function redCapsule(d, r) {
+    d.add(lathe([[r * 0.8, -3], [r * 0.95, 0], [r * 0.95, 4]], 30), DEEP);
+    d.add(lathe([[r * 0.86, 4], [r * 0.86, 13]], 30), "#4a4640", { mat: "mesh" });
+    for (const [y, c] of [[4, STEEL], [8, "#c23a34"], [12.4, STEEL]]) d.add(lathe([[r * 0.95, y], [r, y + 0.4], [r, y + 1.8], [r * 0.95, y + 2.2]], 30), c, { mat: "metal" });
+    onTop(d, 14.66, () => d.ink(sheet(circle(r * 0.84, 0, 0, 28)), "#7d8288", "mesh"));
+  }
+  // A round button with a mark: "stop", "play" or "rec".
+  function key(d, r, x, y, z, mark, { body = DEEP, ring = null, ink = PRINT, high = 1.5 } = {}) {
+    if (ring) d.add(knob(r * 1.25, high * 0.6, 0.3).at(x, y, z - 0.2), ring);
+    d.add(knob(r, high, 0.5).at(x, y, z - 0.2), body);
+    const o = mark === "stop" ? rect(r * 0.8, r * 0.8, 0, x, y) : mark === "play" ? [[x - r * 0.34, y - r * 0.46], [x + r * 0.5, y], [x - r * 0.34, y + r * 0.46]] : circle(r * 0.46, x, y);
+    if (mark) d.ink(sheet(o).at(0, 0, z + high - 0.14), mark === "rec" ? RED : ink);
+  }
   // Puts what `body` adds on another face: the group's own +z then looks that
   // way, with x and y along the face.
   const onLeft = (d, x, body) => d.in((m) => m.ry(-90).at(x, 0, 0), body); // front is +x
@@ -313,6 +333,31 @@
     });
   } };
 
+  D["pettersson-d980"] = { size: [100, 170, 65], view: { yaw: 24, pitch: 13 }, build(d) {
+    backOf(d, 27, 60, 6, 60, 0);
+    d.add(slab(rect(90, 168, 3, 0, 85), 47, 2.5).at(0, 0, -3.5), BLACK);
+    for (const y of [3, 167]) d.add(slab(rect(91, 6, 2, 0, y), 50, 1.5).at(0, 0, -3.5), DEEP);
+    const z = 20.06;
+    d.add(slab(rect(63, 28, 1.5, 0, 145), 5, 1.2).at(0, 0, z), DEEP);
+    display(d, 47, 16.6, 0, 145, z + 2.56, "none", { back: "#b4bba6" });
+    d.ink(text("888.8", 11).at(0, 145, z + 2.64), "#20261a", "screen");
+    // The white panel, the big tuning dial, and four small knobs.
+    d.ink(sheet(rect(80, 91, 0.5, 1, 57)).at(0, 0, z), "#d9dadb");
+    d.add(knob(17.4, 14, 1.2).at(-1, 111, z - 0.2), "#dfe1e3"); d.ink(sheet(circle(1.4, -1, 123)).at(0, 0, z + 13.9), DEEP);
+    for (const [x, y] of [[-28.5, 85], [28.5, 85], [-28.5, 60], [28.5, 60]]) { d.add(gripKnob(7, 8, 20).at(x, y, z), "#4a4e55"); d.ink(sheet(rect(1, 5, 0, x, y + 3.5)).at(0, 0, z + 8.06), PALE); }
+    for (const [x, y] of [[-9.5, 85], [9, 85], [-9.5, 60], [9, 60], [-9, 45], [9, 45], [-28, 35], [-9, 35], [9, 35], [28, 35]]) d.add(knob(2.1, 1.6, 0.4).at(x, y, z - 0.2), x === 9 || y === 60 ? STEEL : "#33363b", { mat: "metal" });
+    d.add(knob(2.2, 1.4, 0.4).at(-28.5, 111, z - 0.2), "#33363b");
+    for (const [t, x, y] of [["RANGE", -28.5, 75], ["LEVEL", 28.5, 75], ["LEVEL", -28.5, 50], ["VOLUME", 28.5, 50], ["LOCKED", -9.5, 78], ["AUTO MAN", 9, 78]]) d.label(t, 1.7, x, y, z, DEEP);
+    d.label("ULTRASOUND DETECTOR", 1.9, 0, 23, z, DEEP); d.label("Pettersson Elektronik AB", 3.4, 0, 17.4, z, DEEP);
+    // Sockets down the right side.
+    onRight(d, 45, () => { for (const y of [93, 77, 61, 45, 29]) { d.add(knob(5, 8, 0.8).at(0, y, 0), DEEP); hole(d, 2.4, 0, y, 8.06); } });
+    // The microphone, with its cap on, and a knob and switch beside it.
+    d.add(lathe([[9, 170], [12, 171], [12, 175], [10, 176], [12, 177], [12, 183], [10, 184]], 36), DEEP);
+    d.add(lathe([[12.4, 184], [12.4, 209]], 36), STEEL, { mat: "metal" });
+    d.add(lathe([[15, 207], [15.8, 209], [15.2, 227], [14, 228.4]], 36), DEEP);
+    d.add(gripKnob(5, 15, 18).rx(-90).at(-21, 170, 0), DEEP);
+    d.add(cyl(1.2, 8, 0.4).rz(-12).at(21, 174, 0), STEEL, { mat: "metal" });
+  } };
   D["pettersson-d240x"] = { size: [60, 119, 25], view: { yaw: 24, pitch: 13 }, build(d) {
     backOf(d, 12.5, 46, 4, 40, 0);
     d.add(slab(rect(58, 119, 3, 0, 59.5), 11, 1.5).at(0, 0, -7), BLACK);
@@ -636,6 +681,31 @@
     onRight(d, 67.3, () => d.add(knob(7, 3, 0.8).at(6, 90, 0), GREEN_DARK));
     onLeft(d, -67.36, () => { d.ink(sheet(rect(13, 46, 1, -4, 58)), "#5a3d2e"); d.ink(sheet(circle(3.8, -4, 58)).at(0, 0, 0.05), PALE, "mesh"); });
   } };
+  D["sm3bat"] = { size: [200, 324, 65], view: { yaw: -26, pitch: 8 }, build(d) {
+    const BODY = "#85796f", SHADE = "#5f564f", PLATE = "#6a5346", z = 28.06;
+    // One metal cover over a flat back plate with slots at both ends.
+    const slots = (y, s) => [rect(20, 6, 3, -78, y), rect(20, 6, 3, 78, y), rect(4, 12, 2, -13, y), rect(4, 12, 2, 13, y), circle(2.4, 0, y + s * 5), circle(2.4, 0, y - s * 5), circle(2, -22, y), circle(2, 22, y)];
+    d.add(slab(rect(192, 324, 6, 0, 162), 4, 0.8, { holes: [...slots(313, 1), ...slots(11, 1)] }).at(0, 0, -30), BODY);
+    // Its outline from the side, z against y, stretched along x: the lower cover
+    // stands out, and the top edge curves back.
+    d.add(slab(poly([[-29, 24], [32, 24, 4], [32, 193, 3], [27, 193], [27, 272, 16], [4, 304, 14], [-29, 304]]), 200, 1).ry(-90), BODY);
+    // The control panel above the cover.
+    d.add(slab(rect(183, 74, 3, 0, 233), 1.4, 0.4).at(0, 0, 27), PLATE);
+    d.ink(sheet(rect(80, 32, 1, -4, 234)).at(0, 0, z - 0.3), "#1b1c18");
+    display(d, 72, 25, -4, 234, z - 0.2, "text", { back: "#4f9a45", ink: "#173417" });
+    d.label("Song Meter SM3", 4, -62, 260, z - 0.3, "#d2543f"); d.label("BIOACOUSTICS RECORDER", 1.8, -64, 254, z - 0.3, PALE);
+    d.ink(sheet(circle(7.4, 60, 238, 30), [circle(6, 60, 238, 30)]).at(0, 0, z - 0.3), WHITE);
+    for (let k = 0; k < 4; k++) d.ink(sheet(circle(2.2, 60 + 16 * Math.cos((k * Math.PI) / 2), 238 + 16 * Math.sin((k * Math.PI) / 2), 14)).at(0, 0, z - 0.3), PALE);
+    for (const [x, y] of [[-79, 239], [-79, 206], [44, 206], [62, 206]]) d.ink(sheet(circle(2.4, x, y, 14)).at(0, 0, z - 0.3), PALE);
+    d.ink(sheet(rect(52, 22, 1, -66, 74)).at(0, 0, 32.06), PLATE); d.label("wildlife", 6, -72, 74, 32.12, WHITE); d.ink(bat(8, -50, 75).at(0, 0, 32.06), "#d2543f");
+    // Foam-covered microphones at the top and sockets down both sides.
+    for (const s of [-1, 1]) { d.add(cyl(6, 8, 0.4).rz(90).at(s * 103, 284, -6), DEEP); d.add(ball(14, 28).scale(1.05, 1, 1).at(s * 117, 284, -6), "#33363b"); }
+    onRight(d, 100, () => {
+      for (const y of [259, 231, 198, 182]) d.add(knob(5, 6, 0.8).at(6, y, 0), DEEP);
+      for (const y of [139, 116, 90, 66]) { d.add(knob(9.5, 5, 0.8).at(6, y, 0), DEEP); d.add(knob(7, 11, 1).at(6, y, 0), "#33363b"); }
+    });
+    onLeft(d, -100, () => { d.add(knob(7, 4, 0.8).at(-6, 180, 0), DEEP); for (const y of [126, 72]) d.add(knob(15, 9, 3).at(-6, y, 0), "#33363b"); });
+  } };
   D["sm4bat-fs"] = { size: [152, 218, 78], view: { yaw: -28, pitch: 7 }, build(d) {
     const GREEN = "#5b6a3a", SHADE = "#47532e", o = rect(128, 182, 8, -4, 109);
     d.add(slab(o, 40, { f: 0, b: 5 }).at(0, 0, -19), SHADE);
@@ -654,6 +724,73 @@
 
   // ---- More hand-held recorders ----
 
+  D["sony-pcm-m10"] = { size: [62, 114, 21.8], view: { yaw: -24, pitch: 13 }, build(d) {
+    backOf(d, 10.9, 40, 8, 58, 84);
+    const BODY = "#5f646b", z = 10.96;
+    d.add(slab(rect(62, 113, 11, 0, 57), 14, { f: 0, b: 3 }).at(0, 0, -3.9), PALE);
+    d.add(slab(rect(60, 113, 10.5, 0, 57), 7.8, { f: [2.5, 2], b: 0 }).at(0, 0, 7), BODY);
+    // Microphones behind black domes in the top corners.
+    for (const s of [-1, 1]) {
+      d.add(lathe([[7.6, 0], [7.4, 1], [5.4, 2], [0, 2.5]], 32).rx(90).at(s * 18.6, 102, z - 0.6), "#1c1d21");
+      d.label(s < 0 ? "L" : "R", 3, s * 18.6, 103.4, z + 1.96, s < 0 ? PRINT : "#e2683a");
+    }
+    d.label("SONY", 3.6, 0, 101.6, z, WHITE, { wide: 1.4 });
+    d.add(slab(rect(50, 42.5, 1.5, 0, 72.8), 1.2, 0.4).at(0, 0, z), "#17181b");
+    display(d, 45.4, 28.6, 0, 77.4, z + 0.66, "recorder", { back: "#e58d35", ink: "#3a1d06" });
+    for (const [t, x] of [["MENU", -9], ["DELETE", 1], ["DISPLAY", 17]]) d.label(t, 2, x, 59.4, z + 0.66, t === "DELETE" ? "#e2683a" : PRINT);
+    for (const x of [-16.6, 0, 16.6]) d.add(box(16, 4.4, 1.6, 0.6, 0.4).at(x, 54.4, z + 0.5), "#33363b");
+    // Two pairs of buttons joined by a groove.
+    for (const x of [-14.3, 14.3]) d.ink(sheet([[x - 2, 42], [x + 2, 42], [x - 5, 28.6], [x - 9, 28.6]]).at(0, 0, z), "#474b52");
+    key(d, 4.2, -14.3, 42, z, "play"); key(d, 4.2, 0, 42, z, "stop"); key(d, 3.8, 14.3, 42, z, "rec", { ring: STEEL });
+    key(d, 4.2, -21, 28.6, z, "play"); key(d, 4.2, -7, 28.6, z, "stop"); key(d, 4.2, 7, 28.6, z, "play"); key(d, 4.2, 21.4, 28.6, z, null, { body: SILVER });
+    for (const [t, x, y] of [["FF", -14.3, 49], ["PAUSE", 0, 49], ["REC", 14.3, 49], ["FR", -21, 21.6], ["STOP", -7, 21.6], ["PLAY", 7, 21.6], ["MARK", 21, 21.6]]) d.label(t, 1.7, x, y, z, PRINT);
+    // The recording level wheel in its metal frame.
+    onRight(d, 31, () => { d.add(slab(rect(13, 26, 3, 1, 75), 3, 1).at(0, 0, 0.6), SILVER, { mat: "metal" }); });
+    d.add(gripKnob(6.4, 8, 26).rx(90).at(29.6, 75.5, 3), STEEL, { mat: "metal" });
+  } };
+  D["olympus-ls14"] = { size: [52.5, 138.7, 23.5], view: { yaw: 24, pitch: 13 }, build(d) {
+    backOf(d, 11.7, 40, 6, 62, 92);
+    const z = 11.86;
+    d.add(slab(rect(52.5, 125, [7, 7, 5, 5], 0, 62.5), 21, { f: 1, b: 3 }).at(0, 0, -1.4), "#4b4f56");
+    d.add(slab(rect(50, 122, [6, 6, 4, 4], 0, 62.4), 2.8, 0.8).at(0, 0, 10.4), "#2b2d32");
+    // The hump between the microphones.
+    d.add(slab(poly([[-20, 122], [20, 122], [13, 138.7, 5], [-13, 138.7, 5]]), 16, 2.5).at(0, 0, -2), "#4b4f56");
+    for (const s of [-1, 1]) d.in((m) => m.at(0, -5, 0).rz(-s * 50).at(s * 17, 126, -1), () => capsule(d, 8.2, 19, { bands: 1, n: 14 }));
+    for (const [x, y] of [[-21.5, 118], [21.5, 118], [-21.5, 5.5], [21.5, 5.5]]) { d.add(knob(1.8, 0.8, 0.2).at(x, y, z - 0.2), STEEL, { mat: "metal" }); d.ink(sheet(rect(2, 0.5, 0, x, y)).at(0, 0, z + 0.66), DEEP); }
+    d.label("OLYMPUS", 3.3, 0, 113, z, WHITE, { wide: 1.35 });
+    display(d, 34, 27, 0, 94, z, "recorder", { back: "#7f95da", ink: "#1d2547", frame: 1.4 });
+    for (const x of [-13, 0, 13]) d.add(box(8.4, 3, 1.4, 1, 0.4).at(x, 75.6, z), "#1b1c20");
+    key(d, 4.8, -15, 65, z, "play", { ink: "#6f8dff" }); key(d, 4.8, 0, 65.6, z, "stop"); key(d, 4, 15.4, 66, z, "rec", { ring: "#d98a4a" });
+    pad(d, 12, -5, 44, z - 0.2, { body: "#1b1c20", centre: DEEP });
+    d.add(knob(3.8, 1.5, 0.5).at(16.4, 53, z - 0.2), "#1b1c20");
+    d.add(gripKnob(6.6, 3, 24).at(17, 34, z - 0.2), "#6b7076");
+    for (const [i, t] of ["SMART", "MANUAL", "QUICK"].entries()) d.label(t, 1.7, 5.4, 29.4 - i * 4, z, PRINT);
+    d.add(knob(2.4, 1, 0.4).at(-15.4, 25.6, z - 0.2), "#e6d24a");
+    d.label("LINEAR PCM RECORDER", 1.7, 0, 9.6, z, PRINT);
+  } };
+  D["olympus-lsp5"] = { size: [39.6, 112.2, 16.1], view: { yaw: 24, pitch: 13 }, build(d) {
+    backOf(d, 8, 28, 0, 0, 52);
+    const z = 8.06, BODY = "#34383f";
+    d.add(slab(poly([[-19.8, 0, 4], [19.8, 0, 4], [19.8, 100, 2], [13, 108, 3], [-13, 108, 3], [-19.8, 100, 2]]), 16, 1.6), BODY);
+    // Two microphones on the corners and a third in the middle.
+    for (const s of [-1, 1]) d.in((m) => m.at(0, -4, 0).rz(-s * 48).at(s * 13.6, 102.6, 0), () => {
+      d.add(lathe([[5.4, 0], [6.2, 1], [6.2, 7]], 30), "#24272c");
+      d.add(lathe([[5.6, 7], [5.6, 10.4]], 30), "#7d8288", { mat: "mesh" });
+      d.add(lathe([[6.2, 10], [6.4, 10.4], [6.4, 12], [5.4, 13]], 30), "#4b4f56");
+      onTop(d, 13.06, () => d.ink(sheet(circle(4.9, 0, 0, 26)), "#7d8288", "mesh"));
+    });
+    d.label("3MIC", 2, 0, 103.6, z, WHITE);
+    for (const y of [98.4, 93.8]) d.ink(sheet(rect(11, 3, 0.8, 0, y)).at(0, 0, z), "#7d8288", "mesh");
+    d.label("OM SYSTEM", 2.9, 0, 88, z, WHITE, { wide: 1.2 });
+    d.label("LINEAR PCM RECORDER", 1.3, 0, 83.6, z, PRINT);
+    d.ink(sheet(rect(31, 32, 1, 0, 64.4)).at(0, 0, z), "#15161a");
+    display(d, 27, 25, 0, 67, z + 0.06, "recorder", { back: "#9fb4cd", ink: "#1e2836" });
+    for (const x of [-10, 0, 10]) d.add(box(9, 3, 1.2, 0.8, 0.4).at(x, 49.6, z), "#1f2126");
+    key(d, 3.8, -8.4, 39.6, z, "stop"); key(d, 3.6, 8.6, 40, z, "rec", { ring: "#d98a4a" });
+    pad(d, 9.6, 0.4, 23.6, z - 0.2, { body: "#1f2126", centre: DEEP });
+    d.add(knob(2.2, 1, 0.4).at(-9.6, 8.4, z - 0.2), "#e6d24a"); d.add(knob(2.8, 1, 0.4).at(10, 9, z - 0.2), "#1f2126");
+    onLeft(d, -19.86, () => { d.add(box(5, 14, 1.6, 1, 0.5).at(0, 74, 0), "#24272c"); d.add(box(4, 8, 1.4, 1, 0.5).at(0, 54, 0), "#24272c"); });
+  } };
   D["sony-pcm-a10"] = { size: [39.2, 109.5, 16], view: { yaw: 24, pitch: 13 }, build(d) {
     backOf(d, 7.8, 28, 0, 0, 56);
     d.add(slab(rect(39.2, 96, [1, 1, 4, 4], 0, 48), 15.6, 1.4), BLACK);
@@ -753,12 +890,50 @@
     d.label("DR-05X", 2.6, 0, 78, z + 0.56, WHITE, { slant: 0.2 });
     d.add(knob(5, 1.8, 0.8).at(-12.4, 62.4, z - 0.2), DEEP); d.ink(sheet(rect(2.6, 2.6, 0, -12.4, 62.4)).at(0, 0, z + 1.66), PALE);
     d.add(knob(5.6, 1.8, 0.8).at(12.4, 62.4, z - 0.2), DEEP); d.ink(sheet(circle(2, 12.4, 62.4)).at(0, 0, z + 1.66), RED);
-    d.add(knob(19, 0.9, 0.4).at(0, 33.4, z - 0.2), "#1b1c20");
-    for (let k = 0; k < 4; k++) d.in((m) => m.rz(k * 90).at(0, 33.4, z + 0.9), () => { d.add(slab(sector(8.4, 17.6, -32, 32), 1.4, 0.5), BLACK); d.ink(sheet([[12, -1.6], [15, 0], [12, 1.6]]).at(0, 0, 0.76), PRINT); });
-    d.add(knob(6.6, 1.9, 0.7).at(0, 33.4, z), BLACK); d.ink(sheet([[-1.6, -2.2], [2.4, 0], [-1.6, 2.2]]).at(0, 33.4, z + 1.96), PRINT);
+    ringPad(d, 0, 33.4, z);
     d.label("LINEAR PCM RECORDER", 1.6, 0, 7.6, z, PRINT);
   } };
 
+  D["tascam-dr07x"] = { size: [68, 158, 26], view: { yaw: 24, pitch: 13 }, build(d) {
+    backOf(d, 12.5, 40, 12, 72, 92);
+    const z = 12.56;
+    d.add(slab(mirrored([[26.5, 0, 8], [27.5, 60, 60], [25.6, 112, 22], [34, 130, 7], [31.4, 143, 3], [23, 145, 2], [8, 135, 8]]), 25, { f: 2.5, b: 4 }), BLACK);
+    d.add(box(18, 8, 12, 2, 1).at(0, 136, -4), "#565b62");
+    // The microphones turned inwards, one in front of the other.
+    for (const s of [-1, 1]) d.in((m) => m.rz(s * 50).at(s * 21.5, 142, -s * 1.5), () => redCapsule(d, 7.4));
+    d.label("TASCAM", 4.4, 0, 120.6, z, WHITE, { wide: 1.2 });
+    d.add(slab(rect(47, 40, 2, 0, 94), 1, 0.4).at(0, 0, z), "#141519");
+    for (const [x, c] of [[-7.4, PALE], [7.4, RED]]) d.ink(sheet(rect(3.8, 1.6, 0.6, x, 109)).at(0, 0, z + 0.56), c);
+    display(d, 41, 21.4, 0, 92.6, z + 0.56, "recorder", { back: "#bcd8e6", ink: "#27324f" });
+    d.label("DR-07X", 2.6, 0, 77.6, z + 0.56, WHITE, { slant: 0.2 });
+    d.label("HOME", 1.7, -12.2, 69.6, z, PRINT); d.label("RECORD", 1.7, 12.2, 69.6, z, PRINT);
+    key(d, 5, -12.2, 62, z, "stop", { high: 1.8 }); key(d, 5.6, 12.2, 62, z, "rec", { high: 1.8 });
+    ringPad(d, 0, 33.6, z);
+    d.label("LINEAR PCM RECORDER", 1.6, 0, 8, z, PRINT);
+  } };
+  D["tascam-dr40"] = { size: [70, 155, 35], view: { yaw: 24, pitch: 13 }, build(d) {
+    backOf(d, 17, 48, 10, 74, 96);
+    const z = 17.06, o = (k) => mirrored([[35 - k, k * 0.4, 3], [35 - k, 128, 3], [30 - k * 0.6, 135, 2], [22, 135, 3], [9, 126, 14]]);
+    d.add(slab(o(0), 25, { f: 1, b: 4 }).at(0, 0, -4.5), BLACK);
+    d.add(slab(o(1), 9.4, { f: 2, b: 0 }).at(0, 0, 12.3), "#42454b");
+    // The microphones turned inwards, each with a guard on its outer side.
+    for (const s of [-1, 1]) {
+      d.in((m) => m.rz(s * 48).at(s * 21.5, 133, -s * 1.5), () => redCapsule(d, 7.2));
+      for (const y of [-9, 7]) d.add(tube([[s * 25, 133, y], [s * 24, 141, y, 4], [s * 13, 154, y]], 1.3), DEEP);
+      d.add(tube([[s * 13, 154, -9], [s * 13, 154, 7]], 1.3), DEEP);
+      d.add(knob(1.6, 0.8, 0.2).at(s * 27, 131, z - 0.2), "#23252a");
+    }
+    d.label("TASCAM", 4.6, 0, 118, z, WHITE, { wide: 1.2 });
+    d.add(slab(rect(54, 45, 2, 0, 91), 1, 0.4).at(0, 0, z), "#141519");
+    d.label("DR-40X LINEAR PCM RECORDER", 2.1, 0, 109, z + 0.56, WHITE);
+    display(d, 48, 24.4, 0, 92.6, z + 0.56, "recorder", { back: "#a9dbe0", ink: "#233a5c" });
+    for (const x of [-17, 0, 17]) d.add(box(15.4, 5, 1.4, 0.8, 0.4).at(x, 72.6, z + 0.4), "#26282d");
+    for (const [y, c] of [[108, PALE], [100, RED], [92.4, PALE]]) d.ink(sheet(rect(3.2, 1.8, 0.4, -30.6, y)).at(0, 0, z), c);
+    for (const [t, x] of [["HOME", -15], ["PLAY", 0], ["RECORD", 16]]) d.label(t, 1.7, x, 66, z, PRINT);
+    key(d, 4.2, -15, 58.8, z, "stop", { high: 1.8 }); key(d, 4.2, 0, 58.8, z, "play", { high: 1.8 });
+    d.add(slab(rect(14.6, 10.6, 5, 16, 58.8), 1.4, 0.4).at(0, 0, z), RED); d.add(slab(rect(12.4, 8.4, 4, 16, 58.8), 1.8, 0.5).at(0, 0, z + 0.4), DEEP); d.ink(sheet(circle(2, 16, 58.8)).at(0, 0, z + 1.36), RED);
+    ringPad(d, 0, 30.4, z);
+  } };
   D["zoom-h4n-pro"] = { size: [73, 157.2, 37], view: { yaw: 24, pitch: 14 }, build(d) {
     backOf(d, 15, 48, 14, 72, 92);
     d.add(slab(rect(68, 121, 5, 0, 60.5), 30, 2), BLACK);
@@ -788,7 +963,7 @@
     onBottom(d, -0.05, () => { for (const x of [-18, 18]) combo(d, 11, x, 0, 0); });
   } };
 
-  D["zoom-h5"] = { size: [66.8, 196, 42.1], view: { yaw: 24, pitch: 14 }, build(d) {
+  D["zoom-h5"] = { size: [66.8, 135.2, 42.1], view: { yaw: 24, pitch: 14 }, build(d) {
     backOf(d, 21, 50, 10, 76, 100);
     d.add(slab(poly([[-31, 0, 6], [31, 0, 6], [33.4, 14, 14], [31.5, 72, 40], [33.4, 110, 30], [32.6, 135, 5], [-32.6, 135, 5], [-33.4, 110, 30], [-31.5, 72, 40], [-33.4, 14, 14]]), 38, { f: 3, b: 5 }).at(0, 0, -2), "#3a3f4a");
     const z = 17.06;
@@ -887,16 +1062,25 @@
 
   // ---- Kinds of device, where files name many makes ----
 
+  // A phone or tablet with a recording app open, w x h mm with corners of radius r.
+  function slate(d, w, h, r, border, k) {
+    d.add(slab(rect(w, h, r, 0, h / 2), 8, 2.2), GREY);
+    d.add(slab(rect(w - 3, h - 3, r - 1, 0, h / 2), 0.8, 0.3).at(0, 0, 3.8), "#0c0d10");
+    const s = 4.26, put = (o, c, up = 0) => d.ink(sheet(o).at(0, 0, s + up), c, "screen"), wide = w - 2 * border;
+    put(rect(wide, h - 2 * border, Math.max(2, r - border + 1), 0, h / 2), "#191c24", -0.05);
+    for (let i = 0; i < 25; i++) { const a = Math.abs(Math.sin(i * 1.3) * Math.sin(i * 0.37 + 0.5)); put(rect(wide * 0.02, (4 + 44 * a) * k, 0.6, wide * (i - 12) * 0.0354, h * 0.587), i < 15 ? "#ff6a5c" : "#5b6067"); }
+    put(circle(10 * k, 0, h * 0.18, 36), WHITE); put(circle(8.4 * k, 0, h * 0.18, 36), "#191c24", 0.12); put(rect(8.4 * k, 8.4 * k, 1.8 * k, 0, h * 0.18), "#ff4b3c", 0.24);
+    put(rect(wide * 0.37, 1.2, 0.6, 0, border + 3.5), "#aeb3b9");
+    return put;
+  }
   D["phone"] = { view: { yaw: 26, pitch: 12 }, build(d) {
-    d.add(slab(rect(72, 150, 11, 0, 75), 8, 2.2), GREY);
-    d.add(slab(rect(69, 147, 10, 0, 75), 0.8, 0.3).at(0, 0, 3.8), "#0c0d10");
-    const s = 4.26, put = (o, c) => d.ink(sheet(o).at(0, 0, s), c, "screen"), word = (t, h, x, y, c) => d.ink(text(t, h).at(x, y, s + 0.05), c, "screen");
-    d.ink(sheet(rect(65, 143, 8.5, 0, 75)).at(0, 0, s - 0.05), "#191c24", "screen");
-    put(rect(18, 5, 2.5, 0, 141), "#050506");
-    for (let i = 0; i < 25; i++) { const a = Math.abs(Math.sin(i * 1.3) * Math.sin(i * 0.37 + 0.5)); put(rect(1.3, 4 + 44 * a, 0.6, -27.6 + i * 2.3, 88), i < 15 ? "#ff6a5c" : "#5b6067"); }
-    put(circle(10, 0, 27, 36), WHITE); d.ink(sheet(circle(8.4, 0, 27, 36)).at(0, 0, s + 0.12), "#191c24", "screen"); d.ink(sheet(rect(8.4, 8.4, 1.8, 0, 27)).at(0, 0, s + 0.24), "#ff4b3c", "screen");
-    put(rect(24, 1.2, 0.6, 0, 7), "#aeb3b9");
+    slate(d, 72, 150, 11, 3.5, 1)(rect(18, 5, 2.5, 0, 141), "#050506");
     onRight(d, 36, () => d.add(box(2.6, 16, 0.8, 0.8, 0.3).at(0, 98, 0.2), PALE)); onLeft(d, -36, () => { for (const y of [112, 96]) d.add(box(2.6, 11, 0.8, 0.8, 0.3).at(0, y, 0.2), PALE); });
+  } };
+  D["tablet"] = { view: { yaw: 26, pitch: 12 }, build(d) {
+    slate(d, 178, 248, 14, 9, 1.8);
+    d.ink(sheet(circle(1.6, 0, 243.4)).at(0, 0, 4.26), "#33363b");
+    onRight(d, 89, () => { for (const y of [214, 200]) d.add(box(2.6, 11, 0.8, 0.8, 0.3).at(0, y, 0.2), PALE); });
   } };
 
   // A slotted tube in a shock mount on a pistol grip.

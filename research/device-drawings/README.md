@@ -9,10 +9,14 @@ it, or the left and right arrow keys, turns it.
 | `js/device-kit.js` | Shapes: outlines, slabs with rounded edges, turned parts, bent tubes, lettering |
 | `js/device-models.js` | One function per device that puts shapes together, in millimetres |
 | `js/device-view.js` | Draws a device on a canvas with WebGL 2, and handles turning it |
-| `js/device-font.js` | The letters on the drawings, as outlines. Written by `font.mjs` from Open Sans Bold (Apache 2.0) |
 | `js/earcut-3.3.0.min.js` | Cuts flat shapes into triangles (ISC licence) |
 | `oversample-core/src/device_drawings.rs` | Which drawing goes with which metadata text |
 | `src/components/device_drawing.rs` | The canvas and its caption in the Info tab |
+
+No real lettering or logo is drawn. `text()` turns each printed word into a bar
+as long as the word, and a number into a mark for each digit. A logo becomes a
+plain shape of about the same size. Real letters, made-up letters, blocks and
+squiggles were tried in December 2026; that code is in commit 01a0c5c1.
 
 An earlier set of wireframes was removed because many devices were the wrong
 shape. It is in `../batchi-extras/device-drawings`.
@@ -25,7 +29,8 @@ shape. It is in `../batchi-extras/device-drawings`.
    and the front faces `+z`.
 3. Add `D["the-id"] = { size, view, build }` to `js/device-models.js`. For a
    device that is not in `oversample-core/src/devices_table.rs`, also add its id
-   and names to `device_drawings.rs`. A test there fails if either is missing.
+   and names to `device_drawings.rs`. Tests there fail if either is missing, or
+   if the two sizes differ.
 4. Look at it from several sides, beside a photo:
 
    ```sh
@@ -35,7 +40,8 @@ shape. It is in `../batchi-extras/device-drawings`.
    A view is `yaw:pitch` in degrees; `rest` is the angle people see first.
    With no `ids`, every device is drawn. In a worktree without `node_modules`,
    set `OVERSAMPLE_MODULES` to the main checkout.
-5. Compare sizes. Parts such as microphones, plugs and knobs that the maker's
+5. Compare the drawn size with the stated one. `e2e/device_drawing.spec.ts`
+   fails if a drawing is smaller, or much larger. Parts such as microphones, plugs and knobs that the maker's
    size leaves out make a drawing larger than its stated size. For a microphone
    or plug, add the device to `SIZE_IS_CASE` in `device_drawings.rs`, and the
    caption reads "Case 80 × 170 × 35 mm":
@@ -50,18 +56,22 @@ Sizes and their sources are in `../batchi-extras/mic-analysis/09-device-specs.md
 Part positions were measured from product photos in December 2026. These are the
 drawings to trust least:
 
-- **Echo Meter Touch 2 and 2 Pro** are drawn 40 mm tall without the plug. The
-  maker lists 35 mm, but photos on phones of known size show about 48 × 40 mm.
 - **Song Meter Mini Bat** (first generation) is based on one photo.
 - **EM3 and Pipistrelle** have no size from the maker. Theirs is estimated from
   photos.
 - **Avisoft UltraSoundGate 116H** shows the 116Hme with a CM16/CMPA microphone,
   the model most Xeno-canto recordings name. The 116H has two knobs on its end.
-- **Phone, shotgun microphone and parabolic microphone** show a kind of device,
+- **Song Meter SM3BAT** has its size from a dealer's page. The maker's guide was
+  not reachable.
+- **Phone, tablet, shotgun microphone and parabolic microphone** show a kind of device,
   not a model, and the Info tab's caption says "Typical".
 
-Wildlife Acoustics publishes 3D models (.stl) of the Echo Meter Touch 2, Mini
-Bat 2 and Micro 2. They were not used here.
+The Echo Meter Touch 2 and 2 Pro, Mini Bat 2 and Micro 2 were measured in the
+3D models (.stl) that Wildlife Acoustics publishes on its "Downloadable 3D
+Models" pages. Its model of the USB-C Echo Meter Touch 2 is 45 × 38 mm without
+the plug, though the user guide says 48 × 35 mm. The files themselves are not in
+this repository. There are also models of the SM5, SM5BAT and Mini 2, which are
+not drawn yet.
 
 ## How the picture is made
 

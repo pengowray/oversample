@@ -75,7 +75,8 @@ pub const DEVICES: &[KnownDevice] = &[
         telltale_rates: &[],
         measured: "1 of the 16 files from this detector in the app's test library has 12-bit samples; the low-bit test gave no result on most of the others.",
         sources: &[("Wildlife Acoustics user guide", "https://answers.wildlifeacoustics.com/r/en-US/Echo-Meter-Touch-User-Guide/Android/Audio-and-Microphone-Specifications?contentId=00VPRJ5i8Aq_rOIA_vISAQ")],
-        size_mm: Some([48.0, 35.0, 13.0]),
+        // From the maker's 3D model of the USB-C module. Their user guide says 48 x 35.
+        size_mm: Some([45.0, 38.0, 16.0]),
     },
     KnownDevice {
         id: "emt2-pro",
@@ -89,7 +90,8 @@ pub const DEVICES: &[KnownDevice] = &[
         telltale_rates: &[],
         measured: "",
         sources: &[("Wildlife Acoustics user guide", "https://answers.wildlifeacoustics.com/r/en-US/Echo-Meter-Touch-User-Guide/Android/Audio-and-Microphone-Specifications?contentId=00VPRJ5i8Aq_rOIA_vISAQ")],
-        size_mm: Some([48.0, 35.0, 13.0]),
+        // From the maker's 3D model of the USB-C module. Their user guide says 48 x 35.
+        size_mm: Some([45.0, 38.0, 16.0]),
     },
     KnownDevice {
         id: "em3",
