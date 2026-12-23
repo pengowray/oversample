@@ -74,6 +74,13 @@ pub(super) const WRITERS: &[(&str, fn(AppState))] = &[
             s.viewmode.pip_formants().get_untracked(),
         )
     }),
+    (keys::PIP_DRAWING, |s| {
+        settings::set_bool(keys::PIP_DRAWING, s.viewmode.pip_drawing().get_untracked())
+    }),
+    (keys::PIP_DRAWING_STYLE, |s| {
+        let v = s.viewmode.pip_drawing_style().get_untracked();
+        settings::set_raw(keys::PIP_DRAWING_STYLE, v.key())
+    }),
     (keys::PIP_CALL_ON_PULSE, |s| {
         let v = s.viewmode.pip_call_on_pulse().get_untracked();
         settings::set_bool(keys::PIP_CALL_ON_PULSE, v)

@@ -236,8 +236,9 @@ pub(super) fn LiveView(
             .top
             .iter()
             .map(|c| {
-                let slot = order.iter().position(|&o| o == c.class);
                 let muted = c.score < min;
+                // Grey while low, as in the lists and on the strip.
+                let slot = (order.iter().position(|&o| o == c.class)).filter(|_| !muted);
                 let pin = if c.is_species && !c.scientific.is_empty() {
                     let sci = c.scientific.clone();
                     let sci2 = sci.clone();
@@ -258,9 +259,10 @@ pub(super) fn LiveView(
                                 {species_swatch(slot)}
                                 <span>{c.common.clone()}</span>
                                 {c.unlikely.then(super::rows::unlikely_flag)}
+                                {muted.then(super::rows::low_tag)}
                             </span>
                         </td>
-                        <td class="detection-col-num" title="Confidence">{format!("{:.2}", c.score)}</td>
+                        <td class="detection-col-num" title="Confidence">{crate::classifier::summary::confidence_text(c.score, min)}</td>
                         <td class="cd-col-pin">{pin}</td>
                     </tr>
                 }

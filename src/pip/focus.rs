@@ -7,7 +7,7 @@ use crate::audio::streaming_source::read_region_ready;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Why [`Focus::at_s`] is where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,25 @@ pub struct Focus {
     /// Samples there are, from the sound's first.
     pub end: u64,
     source: Option<Arc<dyn AudioSource>>,
+}
+
+/// Which sound a [`Focus`] reads. A recording's file has the same key and
+/// another sound once it is saved. Does not keep the sound in memory.
+#[derive(Clone)]
+pub struct SoundId {
+    key: SoundKey,
+    source: Option<Weak<dyn AudioSource>>,
+}
+
+impl PartialEq for SoundId {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && match (&self.source, &other.source) {
+                (Some(a), Some(b)) => Weak::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 impl Focus {
@@ -127,6 +146,30 @@ impl Focus {
             end,
             source: None,
         })
+    }
+
+    pub fn sound(&self) -> SoundId {
+        SoundId {
+            key: self.key,
+            source: self.source.as_ref().map(Arc::downgrade),
+        }
+    }
+
+    /// The first sample that can be read: the live buffer drops its oldest.
+    pub fn first(&self) -> u64 {
+        match self.source {
+            Some(_) => 0,
+            None => crate::audio::mic_backend::live_ring_base(),
+        }
+    }
+
+    /// The sound is still the one of its file or live session: a recording's
+    /// file gets another one when it is saved.
+    pub fn is_open(&self, state: AppState) -> bool {
+        match (&self.source, self.key.file) {
+            (Some(source), Some(file)) => state.file_has_source(file, source),
+            _ => self.key.session == state.mic.processing_gen().get_untracked(),
+        }
     }
 
     /// The sample at `s` seconds, within the sound.

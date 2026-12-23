@@ -4,6 +4,7 @@ use super::parts::{choice, field, float, float32, from_name, name_of, or_auto, s
 use super::{Control, Field};
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
+use crate::pip::LineStyle;
 use crate::scenes::codec::{num, number, pair, read};
 use crate::state::*;
 use crate::types::FlowColorScheme;
@@ -200,6 +201,21 @@ fn picture() -> Vec<Field> {
             "show.picture_in_picture.latent_space",
             "view.pip.map",
             OVERLAYS,
+        ),
+        switch(
+            "show.picture_in_picture.line_drawing",
+            "view.pip.drawing",
+            OVERLAYS,
+        ),
+        choice(
+            "show.picture_in_picture.line_drawing_style",
+            "view.pip.drawing_style",
+            OVERLAYS,
+            &[
+                (LineStyle::Rings, "rings"),
+                (LineStyle::Traces, "traces"),
+                (LineStyle::Scope, "scope"),
+            ],
         ),
         choice(
             "show.picture_in_picture.typical_call",

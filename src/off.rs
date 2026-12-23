@@ -127,6 +127,8 @@ pub enum Off {
     ScenesFull,
 }
 
+pub const BEING_SAVED: &str = "This recording is still being saved.";
+
 impl Off {
     /// The reason, as shown to the user. `touch`: for a finger, which taps and
     /// has no keyboard. `files_hidden`: the "Open files" button, on the sidebar's
@@ -145,7 +147,7 @@ impl Off {
             Off::Listening { .. } => {
                 "Can't play while \"Listen\" is on. Press L to turn it off.".into()
             }
-            Off::BeingSaved => "This recording is still being saved.".into(),
+            Off::BeingSaved => BEING_SAVED.into(),
             Off::MicOff => {
                 format!("The mic is off. {press} the mic button (\"Off\") to choose a mic.")
             }

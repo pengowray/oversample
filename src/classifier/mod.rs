@@ -74,6 +74,7 @@ pub mod played;
 pub mod quiet;
 pub mod sound_groups;
 pub mod species_map;
+pub mod moments;
 pub mod store;
 pub mod strips;
 pub mod summary;
@@ -601,6 +602,7 @@ pub fn channels_changed(state: AppState, files: &[u64]) {
 pub fn forget_file(state: AppState, file_id: u64) {
     channels_changed(state, &[file_id]);
     played::forget_file(file_id);
+    moments::forget_file(file_id);
     let of_file = |key: &RunKey| key.0.file == file_id;
     state.classifier.results().maybe_update(|m| {
         let before = m.len();

@@ -366,7 +366,7 @@ views, XForm and the band-pass.
 | `smear` | `plain`, `rose`, `smooth` | only with `fft: dual` |
 | `wave` | `{mode, overlay_lr, same_gain, gain_db, below}` | the waveform, in the Wave view and below the spectrogram. `mode` is `simple`, `band`, `triple` or `stacked`. |
 | `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Flow and Resonators views. |
-| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, typical_call}` | the small boxes over the main view (5.1.1). The first four are `true` or `false`. |
+| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, line_drawing, typical_call, line_drawing_style}` | the small boxes over the main view (5.1.1). The first five are `true` or `false`. |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
 | `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
 | `detections`, `voice`, `bat_book` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` |
@@ -401,7 +401,10 @@ Example: the spectrogram with the waveform below it and two boxes over it.
   the Bat book's typical call. The box draws no typical call when the Bat book
   has none for the species. The app has no setting that hides the typical
   call.
-- The Latent space box needs BirdNET (section 7).
+- `line_drawing_style` is `rings`, `traces` or `scope`: what the Line drawing
+  box draws.
+- The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
+  V3.0 (section 7).
 
 **P** The Source layers overlay is only in development builds, so its keys
 (`show.overlays.source_layers`, `show.source_layers.detail`) are in the
@@ -658,10 +661,11 @@ reported, and its export does not start.
   folder, never web addresses.
 - **P** Applying a scene never downloads an AI model. When a scene shows
   something that needs a model that is not on the device, the app shows a
-  download button in its place. The Latent space box has such a button
-  (BirdNET, 67 MB), but when the model is on the device, turning the box on
-  starts it. In v0.5.578 a scene shows that box only when the user has it on
-  already. The Source layers switch does not: turning it on starts a
+  download button in its place. The Latent space box (BirdNET, 67 MB) and the
+  Line drawing box (BirdNET+ V3.0, 72 MB) have such a button, but when the
+  model is on the device, turning the box on starts it. As of v0.5.579 a scene
+  shows each of these boxes only when the user has it on already. The Source
+  layers switch does not: turning it on starts a
   55 MB download, so applying a scene must not use that switch.
 - Actions never run by themselves. The first time an action from a file runs,
   the app shows the folder it will write to and the list of files.

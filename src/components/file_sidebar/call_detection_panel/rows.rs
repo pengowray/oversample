@@ -27,6 +27,17 @@ pub(super) fn species_swatch(slot: Option<usize>) -> impl IntoView {
     }
 }
 
+/// The mark on a match below the minimum confidence. For use after a name in
+/// running text, with a space of its own.
+pub(crate) fn low_tag() -> impl IntoView {
+    view! { " "<span class="low-tag" title="Below the minimum confidence">"low"</span> }
+}
+
+/// The same in front of a confidence in a table's cell.
+pub(super) fn low_before() -> impl IntoView {
+    view! { <span class="low-tag" title="Below the minimum confidence">"low"</span>" " }
+}
+
 /// A class name as shown: BattyBirdNET's lower-case classes get a capital.
 pub(super) fn class_name(label: Option<&classifier::SpeciesLabel>) -> String {
     label.map_or_else(|| "Unknown".to_string(), classifier::strips::display_name)

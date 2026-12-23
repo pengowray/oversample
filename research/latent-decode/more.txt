@@ -1,0 +1,257 @@
+42866 moments, 631 recordings; 7781 moments used: bats 372, birds 252, birdset 2500, frogs 75, inat 2500, insects 501, machine or foley 574, mammals 296, music 96, place 543, synthetic 72
+share of variation of components 1 to 40 (%): 5.3 4.6 2.9 2.5 2.2 1.9 1.7 1.5 1.5 1.3 1.2 1.2 1.1 1.0 1.0 0.9 0.9 0.8 0.8 0.8 0.8 0.8 0.7 0.7 0.7 0.7 0.6 0.6 0.6 0.6 0.6 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 sum 47
+components found again by the other half:       0.85 0.80 0.59 0.71 0.55 0.85 0.52 0.56 0.51 0.55 0.46 0.42 0.51 0.60 0.34 0.40 0.38 0.40 0.35 0.30 0.37 0.29 0.35 0.47 0.38 0.41 0.30 0.27 0.40 0.24 0.29 0.28 0.42 0.23 0.38 0.21 0.29 0.28 0.30 0.28
+
+#0 (P22): halves agree 1.00, tail 76.2; top 1.5% are from 38 recordings, the largest 9%; closest other  0.00
+  sound:   insect +0.07, mid_share +0.06, music +0.05, man-made +0.04, harmonic +0.04, weather +0.04
+  classes: Wood Thrush +3.9; Yellow-throated Nightingale-Thrush +1.8; Nilgiri Thrush +1.5; Amami Thrush +1.4; Ovenbird +1.3; Speckled Nightingale-Thrush +1.3; Rufous-tailed Palm Thrush +1.3; Dark Batis +1.2
+  kinds:   birdset 97%, inat 3%, birds 1%
+  recordings: POW/Recording_2_Segment_06; POW/Recording_1_Segment_11; POW/Recording_2_Segment_01; POW/Recording_1_Segment_12; POW/Recording_1_Segment_05; POW/Recording_2_Segment_02; POW/Recording_2_Segment_13; POW/Recording_1_Segment_04; POW/Recording_2_Segment_03; POW/Recording_1_Segment_10; POW/Recording_1_Segment_08; POW/Recording_1_Segment_09; POW/Recording_2_Segment_04; POW/Recording_2_Segment_05
+
+#1 (P23): halves agree 0.99, tail 84.1; top 1.5% are from 53 recordings, the largest 8%; closest other P22 0.01
+  sound:   harmonic +0.10, centroid +0.08, peak_freq +0.08, wobble -0.07, mod_fast -0.07, flux -0.07
+  classes: Black-capped Chickadee +3.6; Tufted Titmouse +1.4; Turner's Eremomela +1.3; Palawan Tit +1.2; American Crow +1.2; Shining-blue Kingfisher +1.2; Pygmy Cuckooshrike +1.1; Reticulated Glass Frog +1.1
+  kinds:   birdset 86%, inat 9%, birds 2%, bats 1%, mammals 1%
+  recordings: inat_216600785_0; POW/Recording_2_Segment_03; POW/Recording_2_Segment_05; inat_86235522_0; POW/Recording_2_Segment_04; POW/Recording_1_Segment_07; POW/Recording_1_Segment_06; POW/Recording_4_Segment_16; POW/Recording_1_Segment_21; POW/Recording_1_Segment_27; POW/Recording_4_Segment_11; POW/Recording_2_Segment_07; POW/Recording_1_Segment_24; POW/Recording_1_Segment_22
+
+#2 (P3): halves agree 0.99, tail 47.9; top 1.5% are from 42 recordings, the largest 9%; closest other P22 0.03
+  sound:   weather +0.10, music +0.09, insect +0.09, mammal +0.08, man-made +0.08, spread +0.08
+  classes: Northern Cardinal +4.2; Stripe-headed Rhabdornis +1.6; Santa Marta Mountain Tanager +1.5; Carolina Wren +1.3; Sword-billed Hummingbird +1.3; Fiery-browed Starling +1.2; Pseudophyllus hercules +1.2; Masked Saltator +1.2
+  kinds:   birdset 95%, inat 5%
+  recordings: inat_311141712_0; POW/Recording_1_Segment_13; POW/Recording_4_Segment_01; POW/Recording_4_Segment_23; POW/Recording_1_Segment_16; POW/Recording_4_Segment_19; POW/Recording_4_Segment_08; POW/Recording_1_Segment_06; POW/Recording_4_Segment_07; POW/Recording_3_Segment_01; POW/Recording_4_Segment_18; POW/Recording_4_Segment_06; POW/Recording_4_Segment_12; POW/Recording_4_Segment_09
+
+#3 (P44): halves agree 0.99, tail 53.9; top 1.5% are from 37 recordings, the largest 9%; closest other P23 0.04
+  sound:   loudest_over_floor -0.09, wobble +0.08, mammal +0.04, music +0.03, frog +0.03, bird +0.03
+  classes: American Crow +5.0; Bismarck Crow +2.5; Newell's Shearwater +1.8; Bougainville Crow +1.8; White-billed Crow +1.6; Ecuadorian Trogon +1.5; Bushy-crested Hornbill +1.4; Lava Gull +1.4
+  kinds:   birdset 91%, inat 8%, mammals 2%
+  recordings: POW/Recording_2_Segment_09; POW/Recording_1_Segment_25; POW/Recording_1_Segment_27; POW/Recording_2_Segment_13; POW/Recording_1_Segment_34; POW/Recording_4_Segment_18; inat_121075322_0; POW/Recording_4_Segment_15; POW/Recording_1_Segment_26; POW/Recording_2_Segment_10; POW/Recording_1_Segment_22; POW/Recording_1_Segment_28; POW/Recording_4_Segment_08; POW/Recording_2_Segment_08
+
+#4 (D5): halves agree 0.99, tail 33.6; top 1.5% are from 30 recordings, the largest 9%; closest other P22 0.02
+  sound:   loudest_over_floor +0.14, mod_slow +0.13, wobble -0.13, bird -0.12, duty -0.10, mod_fast -0.09
+  classes: Christmas Shearwater +3.5; Colombian Four-eyed Frog +3.3; Tosevsk's Plump Bush-cricket +3.2; Gafftopsail Catfish +3.1; Poecilimon luschani +3.1; Hardhead Catfish +2.9; Variable Reed Frog +2.9; Okanagana vocalis +2.8
+  kinds:   inat 97%, place 2%, bats 1%
+  recordings: inat_279160958_0; inat_284174585_0; inat_279177455_0; inat_278317061_0; inat_285233142_0; inat_279166410_0; inat_224822041_0; inat_279176914_0; inat_279161425_0; inat_119404084_0; inat_368096890_0; inat_372040037_0; inat_280969132_0; inat_387938000_0
+
+#5 (D26): halves agree 0.99, tail 33.1; top 1.5% are from 54 recordings, the largest 4%; closest other P3 0.03
+  sound:   frog -0.09, duty +0.08, mod_slow -0.08, insect -0.07, flux -0.07, mod_mid -0.07
+  classes: Eastern Towhee +5.3; Montserrat Oriole +2.2; Izu Robin +1.8; Palawan Drongo +1.6; White-tailed Warbler +1.6; Grey-headed Parakeet +1.5; Principe Sunbird +1.5; Spot-winged Rosefinch +1.5
+  kinds:   birdset 100%
+  recordings: POW/Recording_2_Segment_02; POW/Recording_1_Segment_36; POW/Recording_2_Segment_10; POW/Recording_1_Segment_26; POW/Recording_4_Segment_25; POW/Recording_4_Segment_21; POW/Recording_1_Segment_34; POW/Recording_1_Segment_11; POW/Recording_4_Segment_19; POW/Recording_1_Segment_33; POW/Recording_1_Segment_10; POW/Recording_1_Segment_28; POW/Recording_1_Segment_13; POW/Recording_1_Segment_12
+
+#6 (P6): halves agree 0.99, tail 31.5; top 1.5% are from 6 recordings, the largest 20%; closest other P23 0.05
+  sound:   music +0.28, level +0.11, wobble -0.09, mammal +0.09, mod_fast -0.07, man-made +0.07
+  classes: Music +3.2; Black Crowned Crane +1.3; Domestic Horse +1.2; Scarlet-collared Flowerpecker +1.2; Human +1.2; Geoffroy’s Tufted-ear Marmoset +1.1; Platylomia strongata +1.1; Grey-headed Warbler +1.1
+  kinds:   music 76%, place 15%, machine or foley 9%
+  recordings: The Beatles - Help! (60-90 s); 07 Us and Them (60-90 s); Radiohead - 05 - Let Down (60-90 s); Fall Rain (Antti Luode); A1 - The Grudge (60-90 s); Sonniss - EMF_Toaster
+
+#7 (P26): halves agree 0.99, tail 7.7; top 1.5% are from 98 recordings, the largest 3%; closest other P3 0.05
+  sound:   frog +0.18, mid_share -0.18, mammal +0.12, level -0.12, man-made +0.11, loudest_over_floor -0.11
+  classes: Dwarf Tyrant-Manakin +1.0; Pacific Chorus Frog +1.0; Farmland Green Flying Frog +1.0; Blue Manakin +1.0; Yellow-vented Bulbul +1.0; Northern Mockingbird +1.0; Blue-throated Bee-eater +1.0; Grey Currawong +0.9
+  kinds:   inat 50%, birdset 32%, mammals 5%, place 3%, insects 3%
+  recordings: inat_368096890_0; inat_40133746_1; inat_96773517_0; inat_14454170_0; inat_48167526_0; Sonniss - EMF_Toaster; XC913518 - Pyburn's Pancake Frog - Otophryne pyburni; XC825957 - Orange-throated Bat - Lampronycteris brac; inat_371106557_0; POW/Recording_1_Segment_03; XC1028084 - European Badger - Meles meles; POW/Recording_1_Segment_35; inat_107930538_0; XC1101681 - Eurasian Otter - Lutra lutra
+
+#8 (P53): halves agree 0.98, tail 7.0; top 1.5% are from 87 recordings, the largest 3%; closest other P6 0.05
+  sound:   high_share +0.14, insect +0.13, weather +0.13, frog +0.13, mammal +0.12, mid_share -0.12
+  classes: Botteri's Sparrow +0.9; Black-chinned Sparrow +0.9; Thekla's Lark +0.9; Grassland Yellow Finch +0.9; Rufous-tailed Scrub Robin +0.9; Black-throated Sparrow +0.9; Reddish Hermit +0.9; Sagebrush Sparrow +0.9
+  kinds:   birdset 44%, inat 37%, insects 11%, mammals 3%, machine or foley 3%
+  recordings: inat_40133746_1; inat_183220148_0; inat_245581156_0; HSN/HSN_011_20150709_075805; inat_313886982_0; HSN/HSN_037_20150710_081805; Signature Sounds - Union Square Mall - Background Am; obsorg_352254421_0; inat_379249306_0; HSN/HSN_021_20150709_084805; HSN/HSN_009_20150709_073805; inat_97249414_0; inat_226415855_0; HSN/HSN_069_20150711_082805
+
+#9 (P9): halves agree 0.98, tail 3.8; top 1.5% are from 89 recordings, the largest 4%; closest other P26 0.10
+  sound:   loudest_over_floor -0.22, level -0.20, mod_slow -0.19, wobble +0.18, mod_mid -0.16, duty +0.16
+  classes: Northern Saw-whet Owl +0.8; Great Horned Owl +0.8; Tawny Owl +0.8; Western Screech Owl +0.8; Boreal Owl +0.8; Long-eared Owl +0.8; Great Grey Owl +0.8; Spotted Owl +0.8
+  kinds:   birdset 50%, inat 30%, place 8%, machine or foley 5%, music 3%
+  recordings: HSN/HSN_069_20150711_082805; 07 Us and Them (60-90 s); XC1048203 - Pallas's Squirrel - Callosciurus erythra; HSN/HSN_080_20150712_070105; Sonniss - Small Vibrating Saw - On Off Close [Dynami; Radiohead - 05 - Let Down (60-90 s); HSN/HSN_087_20150712_073805; Heavy rain in Glenshaw, PA; inat_317521330_0; HSN/HSN_020_20150709_084105; inat_271784225_0; inat_330360161_1; HSN/HSN_054_20150711_065805; inat_184946795_0
+
+#10 (P38): halves agree 0.97, tail 26.5; top 1.5% are from 58 recordings, the largest 5%; closest other P23 0.17
+  sound:   spread +0.13, harmonic +0.08, peak_freq -0.07, level -0.06, mid_share +0.06, bird +0.06
+  classes: Tufted Titmouse +2.3; Yellow-browed Shrike-Vireo +1.4; White-cheeked Bullfinch +1.2; Golden-crowned Babbler +1.1; Black-shouldered Cicadabird +1.0; Vogelkop Melidectes +1.0; Montane Marsh Frog +0.9; Philippine Drongo-Cuckoo +0.9
+  kinds:   birdset 69%, inat 25%, insects 4%, mammals 2%
+  recordings: POW/Recording_1_Segment_36; POW/Recording_1_Segment_19; POW/Recording_1_Segment_10; POW/Recording_1_Segment_08; POW/Recording_1_Segment_24; POW/Recording_1_Segment_12; POW/Recording_1_Segment_29; POW/Recording_1_Segment_05; POW/Recording_1_Segment_14; POW/Recording_1_Segment_06; POW/Recording_1_Segment_22; inat_226415855_0; POW/Recording_1_Segment_25; POW/Recording_4_Segment_12
+
+#11 (P17): halves agree 0.97, tail 7.8; top 1.5% are from 65 recordings, the largest 4%; closest other P9 0.06
+  sound:   flux -0.22, mod_slow -0.21, level -0.20, mod_mid -0.20, mod_fast -0.18, loudest_over_floor -0.17
+  classes: Lesser Grasshopper +1.2; Balkan Saw Bush-cricket +1.2; Metaplastes ippolitoi +1.2; Betic Midwife Toad +1.1; Ephippiger cavannai +1.1; Ornebius aureus +1.1; Sonotrella bicolor +1.1; Oak Bush-cricket +1.1
+  kinds:   birdset 93%, inat 3%, bats 2%, insects 1%, mammals 1%
+  recordings: HSN/HSN_028_20150710_064105; HSN/HSN_038_20150710_082105; HSN/HSN_064_20150711_074105; HSN/HSN_027_20150710_063805; HSN/HSN_046_20150711_061805; HSN/HSN_044_20150710_091105; obsorg_49230999_0; XC883306 - Tricolored Bat - Perimyotis subflavus; HSN/HSN_080_20150712_070105; HSN/HSN_004_20150709_061805; HSN/HSN_072_20150711_083805; HSN/HSN_043_20150710_090805; HSN/HSN_098_20150712_090805; HSN/HSN_052_20150711_064105
+
+#12 (P10): halves agree 0.97, tail 16.0; top 1.5% are from 11 recordings, the largest 21%; closest other P38 0.13
+  sound:   man-made +0.24, level +0.18, weather +0.16, bird -0.13, mod_slow -0.12, loudest_over_floor -0.10
+  classes: Chainsaw +3.2; Power tool +2.2; Atlantic Spotted Dolphin +2.2; Sawing +2.1; Narwhal +2.0; Engine +1.9; Rhacocleis edentata +1.8; Risso's Dolphin +1.7
+  kinds:   machine or foley 93%, inat 7%
+  recordings: Sonniss - SBve_Chevrolet Cruze Idle 2000RPM 3000RPM ; Sonniss - FFPA 23 Car Ford Fusion Petrol 1.6 Duratec; Sonniss - EMF_051_Smartphone; Sonniss - Small Vibrating Saw - On Off Close [Dynami; Sonniss - EMF_164_Desktop_Computer; Sonniss - Quadcopter YTG Fly By Slow Ext 2; Sonniss - The Chris Alan - Quadcopter Drone Flight -; Sonniss - Electric_Mower_Engine_turn on_turn off_sta; Sonniss - Milling-Machine_02_04; inat_313512085_0; inat_322687050_0
+
+#13 (P12): halves agree 0.97, tail 6.1; top 1.5% are from 61 recordings, the largest 6%; closest other P44 0.06
+  sound:   wobble +0.19, duty +0.16, mod_slow -0.15, loudest_over_floor -0.12, flux -0.10, mid_share +0.09
+  classes: Tahiti Monarch +1.9; Yellow-whiskered Chlorospingus +1.8; Scintillant Hummingbird +1.8; Yungas Antwren +1.7; Imperial Amazon +1.7; Green-backed Robin +1.7; Golden Bamboo Lemur +1.7; Blue Duck +1.6
+  kinds:   birdset 59%, inat 17%, place 9%, birds 8%, bats 3%
+  recordings: XC1083752 - Pauraque - Nyctidromus albicollis; HSN/HSN_050_20150711_063105; HSN/HSN_026_20150710_062805; HSN/HSN_005_20150709_063105; inat_98267096_0; HSN/HSN_014_20150709_081105; HSN/HSN_024_20150709_091105; HSN/HSN_036_20150710_080105; HSN/HSN_035_20150710_075805; HSN/HSN_033_20150710_072105; inat_393654912_0; HSN/HSN_076_20150712_061805; HSN/HSN_007_20150709_064805; inat_295609868_0
+
+#14 (P19): halves agree 0.96, tail 4.8; top 1.5% are from 71 recordings, the largest 6%; closest other P17 0.07
+  sound:   frog +0.19, weather +0.18, insect +0.16, man-made +0.15, music +0.15, mammal +0.15
+  classes: Santo Thicketbird +1.1; Spotted Thick-knee +1.1; Little Forest Bat +1.1; European Field Cricket +1.0; Fiji Wattled Honeyeater +1.0; Pulitzer's Longbill +1.0; Isophya rhodopensis +1.0; Fork-tailed Bush Katydid +1.0
+  kinds:   inat 34%, insects 22%, birdset 14%, mammals 12%, bats 5%
+  recordings: inat_114313281_0; XC911014 - Bicolored White-toothed Shrew - Crocidura; inat_165420531_0; inat_120906555_0; obsorg_316336636_0; XC962754 - Common Shrew - Sorex araneus; inat_14454170_0; XC1180464 -  - Hexacentrus japonicus; Sonniss - Ocean_Cave_Resonant_Hole_Wet_Distant_Waves; XC1165208 -  - Platycleis albopunctata; inat_371491469_0; XC1174016 -  - Pseudochorthippus parallelus; inat_280642508_0; XC540767 - Gentoo Penguin - Pygoscelis papua
+
+#15 (D34): halves agree 0.96, tail 38.3; top 1.5% are from 50 recordings, the largest 12%; closest other P38 0.06
+  sound:   spread +0.13, duty +0.07, mammal -0.06, flux -0.06, harmonic -0.06, mod_fast -0.06
+  classes: Boulder Finch +2.6; Vinaceous Rosefinch +2.5; White-crowned Sparrow +2.4; Pale Rosefinch +1.9; Rufous-necked Snowfinch +1.8; Chinese Beautiful Rosefinch +1.8; Cinnamon-bellied Ground Tyrant +1.8; Glacier Finch +1.7
+  kinds:   birdset 87%, inat 8%, bats 3%, insects 1%, machine or foley 1%
+  recordings: HSN/HSN_068_20150711_080805; HSN/HSN_055_20150711_065805; HSN/HSN_057_20150711_070105; HSN/HSN_002_20150708_065805; HSN/HSN_033_20150710_072105; HSN/HSN_025_20150710_061806; HSN/HSN_014_20150709_081105; HSN/HSN_003_20150708_085105; HSN/HSN_058_20150711_070105; HSN/HSN_013_20150709_080105; HSN/HSN_061_20150711_071805; HSN/HSN_048_20150711_062105; HSN/HSN_082_20150712_071105; HSN/HSN_024_20150709_091105
+
+#16 (P4): halves agree 0.96, tail 6.5; top 1.5% are from 73 recordings, the largest 9%; closest other P23 0.11
+  sound:   level -0.17, bird +0.14, spread +0.11, mod_fast -0.10, flux -0.10, mod_mid -0.09
+  classes: Vicuña +1.0; Caroline Reed Warbler +1.0; Xinjiang Ground Jay +0.9; Makira Thrush +0.9; American Mink +0.9; American Marten +0.9; Harbour Porpoise +0.8; Guanaco +0.8
+  kinds:   birdset 44%, inat 30%, machine or foley 12%, mammals 7%, bats 5%
+  recordings: inat_107930538_0; HSN/HSN_063_20150711_073105; inat_278317061_0; inat_147113122_0; Sonniss - HUMAN BREATH Male_Deep Mouth Inhale and Po; XC962752 - Greater White-toothed Shrew - Crocidura r; HSN/HSN_041_20150710_085105; HSN/HSN_053_20150711_065105; HSN/HSN_091_20150712_081105; HSN/HSN_072_20150711_083805; POW/Recording_1_Segment_14; HSN/HSN_058_20150711_070105; inat_316987899_0; HSN/HSN_086_20150712_073105
+
+#17 (P35): halves agree 0.95, tail 12.5; top 1.5% are from 17 recordings, the largest 14%; closest other P10 0.15
+  sound:   peak_freq +0.15, wobble -0.13, centroid +0.13, low_share -0.13, high_share +0.12, spread -0.11
+  classes: New River Tree Frog +2.8; Lesser Sac-winged Bat +2.7; Spotted Toad +2.5; Egg-eating Spiny-backed Frog +2.2; Hispaniolan Giant Frog +2.2; Rita's Cochran Frog +2.2; Haddad's Humming Frog +2.1; Cayenne Stubfoot Toad +2.1
+  kinds:   bats 50%, frogs 16%, mammals 16%, birds 11%, inat 7%
+  recordings: XC1087579 - Halcyon Horseshoe Bat - Rhinolophus alcy; XC819295 - Common Big-eared Bat - Micronycteris micr; XC821194 - Greater Bulldog Bat - Noctilio leporinus; XC1003711 - Giant Gladiator Treefrog - Boana boans; XC825957 - Orange-throated Bat - Lampronycteris brac; XC843537 - Lander's Horseshoe Bat - Rhinolophus land; XC943542 -  - Atelopus flavescens; XC838306 - Lesser Dog-like Bat - Peropteryx macrotis; XC1083798 - Brown-headed Spider Monkey - Ateles fusc; XC943538 -  - Ameerega hahneli; XC1083752 - Pauraque - Nyctidromus albicollis; inat_334174132_0; XC913518 - Pyburn's Pancake Frog - Otophryne pyburni; XC992981 - Jaguar - Panthera onca
+
+#18 (P42): halves agree 0.94, tail 9.8; top 1.5% are from 44 recordings, the largest 7%; closest other P10 0.23
+  sound:   mammal -0.15, high_share +0.14, frog -0.13, bird -0.13, tonality -0.12, centroid +0.10
+  classes: Gopher Snake +4.1; Eastern Massasauga +3.6; Timber Rattlesnake +3.4; Western Rattlesnake +3.2; Cryptotympana mandarina +3.1; Prairie Rattlesnake +3.0; Dundubia vaginata +3.0; Similar Dog-day Cicada +2.9
+  kinds:   inat 81%, bats 8%, machine or foley 7%, insects 4%
+  recordings: inat_177525320_0; inat_250168981_0; inat_400351120_0; inat_315666886_0; inat_217572417_0; XC821990 - Elegant Myotis - Myotis elegans; inat_344634283_0; inat_123447506_0; inat_97249414_0; inat_279714609_0; XC843537 - Lander's Horseshoe Bat - Rhinolophus land; inat_227437987_0; inat_414857074_0; XC1186683 - Italian Bow-winged Grasshopper - Chorthi
+
+#19 (P25): halves agree 0.93, tail 9.6; top 1.5% are from 38 recordings, the largest 11%; closest other P42 0.21
+  sound:   mid_share -0.12, high_share +0.11, insect +0.10, music -0.09, harmonic +0.08, man-made -0.07
+  classes: Common Meadow Katydid +2.2; Pink-spotted Trig +2.0; Black-legged Meadow Katydid +1.9; Gladiator Meadow Katydid +1.6; Choctaw Ground Cricket +1.6; Fast-tinkling Trig +1.6; Cuban Ground Cricket +1.6; Plains Dog-Day Cicada +1.5
+  kinds:   inat 82%, bats 8%, mammals 6%, insects 3%, birdset 1%
+  recordings: inat_235615638_1; inat_244417692_1; inat_236609203_0; inat_404612120_0; inat_183208356_0; inat_386602074_0; inat_310049407_1; inat_97270185_0; XC838306 - Lesser Dog-like Bat - Peropteryx macrotis; XC1180464 -  - Hexacentrus japonicus; inat_250168981_0; XC1048203 - Pallas's Squirrel - Callosciurus erythra; inat_135923822_2; inat_13633878_0
+
+#20 (P56): halves agree 0.92, tail 5.6; top 1.5% are from 68 recordings, the largest 8%; closest other P17 0.19
+  sound:   loudest_over_floor -0.34, level -0.32, mod_slow -0.32, spread +0.29, flux -0.28, mod_mid -0.28
+  classes: Sonotrella bicolor +1.4; Oak Bush-cricket +1.4; Southern Oak Bush-cricket +1.4; Rhacocleis lithoscirtetes +1.4; Cretan Long-legged Bush-Cricket +1.3; Poecilimon lodosi +1.3; Isophya mavromoustakisi +1.3; Metaplastes ippolitoi +1.3
+  kinds:   birdset 84%, place 8%, bats 4%, birds 2%, insects 2%
+  recordings: XC910437 - Big Red Bat - Aeorestes egregius; HSN/HSN_045_20150711_061105; Sounds of Traffic and Sellers; HSN/HSN_055_20150711_065805; HSN/HSN_049_20150711_062805; HSN/HSN_058_20150711_070105; HSN/HSN_095_20150712_090105; HSN/HSN_006_20150709_063805; HSN/HSN_047_20150711_062105; XC1185052 - Allard’s ground cricket - Allonemobius a; HSN/HSN_087_20150712_073805; HSN/HSN_074_20150711_090105; HSN/HSN_098_20150712_090805; HSN/HSN_064_20150711_074105
+
+#21 (P20): halves agree 0.92, tail 8.3; top 1.5% are from 16 recordings, the largest 21%; closest other P4 0.19
+  sound:   insect -0.21, level +0.16, bird -0.12, spread -0.09, mod_mid +0.09, weather +0.08
+  classes: Australian Snubfin Dolphin +3.3; European Carp +3.2; Risso's Dolphin +2.9; Spotted Moray +2.6; White-beaked Dolphin +2.4; Spinner Dolphin +2.4; Rough-toothed Dolphin +2.4; Crabeater Seal +2.3
+  kinds:   machine or foley 60%, place 20%, inat 15%, bats 2%, birds 2%
+  recordings: Sonniss - water river Guber small stream detailed cl; Sonniss - Bubbles in Glass Bottle Small, Gurgles, Hi; inat_254164573_0; inat_379452138_0; Sonniss - Bluezone_BC0259_wilderness_flowing_water_s; Heavy Rain in Summer; Sonniss - Ambience Orgallone 104; Shallow small river with stony riverbed; inat_409529091_1; XC822923 - Greater Sac-winged Bat - Saccopteryx bili; XC871079 - Ring-necked Duck - Aythya collaris; inat_208192745_0; inat_313066102_0; inat_409111191_0
+
+#22 (P50): halves agree 0.90, tail 5.0; top 1.5% are from 54 recordings, the largest 6%; closest other P38 0.24
+  sound:   bird +0.21, harmonic +0.20, mid_share +0.16, music -0.10, mammal -0.09, low_share -0.08
+  classes: Red-eyed Vireo +2.5; Ovenbird +2.3; Black-throated Green Warbler +1.9; Common Yellowthroat +1.6; Scarlet Tanager +1.1; Kentucky Warbler +1.1; Hooded Warbler +1.1; Laura's Woodland Warbler +1.1
+  kinds:   birdset 95%, inat 5%
+  recordings: POW/Recording_1_Segment_21; POW/Recording_2_Segment_10; POW/Recording_2_Segment_12; POW/Recording_1_Segment_18; POW/Recording_1_Segment_23; POW/Recording_2_Segment_09; POW/Recording_4_Segment_10; POW/Recording_4_Segment_14; POW/Recording_2_Segment_11; POW/Recording_1_Segment_11; POW/Recording_2_Segment_04; POW/Recording_4_Segment_12; POW/Recording_1_Segment_30; POW/Recording_1_Segment_13
+
+#23 (P13): halves agree 0.88, tail 7.8; top 1.5% are from 15 recordings, the largest 9%; closest other P25 0.11
+  sound:   man-made +0.23, music +0.21, frog -0.20, low_share +0.19, centroid -0.19, insect -0.17
+  classes: Spectacled Bear +2.5; Andean Condor +2.4; Bornean Swiftlet +2.0; Indian Rhinoceros +2.0; Banded Mongoose +2.0; Hamadryas Baboon +2.0; Blyth's Kingfisher +1.9; Carmelite Sunbird +1.9
+  kinds:   place 90%, machine or foley 10%
+  recordings: Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Union Square Mall - Background Am; Sonniss - SBAv_Tram Interior Ride 003; Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Union Square Mall - Background Am; Group discussion 1; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; 1 minute at the alexa mall in berlin; Ambient sound street traffic Berlin 2026-05-17
+
+#24 (P40): halves agree 0.87, tail 8.8; top 1.5% are from 16 recordings, the largest 14%; closest other P13 0.64
+  sound:   low_share +0.28, man-made +0.26, centroid -0.26, mammal +0.24, high_share -0.23, tonality +0.21
+  classes: Spectacled Bear +2.5; Carmelite Sunbird +2.3; Bornean Swiftlet +2.1; Andean Condor +2.1; Brown Fur Seal +2.1; Hamadryas Baboon +2.0; Blyth's Kingfisher +2.0; Asian Elephant +1.9
+  kinds:   place 96%, inat 4%
+  recordings: Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Coffee Shop Kiosk In Shopping Cen; Signature Sounds - Union Square Mall - Background Am; Signature Sounds - Union Square Mall - Background Am; 1 minute at the alexa mall in berlin; Signature Sounds - Union Square Mall - Background Am; Group discussion 1; Signature Sounds - Union Square Mall - Background Am; inat_259392533_0; inat_333110130_0
+
+#25 (P1): halves agree 0.86, tail 4.1; top 1.5% are from 18 recordings, the largest 18%; closest other P19 0.22
+  sound:   centroid +0.20, high_share +0.18, low_share -0.18, peak_freq +0.17, insect +0.16, tonality -0.13
+  classes: Chorthippus jucundus +1.7; Common Straw Grasshopper +1.6; Italian Grey Bush-cricket +1.5; Chorthippus binotatus +1.5; Orange-tipped Grasshopper +1.5; Ladder Grasshopper +1.5; Woodland Grasshopper +1.5; Jersey Grasshopper +1.4
+  kinds:   insects 87%, inat 6%, mammals 6%, bats 1%
+  recordings: XC1186686 - Mediterranean Bush-cricket - Rhacocleis ; XC1174016 -  - Pseudochorthippus parallelus; XC1174013 - Common Straw Grasshopper - Euchorthippus; XC818790 - Western Red Deer - Cervus elaphus; XC1186683 - Italian Bow-winged Grasshopper - Chorthi; XC1186909 - Woodland Grasshopper - Omocestus rufipes; XC1182094 - Upland Green Bush-cricket - Tettigonia c; XC1174017 -  - Nemobius sylvestris; XC1182137 - Bog Bush-cricket - Metrioptera brachypte; XC1161410 -  - Anonconotus occidentalis; inat_180741251_0; inat_62500818_0; XC1165208 -  - Platycleis albopunctata; inat_218336394_0
+
+#26 (P15): halves agree 0.85, tail 14.3; top 1.5% are from 18 recordings, the largest 20%; closest other P42 0.24
+  sound:   wobble -0.15, insect +0.15, spread -0.14, tonality +0.11, mod_slow +0.09, duty -0.08
+  classes: Variable Field Cricket +2.4; Veysel's Slender Bush-cricket +2.2; Teleogryllus occipitalis +2.2; Spanish House-Cricket +2.1; Long-chirp Field Cricket +2.0; Oecanthus euryelytra +1.8; Southern Field Cricket +1.8; Loxoblemmus aomoriensis +1.8
+  kinds:   inat 46%, insects 38%, bats 9%, place 7%
+  recordings: inat_232284440_1; XC1184660 - Two-spotted Cricket - Gryllus bimaculatu; inat_98262527_0; inat_385391790_0; inat_314889386_0; XC1184661 -  - Eumodicogryllus bordigalensis; inat_179565945_1; XC928094 - Pond Myotis - Myotis dasycneme; inat_377828073_0; XC838306 - Lesser Dog-like Bat - Peropteryx macrotis; XC811869 - Gambian Epauletted Fruit Bat - Epomophoru; XC843108 - Heart-nosed False-vampire - Cardioderma c; inat_311141712_0; Sonniss - amb_crickets_multiple_south_france_04
+
+#27 (P47): halves agree 0.85, tail 6.2; top 1.5% are from 39 recordings, the largest 13%; closest other P42 0.23
+  sound:   weather -0.28, man-made -0.19, frog -0.18, loudest_over_floor +0.17, mammal -0.16, music -0.15
+  classes: Common Shrew +3.4; Antillean Crested Hummingbird +2.7; Purple-crowned Fairy +2.4; Northern Flying Squirrel +2.3; Dusky Starfrontlet +2.2; Hispaniolan Mango +2.1; Florida Bonneted Bat +2.1; Garden Emerald +2.0
+  kinds:   mammals 42%, inat 23%, birds 14%, frogs 8%, insects 4%
+  recordings: XC911014 - Bicolored White-toothed Shrew - Crocidura; XC1182847 - Greater White-toothed Shrew - Crocidura ; XC1083732 - White-necked Jacobin - Florisuga mellivo; inat_347891718_0; XC1135608 - Identity unknown - Mystery mystery; XC976836 - Common Shrew - Sorex araneus; XC962754 - Common Shrew - Sorex araneus; inat_114178200_4; inat_349896699_0; XC962752 - Greater White-toothed Shrew - Crocidura r; XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris; inat_70181282_0; inat_70030265_0; XC997031 - Identity unknown - Mystery mystery
+
+#28 (P2): halves agree 0.84, tail 6.9; top 1.5% are from 28 recordings, the largest 15%; closest other P1 0.42
+  sound:   man-made -0.23, centroid +0.23, peak_freq +0.22, frog -0.20, high_share +0.20, mammal -0.20
+  classes: Baccetti's Bush-cricket +2.7; Oblong Meadow Bush-cricket +2.7; Italian Grey Bush-cricket +2.6; Aridland Cicada +2.4; Tettigettula pygmea +2.3; Uniform Shieldback +2.3; Small Alpine Bush-cricket +2.2; Alpine Grasshopper +2.1
+  kinds:   insects 62%, inat 15%, mammals 14%, place 5%, machine or foley 3%
+  recordings: XC1182137 - Bog Bush-cricket - Metrioptera brachypte; XC1165208 -  - Platycleis albopunctata; XC818790 - Western Red Deer - Cervus elaphus; XC1157166 - Sepia Bush-cricket - Sepiana sepium; XC1183922 - African Meadow Katydid - Conocephalus co; inat_165332472_0; XC1186686 - Mediterranean Bush-cricket - Rhacocleis ; inat_379825766_0; XC1161410 -  - Anonconotus occidentalis; XC1154613 -  - Tessellana tessellata; XC1175161 - Large Conehead - Ruspolia nitidula; XC1174016 -  - Pseudochorthippus parallelus; inat_379249306_0; inat_285233142_0
+
+#29 (P51): halves agree 0.84, tail 4.1; top 1.5% are from 67 recordings, the largest 7%; closest other P50 0.22
+  sound:   tonality +0.28, frog +0.28, centroid -0.27, low_share +0.25, peak_freq -0.24, flux +0.24
+  classes: Delicate Ambertail +2.0; Drumming Sword Wolf Spider +1.8; Eastern Carpenter Bee +1.7; Southern Brood Frog +1.6; Ornebius kanetataki +1.5; Adelaide Firetail +1.5; Ornebius aperta +1.5; Platypedia similis +1.5
+  kinds:   inat 100%
+  recordings: inat_330303625_0; inat_184946795_0; inat_162240414_0; inat_254948424_0; inat_280969132_0; inat_182834190_0; inat_286474327_0; inat_231702881_0; inat_284504561_0; inat_254865060_0; inat_271784225_0; inat_194479386_0; inat_280642508_0; inat_272486096_0
+
+#30 (P52): halves agree 0.82, tail 2.6; top 1.5% are from 34 recordings, the largest 10%; closest other P25 0.21
+  sound:   frog +0.25, high_share -0.13, bird +0.13, mid_share +0.11, loudest_over_floor +0.11, duty -0.11
+  classes: New Jersey Chorus Frog +1.4; Boreal Chorus Frog +1.2; Gray Treefrog +1.2; Cope's Gray Tree Frog +1.2; Cajun Chorus Frog +1.2; Canadian Toad +1.1; Amami Green Tree Frog +1.1; Hallowell's Tree Frog +1.0
+  kinds:   inat 96%, birds 4%
+  recordings: inat_161355059_0; inat_345826035_0; inat_150461688_0; inat_44727279_0; XC872896 - Eurasian Wigeon - Mareca penelope; inat_351909187_0; inat_375714916_0; inat_380174115_0; inat_213759163_1; inat_382936598_0; inat_404612120_0; inat_371106557_0; inat_351559735_0; inat_115104127_0
+
+#31 (P58): halves agree 0.82, tail 5.5; top 1.5% are from 75 recordings, the largest 5%; closest other P51 0.35
+  sound:   high_share -0.14, peak_freq -0.13, tonality +0.13, centroid -0.13, harmonic +0.12, loudest_over_floor -0.11
+  classes: Strong-billed Honeyeater +0.9; Eastern Wood Pewee +0.8; Scarlet Tanager +0.8; Eastern Chipmunk +0.8; Mourning Dove +0.8; Gray Treefrog +0.8; Red Tree-ticker +0.8; Red-bellied Woodpecker +0.8
+  kinds:   birdset 68%, inat 29%, birds 3%, bats 1%
+  recordings: inat_233160228_0; POW/Recording_2_Segment_02; POW/Recording_2_Segment_01; POW/Recording_1_Segment_21; POW/Recording_1_Segment_10; POW/Recording_4_Segment_04; POW/Recording_2_Segment_03; POW/Recording_1_Segment_28; POW/Recording_4_Segment_03; inat_351909187_0; POW/Recording_1_Segment_22; POW/Recording_2_Segment_09; inat_70030265_0; inat_295734798_1
+
+#32 (P5): halves agree 0.80, tail 5.3; top 1.5% are from 28 recordings, the largest 21%; closest other P47 0.37
+  sound:   bird +0.17, loudest_over_floor +0.14, spread -0.11, peak_freq +0.10, low_share -0.10, wobble -0.09
+  classes: Riparian Parrotlet +1.5; Northern Screamer +1.4; Turquoise-winged Parrotlet +1.3; Green-throated Mango +1.2; Veraguan Mango +1.2; Snowcap +1.1; Dwarf Cuckoo +1.1; Dusky-backed Jacamar +1.1
+  kinds:   birds 37%, inat 21%, frogs 19%, machine or foley 10%, mammals 9%
+  recordings: XC1078076 - Northern Screamer - Chauna chavaria; XC1083971 - American Bullfrog - Aquarana catesbeiana; XC1083732 - White-necked Jacobin - Florisuga mellivo; Sonniss - SBAz_Aviary 003; inat_222416528_0; inat_349896699_0; XC1182847 - Greater White-toothed Shrew - Crocidura ; XC910437 - Big Red Bat - Aeorestes egregius; XC1083798 - Brown-headed Spider Monkey - Ateles fusc; POW/Recording_4_Segment_26; XC1083752 - Pauraque - Nyctidromus albicollis; XC976836 - Common Shrew - Sorex araneus; inat_258068020_0; inat_216324330_0
+
+#33 (P54): halves agree 0.79, tail 4.7; top 1.5% are from 38 recordings, the largest 9%; closest other P25 0.68
+  sound:   insect +0.21, frog +0.20, mammal +0.11, tonality +0.08, weather +0.08, mod_fast +0.06
+  classes: Pink-spotted Trig +2.0; Common Meadow Katydid +1.8; Cuban Ground Cricket +1.7; Spring Trig +1.5; Fast-tinkling Trig +1.5; Black-legged Meadow Katydid +1.5; Choctaw Ground Cricket +1.4; Gladiator Meadow Katydid +1.4
+  kinds:   inat 78%, mammals 9%, frogs 5%, insects 4%, bats 3%
+  recordings: XC1180464 -  - Hexacentrus japonicus; inat_235615638_1; XC1048203 - Pallas's Squirrel - Callosciurus erythra; inat_236609203_0; inat_404612120_0; inat_244417692_1; inat_238119246_0; inat_8805716_0; inat_115104127_0; inat_310049407_1; inat_410009096_0; inat_242979190_0; inat_375714916_0; XC1083971 - American Bullfrog - Aquarana catesbeiana
+
+#34 (P30): halves agree 0.78, tail 14.2; top 1.5% are from 20 recordings, the largest 21%; closest other P47 0.16
+  sound:   tonality -0.20, weather +0.19, duty -0.17, mod_slow +0.17, mod_mid +0.15, centroid +0.13
+  classes: Painted Lichen Moth +3.1; Spotted Moray +3.0; Indo-Pacific Humpback Dolphin +2.9; Northern Tamandua +2.9; Australian Snubfin Dolphin +2.5; European Rabbit +2.5; Hardhead Catfish +2.5; Bryodemella holdereri +2.4
+  kinds:   machine or foley 82%, inat 10%, bats 4%, mammals 3%, place 1%
+  recordings: Sonniss - RUSTLE Studio performed broadleaf reeds ma; Sonniss - Pebbles - DROP - Dense - Mono; Sonniss - SBttp_Typewriter 001; inat_204876155_0; Sonniss - HAIL_InsJ_Hail_Interior_Glass_02_LOOP; Sonniss - 15-Electric Arc-Transformer-Static; XC843108 - Heart-nosed False-vampire - Cardioderma c; Sonniss - Metal_Creak_Van_Door_Back_and_Forth_Variou; XC1028084 - European Badger - Meles meles; Sonniss - PM_RD_RAIN_8_MODERATE_DRIPPY; inat_211184111_0; inat_187269931_0; Sonniss - PRB315 Northern Goshawk (Lucjan) - Call, S; obsorg_205289886_0
+
+#35 (P37): halves agree 0.78, tail 4.0; top 1.5% are from 84 recordings, the largest 5%; closest other P47 0.28
+  sound:   bird +0.11, loudest_over_floor +0.10, insect -0.08, weather -0.05, mod_mid +0.05, mammal -0.04
+  classes: Campbell Teal +1.5; Christmas White-eye +1.2; Ashy-headed Laughingthrush +1.2; Sillem's Rosefinch +1.2; Silver-rumped Spinetail +1.1; Brown-backed Needletail +1.1; Preuss's Cliff Swallow +1.1; Socotra Sparrow +1.1
+  kinds:   birdset 23%, inat 23%, place 15%, birds 10%, mammals 7%
+  recordings: inat_346215354_0; XC931013 - Common Shrew - Sorex araneus; XC1140427 - Alpine Swift - Tachymarptis melba; inat_269281147_0; inat_359686955_3; HSN/HSN_019_20150709_083105; HSN/HSN_023_20150709_091105; XC1099081 - Common Swift - Apus apus; obsorg_352254421_0; Sonniss - SBahob_Serinus Canaria Domesticus Singing ; XC981192 - African Straw-colored Fruit Bat - Eidolon; HSN/HSN_005_20150709_063105; Signature Sounds - Union Square Mall - Background Am; HSN/HSN_062_20150711_072105
+
+#36 (P39): halves agree 0.76, tail 6.3; top 1.5% are from 49 recordings, the largest 18%; closest other P2 0.31
+  sound:   man-made -0.29, music -0.25, frog -0.23, mammal -0.23, bird -0.21, weather -0.18
+  classes: Sureya's Bright Bush-cricket +3.4; Brunner's Bright Bush-cricket +3.2; Tessellana nigrosignata +3.2; Orbelicos Bright Bush-Cricket +3.1; Orina Slender Bush-cricket +3.1; Turkish Bright Bush-Cricket +3.0; Incertana decorata +2.8; Poecilimon deplanatus +2.8
+  kinds:   insects 43%, inat 37%, bats 8%, machine or foley 3%, mammals 3%
+  recordings: inat_168801585_0; XC874892 -  - Hexacentrus unicolor; XC1154613 -  - Tessellana tessellata; inat_97270185_0; XC1033511 - Eurasian Serotine - Eptesicus serotinus; inat_39167824_0; inat_124173110_0; XC1161410 -  - Anonconotus occidentalis; inat_236609203_0; XC843108 - Heart-nosed False-vampire - Cardioderma c; XC1174013 - Common Straw Grasshopper - Euchorthippus; XC1158214 - Lily Bush-cricket - Tylopsis lilifolia; XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris; inat_172002011_0
+
+#37 (P41): halves agree 0.74, tail 8.3; top 1.5% are from 44 recordings, the largest 11%; closest other P39 0.19
+  sound:   level +0.09, mid_share +0.08, spread -0.06, peak_freq +0.05, low_share -0.05, harmonic +0.05
+  classes: Clay Bank Cicada +1.2; Bolivian Gray Titi +1.0; Buff-tailed Sicklebill +0.9; Golden-handed Tamarin +0.8; Adelaide Black Squeaker +0.8; Bradfield's Swift +0.8; Stripe-winged Grasshopper +0.8; Yellow-crested Tanager +0.7
+  kinds:   inat 44%, birds 22%, insects 11%, bats 5%, mammals 5%
+  recordings: XC1099081 - Common Swift - Apus apus; inat_48167526_0; inat_8757235_0; inat_140015463_0; HSN/HSN_069_20150711_082805; HSN/HSN_073_20150711_085105; inat_314889386_0; XC1172609 -  - Stenobothrus lineatus; XC928094 - Pond Myotis - Myotis dasycneme; inat_339443675_0; inat_342920496_0; HSN/HSN_066_20150711_075105; XC1083798 - Brown-headed Spider Monkey - Ateles fusc; inat_377828073_0
+
+#38 (P34): halves agree 0.73, tail 3.6; top 1.5% are from 64 recordings, the largest 9%; closest other P5 0.16
+  sound:   low_share +0.20, centroid -0.19, high_share -0.19, weather +0.18, peak_freq -0.17, man-made +0.16
+  classes: Red-handed Howler Monkey +1.4; Banded Stream Frog +1.4; Common Minke Whale +1.4; Goldfish +1.4; Bermuda Petrel +1.3; Rio Grande Dwarf Frog +1.3; Giant African Bullfrog +1.3; Bearded Seal +1.2
+  kinds:   inat 46%, place 23%, birdset 12%, machine or foley 8%, bats 4%
+  recordings: Howling wind; inat_271784225_0; Summer thunderstorm in the woods; inat_217652934_0; inat_167848386_0; HSN/HSN_096_20150712_090105; inat_280331143_0; inat_327032012_0; HSN/HSN_021_20150709_084805; XC1058571 - Black-bearded Tomb Bat - Taphozous melan; Heavy Rain in Summer; inat_334347429_0; inat_220447619_0; HSN/HSN_010_20150709_074105
+
+#39 (P45): halves agree 0.72, tail 14.7; top 1.5% are from 20 recordings, the largest 19%; closest other P15 0.64
+  sound:   peak_freq +0.15, insect +0.15, low_share -0.15, centroid +0.14, spread -0.10, harmonic +0.10
+  classes: Veysel's Slender Bush-cricket +2.5; Curve-tailed Plump Bush-cricket +1.6; European Garden Dormouse +1.5; Italian Tree Cricket +1.5; Pholidoptera kalandadzei +1.4; Eastern Grey Bush-cricket +1.4; Teleogryllus occipitalis +1.4; Spanish House-Cricket +1.4
+  kinds:   inat 38%, insects 32%, place 19%, birds 4%, bats 3%
+  recordings: inat_314889386_0; inat_385391790_0; XC928094 - Pond Myotis - Myotis dasycneme; Sonniss - amb_crickets_multiple_south_france_04; inat_377828073_0; inat_232284440_1; inat_98262527_0; XC1174017 -  - Nemobius sylvestris; inat_179565945_1; XC1158214 - Lily Bush-cricket - Tylopsis lilifolia; XC1182094 - Upland Green Bush-cricket - Tettigonia c; XC818790 - Western Red Deer - Cervus elaphus; XC1184661 -  - Eumodicogryllus bordigalensis; XC1157166 - Sepia Bush-cricket - Sepiana sepium
+
+#40 (D9): halves agree 0.72, tail 61.8; top 1.5% are from 51 recordings, the largest 7%; closest other P50 0.38
+  sound:   insect -0.09, mammal -0.07, man-made -0.05, music -0.05, frog -0.05, duty +0.04
+  classes: Black-throated Green Warbler +2.5; Ovenbird +1.5; Black-and-white Warbler +1.3; Broad-billed Warbler +1.2; Red-eyed Vireo +1.2; Hermit Thrush +1.2; Sunda Forktail +1.1; Bundok Flycatcher +1.1
+  kinds:   birdset 92%, inat 6%, birds 2%
+  recordings: POW/Recording_1_Segment_16; POW/Recording_1_Segment_12; POW/Recording_1_Segment_20; POW/Recording_1_Segment_22; POW/Recording_1_Segment_24; POW/Recording_1_Segment_23; POW/Recording_1_Segment_33; POW/Recording_1_Segment_13; POW/Recording_1_Segment_27; POW/Recording_1_Segment_30; POW/Recording_1_Segment_29; POW/Recording_2_Segment_08; POW/Recording_1_Segment_15; POW/Recording_2_Segment_05
+
+#41 (P48): halves agree 0.70, tail 10.6; top 1.5% are from 43 recordings, the largest 20%; closest other P41 0.41
+  sound:   mammal -0.15, bird -0.12, frog -0.12, man-made -0.11, centroid +0.10, low_share -0.10
+  classes: Froggatt's Buzzer +2.6; Tettigettula pygmea +2.3; Stripe-winged Grasshopper +2.3; Woodland Dor Beetle +2.2; Clay Bank Cicada +2.2; Neoplatypedia ampliata +2.1; Steindachner’s Shieldback +2.1; Fidicina toulgoeti +1.9
+  kinds:   inat 39%, insects 34%, birds 9%, bats 5%, synthetic 5%
+  recordings: XC1172609 -  - Stenobothrus lineatus; obsorg_49230999_0; inat_140015463_0; inat_375478649_0; XC1174132 -  - Stauroderus scalaris; Sonniss - Ambience Orgallone 049; inat_66908330_0; XC843108 - Heart-nosed False-vampire - Cardioderma c; inat_114313281_0; XC1186686 - Mediterranean Bush-cricket - Rhacocleis ; XC1099081 - Common Swift - Apus apus; XC1083547 - Lyre-tailed Nightjar - Uropsalis lyra; inat_250168981_0; XC821990 - Elegant Myotis - Myotis elegans
+
+42 candidates; a moment beyond the 97th percentile of at least one: 81%, of two or more: 34%

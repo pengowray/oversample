@@ -14,9 +14,9 @@ Sequential (takes in a sequence) and DenoisedPair (a recording and its denoised 
 
 ## 1. Summary
 
-Rows in section 2: View 69, Overlays 20, Hear: mode and values 19, band and filters 12, gain 7,
-noise 8, channels 2, Play range and transport 7, Export 16, Per-file corrections 6; 166 in all, 3
-of them not settings. Kept today: 30 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
+Rows in section 2: View 71, Overlays 20, Hear: mode and values 19, band and filters 12, gain 7,
+noise 8, channels 2, Play range and transport 7, Export 16, Per-file corrections 6; 168 in all, 3
+of them not settings. Kept today: 32 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
 per file, 104 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
 Findings:
 - The mode and HFR are one choice held in two fields, and setting one sets the other (4.1).
@@ -82,6 +82,8 @@ Findings:
 | "Power spectrum" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_spectrum` `src/state.rs` | bool | false | LS `oversample_pip_spectrum` | `show.picture_in_picture.power_spectrum` | Level at each frequency for 50 ms of sound, and the peaks of the last 2 s. |
 | "Formants" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_formants` `src/state.rs` | bool | false | LS `oversample_pip_formants` | `show.picture_in_picture.formants` | F1 against F2 of the voice at the play position. Uses the Voice tab's "Formants up to". |
 | "Latent space" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_map` `src/state.rs` | bool | false | LS `oversample_pip_map` | `show.picture_in_picture.latent_space` | Where BirdNET places the last 3 s of sound. BirdNET runs while it is on. |
+| "Line drawing" under "Picture in picture" (Overlays menu, `src/components/pip/`) | `viewmode.pip_drawing` `src/state.rs` | bool | false | LS `oversample_pip_drawing` | `show.picture_in_picture.line_drawing` | Lines that change with the kind of sound. BirdNET+ V3.0 runs while it is on. |
+| "Rings", "Traces", "Scope" in the Line drawing box (`src/components/pip/drawing.rs`) | `viewmode.pip_drawing_style` `src/state.rs` | `LineStyle` `src/pip/mod.rs` | Rings | LS `oversample_pip_drawing_style` | `show.picture_in_picture.line_drawing_style`: `rings`, `traces`, `scope` | |
 | "Overlay" in the Pulse close-up box (`src/components/pip/pulse.rs`) | `viewmode.pip_call_on_pulse` `src/state.rs` | bool | false | LS `oversample_pip_call_on_pulse` | `show.picture_in_picture.typical_call`: `beside`, `on_top` | Draws the Bat book's typical call on top of the pulse. Off: beside it. Shown only while the Bat book has a call for the species. |
 | "Gain" under "Waveform Gain" (`src/components/view_button.rs:794`) | `gain.wave_view_db` `src/state.rs:2651` | f64 dB, −12 to 60, step 1 | 0 | memory (app-wide) | `show.wave.gain_db: auto` | Also sets `wave_view_auto` false. |
 | "Auto" beside it (`src/components/view_button.rs:813`) | `gain.wave_view_auto` `src/state.rs:2652` | bool | false | memory (app-wide) | `show.wave.gain_db: auto` | Turning it off copies the computed auto gain into `wave_view_db`. While on, the value depends on `gain.peak_source`. |
@@ -472,7 +474,8 @@ states:
   through them would replace the user's saved preferences (`src/view_3d.rs:447`,
   `PipBox::set_shown` in `src/pip/mod.rs`).
 - Turning on the source layers downloads their model (55 MB) when it is not on the device. Turning
-  on the Latent space box downloads nothing: the box shows a "Download BirdNET" button.
+  on the Latent space or the Line drawing box downloads nothing: the box shows a "Download BirdNET"
+  or a "Download BirdNET+ V3.0" button.
 - Every field read by `track_replay_params` (`src/state.rs:4289`) restarts playback while it plays
   (`src/components/app.rs:313`).
 

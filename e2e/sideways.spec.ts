@@ -269,7 +269,7 @@ test("sideways, the picture-in-picture boxes are over the spectrogram", async ({
   const errors = await open(page);
   const layer = page.locator(".pip-layer");
   await page.locator(".overlays-btn").tap();
-  for (const key of ["pulse", "spectrum"]) {
+  for (const key of ["pulse", "spectrum", "drawing"]) {
     await page.locator(`[data-pip-row="${key}"] [role="switch"]`).tap();
   }
   await page.keyboard.press("Escape");
@@ -278,13 +278,20 @@ test("sideways, the picture-in-picture boxes are over the spectrogram", async ({
   await expect(layer).not.toHaveClass(/strip/);
   const view = await box(stage(page));
   expect(view.height).toBeGreaterThan(235);
-  for (const key of ["pulse", "spectrum"]) {
+  for (const key of ["pulse", "spectrum", "drawing"]) {
     const r = await box(page.locator(`.pip-box[data-pip="${key}"]`));
     expect(r.x).toBeGreaterThanOrEqual(view.x);
     expect(r.x + r.width).toBeLessThanOrEqual(view.x + view.width + 1);
     expect(r.y).toBeGreaterThanOrEqual(view.y);
     expect(r.y + r.height).toBeLessThanOrEqual(view.y + view.height + 1);
+    // The title bar's controls are inside the box.
+    const close = await box(page.locator(`.pip-box[data-pip="${key}"] .pip-close`));
+    expect(close.x + close.width).toBeLessThanOrEqual(r.x + r.width);
   }
+  const styles = page.getByRole("combobox", { name: "Line drawing style" });
+  await expect(styles).toBeVisible();
+  await styles.selectOption("Traces");
+  await expect(styles).toHaveValue("traces");
   // The picture has at least half of the box.
   const picture = page.locator('.pip-box[data-pip="pulse"] .pip-picture');
   expect((await box(picture)).height).toBeGreaterThan(60);

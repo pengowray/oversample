@@ -3260,6 +3260,9 @@ pub struct ViewModeState {
     pub pip_spectrum: bool,
     pub pip_map: bool,
     pub pip_formants: bool,
+    pub pip_drawing: bool,
+    /// Which of the drawings the Line drawing box has.
+    pub pip_drawing_style: crate::pip::LineStyle,
     /// The pulse box draws the Bat book's typical call on top of the pulse,
     /// not beside it.
     pub pip_call_on_pulse: bool,
@@ -4100,6 +4103,12 @@ impl AppState {
                 pip_spectrum: crate::settings::get_bool(crate::settings::keys::PIP_SPECTRUM, false),
                 pip_map: crate::settings::get_bool(crate::settings::keys::PIP_MAP, false),
                 pip_formants: crate::settings::get_bool(crate::settings::keys::PIP_FORMANTS, false),
+                pip_drawing: crate::settings::get_bool(crate::settings::keys::PIP_DRAWING, false),
+                pip_drawing_style: crate::settings::get_raw(
+                    crate::settings::keys::PIP_DRAWING_STYLE,
+                )
+                .map(|v| crate::pip::LineStyle::from_key(&v))
+                .unwrap_or_default(),
                 pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
                 pip_places: crate::pip::place::PipPlaces::load(),
                 pip_pulse_mark: None,

@@ -5,6 +5,7 @@
 use super::{plain, Entry, Governor, Role, Stage, Typed, Unit};
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
+use crate::pip::LineStyle;
 use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -329,6 +330,24 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(viewmode.pip_formants, false, true),
         )
         .stored(keys::PIP_FORMANTS),
+        Entry::new(
+            "view.pip.drawing",
+            "Picture in picture: Line drawing",
+            Stage::Picture,
+            plain!(viewmode.pip_drawing, false, true),
+        )
+        .stored(keys::PIP_DRAWING),
+        Entry::new(
+            "view.pip.drawing_style",
+            "Line drawing: Rings, Traces, Scope",
+            Stage::Picture,
+            plain!(
+                viewmode.pip_drawing_style,
+                LineStyle::Rings,
+                LineStyle::Traces
+            ),
+        )
+        .stored(keys::PIP_DRAWING_STYLE),
         Entry::new(
             "view.pip.call_on_pulse",
             "Pulse close-up: typical call on top of the pulse",

@@ -31,6 +31,16 @@ pub async fn yield_now() {
     sleep_ms(0).await;
 }
 
+/// Waits for the browser's next frame, to draw in it. In a hidden page there
+/// is none until it is shown again.
+pub async fn next_frame() {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let window = web_sys::window().expect("no window in current context");
+        let _ = window.request_animation_frame(&resolve);
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
 /// Waits until the browser has drawn a frame. Start-up work that the first
 /// screen does not need goes after this, so the screen shows sooner.
 pub async fn after_next_paint() {

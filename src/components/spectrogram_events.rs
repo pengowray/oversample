@@ -245,13 +245,15 @@ const TAP_SLOP_TOUCH: f64 = 8.0;
 /// The BirdNET / BattyBirdNET window whose label is under the pointer on the
 /// strip along the top of the spectrogram (`px_y` in canvas pixels, `t` in
 /// seconds). `reach` is how far down the hit area goes: the strip's height
-/// for a mouse, more for a finger. Only windows the strip draws count: those
-/// at or above the minimum confidence, for the method picked in the Call
-/// detection tab. A window's label covers its cell (`ClassifierRun::cells`),
+/// for a mouse, more for a finger. Only windows the strip draws count: all
+/// with scores, for the method picked in the Call detection tab. Those below
+/// the minimum confidence can cover most of the strip, so for them the hit
+/// area is the strip alone and leaves what is under it to other presses.
+/// A window's label covers its cell (`ClassifierRun::cells`),
 /// so overlapping windows each have their own part. Returns the window's
 /// start, which is how the selection names it.
 fn strip_window_at(state: AppState, px_y: f64, t: f64, reach: f64) -> Option<f64> {
-    use crate::classifier::summary::{window_kind, WindowKind};
+    use crate::classifier::summary::{low_match, window_kind, WindowKind};
     if !(0.0..reach).contains(&px_y) || !state.boxes_on_untracked() {
         return None;
     }
@@ -263,7 +265,10 @@ fn strip_window_at(state: AppState, px_y: f64, t: f64, reach: f64) -> Option<f64
         let run = m.get(&key)?;
         let cells = run.cells();
         let i = crate::classifier::strips::window_at(&cells, t)?;
-        (window_kind(run, i, min) != WindowKind::Below).then(|| run.windows[i].start_s)
+        let on_strip = px_y < spectrogram_renderer::SPECIES_STRIP_H;
+        let drawn = window_kind(run, i, min) != WindowKind::Below
+            || (on_strip && low_match(run, i, min).is_some());
+        drawn.then(|| run.windows[i].start_s)
     })
 }
 

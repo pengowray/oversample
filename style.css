@@ -1624,6 +1624,28 @@ details.da-row > summary:focus-visible {
     color: #eee;
 }
 
+/* On a match below the minimum confidence, before the number. The word says it,
+   as the grey of the row alone also marks sounds that are not a species. */
+.low-tag {
+    flex: none;
+    margin-left: 2px;
+    font-size: 10px;
+    font-style: italic;
+    color: #999;
+}
+.cd-name-line > .low-tag {
+    margin-left: 0;
+}
+.detection-col-num > .low-tag {
+    margin-left: 0;
+}
+.cd-more {
+    padding: 4px 6px;
+}
+.detection-row.selected .low-tag {
+    color: #ccc;
+}
+
 /* Species search in "Rows above the spectrogram" (classifier_section.rs,
    strip_search). The matches are listed in the panel under the field, not in
    a popup: the sidebar is about 200 px wide and scrolls, and a popup would be
@@ -13901,7 +13923,7 @@ body.hfr-nudge-on .hfr-switch {
     gap: 6px;
 }
 /* The name wraps beside the swatch, never under it. */
-.cd-name-line > span:not(.map-key):not(.unlikely-flag) {
+.cd-name-line > span:not(.map-key):not(.unlikely-flag):not(.low-tag) {
     min-width: 0;
 }
 .cd-name-line > .map-key {
@@ -14073,6 +14095,16 @@ body.hfr-nudge-on .hfr-switch {
 .detection-table.cd-list td.detection-col-kind {
     width: 100%;
 }
+/* "Windows" is wider than the counts under it. It reaches to the left over the
+   empty heading of the names, so the names get that width. */
+.cd-list th.detection-col-flag + th.detection-col-num {
+    max-width: 0;
+    direction: rtl;
+}
+/* So a count and "low" in the next column don't read as one. */
+.cd-list .detection-col-num + .detection-col-num {
+    padding-left: 10px;
+}
 /* No fold applies yet (no results): no divider either. */
 .cd-folds:empty {
     display: none;
@@ -14096,7 +14128,7 @@ body.hfr-nudge-on .hfr-switch {
 .cd-live-rows td.detection-col-kind {
     max-width: 0;
 }
-.cd-live-rows .cd-name-line > span:not(.map-key):not(.unlikely-flag) {
+.cd-live-rows .cd-name-line > span:not(.map-key):not(.unlikely-flag):not(.low-tag) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -14846,9 +14878,35 @@ body.hfr-nudge-on .hfr-switch {
     color: #999;
 }
 /* So the time fits beside Freeze. */
+.pip-name-short,
+.pip-style-list {
+    display: none;
+}
 @container (max-width: 235px) {
     .pip-name-more {
         display: none;
+    }
+    .pip-name-short {
+        display: inline;
+    }
+}
+/* Line drawing: three buttons, or a list where they don't fit beside Close. */
+.pip-styles {
+    flex: none;
+    display: flex;
+    gap: 6px;
+}
+@container (max-width: 320px) {
+    .pip-styles {
+        display: none;
+    }
+    .pip-toggle.pip-style-list {
+        display: block;
+    }
+    /* With space for the list's arrow, as the app's other lists. */
+    .pip-toggle.pip-style-list,
+    .pip-box.compact .pip-toggle.pip-style-list {
+        padding: 0 18px 0 5px;
     }
 }
 /* Clear of the corner's grip. */
@@ -14875,7 +14933,7 @@ body.hfr-nudge-on .hfr-switch {
     cursor: pointer;
 }
 .pip-toggle:hover {
-    background: #252525;
+    background-color: #252525;
     color: #fff;
 }
 .pip-toggle.on {
@@ -15103,13 +15161,25 @@ body.hfr-nudge-on .hfr-switch {
     overflow: hidden;
 }
 /* The map's own text (its download, for one) takes the whole box. */
-.pip-box.compact .pip-body:has(.pip-map > .pip-empty) .pip-text {
+.pip-box.compact .pip-body:has(.pip-map > .pip-empty, .pip-drawing > .pip-empty) .pip-text {
     display: none;
 }
 .pip-box.compact .pip-empty {
     padding: 0 4px;
     gap: 4px;
     line-height: 13px;
+}
+/* The box needs it: the fill of the app's primary button. */
+.pip-empty .psd-btn {
+    padding: 4px 10px;
+    font: inherit;
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+.pip-empty .psd-btn:hover {
+    background: #354a85;
+    border-color: #4a5fa0;
 }
 .pip-box.compact .pip-empty .psd-btn {
     flex: none;
@@ -15170,6 +15240,26 @@ svg.pip-pulse-mark-3d {
     position: absolute;
     inset: 0;
 }
+.pip-drawing-host {
+    position: absolute;
+    inset: 0;
+}
+/* The text is in place of the drawing. */
+.pip-drawing:has(> .pip-empty) .pip-drawing-host {
+    visibility: hidden;
+}
+/* A long error is cut off at the title bar and does not cover Close. */
+.pip-drawing {
+    overflow: hidden;
+}
+/* Room for two lines where some texts need them, so the drawing's height does
+   not change with the text. */
+@container (max-width: 290px) {
+    .pip-box[data-pip="drawing"]:not(.compact) .pip-text {
+        min-height: 32px;
+    }
+}
+.pip-drawing .pip-empty,
 .pip-map .pip-empty {
     flex-direction: column;
     gap: 8px;

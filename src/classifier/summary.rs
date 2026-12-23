@@ -3,7 +3,7 @@
 //! annotations made from them.
 
 use oversample_core::erased_sort::SortErased;
-use super::{ClassifierRun, Method, MethodFacts, SpeciesLabel};
+use super::{ClassifierRun, Method, MethodFacts, Score, SpeciesLabel};
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, Region};
 use oversample_core::annotation_tags::{self, Tag, AUTO, UNLIKELY_HERE};
 
@@ -32,6 +32,24 @@ pub fn window_kind(run: &ClassifierRun, i: usize, min_confidence: f32) -> Window
     } else {
         WindowKind::NotSpecies
     }
+}
+
+/// Window `i`'s best match when it is below the minimum confidence: the lists
+/// and the strip show it grey, marked "low". `None` at the minimum or above,
+/// and for a window without scores (digital silence).
+pub fn low_match(run: &ClassifierRun, i: usize, min_confidence: f32) -> Option<Score> {
+    let top = *run.windows.get(i)?.top.first()?;
+    (top.confidence < min_confidence).then_some(top)
+}
+
+/// A confidence with 2 decimals. One just under the minimum is not rounded up
+/// to the minimum's number, as it is marked as below it.
+pub fn confidence_text(confidence: f32, min_confidence: f32) -> String {
+    let text = format!("{confidence:.2}");
+    if confidence < min_confidence && text == format!("{min_confidence:.2}") {
+        return format!("{:.2}", (f64::from(confidence) * 100.0).floor() / 100.0);
+    }
+    text
 }
 
 /// The species that are some window's top class, best confidence first: the
@@ -86,11 +104,19 @@ pub struct Summary {
     /// Windows whose top class is not a species, at or above the minimum.
     pub not_species_windows: usize,
     pub not_species_secs: f64,
-    pub below_windows: usize,
-    pub below_secs: f64,
-    /// The highest confidence of any species in any window, with its class:
-    /// for the line shown when nothing reaches the minimum.
-    pub highest: Option<(u16, f32)>,
+    /// Species that are only ever a window's top class below the minimum
+    /// ([`low_match`]), best confidence first: those are the likeliest misses.
+    /// Their counts are of those windows.
+    pub low: Vec<SpeciesRow>,
+    /// Windows with a [`low_match`], also of species in `species` and of
+    /// sounds that are not a species.
+    pub low_windows: usize,
+    /// Those whose low match is not a species.
+    pub low_other_windows: usize,
+    pub low_other_secs: f64,
+    /// Windows without scores: digital silence.
+    pub unscored_windows: usize,
+    pub unscored_secs: f64,
     /// Some windows overlap (`ClassifierRun::overlapping`): show times, not
     /// counts of windows.
     pub overlapping: bool,
@@ -102,23 +128,25 @@ pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
         ..Summary::default()
     };
     let cells = run.cells();
-    let mut rows: Vec<SpeciesRow> = Vec::new();
+    let mut low: Vec<SpeciesRow> = Vec::new();
     for (i, w) in run.windows.iter().enumerate() {
         let secs = cells.get(i).map_or(0.0, |(s, e)| e - s);
-        if let Some(best) = w
-            .top
-            .iter()
-            .find(|s| run.label(s).is_some_and(|l| l.is_species))
-        {
-            if out.highest.is_none_or(|(_, c)| best.confidence > c) {
-                out.highest = Some((best.class, best.confidence));
-            }
-        }
         match window_kind(run, i, min_confidence) {
-            WindowKind::Below => {
-                out.below_windows += 1;
-                out.below_secs += secs;
-            }
+            WindowKind::Below => match low_match(run, i, min_confidence) {
+                Some(top) => {
+                    out.low_windows += 1;
+                    if run.label(&top).is_some_and(|l| l.is_species) {
+                        add_window(&mut low, top, i, secs);
+                    } else {
+                        out.low_other_windows += 1;
+                        out.low_other_secs += secs;
+                    }
+                }
+                None => {
+                    out.unscored_windows += 1;
+                    out.unscored_secs += secs;
+                }
+            },
             WindowKind::NotSpecies => {
                 out.not_species_windows += 1;
                 out.not_species_secs += secs;
@@ -126,38 +154,47 @@ pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
             WindowKind::Species => {
                 out.species_windows += 1;
                 out.species_secs += secs;
-                let top = w.top[0];
-                match rows.iter_mut().find(|r| r.class == top.class) {
-                    Some(r) => {
-                        r.windows += 1;
-                        r.secs += secs;
-                        if top.confidence > r.best {
-                            r.best = top.confidence;
-                            r.best_window = i;
-                        }
-                    }
-                    None => rows.push(SpeciesRow {
-                        class: top.class,
-                        windows: 1,
-                        secs,
-                        best: top.confidence,
-                        best_window: i,
-                    }),
-                }
+                add_window(&mut out.species, w.top[0], i, secs);
             }
         }
     }
+    low.retain(|l| !out.species.iter().any(|s| s.class == l.class));
+    out.low = low;
     // Most windows first, or with overlapping windows most time first.
-    rows.sort_erased_by(|a, b| {
-        let more = if out.overlapping {
+    let by_time = out.overlapping;
+    let more = |a: &SpeciesRow, b: &SpeciesRow| {
+        if by_time {
             b.secs.total_cmp(&a.secs)
         } else {
             b.windows.cmp(&a.windows)
-        };
-        more.then(b.best.total_cmp(&a.best))
-    });
-    out.species = rows;
+        }
+    };
+    out.species
+        .sort_erased_by(|a, b| more(a, b).then(b.best.total_cmp(&a.best)));
+    out.low
+        .sort_erased_by(|a, b| b.best.total_cmp(&a.best).then(more(a, b)));
     out
+}
+
+/// Add window `i`, whose top class is `top`, to its species' row.
+fn add_window(rows: &mut Vec<SpeciesRow>, top: Score, i: usize, secs: f64) {
+    match rows.iter_mut().find(|r| r.class == top.class) {
+        Some(r) => {
+            r.windows += 1;
+            r.secs += secs;
+            if top.confidence > r.best {
+                r.best = top.confidence;
+                r.best_window = i;
+            }
+        }
+        None => rows.push(SpeciesRow {
+            class: top.class,
+            windows: 1,
+            secs,
+            best: top.confidence,
+            best_window: i,
+        }),
+    }
 }
 
 /// A stretch of windows with the same top species, over their cells
@@ -418,12 +455,42 @@ mod tests {
         let s = summarise(&r, 0.5);
         assert_eq!(s.species_windows, 3);
         assert_eq!(s.not_species_windows, 1);
-        assert_eq!(s.below_windows, 1);
         assert_eq!(s.species.len(), 2);
         assert_eq!(s.species[0].class, 0);
         assert_eq!(s.species[0].windows, 2);
         assert_eq!(s.species[0].best_window, 0);
-        assert_eq!(s.highest, Some((0, 0.9)));
+        // Species 1 has a window at 0.7, so its window at 0.4 gives no row.
+        assert!(s.low.is_empty());
+    }
+
+    #[test]
+    fn species_under_the_minimum_are_listed_apart() {
+        let r = run(&[(0, 0.9), (1, 0.2), (1, 0.4), (2, 0.3), (0, 0.1)]);
+        let s = summarise(&r, 0.5);
+        assert_eq!((s.species.len(), s.species_windows), (1, 1));
+        assert_eq!(s.low.len(), 1);
+        assert_eq!((s.low[0].class, s.low[0].windows), (1, 2));
+        assert_eq!((s.low[0].best, s.low[0].best_window), (0.4, 2));
+        // All 4 windows under the minimum, also the one of the species above it.
+        assert_eq!((s.low_windows, s.unscored_windows), (4, 0));
+        // Class 2 is not a species, so no row names it.
+        assert_eq!(s.low_other_windows, 1);
+        assert_eq!(low_match(&r, 0, 0.5), None);
+        assert_eq!(low_match(&r, 1, 0.5).map(|t| t.class), Some(1));
+        // The annotations and colours leave them out.
+        assert_eq!(spans(&r, 0.5, true).len(), 1);
+        // The best one first, also with fewer windows.
+        let r = run(&[(1, 0.1), (1, 0.2), (0, 0.3)]);
+        let low = summarise(&r, 0.5).low;
+        assert_eq!(low.iter().map(|l| l.class).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn a_confidence_under_the_minimum_does_not_read_as_the_minimum() {
+        assert_eq!(confidence_text(0.2496, 0.25), "0.24");
+        assert_eq!(confidence_text(0.25, 0.25), "0.25");
+        assert_eq!(confidence_text(0.2496, 0.2), "0.25");
+        assert_eq!(confidence_text(0.126, 0.25), "0.13");
     }
 
     #[test]
@@ -482,10 +549,9 @@ mod tests {
         );
         let s = summarise(&r, 0.5);
         assert!(s.overlapping);
-        assert_eq!((s.species_windows, s.below_windows), (4, 1));
+        assert_eq!(s.species_windows, 4);
         // Cells 0-2 and 2-3 for species 0, 3-4 and 4-5 for species 1.
         assert_eq!(s.species_secs, 5.0);
-        assert_eq!(s.below_secs, 1.0);
         assert_eq!(s.not_species_secs, 2.0);
         assert_eq!(s.species[0].class, 0);
         assert_eq!(s.species[0].secs, 3.0);
@@ -600,14 +666,16 @@ mod tests {
     /// as below the minimum and splits a span, and its annotations get their
     /// own tag, so they never replace BirdNET V2.4's.
     #[test]
-    fn unscored_windows_count_as_below() {
+    fn unscored_windows_are_not_low() {
         let mut r = run(&[(0, 0.9), (0, 0.8), (0, 0.9)]);
         r.method = Method::BirdNetV3;
         r.region = None;
         r.windows[1].top.clear();
         assert_eq!(window_kind(&r, 1, 0.0), WindowKind::Below);
         let s = summarise(&r, 0.25);
-        assert_eq!((s.species_windows, s.below_windows), (2, 1));
+        assert_eq!((s.species_windows, s.unscored_windows), (2, 1));
+        assert!(s.low.is_empty() && low_match(&r, 1, 0.25).is_none());
+        assert_eq!(s.low_windows, 0);
         assert_eq!(spans(&r, 0.25, true).len(), 2);
         assert_eq!(auto_tag_value(&r), "birdnet-v3");
         r.method = Method::BirdNet;

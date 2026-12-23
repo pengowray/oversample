@@ -17,7 +17,7 @@
 use birdnet_worker::session::{Attached, Session};
 use oversample_ipc::classifier::{
     FromWorker, Method, ModelPart, Score, ToWorker, EMBEDDING_LEN, PERCH_CLASSES,
-    PERCH_EMBEDDING_LEN, V3_CLASSES, V3_EMBEDDING_LEN, WindowFilter,
+    PERCH_EMBEDDING_LEN, V3_CLASSES, V3_EMBEDDING_LEN, V3_STEPS, WindowFilter,
 };
 use std::path::{Path, PathBuf};
 
@@ -1022,6 +1022,70 @@ fn birdnet_v3_filtered_passes_add_up_to_the_whole_pass() {
             let e = &whole.embeddings[i * V3_EMBEDDING_LEN..(i + 1) * V3_EMBEDDING_LEN];
             assert_eq!(e, b.3);
         }
+    }
+}
+
+/// The readings of the 9 steps of a window are of the tensor the embedding is
+/// averaged from: averaged over time the same way, they are the embedding.
+#[test]
+fn birdnet_v3_steps_average_to_the_embedding() {
+    let Some(model) = v3_model() else {
+        eprintln!("BIRDNET_V3_MODEL not set; skipped");
+        return;
+    };
+    let model = birdnet_worker::v3::Model::load(&std::fs::read(model).unwrap()).unwrap();
+    let (samples, rate) = load(
+        &sounds_dir()
+            .join("bat-demo-sounds/sounds/XC540767 - Gentoo Penguin - Pygoscelis papua.mp3"),
+        3.0,
+    );
+    let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
+    let (out, steps) = model.run_steps(&window).unwrap();
+    assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
+    let (power, mut worst) = (6.635_971_5f32, 0f32);
+    for (v, &want) in out.embedding.iter().enumerate() {
+        let sum: f32 = (0..V3_STEPS)
+            .map(|s| steps[s * V3_EMBEDDING_LEN + v].powf(power))
+            .sum();
+        worst = worst.max(((sum / V3_STEPS as f32).powf(1.0 / power) - want).abs());
+    }
+    eprintln!("largest difference from the embedding: {worst:.5}");
+    assert!(worst < 1e-3);
+}
+
+/// With `V3_MOMENTS_DIR` set, writes windows of three recordings and what the
+/// app reads in them, for `research/latent-decode/bundle.py check`, which
+/// compares them with onnxruntime and the scripts the regions come from.
+#[test]
+fn birdnet_v3_moments_for_the_python_check() {
+    let (Some(model), Some(dir)) = (v3_model(), std::env::var_os("V3_MOMENTS_DIR")) else {
+        eprintln!("BIRDNET_V3_MODEL or V3_MOMENTS_DIR not set; skipped");
+        return;
+    };
+    let model = birdnet_worker::v3::Model::load(&std::fs::read(model).unwrap()).unwrap();
+    let table = oversample_ipc::moments::Table::parse(include_bytes!(
+        "../../research/latent-decode/v3-moments.bin"
+    ))
+    .unwrap();
+    let (mut windows, mut places, mut details) = (Vec::new(), Vec::new(), Vec::new());
+    for name in [
+        "bat-demo-sounds/sounds/XC540767 - Gentoo Penguin - Pygoscelis papua.mp3",
+        "no-bat-sounds/sounds/XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav",
+        "no-bat-sounds/sounds/XC1083971 - American Bullfrog - Aquarana catesbeiana.wav",
+    ] {
+        let (samples, rate) = load(&sounds_dir().join(name), 6.0);
+        let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
+        let (_, steps) = model.run_steps(&window).unwrap();
+        for (k, reading) in steps.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
+            let place = table.place(k, reading).unwrap();
+            places.extend(place);
+            details.extend(table.details(&place));
+        }
+        windows.extend(window);
+    }
+    for (name, v) in [("windows", windows), ("places", places), ("details", details)] {
+        let bytes: Vec<u8> = v.iter().flat_map(|x: &f32| x.to_le_bytes()).collect();
+        std::fs::write(Path::new(&dir).join(format!("{name}.f32")), bytes).unwrap();
     }
 }
 

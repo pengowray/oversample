@@ -36,14 +36,56 @@ pub enum PipBox {
     Map,
     /// First against second formant of a voice.
     Formants,
+    /// Lines that move with the kind of sound BirdNET+ V3.0 hears.
+    Drawing,
+}
+
+/// The drawings of the Line drawing box (`js/line-drawing.js`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineStyle {
+    /// A ring for each 1/3 s, the newest in the middle.
+    #[default]
+    Rings,
+    /// Spectra one behind the other, the newest in front.
+    Traces,
+    /// The waveform against itself, as on an oscilloscope in XY mode.
+    Scope,
+}
+
+impl LineStyle {
+    pub const ALL: [LineStyle; 3] = [Self::Rings, Self::Traces, Self::Scope];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rings => "Rings",
+            Self::Traces => "Traces",
+            Self::Scope => "Scope",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Rings => "rings",
+            Self::Traces => "traces",
+            Self::Scope => "scope",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|l| l.key() == s)
+            .unwrap_or_default()
+    }
 }
 
 impl PipBox {
-    pub const ALL: [PipBox; 4] = [
+    pub const ALL: [PipBox; 5] = [
         PipBox::Pulse,
         PipBox::Spectrum,
         PipBox::Formants,
         PipBox::Map,
+        PipBox::Drawing,
     ];
 
     /// The box's place in `PipPlaces`.
@@ -58,6 +100,7 @@ impl PipBox {
             PipBox::Spectrum => "spectrum",
             PipBox::Map => "map",
             PipBox::Formants => "formants",
+            PipBox::Drawing => "drawing",
         }
     }
 
@@ -68,6 +111,7 @@ impl PipBox {
             PipBox::Spectrum => state.viewmode.pip_spectrum().get(),
             PipBox::Map => state.viewmode.pip_map().get(),
             PipBox::Formants => state.viewmode.pip_formants().get(),
+            PipBox::Drawing => state.viewmode.pip_drawing().get(),
         }
     }
 
@@ -88,6 +132,10 @@ impl PipBox {
             PipBox::Formants => {
                 state.viewmode.pip_formants().set(on);
                 settings::set_bool(keys::PIP_FORMANTS, on);
+            }
+            PipBox::Drawing => {
+                state.viewmode.pip_drawing().set(on);
+                settings::set_bool(keys::PIP_DRAWING, on);
             }
         }
     }

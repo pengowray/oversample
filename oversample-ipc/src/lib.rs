@@ -18,6 +18,7 @@ pub mod annota;
 pub mod classifier;
 pub mod file_edit;
 pub mod mic;
+pub mod moments;
 pub mod plugins;
 pub mod xc;
 

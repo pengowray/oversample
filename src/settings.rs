@@ -54,6 +54,9 @@ pub mod keys {
     pub const PIP_SPECTRUM: &str = "oversample_pip_spectrum";
     pub const PIP_MAP: &str = "oversample_pip_map";
     pub const PIP_FORMANTS: &str = "oversample_pip_formants";
+    pub const PIP_DRAWING: &str = "oversample_pip_drawing";
+    /// Which line drawing (`crate::pip::LineStyle::key`). Unset means rings.
+    pub const PIP_DRAWING_STYLE: &str = "oversample_pip_drawing_style";
     /// "true" to draw the typical call on top of the pulse in the pulse box.
     pub const PIP_CALL_ON_PULSE: &str = "oversample_pip_call_on_pulse";
     /// JSON map of a box's name to its place and size (`crate::pip::place`).

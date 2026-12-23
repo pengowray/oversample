@@ -58,6 +58,8 @@ pub const PERCH_CLASSES: usize = 14_795;
 pub const V3_WINDOW_SAMPLES: usize = 96_000;
 /// Length of BirdNET+ V3.0's embedding.
 pub const V3_EMBEDDING_LEN: usize = 1280;
+/// Time steps in BirdNET+ V3.0's window: a reading every 1/3 s.
+pub const V3_STEPS: usize = 9;
 /// Classes BirdNET+ V3.0 (the pruned file) scores.
 pub const V3_CLASSES: usize = 11_725;
 /// Classes kept per window, highest confidence first.
@@ -780,6 +782,10 @@ pub enum ToWorker {
         #[serde(default)]
         at: Option<u32>,
     },
+    /// BirdNET+ V3.0's reading of each 1/3 s of one window, cut out of a
+    /// recording as for `Live`: the model must be in the audio slot. Answered
+    /// by `Steps`. It leaves any run alone.
+    Steps { req: u32, source_rate: u32, at: u32 },
 }
 
 /// Worker to app.
@@ -852,6 +858,11 @@ pub enum FromWorker {
         #[serde(default)]
         top: Vec<Score>,
     },
+    /// The answer to `ToWorker::Steps`. [`attach::EMBEDDING`] holds
+    /// [`V3_STEPS`] readings of [`V3_EMBEDDING_LEN`] values, in time order,
+    /// all zeros for a window of digital silence. `crate::moments` says what
+    /// they mean.
+    Steps { req: u32 },
     /// Something failed. `run` is `None` for model loading.
     Error {
         run: Option<u32>,

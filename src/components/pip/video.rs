@@ -5,12 +5,14 @@
 //! the same steps as on screen (`Focus::playing`). Their clock is the video's:
 //! ms since its first frame.
 
+use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
 use super::pulse::{self, Found, Look, Scales, Search, Shot};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
+use crate::classifier::moments::InUse;
 use crate::format_time::format_time_display;
-use crate::live_embedding::{self, VideoReadings};
+use crate::live_embedding::{self, Grade, VideoReadings};
 use crate::pip::focus::{Bands, Focus};
 use crate::pip::place::{PipPlaces, Rect, EDGE, MIN_H, MIN_W};
 use crate::pip::{Marked, PipBox};
@@ -139,8 +141,8 @@ pub(crate) struct VideoBoxes {
 impl VideoBoxes {
     /// The boxes that are on now, for a video of `size` px whose picture has
     /// the frequencies `axis`, Hz. Gives also a note when a box is left out.
-    /// Waits for BirdNET when the latent space box needs it; `None` when the
-    /// export was cancelled meanwhile.
+    /// Waits for BirdNET when a box needs it; `None` when the export was
+    /// cancelled meanwhile.
     pub(crate) async fn new(
         state: AppState,
         file: LoadedFile,
@@ -149,19 +151,28 @@ impl VideoBoxes {
     ) -> Option<(Self, Option<String>)> {
         let mut kinds: Vec<PipBox> =
             untrack(|| PipBox::ALL.into_iter().filter(|b| b.shown(state)).collect());
-        let mut note = None;
-        if kinds.contains(&PipBox::Map) {
-            if let Err(why) = live_embedding::ready_for_video(state).await {
-                kinds.retain(|&b| b != PipBox::Map);
-                note = Some(format!(
+        let mut left_out = Vec::new();
+        // So that closing the box on screen does not stop the drawing's model
+        // before the video's own box is made.
+        let _in_use = kinds.contains(&PipBox::Drawing).then(InUse::new);
+        for kind in kinds.clone() {
+            let ready = match kind {
+                PipBox::Map => live_embedding::ready_for_video(state).await,
+                PipBox::Drawing => ForVideo::ready(state).await,
+                PipBox::Pulse | PipBox::Spectrum | PipBox::Formants => Ok(()),
+            };
+            if let Err(why) = ready {
+                kinds.retain(|&b| b != kind);
+                left_out.push(format!(
                     "The {} box is not in the video: {why}.",
-                    name(PipBox::Map)
+                    name(kind)
                 ));
             }
             if state.export.cancel().get_untracked() {
                 return None;
             }
         }
+        let note = (!left_out.is_empty()).then(|| left_out.join(" "));
         let (rects, scale) = state
             .viewmode
             .pip_places()
@@ -196,6 +207,14 @@ impl VideoBoxes {
         for b in &mut self.boxes {
             b.step(self.state, &focus, self.bands, now).await;
         }
+    }
+
+    /// What to tell the user about the boxes once the video is made.
+    pub(crate) fn note(&self) -> Option<String> {
+        self.boxes.iter().find_map(|b| match &b.body {
+            Body::Drawing(d) => d.note(),
+            _ => None,
+        })
     }
 
     /// Draws the outline of the pulse in the pulse box on a spectrogram of
@@ -288,7 +307,7 @@ struct FormantsBody {
 
 struct MapBody {
     readings: VideoReadings,
-    facts: String,
+    facts: live_embedding::Facts,
     host: MapHost,
 }
 
@@ -297,6 +316,7 @@ enum Body {
     Spectrum(Box<SpectrumBody>),
     Formants(Box<FormantsBody>),
     Map(Box<MapBody>),
+    Drawing(Box<ForVideo>),
 }
 
 /// A canvas with room for a box and its shadow. Its context is set to the
@@ -388,9 +408,10 @@ impl VideoBox {
             })),
             PipBox::Map => Body::Map(Box::new(MapBody {
                 readings: VideoReadings::new(state, file),
-                facts: String::new(),
+                facts: Default::default(),
                 host: MapHost::new()?,
             })),
+            PipBox::Drawing => Body::Drawing(Box::new(ForVideo::new(state, hidden_element("")?))),
         };
         Some(Self {
             kind,
@@ -466,8 +487,13 @@ impl VideoBox {
                     made.json
                 })
             }
+            Body::Drawing(d) => {
+                d.step(state, focus, now).await;
+                None
+            }
         };
-        if new.is_none() && self.drawn && !matches!(self.body, Body::Pulse(_)) {
+        let always = matches!(self.body, Body::Pulse(_) | Body::Drawing(_));
+        if new.is_none() && self.drawn && !always {
             return;
         }
         self.redraw(state, new).await;
@@ -533,6 +559,10 @@ impl VideoBox {
             Body::Spectrum(s) => s.chart.picture(new?, (w, h), scale).await,
             Body::Formants(f) => f.chart.picture(new?, (w, h), scale).await,
             Body::Map(m) => m.host.picture(state, new, (w, h), scale).await,
+            Body::Drawing(d) => {
+                set_size(d.element(), (w, h));
+                d.picture(scale)
+            }
         }
     }
 
@@ -545,7 +575,7 @@ impl VideoBox {
                 .vowel
                 .as_ref()
                 .map_or(String::new(), |(_, at)| format_time_display(*at, 2)),
-            Body::Spectrum(_) | Body::Map(_) => String::new(),
+            Body::Spectrum(_) | Body::Map(_) | Body::Drawing(_) => String::new(),
         }
     }
 
@@ -554,7 +584,17 @@ impl VideoBox {
         match &self.body {
             Body::Pulse(p) => words(p.facts.as_deref()),
             Body::Spectrum(s) => words(s.facts.as_deref()),
-            Body::Map(m) => words(Some(&m.facts)),
+            Body::Map(m) => {
+                let mut items = words(Some(&m.facts.text));
+                if m.facts.grade == Grade::Low {
+                    items.extend(words(Some("low")));
+                }
+                if m.facts.grade != Grade::Sure {
+                    items.iter_mut().for_each(|i| i.colour = MUTED);
+                }
+                items
+            }
+            Body::Drawing(d) => words(d.facts()),
             Body::Formants(f) => {
                 let Some((v, _)) = &f.vowel else {
                     return Vec::new();

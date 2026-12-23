@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import fs from "fs";
 import { openIn } from "./streamed_util";
 
 /**
@@ -135,9 +136,49 @@ export type WorkerOptions = {
    * each 3 s clip, one clip every 1.5 s, as BirdBox's Just-Bird sends them. */
   boxes?: boolean;
   /** The class BirdNET+ V3.0 gives every second window with a tone (3 to
-   * 6 s, 9 to 12 s and so on) in place of the tone's, at 0.9. */
+   * 6 s, 9 to 12 s and so on) in place of the tone's, at `extraConfidence`
+   * (0.9). */
   extra?: number;
+  extraConfidence?: number;
+  /** The reading of each 1/3 s (`Steps`) with the left tone, with the right
+   * tone and with neither: see `readingOf`. */
+  steps?: { left: number[]; right: number[]; neither: number[] };
 };
+
+/** A reading of BirdNET+ V3.0 that `oversample-ipc/src/moments.rs` puts at
+ * the centre of region `region`, for `WorkerOptions.steps`. */
+export function readingOf(region: number): number[] {
+  const file = fs.readFileSync("research/latent-decode/v3-moments.bin");
+  const [LEN, STEPS, AXES, REGIONS, MARKS] = [1280, 9, 12, 10, 26];
+  let at = 0;
+  const block = (n: number) => {
+    const scale = file.readFloatLE(at);
+    const out = Array.from({ length: n }, (_, i) => file.readInt16LE(at + 4 + 2 * i) * scale);
+    at += 4 + 2 * n;
+    return out;
+  };
+  const [offset, axes, centres] = [block(STEPS * LEN), block(AXES * LEN), block(REGIONS * AXES)];
+  // Middles, traits and movement, which the reading does not need.
+  for (const n of [REGIONS * AXES, REGIONS * 2 * AXES, 2 * AXES]) block(n);
+  const marks = block(MARKS * LEN);
+  const out = Array.from({ length: LEN }, (_, i) => {
+    let x = offset[4 * LEN + i];
+    for (let a = 0; a < AXES; a++) x += centres[region * AXES + a] * axes[a * LEN + i];
+    return Math.max(0, x) ** 2;
+  });
+  // The app scales a reading to a sum of 1. What is missing from that goes into
+  // the value that counts least in the axes and the marks: scaling the others up
+  // would move the reading away from the centre.
+  const counts = new Array<number>(LEN).fill(0);
+  for (const rows of [axes, marks]) {
+    const own = new Array<number>(LEN).fill(0);
+    rows.forEach((v, k) => (own[k % LEN] = Math.max(own[k % LEN], Math.abs(v))));
+    const all = Math.max(...own);
+    own.forEach((v, i) => (counts[i] += v / all));
+  }
+  out[counts.indexOf(Math.min(...counts))] += 1 - out.reduce((a, b) => a + b, 0);
+  return out;
+}
 
 /**
  * Stands in for `birdnet-worker_loader.js`. With `analyse` false it never
@@ -154,6 +195,7 @@ export function fakeWorker(options: WorkerOptions) {
     source_rate?: number;
     offsets?: number[];
     method?: string;
+    at?: number;
     boxes_only?: boolean;
   };
   const scope = globalThis as unknown as {
@@ -239,7 +281,9 @@ export function fakeWorker(options: WorkerOptions) {
       let at = 0;
       for (; endToEnd && at + len <= all.length; at += len) {
         let found = top(all.subarray(at, at + len), rate);
-        if (v3 && options.extra !== undefined && found.length && index % 2 === 1) found = [{ class: options.extra, confidence: 0.9 }];
+        if (v3 && options.extra !== undefined && found.length && index % 2 === 1) {
+          found = [{ class: options.extra, confidence: options.extraConfidence ?? 0.9 }];
+        }
         post(
           { type: "Window", run: msg.run, index, start_s: index * 3, end_s: index * 3 + 3, top: found },
           new Float32Array(1280).fill(0.1),
@@ -264,6 +308,18 @@ export function fakeWorker(options: WorkerOptions) {
       const payload = new Float32Array(len + options.classes).fill(0.1, 0, len);
       for (const s of scores) payload[len + s.class] = s.confidence;
       post({ type: "Live", req: msg.req, ms: 1, top: scores }, payload);
+    } else if (msg.cmd === "Steps") {
+      log("steps");
+      const payload = new Float32Array(9 * 1280);
+      const rate = msg.source_rate!;
+      // `at` counts the model's own 32 kHz samples.
+      const first = Math.round((msg.at! / 32_000) * rate);
+      for (let k = 0; k < 9; k++) {
+        const third = samples!.subarray(first + Math.round((k * rate) / 3), first + Math.round(((k + 1) * rate) / 3));
+        const [left, right] = options.tones.map((hz) => level(third, rate, hz) > 0.002);
+        payload.set(options.steps![left ? "left" : right ? "right" : "neither"], k * 1280);
+      }
+      post({ type: "Steps", req: msg.req }, payload);
     }
   };
   post({ type: "Ready" });

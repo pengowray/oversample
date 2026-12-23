@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
 import fs from "fs";
-import { LEFT, RIGHT, storeModels, wav as toneWav } from "./fake_classifier";
+import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
  * "Waveform below" and the picture-in-picture boxes in an MP4 export
@@ -205,9 +205,11 @@ async function boxInVideo(page: Page, key: string): Promise<Rect> {
       const b = document.querySelector(`.pip-box[data-pip="${key}"]`)!.getBoundingClientRect();
       const w = Math.round((b.width * W) / (layer.width + 57));
       const h = Math.round((b.height * H) / (layer.height + 24));
-      const right = b.left - layer.left > layer.width / 2;
-      const low = b.top - layer.top > layer.height / 2;
-      return { x: right ? W - 8 - w : 58, y: low ? H - 22 - 8 - h : 8, w, h };
+      // How far along the room it has, 8 px from each edge, the box is.
+      const along = (at: number, size: number, room: number) => (at - 8) / (room - 16 - size);
+      const x = 58 + along(b.left - layer.left, b.width, layer.width) * (W - 50 - 16 - w);
+      const y = 8 + along(b.top - layer.top, b.height, layer.height) * (H - 22 - 16 - h);
+      return { x: Math.round(x), y: Math.round(y), w, h };
     },
     { key, W, H },
   );
@@ -417,6 +419,43 @@ test("the latent space box needs the model on the device, and is left out with a
   expect(first.lit(text, 120)).toBeGreaterThan(80);
   // The other species: the marker has moved and the text has its name.
   expect(first.diff(second, under(r))).toBeGreaterThan(4 * first.diff(still, under(r)));
+  expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});
+
+test("the line drawing box is in the video when BirdNET+ V3.0 is on the device", async ({ page }) => {
+  test.setTimeout(400_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const tones = twoTones();
+  // The first tone sounds like insects, the second like people talking.
+  const steps = { left: readingOf(0), right: readingOf(8), neither: readingOf(9) };
+  const worker = { analyse: false, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, steps };
+  await storeModels(page, worker, []);
+  await load(page, "tones.wav", tones);
+  await toggleBoxes(page, "drawing");
+  await openMp4Options(page);
+  const without = new Picture(await exportMp4(page), 2);
+  await expect(page.locator(".export-panel")).toContainText(
+    "The Line drawing box is not in the video: BirdNET+ V3.0 is not downloaded.",
+  );
+
+  await storeModels(page, worker, [{ name: V3_FILE, bytes: V3_BYTES }]);
+  await page.goto("/");
+  await load(page, "tones.wav", tones);
+  await openMp4Options(page);
+  const r = await boxInVideo(page, "drawing");
+  const mp4 = await exportMp4(page);
+  await expect(page.locator(".export-panel")).not.toContainText("Line drawing");
+  const [first, still, second] = [2, 2.4, 6].map((t) => new Picture(mp4, t));
+  first.save("video-drawing-0");
+  second.save("video-drawing-1");
+  expect(first.diff(without, r)).toBeGreaterThan(5);
+  expect(first.lit(under(r), 60)).toBeGreaterThan(500);
+  // The kind of sound changes the shape, its colour and the text.
+  const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
+  expect(first.lit(text, 120)).toBeGreaterThan(80);
+  expect(first.diff(second, under(r))).toBeGreaterThan(1.5 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
   expect(errors).toEqual([]);
 });

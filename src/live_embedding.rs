@@ -2239,15 +2239,44 @@ fn model_json(model: &LiveModel) -> serde_json::Value {
     })
 }
 
-/// The map box's text: the reading's best class and its score, or that no
-/// species is at the minimum confidence `min`.
-pub fn facts_text(best: Option<(&str, f32)>, ultrasonic: bool, min: f32) -> String {
-    match best {
-        Some((name, score)) if score >= min => format!("Best match: {name}, {score:.2}"),
-        _ if ultrasonic => "No bird sounds. BirdNET uses sound up to 15\u{a0}kHz only.".to_string(),
-        _ => format!("No species at {min:.2} or above"),
-    }
+/// The map box's text.
+#[derive(Clone, Default)]
+pub struct Facts {
+    pub text: String,
+    pub grade: Grade,
 }
+
+/// How the map box's text is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grade {
+    /// A match at the minimum confidence or above.
+    Sure,
+    /// A match below it: grey, with "low" after it.
+    Low,
+    /// No match: grey.
+    #[default]
+    None,
+}
+
+/// The text for a reading's best class and its score, with the minimum
+/// confidence `min`.
+pub fn facts(best: Option<(&str, f32)>, ultrasonic: bool, min: f32) -> Facts {
+    let (text, grade) = match best {
+        Some((_, score)) if ultrasonic && score < min => (NO_BIRDS.to_string(), Grade::None),
+        Some((name, score)) => (
+            format!(
+                "Best match: {name}, {}",
+                crate::classifier::summary::confidence_text(score, min)
+            ),
+            if score >= min { Grade::Sure } else { Grade::Low },
+        ),
+        None if ultrasonic => (NO_BIRDS.to_string(), Grade::None),
+        None => ("No match".to_string(), Grade::None),
+    };
+    Facts { text, grade }
+}
+
+const NO_BIRDS: &str = "No bird sounds. BirdNET uses sound up to 15\u{a0}kHz only.";
 
 /// Where the marker goes on the t-SNE and on the UMAP layout for `scores`.
 #[allow(clippy::type_complexity)]
@@ -2294,7 +2323,7 @@ pub struct VideoMap {
     /// What `live-embedding.js` draws.
     pub json: String,
     /// The text under the map.
-    pub facts: String,
+    pub facts: Facts,
 }
 
 /// The readings of a video: of the window that ends at the playhead, as while
@@ -2398,7 +2427,7 @@ impl VideoReadings {
         let name = best.map_or(String::new(), |(c, _)| class_name(c));
         Some(VideoMap {
             json: video_json(state, trail_of(&self.history), ultrasonic),
-            facts: facts_text(best.map(|(_, s)| (name.as_str(), s)), ultrasonic, min),
+            facts: facts(best.map(|(_, s)| (name.as_str(), s)), ultrasonic, min),
         })
     }
 }

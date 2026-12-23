@@ -2,6 +2,7 @@
 //! they move in, the frame each has (title bar, close button, corners to
 //! resize by), and their rows in the Overlays menu.
 
+mod drawing;
 mod formants;
 mod map;
 mod pulse;
@@ -25,6 +26,7 @@ pub(crate) fn name(b: PipBox) -> &'static str {
         PipBox::Spectrum => "Power spectrum",
         PipBox::Map => "Latent space",
         PipBox::Formants => "Formants",
+        PipBox::Drawing => "Line drawing",
     }
 }
 
@@ -35,6 +37,7 @@ fn note(b: PipBox) -> &'static str {
         PipBox::Spectrum => "Level at each frequency, for 50\u{a0}ms of sound",
         PipBox::Map => "Birds that sound like the last 3\u{a0}s of audio",
         PipBox::Formants => "Resonances of a voice: F1 against F2",
+        PipBox::Drawing => "Shape and colour show the kind of sound",
     }
 }
 
@@ -129,6 +132,9 @@ pub fn PipLayer() -> impl IntoView {
             </Show>
             <Show when=move || on(PipBox::Map)>
                 <map::MapBox frame=frame(PipBox::Map)/>
+            </Show>
+            <Show when=move || on(PipBox::Drawing)>
+                <drawing::DrawingBox frame=frame(PipBox::Drawing)/>
             </Show>
         </div>
     }
@@ -297,6 +303,14 @@ fn PipFrame(
                         // A narrow pulse box says "Pulse", so its time fits.
                         Some((first, more)) if kind == PipBox::Pulse => {
                             view! { {first}<span class="pip-name-more">" "{more}</span> }.into_any()
+                        }
+                        // And a narrow drawing box "Drawing".
+                        Some(_) if kind == PipBox::Drawing => {
+                            view! {
+                                <span class="pip-name-more">{name(kind)}</span>
+                                <span class="pip-name-short">"Drawing"</span>
+                            }
+                            .into_any()
                         }
                         _ => name(kind).into_any(),
                     }}

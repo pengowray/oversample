@@ -10,7 +10,8 @@
 //! store as they come. A kept set's Regenerate uses [`Lane::Apart`]: a worker
 //! of its own, whose windows stay in the client until
 //! [`take_windows`] collects them, so the tab's runs and results never see
-//! them. The functions without a lane are the tab's.
+//! them. The Line drawing box uses [`Lane::Drawing`] and asks for single
+//! windows ([`steps`]). The functions without a lane are the tab's.
 
 use super::{ClassifierError, RunKey};
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -39,12 +40,13 @@ enum Wait {
     Done(u32),
     Rescored(u32),
     Occurrence(u32),
+    Steps(u32),
 }
 
 impl Wait {
     fn run(&self) -> Option<u32> {
         match self {
-            Wait::ChunkDone(r, _) | Wait::Done(r) | Wait::Rescored(r) => Some(*r),
+            Wait::ChunkDone(r, _) | Wait::Done(r) | Wait::Rescored(r) | Wait::Steps(r) => Some(*r),
             _ => None,
         }
     }
@@ -57,6 +59,8 @@ pub enum Reply {
     Rescored(Vec<Vec<Score>>),
     /// The Geomodel's score for each of its species.
     Occurrence(Vec<f32>),
+    /// BirdNET+ V3.0's readings of a window's 1/3 s steps, back to back.
+    Steps(Vec<f32>),
 }
 
 pub type Waiter = oneshot::Receiver<Result<Reply, ClassifierError>>;
@@ -71,6 +75,8 @@ pub enum Lane {
     Tab,
     /// A kept set's Regenerate: its windows never go into the store.
     Apart,
+    /// The Line drawing box over the main view (`crate::moments`).
+    Drawing,
 }
 
 /// Where the windows of the run in progress go.
@@ -109,12 +115,14 @@ struct Client {
 thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
     static APART: RefCell<Option<Client>> = const { RefCell::new(None) };
+    static DRAWING: RefCell<Option<Client>> = const { RefCell::new(None) };
 }
 
 fn slot(lane: Lane) -> &'static std::thread::LocalKey<RefCell<Option<Client>>> {
     match lane {
         Lane::Tab => &CLIENT,
         Lane::Apart => &APART,
+        Lane::Drawing => &DRAWING,
     }
 }
 
@@ -147,8 +155,7 @@ pub async fn ensure_started_in(lane: Lane, state: AppState) -> Result<(), Stoppe
         }
         let worker =
             Worker::new(WORKER_URL).map_err(|e| worker_err(format!("could not start: {e:?}")))?;
-        let on_message =
-            Closure::<dyn FnMut(MessageEvent)>::new(move |ev| on_message(lane, ev));
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev| on_message(lane, ev));
         let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev| on_error(lane, ev));
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
@@ -402,6 +409,14 @@ fn on_message(lane: Lane, ev: MessageEvent) {
             FromWorker::Occurrence { req, scores } => {
                 client.resolve(&Wait::Occurrence(req), Ok(Reply::Occurrence(scores)));
             }
+            FromWorker::Steps { req } => {
+                let steps = js_sys::Reflect::get(&data, &attach::EMBEDDING.into())
+                    .ok()
+                    .and_then(|v| v.dyn_into::<js_sys::Float32Array>().ok())
+                    .map(|a| a.to_vec())
+                    .unwrap_or_default();
+                client.resolve(&Wait::Steps(req), Ok(Reply::Steps(steps)));
+            }
             // The denoiser's answers go to its own worker's client
             // (`crate::denoise`), never to this one.
             FromWorker::DenoiseProgress { .. }
@@ -502,7 +517,18 @@ pub async fn ensure_model_in(
     if loaded {
         return Ok(());
     }
+    if let Some(waiter) = join_load(lane, &key) {
+        wait(waiter).await?;
+        set_loaded(lane, part.slot(), key);
+        return Ok(());
+    }
     let bytes = super::store::read_js(file).await?;
+    // Another caller may have sent the model meanwhile.
+    if let Some(waiter) = join_load(lane, &key) {
+        wait(waiter).await?;
+        set_loaded(lane, part.slot(), key);
+        return Ok(());
+    }
     let waiter = slot(lane).with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut()?;
@@ -528,9 +554,15 @@ pub async fn ensure_model_in(
         return Err(Stopped::Superseded);
     };
     wait(waiter).await?;
+    set_loaded(lane, part.slot(), key);
+    Ok(())
+}
+
+/// `lane`'s worker has model `key` in `slot_of`.
+fn set_loaded(lane: Lane, slot_of: ModelSlot, key: String) {
     slot(lane).with(|c| {
         if let Some(cl) = c.borrow_mut().as_mut() {
-            match part.slot() {
+            match slot_of {
                 ModelSlot::Audio => cl.audio = Some(key),
                 ModelSlot::Head => cl.head = Some(key),
                 ModelSlot::Boxes => cl.boxer = Some(key),
@@ -538,7 +570,24 @@ pub async fn ensure_model_in(
             }
         }
     });
-    Ok(())
+}
+
+/// A waiter for the load of model `key` that the Line drawing box's worker is
+/// busy with, if any. Opening another recording closes the box and opens it
+/// again, also while the model loads, and a second load would build the model
+/// again. The other workers get models in turn for one slot, so there an
+/// earlier load of `key` can be followed by another model's.
+fn join_load(lane: Lane, key: &str) -> Option<Waiter> {
+    if lane != Lane::Drawing {
+        return None;
+    }
+    let wait = Wait::Loaded(key.to_string());
+    slot(lane).with(|c| {
+        let mut c = c.borrow_mut();
+        let client = c.as_mut()?;
+        let loading = client.waiters.iter().any(|(w, _)| *w == wait);
+        loading.then(|| client.wait(wait))
+    })
 }
 
 /// Make sure the head slot of `lane`'s worker holds the regional heads `files`
@@ -739,6 +788,33 @@ pub fn occurrence(
     })
 }
 
+/// Ask the Line drawing box's worker for the readings of a window's 1/3 s
+/// steps: the window that starts `at` model samples into `samples`
+/// (`oversample_ipc::classifier::live_cut`). `Superseded` while no model has
+/// been sent to the worker: one that is starting drops what it is asked.
+pub fn steps(req: u32, source_rate: u32, at: u32, samples: &[f32]) -> Result<Waiter, Stopped> {
+    slot(Lane::Drawing).with(|c| {
+        let mut c = c.borrow_mut();
+        // `family` is set when the model is posted, and the worker takes messages
+        // in order.
+        let client = (c.as_mut())
+            .filter(|c| c.family.is_some())
+            .ok_or(Stopped::Superseded)?;
+        let arr = js_sys::Float32Array::from(samples);
+        let buf = arr.buffer();
+        client.post(
+            &ToWorker::Steps {
+                req,
+                source_rate,
+                at,
+            },
+            Some((attach::SAMPLES, &arr)),
+            Some(&buf),
+        );
+        Ok(client.wait(Wait::Steps(req)))
+    })
+}
+
 /// Stop any run in the worker and wake its waiters as superseded. The models
 /// stay loaded.
 pub fn cancel_active() {
@@ -787,7 +863,12 @@ pub fn take_windows(lane: Lane) -> (Vec<Pending>, Vec<f32>) {
         c.borrow_mut()
             .as_mut()
             .and_then(|cl| cl.active.as_mut())
-            .map(|a| (std::mem::take(&mut a.windows), std::mem::take(&mut a.embeddings)))
+            .map(|a| {
+                (
+                    std::mem::take(&mut a.windows),
+                    std::mem::take(&mut a.embeddings),
+                )
+            })
             .unwrap_or_default()
     })
 }

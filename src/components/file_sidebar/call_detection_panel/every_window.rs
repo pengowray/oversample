@@ -1,7 +1,7 @@
-//! The "Every window" fold: the windows at or above the minimum confidence,
-//! in time order.
+//! The "Every window" fold: each window's best match, in time order. Those
+//! below the minimum confidence are grey and marked "low".
 
-use super::rows::{class_name, flag_cell, flag_header, show_window, species_swatch};
+use super::rows::{class_name, flag_cell, flag_header, low_before, show_window, species_swatch};
 use crate::classifier::summary::{self, WindowKind};
 use crate::classifier::{self, Method};
 use crate::state::store_fields::*;
@@ -20,18 +20,32 @@ struct WindowRow {
     /// that is not a species.
     slot: Option<usize>,
     other: bool,
-    confidence: f32,
+    /// Below the minimum confidence.
+    low: bool,
+    confidence: String,
 }
 
 impl WindowRow {
     /// Everything the row shows, so a row is drawn again only when it changes.
-    fn key(&self) -> (u64, Option<usize>, Option<usize>, bool, u32, String) {
+    #[allow(clippy::type_complexity)]
+    fn key(
+        &self,
+    ) -> (
+        u64,
+        Option<usize>,
+        Option<usize>,
+        bool,
+        bool,
+        String,
+        String,
+    ) {
         (
             self.start.to_bits(),
             self.number,
             self.slot,
             self.other,
-            self.confidence.to_bits(),
+            self.low,
+            self.confidence.clone(),
             self.label
                 .as_ref()
                 .map_or_else(String::new, |l| l.scientific.clone()),
@@ -39,9 +53,9 @@ impl WindowRow {
     }
 }
 
-/// The "Every window" list: windows at or above the minimum, in time order.
-/// The rows are worked out in a memo and drawn by key, so readings that add
-/// no row (below the minimum) redraw nothing, and a new row adds one row.
+/// The "Every window" list: each window with scores, in time order. The rows
+/// are worked out in a memo and drawn by key, so a new window adds one row
+/// and redraws no other.
 pub(super) fn window_table(
     state: AppState,
     method: Method,
@@ -67,21 +81,21 @@ pub(super) fn window_table(
                 .enumerate()
                 .filter_map(|(i, w)| {
                     let kind = summary::window_kind(run, i, min);
-                    if kind == WindowKind::Below {
-                        return None;
-                    }
-                    let top = w.top[0];
-                    let other = kind == WindowKind::NotSpecies;
+                    // A window without scores (digital silence) has no row.
+                    let top = *w.top.first()?;
+                    let low = kind == WindowKind::Below;
+                    let other = !run.label(&top).is_some_and(|l| l.is_species);
                     Some(WindowRow {
                         number: numbered.then_some(i + 1),
                         start: w.start_s,
                         end: w.end_s,
                         label: run.label(&top).cloned(),
-                        slot: (!other)
+                        slot: (!other && !low)
                             .then(|| order.iter().position(|&c| c == top.class))
                             .flatten(),
                         other,
-                        confidence: top.confidence,
+                        low,
+                        confidence: summary::confidence_text(top.confidence, min),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -90,10 +104,10 @@ pub(super) fn window_table(
     });
     let numbered = move || rows.with(|r| r.0);
     let row = move |r: WindowRow| {
-        let (start, end, other) = (r.start, r.end, r.other);
+        let (start, end, muted) = (r.start, r.end, r.other || r.low);
         let class = move || {
             let mut c = String::from("detection-row");
-            if other {
+            if muted {
                 c.push_str(" detection-row-other");
             }
             if state.call_detection.selected_window().get() == Some(start) {
@@ -120,7 +134,7 @@ pub(super) fn window_table(
                     <span class="cd-name-line">{species_swatch(r.slot)}<span>{class_name(r.label.as_ref())}</span></span>
                 </td>
                 {flag}
-                <td class="detection-col-num">{format!("{:.2}", r.confidence)}</td>
+                <td class="detection-col-num">{r.low.then(low_before)}{r.confidence.clone()}</td>
             </tr>
         }
     };

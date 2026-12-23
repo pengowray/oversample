@@ -31,7 +31,7 @@ use wasm_bindgen::JsCast;
 
 use crate::state::LeftSidebarTab;
 pub(crate) use analysis::AnalysisPanel as SidebarAnalysisPanel;
-pub(crate) use call_detection_panel::CallDetectionPanel;
+pub(crate) use call_detection_panel::{low_tag, CallDetectionPanel};
 pub(crate) use export_section::ExportPanel;
 use files_panel::FilesPanel;
 pub(crate) use loading::{

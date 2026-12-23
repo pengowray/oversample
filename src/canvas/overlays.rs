@@ -1879,12 +1879,16 @@ pub fn draw_labelled_boxes(
 }
 
 /// One stretch of the BirdNET / BattyBirdNET label strip: neighbouring windows
-/// with the same top class at or above the minimum confidence.
+/// with the same top class, all at or above the minimum confidence or all
+/// below it (`low`).
 pub struct StripSpan {
     pub start_s: f64,
     pub end_s: f64,
-    /// "Song thrush 0.91"
-    pub label: String,
+    pub name: String,
+    /// The first window's confidence: "0.91"
+    pub confidence: String,
+    /// Below the minimum confidence: drawn in grey and marked "low".
+    pub low: bool,
     /// The species' colour slot (`species_colour`); None for a span drawn
     /// in its class's colour (`box_class`): lime for an animal, grey for
     /// noise.
@@ -2142,6 +2146,34 @@ fn draw_group_row(
     }
 }
 
+/// The strip's label of a match below the minimum confidence, for `room` px:
+/// "Song thrush 0.12 low". Without room for all of it, the number goes, then
+/// the end of the name: "Song… low". In a very narrow box the label is cut
+/// off by the box, and only its grey marks it.
+fn low_label(ctx: &CanvasRenderingContext2d, name: &str, confidence: &str, room: f64) -> String {
+    let width = |s: &str| ctx.measure_text(s).map_or(f64::MAX, |m| m.width());
+    let full = format!("{name} {confidence} low");
+    if width(&full) <= room {
+        return full;
+    }
+    let short = format!("{name} low");
+    let short_px = width(&short);
+    if short_px <= room {
+        return short;
+    }
+    let letters: Vec<char> = name.chars().collect();
+    // From a little over the share that fits, so few are measured.
+    let most = (letters.len() as f64 * room.max(0.0) / short_px) as usize + 2;
+    (3..=most.min(letters.len().saturating_sub(1)))
+        .rev()
+        .map(|n| {
+            let start: String = letters[..n].iter().collect();
+            format!("{}\u{2026} low", start.trim_end())
+        })
+        .find(|l| width(l) <= room)
+        .unwrap_or_else(|| format!("{name} {confidence}"))
+}
+
 /// Draw BirdNET or BattyBirdNET results as a strip along the top of the
 /// spectrogram: one box per stretch of windows with the same species, with
 /// ticks at the window boundaries, and the selected window shaded down the
@@ -2188,13 +2220,14 @@ pub fn draw_species_strip(
         } else {
             BoxClass::Animal
         };
-        ctx.set_fill_style_str(if span.noise {
+        ctx.set_fill_style_str(if span.noise && !span.low {
             "rgba(50, 50, 50, 0.80)"
         } else {
             "rgba(25, 25, 35, 0.88)"
         });
         ctx.fill_rect(x0, top, w, SPECIES_STRIP_H);
         ctx.set_stroke_style_str(match (span.colour, class) {
+            _ if span.low => "rgba(140, 140, 146, 0.55)",
             (Some(slot), _) => species_colour(slot).0,
             (None, BoxClass::Animal) => bc::ANIMAL_STROKE,
             (None, BoxClass::Noise) => NOT_SPECIES_COLOUR,
@@ -2226,12 +2259,19 @@ pub fn draw_species_strip(
                 draw_unlikely_flag(ctx, text_x, top + 3.0);
                 text_x += 10.0;
             }
-            ctx.set_fill_style_str(if span.noise {
+            ctx.set_fill_style_str(if span.low {
+                "rgba(165, 165, 172, 1)"
+            } else if span.noise {
                 "rgba(200, 200, 200, 0.9)"
             } else {
                 "rgba(240, 240, 245, 0.95)"
             });
-            crate::view_3d::fill_text(ctx, &span.label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
+            let label = if span.low {
+                low_label(ctx, &span.name, &span.confidence, x1 - 4.0 - text_x)
+            } else {
+                format!("{} {}", span.name, span.confidence)
+            };
+            crate::view_3d::fill_text(ctx, &label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
             ctx.restore();
         }
     }

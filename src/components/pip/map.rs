@@ -5,7 +5,8 @@
 
 use super::{Frame, PipFrame};
 use crate::classifier::{self, DownloadStatus, ModelChoice};
-use crate::live_embedding::{self, LiveStatus, MAP_BOX};
+use crate::components::file_sidebar::low_tag;
+use crate::live_embedding::{self, Grade, LiveStatus, MAP_BOX};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -89,13 +90,15 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
         };
         Some(view! { <span>{text}</span> }.into_any())
     };
-    // The reading's top class, or that no species is at the minimum
+    // The reading's top class, grey and marked "low" below the minimum
     // confidence.
     let facts = move || {
         let r = readout2.get()?;
         let min = classifier::min_confidence(state, live_embedding::active().method);
         let best = r.top.first().map(|top| (top.common.as_str(), top.score));
-        Some(live_embedding::facts_text(best, r.ultrasonic, min))
+        let f = live_embedding::facts(best, r.ultrasonic, min);
+        let tag = (f.grade == Grade::Low).then(low_tag);
+        Some(view! { <span class:pip-muted=f.grade != Grade::Sure>{f.text}{tag}</span> })
     };
     view! {
         <PipFrame frame=frame>

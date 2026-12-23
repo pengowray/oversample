@@ -17,11 +17,16 @@ import {
   status,
   annotations,
   openV3,
+  openWithModels,
   starts,
   species,
   expectSpecies,
   type Sound,
   type Hook,
+  V3_BYTES,
+  V3_CLASSES,
+  V3_CRICKET,
+  V3_FILE,
 } from "./fake_classifier";
 
 /**
@@ -295,7 +300,9 @@ test("other channels chosen during a classifier run stop it", async ({ page }) =
   await openTab(page, "Call detection");
   // The first piece's windows are in, and the run waits for the worker.
   await expectSpecies(page, "left");
-  expect((await status(page)).run).toContain("Running");
+  // The live view's reading of that window can be in the list before the run
+  // has loaded its model.
+  await expect.poll(async () => (await status(page)).run).toContain("Running");
   await choose(page, "Surround right");
   await expect.poll(() => asked).toContain("cancel");
   await expectSpecies(page, "right");
@@ -351,4 +358,59 @@ test("a stereo file is analysed once, whichever channel is chosen", async ({ pag
   }
   expect((await status(page)).results).toHaveLength(1);
   expect(starts(asked)).toBe(runs);
+});
+
+test("a match below the minimum confidence is listed in grey, marked low", async ({ page }) => {
+  test.setTimeout(120_000);
+  // 0 to 3 s: Black-faced Warbler at 0.90. 3 to 6 s: House Cricket at 0.12.
+  await openWithModels(
+    page,
+    at("two.wav"),
+    {
+      analyse: true,
+      waitMs: 0,
+      tones: [LEFT.tone, RIGHT.tone],
+      classes: V3_CLASSES,
+      extra: V3_CRICKET,
+      extraConfidence: 0.12,
+    },
+    [{ name: V3_FILE, bytes: V3_BYTES }],
+  );
+  await openTab(page, "Call detection");
+  const rows = page.locator(".cd-list tbody tr.detection-row");
+  await expect(rows).toHaveCount(2, { timeout: 30_000 });
+  await expect(rows.nth(0)).toContainText("Black-faced Warbler");
+  await expect(rows.nth(0).locator(".low-tag")).toHaveCount(0);
+  await expect(rows.nth(1)).toContainText("House Cricket");
+  await expect(rows.nth(1)).toContainText("0.12");
+  await expect(rows.nth(1).locator(".low-tag")).toHaveText("low");
+  await expect(rows.nth(1).locator(".low-tag")).toHaveAttribute("title", "Below the minimum confidence");
+
+  await page.getByText("Every window", { exact: true }).click();
+  const windows = page.locator(".detection-list tbody tr.detection-row", { hasText: "0.12" });
+  await expect(windows.last().locator(".low-tag")).toHaveText("low");
+  await page.screenshot({ path: "test-results/low-match.png" });
+
+  // Its grey label above the spectrogram is a press like the others.
+  await expect(page.locator(".detection-top3")).toHaveCount(0);
+  await page.locator(".main-view .zoom-half-time button").dblclick();
+  await expect.poll(async () => (await snap(page)).visibleTime).toBeCloseTo(SECS, 1);
+  await expect(page.locator(".zoom-popup")).toHaveCount(0);
+  const chart = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+  const x = await page.evaluate(() => {
+    const s = (window as any).__oversample_test();
+    // The second window, 3 to 6 s.
+    return ((4.5 - s.scrollOffset) * s.zoom) / s.timeRes;
+  });
+  expect(x).toBeLessThan(chart.width);
+  await page.mouse.click(chart.x + x, chart.y + 8);
+  await expect(page.locator(".detection-top3")).toContainText("Top 3 in window");
+  await expect(page.locator(".detection-top3 tr").first()).toContainText("low 0.12");
+
+  // At a minimum of 0.1 it is a match like the others.
+  const minimum = page.getByRole("slider", { name: "Minimum confidence" });
+  if (!(await minimum.isVisible())) await page.locator(".cd-gear").click();
+  await minimum.fill("0.1");
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator(".cd-list .low-tag")).toHaveCount(0);
 });

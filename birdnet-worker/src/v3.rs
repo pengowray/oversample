@@ -15,12 +15,20 @@
 //! The scores come out of the model's own sigmoid, so they are confidences
 //! already: [`crate::engine::top_confidences`] ranks them without another one.
 
-use oversample_ipc::classifier::{V3_EMBEDDING_LEN, V3_WINDOW_SAMPLES};
+use oversample_ipc::classifier::{V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES};
 use tract_onnx::prelude::*;
 
 const ONNX_FLOAT: i32 = 1;
 const ONNX_FLOAT16: i32 = 10;
 const ATTR_TENSOR: i32 = 4;
+
+/// The tensor the embedding is averaged from: 1,280 values x 7 frequency
+/// bands x 9 time steps, a step every 1/3 s (`research/latent-decode`).
+const GRID: &str = "clamp_4";
+/// The power of the model's average over the grid (a generalised mean), and
+/// the smallest value it uses.
+const GRID_POWER: f32 = 6.635_971_5;
+const GRID_MIN: f32 = 6.103_515_6e-5;
 
 /// What [`patch_proto`] changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -101,6 +109,35 @@ pub fn is_digital_silence(window: &[f32]) -> bool {
     window.iter().all(|&s| s == 0.0)
 }
 
+/// -100 dBFS. Bat recordings made with a high-pass filter are quieter than
+/// this up to 15 kHz: only rounding noise is left there, which the model would
+/// read as faint insects. The quietest recordings of audible sound tried are
+/// at -87 dBFS.
+const NO_SOUND_RMS: f32 = 1e-5;
+
+/// Which of a window's steps have no sound for the model: they and the steps
+/// beside them are below [`NO_SOUND_RMS`] from 150 Hz up.
+pub fn steps_without_sound(window: &[f32]) -> [bool; V3_STEPS] {
+    let keep = (-std::f32::consts::TAU * 150.0 / 32_000.0).exp();
+    let (mut before, mut y) = (window.first().copied().unwrap_or(0.0), 0.0);
+    let mut quiet = [true; V3_STEPS];
+    let len = window.len().div_ceil(V3_STEPS).max(1);
+    for (q, step) in quiet.iter_mut().zip(window.chunks(len)) {
+        let mut sum = 0.0;
+        for &x in step {
+            y = keep * (y + x - before);
+            before = x;
+            sum += y * y;
+        }
+        *q = sum <= NO_SOUND_RMS * NO_SOUND_RMS * step.len() as f32;
+    }
+    std::array::from_fn(|i| {
+        quiet[i.saturating_sub(1)..=(i + 1).min(V3_STEPS - 1)]
+            .iter()
+            .all(|&q| q)
+    })
+}
+
 /// BirdNET+ V3.0, built for one window.
 pub struct Model {
     plan: std::sync::Arc<TypedRunnableModel>,
@@ -127,7 +164,7 @@ impl Model {
         // tract optimises.
         drop(proto);
         let outlets = m.output_outlets()?.to_vec();
-        let mut keep = Vec::with_capacity(2);
+        let mut keep = Vec::with_capacity(3);
         for want in ["embeddings", "predictions"] {
             let o = outlets
                 .iter()
@@ -135,6 +172,12 @@ impl Model {
                 .ok_or_else(|| TractError::msg(format!("the model has no {want} output")))?;
             keep.push(*o);
         }
+        // Every run works the grid out anyway, so giving it out takes no
+        // model time.
+        keep.push(
+            m.find_outlet_label(GRID)
+                .ok_or_else(|| TractError::msg(format!("the model has no {GRID} tensor")))?,
+        );
         m.select_output_outlets(&keep)?;
         let plan = m
             .into_typed()?
@@ -145,8 +188,21 @@ impl Model {
     }
 
     pub fn run(&self, window: &[f32]) -> TractResult<ModelOut> {
+        self.run_grid(window).map(|(out, _)| out)
+    }
+
+    /// [`Model::run`], and the reading of each 1/3 s of the window: the
+    /// [`V3_STEPS`] steps one after another, [`V3_EMBEDDING_LEN`] values each.
+    pub fn run_steps(&self, window: &[f32]) -> TractResult<(ModelOut, Vec<f32>)> {
+        let (out, grid) = self.run_grid(window)?;
+        let grid = grid.cast_to::<f32>()?;
+        let steps = steps_of(grid.shape(), grid.to_plain_array_view::<f32>()?.iter())?;
+        Ok((out, steps))
+    }
+
+    fn run_grid(&self, window: &[f32]) -> TractResult<(ModelOut, TValue)> {
         let input = Tensor::from_shape(&[1, V3_WINDOW_SAMPLES], window)?;
-        let out = self.plan.run(tvec!(input.into()))?;
+        let mut out = self.plan.run(tvec!(input.into()))?;
         let flat = |i: usize| -> TractResult<Vec<f32>> {
             let t = out[i].cast_to::<f32>()?;
             Ok(t.to_plain_array_view::<f32>()?.iter().copied().collect())
@@ -158,11 +214,36 @@ impl Model {
                 embedding.len()
             )));
         }
-        Ok(ModelOut {
-            embedding,
-            confidences: flat(1)?,
-        })
+        let confidences = flat(1)?;
+        Ok((
+            ModelOut {
+                embedding,
+                confidences,
+            },
+            out.remove(2),
+        ))
     }
+}
+
+/// The grid (`shape`: 1 x values x bands x steps) averaged over its frequency
+/// bands the way the model averages the whole grid: per step, all its values.
+fn steps_of<'a>(shape: &[usize], grid: impl Iterator<Item = &'a f32>) -> TractResult<Vec<f32>> {
+    let &[1, V3_EMBEDDING_LEN, bands, V3_STEPS] = shape else {
+        return Err(TractError::msg(format!("{GRID} has the shape {shape:?}")));
+    };
+    let grid: Vec<f32> = grid.copied().collect();
+    let mut steps = vec![0.0; V3_STEPS * V3_EMBEDDING_LEN];
+    for (v, value) in grid.chunks_exact(bands * V3_STEPS).enumerate() {
+        for step in 0..V3_STEPS {
+            let column = || (0..bands).map(|b| value[b * V3_STEPS + step]);
+            let top = column().fold(GRID_MIN, f32::max);
+            let sum: f32 = column()
+                .map(|x| (x / top).clamp(GRID_MIN, 1.0).powf(GRID_POWER))
+                .sum();
+            steps[step * V3_EMBEDDING_LEN + v] = top * (sum / bands as f32).powf(1.0 / GRID_POWER);
+        }
+    }
+    Ok(steps)
 }
 
 #[cfg(test)]
@@ -178,6 +259,41 @@ mod tests {
         assert!(is_digital_silence(&w));
         w[V3_WINDOW_SAMPLES - 1] = -3e-5;
         assert!(!is_digital_silence(&w));
+    }
+
+    #[test]
+    fn rounding_noise_and_a_constant_offset_are_no_sound() {
+        let noise = |i: usize| ((i * 7919 % 101) as f32 / 101.0 - 0.5) * 2e-6;
+        let mut w: Vec<f32> = (0..V3_WINDOW_SAMPLES).map(|i| 0.25 + noise(i)).collect();
+        assert_eq!(steps_without_sound(&w), [true; V3_STEPS]);
+        // A tone at -60 dBFS in the fifth step.
+        let step = V3_WINDOW_SAMPLES.div_ceil(V3_STEPS);
+        for (i, x) in w.iter_mut().enumerate().skip(4 * step).take(step) {
+            *x += 1.4e-3 * (std::f32::consts::TAU * 2000.0 * i as f32 / 32_000.0).sin();
+        }
+        let heard: Vec<usize> = (0..V3_STEPS)
+            .filter(|&i| !steps_without_sound(&w)[i])
+            .collect();
+        assert_eq!(heard, [3, 4, 5]);
+    }
+
+    #[test]
+    fn steps_average_the_bands_of_each_step() {
+        // Value 0 is 1 in band 0 of step 0; value 1 is 2 in every band of the
+        // last step.
+        let bands = 2;
+        let mut grid = vec![0.0; V3_EMBEDDING_LEN * bands * V3_STEPS];
+        grid[0] = 1.0;
+        for b in 0..bands {
+            grid[bands * V3_STEPS + b * V3_STEPS + V3_STEPS - 1] = 2.0;
+        }
+        let shape = [1, V3_EMBEDDING_LEN, bands, V3_STEPS];
+        let steps = steps_of(&shape, grid.iter()).unwrap();
+        assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
+        assert!((steps[0] - 0.5f32.powf(1.0 / GRID_POWER)).abs() < 1e-5);
+        assert!((steps[(V3_STEPS - 1) * V3_EMBEDDING_LEN + 1] - 2.0).abs() < 1e-5);
+        assert!(steps[1] <= GRID_MIN * 1.01);
+        assert!(steps_of(&[1, 3, bands, V3_STEPS], grid.iter()).is_err());
     }
 
     #[test]

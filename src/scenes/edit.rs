@@ -1,7 +1,7 @@
 //! Changes to the scenes of the open file. Each is one step of Undo.
 
 use super::apply::{self, How, Notice, OpenScene, Reopen};
-use super::codec::{controls_of, encode, put};
+use super::codec::{controls_of, decode, encode, put};
 use super::keys::{Control, Field};
 use super::{tidy_name, Scene};
 use crate::annotations::{generate_uuid, now_iso8601, AnnotationSet};
@@ -114,11 +114,20 @@ pub fn save_new(state: AppState) {
     state.scenes.naming().set(true);
 }
 
-/// The settings that differ from the open scene's: their keys.
+/// The settings that differ from the open scene's: their keys. A box that the
+/// scene has and that was held off when it opened (`apply::settings_of`) is
+/// not a change when the user turns it on.
 fn changed_fields(state: AppState) -> Option<Vec<&'static Field>> {
     let (file_id, baseline) = apply::with_session(|s| (s.file_id, s.baseline.clone()))?;
     let rec = apply::recording(state, file_id)?;
-    Some(encode(&apply::settings_now(state), rec).changed_from(&baseline?))
+    let now = encode(&apply::settings_now(state), rec);
+    let mut changed = now.changed_from(&baseline?);
+    if !changed.is_empty() {
+        let scene = apply::with_session(|s| decode(&s.scene.show, &s.scene.hear, rec).0)?;
+        let not_as_saved = now.changed_from(&encode(&scene, rec));
+        changed.retain(|f| not_as_saved.iter().any(|n| n.path == f.path));
+    }
+    Some(changed)
 }
 
 /// The bar controls with a changed setting, and the number of changes. `None`

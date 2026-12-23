@@ -1082,6 +1082,9 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let filename = video_file_name(&file, &views, &audio_params);
 
     save_export_bytes(state, mp4_bytes, filename, true);
+    if let Some(text) = boxes.as_ref().and_then(|b| b.note()) {
+        add_note(&mut note, text);
+    }
     Ok(note)
 }
 
