@@ -27,6 +27,21 @@ pub(super) fn species_swatch(slot: Option<usize>) -> impl IntoView {
     }
 }
 
+/// The marker of a match below the minimum confidence: a grey outline, because
+/// a filled grey one is a species that has no colour of its own.
+pub(super) fn low_swatch() -> impl IntoView {
+    view! { <span class="map-key cd-swatch cd-swatch-low"></span> }
+}
+
+/// The marker of a row of a list: [`low_swatch`] or [`species_swatch`].
+pub(super) fn row_swatch(slot: Option<usize>, low: bool) -> impl IntoView {
+    if low {
+        low_swatch().into_any()
+    } else {
+        species_swatch(slot).into_any()
+    }
+}
+
 /// The mark on a match below the minimum confidence. For use after a name in
 /// running text, with a space of its own.
 pub(crate) fn low_tag() -> impl IntoView {

@@ -399,7 +399,7 @@ test("Birds and bats lists bird boxes by species, whatever Find bird boxes is se
   await expect(blackbird).toContainText("1 box");
   await expect(blackbird.locator("td").last()).toHaveText("low 0.10");
   await expect(blackbird.locator(".low-tag")).toHaveAttribute("title", "Below 0.35, the minimum for naming a box");
-  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species");
+  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species, 1 low");
   await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
   // The boxes become annotations.
   const fold = page.locator('.cd-fold[data-fold="combined-annotate"] .cd-fold-head');
@@ -449,7 +449,7 @@ test("Birds and bats lists what BirdNET+ V3.0 heard below the minimum confidence
   await expect(names).toHaveText(["Field Cricket", "Frog 6", "Frog 5", "Frog 4", "Frog 3", "Frog 2"]);
   await expect(list.locator("tr.detection-row-other")).toHaveCount(5);
   await expect(list.locator("tr", { hasText: "Frog 6" }).locator("td").last()).toHaveText("low 0.19");
-  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species");
+  await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species, 7 low");
   await page.screenshot({ path: "test-results/birds-and-bats-low.png" });
   await list.getByRole("button", { name: "Show all (8)" }).click();
   await expect(names).toHaveCount(8);

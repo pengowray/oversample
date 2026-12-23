@@ -1,7 +1,7 @@
 //! The "Every window" fold: each window's best match, in time order. Those
 //! below the minimum confidence are grey and marked "low".
 
-use super::rows::{class_name, flag_cell, flag_header, low_before, show_window, species_swatch};
+use super::rows::{class_name, flag_cell, flag_header, low_before, row_swatch, show_window};
 use crate::classifier::summary::{self, WindowKind};
 use crate::classifier::{self, Method};
 use crate::state::store_fields::*;
@@ -131,7 +131,7 @@ pub(super) fn window_table(
                 {r.number.map(|n| view! { <td class="detection-col-num">{n}</td> })}
                 <td>{crate::format_time::format_time_display(start, 1)}</td>
                 <td class="detection-col-kind">
-                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{class_name(r.label.as_ref())}</span></span>
+                    <span class="cd-name-line">{row_swatch(r.slot, r.low)}<span>{class_name(r.label.as_ref())}</span></span>
                 </td>
                 {flag}
                 <td class="detection-col-num">{r.low.then(low_before)}{r.confidence.clone()}</td>

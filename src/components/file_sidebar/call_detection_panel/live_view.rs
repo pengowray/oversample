@@ -12,7 +12,7 @@
 //! stored choice to carry over.
 
 use super::parts::{pin_button, section_head, Fold};
-use super::rows::{component_picked, species_swatch, strip_picked, toggle_component, toggle_strip};
+use super::rows::{component_picked, row_swatch, strip_picked, toggle_component, toggle_strip};
 use crate::classifier::{DownloadStatus, Method, MethodFacts};
 use crate::format_time::format_time_display;
 use crate::live_embedding::{self, LiveStatus, Readout};
@@ -256,7 +256,7 @@ pub(super) fn LiveView(
                     <tr class=if muted { "detection-row-other" } else { "" } title=name_title(&c.common, &c.scientific)>
                         <td class="detection-col-kind">
                             <span class="cd-name-line">
-                                {species_swatch(slot)}
+                                {row_swatch(slot, muted)}
                                 <span>{c.common.clone()}</span>
                                 {c.unlikely.then(super::rows::unlikely_flag)}
                                 {muted.then(super::rows::low_tag)}

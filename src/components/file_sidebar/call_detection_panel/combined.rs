@@ -12,7 +12,7 @@ use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_M
 use super::in_recording::LOW_ROWS;
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, section_head, settings_button};
-use super::rows::{low_before, low_for, species_swatch};
+use super::rows::{low_before, low_for, low_swatch};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
@@ -618,7 +618,7 @@ fn swatch_view(s: Swatch) -> impl IntoView {
     match s {
         Swatch::Animal => view! { <span class="map-key cd-swatch cd-swatch-box"></span> }.into_any(),
         Swatch::Noise => view! { <span class="map-key cd-swatch cd-swatch-noise"></span> }.into_any(),
-        Swatch::Low => species_swatch(None).into_any(),
+        Swatch::Low => low_swatch().into_any(),
         Swatch::Species(slot) => view! {
             <span class="map-key cd-swatch" style=format!("background:{}", species_colour(slot).0)></span>
         }
@@ -819,7 +819,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
         if r.is_empty() || (species == 0 && !analysed.get()) {
             String::new()
         } else {
-            count(species, "species", "species")
+            let low = r.iter().filter(|r| r.below.is_some()).count();
+            let species = count(species, "species", "species");
+            if low > 0 {
+                format!("{species}, {low} low")
+            } else {
+                species
+            }
         }
     };
     // Bird boxes from Just-Bird on its own, and no Analyse yet: what an
@@ -963,7 +969,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {error}
             {settings}
             <div class="cd-section cd-recording">
-                {section_head("In this recording", head_fact, || "Named species".to_string())}
+                {section_head("In this recording", head_fact, || "Named species, and matches below the minimum confidence (low)".to_string())}
                 {list}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>

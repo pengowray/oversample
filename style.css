@@ -14072,6 +14072,15 @@ body.hfr-nudge-on .hfr-switch {
     text-align: right;
     font-variant-numeric: tabular-nums;
 }
+/* "2 species, 3 low" goes on a line of its own where it does not fit beside
+   the title, instead of breaking in the middle. */
+.cd-recording > .cd-head {
+    flex-wrap: wrap;
+    gap: 0 8px;
+}
+.cd-recording > .cd-head .cd-head-fact {
+    margin-left: auto;
+}
 /* A row's name with its swatch (and flag) in front of the wrapped text. */
 .cd-name-line {
     display: flex;
@@ -14099,6 +14108,11 @@ body.hfr-nudge-on .hfr-switch {
 .map-key.cd-swatch-box {
     background: transparent;
     border: 1.5px solid rgb(180, 240, 60);
+}
+/* Matches below the minimum confidence: a grey outline. */
+.map-key.cd-swatch-low {
+    background: transparent;
+    border: 1.5px solid #888;
 }
 /* Rows of noise: dashed grey, as noise boxes are drawn (NOISE_STROKE). */
 .map-key.cd-swatch-noise {

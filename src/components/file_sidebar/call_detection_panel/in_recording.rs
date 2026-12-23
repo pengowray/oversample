@@ -9,8 +9,8 @@ use super::classifier_section::RunInfo;
 use super::count;
 use super::parts::{pin_button, section_head};
 use super::rows::{
-    class_name, component_picked, flag_cell, flag_header, low_before, low_tag, save_strips,
-    show_window, species_pin, species_swatch, toggle_component,
+    class_name, component_picked, flag_cell, flag_header, low_before, low_tag, row_swatch,
+    save_strips, show_window, species_pin, species_swatch, toggle_component,
 };
 use super::species_search::strip_search;
 use crate::classifier::{self, location, summary, Method, MethodFacts};
@@ -253,7 +253,7 @@ pub(super) fn in_recording_section(
         view! {
             <tr class=class title=r.scientific.clone() on:click=move |_| show_window(state, start, end)>
                 <td class="detection-col-kind">
-                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{r.name.clone()}</span></span>
+                    <span class="cd-name-line">{row_swatch(r.slot, low)}<span>{r.name.clone()}</span></span>
                 </td>
                 {flag}
                 <td class="detection-col-num">{r.amount.clone()}</td>
