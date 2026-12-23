@@ -2,7 +2,7 @@
 // 32 kHz. play(z, tail) also fills tail, an array of 3 s, with what goes on after
 // the 3 s: the echo, and the start of what is cut off from late voices. The
 // steps, names and numbers are those of song.py: change both together.
-// check_js.py compares them.
+// check_js.py compares them. note() gives one note alone, for the piano keys.
 (function (root) {
   const RATE = 32000, WIN = 96000, KINDS = 3, PITCH = 5, LOUD = 4, OTHER = 15, NOTE = 24, SIZE = 80, EVENTS = 48, OVERTONES = 14;
   const sig = v => 1 / (1 + Math.exp(-v)), span = (v, lo, hi) => lo * Math.pow(hi / lo, v);
@@ -98,12 +98,14 @@
     const STEP = 16;
     let from = new Float64Array(OVERTONES + 1), to = new Float64Array(OVERTONES + 1);
     const slope = new Float64Array(OVERTONES + 1);
-    function voice(z, higher) {
-      const x = new Float64Array(WIN), ramp = sig(z[72]) - 0.5;
+    // The notes of `list` in `size` samples, the first of which is sample `from`
+    // of the 3 s. The song gets louder or quieter by `ramp`.
+    function voice(z, higher, list = notes(z), begin = 0, size = WIN, ramp = sig(z[72]) - 0.5) {
+      const x = new Float64Array(size);
       // The phase runs on from note to note, also through the pauses, where the
       // pitch stays at the end of the last note. `done` is the next sample.
-      let phase = 0, done = 0, before = null;
-      for (const { kind, start, length } of notes(z)) {
+      let phase = 0, done = begin, before = null;
+      for (const { kind, start, length } of list) {
         const first = Math.max(0, Math.ceil(start * RATE)), last = Math.min(WIN, Math.ceil((start + length) * RATE));
         if (first >= WIN) break;
         const at = kind * NOTE, o = [];
@@ -164,7 +166,7 @@
               prior = now;
               now = next;
             }
-            x[i] = s * l * (1 - b + 1.4 * b * breath[i]);
+            x[i - begin] = s * l * (1 - b + 1.4 * b * breath[i]);
             l += dl;
           }
           phase -= Math.floor(phase);
@@ -175,7 +177,15 @@
         }
         done = last;
       }
-      return unit(x);
+      return x;
+    }
+    // One note of a kind, `higher` octaves above its own pitch. The noise in it is
+    // that of the 3 s from `start` on, so notes with other starts sound a little
+    // different, as they do in a song.
+    function note(z, kind, length, higher, start) {
+      start = Math.min(start, WIN / RATE - length - 0.02);
+      const from = Math.ceil(start * RATE);
+      return Float32Array.from(voice(z, higher, [{ kind, start, length }], from, Math.ceil(length * RATE) + 1, 0));
     }
     // The echo is noise that dies away. Its spectrum is kept for the next song,
     // which often has the same one.
@@ -190,14 +200,17 @@
       for (let i = 0; i < long; i++) h[i] /= s;
       return kept = { length, n, ...half(h) };
     }
+    // How the voices after the first differ: higher by `up` octaves, `late` by so
+    // many samples, `a` times as loud.
+    const copy = (o, v) => ({ up: [0, 0.05, -0.08, 0.13][v] * 2 * o[3], late: Math.floor(v * (0.05 + 0.6 * o[3]) * RATE), a: 0.8 ** v });
     const CUT = 0.15 * RATE; // a late voice that is cut off dies away over this time
     function play(z, tail) {
       z = Array.from({ length: SIZE }, (_, k) => k < z.length ? z[k] : -9);
       const o = [76, 77, 78, 79].map(k => sig(z[k]));
-      let x = voice(z, 0);
+      let x = unit(voice(z, 0));
       const voices = Math.floor(1 + 3.99 * o[2] ** 4);
       for (let v = 1; v < voices; v++) {
-        const more = voice(z, [0, 0.05, -0.08, 0.13][v] * 2 * o[3]), late = Math.floor(v * (0.05 + 0.6 * o[3]) * RATE), a = 0.8 ** v;
+        const { up, late, a } = copy(o, v), more = unit(voice(z, up));
         for (let i = late; i < WIN; i++) x[i] += a * more[i - late];
         if (tail) for (let i = 0; i < Math.min(CUT, late); i++) tail[i] += a * more[WIN - late + i] * (0.5 + 0.5 * Math.cos(Math.PI * i / CUT));
       }
@@ -219,7 +232,23 @@
       if (tail) unit(tail, s);
       return Float32Array.from(unit(x, s));
     }
-    return { play };
+    // What a page needs to give single notes the voices and the echo of the song.
+    const manner = z => {
+      const o = [76, 77, 78, 79].map(k => sig(z[k]));
+      return { echo: 2 * o[0] ** 2, long: 0.1 * 20 ** o[1], voices: Array.from({ length: Math.floor(1 + 3.99 * o[2] ** 4) }, (_, v) => copy(o, v)) };
+    };
+    return { play, note, manner };
+  }
+  // The mean pitch of a kind of note in octaves above 1 Hz, louder parts count more.
+  function pitch(z, kind) {
+    const at = kind * NOTE, o = i => sig(z[at + PITCH + LOUD + i]), range = span(o(14), 0.03, 0.6);
+    let sum = 0, all = 0;
+    for (let i = 0; i <= 40; i++) {
+      const w = Math.exp(0.8 * smooth(z, at + PITCH, LOUD, i / 40));
+      sum += w * Math.min(Math.log2(14000), Math.max(Math.log2(80), Math.log2(span(o(0), 250, 8000)) + range * smooth(z, at, PITCH, i / 40)));
+      all += w;
+    }
+    return sum / all;
   }
   // Samples -> address of a 16-bit WAV, as loud as the other sounds of the page.
   function wav(x) {
@@ -240,5 +269,5 @@
     for (const k of ['breath', 'rough', 'room']) out[k] = Float32Array.from(new Int16Array(Uint8Array.from(atob(N[k]), c => c.charCodeAt(0)).buffer), v => v / N.scale);
     return out;
   }
-  root.Synth = Object.assign(Synth, { wav, unpack, notes, sig, SIZE, NOTE, KINDS, RATE, WIN });
+  root.Synth = Object.assign(Synth, { wav, unpack, notes, pitch, sig, SIZE, NOTE, KINDS, RATE, WIN });
 })(typeof module === 'object' ? module.exports : globalThis);

@@ -1,9 +1,10 @@
 // Tests the slider page (page/explore.html) in a browser: the sound, Undo, the
-// blend, the keyboard, and that no slider moves on the screen while it is used.
+// blend, the keyboard, the piano keys with MIDI, the saved files, and that no
+// slider moves on the screen while it is used.
 // Needs both data files (build_explore.py, build_species.py) and the
 // repository's Playwright.
 //
-//   node check_page.cjs [folder for screenshots]
+//   node check_page.cjs [folder for screenshots] [one part, such as piano]
 const { chromium } = require('../../node_modules/playwright');
 const fs = require('fs'), http = require('http'), path = require('path');
 const PAGE = path.join(__dirname, 'page'), shots = process.argv[2];
@@ -33,12 +34,20 @@ const spy = () => {
   };
 };
 
-async function open(browser, width, height, touch = false) {
+// A MIDI device in place of the browser's: midi(145, 60, 100) sends a message.
+const device = () => {
+  const input = { name: 'Test device', state: 'connected' };
+  navigator.requestMIDIAccess = async () => ({ inputs: new Map([['1', input]]) });
+  window.midi = (...data) => input.onmidimessage({ data });
+};
+
+async function open(browser, width, height, touch = false, before = null) {
   const c = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch }), p = await c.newPage();
   p.errors = [];
   p.on('pageerror', e => p.errors.push(e.message));
   p.on('console', m => m.type() === 'error' && p.errors.push(m.text()));
   await p.addInitScript(spy);
+  if (before) await p.addInitScript(before);
   await p.goto(p.url_ = `http://127.0.0.1:${server.address().port}/explore.html`);
   await p.waitForFunction(() => window.explorer?.local && document.querySelectorAll('#tiles canvas').length === 8);
   p.state = () => p.evaluate(() => {
@@ -247,6 +256,125 @@ async function sound(browser) {
   await p.context().close();
 }
 
+// The piano keys, MIDI and the saved files.
+async function piano(browser) {
+  const p = await open(browser, 1440, 900, false, device), sleep = ms => p.waitForTimeout(ms);
+  const starts = () => p.evaluate(() => T.sounds.map(s => s.at)), look = () => p.evaluate(() => ({ held: [...explorer.keyboard.held.values()].map(k => k.n), live: !!explorer.sound.live, base: explorer.keyboard.base, voices: explorer.keyboard.plan().voices.length, midi: document.querySelector('#midi').innerText.replace(/\s+/g, ' ').trim() }));
+  await p.keyboard.press('KeyA');
+  ok('letters play nothing while the keys are closed', !(await starts()).length);
+  await p.click('#keys');
+  await p.evaluate(() => explorer.keyboard.plan());
+  let k = await look();
+  await p.keyboard.press('KeyA');
+  await sleep(1500);
+  ok('a short press plays one note', (await starts()).length === k.voices && !(await look()).held.length, `${(await starts()).length} sounds, ${k.voices} voices`);
+
+  // A held key plays the notes of the song in their times.
+  const plan = await p.evaluate(() => { T.sounds.length = 0; return explorer.keyboard.plan().list.map(n => n.wait); });
+  await p.keyboard.down('KeyG');
+  await sleep(2500);
+  k = await look();
+  await p.keyboard.up('KeyG');
+  await sleep(50);
+  const at = [...new Set((await starts()).map(v => +v.toFixed(3)))].sort((a, b) => a - b), n = (await starts()).length;
+  const first = (await starts()).filter((_, i) => i % k.voices === 0), late = first.slice(1).map((v, i) => Math.abs(v - first[i] - plan[i % plan.length]));
+  ok('a held key plays the song in time', k.held[0] === k.base + 7 && first.length > 3 && Math.max(...late) < 0.01, `${first.length} notes, at most ${(Math.max(...late) * 1000).toFixed(1)} ms off`);
+  await sleep(800);
+  ok('it stops when the key is let go', (await starts()).length === n && at.length > 1);
+
+  // Sliders while a key is held: the song itself does not start, and the notes change.
+  await p.click('[data-part=high]');
+  await p.keyboard.down('KeyD');
+  await p.drag('[data-knob="9"]', [0.5, 0.9]);
+  const l = await p.evaluate(() => explorer.keyboard.plan().list[0].length);
+  await p.drag('[data-knob="9"]', [0.8, 0.2]);
+  k = await look();
+  ok('a slider changes the notes and does not start the song', !k.live && k.held.length === 1 && await p.evaluate(() => explorer.keyboard.plan().list[0].length) < l);
+  await p.keyboard.up('KeyD');
+  await p.fill('#start', 'dawn');
+  await p.keyboard.press('KeyD');
+  ok('letters in the search field play nothing', !(await look()).held.length);
+  await p.keyboard.press('Escape');
+  await p.evaluate(() => document.activeElement.blur());
+
+  // Many keys at once are not louder than the loudest level.
+  const loud = await p.evaluate(async () => {
+    T.rec = []; T.recording = true;
+    for (let i = 0; i < 10; i++) explorer.keyboard.press('x' + i, explorer.keyboard.base + i * 2, 1);
+    await new Promise(r => setTimeout(r, 1500));
+    for (let i = 0; i < 10; i++) explorer.keyboard.release('x' + i);
+    await new Promise(r => setTimeout(r, 1500));
+    T.recording = false;
+    return T.rec.reduce((m, [, x]) => x.reduce((m, v) => Math.max(m, Math.abs(v)), m), 0);
+  });
+  ok('ten keys at once do not clip', loud > 0.05 && loud < 1, loud.toFixed(2));
+
+  // The mouse glides over the keys.
+  const box = await p.locator('#piano').boundingBox(), y = box.y + box.height - 10;
+  await p.mouse.move(box.x + box.width * 0.4, y);
+  await p.mouse.down();
+  const one = (await look()).held;
+  await p.mouse.move(box.x + box.width * 0.6, y, { steps: 6 });
+  const two = (await look()).held;
+  await p.mouse.up();
+  ok('the mouse plays keys and glides', one.length === 1 && two.length === 1 && two[0] > one[0] && !(await look()).held.length, `${one} to ${two}`);
+
+  // MIDI: notes, the pedal, and a knob.
+  await p.click('[data-midi=connect]');
+  await sleep(100);
+  ok('the MIDI device is named', (await look()).midi === 'MIDI: Test device', (await look()).midi);
+  await p.evaluate(() => midi(0x90, 64, 100));
+  const on = (await look()).held;
+  await p.evaluate(() => midi(0xb0, 64, 127) || midi(0x80, 64, 0));
+  const pedal = (await look()).held;
+  await p.evaluate(() => midi(0xb0, 64, 0));
+  ok('MIDI notes and the pedal', on[0] === (await look()).base + 4 && pedal.length === 1 && !(await look()).held.length);
+  for (let i = 0; i < 300 && (await p.state()).undo; i++) await p.click('#back');
+  if ((await look()).live) await p.click('#play');
+  await p.evaluate(() => midi(0xb0, 21, 5));
+  const unknown = (await look()).midi;
+  await p.click('[data-midi=assign]');
+  const was = await p.evaluate(() => document.querySelector('[data-knob="7"]').value);
+  await p.click('[data-knob="7"]', { force: true, position: { x: 30, y: 5 } }).catch(() => {});
+  const chosen = (await look()).midi, same = was === await p.evaluate(() => document.querySelector('[data-knob="7"]').value);
+  ok('a knob gets the slider that is clicked, which does not move', unknown === 'Knob 21 has no slider Choose slider' && chosen === 'Knob 21: Pitch Change' && same, [unknown, chosen, same].join('; '));
+  const before = await p.state();
+  await p.evaluate(async () => { for (let v = 0; v < 128; v += 3) { midi(0xb0, 21, v); await new Promise(r => setTimeout(r, 10)); } });
+  await sleep(500);
+  const turned = +await p.evaluate(() => document.querySelector('[data-knob="7"]').value);
+  await p.click('#back');
+  let s = await p.state();
+  ok('a knob moves its slider, one step of Undo', turned > 0.97 && s.z === before.z && !s.undo, turned);
+  await p.reload();
+  await p.waitForFunction(() => window.explorer?.local);
+  ok('the knob is kept', await p.evaluate(() => document.querySelector('[data-knob="7"]').closest('.row').innerText.includes('knob 21')));
+
+  // Files.
+  await p.pick('#start', 'tomtit');
+  const [d] = await Promise.all([p.waitForEvent('download'), p.click('#save')]), wav = fs.readFileSync(await d.path());
+  const size = wav.readUInt32LE(40), peak = Array.from({ length: size / 2 }, (_, i) => Math.abs(wav.readInt16LE(44 + i * 2))).reduce((a, b) => Math.max(a, b));
+  ok('Save WAV saves the song', d.suggestedFilename() === 'Tomtit synthetic.wav' && wav.toString('latin1', 0, 4) === 'RIFF' && wav.readUInt32LE(4) === wav.length - 8 && wav.readUInt32LE(24) === 32000 && size >= 192000 && Math.abs(peak - 29163) < 3 && wav.includes('Synthetic song'), `${d.suggestedFilename()}, ${(size / 64000).toFixed(2)} s`);
+  ok('no errors with the keys', !p.errors.length, p.errors.join('; '));
+  await p.context().close();
+
+  // On claude.ai: a zip, and no MIDI.
+  const q = await open(browser, 1440, 900, false, () => {
+    window.claude = { use: async () => ({ save: async f => { window.saved = f; } }) };
+    navigator.requestMIDIAccess = async () => { throw new DOMException('', 'SecurityError'); };
+  });
+  await q.click('#keys');
+  await q.click('#save');
+  await q.waitForFunction(() => window.saved);
+  const zip = Buffer.from(await q.evaluate(() => Array.from(saved.data))), file = path.join(require('os').tmpdir(), 'check-page.zip');
+  fs.writeFileSync(file, zip);
+  const list = require('child_process').execFileSync('python3', ['-c', 'import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);print(z.testzip(),z.namelist(),len(z.read(z.namelist()[0])))', file]).toString().trim();
+  fs.unlinkSync(file);
+  ok('a zip where WAV files are not saved', /^None \['.* synthetic\.wav'\] \d{6}$/.test(list) && (await q.evaluate(() => saved.filename)).endsWith(' synthetic.zip'), list);
+  await q.click('[data-midi=connect]').catch(() => {});
+  ok('the page says that there is no MIDI', (await q.evaluate(() => document.querySelector('#midi').innerText)).length > 10, await q.evaluate(() => document.querySelector('#midi').innerText));
+  await q.context().close();
+}
+
 async function layout(browser) {
   for (const [w, h] of [[360, 740], [375, 812], [768, 1024], [1024, 768], [1300, 800], [1440, 900]]) {
     const p = await open(browser, w, h), moved = {};
@@ -318,7 +446,8 @@ async function touch(browser) {
 
 server.listen(0, '127.0.0.1', async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  for (const part of [states, keyboard, sound, touch, layout]) {
+  const parts = { states, keyboard, sound, piano, touch, layout }, only = process.argv[3];
+  for (const part of only ? [parts[only]] : Object.values(parts)) {
     try { await part(browser); } catch (e) { ok(part.name, false, e.message.split('\n')[0]); }
   }
   await browser.close();
