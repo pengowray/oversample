@@ -5,11 +5,14 @@
 //!
 //! The list reads each model's own results, so picking that model in the
 //! method drop-down afterwards shows the same results in full (rows above
-//! the spectrogram, every window, annotations).
+//! the spectrogram, every window, annotations). The species below the minimum
+//! confidence come last in each group, grey and marked "low".
 
 use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
+use super::in_recording::LOW_ROWS;
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, section_head, settings_button};
+use super::rows::{low_before, low_for, species_swatch};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
@@ -57,6 +60,8 @@ enum Swatch {
     /// A species colour slot (`overlays::SPECIES_COLOURS`).
     Species(usize),
     Noise,
+    /// A low match ([`Row::below`]).
+    Low,
 }
 
 /// What a press on a row shows.
@@ -79,6 +84,11 @@ struct Row {
     /// For ordering: boxes, windows or detections.
     n: usize,
     best: Option<f32>,
+    /// For a species that only has low matches: the confidence they are below.
+    /// That is the model's minimum confidence, or for a bird box the one that
+    /// names a box ([`boxes::NAME_FROM`]). The row is grey and marked "low",
+    /// and not counted in the heading.
+    below: Option<f32>,
     swatch: Swatch,
     show: Option<Show>,
     title: String,
@@ -124,6 +134,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 found: String::new(),
                 n: 1,
                 best: score,
+                below: None,
                 swatch: Swatch::Animal,
                 show: Some(Show::Box(b.t0, b.t1, b.f0)),
                 title: String::new(),
@@ -139,6 +150,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
         };
     }
     out.extend(birds);
+    out.extend(low_birds(&drawn));
 
     // The call detector: bat calls, and noise by kind (only from 96 kHz).
     if state.detected_on() == Some(file) && combined::detector_runs(state, file) {
@@ -169,6 +181,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     found: count(n, "call", "calls"),
                     n,
                     best: None,
+                    below: None,
                     swatch: Swatch::Noise,
                     show: Some(Show::Time(t0, t1)),
                 });
@@ -193,6 +206,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     found,
                     n,
                     best: None,
+                    below: None,
                     swatch,
                     show: Some(Show::Time(t0, t1)),
                 });
@@ -227,6 +241,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 found,
                 n,
                 best: None,
+                below: None,
                 swatch: Swatch::Noise,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
@@ -252,6 +267,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 found: count(n, "detection", "detections"),
                 n,
                 best: None,
+                below: None,
                 swatch: Swatch::Noise,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
@@ -278,6 +294,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 found: count(n, "stretch", "stretches"),
                 n,
                 best: None,
+                below: None,
                 swatch: Swatch::Noise,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
@@ -298,7 +315,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
             let is_bird = boxes::bird_test(&run.labels);
             let by = method.info().name;
             let window = summary::step_text(run.window_secs);
-            for sp in &s.species {
+            for (row, sp) in s.species.iter().chain(&s.low).enumerate() {
                 let Some(label) = run.labels.get(sp.class as usize) else {
                     continue;
                 };
@@ -306,6 +323,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 if bird && boxes_apply {
                     continue;
                 }
+                let low = row >= s.species.len();
                 let (group, swatch) = if label.is_sound {
                     (Group::Noise, Swatch::Noise)
                 } else if method == Method::Bats {
@@ -319,17 +337,23 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 let found = count(sp.windows, "window", "windows");
                 let name = classifier::strips::display_name(label);
                 let w = &run.windows[sp.best_window];
+                let at = if low {
+                    format!("below confidence {min:.2}")
+                } else {
+                    format!("at confidence {min:.2} or above")
+                };
                 out.push(Row {
                     group,
                     title: format!(
-                        "Go to the window with the highest confidence. Found counts the {window} {by} windows where this species is the top match at confidence {min:.2} or above."
+                        "Go to the window with the highest confidence. Found counts the {window} {by} windows where this species is the top match {at}."
                     ),
                     name,
                     species: !label.is_sound,
                     found,
                     n: sp.windows,
                     best: Some(sp.best),
-                    swatch,
+                    below: low.then_some(min),
+                    swatch: if low { Swatch::Low } else { swatch },
                     show: Some(Show::Time(w.start_s, w.end_s)),
                 });
             }
@@ -345,14 +369,85 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     found,
                     n: s.not_species_windows,
                     best: None,
+                    below: None,
                     swatch: Swatch::Noise,
                     show: None,
                 });
             }
         });
     }
-    out.sort_by(|a, b| a.group.cmp(&b.group).then(b.n.cmp(&a.n)));
+    out.sort_by(in_order);
     out
+}
+
+/// By group. In each, the rows with the most first, then the low ones, best
+/// confidence first: those are the likeliest misses.
+fn in_order(a: &Row, b: &Row) -> std::cmp::Ordering {
+    let low = |r: &Row| r.below.is_some();
+    let by_best = || b.best.unwrap_or(0.0).total_cmp(&a.best.unwrap_or(0.0));
+    a.group
+        .cmp(&b.group)
+        .then(low(a).cmp(&low(b)))
+        .then_with(|| if low(a) { by_best() } else { b.n.cmp(&a.n) })
+}
+
+/// The best match of the boxes that no bird scored high enough to name
+/// ([`boxes::NAME_FROM`]), one row per bird that no other box is named after.
+/// Only boxes BirdNET+ V3.0 has scored: until then a box may be something else
+/// than a bird ([`Group::NotNamed`]).
+fn low_birds(drawn: &[boxes::DrawnBox]) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::new();
+    for b in drawn.iter().filter(|b| b.name.is_none() && b.scored) {
+        let Some((name, score)) = b.species.first() else {
+            continue;
+        };
+        if drawn.iter().any(|o| o.name.as_ref() == Some(name)) {
+            continue;
+        }
+        let show = Some(Show::Box(b.t0, b.t1, b.f0));
+        match out.iter_mut().find(|r| r.name == *name) {
+            Some(r) => {
+                r.n += 1;
+                if Some(*score) > r.best {
+                    r.best = Some(*score);
+                    r.show = show;
+                }
+            }
+            None => out.push(Row {
+                group: Group::Birds,
+                name: name.clone(),
+                species: true,
+                found: String::new(),
+                n: 1,
+                best: Some(*score),
+                below: Some(boxes::NAME_FROM),
+                swatch: Swatch::Low,
+                show,
+                title: "Go to the box with this bird's highest confidence".to_string(),
+            }),
+        }
+    }
+    for r in &mut out {
+        r.found = count(r.n, "box", "boxes");
+    }
+    out
+}
+
+/// The rows listed before "Show all": in each group at most [`LOW_ROWS`] of
+/// the low ones.
+fn few(rows: &[Row]) -> Vec<Row> {
+    let mut low: Option<(Group, usize)> = None;
+    rows.iter()
+        .filter(|r| {
+            if r.below.is_none() {
+                return true;
+            }
+            let n = low.filter(|(g, _)| *g == r.group).map_or(0, |(_, n)| n);
+            low = Some((r.group, n + 1));
+            n < LOW_ROWS
+        })
+        .cloned()
+        .collect()
 }
 
 thread_local! {
@@ -523,6 +618,7 @@ fn swatch_view(s: Swatch) -> impl IntoView {
     match s {
         Swatch::Animal => view! { <span class="map-key cd-swatch cd-swatch-box"></span> }.into_any(),
         Swatch::Noise => view! { <span class="map-key cd-swatch cd-swatch-noise"></span> }.into_any(),
+        Swatch::Low => species_swatch(None).into_any(),
         Swatch::Species(slot) => view! {
             <span class="map-key cd-swatch" style=format!("background:{}", species_colour(slot).0)></span>
         }
@@ -719,7 +815,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         let r = all_rows.get();
         // Species are named only by an Analyse; before one, the detector's
         // calls are listed without a count of species.
-        let species = r.iter().filter(|r| r.species).count();
+        let species = r.iter().filter(|r| r.species && r.below.is_none()).count();
         if r.is_empty() || (species == 0 && !analysed.get()) {
             String::new()
         } else {
@@ -744,6 +840,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         };
         Some(view! { <div class="cd-notes"><div class="detection-status-note">{text}</div></div> })
     };
+    let show_all = RwSignal::new(false);
     let list = move || {
         let rows = all_rows.get();
         if rows.is_empty() {
@@ -758,6 +855,10 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }
             .into_any();
         }
+        let all = rows.len();
+        let short = few(&rows);
+        let more = short.len() < all;
+        let rows = if show_all.get() { rows } else { short };
         let mut body = Vec::new();
         let mut last = None;
         for r in rows {
@@ -773,7 +874,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             let target = r.show;
             body.push(view! {
                 <tr
-                    class="detection-row"
+                    class=if r.below.is_some() { "detection-row detection-row-other" } else { "detection-row" }
                     title=r.title.clone()
                     on:click=move |_| if let Some(s) = target { show(state, s) }
                 >
@@ -781,7 +882,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
                         <span class="cd-name-line">{swatch_view(r.swatch)}<span>{r.name.clone()}</span></span>
                     </td>
                     <td class="detection-col-num">{r.found.clone()}</td>
-                    <td class="detection-col-num">{r.best.map_or_else(|| "\u{2013}".to_string(), |b| format!("{b:.2}"))}</td>
+                    <td class="detection-col-num">
+                        {r.below.map(|from| match r.show {
+                            Some(Show::Box(..)) => low_for(format!("Below {from:.2}, the minimum for naming a box")).into_any(),
+                            _ => low_before().into_any(),
+                        })}
+                        {r.best.map_or_else(|| "\u{2013}".to_string(), |b| summary::confidence_text(b, r.below.unwrap_or(0.0)))}
+                    </td>
                 </tr>
             }.into_any());
         }
@@ -794,7 +901,18 @@ pub(super) fn CombinedSection() -> impl IntoView {
                         <th class="detection-col-num" title="Best confidence">"Best"</th>
                     </tr>
                 </thead>
-                <tbody>{body}</tbody>
+                <tbody>
+                    {body}
+                    {more.then(|| view! {
+                        <tr>
+                            <td class="cd-more" colspan="3">
+                                <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
+                                    {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                                </button>
+                            </td>
+                        </tr>
+                    })}
+                </tbody>
             </table>
         }
         .into_any()
@@ -852,5 +970,80 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {super::combined_annotate::annotate_fold(state, current_file)}
             {models}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(group: Group, name: &str, n: usize, best: f32, below: Option<f32>) -> Row {
+        Row {
+            group,
+            name: name.to_string(),
+            species: true,
+            found: String::new(),
+            n,
+            best: Some(best),
+            below,
+            swatch: Swatch::Low,
+            show: None,
+            title: String::new(),
+        }
+    }
+
+    fn drawn(t0: f64, name: Option<&str>, species: &[(&str, f32)]) -> boxes::DrawnBox {
+        boxes::DrawnBox {
+            t0,
+            t1: t0 + 1.0,
+            f0: 2000.0,
+            f1: 4000.0,
+            confidence: 0.5,
+            name: name.map(str::to_string),
+            species: species.iter().map(|&(n, s)| (n.to_string(), s)).collect(),
+            scored: true,
+        }
+    }
+
+    #[test]
+    fn low_rows_come_last_in_their_group_and_only_the_best_are_listed_first() {
+        let mut rows = vec![row(Group::Bats, "bat", 1, 0.9, None)];
+        for i in 0..LOW_ROWS + 2 {
+            // The more windows, the lower the confidence.
+            let best = 0.2 - 0.01 * i as f32;
+            rows.push(row(Group::Birds, &format!("low {i}"), i + 5, best, Some(0.25)));
+        }
+        rows.push(row(Group::Birds, "one", 1, 0.9, None));
+        rows.push(row(Group::Birds, "three", 3, 0.4, None));
+        rows.push(row(Group::Bats, "low bat", 1, 0.1, Some(0.25)));
+        rows.sort_by(in_order);
+        let names: Vec<_> = few(&rows).into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            ["three", "one", "low 0", "low 1", "low 2", "low 3", "low 4", "bat", "low bat"]
+        );
+    }
+
+    #[test]
+    fn a_box_without_a_name_lists_its_best_bird_as_low() {
+        let all = [
+            drawn(0.0, Some("Robin"), &[("Robin", 0.6)]),
+            // Named by another box already.
+            drawn(2.0, None, &[("Robin", 0.3)]),
+            drawn(4.0, None, &[("Wren", 0.1), ("Dunnock", 0.08)]),
+            drawn(6.0, None, &[("Wren", 0.2)]),
+            drawn(8.0, None, &[]),
+            // Not scored by an Analyse yet, only while playing.
+            boxes::DrawnBox {
+                scored: false,
+                ..drawn(10.0, None, &[("Raven", 0.3)])
+            },
+        ];
+        let rows = low_birds(&all);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Wren");
+        assert_eq!(rows[0].found, "2 boxes");
+        assert_eq!(rows[0].best, Some(0.2));
+        assert!(matches!(rows[0].show, Some(Show::Box(t0, ..)) if t0 == 6.0));
     }
 }

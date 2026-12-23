@@ -15254,7 +15254,7 @@ svg.pip-pulse-mark-3d {
 }
 /* Room for two lines where some texts need them, so the drawing's height does
    not change with the text. */
-@container (max-width: 290px) {
+@container (max-width: 312px) {
     .pip-box[data-pip="drawing"]:not(.compact) .pip-text {
         min-height: 32px;
     }

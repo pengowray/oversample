@@ -98,7 +98,9 @@ by both halves and had at least 6 recordings far out (`more.txt`).
 They were named from spectrograms of the 12 recordings furthest out
 (`sheet.py`) by AI agents: two named each direction without seeing the other's
 answer, and a third settled the names. The two agreed on 40 of 42. Nobody has
-checked the names by ear. 26 directions are used:
+checked the names by ear. `listen.py` makes a page for that (`listen.html`):
+6 clips of each, the 3 furthest out and 3 others that the app would give the
+name, with a field for a better name. 26 directions are used:
 
 | Id | Direction | What is furthest out |
 |---|---|---|
@@ -182,6 +184,12 @@ while a file plays or is paused, or the microphone is on:
 - The text under the drawing names the mean reading of each whole second. A
   name for each reading changed 104 times a minute in the prototype's 25
   recordings, too fast to read; with the mean it is 24.
+- The text names the uncommon sound that stands out most, at 0.3 or more. The
+  line follows the region, so the region is named too ("rain and steady insect
+  noise") where the uncommon sound is rarely in it: less than 10% of its moments
+  (`python bundle.py regions`). "Faint outdoor noise" is never named beside an
+  uncommon sound. Both are named in 1.6% of the seconds in the
+  recordings used here, and an uncommon sound in 40%.
 
 ### What the details of each shape follow
 

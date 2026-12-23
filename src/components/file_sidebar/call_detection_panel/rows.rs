@@ -35,7 +35,12 @@ pub(crate) fn low_tag() -> impl IntoView {
 
 /// The same in front of a confidence in a table's cell.
 pub(super) fn low_before() -> impl IntoView {
-    view! { <span class="low-tag" title="Below the minimum confidence">"low"</span>" " }
+    low_for("Below the minimum confidence".to_string())
+}
+
+/// [`low_before`] for a match that is low for another reason, `why`.
+pub(super) fn low_for(why: String) -> impl IntoView {
+    view! { <span class="low-tag" title=why>"low"</span>" " }
 }
 
 /// A class name as shown: BattyBirdNET's lower-case classes get a capital.

@@ -31,7 +31,7 @@ fn windows_or_time(s: &summary::Summary, windows: usize, secs: f64) -> String {
 
 /// Species below the minimum confidence listed before "Show all": a noisy
 /// hour can have a hundred, each the best match of a window or two.
-const LOW_ROWS: usize = 5;
+pub(super) const LOW_ROWS: usize = 5;
 
 /// One species row of the "In this recording" list.
 #[derive(Clone, PartialEq)]

@@ -2,6 +2,8 @@
 readings against these scripts.
 
   python bundle.py               write v3-moments.bin (read by oversample-ipc/src/moments.rs)
+  python bundle.py regions       print which regions each uncommon sound is heard in:
+      the names in src/components/pip/drawing.rs use it
   python bundle.py check DIR     compare with the readings that the worker's test wrote to DIR:
       V3_MOMENTS_DIR=DIR cargo test -p birdnet-worker --release --test real_models moments
 """
@@ -79,6 +81,30 @@ def write():
     print(len(out), "bytes")
 
 
+def marks_and_regions():
+    """For each uncommon sound, the share of its moments that is in each region.
+
+    Its moments are those the app would name it for: 0.3 or more, and higher
+    than the other 25. At most 60 moments of a recording are used."""
+    from tracks import REGIONS
+
+    d, ax, rg = np.load(f"{lib.CACHE}/dense-more.npz"), np.load(f"{lib.CACHE}/axes.npz"), np.load(f"{lib.CACHE}/regions.npz")
+    V, rec, (w, low) = d["v"], d["rec"], marks()
+    top, far = [], []
+    for i in range(0, len(V), 8192):
+        v = V[i : i + 8192].astype(np.float32) - ax["mean"]
+        top.append((((v @ ax["axes"].T)[:, None] - rg["centers"]) ** 2).sum(2).argmin(1))
+        far.append(v @ w.T - low[:, 0])
+    top, far = np.concatenate(top), np.concatenate(far)
+    rng, use = np.random.default_rng(0), np.zeros(len(rec), bool)
+    for r in np.unique(rec):
+        use[rng.permutation(np.where(rec == r)[0])[:60]] = True
+    print(" " * 15, " ".join(f"{r[:6]:>6}" for r in REGIONS), " moments")
+    for k, name in enumerate(IDS):
+        own = use & (far.argmax(1) == k) & (far[:, k] >= 0.3)
+        print(f"{name:15}", " ".join(f"{(top[own] == r).mean():6.0%}" for r in range(len(REGIONS))), f"{own.sum():8}")
+
+
 def check(folder):
     d, rg = np.load(f"{lib.CACHE}/axes.npz"), np.load(f"{lib.CACHE}/regions.npz")
     x = np.fromfile(f"{folder}/windows.f32", "<f4").reshape(-1, lib.WIN)
@@ -101,5 +127,7 @@ def check(folder):
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "check":
         check(sys.argv[2])
+    elif sys.argv[1:] == ["regions"]:
+        marks_and_regions()
     else:
         write()

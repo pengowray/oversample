@@ -269,7 +269,7 @@ pub(super) fn LiveView(
             })
             .collect::<Vec<_>>();
         let note = below.then(|| {
-            let mut t = format!("No species at {min:.2} or above");
+            let mut t = format!("No species above {min:.2}");
             if r.ultrasonic {
                 t.push_str(". ");
                 t.push_str(model.hearing);

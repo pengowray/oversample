@@ -68,37 +68,52 @@ const NAMES: [&str; REGIONS] = [
     "people talking",
     "faint outdoor noise",
 ];
+const INSECTS: usize = 0;
+const MUSIC: usize = 1;
+const RUMBLE: usize = 3;
+const CLICKS: usize = 4;
+const MOTORS: usize = 5;
+const DAWN: usize = 6;
+const CALLS: usize = 7;
+const CROWD: usize = 8;
+const QUIET: usize = 9;
 /// The second region is named from this share of the moment.
 const NAMED_FROM: f32 = 0.25;
 /// The same for the marks, in the order of [`MARKS`]. They describe the sound
 /// and not a species: the model's species are often wrong.
-const MARK_NAMES: [&str; MARKS.len()] = [
-    "a fluting bird song",
-    "a two-note whistle",
-    "sliding whistles",
-    "cawing crows",
-    "one person talking",
-    "a rising bird call",
-    "music",
-    "short low whistles",
-    "machinery",
-    "a whistle, then a buzz",
-    "steady insect noise",
-    "a steady hiss",
-    "running water",
-    "fast falling notes",
-    "a noisy indoor crowd",
-    "rasping grasshoppers",
-    "chirping crickets",
-    "very high squeaks",
-    "a high insect buzz",
-    "trilling frogs",
-    "a steady cricket trill",
-    "rustling",
-    "bursts of clicks",
-    "wind",
-    "high whistles",
-    "bursts of hissing",
+///
+/// With each name, the regions that are not named beside it: those that at
+/// least 10% of its moments are in (`python bundle.py regions` in
+/// `research/latent-decode`), so that "running water" is not also
+/// "clicks", and those that mean the same. `QUIET` is in none of them:
+/// `sounds_like` never names it beside a mark.
+const MARK_NAMES: [(&str, &[usize]); MARKS.len()] = [
+    ("a fluting bird song", &[DAWN, CALLS]),
+    ("a two-note whistle", &[DAWN, CALLS]),
+    ("sliding whistles", &[DAWN, CALLS]),
+    ("cawing crows", &[DAWN, CALLS]),
+    ("one person talking", &[RUMBLE, CALLS, CROWD]),
+    ("a rising bird call", &[DAWN, CALLS]),
+    ("music", &[MUSIC]),
+    ("short low whistles", &[DAWN, CALLS]),
+    ("machinery", &[MOTORS]),
+    ("a whistle, then a buzz", &[CALLS]),
+    ("steady insect noise", &[INSECTS, RUMBLE, CALLS]),
+    ("a steady hiss", &[RUMBLE, MOTORS, CALLS]),
+    ("running water", &[RUMBLE, CLICKS]),
+    ("fast falling notes", &[DAWN, CALLS]),
+    ("a noisy indoor crowd", &[CROWD]),
+    ("rasping grasshoppers", &[INSECTS, CALLS]),
+    ("chirping crickets", &[INSECTS, CALLS]),
+    ("very high squeaks", &[RUMBLE, CALLS]),
+    ("a high insect buzz", &[INSECTS, CALLS]),
+    ("trilling frogs", &[CALLS]),
+    ("a steady cricket trill", &[INSECTS, RUMBLE, CALLS]),
+    ("rustling", &[CLICKS]),
+    ("bursts of clicks", &[INSECTS, CLICKS, CALLS]),
+    ("wind", &[RUMBLE]),
+    ("high whistles", &[DAWN, CALLS]),
+    ("bursts of hissing", &[INSECTS, CALLS]),
 ];
 /// A mark is named from this value: its shape is easy to see from there on.
 const MARK_NAMED_FROM: f32 = 0.3;
@@ -452,8 +467,10 @@ fn reading_of_second(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAI
 }
 
 /// "Sounds like insects or a motor": the one or two regions nearest the
-/// reading, or the mark that stands out most. With an ultrasonic recording also
-/// how much of it the model uses.
+/// reading. Or the mark that stands out most, and the region that chose the
+/// kind of line when the mark's name doesn't say it: "Sounds like rain and
+/// steady insect noise". With an ultrasonic recording also how much of it the
+/// model uses.
 fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     let shares = &reading[..REGIONS];
     let mut by_share: Vec<usize> = (0..REGIONS).collect();
@@ -469,17 +486,18 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     let mark = marks
         .filter(|(_, &far)| far >= MARK_NAMED_FROM)
         .max_by(|a, b| a.1.total_cmp(b.1));
-    let names = mark.map_or_else(
-        || {
-            let of_regions = by_share.into_iter().enumerate();
-            of_regions
-                .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
-                .map(|(_, r)| NAMES[r])
-                .collect::<Vec<_>>()
-                .join(" or ")
-        },
-        |(name, _)| name.to_string(),
-    );
+    let line = by_share[0];
+    let names = match mark {
+        Some(((name, known), _)) if line == QUIET || known.contains(&line) => name.to_string(),
+        Some(((name, _), _)) => format!("{} and {name}", NAMES[line]),
+        None => by_share
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
+            .map(|(_, r)| NAMES[r])
+            .collect::<Vec<_>>()
+            .join(" or "),
+    };
     if rate >= ULTRASONIC_RATE {
         format!("Below 15\u{a0}kHz: {names}")
     } else {
@@ -821,6 +839,18 @@ mod tests {
         w[FIRST_MARK + 16] = 0.2;
         w[FIRST_MARK + 11] = 0.2;
         assert_eq!(sounds_like(&w, 48_000), "Sounds like faint outdoor noise");
+        // A line that the mark's name doesn't tell of is named before it.
+        let mut w = [0.05; DETAILS];
+        w[2] = 0.5;
+        w[FIRST_MARK..].fill(0.0);
+        w[FIRST_MARK + 10] = 0.4;
+        assert_eq!(
+            sounds_like(&w, 48_000),
+            "Sounds like rain and steady insect noise"
+        );
+        w[2] = 0.05;
+        w[CALLS] = 0.5;
+        assert_eq!(sounds_like(&w, 48_000), "Sounds like steady insect noise");
         let none = [0.0; DETAILS];
         assert_eq!(sounds_like(&none, 256_000), "No sound below 15\u{a0}kHz");
         assert_eq!(sounds_like(&none, 48_000), "No sound");
