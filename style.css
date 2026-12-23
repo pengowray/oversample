@@ -1610,6 +1610,9 @@ details.da-row > summary:focus-visible {
 .cd-name-line > .low-tag {
     margin-left: 0;
 }
+.detection-col-num > .low-tag {
+    margin-left: 0;
+}
 .cd-more {
     padding: 4px 6px;
 }
@@ -14065,6 +14068,16 @@ body.hfr-nudge-on .hfr-switch {
 /* The name takes the free width, so it wraps only when it has to. */
 .detection-table.cd-list td.detection-col-kind {
     width: 100%;
+}
+/* "Windows" is wider than the counts under it. It reaches to the left over the
+   empty heading of the names, so the names get that width. */
+.cd-list th.detection-col-flag + th.detection-col-num {
+    max-width: 0;
+    direction: rtl;
+}
+/* So a count and "low" in the next column don't read as one. */
+.cd-list .detection-col-num + .detection-col-num {
+    padding-left: 10px;
 }
 /* No fold applies yet (no results): no divider either. */
 .cd-folds:empty {
