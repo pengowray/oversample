@@ -495,7 +495,8 @@ A video export in 3D needs no key of its own: the action uses the scene's
 `show.three_d`, or states its own.
 
 **D** (2026-12-23) A video of a scene has the picture-in-picture boxes and the
-waveform below the spectrogram when the scene shows them.
+waveform below the spectrogram when the scene shows them. (The app's own MP4
+export draws both since v0.5.574, when the main view shows them.)
 
 **N** The app's MP4 export does not draw overlays other than annotations and
 source layers. Either the export learns to draw them, or the app lists what
@@ -902,7 +903,7 @@ opens OpenTimelineIO directly since 25.04.
 In the order each one blocks the next.
 
 1. **The list of settings.** The inventory is written:
-   `docs/settings-inventory.md` (164 rows, with each setting's name on
+   `docs/settings-inventory.md` (166 rows, with each setting's name on
    screen, allowed values, default, where it is kept today, and a proposed
    scene key). What it changes here:
    - **The keys in sections 5.1 and 5.2 match the app** since 2026-12-23,
@@ -921,7 +922,7 @@ In the order each one blocks the next.
    - **Per-file and app-wide settings are mixed.** A value a scene writes
      becomes the open file's own, and its linked files', at the next file
      switch. Another reason not to write state when applying.
-   - **Built in v0.5.508: `src/setting_table`**, 159 settings in v0.5.572, each with
+   - **Built in v0.5.508: `src/setting_table`**, 161 settings in v0.5.574, each with
      how to read and write it, its start value, per file or app-wide, its
      unit and its place in the apply order, and `snapshot` and `apply` on
      top. Its keys are working names, not this format's keys. What running
