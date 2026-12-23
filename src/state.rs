@@ -2355,8 +2355,8 @@ pub struct PsdState {
 pub struct VoiceState {
     /// "Show on spectrogram". Lasts for the session.
     pub show_on_spectrogram: bool,
-    /// "Formants up to". Lasts for the session.
-    pub ceiling: crate::voice::VoiceCeiling,
+    /// "Voice of" and the fields under it. Lasts for the session.
+    pub settings: crate::voice::VoiceSettings,
     /// Set when the Voice tab is first shown. Until then nothing is
     /// measured, even with "Show on spectrogram" on.
     pub used: bool,
@@ -2376,7 +2376,7 @@ impl Default for VoiceState {
     fn default() -> Self {
         Self {
             show_on_spectrogram: true,
-            ceiling: crate::voice::VoiceCeiling::default(),
+            settings: crate::voice::VoiceSettings::default(),
             used: false,
             result: None,
             progress: None,

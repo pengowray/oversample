@@ -26,8 +26,9 @@
 //! `--pitch-tail-rise DB`, `--above-range-margin R`, `--above-range-multiples N`,
 //! `--harmonic-min-db DB`, `--formant-min-harmonics N` (see `VoiceParams`).
 //! `--no-gates` turns them all off.
-//! `--scale F` starts from `VoiceParams::default().scaled(F)` (the app's
-//! "Formants up to" choice is 5500 Hz x F); give it before other options.
+//! `--frame S`, `--hop S` and `--min-pause S` set those lengths in seconds.
+//! `--scale F` starts from `VoiceParams::default().scaled(F)`; give it before
+//! other options.
 
 use oversample_core::audio::loader;
 use oversample_core::dsp::voice::{
@@ -42,7 +43,8 @@ const USAGE: &str = "usage: voice_measure <audio file> [--ceiling HZ] [--f0-min 
                      [--tail-rise DB] [--bridge FRAMES] [--pitch-tail-drop DB] \
                      [--pitch-tail-rise DB] [--above-range-margin R] \
                      [--above-range-multiples N] [--harmonic-min-db DB] \
-                     [--formant-min-harmonics N] [--no-gates] [--scale F] [--speech FILE]";
+                     [--formant-min-harmonics N] [--no-gates] \
+                     [--frame S] [--hop S] [--min-pause S] [--scale F] [--speech FILE]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -94,6 +96,9 @@ fn parse_args(args: &[String]) -> Result<(String, VoiceParams, Option<String>), 
             "--above-range-multiples" => params.above_range_multiples = value(a)? as usize,
             "--harmonic-min-db" => params.harmonic_min_db = value(a)? as f32,
             "--formant-min-harmonics" => params.formant_min_harmonics = value(a)? as usize,
+            "--frame" => params.frame_s = value(a)? as f32,
+            "--hop" => params.hop_s = value(a)? as f32,
+            "--min-pause" => params.min_pause_s = value(a)? as f32,
             "--no-gates" => {
                 params.min_voiced_hnr_db = -1e6;
                 params.formant_max_bandwidth_hz = 1e6;

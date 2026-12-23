@@ -26,81 +26,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
-/// The "Formants up to" choices. Each is the default settings for adult
-/// speech ([`VoiceParams::default`], ceiling 5500 Hz) scaled by
-/// [`VoiceCeiling::factor`]. A vocal tract's formants scale as 1 / its
-/// length, and 5500 Hz suits a tract of about 17 cm.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum VoiceCeiling {
-    Hz2750,
-    Hz5000,
-    #[default]
-    Hz5500,
-    Hz8000,
-    Hz11000,
-    Hz22000,
-}
-
-impl VoiceCeiling {
-    /// Menu order.
-    pub const ALL: [Self; 6] = [
-        Self::Hz2750,
-        Self::Hz5000,
-        Self::Hz5500,
-        Self::Hz8000,
-        Self::Hz11000,
-        Self::Hz22000,
-    ];
-
-    pub fn ceiling_hz(self) -> f32 {
-        match self {
-            Self::Hz2750 => 2750.0,
-            Self::Hz5000 => 5000.0,
-            Self::Hz5500 => 5500.0,
-            Self::Hz8000 => 8000.0,
-            Self::Hz11000 => 11_000.0,
-            Self::Hz22000 => 22_000.0,
-        }
-    }
-
-    /// The factor [`VoiceParams::scaled`] is given.
-    pub fn factor(self) -> f32 {
-        self.ceiling_hz() / VoiceParams::default().formant_ceiling_hz
-    }
-
-    pub fn params(self) -> VoiceParams {
-        VoiceParams::default().scaled(self.factor())
-    }
-
-    /// The option's text: the ceiling and the voice or vocal tract length it
-    /// suits.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hz2750 => "2.75\u{a0}kHz (vocal tract about 35\u{a0}cm)",
-            Self::Hz5000 => "5\u{a0}kHz (deep adult voice)",
-            Self::Hz5500 => "5.5\u{a0}kHz (adult speech)",
-            Self::Hz8000 => "8\u{a0}kHz (child, about 12\u{a0}cm)",
-            Self::Hz11000 => "11\u{a0}kHz (about 9\u{a0}cm)",
-            Self::Hz22000 => "22\u{a0}kHz (about 4\u{a0}cm)",
-        }
-    }
-
-    /// The `<option>` value.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Hz2750 => "2750",
-            Self::Hz5000 => "5000",
-            Self::Hz5500 => "5500",
-            Self::Hz8000 => "8000",
-            Self::Hz11000 => "11000",
-            Self::Hz22000 => "22000",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.key() == key)
-    }
-}
+mod settings;
+pub use settings::{VoicePreset, VoiceSettings, FORMANTS_HZ, PAUSE_S};
 
 /// What part of the file was measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,7 +88,7 @@ pub struct Request {
     /// The rate the file is read at (changed by a time-expansion correction).
     pub rate: u32,
     pub view: ChannelView,
-    pub ceiling: VoiceCeiling,
+    pub settings: VoiceSettings,
     pub kind: StretchKind,
     pub start_s: f64,
     pub end_s: f64,
@@ -216,8 +143,8 @@ const MAX_SECS: f64 = 60.0;
 /// 384 kHz audio reaches it at about 21 s, 500 kHz at 16 s.
 const MAX_SAMPLES: f64 = 8_000_000.0;
 
-/// The most frames measured: 10 s at the default 6.25 ms between frames,
-/// 2.5 s at the 22 kHz choice (1.56 ms) and 20 s at 2.75 kHz (12.5 ms).
+/// The most frames measured: 10 s at the default 6.25 ms between frames, and
+/// 20 s with "Large mammal" (12.5 ms).
 /// Voiced frames cost the most (formants are measured only on them). In
 /// Chrome (release WASM, 2026-12), 24 s of the 256 kHz horseshoe bat demo
 /// (3,832 frames) took 4.8 s, about 1.26 ms a frame, and 24 s of a 48 kHz
@@ -306,7 +233,7 @@ pub fn install(state: AppState) {
             stop(state.voice.progress().get_untracked().is_some());
             return;
         };
-        let ceiling = state.voice.ceiling().get();
+        let settings = state.voice.settings().get();
         let (kind, start_s, end_s) = match selection.get() {
             Some((a, b)) => (StretchKind::Selection, a, b),
             None => {
@@ -342,7 +269,7 @@ pub fn install(state: AppState) {
             file_id,
             rate,
             view,
-            ceiling,
+            settings,
             kind,
             start_s,
             end_s,
@@ -493,7 +420,7 @@ async fn measure(
         return;
     };
     let rate = request.rate;
-    let mut params = request.ceiling.params();
+    let mut params = request.settings.params();
     let start_s = request.start_s.clamp(0.0, duration);
     let end_s = request.end_s.clamp(start_s, duration);
     let wanted_s = end_s - start_s;
@@ -587,7 +514,9 @@ async fn measure(
 
     // Jitter and shimmer, in pieces.
     let mut cycles = VoiceCycles::default();
-    if let Some(mut meter) = CycleMeter::new(&track, samples.len(), rate) {
+    let meter = (request.settings.formants_up_to_hz)
+        .and_then(|_| CycleMeter::new(&track, samples.len(), rate));
+    if let Some(mut meter) = meter {
         let mut slice_start = js_sys::Date::now();
         while meter.step(&samples, &track) {
             if js_sys::Date::now() - slice_start < SLICE_MS {
@@ -630,13 +559,13 @@ async fn measure(
     state.log_debug(
         "info",
         format!(
-            "Voice: {} at {} Hz, {} frames, {} kHz option: {:.0} ms \
+            "Voice: {} at {} Hz, {} frames, {}: {:.0} ms \
              (reading {:.0} ms, finding the loudest frame {:.0} ms, measuring {:.0} ms, \
              jitter and shimmer {:.0} ms from {} of {} cycles, speech {:.0} ms, pauses by {:?})",
             secs_text(measured_s),
             rate,
             n_frames,
-            request.ceiling.ceiling_hz() / 1000.0,
+            request.settings.name(),
             now - started,
             read_done - started,
             reference_done - read_done,

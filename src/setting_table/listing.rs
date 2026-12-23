@@ -318,7 +318,11 @@ pub fn listings() -> Vec<Listing> {
         }),
         listing!(VoiceState {
             show_on_spectrogram => In(&["overlays.voice"]),
-            ceiling => In(&["overlays.voice.formants_up_to"]),
+            settings => In(&[
+                "overlays.voice.formants_up_to",
+                "overlays.voice.pitch_hz",
+                "overlays.voice.min_pause_s",
+            ]),
             used => NotSetting("set when the Voice tab is first shown"),
             result => RESULT,
             progress => RESULT,

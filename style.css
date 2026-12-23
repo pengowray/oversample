@@ -999,6 +999,95 @@ details.da-row > summary:focus-visible {
     width: 100%;
     min-height: 24px;
 }
+/* The button of the "Voice of" menu, with the look of the native menus. */
+.voice-of-btn {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: inherit;
+    text-align: left;
+}
+.voice-of-name {
+    flex: 1;
+    min-width: 0;
+}
+.voice-of-caret {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: 0 3px 3px 0;
+    border-right: 1.5px solid #ccc;
+    border-bottom: 1.5px solid #ccc;
+    transform: rotate(45deg);
+}
+/* Over the sidebar, which on phones lies over the page. */
+.layer-panel.voice-of-menu {
+    z-index: 1100;
+}
+.voice-of-menu [role="group"] + .layer-panel-title {
+    padding-top: 8px;
+}
+.layer-panel-opt.voice-of-opt {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    color: #ccc;
+}
+.layer-panel-opt.voice-of-opt.sel {
+    color: #6da;
+}
+.voice-of-range {
+    color: #999;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
+/* Name, fields, unit. The fields and the units are in line from row to row. */
+.voice-setting-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    font-size: 12px;
+    color: #aaa;
+}
+.voice-setting-row > :first-child {
+    flex: 1;
+    white-space: nowrap;
+}
+.voice-setting-row .typed-number {
+    flex: none;
+    width: 52px;
+}
+.voice-setting-row .factor-input {
+    font-size: 12px;
+    padding: 0 5px;
+}
+.voice-setting-to {
+    color: #999;
+}
+.voice-setting-unit {
+    width: 22px;
+    color: #999;
+}
+@media (pointer: coarse), (max-width: 640px) {
+    .voice-setting .voice-of-btn {
+        min-height: 40px;
+        font-size: 14px;
+    }
+    .layer-panel-opt.voice-of-opt {
+        padding: 10px;
+    }
+    .voice-setting-row {
+        min-height: 44px;
+    }
+    .voice-setting-row .typed-number {
+        width: 66px;
+    }
+    .voice-setting-row .factor-input {
+        font-size: 14px;
+    }
+}
 .voice-hint {
     font-size: 11px;
     color: #999;

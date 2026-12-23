@@ -432,3 +432,54 @@ fn saving_a_change_leaves_the_rest_of_the_scene_as_it_was() {
     });
     assert_eq!(hear.get("gain"), None);
 }
+
+/// Until version 0.5.588 the pitch range followed from "Formants up to", and
+/// `pitch_hz` did not exist.
+#[test]
+fn a_scene_without_a_voice_pitch_range_keeps_the_one_it_had() {
+    let pitch = |show: &str| {
+        let (s, problems) = read_scene(show, "");
+        assert_eq!(problems, Vec::<String>::new(), "{show}");
+        get::<(f32, f32)>(&s, "overlays.voice.pitch_hz")
+    };
+    assert_eq!(pitch("{}"), (60.0, 600.0));
+    assert_eq!(pitch("voice: {formants_up_to_hz: 22000}"), (240.0, 2400.0));
+    assert_eq!(pitch("voice: {formants_up_to_hz: 2750}"), (30.0, 300.0));
+    // Moved below the formant limit.
+    assert_eq!(
+        pitch("voice: {formants_up_to_hz: 2000, pitch_hz: [100, 9000]}"),
+        (100.0, 2000.0)
+    );
+}
+
+#[test]
+fn every_voice_preset_comes_back_from_a_scene() {
+    use crate::voice::{VoicePreset, VoiceSettings};
+    let custom = VoiceSettings {
+        pitch_hz: (60.0, 600.0),
+        formants_up_to_hz: Some(8000.0),
+        min_pause_s: 0.15,
+    };
+    let presets = VoicePreset::PEOPLE
+        .into_iter()
+        .chain(VoicePreset::ANIMALS)
+        .map(VoicePreset::settings);
+    for v in presets.chain([custom]) {
+        let mut s = super::defaults::format_defaults();
+        s.insert(
+            "overlays.voice.formants_up_to",
+            Setting::new(v.formants_up_to_hz),
+        );
+        s.insert("overlays.voice.pitch_hz", Setting::new(v.pitch_hz));
+        s.insert("overlays.voice.min_pause_s", Setting::new(v.min_pause_s));
+        let (show, hear) = written(&s);
+        let (back, problems) = decode(&yaml(&text(&show)), &yaml(&text(&hear)), REC);
+        assert_eq!(problems, Vec::<String>::new());
+        let back = VoiceSettings {
+            pitch_hz: get(&back, "overlays.voice.pitch_hz"),
+            formants_up_to_hz: get(&back, "overlays.voice.formants_up_to"),
+            min_pause_s: get(&back, "overlays.voice.min_pause_s"),
+        };
+        assert_eq!(back, v, "{}", text(&show));
+    }
+}

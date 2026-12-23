@@ -1235,3 +1235,54 @@ fn voice_variation_of_a_steady_vowel_is_small() {
     // No voice, no values.
     assert_eq!(measure(&vec![0.0; 44_100]), Default::default());
 }
+
+/// The app keeps the windows of adult speech for higher voices
+/// (`VoiceSettings::params`). Formants are then as right as with windows
+/// scaled as the frequencies are.
+#[test]
+fn voice_formants_of_higher_voices_with_speech_windows() {
+    let speech = VoiceParams::default();
+    for (factor, sr) in [(8.0 / 5.5, 48_000u32), (4.0, 96_000)] {
+        let scaled = speech.scaled(factor as f32);
+        let long = VoiceParams {
+            frame_s: speech.frame_s,
+            hop_s: speech.hop_s,
+            ..scaled.clone()
+        };
+        let (mut with_scaled, mut with_long) = (Vec::new(), Vec::new());
+        for name in ["a", "i", "u"] {
+            let truth: Vec<(f64, f64)> = vowel_formants(name)
+                .iter()
+                .map(|&(f, b)| (f * factor, b * factor))
+                .collect();
+            for f0 in [110.0, 160.0, 220.0, 280.0] {
+                let glide = |t: f64| f0 * factor * (1.0 + 0.1 * (TAU * t).sin());
+                let x = with_noise(&vowel(sr, 1.0, glide, &truth, 0.0), 25.0, 7);
+                for (p, out) in [(&scaled, &mut with_scaled), (&long, &mut with_long)] {
+                    let s = summarize(&analyze_voice(&x, sr, p));
+                    let errors = formant_errors(&s, &truth);
+                    out.extend(errors.iter().take(3).map(|e| e.map_or(100.0, f64::abs)));
+                }
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let (a, b) = (mean(&with_scaled), mean(&with_long));
+        println!("x{factor:.2}: mean error of F1 to F3 {a:.1}% scaled, {b:.1}% long");
+        assert!(b < a + 1.0, "x{factor}: {a} {b}");
+    }
+}
+
+#[test]
+fn voice_shortest_pause_decides_what_a_pause_is() {
+    let sr = 48_000;
+    // Two groups with 0.18 s of silence between them.
+    let x = syllable_train(sr, 200.0, 2, 4, (0.20, 0.10, 6.0, 0.18));
+    for (min_pause_s, pauses) in [(0.3, 0), (0.1, 1), (0.05, 1)] {
+        let p = VoiceParams {
+            min_pause_s,
+            ..VoiceParams::default()
+        };
+        let s = summarize(&analyze_voice(&x, sr, &p));
+        assert_eq!((s.syllables, s.pauses), (8, pauses), "{min_pause_s}");
+    }
+}

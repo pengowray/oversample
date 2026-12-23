@@ -156,6 +156,68 @@ function syllables(t: number): number {
   return 0.5 - 0.5 * Math.cos(Math.PI * ramp);
 }
 
+test("voice: a preset sets the fields, and a changed field makes it Custom", async ({ page }) => {
+  // One 3 kHz harmonic: above the pitches of speech.
+  await openVoice(page, vowelWav(2, undefined, 0, 3000));
+  const preset = page.locator("#voice-of");
+  const names = page.locator(".voice-of-menu [role=option] > span:first-child");
+  await expect(preset).toHaveText("Adult speech");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("600");
+  await expect(page.locator("#voice-formants")).toHaveValue("5.5");
+  await expect(value(page, "Voiced")).toHaveText("0%", { timeout: 30_000 });
+  await preset.click();
+  await expect(names).toHaveText([
+    "Deep adult voice",
+    "Adult speech",
+    "Child",
+    "Large mammal (deer, cattle)",
+    "Medium mammal (dog, monkey)",
+    "Small mammal (squirrel, otter)",
+    "Bird",
+  ]);
+  await names.last().click();
+  await expect(page.locator(".voice-of-menu")).toHaveCount(0);
+  await expect(preset).toHaveText("Bird");
+  await expect(page.locator("#voice-pitch-min")).toHaveValue("500");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("10,000");
+  await expect(page.locator("#voice-pause")).toHaveValue("0.05");
+  await expect(value(page, "Pitch")).toHaveText(/^3,0[01]0\sHz$/, { timeout: 30_000 });
+  // Bird has no formants: their setting and rows are gone.
+  await expect(page.locator("#voice-formants")).toHaveCount(0);
+  await expect(page.locator(".voice-formants")).toHaveCount(0);
+  await expect(row(page, "Harmonics H1\u2212H2")).toHaveCount(0);
+  await expect(row(page, "Jitter (RAP)")).toHaveCount(0);
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /^Gaps of 0\.05\ss or more/);
+
+  // A typed value.
+  await page.locator("#voice-pitch-max").fill("2000");
+  await page.keyboard.press("Enter");
+  await expect(preset).toHaveText("Custom");
+  await expect(value(page, "Voiced")).toHaveText("0%", { timeout: 30_000 });
+  // Out of range: the nearest allowed value. Not a number: no change.
+  await page.locator("#voice-pitch-max").fill("99999");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("20,000");
+  await page.locator("#voice-pitch-max").fill("high");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#voice-pitch-max")).toHaveValue("20,000");
+
+  // With the keyboard: down from Custom opens the list, Escape closes it.
+  await preset.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(names.first().locator("..")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".voice-of-menu")).toHaveCount(0);
+  await expect(preset).toBeFocused();
+  await expect(preset).toHaveText("Custom");
+  await page.keyboard.press("ArrowDown");
+  await expect(names.first().locator("..")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(preset).toHaveText("Adult speech");
+  await expect(page.locator("#voice-formants")).toHaveValue("5.5");
+});
+
 test("voice: every row is one line high, also without values", async ({ page }) => {
   // The second harmonic of 320 Hz is close to F1, so H1−H2 can't be measured.
   await openVoice(page, vowelWav(2, undefined, 0, 320));

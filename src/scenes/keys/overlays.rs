@@ -6,10 +6,10 @@ use super::{Control, Field};
 use crate::bat_book::call_sketch::{FormKey, FormKind};
 use crate::classifier::strips::StripSpecies;
 use crate::classifier::Method;
-use crate::scenes::codec::{number, read};
+use crate::scenes::codec::{num32, number, pair, read};
 use crate::setting_table::Snapshot;
 use crate::state::DetectionMethod;
-use crate::voice::VoiceCeiling;
+use crate::voice::{VoiceSettings, FORMANTS_HZ, PAUSE_S};
 use yaml_serde::{Mapping, Value as Yaml};
 
 const BAT_BOOK: Option<Control> = Some(Control::BatBook);
@@ -109,6 +109,13 @@ pub(super) fn fields() -> Vec<Field> {
             },
         ),
         formants_up_to(),
+        voice_pitch(),
+        float32(
+            "show.voice.shortest_pause_s",
+            "overlays.voice.min_pause_s",
+            OVERLAYS,
+            (PAUSE_S.0 as f64, PAUSE_S.1 as f64),
+        ),
         call_form(),
     ]
 }
@@ -236,27 +243,75 @@ fn strip_components() -> Field {
     )
 }
 
-/// One of the frequencies in the Voice tab's "Formants up to" list. The app
-/// does not convert it when the recording's rate is corrected, so neither
-/// does a scene.
+const VOICE_FORMANTS: &str = "overlays.voice.formants_up_to";
+const VOICE_PITCH: &str = "overlays.voice.pitch_hz";
+
+/// The Voice tab's settings in `s`, without the shortest pause.
+fn voice_settings(s: &Snapshot) -> VoiceSettings {
+    VoiceSettings {
+        pitch_hz: read(s, VOICE_PITCH),
+        formants_up_to_hz: read(s, VOICE_FORMANTS),
+        ..VoiceSettings::default()
+    }
+}
+
+/// The Voice tab's "Formants up to", or `none` for a voice without formants.
+/// The app does not convert the tab's settings when the recording's rate is
+/// corrected (`setting_table::checks::NOT_CONVERTIBLE`), so neither does a
+/// scene.
 fn formants_up_to() -> Field {
-    const KEY: &str = "overlays.voice.formants_up_to";
     field(
         "show.voice.formants_up_to_hz",
-        &[KEY],
+        &[VOICE_FORMANTS],
         OVERLAYS,
         |s| {
-            Some(crate::scenes::codec::num32(
-                read::<VoiceCeiling>(s, KEY).ceiling_hz(),
-            ))
+            Some(match read::<Option<f32>>(s, VOICE_FORMANTS) {
+                Some(hz) => num32(hz),
+                None => Yaml::from("none"),
+            })
         },
         |y, s| {
-            let hz = number(y, 0.0, MAX_HZ)?;
-            let ceiling = VoiceCeiling::ALL
-                .into_iter()
-                .find(|c| f64::from(c.ceiling_hz()) == hz)
-                .ok_or("not a frequency in the \"Formants up to\" list")?;
-            set(s, KEY, ceiling);
+            let (lo, hi) = FORMANTS_HZ;
+            let up_to = match y.as_str() {
+                Some("none") => None,
+                _ => Some(number(y, f64::from(lo), f64::from(hi))? as f32),
+            };
+            set(s, VOICE_FORMANTS, up_to);
+            // A scene without `pitch_hz` has the range that goes with this
+            // limit: until version 0.5.588 there was no other.
+            set(s, VOICE_PITCH, VoiceSettings::pitch_for_formants(up_to));
+            Ok(())
+        },
+    )
+}
+
+/// The Voice tab's pitch range, or `auto` for the one that goes with
+/// `formants_up_to_hz`, which is read before this key.
+fn voice_pitch() -> Field {
+    field(
+        "show.voice.pitch_hz",
+        &[VOICE_PITCH],
+        OVERLAYS,
+        |s| {
+            let v = voice_settings(s);
+            if v.pitch_hz == VoiceSettings::pitch_for_formants(v.formants_up_to_hz) {
+                return Some(Yaml::from("auto"));
+            }
+            Some(
+                [v.pitch_hz.0, v.pitch_hz.1]
+                    .into_iter()
+                    .map(num32)
+                    .collect(),
+            )
+        },
+        |y, s| {
+            if y.as_str() == Some("auto") {
+                return Ok(());
+            }
+            let (lo, hi) = pair(y)?;
+            let hz = |y| number(y, 0.0, MAX_HZ).map(|x| x as f32);
+            let pitch = voice_settings(s).with_pitch(hz(lo)?, hz(hi)?).pitch_hz;
+            set(s, VOICE_PITCH, pitch);
             Ok(())
         },
     )

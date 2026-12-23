@@ -112,7 +112,7 @@ use signal::{decimated_span, Ffts, Signal};
 use std::f64::consts::TAU;
 
 pub use cycles::{voice_cycles, CycleMeter, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MATCH};
-pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_PAUSE_S, MIN_SYLLABLES_FOR_RATE};
+pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_SYLLABLES_FOR_RATE};
 pub use speech::{Speech, SpeechMeter, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
 pub use variation::{voice_variation, VoiceVariation, MIN_PITCH_MOVE_ST};
@@ -226,6 +226,9 @@ pub struct VoiceParams {
     /// cleared the tones completely but cost the vowels more right marks
     /// (6,631) than wrong (4,583).
     pub formant_min_harmonics: usize,
+    /// The shortest pause, in seconds: of quiet, or of no speech. Voiceless
+    /// consonants and the closure of a "t" or "k" are mostly under 0.2 s.
+    pub min_pause_s: f32,
 }
 
 impl Default for VoiceParams {
@@ -253,6 +256,7 @@ impl Default for VoiceParams {
             above_range_multiples: 4,
             harmonic_min_db: 10.0,
             formant_min_harmonics: 3,
+            min_pause_s: 0.3,
         }
     }
 }
@@ -376,7 +380,7 @@ pub struct VoiceSummary {
     /// Average syllable length, pauses left out. `None` below
     /// [`MIN_SYLLABLES_FOR_RATE`] syllables.
     pub syllable_len_s: Option<f32>,
-    /// Gaps of at least [`MIN_PAUSE_S`] (see [`PausesBy`]).
+    /// Gaps of at least `min_pause_s` (see [`PausesBy`]).
     pub pauses: usize,
     /// Share of [`VoiceRhythm::span_s`] that is in pauses. `None` with no
     /// voiced sound.

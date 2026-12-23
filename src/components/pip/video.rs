@@ -18,7 +18,7 @@ use crate::pip::place::{PipPlaces, Rect, EDGE, MIN_H, MIN_W};
 use crate::pip::{Marked, PipBox};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
-use crate::voice::VoiceCeiling;
+use crate::voice::VoiceSettings;
 use crate::web_util::call_js;
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -298,7 +298,7 @@ struct SpectrumBody {
 
 struct FormantsBody {
     measured: formants::Measured,
-    ceiling: VoiceCeiling,
+    settings: VoiceSettings,
     /// The voice drawn last, and when it is.
     vowel: Option<(Vowel, f64)>,
     chart: ChartHost,
@@ -401,7 +401,7 @@ impl VideoBox {
             })),
             PipBox::Formants => Body::Formants(Box::new(FormantsBody {
                 measured: Default::default(),
-                ceiling: state.voice.ceiling().get_untracked(),
+                settings: state.voice.settings().get_untracked(),
                 vowel: None,
                 chart: ChartHost::new("formants")?,
                 next_ms: 0.0,
@@ -471,11 +471,11 @@ impl VideoBox {
             }
             Body::Formants(f) => {
                 let made = match due(&mut f.next_ms) {
-                    true => f.measured.step(state, focus, f.ceiling).await,
+                    true => f.measured.step(state, focus, f.settings).await,
                     false => None,
                 };
                 made.map(|made| {
-                    let json = made.0.chart(f.ceiling);
+                    let json = made.0.chart(f.settings);
                     f.vowel = Some(made);
                     json
                 })
@@ -595,6 +595,11 @@ impl VideoBox {
                 items
             }
             Body::Drawing(d) => words(d.facts()),
+            Body::Formants(f) if f.settings.formants_up_to_hz.is_none() => vec![Item {
+                dot: None,
+                text: formants::NO_FORMANTS.to_string(),
+                colour: MUTED,
+            }],
             Body::Formants(f) => {
                 let Some((v, _)) = &f.vowel else {
                     return Vec::new();
