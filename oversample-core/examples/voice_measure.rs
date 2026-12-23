@@ -150,6 +150,7 @@ fn measure(path: &str, params: &VoiceParams, speech: Option<&str>) -> Result<Val
                 "centroid_hz": f.centroid_hz.map(|v| round(v as f64, 1)),
                 "tilt_db_per_octave": f.tilt_db_per_octave.map(|v| round(v as f64, 2)),
                 "harmonics": f.harmonics,
+                "h1_h2_db": f.h1_h2_db.map(|v| round(v as f64, 2)),
             })
         })
         .collect();

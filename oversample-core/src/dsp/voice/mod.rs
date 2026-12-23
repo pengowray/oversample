@@ -76,6 +76,11 @@
 //!    `harmonic_min_db` above the noise per bin, which is the frame's power
 //!    times 1 - r (r: the pitch correlation, at most
 //!    [`HARMONIC_FLOOR_MAX_R`]) spread evenly over the bins.
+//! 10. First harmonic over second (H1-H2), on frames with F1 to F3: the
+//!    difference of the first two harmonic peaks of step 9, less what
+//!    formants of the measured frequencies and typical bandwidths add. In
+//!    synthetic vowels of 85 to 300 Hz it is within 2 dB of the source's, and
+//!    without that step it was up to 19 dB off.
 //!
 //! Limits, from the synthetic vowels in `tests/voice.rs`: LPC pulls each
 //! formant towards the nearest harmonic. Up to F0 100 Hz, F1 to F3 are
@@ -98,6 +103,7 @@ mod signal;
 mod spectrum;
 mod speech;
 mod summary;
+mod variation;
 
 use gates::{Levels, Picked, PickedFrames};
 use pitch::{viterbi, Candidates};
@@ -109,6 +115,7 @@ pub use cycles::{voice_cycles, CycleMeter, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MA
 pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_PAUSE_S, MIN_SYLLABLES_FOR_RATE};
 pub use speech::{Speech, SpeechMeter, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
+pub use variation::{voice_variation, VoiceVariation, MIN_PITCH_MOVE_ST};
 
 /// Settings for [`analyze_voice`]. Frequencies in Hz, times in seconds.
 /// Fields missing from serialized settings take their default.
@@ -306,6 +313,11 @@ pub struct VoiceFrame {
     /// `harmonic_min_db` above the noise per bin (from the HNR). Voiced
     /// frames only.
     pub harmonics: Option<u32>,
+    /// Level of the first harmonic over the second, in dB, without what the
+    /// formants F1 to F3 add to each. High in a breathy voice, low in a creaky one.
+    /// Only on frames with F1 to F3 and with F1 well above the second
+    /// harmonic.
+    pub h1_h2_db: Option<f32>,
 }
 
 /// Result of [`analyze_voice`] or [`analyze_voice_range`].
@@ -348,6 +360,10 @@ pub struct VoiceSummary {
     pub centroid_hz: Option<f32>,
     /// Median of the voiced frames' tilts.
     pub tilt_db_per_octave: Option<f32>,
+    /// Median of the frames' [`VoiceFrame::h1_h2_db`]. `None` when under
+    /// [`MIN_H1_H2_S`] of sound has one.
+    pub h1_h2_db: Option<f32>,
+    pub variation: VoiceVariation,
     /// Runs of consecutive voiced frames.
     pub voiced_stretches: usize,
     /// `voiced_stretches` per second of `duration_s`.
@@ -376,6 +392,10 @@ pub struct VoiceSummary {
 
 /// Level given to frames of digital silence.
 pub const LEVEL_FLOOR_DB: f32 = -150.0;
+
+/// With less sound than this that has a [`VoiceFrame::h1_h2_db`], in seconds,
+/// the summary has none.
+pub const MIN_H1_H2_S: f64 = 0.1;
 /// When no reference level is given to [`analyze_voice_range`], each frame's
 /// level is compared with the loudest frame within this many seconds either
 /// side. After a pause longer than this, a quiet sound becomes its own
@@ -821,6 +841,7 @@ impl Setup {
                     centroid_hz: None,
                     tilt_db_per_octave: None,
                     harmonics: None,
+                    h1_h2_db: None,
                 };
                 if voiced {
                     let shape = self.spectrum_shape(&sig, i, chosen.freq, chosen.r, &mut ffts);
@@ -829,6 +850,9 @@ impl Setup {
                     frame.harmonics = Some(shape.harmonics);
                     if self.formants_allowed(chosen, shape.harmonics, &levels, i) {
                         frame.formants = self.formants(&sig, i);
+                        frame.h1_h2_db = shape
+                            .h1_h2
+                            .and_then(|d| self.source_h1_h2(d, chosen.freq, &frame.formants));
                     }
                 }
                 frame

@@ -1135,3 +1135,103 @@ fn voice_noise_warning_starts_later_with_the_speech_network() {
         );
     }
 }
+
+/// Level of harmonic `h` of the Rosenberg source in [`vowel`], in dB, after
+/// the lip radiation.
+fn source_harmonic_db(h: usize) -> f64 {
+    let n = 20_000;
+    let (re, im) = (0..n).fold((0.0, 0.0), |(re, im), i| {
+        let phase = i as f64 / n as f64;
+        let (sin, cos) = (TAU * h as f64 * phase).sin_cos();
+        (re + rosenberg(phase) * cos, im + rosenberg(phase) * sin)
+    });
+    20.0 * (re.hypot(im) * h as f64).log10()
+}
+
+/// The first harmonic over the second is the same in every vowel, because the
+/// source is the same. Without the correction for the formants /i/ at 85 Hz
+/// reads 3 dB lower than /a/, and other pitches up to 19 dB off.
+#[test]
+fn voice_h1_h2_is_the_sources() {
+    let truth = source_harmonic_db(1) - source_harmonic_db(2);
+    let h1_h2 = |name: &str, f0: f64| {
+        let x = vowel(44_100, 0.8, |_| f0, &vowel_formants(name), 0.02);
+        summarize(&analyze_voice(&x, 44_100, &VoiceParams::default())).h1_h2_db
+    };
+    for (name, f0s) in [
+        ("a", &[85.0, 110.0, 135.0, 170.0, 210.0, 250.0][..]),
+        ("i", &[85.0]),
+        ("u", &[85.0, 110.0]),
+    ] {
+        for &f0 in f0s {
+            let got = h1_h2(name, f0).expect("F1 is high enough") as f64;
+            assert!(
+                (got - truth).abs() < 1.5,
+                "{name} {f0}: {got:.1}, not {truth:.1}"
+            );
+        }
+    }
+    // F1 is at or under the second harmonic.
+    assert_eq!(h1_h2("i", 170.0), None);
+    assert_eq!(h1_h2("u", 210.0), None);
+}
+
+/// Pitch that is level, rises by `st` semitones in `rise_s`, is level again,
+/// and falls in twice the time.
+fn up_and_down(base: f64, st: f64, rise_s: f64) -> (f64, impl Fn(f64) -> f64) {
+    let cycle = 0.4 + 3.0 * rise_s;
+    let f0 = move |t: f64| {
+        let x = t % cycle;
+        let up = ((x - 0.2) / rise_s).clamp(0.0, 1.0);
+        let down = ((x - 0.4 - rise_s) / (2.0 * rise_s)).clamp(0.0, 1.0);
+        base * 2f64.powf(st * (up - down) / 12.0)
+    };
+    (4.0 * cycle, f0)
+}
+
+#[test]
+fn voice_pitch_rises_and_falls_have_their_speed() {
+    for base in [100.0, 200.0] {
+        for (st, rise_s) in [(4.0, 0.4), (4.0, 0.1), (2.0, 0.1), (8.0, 0.2)] {
+            let (seconds, f0) = up_and_down(base, st, rise_s);
+            let x = vowel(44_100, seconds, f0, &vowel_formants("a"), 0.05);
+            let track = analyze_voice(&x, 44_100, &VoiceParams::default());
+            let v = summarize(&track).variation;
+            let label = format!("{st} semitones in {rise_s} s from {base} Hz: {v:?}");
+            assert_eq!((v.rises, v.falls), (4, 4), "{label}");
+            let near = |got: Option<f32>, truth: f64| {
+                got.is_some_and(|got| (got as f64 / truth - 1.0).abs() < 0.08)
+            };
+            assert!(near(v.rise_st_per_s, st / rise_s), "{label}");
+            assert!(near(v.fall_st_per_s, st / rise_s / 2.0), "{label}");
+        }
+    }
+}
+
+#[test]
+fn voice_variation_of_a_steady_vowel_is_small() {
+    let x = vowel(44_100, 1.0, |_| 120.0, &vowel_formants("a"), 0.02);
+    let measure =
+        |x: &[f32]| summarize(&analyze_voice(x, 44_100, &VoiceParams::default())).variation;
+    let steady = measure(&x);
+    assert_eq!((steady.rises, steady.falls), (0, 0));
+    assert_eq!(steady.rise_st_per_s, None);
+    assert!(steady.pitch_span_st.is_some_and(|v| v < 0.1), "{steady:?}");
+    assert!(steady.level_span_db.is_some_and(|v| v < 0.3), "{steady:?}");
+
+    // Half of the time 10 dB softer. The recording's gain changes nothing.
+    let changing: Vec<f32> = x
+        .iter()
+        .enumerate()
+        .map(|(i, v)| if i / 11_025 % 2 == 0 { *v } else { *v * 0.3162 })
+        .collect();
+    let changing_softly: Vec<f32> = changing.iter().map(|v| v * 0.1).collect();
+    let (loud, soft) = (measure(&changing), measure(&changing_softly));
+    for v in [loud, soft] {
+        let span = v.level_span_db.expect("voiced");
+        assert!((span - 10.0).abs() < 1.0, "{v:?}");
+    }
+
+    // No voice, no values.
+    assert_eq!(measure(&vec![0.0; 44_100]), Default::default());
+}

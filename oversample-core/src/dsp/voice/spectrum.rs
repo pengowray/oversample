@@ -2,7 +2,15 @@
 
 use super::gates::R_MARGIN;
 use super::signal::{Ffts, Signal};
-use super::{Setup, HARMONIC_FLOOR_MAX_R};
+use super::{Formant, Setup, HARMONIC_FLOOR_MAX_R};
+use std::f64::consts::{PI, TAU};
+
+/// Bandwidths of F1 to F3 in an adult's vowels, in Hz. The measured ones are
+/// not used, because at high pitches they are often far too narrow.
+const TYPICAL_BANDWIDTHS_HZ: [f64; 3] = [80.0, 100.0, 150.0];
+/// Harmonics 1 and 2 are compared only where F1 is at least this many times
+/// the pitch. See `voice_h1_h2_is_the_sources` in `tests/voice.rs`.
+const MIN_F1_OVER_F0: f64 = 2.4;
 
 impl Setup {
     /// Spectral centroid, harmonic tilt and harmonic count of a voiced frame.
@@ -71,11 +79,52 @@ impl Setup {
             .then(|| weighted_slope(&pts))
             .flatten()
             .map(|s| s as f32);
+        // Harmonics 1 and 2, when both are clear of the noise.
+        let h1_h2 = match pts[..] {
+            [h1, h2, ..] if h1.1.min(h2.1) >= 10.0 * noise_floor.log10() => Some(h1.1 - h2.1),
+            _ => None,
+        };
         Shape {
             centroid,
             tilt,
             harmonics,
+            h1_h2,
         }
+    }
+
+    /// The level of harmonic 1 over harmonic 2 in the sound of the vocal
+    /// cords: `measured` (from [`Shape`]) without what the formants F1 to F3
+    /// add to each. That is up to 19 dB, so without this the value says more
+    /// about the vowel than about the voice (Iseli and Alwan 2004).
+    ///
+    /// `None` when F1 is too near harmonic 2 to know how much it adds: see
+    /// [`MIN_F1_OVER_F0`].
+    pub(super) fn source_h1_h2(&self, measured: f64, f0: f64, formants: &[Formant]) -> Option<f32> {
+        let [f1, f2, f3, ..] = formants else {
+            return None;
+        };
+        if (f1.freq_hz as f64) < MIN_F1_OVER_F0 * f0 {
+            return None;
+        }
+        let scale = self.params.formant_ceiling_hz as f64 / 5500.0;
+        let added: f64 = [f1, f2, f3]
+            .into_iter()
+            .zip(TYPICAL_BANDWIDTHS_HZ)
+            .map(|(f, bandwidth)| {
+                let gain = |freq| self.resonance_db(f.freq_hz as f64, bandwidth * scale, freq);
+                gain(f0) - gain(2.0 * f0)
+            })
+            .sum();
+        Some((measured - added) as f32)
+    }
+
+    /// Gain at `freq` of a formant, in dB over its gain at 0 Hz.
+    fn resonance_db(&self, formant_hz: f64, bandwidth_hz: f64, freq: f64) -> f64 {
+        let r = (-PI * bandwidth_hz / self.fs).exp();
+        let at = TAU * formant_hz / self.fs;
+        let w = TAU * freq / self.fs;
+        let part = |a: f64| 1.0 - 2.0 * r * a.cos() + r * r;
+        10.0 * (part(at) * part(at) / (part(w - at) * part(w + at))).log10()
     }
 }
 
@@ -84,6 +133,8 @@ pub(super) struct Shape {
     pub(super) centroid: Option<f32>,
     pub(super) tilt: Option<f32>,
     pub(super) harmonics: u32,
+    /// Level of harmonic 1 over harmonic 2, in dB.
+    pub(super) h1_h2: Option<f64>,
 }
 
 /// Slope of a weighted least-squares line through (x, y, weight) points.

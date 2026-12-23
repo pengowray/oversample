@@ -9,10 +9,10 @@ import { xformSwitch } from "./xform_util";
 
 /** A steady vowel-like sound: 44.1 kHz, 16-bit, mono, `secs` long. Its
  * loudness at a time in seconds is `envelope`, 0 to 1. `noise` is the peak of
- * white noise added to it, where the vowel's peak is 0.5. */
-function vowelWav(secs: number, envelope: (t: number) => number = () => 1, noise = 0): Buffer {
+ * white noise added to it, where the vowel's peak is 0.5, and `f0` its pitch
+ * in Hz. */
+function vowelWav(secs: number, envelope: (t: number) => number = () => 1, noise = 0, f0 = 120): Buffer {
   const sr = 44_100;
-  const f0 = 120;
   const frames = Math.round(sr * secs);
   const formants = [
     { f: 700, bw: 90 },
@@ -94,6 +94,13 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   // Every cycle is the same, and there is one long syllable.
   await expect(value(page, "Jitter (RAP)")).toHaveText("under 0.1%");
   await expect(value(page, "Shimmer (APQ3)")).toHaveText("under 0.1%");
+  // The pitch and the loudness never change.
+  await expect(value(page, "Pitch variation")).toHaveText("0.0 semitones");
+  await expect(value(page, "Pitch rise speed")).toHaveText("no rises");
+  await expect(value(page, "Pitch fall speed")).toHaveText("no falls");
+  await expect(value(page, "Loudness variation")).toHaveText(/^0\.\d\sdB$/);
+  // The vowel's harmonics fall by 12 dB per octave (see vowelWav).
+  await expect(value(page, "Harmonics H1\u2212H2")).toHaveText(/^\+1[0-3]\sdB$/);
   await expect(value(page, "Syllables")).toHaveText("1");
   await expect(value(page, "Syllable rate")).toHaveText("too few syllables");
   await expect(value(page, "Time per syllable")).toHaveText("too few syllables");
@@ -148,6 +155,17 @@ function syllables(t: number): number {
   const ramp = Math.max(0, Math.min(1, x / 0.02, (0.1 - x) / 0.02));
   return 0.5 - 0.5 * Math.cos(Math.PI * ramp);
 }
+
+test("voice: every row is one line high, also without values", async ({ page }) => {
+  // The second harmonic of 320 Hz is close to F1, so H1−H2 can't be measured.
+  await openVoice(page, vowelWav(2, undefined, 0, 320));
+  await expect(value(page, "Harmonics H1\u2212H2")).toHaveText("F1 too low", { timeout: 30_000 });
+  await expect(value(page, "Syllables")).toHaveText("1");
+  const tall = await page.locator(".voice-table tr").evaluateAll((rows) =>
+    rows.filter((r) => r.getBoundingClientRect().height > 30).map((r) => r.textContent),
+  );
+  expect(tall).toEqual([]);
+});
 
 test("voice: syllables and pauses are counted", async ({ page }) => {
   await openVoice(page, vowelWav(2, syllables));

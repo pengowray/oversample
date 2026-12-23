@@ -284,6 +284,7 @@ mod tests {
             centroid_hz: None,
             tilt_db_per_octave: None,
             harmonics: Some(10),
+            h1_h2_db: None,
         }
     }
 

@@ -20,7 +20,7 @@ use super::{Speech, VoiceFrame, VoiceTrack};
 /// Width of the Hann window that smooths the levels, in `frame_s` (62.5 ms
 /// at the default 25 ms). The level window holds only 2 or 3 periods of a low
 /// pitch, so without smoothing the level of a steady 70 Hz vowel ripples.
-const SMOOTH_FRAMES: f64 = 2.5;
+pub(super) const SMOOTH_FRAMES: f64 = 2.5;
 /// How far the level must fall between two peaks, below the lower of them,
 /// for them to be two syllables.
 const DIP_DB: f64 = 2.0;
@@ -329,7 +329,7 @@ pub(super) fn runs_of(flags: impl Iterator<Item = bool>) -> Vec<(usize, usize)> 
 
 /// The frames' levels as mean power under a Hann window of about `len`
 /// frames, in dB.
-fn smoothed_db(frames: &[VoiceFrame], len: usize) -> Vec<f64> {
+pub(super) fn smoothed_db(frames: &[VoiceFrame], len: usize) -> Vec<f64> {
     let half = (len / 2) as isize;
     let weights: Vec<f64> = (-half..=half)
         .map(|k| 0.5 + 0.5 * (std::f64::consts::PI * k as f64 / (half + 1) as f64).cos())
@@ -371,6 +371,7 @@ mod tests {
                 centroid_hz: None,
                 tilt_db_per_octave: None,
                 harmonics: None,
+                h1_h2_db: None,
             })
             .collect();
         let mut r = VoiceRhythm {

@@ -1039,6 +1039,10 @@ details.da-row > summary:focus-visible {
 .voice-table.voice-formants th[scope="row"] {
     width: auto;
 }
+/* No heading, so the space alone parts it from the pitch rows. */
+.voice-table.voice-sound {
+    margin-top: 8px;
+}
 /* The same space above its heading as above "Formant". */
 .voice-table.voice-syllables {
     margin-top: 4px;

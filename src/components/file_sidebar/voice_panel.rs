@@ -183,6 +183,8 @@ impl Blank {
 /// The rows of the panel's tables, in order.
 struct Rows {
     pitch: Vec<Row>,
+    /// How the voice sounds apart from its pitch.
+    sound: Vec<Row>,
     formants: Vec<Row>,
     spectrum: Vec<Row>,
     syllables: Vec<Row>,
@@ -219,6 +221,43 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
                 })
             }),
         ),
+        Row {
+            missing: "too little voice",
+            ..Row::one(
+                "Pitch variation",
+                Needs::Voice,
+                "How much the pitch varies: the middle 60% of the pitch values are within a range \
+                 of this size. A monotone voice has a low value, a sing-song voice a high one. \
+                 12 semitones are an octave (twice the frequency).",
+                get(|s| {
+                    s.variation
+                        .pitch_span_st
+                        .map(|v| format!("{v:.1}\u{a0}semitones"))
+                }),
+            )
+        },
+        pitch_move_row(
+            "Pitch rise speed",
+            "How fast the pitch goes up: the median speed of the pitch rises. Only continuous \
+             rises of 1 semitone or more are counted. 12 semitones are an octave.",
+            ["1 rise was", "rises were", "no rises"],
+            s.map(|s| {
+                let v = &s.variation;
+                (v.rises, v.rise_st_per_s)
+            }),
+        ),
+        pitch_move_row(
+            "Pitch fall speed",
+            "How fast the pitch goes down: the median speed of the pitch falls. Only continuous \
+             falls of 1 semitone or more are counted. 12 semitones are an octave.",
+            ["1 fall was", "falls were", "no falls"],
+            s.map(|s| {
+                let v = &s.variation;
+                (v.falls, v.fall_st_per_s)
+            }),
+        ),
+    ];
+    let sound = vec![
         Row::one(
             "Voiced",
             Needs::Nothing,
@@ -226,6 +265,21 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
              consonants such as s have no pitch.",
             get(|s| s.voiced_fraction.map(|v| format!("{:.0}%", v * 100.0))),
         ),
+        Row {
+            missing: "too little voice",
+            ..Row::one(
+                "Loudness variation",
+                Needs::Voice,
+                "How much the loudness varies: the middle 60% of the loudness values are within a \
+                 range of this size. Pauses and sounds without a pitch, like \"s\", are left out. \
+                 Automatic gain control in a recorder or phone makes the value lower.",
+                get(|s| {
+                    s.variation
+                        .level_span_db
+                        .map(|v| format!("{v:.1}\u{a0}dB"))
+                }),
+            )
+        },
         Row::one(
             "Harmonics to noise",
             Needs::Voice,
@@ -248,6 +302,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             r,
             |c| (c.shimmer, c.measured_shimmer),
         ),
+        h1_h2_row(s),
     ];
     let formants = [
         (
@@ -317,6 +372,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
     ];
     Rows {
         pitch,
+        sound,
         formants,
         spectrum,
         syllables: syllable_rows(r),
@@ -374,6 +430,63 @@ fn cycle_row(
             "unclear voice"
         },
         ..Row::one(name, Needs::Voice, about, value)
+    }
+}
+
+/// The speed of the pitch rises or falls. `moves` is how many there are, and
+/// their speed in semitones per second. The words are for 1 of them, for
+/// several and for none.
+fn pitch_move_row(
+    name: &'static str,
+    about: &'static str,
+    [one, several, none]: [&'static str; 3],
+    moves: Option<(usize, Option<f32>)>,
+) -> Row {
+    let (count, speed) = moves.unwrap_or_default();
+    Row {
+        detail: speed.map(|_| match count {
+            1 => format!("{one} counted."),
+            _ => format!("{} {several} counted.", grouped(count as i64)),
+        }),
+        missing: none,
+        ..Row::one(
+            name,
+            Needs::Voice,
+            about,
+            speed.map(|v| format!("{}\u{a0}semitones/s", grouped(v.round() as i64))),
+        )
+    }
+}
+
+/// The first harmonic over the second.
+fn h1_h2_row(s: Option<&VoiceSummary>) -> Row {
+    let value = s.and_then(|s| s.h1_h2_db);
+    Row {
+        detail: s.map(|_| {
+            if value.is_some() {
+                "A recorder's low-cut filter makes the value too low.".to_string()
+            } else {
+                "This can only be measured in vowels where F1 is well above the second harmonic, \
+                 so mostly not in \"ee\" or \"oo\", or in high voices."
+                    .to_string()
+            }
+        }),
+        missing: if s.is_some_and(|s| s.variation.pitch_span_st.is_none()) {
+            "too little voice"
+        } else {
+            "F1 too low"
+        },
+        ..Row::one(
+            "Harmonics H1\u{2212}H2",
+            Needs::Formants,
+            "How much stronger the first harmonic (H1, at the pitch) is than the second (H2, an \
+             octave higher), with the effect of the formants removed. A breathy voice has a higher \
+             value, a creaky or pressed voice a lower one.",
+            value.map(|v| {
+                let plus = if v.round() >= 1.0 { "+" } else { "" };
+                format!("{plus}{}\u{a0}dB", signed(v))
+            }),
+        )
     }
 }
 
@@ -648,7 +761,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                 None => format!("{}: {value}\n", row.name),
             }
         };
-        for row in &rows.pitch {
+        for row in rows.pitch.iter().chain(&rows.sound) {
             text.push_str(&line(row, ""));
         }
         for row in &rows.formants {
@@ -757,6 +870,9 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         view! {
             <table class="voice-table">
                 <tbody>{rows.pitch.into_iter().map(two).collect_view()}</tbody>
+            </table>
+            <table class="voice-table voice-sound">
+                <tbody>{rows.sound.into_iter().map(two).collect_view()}</tbody>
             </table>
             <table class="voice-table voice-formants">
                 <colgroup>
