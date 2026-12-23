@@ -44,17 +44,17 @@ const MIN_QUIET_S: f64 = 0.1;
 /// pauses are likely wrong. Measured on 87 clean recordings of speech, and on
 /// 1,760 made from half of them with 8 kinds of noise 10 to 30 dB below the
 /// voice. This warns of 63% of the noisy recordings with a pause missed or
-/// added, 86% of those with the syllables 20% or more off, 23% of those with
+/// added, 84% of those with the syllables 20% or more off, 22% of those with
 /// neither, and 2% of the clean recordings. It misses many recordings where the
 /// noise rises and falls (crickets, wind, traffic) 20 dB below the voice: about
-/// 80% of those have a wrong pause, and 14 to 34% are warned of.
+/// 80% of those have a wrong pause, and 11 to 32% are warned of.
 const CLEAR_OVER_BACKGROUND_DB: f64 = 20.0;
 /// The quietest moments between voiced sounds: the level that this share of
 /// the frames there is under.
 const QUIETEST_SHARE: f64 = 0.05;
 /// The background is the level that this share of the frames between voiced
 /// sounds is under. The quietest moments alone are too low when the noise rises
-/// and falls: with them, 39% (not 63%) and 67% (not 86%) were warned of.
+/// and falls: with them, 39% (not 63%) and 67% (not 84%) were warned of.
 const BACKGROUND_SHARE: f64 = 0.25;
 /// In a shorter stretch, in seconds, much of the time between voiced sounds is
 /// consonants, so its background is the quietest moments. With
