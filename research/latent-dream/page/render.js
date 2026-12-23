@@ -43,8 +43,8 @@
   // Answers twice: with the samples, then with the picture of them.
   const render = ({ id, z, cols, rows }, answer) => {
     synth ??= Synth(Synth.unpack(NOISE));
-    const wave = synth.play(z);
-    answer({ id, wave });
+    const tail = new Float32Array(Synth.WIN), wave = synth.play(z, tail);
+    answer({ id, wave, tail });
     answer({ id, picture: picture(wave, cols, rows), cols, rows });
   };
   if (typeof document === 'undefined' && typeof importScripts === 'function') {

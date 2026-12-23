@@ -33,6 +33,21 @@ PERCH_LABELS = os.path.expanduser("~/perch-models/labels.csv")
 FROGS = {"Dryophytes": {"Hyla"}, "Lithobates": {"Rana", "Aquarana"}}
 # Two species that share the second word, and the last word of the common name.
 DIFFERENT = {"Asio madagascariensis", "Onychognathus blythii"}
+# V3.0's name and V2.4's, where the last word of the common name changed too.
+RENAMED = {
+    "Dessonornis archeri": "Cossypha archeri",
+    "Dessonornis anomalus": "Cossypha anomala",
+    "Afrotis afra": "Eupodotis afra",
+    "Afrotis afraoides": "Eupodotis afraoides",
+    "Lophotis ruficrista": "Eupodotis ruficrista",
+    "Heterotetrax vigorsii": "Eupodotis vigorsii",
+    "Pogonotriccus difficilis": "Phylloscartes difficilis",
+    "Pogonotriccus paulista": "Phylloscartes paulista",
+    "Astur melanoleucus": "Accipiter melanoleucus",
+    "Tachyspiza trinotata": "Accipiter trinotatus",
+    "Hoploxypterus cayanus": "Vanellus cayanus",
+    "Power tool": "Power tools",
+}
 
 
 def plain(common):
@@ -51,7 +66,7 @@ def second():
     l3 = labels()
     l2 = [n.strip().split("_") for n in open(V2_LABELS, encoding="utf-8") if n.strip()]
     at = {s: k for k, (s, _) in enumerate(l2)}
-    out = [at.get(r["scientific_name"], -1) for r in l3]
+    out = [at.get(RENAMED.get(r["scientific_name"], r["scientific_name"]), -1) for r in l3]
     # What is left on both sides goes by the common name, then by the second
     # word of the scientific name with the last word of the common name.
     for key in (lambda s, c: plain(c), lambda s, c: (stem(s), plain(re.split(r"[ -]", c)[-1]))):

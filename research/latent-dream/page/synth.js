@@ -1,5 +1,6 @@
 // The synthesizer of song.py for a web page: Synth(noise).play(z) gives 3 s at
-// 32 kHz. The steps, names and numbers are those of song.py: change both
+// 32 kHz. play(z, tail) also fills tail, an array of 3 s, with what goes on after
+// the 3 s: the echo, and the start of what is cut off from late voices. The steps, names and numbers are those of song.py: change both
 // together. check_js.py compares them.
 (function (root) {
   const RATE = 32000, WIN = 96000, KINDS = 3, PITCH = 5, LOUD = 4, OTHER = 15, NOTE = 24, SIZE = 80, EVENTS = 48, OVERTONES = 14;
@@ -10,10 +11,12 @@
     f = f * f * (3 - 2 * f);
     return z[from + i] * (1 - f) + z[from + i + 1] * f;
   };
-  function unit(x) {
+  function power(x) {
     let s = 0;
     for (const v of x) s += v * v;
-    s = Math.max(1e-8, Math.sqrt(s / x.length));
+    return Math.max(1e-8, Math.sqrt(s / x.length));
+  }
+  function unit(x, s = power(x)) {
     for (let i = 0; i < x.length; i++) x[i] /= s;
     return x;
   }
@@ -157,7 +160,8 @@
       for (let i = 0; i < long; i++) h[i] /= s;
       return kept = { length, n, ...half(h) };
     }
-    function play(z) {
+    const CUT = 0.15 * RATE; // a late voice that is cut off dies away over this time
+    function play(z, tail) {
       z = Array.from({ length: SIZE }, (_, k) => k < z.length ? z[k] : -9);
       const o = [76, 77, 78, 79].map(k => sig(z[k]));
       let x = voice(z, 0);
@@ -165,6 +169,7 @@
       for (let v = 1; v < voices; v++) {
         const more = voice(z, [0, 0.05, -0.08, 0.13][v] * 2 * o[3]), late = Math.floor(v * (0.05 + 0.6 * o[3]) * RATE), a = 0.8 ** v;
         for (let i = late; i < WIN; i++) x[i] += a * more[i - late];
+        if (tail) for (let i = 0; i < Math.min(CUT, late); i++) tail[i] += a * more[WIN - late + i] * (0.5 + 0.5 * Math.cos(Math.PI * i / CUT));
       }
       const amount = 2 * o[0] ** 2, length = 0.1 * 20 ** o[1];
       if (amount > 1e-4) {
@@ -178,8 +183,11 @@
         }
         const y = whole(w);
         for (let i = 0; i < WIN; i++) x[i] += amount * y[i];
+        if (tail) for (let i = 0; i < Math.min(WIN, e.n - WIN); i++) tail[i] += amount * y[WIN + i];
       }
-      return Float32Array.from(unit(x));
+      const s = power(x);
+      if (tail) unit(tail, s);
+      return Float32Array.from(unit(x, s));
     }
     return { play };
   }
