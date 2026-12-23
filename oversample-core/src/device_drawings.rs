@@ -106,7 +106,18 @@ const MODELS: &[DrawnOnly] = &[
             size_mm: Some([39.6, 112.2, 16.1]),
             size_is_case: false,
         },
-        aliases: &["olympuslsp5", "omsystemlsp5", "lsp5"],
+        aliases: &["olympuslsp5", "lsp5"],
+    },
+    DrawnOnly {
+        drawing: Drawing {
+            id: "olympus-lsp5",
+            name: "OM System LS-P5",
+            typical: false,
+            // Olympus became OM System in 2021 and kept making the LS-P5.
+            size_mm: Some([39.6, 112.2, 16.1]),
+            size_is_case: false,
+        },
+        aliases: &["omsystemlsp5"],
     },
     DrawnOnly {
         drawing: Drawing {
@@ -150,7 +161,7 @@ const MODELS: &[DrawnOnly] = &[
             size_mm: Some([200.0, 324.0, 65.0]),
             size_is_case: true,
         },
-        aliases: &["sm3bat"],
+        aliases: &["sm3bat", "songmetersm3bat", "wildlifeacousticssm3bat"],
     },
     DrawnOnly {
         drawing: Drawing {
@@ -409,6 +420,10 @@ mod tests {
         assert_eq!(full("Petterson D1000"), Some(false));
         assert_eq!(full("Samsung J4+"), Some(false));
         assert_eq!(full("Tascam DR-40X"), Some(true));
+        assert_eq!(full("OM System LS-P5"), Some(true));
+        let name = |t: &str| drawing_for(t).map(|(d, _)| d.name);
+        assert_eq!(name("Song Meter SM3BAT"), Some("Song Meter SM3BAT"));
+        assert_eq!(name("Song Meter SM3"), Some("Song Meter SM3"));
     }
 
     #[test]
