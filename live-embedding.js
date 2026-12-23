@@ -460,7 +460,7 @@
     const ex = div.__explore;
     if (!ex || !el.__species || !el.__last) return;
     const c = ex.labels;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = el.__ratio || window.devicePixelRatio || 1;
     const w = div.clientWidth;
     const h = div.clientHeight;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
@@ -713,7 +713,7 @@
       c.className = 'live-emb-species';
       div.insertBefore(c, div.firstChild);
     }
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = el.__ratio || window.devicePixelRatio || 1;
     const w = Math.round(div.clientWidth * dpr);
     const h = Math.round(div.clientHeight * dpr);
     if (c.width !== w || c.height !== h) {
@@ -1280,6 +1280,33 @@
       const t1 = performance.now();
       pcDraw(el, d);
       el.__pcMs = performance.now() - t1;
+    },
+    // Shows on the map in `to` the part that the one in `from` shows.
+    copyView(from, to) {
+      const mapOf = (el) => el.__parts && window.echarts && window.echarts.getInstanceByDom(el.__parts.map);
+      const [a, b] = [mapOf(from), mapOf(to)];
+      if (!a || !a.__ready || !b || !b.__ready) return;
+      const batch = a.getOption().dataZoom.map((z, i) => ({ dataZoomIndex: i, start: z.start, end: z.end }));
+      b.dispatchAction({ type: 'dataZoom', batch }, { flush: true });
+    },
+    // The map as a canvas, for a video. Call after the promise of `update`.
+    // `ratio`: canvas pixels for each CSS px.
+    picture(el, ratio) {
+      const div = el.__parts && el.__parts.map;
+      const map = div && window.echarts && window.echarts.getInstanceByDom(div);
+      if (!map || !map.__ready) return null;
+      el.__ratio = ratio;
+      if (map.getWidth() !== div.clientWidth || map.getHeight() !== div.clientHeight) map.resize();
+      drawSpecies(el);
+      drawLabels(el, map, div);
+      const c = document.createElement('canvas');
+      c.width = Math.round(div.clientWidth * ratio);
+      c.height = Math.round(div.clientHeight * ratio);
+      const g = c.getContext('2d');
+      for (const layer of [div.__species, map.renderToCanvas({ pixelRatio: ratio }), div.__explore.labels]) {
+        g.drawImage(layer, 0, 0, c.width, c.height);
+      }
+      return c;
     },
     dispose(el) {
       if (!el.__parts) return;

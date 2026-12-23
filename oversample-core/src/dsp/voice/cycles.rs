@@ -13,6 +13,11 @@
 //! the mean difference between a cycle's length (or amplitude) and the mean
 //! of it and its two neighbours, over the mean. A steady rise or fall in
 //! pitch or loudness cancels out, so intonation adds little.
+//!
+//! Two known limits. Echo mixes cycles together: in a synthetic room with a
+//! 0.4 s echo as strong as the voice, jitter read about half of its true
+//! value. A very rough voice (jitter over about 1.5%) reads too low, because
+//! its least regular cycles are left out.
 
 use super::signal::{decimated_span, Signal};
 use super::{Setup, VoiceTrack};

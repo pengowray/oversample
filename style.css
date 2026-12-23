@@ -1039,6 +1039,10 @@ details.da-row > summary:focus-visible {
 .voice-table.voice-formants th[scope="row"] {
     width: auto;
 }
+/* The same space above its heading as above "Formant". */
+.voice-table.voice-syllables {
+    margin-top: 4px;
+}
 .voice-table col.voice-col-formant {
     width: 30%;
 }
@@ -1072,6 +1076,10 @@ details.da-row > summary:focus-visible {
 .voice-table .voice-missing {
     color: #999;
     font-style: italic;
+}
+/* "excl. pauses" after a value: upright, unlike a missing value. */
+.voice-table .voice-note {
+    color: #999;
 }
 .voice-table .voice-subhead th {
     padding-top: 8px;
@@ -1560,7 +1568,7 @@ details.da-row > summary:focus-visible {
    as the grey of the row alone also marks sounds that are not a species. */
 .low-tag {
     flex: none;
-    margin-left: 6px;
+    margin-left: 2px;
     font-size: 10px;
     font-style: italic;
     color: #999;
@@ -14797,9 +14805,31 @@ body.hfr-nudge-on .hfr-switch {
     color: #999;
 }
 /* So the time fits beside Freeze. */
+.pip-name-short,
+.pip-style-list {
+    display: none;
+}
 @container (max-width: 235px) {
     .pip-name-more {
         display: none;
+    }
+    .pip-name-short {
+        display: inline;
+    }
+}
+/* Line drawing: three buttons, or a list where they don't fit beside Close. */
+.pip-styles {
+    flex: none;
+    display: flex;
+    gap: 6px;
+}
+@container (max-width: 320px) {
+    .pip-styles {
+        display: none;
+    }
+    .pip-toggle.pip-style-list {
+        display: block;
+        padding: 0 2px;
     }
 }
 /* Clear of the corner's grip. */

@@ -1,0 +1,461 @@
+import { test, expect, type Page } from "@playwright/test";
+import { execFileSync } from "child_process";
+import fs from "fs";
+import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
+
+/**
+ * "Waveform below" and the picture-in-picture boxes in an MP4 export
+ * (src/audio/video_export/wave_pane.rs, src/components/pip/video.rs). The
+ * frames are read back with ffmpeg.
+ */
+test.use({
+  launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] },
+  viewport: { width: 1400, height: 850 },
+});
+
+const RATE = 192_000;
+/** The size of a 720p video. */
+const W = 1280;
+const H = 720;
+
+/** 16-bit mono: the samples of `at(seconds)`, -1 to 1. */
+function wav(seconds: number, rate: number, at: (t: number, i: number) => number): Buffer {
+  const n = Math.round(rate * seconds);
+  const h = Buffer.alloc(44 + n * 2);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + n * 2, 4);
+  h.write("WAVEfmt ", 8);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) h.writeInt16LE(Math.round(at(i / rate, i) * 32767), 44 + i * 2);
+  return h;
+}
+
+/** Quiet white noise, the same on every run. */
+const noise = (() => {
+  let s = 1;
+  return () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return 0.002 * (s / 1073741824 - 1);
+  };
+})();
+
+/** A 10 ms burst at 0.25 s, 0.75 s, ...: in turn a tone of 30 kHz and a sweep
+ * from 60 down to 40 kHz. */
+const bursts = (seconds: number) =>
+  wav(seconds, RATE, (t) => {
+    const k = Math.floor(t / 0.5);
+    const at = (t % 0.5) - 0.25;
+    if (at < 0 || at >= 0.01) return noise();
+    const edge = Math.min(1, at / 0.001, (0.01 - at) / 0.001);
+    return noise() + 0.6 * edge * Math.sin(2 * Math.PI * (k % 2 ? 60_000 * at - 1e6 * at * at : 30_000 * at));
+  });
+
+/** A 120 Hz buzz through resonances at 700, 1200 and 2600 Hz for the first
+ * 1.5 s, then noise. */
+function vowel(): Buffer {
+  const rate = 48_000;
+  const y = [0, 0, 0].map(() => [0, 0]);
+  const poles = [
+    [700, 80],
+    [1200, 90],
+    [2600, 120],
+  ].map(([f, b]) => {
+    const r = Math.exp((-Math.PI * b) / rate);
+    return [2 * r * Math.cos((2 * Math.PI * f) / rate), -r * r, 1 - r];
+  });
+  return wav(3, rate, (t, i) => {
+    let v = t < 1.5 && i % 400 === 0 ? 1 : 0;
+    poles.forEach(([a, b, g], k) => {
+      v = g * v * 4 + a * y[k][0] + b * y[k][1];
+      y[k] = [v, y[k][0]];
+    });
+    return Math.max(-0.9, Math.min(0.9, v * 0.8)) + noise();
+  });
+}
+
+/** 4 s with the tone of the stand-in worker's species 0, then 4 s with the
+ * tone of its species 1. */
+function twoTones(): Buffer {
+  const [a, b] = [toneWav([LEFT], 0x4, 4), toneWav([RIGHT], 0x4, 4)];
+  const both = Buffer.concat([a, b.subarray(68)]);
+  both.writeUInt32LE(both.length - 8, 4);
+  both.writeUInt32LE(both.length - 68, 64);
+  return both;
+}
+
+const mp4Options = (page: Page) => page.locator(".export-mp4-options");
+const tick = (page: Page, name: string) =>
+  mp4Options(page).locator(".export-radio", { hasText: name }).locator("input");
+
+async function load(page: Page, name: string, buffer: Buffer) {
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name, mimeType: "audio/wav", buffer });
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
+}
+
+async function open(page: Page, name: string, buffer: Buffer): Promise<string[]> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto("/");
+  await load(page, name, buffer);
+  return errors;
+}
+
+async function toggleBoxes(page: Page, ...keys: string[]) {
+  await page.locator(".overlays-btn").click();
+  for (const key of keys) await page.locator(`[data-pip-row="${key}"] [role="switch"]`).click();
+  await page.keyboard.press("Escape");
+}
+
+async function toggleWave(page: Page) {
+  await page.locator(".view-radio-group button").first().click();
+  await page.getByRole("switch", { name: "Waveform below" }).click();
+  await page.keyboard.press("Escape");
+}
+
+async function openMp4Options(page: Page) {
+  const showInfo = page.locator('button[title="Show info panel"]').first();
+  if (await showInfo.count()) await showInfo.click();
+  await page.locator(".sidebar-tab-dropdown").first().click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).first().click();
+  await page.locator(".export-radio", { hasText: "MP4" }).locator("input").check();
+  await expect(mp4Options(page)).toBeVisible();
+}
+
+/** Exports, and gives the path of the MP4. */
+async function exportMp4(page: Page): Promise<string> {
+  const started = page.waitForEvent("download", { timeout: 240_000 });
+  await page.locator(".export-panel button", { hasText: /^Export .*\(\./ }).first().click();
+  return (await started).path();
+}
+
+type Rect = { x: number; y: number; w: number; h: number };
+
+/** The video's picture at `t` seconds, 3 bytes for each pixel. */
+class Picture {
+  readonly px: Buffer;
+  constructor(mp4: string, t: number) {
+    this.px = execFileSync(
+      "ffmpeg",
+      ["-loglevel", "error", "-i", mp4, "-ss", String(t), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+      { maxBuffer: 1 << 26 },
+    );
+    expect(this.px.length).toBe(W * H * 3);
+  }
+
+  /** Mean difference to `other` in `r`, of 255. */
+  diff(other: Picture, r: Rect): number {
+    let sum = 0;
+    for (let y = r.y; y < r.y + r.h; y++) {
+      const from = (y * W + r.x) * 3;
+      for (let i = from; i < from + r.w * 3; i++) sum += Math.abs(this.px[i] - other.px[i]);
+    }
+    return sum / (r.w * r.h * 3);
+  }
+
+  /** How many pixels of `r` are lighter than `level` of 255. */
+  lit(r: Rect, level = 90): number {
+    let n = 0;
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++) {
+        const i = (y * W + x) * 3;
+        if (Math.max(this.px[i], this.px[i + 1], this.px[i + 2]) > level) n++;
+      }
+    return n;
+  }
+
+  /** The highest place of the power spectrum's green line in `r`. */
+  peak(r: Rect): { x: number; y: number } {
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++) {
+        const [red, green, blue] = this.px.subarray((y * W + x) * 3);
+        if (green > 140 && green > red + 60 && green > blue + 30) return { x, y };
+      }
+    throw new Error("no green line");
+  }
+
+  save(name: string) {
+    fs.mkdirSync("test-results", { recursive: true });
+    execFileSync(
+      "ffmpeg",
+      ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${W}x${H}`, "-i", "-", `test-results/${name}.png`],
+      { input: this.px },
+    );
+  }
+}
+
+const ALL: Rect = { x: 0, y: 0, w: W, h: H };
+
+/** Where a box is in the video: its place on screen, scaled. */
+async function boxInVideo(page: Page, key: string): Promise<Rect> {
+  return page.evaluate(
+    ({ key, W, H }) => {
+      const layer = document.querySelector(".pip-layer")!.getBoundingClientRect();
+      const b = document.querySelector(`.pip-box[data-pip="${key}"]`)!.getBoundingClientRect();
+      const w = Math.round((b.width * W) / (layer.width + 57));
+      const h = Math.round((b.height * H) / (layer.height + 24));
+      // How far along the room it has, 8 px from each edge, the box is.
+      const along = (at: number, size: number, room: number) => (at - 8) / (room - 16 - size);
+      const x = 58 + along(b.left - layer.left, b.width, layer.width) * (W - 50 - 16 - w);
+      const y = 8 + along(b.top - layer.top, b.height, layer.height) * (H - 22 - 16 - h);
+      return { x: Math.round(x), y: Math.round(y), w, h };
+    },
+    { key, W, H },
+  );
+}
+
+/** The box without its title bar, which has the time. */
+const under = (r: Rect): Rect => ({ x: r.x + 4, y: r.y + 28, w: r.w - 8, h: r.h - 34 });
+
+test("the ticks are offered while the main view has the thing, and follow it", async ({ page }) => {
+  const errors = await open(page, "bursts.wav", bursts(2));
+  await openMp4Options(page);
+  const wave = tick(page, "Waveform below");
+  const boxes = tick(page, "Picture in picture");
+  await expect(wave).toHaveCount(0);
+  await expect(boxes).toHaveCount(0);
+  await toggleWave(page);
+  await expect(wave).toBeChecked();
+  await toggleBoxes(page, "pulse");
+  await expect(boxes).toBeChecked();
+  // The user's own untick stays.
+  await boxes.uncheck();
+  await toggleBoxes(page, "spectrum");
+  await expect(boxes).not.toBeChecked();
+  // The Wave view has no pane below it.
+  const views = page.locator(".view-radio-group button");
+  await views.filter({ hasText: "Wave" }).first().click();
+  await expect(wave).toHaveCount(0);
+  await views.filter({ hasText: "Spec" }).first().click();
+  await page.keyboard.press("Escape");
+  await expect(wave).toBeChecked();
+  await toggleWave(page);
+  await expect(wave).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("with both ticks off the video is the same as without the waveform and the boxes", async ({ page }) => {
+  test.setTimeout(300_000);
+  // The pictures given to the encoder: what comes out of it is not the same
+  // from one export to the next.
+  await page.addInitScript(() => {
+    const seen: number[] = [];
+    (window as any).__frames = seen;
+    window.VideoFrame = new Proxy(window.VideoFrame, {
+      construct(Frame, args: [HTMLCanvasElement, VideoFrameInit]) {
+        const { width, height } = args[0];
+        const px = args[0].getContext("2d")!.getImageData(0, 0, width, height).data;
+        let hash = 0;
+        for (let i = 0; i < px.length; i++) hash = (hash * 31 + px[i]) | 0;
+        seen.push(hash);
+        return new Frame(...args);
+      },
+    });
+  });
+  const frames = async () => {
+    await exportMp4(page);
+    return page.evaluate(() => (window as any).__frames.splice(0) as number[]);
+  };
+  const errors = await open(page, "bursts.wav", bursts(1));
+  await openMp4Options(page);
+  const plain = await frames();
+  expect(plain.length).toBeGreaterThan(25);
+  await toggleWave(page);
+  await toggleBoxes(page, "pulse", "spectrum", "formants");
+  await tick(page, "Waveform below").uncheck();
+  await tick(page, "Picture in picture").uncheck();
+  expect(await frames()).toEqual(plain);
+  await tick(page, "Picture in picture").check();
+  expect((await frames())[20]).not.toBe(plain[20]);
+  expect(errors).toEqual([]);
+});
+
+test("the waveform is under the spectrogram, with its bursts at their times", async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await open(page, "bursts.wav", bursts(4));
+  await toggleWave(page);
+  await openMp4Options(page);
+  const share = await page.evaluate(() => {
+    const wave = document.querySelector(".wave-below-stage")!.getBoundingClientRect().height;
+    const spec = document.querySelector(".main-view .chart-stage")!.getBoundingClientRect().height;
+    return wave / (wave + spec);
+  });
+  const paneH = Math.round(H * share);
+  const top = H - paneH;
+  const fixed = new Picture(await exportMp4(page), 0.1);
+  fixed.save("video-wave-fixed");
+  // The middle of the pane is clear of its divider and the time labels.
+  const column = (t: number): Rect => ({
+    x: Math.round((t / 4) * W) - 3,
+    y: top + Math.round(paneH * 0.12),
+    w: 8,
+    h: Math.round(paneH * 0.6),
+  });
+  for (const t of [0.75, 1.25, 2.25, 3.75]) {
+    expect(fixed.lit(column(t + 0.005)), `a burst at ${t} s`).toBeGreaterThan(3 * fixed.lit(column(t + 0.25)));
+  }
+
+  // The playhead goes through the spectrogram and the waveform.
+  const later = new Picture(await exportMp4(page), 2);
+  const x = Math.round((2 / 4) * W) - 2;
+  for (const y of [100, top + 20]) expect(later.lit({ x, y, w: 5, h: 10 }, 200)).toBeGreaterThanOrEqual(10);
+
+  // A scrolling video's waveform moves with the sound.
+  await mp4Options(page).locator(".setting-row", { hasText: "View:" }).locator("select").selectOption("scroll");
+  await page.locator(".main-view .chart-stage > canvas").first().hover();
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -200);
+  await page.keyboard.up("Control");
+  const scrolling = await exportMp4(page);
+  const pane: Rect = { x: 0, y: top + 4, w: W, h: paneH - 30 };
+  const [a, b] = [new Picture(scrolling, 1), new Picture(scrolling, 1.4)];
+  b.save("video-wave-scroll");
+  expect(a.diff(b, pane)).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});
+
+test("the pulse and power spectrum boxes show the sound at the frame's time", async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await open(page, "bursts.wav", bursts(4));
+  await toggleBoxes(page, "pulse", "spectrum");
+  await openMp4Options(page);
+  const [pulse, spectrum] = [await boxInVideo(page, "pulse"), await boxInVideo(page, "spectrum")];
+  // The pointer and the main view's place do not matter to the video.
+  await page.locator(".main-view .chart-stage > canvas").first().hover({ position: { x: 300, y: 300 } });
+  const mp4 = await exportMp4(page);
+  const at = (t: number) => new Picture(mp4, t);
+
+  // After the bursts at 2.25 s (tone), 2.75 s (sweep) and 3.25 s (tone).
+  const [low, high, low2] = [at(2.6), at(3.1), at(3.6)];
+  low.save("video-pulse-tone");
+  high.save("video-pulse-sweep");
+  const same = low.diff(low2, under(pulse));
+  const other = low.diff(high, under(pulse));
+  expect(other).toBeGreaterThan(3);
+  expect(same).toBeLessThan(other / 3);
+
+  // The picture of 2.3 s stays until 2.4 s: 50 ms of sound with the burst.
+  const [sLow, sHigh, sLow2, quiet] = [at(2.35), at(2.85), at(3.35), at(2.55)];
+  sLow.save("video-spectrum-tone");
+  // The shadow beside a box does not get darker from picture to picture.
+  const beside: Rect = { x: spectrum.x - 9, y: spectrum.y + 20, w: 7, h: spectrum.h - 40 };
+  expect(at(0.1).diff(at(3.9), beside)).toBeLessThan(10);
+  // The line now, under the legend: at 30 kHz with the tone, at 40 kHz or
+  // more with the sweep, and low without either. The axis is about 4 px a kHz.
+  const chart: Rect = { ...spectrum, y: spectrum.y + 58, h: spectrum.h - 100 };
+  const [low1, sweep, lowAgain, none] = [sLow, sHigh, sLow2, quiet].map((p) => p.peak(chart));
+  expect(Math.abs(low1.x - lowAgain.x)).toBeLessThan(6);
+  expect(sweep.x).toBeGreaterThan(low1.x + 30);
+  expect(none.y).toBeGreaterThan(low1.y + 60);
+  expect(errors).toEqual([]);
+});
+
+test("the formants box shows the vowel, then that there is no voice", async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await open(page, "vowel.wav", vowel());
+  await toggleBoxes(page, "formants");
+  await openMp4Options(page);
+  const r = under(await boxInVideo(page, "formants"));
+  const mp4 = await exportMp4(page);
+  const [a, b, none] = [new Picture(mp4, 0.9), new Picture(mp4, 1.3), new Picture(mp4, 2.6)];
+  a.save("video-formants");
+  none.save("video-formants-none");
+  expect(a.diff(none, r)).toBeGreaterThan(2 * a.diff(b, r));
+  expect(errors).toEqual([]);
+});
+
+test("the latent space box needs the model on the device, and is left out with a note without it", async ({ page }) => {
+  test.setTimeout(400_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const tones = twoTones();
+  const classes = 6522;
+  const worker = { analyse: false, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes, embedding: 1024 };
+  await storeModels(page, worker, []);
+  await load(page, "tones.wav", tones);
+  await toggleBoxes(page, "map");
+  await expect(page.getByRole("button", { name: "Download BirdNET (67 MB)" })).toBeVisible();
+  await openMp4Options(page);
+  // An export never starts the download.
+  const elsewhere: string[] = [];
+  page.on("request", (q) => {
+    if (/^https?:/.test(q.url()) && new URL(q.url()).hostname !== "127.0.0.1") elsewhere.push(q.url());
+  });
+  const without = new Picture(await exportMp4(page), 3);
+  expect(elsewhere).toEqual([]);
+  await expect(page.locator(".export-panel")).toContainText(
+    "The Latent space box is not in the video: BirdNET is not downloaded.",
+  );
+
+  const names = Array.from({ length: classes }, (_, i) => `Genus species${i}_Species ${i}`).join("\n");
+  await storeModels(page, worker, [
+    { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+    { name: "birdnet-v2.4-labels.txt", bytes: 259_894, text: names },
+  ]);
+  await page.goto("/");
+  await load(page, "tones.wav", tones);
+  await openMp4Options(page);
+  const r = await boxInVideo(page, "map");
+  const mp4 = await exportMp4(page);
+  await expect(page.locator(".export-panel")).not.toContainText("Latent space");
+  const [first, still, second] = [3.2, 3.7, 7.7].map((t) => new Picture(mp4, t));
+  first.save("video-map-0");
+  second.save("video-map-1");
+  expect(first.diff(without, r)).toBeGreaterThan(5);
+  // The species and the marker, and the line of text under the map.
+  const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
+  expect(first.lit(under(r), 60)).toBeGreaterThan(500);
+  expect(first.lit(text, 120)).toBeGreaterThan(80);
+  // The other species: the marker has moved and the text has its name.
+  expect(first.diff(second, under(r))).toBeGreaterThan(4 * first.diff(still, under(r)));
+  expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});
+
+test("the line drawing box is in the video when BirdNET+ V3.0 is on the device", async ({ page }) => {
+  test.setTimeout(400_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const tones = twoTones();
+  // The first tone sounds like insects, the second like people talking.
+  const steps = { left: readingOf(0), right: readingOf(8), neither: readingOf(9) };
+  const worker = { analyse: false, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, steps };
+  await storeModels(page, worker, []);
+  await load(page, "tones.wav", tones);
+  await toggleBoxes(page, "drawing");
+  await openMp4Options(page);
+  const without = new Picture(await exportMp4(page), 2);
+  await expect(page.locator(".export-panel")).toContainText(
+    "The Line drawing box is not in the video: BirdNET+ V3.0 is not downloaded.",
+  );
+
+  await storeModels(page, worker, [{ name: V3_FILE, bytes: V3_BYTES }]);
+  await page.goto("/");
+  await load(page, "tones.wav", tones);
+  await openMp4Options(page);
+  const r = await boxInVideo(page, "drawing");
+  const mp4 = await exportMp4(page);
+  await expect(page.locator(".export-panel")).not.toContainText("Line drawing");
+  const [first, still, second] = [2, 2.4, 6].map((t) => new Picture(mp4, t));
+  first.save("video-drawing-0");
+  second.save("video-drawing-1");
+  expect(first.diff(without, r)).toBeGreaterThan(5);
+  expect(first.lit(under(r), 60)).toBeGreaterThan(500);
+  // The kind of sound changes the shape, its colour and the text.
+  const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
+  expect(first.lit(text, 120)).toBeGreaterThan(80);
+  expect(first.diff(second, under(r))).toBeGreaterThan(1.5 * first.diff(still, under(r)));
+  expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});

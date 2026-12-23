@@ -22,8 +22,8 @@ use std::rc::Rc;
 /// the drawing stands still.
 const AHEAD_PLAYING: u32 = 30;
 const AHEAD_STILL: u32 = 6;
-/// Moments before it that the drawings show: 3 s, and one for blending.
-const BEHIND: u32 = 10;
+/// Moments before it that the drawings use: 3 s, and 4 for the movement then.
+pub const BEHIND: u32 = 13;
 /// Sounds whose readings are kept.
 const SOUNDS: usize = 6;
 
@@ -84,17 +84,10 @@ impl Readings {
         }
     }
 
-    /// The window to read next for a play position in moment `now`, of a
-    /// sound whose last whole window starts at moment `last`.
-    fn next(&self, now: u32, last: u32, why: Why) -> Option<u32> {
-        if why == Why::Live {
-            return (!self.windows.contains(&last)).then_some(last);
-        }
-        let ahead = if why == Why::Playing {
-            AHEAD_PLAYING
-        } else {
-            AHEAD_STILL
-        };
+    /// The window to read next for a play position in moment `now` and the
+    /// `ahead` moments after it, of a sound whose last whole window starts at
+    /// moment `last`.
+    fn next(&self, now: u32, last: u32, ahead: u32) -> Option<u32> {
         let until = now + ahead;
         let behind = now.saturating_sub(BEHIND);
         // One window every 1.67 s gives each moment one middle step. Then
@@ -121,9 +114,11 @@ thread_local! {
     static READINGS: RefCell<Vec<(SoundKey, Readings)>> = const { RefCell::new(Vec::new()) };
     static TABLE: RefCell<Option<Rc<Table>>> = const { RefCell::new(None) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
+    static USERS: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Start the worker and give it the model.
+/// Start the worker and give it the model, for as long as there is an
+/// [`InUse`].
 pub async fn start(state: AppState) -> Status {
     if !store::is_downloaded(&catalog::BIRDNET_V3).await {
         return Status::NeedsDownload;
@@ -139,6 +134,10 @@ pub async fn start(state: AppState) -> Status {
                 })?;
             TABLE.with(|t| *t.borrow_mut() = Some(Rc::new(table)));
         }
+        // The last user may have gone meanwhile, with no worker to stop yet.
+        if USERS.with(Cell::get) == 0 {
+            return Err(Stopped::Superseded);
+        }
         worker::ensure_started_in(Lane::Drawing, state).await?;
         worker::ensure_model_in(Lane::Drawing, &catalog::BIRDNET_V3).await
     };
@@ -149,9 +148,25 @@ pub async fn start(state: AppState) -> Status {
     }
 }
 
-/// Stop the worker and free its memory. The readings are kept.
-pub fn stop() {
-    worker::terminate_in(Lane::Drawing);
+/// Kept by each user of the readings: the box on screen and a video export.
+/// The worker stops, and frees its memory, with the last one. The readings are
+/// kept.
+pub struct InUse(());
+
+impl InUse {
+    pub fn new() -> Self {
+        USERS.with(|u| u.set(u.get() + 1));
+        Self(())
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        USERS.with(|u| u.set(u.get() - 1));
+        if USERS.with(Cell::get) == 0 {
+            worker::terminate_in(Lane::Drawing);
+        }
+    }
 }
 
 /// The moment `s` seconds from a sound's start is in.
@@ -166,15 +181,43 @@ fn last_window(end_s: f64) -> u32 {
 
 /// The window [`read`] would read next for `focus`, if any is missing.
 pub fn wanted(focus: &Focus) -> Option<u32> {
-    let end_s = focus.end as f64 / f64::from(focus.key.rate);
-    // The microphone's first window is read once it is whole.
-    if focus.why == Why::Live && end_s < Method::BirdNetV3.window_secs() {
-        return None;
+    match focus.why {
+        // The microphone's newest window, once there is a whole one.
+        Why::Live => {
+            let end_s = end_s(focus);
+            let last = last_window(end_s);
+            let new = end_s >= Method::BirdNetV3.window_secs() && !is_read(focus, last);
+            new.then_some(last)
+        }
+        Why::Playing => next_window(focus, AHEAD_PLAYING),
+        _ => next_window(focus, AHEAD_STILL),
     }
-    let (now, last) = (moment_at(focus.at_s), last_window(end_s));
+}
+
+/// The same for a video's picture: only what that picture uses, so that the
+/// drawing does not depend on how far the model has got.
+pub fn wanted_for_picture(focus: &Focus) -> Option<u32> {
+    let shown = around(moment_at(focus.at_s));
+    next_window(focus, shown.end() - moment_at(focus.at_s))
+}
+
+fn end_s(focus: &Focus) -> f64 {
+    focus.end as f64 / f64::from(focus.key.rate)
+}
+
+fn is_read(focus: &Focus, window: u32) -> bool {
+    READINGS.with(|r| {
+        let r = r.borrow();
+        let of_sound = r.iter().find(|(k, _)| *k == focus.key);
+        of_sound.is_some_and(|(_, r)| r.windows.contains(&window))
+    })
+}
+
+fn next_window(focus: &Focus, ahead: u32) -> Option<u32> {
+    let (now, last) = (moment_at(focus.at_s), last_window(end_s(focus)));
     READINGS.with(|r| match r.borrow().iter().find(|(k, _)| *k == focus.key) {
-        Some((_, r)) => r.next(now, last, focus.why),
-        None => Readings::default().next(now, last, focus.why),
+        Some((_, r)) => r.next(now, last, ahead),
+        None => Readings::default().next(now, last, ahead),
     })
 }
 
@@ -209,6 +252,10 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
     };
     if !focus.is_open(state) {
         return Ok(false);
+    }
+    // The box on screen and a video may ask for the same window.
+    if is_read(focus, window) {
+        return Ok(true);
     }
     READINGS.with(|r| {
         let mut r = r.borrow_mut();
@@ -263,7 +310,7 @@ mod tests {
     /// Reads windows as the box does until none is missing.
     fn read_all(r: &mut Readings, now: u32, last: u32) -> Vec<u32> {
         let mut order = Vec::new();
-        while let Some(w) = r.next(now, last, Why::Playing) {
+        while let Some(w) = r.next(now, last, AHEAD_PLAYING) {
             order.push(w);
             r.windows.insert(w);
             for k in 0..9 {
@@ -316,11 +363,15 @@ mod tests {
     }
 
     #[test]
-    fn the_microphone_reads_the_newest_window() {
+    fn a_video_s_picture_waits_for_both_readings_of_its_moments() {
         let mut r = Readings::default();
-        assert_eq!(r.next(12, 3, Why::Live), Some(3));
-        r.windows.insert(3);
-        assert_eq!(r.next(12, 3, Why::Live), None);
-        assert_eq!(r.next(13, 4, Why::Live), Some(4));
+        let mut order = Vec::new();
+        while let Some(w) = r.next(20, 300, 2) {
+            order.push(w);
+            r.windows.insert(w);
+        }
+        order.sort_unstable();
+        // Every 5 moments, and the same 2 later, over moments 7 to 22.
+        assert_eq!(order, [2, 5, 7, 10, 12, 15, 17, 20]);
     }
 }

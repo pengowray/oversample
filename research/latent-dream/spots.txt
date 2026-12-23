@@ -1,0 +1,21 @@
+cosine on 12 axes to the nearest real moment: empty places [0.58 0.58 0.59 0.6 ]  random places 0.84  a real moment to another 0.97
+
+place                        closeness: sparse  synthesizer  real moments (median)
+Insects                                 0.77        0.20        0.29
+Music                                   0.87        0.67        0.61
+Rain                                    0.87       -0.13        0.56
+Rumble                                  0.76        0.60        0.29
+Clicks                                  0.78        0.74        0.48
+Motors                                  0.86        0.49        0.53
+Dawn birds                              0.80        0.09        0.42
+Single calls                            0.58        0.39        0.17
+Crowd                                   0.85        0.20        0.55
+Quiet                                   0.81        0.15        0.41
+Insects + Crowd                         0.73        0.34            
+Motors + Dawn birds                     0.75        0.35            
+Opposite of Rain                        0.34        0.26            
+Opposite of Single calls                0.57        0.29            
+Empty place 1                           0.89        0.31            
+Empty place 2                           0.88        0.62            
+Empty place 3                           0.95        0.35            
+Empty place 4                           0.91        0.59            

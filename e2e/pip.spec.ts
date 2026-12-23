@@ -459,6 +459,61 @@ const drawn = (page: Page) =>
       return { share: on / (px.length / 4), sum };
     });
 
+/** Picks a style of the Line drawing box, which has a list where three buttons
+ * don't fit. */
+async function pickStyle(page: Page, style: string) {
+  const drawing = box(page, "drawing");
+  const list = drawing.getByRole("combobox", { name: "Line drawing style" });
+  if (await list.isVisible()) {
+    await list.selectOption(style);
+  } else {
+    await drawing.getByRole("button", { name: style, exact: true }).click();
+  }
+  await expect(drawing.locator(".pip-styles .on")).toHaveText(style);
+  await expect(list).toHaveValue(style.toLowerCase());
+}
+
+test("the line drawing box's title bar fits its width", async ({ page }) => {
+  const errors = await open(page);
+  const drawing = box(page, "drawing");
+  const list = drawing.getByRole("combobox", { name: "Line drawing style" });
+  const inside = async () => {
+    const outer = (await drawing.boundingBox())!;
+    const close = (await drawing.getByRole("button", { name: "Close Line drawing" }).boundingBox())!;
+    expect(close.x + close.width).toBeLessThanOrEqual(outer.x + outer.width);
+    return outer;
+  };
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await toggle(page, "formants", "spectrum", "drawing");
+  await expect(drawing.locator(".pip-name")).toHaveText(/^Line drawing/);
+  await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
+  await expect(list).toBeHidden();
+  await pickStyle(page, "Traces");
+  await inside();
+
+  // Between the two boxes beside it, also in a narrower window.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const own = await inside();
+  const [left, right] = [(await box(page, "formants").boundingBox())!, (await box(page, "spectrum").boundingBox())!];
+  expect(own.x).toBeGreaterThanOrEqual(left.x + left.width);
+  expect(own.x + own.width).toBeLessThanOrEqual(right.x);
+
+  // In a phone's strip it is 160 px wide or so: a list, and a shorter name.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
+  await expect(list).toBeVisible();
+  await expect(list).toHaveValue("traces");
+  await expect(drawing.locator(".pip-name-short")).toBeVisible();
+  await expect(drawing.locator(".pip-name-more")).toBeHidden();
+  await inside();
+  await pickStyle(page, "Scope");
+  await drawing.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/pip-drawing-strip.png" });
+  await drawing.getByRole("button", { name: "Close Line drawing" }).click();
+  await expect(drawing).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("the line drawing box offers the model, then follows the kind of sound", async ({ page }) => {
   test.setTimeout(120_000);
   const errors: string[] = [];
@@ -501,8 +556,7 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   await expect(facts(page, "drawing")).toHaveText("Sounds like insects");
   const sums: number[] = [];
   for (const style of ["Rings", "Traces", "Scope"]) {
-    await drawing.getByRole("button", { name: style, exact: true }).click();
-    await expect(drawing.getByRole("button", { name: style, exact: true })).toHaveAttribute("aria-pressed", "true");
+    await pickStyle(page, style);
     await pointAt(page, 2, secs);
     await expect.poll(async () => (await drawn(page)).share).toBeGreaterThan(0.01);
     // The windows around the pointer have all been read once this holds.
@@ -521,16 +575,19 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   // The style is kept, and the drawing moves while playing.
   await page.reload();
   await load(page, "tones.wav", tones);
-  await expect(drawing.getByRole("button", { name: "Scope", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(drawing.locator(".pip-styles .on")).toHaveText("Scope");
   await page.keyboard.press("Space");
   await expect(facts(page, "drawing")).toHaveText("Sounds like insects", { timeout: 15_000 });
   const first = (await drawn(page)).sum;
   await expect.poll(async () => (await drawn(page)).sum).not.toBe(first);
   await expect(facts(page, "drawing")).toHaveText("Sounds like clicks", { timeout: 15_000 });
 
-  // Closing the box stops the model.
+  // Closing the box stops the model and its worker, which holds 400 MB.
+  const models = () => page.workers().filter((w) => w.url().includes("birdnet-worker_loader")).length;
+  expect(models()).toBe(1);
   await drawing.getByRole("button", { name: "Close Line drawing" }).click();
   await expect(drawing).toHaveCount(0);
+  await expect.poll(models).toBe(0);
   await page.waitForTimeout(300);
   const n = asked.length;
   await page.waitForTimeout(1000);

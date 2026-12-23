@@ -19,6 +19,7 @@ pub mod drive_settings;
 pub mod factor_row;
 pub mod file_channel_menu;
 pub mod file_sidebar;
+pub mod file_wave;
 pub mod find_recordings;
 pub mod freq_range_button;
 pub mod gutter;

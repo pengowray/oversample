@@ -5,11 +5,14 @@
 //!
 //! Two loops: one sends the sound and the readings around the moment shown
 //! to the script, and one draws that moment in each of the browser's frames.
+//! A video export draws its own moments with [`ForVideo`].
 
 use super::{every, now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status, Stopped};
 use crate::classifier::{self, DownloadStatus, ModelChoice};
-use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
+use crate::format_time::format_time_display;
+use crate::live_embedding::ULTRASONIC_RATE;
+use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
 use crate::pip::LineStyle;
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
@@ -21,7 +24,8 @@ use oversample_ipc::moments::{DETAILS, REGIONS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{HtmlCanvasElement, HtmlElement};
 
 /// How often sound and readings are sent on.
 const TICK_MS: i32 = 50;
@@ -29,17 +33,23 @@ const TICK_MS: i32 = 50;
 /// `PIECES` in `js/line-drawing.js`).
 const PIECE_S: f64 = 0.1;
 const PIECES: usize = 160;
-/// Pieces sent before and after the moment shown: the 3 s that the drawings
-/// go back and what a paused or slow page needs ahead.
-const PIECES_BEHIND: u32 = 36;
+/// Pieces sent before and after the moment shown: what the drawings use, 8.7 s,
+/// and what a paused or slow page needs ahead. A file has silent pieces after
+/// its end.
+const PIECES_BEHIND: u32 = 90;
 const PIECES_AHEAD: u32 = 12;
 /// Most pieces read at once.
 const PIECES_AT_ONCE: u32 = 10;
 /// The script's sample rate is at least this: BirdNET hears up to 15 kHz.
 const LEAST_RATE: u32 = 32_000;
-/// The microphone's sound comes in pieces, so the drawing runs this far
-/// behind the newest one.
+/// While the microphone is on, the drawing runs at least this far behind the
+/// newest sound ([`live_behind`]).
 const LIVE_BEHIND_S: f64 = 0.2;
+/// The live buffer drops its oldest sound all the time. The first piece sent
+/// is this many after the oldest one, so it is still there when it is read.
+const PIECES_SPARE: u32 = 3;
+/// How often the box starts the model again after it has crashed.
+const RESTARTS: u32 = 2;
 /// The pointer or view has to be still this long before the model runs on a
 /// paused recording.
 const STILL_MS: f64 = 250.0;
@@ -64,10 +74,14 @@ const NAMED_FROM: f32 = 0.25;
 /// What the box remembers between ticks.
 #[derive(Default)]
 struct Sent {
-    key: Option<SoundKey>,
+    sound: Option<SoundId>,
+    /// Sounds the script has been told of.
+    starts: u32,
+    /// The first piece of the sound that is sent.
+    first: u32,
     /// The piece in each of the script's places.
     pieces: Vec<Option<u32>>,
-    /// The readings as last sent, for each moment.
+    /// The readings as last sent, for each moment around the one shown.
     readings: HashMap<u32, [f32; DETAILS]>,
 }
 
@@ -76,6 +90,36 @@ struct Sent {
 struct Moment {
     focus: Focus,
     at_s: f64,
+    /// The most that the end of the live sound has moved by at once lately, s.
+    block_s: f64,
+}
+
+/// What the text under the drawing says while the model runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    /// The entry of a mic that is not on.
+    NoSound,
+    /// A recording that is being saved: the model waits for the whole of it.
+    Saving,
+    /// No reading yet.
+    Waiting,
+    /// A reading, of a sound with this sample rate.
+    Heard([f32; DETAILS], u32),
+}
+
+impl Said {
+    fn now(state: AppState, m: &Moment) -> Self {
+        let live = m.focus.why == Why::Live;
+        if m.focus.end == 0 && !live {
+            return Self::NoSound;
+        }
+        let rate = m.focus.key.rate;
+        match reading_at(m.focus.key, m.at_s, live) {
+            Some(reading) => Self::Heard(reading, rate),
+            None if is_partial(state, &m.focus) => Self::Saving,
+            None => Self::Waiting,
+        }
+    }
 }
 
 #[component]
@@ -103,16 +147,16 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             start();
         }
     });
-    // The readings of the moment shown, for the text.
-    let reading = RwSignal::new(None::<[f32; DETAILS]>);
+    let said = RwSignal::new(Said::Waiting);
 
     let shown: Rc<RefCell<Option<Moment>>> = Rc::default();
     // The frames.
     let gone = Rc::new(Cell::new(false));
     let flag = StoredValue::new_local(gone.clone());
+    let in_use = StoredValue::new_local(Some(moments::InUse::new()));
     on_cleanup(move || {
         flag.try_with_value(|f| f.set(true));
-        moments::stop();
+        in_use.try_update_value(Option::take);
         if let Some(el) = host.try_get_untracked().flatten() {
             call_js("oversampleLineDrawing", "dispose", &[&JsValue::from(el)]);
         }
@@ -162,26 +206,20 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 s.send_sound(state, &m, &el).await;
                 s.send_readings(&m, &el);
                 sent.replace(s);
-                let _ = reading.try_update(|v| {
-                    // The part of a moment at a file's end has no reading of
-                    // its own.
-                    let now = moments::moment_at(m.at_s);
-                    let new = moments::details(m.focus.key, now)
-                        .or_else(|| moments::details(m.focus.key, now.checked_sub(1)?));
-                    // The microphone's readings come after its sound: the
-                    // last ones stay until then.
-                    if new.is_some() || m.focus.why != Why::Live {
-                        *v = new;
-                    }
-                });
+                let new = Said::now(state, &m);
+                if said.try_get_untracked().is_some_and(|old| old != new) {
+                    said.set(new);
+                }
             }
         }
     });
 
     // The model.
     let still = Rc::new(Cell::new((None::<(SoundKey, u32)>, 0.0)));
+    let restarts = Rc::new(Cell::new(0));
     every(TICK_MS, move || {
         let (still, moment) = (still.clone(), shown.borrow().clone());
+        let restarts = restarts.clone();
         async move {
             let Some(m) = moment.filter(|_| status.try_get_untracked() == Some(Status::Ready))
             else {
@@ -191,7 +229,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             focus.at_s = m.at_s;
             // A recording that is not whole yet would give readings of other
             // windows than the whole one has.
-            if focus.key.file.is_some() && untrack(|| crate::off::sound_is_partial(state)) {
+            if is_partial(state, &focus) {
                 return;
             }
             let Some(window) = moments::wanted(&focus) else {
@@ -206,8 +244,23 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             if matches!(focus.why, Why::Pointer | Why::Rest) && moving {
                 return;
             }
-            if let Err(Stopped::Failed(e)) = moments::read(state, &focus, window).await {
-                let _ = status.try_set(Status::Failed(e.to_string()));
+            match moments::read(state, &focus, window).await {
+                Ok(_) => {}
+                Err(Stopped::Failed(e)) => {
+                    let _ = status.try_set(Status::Failed(e.to_string()));
+                }
+                // Its worker is gone: it crashed while nothing waited for it
+                // here, for example in a video export.
+                Err(Stopped::Superseded) if restarts.get() < RESTARTS => {
+                    restarts.set(restarts.get() + 1);
+                    if status.try_set(Status::Loading).is_none() {
+                        start();
+                    }
+                }
+                Err(Stopped::Superseded) => {
+                    let times = RESTARTS + 1;
+                    let _ = status.try_set(Status::Failed(format!("it crashed {times} times")));
+                }
             }
         }
     });
@@ -228,7 +281,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             }
             Status::NeedsDownload => Some(
                 view! {
-                    <span>"Line drawing needs the AI model BirdNET+ V3.0, which runs on your device."</span>
+                    <span>"Line drawing needs an AI model that runs on your device. The model uses sound up to 15\u{a0}kHz; most bat calls are higher."</span>
                     <button
                         class="psd-btn"
                         title="One-time download"
@@ -243,13 +296,19 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             Status::Loading | Status::Ready => None,
         }
     };
-    let facts = move || match (status.get(), reading.get()) {
-        (Status::Ready | Status::Loading, Some(w)) => sounds_like(&w),
-        (Status::Loading, None) => "Loading BirdNET+ V3.0\u{2026}".to_string(),
-        (Status::Ready, None) => "Analysing the sound\u{2026}".to_string(),
-        _ => String::new(),
+    let facts = move || match (status.get(), said.get()) {
+        (Status::NeedsDownload | Status::Failed(_), _) => String::new(),
+        (_, Said::Heard(w, rate)) => sounds_like(&w, rate),
+        (_, Said::NoSound) => "No sound".to_string(),
+        (_, Said::Saving) => crate::off::BEING_SAVED.to_string(),
+        (Status::Loading, Said::Waiting) => "Loading BirdNET+ V3.0\u{2026}".to_string(),
+        (Status::Ready, Said::Waiting) => "Analysing the sound\u{2026}".to_string(),
     };
     let style = state.viewmode.pip_drawing_style();
+    let choose = move |s: LineStyle| {
+        style.set(s);
+        settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
+    };
     let styles = LineStyle::ALL.map(|s| {
         view! {
             <button
@@ -257,15 +316,35 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 class:on=move || style.get() == s
                 aria-pressed=move || (style.get() == s).to_string()
                 on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
-                on:click=move |_| {
-                    style.set(s);
-                    settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
-                }
+                on:click=move |_| choose(s)
             >{s.label()}</button>
         }
     });
+    // The same choice in a box too narrow for the buttons (style.css).
+    let tools = view! {
+        <div class="pip-styles" role="group" aria-label=STYLE_NAME>{styles.collect_view()}</div>
+        <select
+            class="pip-toggle pip-style-list"
+            aria-label=STYLE_NAME
+            title=STYLE_NAME
+            prop:value=move || style.get().key()
+            on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
+            on:change=move |ev| {
+                let key = event_target_value(&ev);
+                if let Some(s) = LineStyle::ALL.into_iter().find(|s| s.key() == key) {
+                    choose(s);
+                }
+            }
+        >
+            {LineStyle::ALL
+                .map(|s| {
+                    view! { <option value=s.key() selected=move || style.get() == s>{s.label()}</option> }
+                })
+                .collect_view()}
+        </select>
+    };
     view! {
-        <PipFrame frame=frame tools=styles.collect_view().into_any()>
+        <PipFrame frame=frame tools=tools.into_any()>
             <div class="pip-picture pip-drawing">
                 <div class="pip-drawing-host" node_ref=host></div>
                 {move || instead().map(|v| view! { <div class="pip-empty">{v}</div> })}
@@ -277,9 +356,33 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     }
 }
 
+const STYLE_NAME: &str = "Line drawing style";
+
+/// The open recording has only a part of its sound until it is saved.
+fn is_partial(state: AppState, focus: &Focus) -> bool {
+    focus.key.file.is_some() && untrack(|| crate::off::sound_is_partial(state))
+}
+
+/// The moments before one without a reading of its own whose reading is used
+/// for it. The microphone's readings come some time after its sound; the part
+/// of a moment at a file's end has none.
+fn late(live: bool) -> u32 {
+    if live {
+        moments::BEHIND
+    } else {
+        1
+    }
+}
+
+/// The reading at `at_s` seconds.
+fn reading_at(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
+    let now = moments::moment_at(at_s);
+    (0..=late(live)).find_map(|before| moments::details(key, now.checked_sub(before)?))
+}
+
 /// "Sounds like insects or a motor": the one or two regions nearest the
-/// moment.
-fn sounds_like(reading: &[f32; DETAILS]) -> String {
+/// moment. With an ultrasonic recording also how much of it the model uses.
+fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
     let shares = &reading[..REGIONS];
     let mut by_share: Vec<usize> = (0..REGIONS).collect();
     by_share.sort_by(|&a, &b| shares[b].total_cmp(&shares[a]));
@@ -292,7 +395,25 @@ fn sounds_like(reading: &[f32; DETAILS]) -> String {
         .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
         .map(|(_, r)| NAMES[r])
         .collect();
-    format!("Sounds like {}", names.join(" or "))
+    let names = names.join(" or ");
+    if rate >= ULTRASONIC_RATE {
+        format!("Up to 15\u{a0}kHz: sounds like {names}")
+    } else {
+        format!("Sounds like {names}")
+    }
+}
+
+/// The script gets every so many samples of a sound of `rate` Hz.
+fn every_nth(rate: u32) -> u32 {
+    (rate / LEAST_RATE).max(1)
+}
+
+/// How far behind the newest sound the drawing runs, s: the microphone's sound
+/// comes in blocks, is sent on in whole pieces once a tick, and the script
+/// needs 512 samples after a moment to measure it.
+fn live_behind(block_s: f64, rate: u32) -> f64 {
+    let after = 512.0 * f64::from(every_nth(rate)) / f64::from(rate);
+    (block_s + PIECE_S + f64::from(TICK_MS + 10) / 1000.0 + after).max(LIVE_BEHIND_S)
 }
 
 /// The moment to draw now, `step` seconds after the frame that showed
@@ -300,18 +421,26 @@ fn sounds_like(reading: &[f32; DETAILS]) -> String {
 fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<Moment> {
     let focus = Focus::now(state)?;
     let before = before.filter(|b| b.focus.key == focus.key);
+    let rate = f64::from(focus.key.rate);
+    // At most 1 s: more is a page that was in the background.
+    let block_s = before.map_or(0.0, |b| {
+        match focus.end.saturating_sub(b.focus.end) as f64 / rate {
+            0.0 => b.block_s,
+            new => new.max(b.block_s * 0.95).min(1.0),
+        }
+    });
+    let newest = focus.at_s - live_behind(block_s, focus.key.rate);
     let at_s = match (focus.why, before) {
         // In step with the clock, and towards the newest sound.
         (Why::Live, Some(b)) if b.focus.why == Why::Live => {
-            let newest = focus.at_s - LIVE_BEHIND_S;
             let on = b.at_s + step;
-            if (newest - on).abs() > 0.5 {
+            if (newest - on).abs() > 0.5 + block_s {
                 newest
             } else {
                 (on + (newest - on) * 0.05).min(focus.at_s)
             }
         }
-        (Why::Live, _) => focus.at_s - LIVE_BEHIND_S,
+        (Why::Live, _) => newest,
         // With no pointer the moment last shown stays while it is in view.
         (Why::Rest, Some(b))
             if visible_range(state).is_some_and(|(from, to)| {
@@ -322,51 +451,68 @@ fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<M
         }
         _ => focus.at_s,
     };
+    // The view and the pointer can be past the end of a recording.
+    let end_s = focus.end as f64 / rate;
     Some(Moment {
-        at_s: at_s.max(0.0),
+        at_s: at_s.min(end_s).max(0.0),
         focus,
+        block_s,
     })
 }
 
 impl Sent {
-    /// Send the script the sound around the moment that it does not have.
-    async fn send_sound(&mut self, state: AppState, m: &Moment, el: &JsValue) {
+    /// Send the script the sound around the moment that it does not have,
+    /// [`PIECES_AT_ONCE`] at most. False when it has all of it, or the rest
+    /// cannot be read now.
+    async fn send_sound(&mut self, state: AppState, m: &Moment, el: &JsValue) -> bool {
         let key = m.focus.key;
         // Every `by`th sample, after a low-pass filter.
-        let by = (key.rate / LEAST_RATE).max(1);
+        let by = every_nth(key.rate);
         let rate = f64::from(key.rate) / f64::from(by);
-        if self.key != Some(key) {
+        // Where piece `p` starts, in the script's samples.
+        let start = |p: u32| (f64::from(p) * PIECE_S * rate).round() as u64;
+        // The first piece that can be read, and the end of the sound.
+        let oldest = (m.focus.first() as f64 / f64::from(key.rate) / PIECE_S).ceil() as u32;
+        let end = m.focus.end / u64::from(by);
+        let sound = m.focus.sound();
+        let live = m.focus.why == Why::Live;
+        if self.sound.as_ref() != Some(&sound) {
             *self = Sent {
-                key: Some(key),
+                sound: Some(sound),
+                starts: self.starts + 1,
+                first: if oldest > 0 { oldest + PIECES_SPARE } else { 0 },
                 pieces: vec![None; PIECES],
                 readings: HashMap::new(),
             };
-            let name = format!("{key:?}");
             call_js(
                 "oversampleLineDrawing",
                 "start",
-                &[el, &JsValue::from_str(&name), &JsValue::from_f64(rate)],
+                &[
+                    el,
+                    &JsValue::from_f64(f64::from(self.starts)),
+                    &JsValue::from_f64(rate),
+                    &JsValue::from_f64(f64::from(self.first)),
+                    // A file's reading can be this late while the model runs.
+                    &JsValue::from_f64(f64::from(if live { late(true) } else { 6 })),
+                ],
             );
         }
-        // Where piece `p` starts, in the script's samples.
-        let start = |p: u32| (f64::from(p) * PIECE_S * rate).round() as u64;
-        let end = m.focus.end / u64::from(by);
-        let live = m.focus.why == Why::Live;
         // The microphone's newest piece waits until it is whole.
         let there = |p: u32| {
             if live {
                 start(p + 1) <= end
             } else {
-                start(p) < end
+                end > 0 && start(p) < end + start(PIECES_AHEAD)
             }
         };
         let missing = |p: &u32| self.pieces[*p as usize % PIECES] != Some(*p) && there(*p);
         let now = (m.at_s / PIECE_S) as u32;
-        let Some(first) = (now..=now + PIECES_AHEAD)
-            .chain(now.saturating_sub(PIECES_BEHIND)..now)
+        let oldest = oldest.max(self.first);
+        let Some(first) = (now.max(oldest)..=now + PIECES_AHEAD)
+            .chain(now.saturating_sub(PIECES_BEHIND).max(oldest)..now)
             .find(missing)
         else {
-            return;
+            return false;
         };
         let pieces: Vec<u32> = (first..first + PIECES_AT_ONCE)
             .take_while(missing)
@@ -377,14 +523,16 @@ impl Sent {
         let lead = if by > 1 { 100.min(start(first)) } else { 0 };
         let from = (start(first) - lead) * by;
         let to = (start(last) * by).min(m.focus.end);
-        let Some(samples) = m
-            .focus
-            .read(state, from, to.saturating_sub(from) as usize)
-            .await
-        else {
-            return;
+        let samples = if from < to {
+            let len = (to - from) as usize;
+            let Some(samples) = m.focus.read(state, from, len).await else {
+                return false;
+            };
+            samples
+        } else {
+            Vec::new()
         };
-        let samples = if by > 1 {
+        let samples = if by > 1 && !samples.is_empty() {
             let target = (f64::from(key.rate) / by as f64).round() as u32;
             crate::dsp::filters::decimate(&samples, key.rate, target)
         } else {
@@ -392,7 +540,7 @@ impl Sent {
         };
         for p in pieces {
             let at = |p: u32| (start(p) - start(first) + lead) as usize;
-            // The last piece of a file ends in silence.
+            // A file ends in silence.
             let mut piece = samples
                 .get(at(p)..at(p + 1).min(samples.len()))
                 .unwrap_or_default()
@@ -409,6 +557,7 @@ impl Sent {
             );
             self.pieces[p as usize % PIECES] = Some(p);
         }
+        true
     }
 
     /// Send the script the readings around the moment that are new or have
@@ -418,6 +567,9 @@ impl Sent {
         let first = *around.start();
         let mut new = false;
         let mut all = Vec::new();
+        // The script forgets old ones, so they are sent again when the play
+        // position comes back.
+        self.readings.retain(|m, _| around.contains(m));
         for i in around {
             let w = moments::details(m.focus.key, i);
             if let Some(w) = w {
@@ -439,6 +591,127 @@ impl Sent {
     }
 }
 
+/// The drawing in an MP4 export (`super::video`), in an element of its own.
+pub(super) struct ForVideo {
+    el: HtmlElement,
+    style: LineStyle,
+    sent: Sent,
+    at_s: f64,
+    /// The text under the picture.
+    facts: Option<String>,
+    /// The model has been started again after an error.
+    restarted: bool,
+    /// Why the model stopped, and when in the video, ms.
+    failed: Option<(String, f64)>,
+    _in_use: moments::InUse,
+}
+
+impl ForVideo {
+    /// Waits until the model takes requests. An error says why it does not.
+    /// Never downloads anything.
+    pub(super) async fn ready(state: AppState) -> Result<(), String> {
+        let name = "BirdNET+ V3.0";
+        state
+            .export
+            .status()
+            .set(Some(format!("Loading {name}\u{2026}")));
+        match moments::start(state).await {
+            Status::Ready => Ok(()),
+            Status::NeedsDownload => Err(format!("{name} is not downloaded")),
+            Status::Failed(e) => Err(format!("{name} stopped ({e})")),
+            Status::Loading => Err(format!("{name} is not running")),
+        }
+    }
+
+    /// `el` is in the page and out of sight.
+    pub(super) fn new(state: AppState, el: HtmlElement) -> Self {
+        Self {
+            el,
+            style: state.viewmode.pip_drawing_style().get_untracked(),
+            sent: Sent::default(),
+            at_s: 0.0,
+            facts: None,
+            restarted: false,
+            failed: None,
+            _in_use: moments::InUse::new(),
+        }
+    }
+
+    /// Gives the script all that the picture at `focus` uses, `now` ms into the
+    /// video. With the model stopped, only the readings there are.
+    pub(super) async fn step(&mut self, state: AppState, focus: &Focus, now: f64) {
+        while let Some(window) =
+            moments::wanted_for_picture(focus).filter(|_| self.failed.is_none())
+        {
+            match moments::read(state, focus, window).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) if !self.restarted => {
+                    self.restarted = true;
+                    moments::start(state).await;
+                }
+                Err(Stopped::Failed(e)) => self.failed = Some((format!(" ({e})"), now)),
+                Err(Stopped::Superseded) => self.failed = Some((String::new(), now)),
+            }
+            if state.export.cancel().get_untracked() {
+                return;
+            }
+        }
+        let m = Moment {
+            focus: focus.clone(),
+            at_s: focus.at_s,
+            block_s: 0.0,
+        };
+        while self.sent.send_sound(state, &m, &self.el).await {}
+        self.sent.send_readings(&m, &self.el);
+        self.at_s = m.at_s;
+        self.facts = reading_at(focus.key, m.at_s, false).map(|r| sounds_like(&r, focus.key.rate));
+    }
+
+    /// What to tell the user about the video once it is made.
+    pub(super) fn note(&self) -> Option<String> {
+        let (why, at_ms) = self.failed.as_ref()?;
+        let part = match at_ms / 1000.0 {
+            0.0..1.0 => "in the whole video".to_string(),
+            at_s => format!("after {} in the video", format_time_display(at_s, 0)),
+        };
+        Some(format!(
+            "The Line drawing box shows only a grey line {part}: BirdNET+ V3.0 stopped{why}."
+        ))
+    }
+
+    /// The picture, `scale` px for each px of the element.
+    pub(super) fn picture(&self, scale: f64) -> Option<HtmlCanvasElement> {
+        call_js(
+            "oversampleLineDrawing",
+            "picture",
+            &[
+                &self.el,
+                &JsValue::from_f64(self.at_s),
+                &JsValue::from_str(self.style.key()),
+                &JsValue::from_f64(scale),
+            ],
+        )?
+        .dyn_into()
+        .ok()
+    }
+
+    pub(super) fn element(&self) -> &HtmlElement {
+        &self.el
+    }
+
+    pub(super) fn facts(&self) -> Option<&str> {
+        self.facts.as_deref()
+    }
+}
+
+impl Drop for ForVideo {
+    fn drop(&mut self) {
+        call_js("oversampleLineDrawing", "dispose", &[&self.el]);
+        self.el.remove();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,10 +721,22 @@ mod tests {
         let mut w = [0.02; DETAILS];
         w[0] = 0.5;
         w[5] = 0.3;
-        assert_eq!(sounds_like(&w), "Sounds like insects or a motor");
+        assert_eq!(sounds_like(&w, 48_000), "Sounds like insects or a motor");
         let mut w = [0.1; DETAILS];
         w[9] = 0.12;
-        assert_eq!(sounds_like(&w), "Sounds like faint outdoor noise");
-        assert!(sounds_like(&[0.0; DETAILS]).starts_with("Digital silence"));
+        assert_eq!(sounds_like(&w, 48_000), "Sounds like faint outdoor noise");
+        assert_eq!(
+            sounds_like(&w, 256_000),
+            "Up to 15\u{a0}kHz: sounds like faint outdoor noise"
+        );
+        assert!(sounds_like(&[0.0; DETAILS], 256_000).starts_with("Digital silence"));
+    }
+
+    #[test]
+    fn live_sound_in_long_blocks_is_drawn_later() {
+        assert_eq!(live_behind(0.01, 384_000), LIVE_BEHIND_S);
+        // A browser's blocks of 4096 samples, of a headset's microphone.
+        let at_8_khz = live_behind(4096.0 / 8000.0, 8000);
+        assert!((0.7..0.8).contains(&at_8_khz), "{at_8_khz}");
     }
 }

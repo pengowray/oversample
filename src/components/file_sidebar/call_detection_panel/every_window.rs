@@ -20,9 +20,9 @@ struct WindowRow {
     /// that is not a species.
     slot: Option<usize>,
     other: bool,
-    /// Below this minimum confidence.
-    low: Option<f32>,
-    confidence: f32,
+    /// Below the minimum confidence.
+    low: bool,
+    confidence: String,
 }
 
 impl WindowRow {
@@ -35,8 +35,8 @@ impl WindowRow {
         Option<usize>,
         Option<usize>,
         bool,
-        Option<u32>,
-        u32,
+        bool,
+        String,
         String,
     ) {
         (
@@ -44,8 +44,8 @@ impl WindowRow {
             self.number,
             self.slot,
             self.other,
-            self.low.map(f32::to_bits),
-            self.confidence.to_bits(),
+            self.low,
+            self.confidence.clone(),
             self.label
                 .as_ref()
                 .map_or_else(String::new, |l| l.scientific.clone()),
@@ -94,8 +94,8 @@ pub(super) fn window_table(
                             .then(|| order.iter().position(|&c| c == top.class))
                             .flatten(),
                         other,
-                        low: low.then_some(min),
-                        confidence: top.confidence,
+                        low,
+                        confidence: summary::confidence_text(top.confidence, min),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -104,7 +104,7 @@ pub(super) fn window_table(
     });
     let numbered = move || rows.with(|r| r.0);
     let row = move |r: WindowRow| {
-        let (start, end, muted) = (r.start, r.end, r.other || r.low.is_some());
+        let (start, end, muted) = (r.start, r.end, r.other || r.low);
         let class = move || {
             let mut c = String::from("detection-row");
             if muted {
@@ -131,10 +131,10 @@ pub(super) fn window_table(
                 {r.number.map(|n| view! { <td class="detection-col-num">{n}</td> })}
                 <td>{crate::format_time::format_time_display(start, 1)}</td>
                 <td class="detection-col-kind">
-                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{class_name(r.label.as_ref())}</span>{r.low.map(low_tag)}</span>
+                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{class_name(r.label.as_ref())}{r.low.then(low_tag)}</span></span>
                 </td>
                 {flag}
-                <td class="detection-col-num">{format!("{:.2}", r.confidence)}</td>
+                <td class="detection-col-num">{r.confidence.clone()}</td>
             </tr>
         }
     };

@@ -15,7 +15,7 @@ use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::read_views_ready;
 use crate::dsp::voice::{
     analyze_voice_range, summarize_voice, voice_frame_count, voice_reference_level_range,
-    VoiceParams, VoiceSummary, VoiceTrack, LEVEL_FLOOR_DB, VITERBI_BLOCK,
+    CycleMeter, VoiceCycles, VoiceParams, VoiceSummary, VoiceTrack, LEVEL_FLOOR_DB, VITERBI_BLOCK,
 };
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -172,6 +172,8 @@ pub struct VoiceResult {
     /// Frame times are seconds from `stretch.start_s`.
     pub track: VoiceTrack,
     pub summary: VoiceSummary,
+    /// Jitter and shimmer.
+    pub cycles: VoiceCycles,
 }
 
 /// Why a stretch has no result.
@@ -193,6 +195,10 @@ pub struct NotMeasured {
 /// Frames measured between yields to the browser: a whole number of the
 /// pitch path's blocks, so no piece repeats another's work.
 const PIECE_FRAMES: usize = VITERBI_BLOCK * 4;
+
+/// Jitter and shimmer are measured for this long between yields to the
+/// browser, in ms.
+const CYCLE_SLICE_MS: f64 = 12.0;
 
 /// The longest stretch measured, in seconds. Longer ones are measured from
 /// their start to this length, and the caption says so. See [`cap_secs`].
@@ -480,12 +486,31 @@ async fn measure(
         params,
     };
     let summary = summarize_voice(&track);
+    let frames_done = js_sys::Date::now();
+
+    // Jitter and shimmer, in pieces.
+    let mut cycles = VoiceCycles::default();
+    if let Some(mut meter) = CycleMeter::new(&track, samples.len(), rate) {
+        let mut slice_start = js_sys::Date::now();
+        while meter.step(&samples, &track) {
+            if js_sys::Date::now() - slice_start < CYCLE_SLICE_MS {
+                continue;
+            }
+            crate::web_util::yield_now().await;
+            if !is_latest() {
+                return;
+            }
+            slice_start = js_sys::Date::now();
+        }
+        cycles = meter.result();
+    }
     let now = js_sys::Date::now();
     state.log_debug(
         "info",
         format!(
             "Voice: {} at {} Hz, {} frames, {} kHz option: {:.0} ms \
-             (reading {:.0} ms, finding the loudest frame {:.0} ms, measuring {:.0} ms)",
+             (reading {:.0} ms, finding the loudest frame {:.0} ms, measuring {:.0} ms, \
+             jitter and shimmer {:.0} ms from {} of {} cycles)",
             secs_text(measured_s),
             rate,
             n_frames,
@@ -493,7 +518,10 @@ async fn measure(
             now - started,
             read_done - started,
             reference_done - read_done,
-            now - reference_done,
+            frames_done - reference_done,
+            now - frames_done,
+            cycles.measured,
+            cycles.followed,
         ),
     );
     let _ = state.voice.not_measured().try_set(None);
@@ -502,6 +530,7 @@ async fn measure(
         stretch,
         track,
         summary,
+        cycles,
     })));
     let _ = state.voice.progress().try_set(None);
     running.try_set_value(None);

@@ -27,11 +27,10 @@ pub(super) fn species_swatch(slot: Option<usize>) -> impl IntoView {
     }
 }
 
-/// The mark on a match below the minimum confidence `min`.
-pub(crate) fn low_tag(min: f32) -> impl IntoView {
-    view! {
-        <span class="low-tag" title=format!("Below the minimum confidence, {min:.2}")>"low"</span>
-    }
+/// The mark on a match below the minimum confidence. For use after a name in
+/// running text, with a space of its own.
+pub(crate) fn low_tag() -> impl IntoView {
+    view! { " "<span class="low-tag" title="Below the minimum confidence">"low"</span> }
 }
 
 /// A class name as shown: BattyBirdNET's lower-case classes get a capital.

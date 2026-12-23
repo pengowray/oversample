@@ -382,12 +382,24 @@ test("a match below the minimum confidence is listed in grey, marked low", async
   await expect(rows.nth(1)).toContainText("House Cricket");
   await expect(rows.nth(1)).toContainText("0.12");
   await expect(rows.nth(1).locator(".low-tag")).toHaveText("low");
-  await expect(rows.nth(1).locator(".low-tag")).toHaveAttribute("title", /^Below the minimum confidence, 0\.\d\d$/);
+  await expect(rows.nth(1).locator(".low-tag")).toHaveAttribute("title", "Below the minimum confidence");
 
   await page.getByText("Every window", { exact: true }).click();
   const windows = page.locator(".detection-list tbody tr.detection-row", { has: page.locator("td:text-is('0.12')") });
   await expect(windows.last().locator(".low-tag")).toHaveText("low");
   await page.screenshot({ path: "test-results/low-match.png" });
+
+  // Its grey label above the spectrogram is a press like the others.
+  await expect(page.locator(".detection-top3")).toHaveCount(0);
+  const chart = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+  const x = await page.evaluate(() => {
+    const s = (window as any).__oversample_test();
+    return ((4.5 - s.scrollOffset) * s.zoom) / s.timeRes;
+  });
+  expect(x).toBeLessThan(chart.width);
+  await page.mouse.click(chart.x + x, chart.y + 8);
+  await expect(page.locator(".detection-top3")).toContainText("Top 3 in window");
+  await expect(page.locator(".detection-top3 tr").first()).toContainText("House Cricket low");
 
   // At a minimum of 0.1 it is a match like the others.
   const minimum = page.getByRole("slider", { name: "Minimum confidence" });

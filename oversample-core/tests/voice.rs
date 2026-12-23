@@ -902,6 +902,7 @@ fn voice_steady_vowels_are_one_syllable() {
                 let s = summarize_voice(&analyze_voice(&x, sr, &VoiceParams::default()));
                 assert_eq!(s.syllables, 1, "{sr} {f0} {snr:?}");
                 assert_eq!(s.pauses, 0, "{sr} {f0} {snr:?}");
+                assert!(s.paused_share.unwrap().is_sign_positive());
                 assert_eq!(s.syllables_per_s, None);
             }
         }

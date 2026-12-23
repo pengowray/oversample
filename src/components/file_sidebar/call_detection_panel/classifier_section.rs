@@ -689,11 +689,11 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     };
 
     // ── 4. Folds ─────────────────────────────────────────────────────────
-    // "Every window", when any window reaches the minimum confidence.
+    // "Every window", when any window has a match, a low one included.
     let any_listed = Memo::new(move |_| {
         summary.with(|s| {
             s.as_ref()
-                .is_some_and(|s| s.species_windows + s.not_species_windows > 0)
+                .is_some_and(|s| s.species_windows + s.not_species_windows + s.low_windows > 0)
         })
     });
     let every_window = move || {

@@ -41,11 +41,11 @@ struct SpeciesListRow {
     scientific: String,
     label: Option<classifier::SpeciesLabel>,
     slot: Option<usize>,
-    /// Every match is below this minimum confidence.
-    low: Option<f32>,
+    /// Every match is below the minimum confidence.
+    low: bool,
     /// Windows, or the time when windows overlap.
     amount: String,
-    best: f32,
+    best: String,
     /// The best window, which a press on the row shows.
     start: f64,
     end: f64,
@@ -54,13 +54,13 @@ struct SpeciesListRow {
 impl SpeciesListRow {
     /// Everything the row shows, so a row is drawn again only when it
     /// changes.
-    fn key(&self) -> (u16, Option<usize>, Option<u32>, String, u32, u64) {
+    fn key(&self) -> (u16, Option<usize>, bool, String, String, u64) {
         (
             self.class,
             self.slot,
-            self.low.map(f32::to_bits),
+            self.low,
             self.amount.clone(),
-            self.best.to_bits(),
+            self.best.clone(),
             self.start.to_bits(),
         )
     }
@@ -163,8 +163,9 @@ pub(super) fn in_recording_section(
     let cols = 3 + usize::from(flag_col);
 
     let show_all = RwSignal::new(false);
-    // Species rows and how many there are with "Show all", worked out in a memo and drawn by key, so readings that
-    // change no row (several a second while a file plays) redraw nothing.
+    // Species rows, and how many there are with "Show all" and without. Worked
+    // out in a memo and drawn by key, so readings that change no row (several a
+    // second while a file plays) redraw nothing.
     let species_rows = Memo::new(move |_| {
         let min = min_conf();
         state.classifier.results().with(|m| {
@@ -173,7 +174,7 @@ pub(super) fn in_recording_section(
                 .map(|f| classifier::run_key(state, f, method))
                 .and_then(|key| m.get(&key).map(|r| (key, r)))
             else {
-                return (false, Vec::new(), 0);
+                return (false, Vec::new(), 0, 0);
             };
             let order = classifier::kept_order::colour_order(key, run, min);
             let s = summary::summarise(run, min);
@@ -184,18 +185,23 @@ pub(super) fn in_recording_section(
                     })
                 })
             };
+            let short = |i: usize, class: u16| i < LOW_ROWS || pinned(class);
             let low: Vec<_> = s
                 .low
                 .iter()
                 .enumerate()
-                .filter(|(i, row)| *i < LOW_ROWS || show_all.get() || pinned(row.class))
-                .map(|(_, row)| (row, Some(min)))
+                .filter(|(i, row)| show_all.get() || short(*i, row.class))
+                .map(|(_, row)| (row, true))
                 .collect();
             let all = s.species.len() + s.low.len();
+            let few = (s.low.iter().enumerate())
+                .filter(|(i, row)| short(*i, row.class))
+                .count();
+            let few = s.species.len() + few;
             let rows = s
                 .species
                 .iter()
-                .map(|row| (row, None))
+                .map(|row| (row, false))
                 .chain(low)
                 .map(|(row, low)| {
                     let label = run.labels.get(row.class as usize).cloned();
@@ -210,10 +216,7 @@ pub(super) fn in_recording_section(
                         label,
                         // Grey while low, also for a species that had a colour
                         // under a lower minimum.
-                        slot: order
-                            .iter()
-                            .position(|&c| c == row.class)
-                            .filter(|_| low.is_none()),
+                        slot: order.iter().position(|&c| c == row.class).filter(|_| !low),
                         low,
                         // Windows that overlap would count the same audio twice.
                         amount: if s.overlapping {
@@ -221,13 +224,13 @@ pub(super) fn in_recording_section(
                         } else {
                             row.windows.to_string()
                         },
-                        best: row.best,
+                        best: summary::confidence_text(row.best, min),
                         start: w.start_s,
                         end: w.end_s,
                     }
                 })
                 .collect::<Vec<_>>();
-            (s.overlapping, rows, all)
+            (s.overlapping, rows, all, few)
         })
     });
     let overlapping = move || species_rows.with(|r| r.0);
@@ -235,7 +238,7 @@ pub(super) fn in_recording_section(
         let (start, end, low) = (r.start, r.end, r.low);
         let class = move || {
             let selected = state.call_detection.selected_window().get() == Some(start);
-            match (selected, low.is_some()) {
+            match (selected, low) {
                 (true, _) => "detection-row selected",
                 (false, true) => "detection-row detection-row-other",
                 (false, false) => "detection-row",
@@ -250,11 +253,11 @@ pub(super) fn in_recording_section(
         view! {
             <tr class=class title=r.scientific.clone() on:click=move |_| show_window(state, start, end)>
                 <td class="detection-col-kind">
-                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{r.name.clone()}</span>{low.map(low_tag)}</span>
+                    <span class="cd-name-line">{species_swatch(r.slot)}<span>{r.name.clone()}{low.then(low_tag)}</span></span>
                 </td>
                 {flag}
                 <td class="detection-col-num">{r.amount.clone()}</td>
-                <td class="detection-col-num">{format!("{:.2}", r.best)}</td>
+                <td class="detection-col-num">{r.best.clone()}</td>
                 {species_pin(state, method, r.scientific.clone(), r.name.clone())}
             </tr>
         }
@@ -383,21 +386,21 @@ pub(super) fn in_recording_section(
         let s = summary.get()?;
         let mut notes = Vec::new();
         if s.unscored_windows > 0 {
-            notes.push(format!(
-                "Digital silence: {}",
-                windows_or_time(&s, s.unscored_windows, s.unscored_secs)
-            ));
+            let amount = windows_or_time(&s, s.unscored_windows, s.unscored_secs);
+            notes.push((format!("Digital silence: {amount}"), false));
         }
         if s.not_species_windows > 0 {
-            notes.push(format!(
-                "Noise and other sounds: {}",
-                windows_or_time(&s, s.not_species_windows, s.not_species_secs)
-            ));
+            let amount = windows_or_time(&s, s.not_species_windows, s.not_species_secs);
+            notes.push((format!("Noise and other sounds: {amount}"), false));
+        }
+        if s.low_other_windows > 0 {
+            let amount = windows_or_time(&s, s.low_other_windows, s.low_other_secs);
+            notes.push((format!("Noise and other sounds: {amount}"), true));
         }
         (!notes.is_empty()).then(|| {
             view! {
                 <div class="cd-notes">
-                    {notes.into_iter().map(|t| view! { <div class="detection-status-note">{t}</div> }).collect::<Vec<_>>()}
+                    {notes.into_iter().map(|(t, low)| view! { <div class="detection-status-note">{t}{low.then(low_tag)}</div> }).collect::<Vec<_>>()}
                 </div>
             }
         })
@@ -428,12 +431,12 @@ pub(super) fn in_recording_section(
                     {(method == Method::BirdNetV3).then(|| bird_boxes::list_row(state, current_file, cols))}
                     <For each=move || species_rows.with(|r| r.1.clone()) key=SpeciesListRow::key children=species_row />
                     {move || {
-                        let (shown, all) = species_rows.with(|r| (r.1.len(), r.2));
-                        (shown < all || show_all.get()).then(|| view! {
+                        let (all, few) = species_rows.with(|r| (r.2, r.3));
+                        (few < all).then(|| view! {
                             <tr>
                                 <td class="cd-more" colspan=(cols + 1).to_string()>
                                     <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
-                                        {if shown < all { format!("Show all ({all})") } else { "Show fewer".to_string() }}
+                                        {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
                                     </button>
                                 </td>
                             </tr>
@@ -500,7 +503,7 @@ fn top_three(state: AppState, method: Method, current_file: Memo<Option<u64>>) -
             .rows
             .into_iter()
             .map(|(label, conf)| {
-                let low = (conf < t.min).then_some(t.min);
+                let low = conf < t.min;
                 let scientific = label
                     .as_ref()
                     .filter(|l| l.is_species && l.scientific != l.common)
@@ -515,14 +518,14 @@ fn top_three(state: AppState, method: Method, current_file: Memo<Option<u64>>) -
                     None => view! { <td class="cd-col-pin"></td> }.into_any(),
                 };
                 view! {
-                    <tr class=if low.is_some() { "detection-row-other" } else { "" }>
+                    <tr class=if low { "detection-row-other" } else { "" }>
                         <td class="detection-col-kind">
                             {class_name(label.as_ref())}
-                            {low.map(low_tag)}
+                            {low.then(low_tag)}
                             {scientific.map(|s| view! { <div class="detection-scientific">{s}</div> })}
                         </td>
                         {flag}
-                        <td class="detection-col-num">{format!("{conf:.2}")}</td>
+                        <td class="detection-col-num">{summary::confidence_text(conf, t.min)}</td>
                         {pin}
                     </tr>
                 }

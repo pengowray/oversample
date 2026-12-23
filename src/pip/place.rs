@@ -72,12 +72,22 @@ impl PipPlaces {
         self.0[b.index()]
     }
 
-    /// The box's place in an area of this size: as [`Self::get`], but in a low
-    /// area the power spectrum box starts at the left of the pulse box, at the
-    /// top. Under it there is too little room, and the lower half of the
-    /// spectrogram stays in sight.
+    /// The box's place in an area of this size: as [`Self::get`], with two
+    /// exceptions until the user moves the box. In a low area the power
+    /// spectrum box starts at the left of the pulse box, at the top. Under it
+    /// there is too little room, and the lower half of the spectrogram stays in
+    /// sight. The line drawing box is as wide as the space between the two
+    /// boxes beside it; in an area under 912 px they overlap.
     pub fn get_in(&self, b: PipBox, area: (f64, f64)) -> Place {
         let place = self.get(b);
+        if b == PipBox::Drawing && place == default_place(b) {
+            let (w, h) = default_size(area);
+            let between = (area.0 - 2.0 * w - 4.0 * EDGE).clamp(MIN_W, w);
+            return Place {
+                size: Some((between, h)),
+                ..place
+            };
+        }
         if b != PipBox::Spectrum || place != default_place(b) || !is_low(area) {
             return place;
         }
@@ -273,6 +283,22 @@ mod tests {
         );
         let r = places.get_in(PipBox::Spectrum, area).rect(area);
         assert_eq!((r.left + r.w, r.top + r.h), (area.0 - EDGE, area.1 - EDGE));
+    }
+
+    #[test]
+    fn the_line_drawing_box_fits_between_its_neighbours() {
+        let places = PipPlaces::each(default_place);
+        for w in [920.0, 1000.0, 1200.0, 2000.0] {
+            let rect = |b| places.get_in(b, (w, 600.0)).rect((w, 600.0));
+            let (left, own, right) = (
+                rect(PipBox::Formants),
+                rect(PipBox::Drawing),
+                rect(PipBox::Spectrum),
+            );
+            assert!(own.left >= left.left + left.w + EDGE - 1e-9, "{w}");
+            assert!(own.left + own.w + EDGE <= right.left + 1e-9, "{w}");
+            assert!(own.w >= MIN_W);
+        }
     }
 
     #[test]

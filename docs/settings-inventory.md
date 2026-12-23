@@ -14,9 +14,9 @@ Sequential (takes in a sequence) and DenoisedPair (a recording and its denoised 
 
 ## 1. Summary
 
-Rows in section 2: View 69, Overlays 20, Hear: mode and values 19, band and filters 12, gain 7,
-noise 8, channels 2, Play range and transport 7, Export 14, Per-file corrections 6; 164 in all, 3
-of them not settings. Kept today: 30 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
+Rows in section 2: View 71, Overlays 20, Hear: mode and values 19, band and filters 12, gain 7,
+noise 8, channels 2, Play range and transport 7, Export 16, Per-file corrections 6; 168 in all, 3
+of them not settings. Kept today: 32 rows in localStorage, 8 in `.batm` or `.batproj`, 20 in memory
 per file, 102 in memory app-wide, 1 not kept. The mode, HFR, gain and PASS are lost on reload.
 Findings:
 - The mode and HFR are one choice held in two fields, and setting one sets the other (4.1).
@@ -265,6 +265,8 @@ Audio export takes its sound from the live `hear` settings through `snapshot_par
 | none | `annotations.export_use_region_focus` `src/state.rs:2873` | bool | true | memory | not in a scene | No control; always true. Each selected region's frequencies set the band of its export. |
 | "View:" Fixed, Scrolling (`src/components/file_sidebar/export_section.rs:274`) | `export.video_view_mode` `src/state.rs:2528` | `VideoViewMode` `src/state.rs:507` | Fixed | memory (app-wide) | action `format.view`: `fixed`, `scrolling` | |
 | "3D" (`src/components/file_sidebar/export_section.rs`) | `export.video_3d` `src/state.rs` | the user's tick, or none | none: ticked when the main view is in 3D | memory (app-wide) | action `show.three_d.enabled` | Tilt and height come from the main view's 3D settings. |
+| "Waveform below" (`src/components/file_sidebar/export_section.rs`) | `export.video_wave_below` `src/state.rs` | the user's tick, or none | none: ticked when the main view has the waveform below | memory (app-wide) | action `show.wave.below.enabled` | Offered only while the main view shows the waveform below. Its height, mode and gain come from the main view. |
+| "Picture in picture" (`src/components/file_sidebar/export_section.rs`) | `export.video_pip` `src/state.rs` | the user's tick, or none | none: ticked when a box is open | memory (app-wide) | action `show.picture_in_picture` | Offered only while a box is open. Which boxes, their places and sizes come from the main view. |
 | "Annotations:" None, All (N), Tagged tag (n) (`src/components/file_sidebar/export_section.rs:306`) | `export.video_annotations` `src/state.rs:2530` | `VideoAnnotations` `src/state.rs:582` | All | LS `oversample_export_video_annotations` | action `show.annotations` | A second copy of what `annotations.visible` does, with a tag pick the view lacks. |
 | "Source layers" (`src/components/file_sidebar/export_section.rs:348`) | `export.video_source_layers` `src/state.rs:2539` | the tick and the export it was made for | none | memory | action `show.overlays.source_layers` | Development builds. |
 | "Frequency range:" Same as the view, Up to N kHz, Selection or Annotation, 0 to its top (`src/components/file_sidebar/export_section.rs:396`) | `export.video_freq_range` `src/state.rs:2534` | `VideoFreqRange` `src/state.rs:519` | Same as the view | LS `oversample_export_video_freq_range` | action `show.freq_hz` | Overlaps `show.freq_hz`. |
@@ -472,7 +474,8 @@ states:
   through them would replace the user's saved preferences (`src/view_3d.rs:447`,
   `PipBox::set_shown` in `src/pip/mod.rs`).
 - Turning on the source layers downloads their model (55 MB) when it is not on the device. Turning
-  on the Latent space box downloads nothing: the box shows a "Download BirdNET" button.
+  on the Latent space or the Line drawing box downloads nothing: the box shows a "Download BirdNET"
+  or a "Download BirdNET+ V3.0" button.
 - Every field read by `track_replay_params` (`src/state.rs:4289`) restarts playback while it plays
   (`src/components/app.rs:313`).
 

@@ -91,8 +91,9 @@ easier to tell apart than the axes do.
 - The dawn birdsong region and the high end of axis 1 come mostly from one data
   set (BirdSet POW, Pennsylvania), so they may partly follow its recorder.
 - The music region comes from 11 recordings.
-- The model hears up to 15 kHz. Bat calls above that move only the parts of a
-  drawing that follow the sound itself.
+- The model hears up to 15 kHz. In the prototype, bat calls above that move only
+  the parts of a drawing that follow the sound itself. The app removes sound above
+  about 15 kHz from the drawing.
 - A file can be read ahead. A microphone can't: the newest usable step ends
   0.67 s before the newest sound, and the model's run time comes on top.
 - The GPU gives slightly different embeddings from the CPU (cosine 0.98 or more
@@ -101,7 +102,7 @@ easier to tell apart than the axes do.
 ## In the app
 
 The Line drawing box (Overlays menu, "Picture in picture") uses these readings
-while a file plays or the microphone is on:
+while a file plays or is paused, or the microphone is on:
 
 - `bundle.py` writes `v3-moments.bin` (55 KB): place offsets plus mean, 12 axes,
   10 centres, and the traits and movement of `inside.py`. Run it again after
@@ -115,6 +116,11 @@ while a file plays or the microphone is on:
   position, and averages the readings of a moment.
 - `js/line-drawing.js` draws. The regions' colours come from `prototype/`. It
   measures the details below in the sound itself.
+- `ForVideo` in `src/components/pip/drawing.rs` draws the box in an MP4 export.
+  A drawing depends only on its moment, so the video has the same pictures as
+  the screen, and going back to a moment draws it as before
+  (`e2e/line_drawing.spec.ts`). Loudness is shown against the quietest and
+  loudest parts of the 5 s before the moment.
 
 ### What the details of each shape follow
 
@@ -134,7 +140,8 @@ come from the sound of the same moment, or from where the reading lies.
 | crowd | 7 crossing lines | each line follows one frequency band of the voices | how close together the lines are |
 | quiet | a thin line | a small bump where something is heard | |
 
-A region's first trait also turns its colour by up to 11 degrees of hue.
+A region's first trait also turns its colour by up to 11 degrees of hue. Traces
+draws at most 4 of a region's lines, and Scope only the first.
 
 For all regions, an older line (Rings, Traces) lies to the side by how far the
 reading has moved since, so a steady sound gives rings with one centre and a
@@ -151,7 +158,7 @@ of two halves of the recordings: 1 is the same direction.
 |---|---|---|---|---|
 | insects | lower to higher pitch | 0.99 | tonal to fast pulses | 0.72 |
 | music | dense, loud music to single struck sounds | 0.73 | dark and tonal to bright | 0.38 |
-| rain | loud and splashing to faint and wide | 0.85 | steady to uneven | 0.87 |
+| rain | loud and splashing to faint and wide | 0.85 | not used | 0.87 |
 | rumble | lower to higher | 0.93 | fainter to louder | 0.78 |
 | clicks | steady water or rustling to separate clicks | 0.87 | not used | 0.42 |
 | motors | steady to uneven | 0.50 | not used | 0.55 |

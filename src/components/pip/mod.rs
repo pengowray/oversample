@@ -7,6 +7,7 @@ mod formants;
 mod map;
 mod pulse;
 mod spectrum;
+pub mod video;
 
 pub use pulse::PulseMark;
 
@@ -302,6 +303,14 @@ fn PipFrame(
                         // A narrow pulse box says "Pulse", so its time fits.
                         Some((first, more)) if kind == PipBox::Pulse => {
                             view! { {first}<span class="pip-name-more">" "{more}</span> }.into_any()
+                        }
+                        // And a narrow drawing box "Drawing".
+                        Some(_) if kind == PipBox::Drawing => {
+                            view! {
+                                <span class="pip-name-more">{name(kind)}</span>
+                                <span class="pip-name-short">"Drawing"</span>
+                            }
+                            .into_any()
                         }
                         _ => name(kind).into_any(),
                     }}

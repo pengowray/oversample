@@ -80,7 +80,7 @@ fn strip_row(
     Vec<spectrogram_renderer::SpeciesWindow>,
     Option<(f64, f64)>,
 )> {
-    use crate::classifier::summary::{low_match, window_kind, WindowKind};
+    use crate::classifier::summary::{confidence_text, low_match, window_kind, WindowKind};
     let min = crate::classifier::min_confidence(state, method);
     let selected = state.call_detection.selected_window().get();
     let key = crate::classifier::run_key(state, file, method);
@@ -134,14 +134,11 @@ fn strip_row(
                     spans.push(spectrogram_renderer::StripSpan {
                         start_s,
                         end_s,
-                        label: format!(
-                            "{name} {:.2}{}",
-                            top.confidence,
-                            if is_low { " low" } else { "" }
-                        ),
+                        name: name.to_string(),
+                        confidence: confidence_text(top.confidence, min),
                         low: is_low,
                         colour,
-                        noise: kind == WindowKind::NotSpecies || label.is_some_and(|l| l.is_sound),
+                        noise: label.is_some_and(|l| !l.is_species || l.is_sound),
                         inner_bounds: Vec::new(),
                         unlikely: label.is_some_and(|l| {
                             crate::classifier::location::unlikely_here(state, file, method, l)

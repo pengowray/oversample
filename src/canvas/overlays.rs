@@ -1884,10 +1884,10 @@ pub fn draw_labelled_boxes(
 pub struct StripSpan {
     pub start_s: f64,
     pub end_s: f64,
-    /// "Song thrush 0.91", or "Song thrush 0.12 low"
-    pub label: String,
-    /// Below the minimum confidence: drawn in grey, over more of the
-    /// spectrogram showing through.
+    pub name: String,
+    /// The first window's confidence: "0.91"
+    pub confidence: String,
+    /// Below the minimum confidence: drawn in grey and marked "low".
     pub low: bool,
     /// The species' colour slot (`species_colour`); None for a span drawn
     /// in its class's colour (`box_class`): lime for an animal, grey for
@@ -2192,9 +2192,7 @@ pub fn draw_species_strip(
         } else {
             BoxClass::Animal
         };
-        ctx.set_fill_style_str(if span.low {
-            "rgba(20, 20, 24, 0.70)"
-        } else if span.noise {
+        ctx.set_fill_style_str(if span.noise && !span.low {
             "rgba(50, 50, 50, 0.80)"
         } else {
             "rgba(25, 25, 35, 0.88)"
@@ -2240,7 +2238,20 @@ pub fn draw_species_strip(
             } else {
                 "rgba(240, 240, 245, 0.95)"
             });
-            crate::view_3d::fill_text(ctx, &span.label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
+            // "Song thrush 0.91", or "Song thrush 0.12 low". Without room for
+            // both, "low" stays and the number goes.
+            let mut label = format!("{} {}", span.name, span.confidence);
+            if span.low {
+                let room = x1 - 4.0 - text_x;
+                let marked = [format!("{label} low"), format!("{} low", span.name)];
+                if let Some(fits) = marked
+                    .into_iter()
+                    .find(|l| ctx.measure_text(l).is_ok_and(|m| m.width() <= room))
+                {
+                    label = fits;
+                }
+            }
+            crate::view_3d::fill_text(ctx, &label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
             ctx.restore();
         }
     }

@@ -365,7 +365,7 @@ views, XForm and the band-pass.
 | `smear` | `plain`, `rose`, `smooth` | only with `fft: dual` |
 | `wave` | `{mode, overlay_lr, same_gain, gain_db, below}` | the waveform, in the Wave view and below the spectrogram. `mode` is `simple`, `band`, `triple` or `stacked`. |
 | `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Flow and Resonators views. |
-| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, typical_call}` | the small boxes over the main view (5.1.1). The first four are `true` or `false`. |
+| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, line_drawing, typical_call, line_drawing_style}` | the small boxes over the main view (5.1.1). The first five are `true` or `false`. |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
 | `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
 | `detections`, `voice`, `bat_book` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` |
@@ -400,7 +400,10 @@ Example: the spectrogram with the waveform below it and two boxes over it.
   the Bat book's typical call. The box draws no typical call when the Bat book
   has none for the species. The app has no setting that hides the typical
   call.
-- The Latent space box needs BirdNET (section 7).
+- `line_drawing_style` is `rings`, `traces` or `scope`: what the Line drawing
+  box draws.
+- The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
+  V3.0 (section 7).
 
 **P** The Source layers overlay is only in development builds, so its keys
 (`show.overlays.source_layers`, `show.source_layers.detail`) are in the
@@ -495,7 +498,8 @@ A video export in 3D needs no key of its own: the action uses the scene's
 `show.three_d`, or states its own.
 
 **D** (2026-12-23) A video of a scene has the picture-in-picture boxes and the
-waveform below the spectrogram when the scene shows them.
+waveform below the spectrogram when the scene shows them. (The app's own MP4
+export draws both since v0.5.574, when the main view shows them.)
 
 **N** The app's MP4 export does not draw overlays other than annotations and
 source layers. Either the export learns to draw them, or the app lists what
@@ -608,8 +612,8 @@ reported, and its export does not start.
   folder, never web addresses.
 - **P** Applying a scene never downloads an AI model. When a scene shows
   something that needs a model that is not on the device, the app shows a
-  download button in its place. The Latent space box already works this way
-  (BirdNET, 67 MB). The Source layers switch does not: turning it on starts a
+  download button in its place. The Latent space box (BirdNET, 67 MB) and the
+  Line drawing box (BirdNET+ V3.0, 72 MB) already work this way. The Source layers switch does not: turning it on starts a
   55 MB download, so applying a scene must not use that switch.
 - Actions never run by themselves. The first time an action from a file runs,
   the app shows the folder it will write to and the list of files.
@@ -902,7 +906,7 @@ opens OpenTimelineIO directly since 25.04.
 In the order each one blocks the next.
 
 1. **The list of settings.** The inventory is written:
-   `docs/settings-inventory.md` (164 rows, with each setting's name on
+   `docs/settings-inventory.md` (166 rows, with each setting's name on
    screen, allowed values, default, where it is kept today, and a proposed
    scene key). What it changes here:
    - **The keys in sections 5.1 and 5.2 match the app** since 2026-12-23,
@@ -921,7 +925,7 @@ In the order each one blocks the next.
    - **Per-file and app-wide settings are mixed.** A value a scene writes
      becomes the open file's own, and its linked files', at the next file
      switch. Another reason not to write state when applying.
-   - **Built in v0.5.508: `src/setting_table`**, 159 settings in v0.5.572, each with
+   - **Built in v0.5.508: `src/setting_table`**, 161 settings in v0.5.574, each with
      how to read and write it, its start value, per file or app-wide, its
      unit and its place in the apply order, and `snapshot` and `apply` on
      top. Its keys are working names, not this format's keys. What running

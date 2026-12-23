@@ -1,0 +1,190 @@
+import { test, expect, type Page } from "@playwright/test";
+
+/**
+ * js/line-drawing.js on its own, sent sound and readings the way
+ * src/components/pip/drawing.rs sends them. A moment must have the same
+ * picture however the play position came to it, on screen and in a video.
+ */
+
+const STYLES = ["rings", "traces", "scope"] as const;
+
+/** Puts a class `Box` in the page: one drawing, with the app's sending order. */
+async function open(page: Page) {
+  await page.setContent("<style>div{width:240px;height:160px}canvas{display:block;width:100%;height:100%}</style>");
+  await page.addScriptTag({ path: "js/line-drawing.js" });
+  await page.evaluate(() => {
+    // The script draws at most every 30 ms: each `frame` here is 33 ms after
+    // the last one.
+    let clock = 0;
+    performance.now = () => clock;
+    const RATE = 32_000, PIECE = 3_200, SECS = 90;
+    // Quiet chirps, clicks and a hum for 6 s, then the same 30 dB louder, over and over.
+    const at = (i: number) => {
+      const t = i / RATE, loud = t % 12 < 6 ? 0.01 : 0.35, u = t % 0.4;
+      const chirp = u < 0.08 ? Math.sin(Math.PI * (u / 0.08)) * Math.sin(2 * Math.PI * (3000 * u + 20000 * u * u)) : 0;
+      const click = i % 11_200 < 40 ? 1 - (i % 11_200) / 40 : 0;
+      return loud * (chirp + 0.8 * click + 0.2 * Math.sin(2 * Math.PI * 220 * t) + 0.05 * Math.sin(i * i));
+    };
+    // Moves from one region to the next every 2 s, with traits and a place that change.
+    const reading = (m: number) => {
+      const v = new Array(32).fill(0), r = Math.floor(m / 6) % 10, f = (m % 6) / 6;
+      v[r] = 1 - f; v[(r + 1) % 10] = f;
+      for (let i = 10; i < 32; i++) v[i] = Math.sin(m * 0.7 + i);
+      return v;
+    };
+    const app = (window as any).oversampleLineDrawing;
+    class Box {
+      el = document.createElement("div");
+      pieces: number[] = new Array(160).fill(-1);
+      sent = new Set<number>();
+      constructor(public style: string, public first = 0, public reads = reading) {
+        document.body.append(this.el);
+        app.start(this.el, 1, RATE, first);
+      }
+      send(t: number) {
+        const now = Math.floor(t * 10), order: number[] = [];
+        for (let p = now; p <= now + 12; p++) order.push(p);
+        for (let p = Math.max(this.first, now - 90); p < now; p++) order.push(p);
+        const missing = (p: number) => this.pieces[p % 160] !== p && p < SECS * 10 + 12;
+        const from = order.find(missing);
+        for (let p = from ?? 0; from !== undefined && p < from + 10 && missing(p); p++) {
+          app.sound(this.el, p, Float32Array.from({ length: PIECE }, (_, i) => (p < SECS * 10 ? at(p * PIECE + i) : 0)));
+          this.pieces[p % 160] = p;
+        }
+        const m = Math.floor(t * 3), a = Math.max(0, m - 13), all: number[] = [];
+        for (const k of this.sent) if (k < a || k > m + 2) this.sent.delete(k);
+        let fresh = false;
+        for (let k = a; k <= m + 2; k++) {
+          all.push(...this.reads(k));
+          if (!this.sent.has(k)) { this.sent.add(k); fresh = true; }
+        }
+        if (fresh) app.readings(this.el, a, Float32Array.from(all));
+        return from !== undefined;
+      }
+      frame(t: number) { this.send(t); clock += 33; app.frame(this.el, t, this.style); }
+      play(from: number, to: number, step: number) { for (let t = from; t < to; t += step) this.frame(t); }
+      pixels() { return this.el.querySelector("canvas")!.getContext("2d")!.getImageData(0, 0, 240, 160).data; }
+      /** The moment t after enough frames for all of its sound to be there. */
+      rest(t: number) { for (let i = 0; i < 24; i++) this.frame(t); return this.pixels(); }
+      video(t: number) { while (this.send(t)); app.picture(this.el, t, this.style, 1); return this.pixels(); }
+    }
+    (window as any).Box = Box;
+    (window as any).reading = reading;
+    (window as any).lit = (a: Uint8ClampedArray) => a.filter((v, i) => i % 4 === 3 && v > 30).length;
+    (window as any).coloured = (a: Uint8ClampedArray) => {
+      let n = 0;
+      for (let i = 0; i < a.length; i += 4) if (a[i + 3] > 60 && Math.max(a[i], a[i + 1], a[i + 2]) - Math.min(a[i], a[i + 1], a[i + 2]) > 60) n++;
+      return n;
+    };
+    (window as any).unlike = (a: Uint8ClampedArray, b: Uint8ClampedArray) => a.reduce((n, v, i) => n + (v !== b[i] ? 1 : 0), 0);
+  });
+}
+
+for (const style of STYLES) {
+  test(`${style}: a moment has the same picture however it is reached`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await open(page);
+    const out = await page.evaluate((style) => {
+      const { Box, lit, unlike } = window as any;
+      return [0.05, 0.9, 7.13, 11.4, 89.98].map((t) => {
+        const seek = new Box(style).rest(t);
+        const played = new Box(style); played.play(Math.max(0, t - 4), t, 0.05);
+        const back = new Box(style); back.play(Math.min(88, t + 1), Math.min(89.9, t + 4), 0.1);
+        // The pointer from one place to the next. At the second one the sound
+        // of the first seconds is overwritten.
+        const hops = new Box(style); for (const at of [t + 2.4, t + 10.4]) hops.rest(Math.min(89.9, at));
+        return {
+          t,
+          drawn: lit(seek) > 50,
+          played: unlike(seek, played.rest(t)),
+          back: unlike(seek, back.rest(t)),
+          hops: unlike(seek, hops.rest(t)),
+          video: unlike(seek, new Box(style).video(t)),
+        };
+      });
+    }, style);
+    expect(out).toEqual(out.map((o) => ({ t: o.t, drawn: true, played: 0, back: 0, hops: 0, video: 0 })));
+    expect(errors).toEqual([]);
+  });
+
+  test(`${style}: a reading that changes redraws the lines that use it`, async ({ page }) => {
+    await open(page);
+    const differ = await page.evaluate((style) => {
+      const { Box, reading, unlike } = window as any;
+      const box = new Box(style, 0, (m: number) => reading(m + 7));
+      box.rest(11.4);
+      box.reads = reading;
+      box.sent.clear();
+      return unlike(new Box(style).rest(11.4), box.rest(11.4));
+    }, style);
+    expect(differ).toBe(0);
+  });
+}
+
+test("the drawing has its colours again after going back from far into a file", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box, coloured, unlike } = window as any;
+    return [8.2, 16, 17].map((t) => {
+      const want = new Box("rings").rest(t);
+      const box = new Box("rings");
+      box.play(0, 80, 0.2);
+      return { t, coloured: coloured(want) > 50, differ: unlike(want, box.rest(t)) };
+    });
+  });
+  expect(out).toEqual([8.2, 16, 17].map((t) => ({ t, coloured: true, differ: 0 })));
+});
+
+test("live sound whose start is gone is drawn from what there is, and older rings are kept", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box, coloured, unlike } = window as any;
+    // The oldest piece is at 40 s.
+    const live = new Box("rings", 400);
+    live.play(40.2, 44, 0.05);
+    const at44 = live.rest(44);
+    const differ = unlike(at44, new Box("rings", 400).rest(44));
+    // One more frame makes only the lines of the newest ring.
+    let paths = 0;
+    window.Path2D = class extends Path2D { constructor(p?: Path2D | string) { super(p as Path2D); paths++; } };
+    live.frame(44.03);
+    return { coloured: coloured(at44) > 50, differ, few: paths > 0 && paths < 15 };
+  });
+  expect(out).toEqual({ coloured: true, differ: 0, few: true });
+});
+
+test("digital silence is a plain grey line", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box } = window as any;
+    return ["rings", "traces"].map((style) => {
+      const a: Uint8ClampedArray = new Box(style, 0, () => new Array(32).fill(0)).rest(7.13);
+      let grey = 0, other = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        const c = [a[i], a[i + 1], a[i + 2]], most = Math.max(...c);
+        if (a[i + 3] < 60) continue;
+        if (most > 100 && most - Math.min(...c) < 40) grey++;
+        if (most - Math.min(...c) >= 40) other++;
+      }
+      return { style, grey: grey > 50, other };
+    });
+  });
+  expect(out).toEqual(["rings", "traces"].map((style) => ({ style, grey: true, other: 0 })));
+});
+
+test("the last picture stays while the next one's sound is on its way", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box, lit, unlike } = window as any;
+    const app = (window as any).oversampleLineDrawing;
+    const box = new Box("scope"), before = box.rest(7.13);
+    app.frame(box.el, 60, "scope");
+    const same = unlike(before, box.pixels());
+    // Another sound: nothing of the one before.
+    app.start(box.el, 2, 32_000, 0);
+    const canvas = box.el.querySelector("canvas")!;
+    return { lit: lit(before) > 50, same, width: canvas.width };
+  });
+  expect(out).toEqual({ lit: true, same: 0, width: 0 });
+});

@@ -5,9 +5,9 @@
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::read_region_ready;
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Why [`Focus::at_s`] is where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,25 @@ pub struct Focus {
     source: Option<Arc<dyn AudioSource>>,
 }
 
+/// Which sound a [`Focus`] reads. A recording's file has the same key and
+/// another sound once it is saved. Does not keep the sound in memory.
+#[derive(Clone)]
+pub struct SoundId {
+    key: SoundKey,
+    source: Option<Weak<dyn AudioSource>>,
+}
+
+impl PartialEq for SoundId {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && match (&self.source, &other.source) {
+                (Some(a), Some(b)) => Weak::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 impl Focus {
     /// The focus now, or `None` with no sound to show. Reads no signals
     /// reactively.
@@ -79,22 +98,31 @@ impl Focus {
         };
         let view = state.viewmode.channel_view().get_untracked();
         state.library.files().with_untracked(|files| {
-            let f = files.get(index)?;
-            let rate = f.audio.sample_rate;
-            let source = f.audio.source.clone();
-            (rate > 0).then(|| Self {
+            Some(Self {
                 why,
-                key: SoundKey {
-                    file: Some(f.id),
-                    session: 0,
-                    rate,
-                    view: source.shown_view(view),
-                },
-                at_s,
                 view_offset_s: t - at_s,
-                end: source.total_samples(),
-                source: Some(source),
+                ..Self::playing(files.get(index)?, view, at_s)?
             })
+        })
+    }
+
+    /// The focus while `file` plays and the play position is at `at_s`. A
+    /// video export makes one for each picture of a box.
+    pub fn playing(file: &LoadedFile, view: ChannelView, at_s: f64) -> Option<Self> {
+        let rate = file.audio.sample_rate;
+        let source = file.audio.source.clone();
+        (rate > 0).then(|| Self {
+            why: Why::Playing,
+            key: SoundKey {
+                file: Some(file.id),
+                session: 0,
+                rate,
+                view: source.shown_view(view),
+            },
+            at_s,
+            view_offset_s: 0.0,
+            end: source.total_samples(),
+            source: Some(source),
         })
     }
 
@@ -118,6 +146,21 @@ impl Focus {
             end,
             source: None,
         })
+    }
+
+    pub fn sound(&self) -> SoundId {
+        SoundId {
+            key: self.key,
+            source: self.source.as_ref().map(Arc::downgrade),
+        }
+    }
+
+    /// The first sample that can be read: the live buffer drops its oldest.
+    pub fn first(&self) -> u64 {
+        match self.source {
+            Some(_) => 0,
+            None => crate::audio::mic_backend::live_ring_base(),
+        }
     }
 
     /// The sound is still the one of its file or live session: a recording's
@@ -195,23 +238,53 @@ pub fn visible_range(state: AppState) -> Option<(f64, f64)> {
     (shown > 0.0).then_some((from, from + shown))
 }
 
-/// The frequencies a sound has to be in to be shown, in Hz: the HFR band
-/// while HFR is on, as those are the sounds being listened to, else what the
-/// frequency axis shows.
-pub fn band(state: AppState, rate: u32) -> (f32, f32) {
-    let top = f64::from(rate) / 2.0;
-    let (lo, hi) = state
-        .viewmode
-        .hfr_enabled()
-        .get_untracked()
-        .then(|| state.band_ff_range_untracked())
-        .flatten()
-        .unwrap_or_else(|| {
-            (
-                state.view.min_display_freq().get_untracked().unwrap_or(0.0),
-                state.view.max_display_freq().get_untracked().unwrap_or(top),
-            )
-        });
-    // Under 300 Hz there is mostly wind and handling noise.
-    (lo.max(300.0) as f32, hi.min(top) as f32)
+/// The frequencies shown and listened to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bands {
+    /// The lowest and highest frequency of the frequency axis, Hz. `None`: 0,
+    /// and the highest the sound has.
+    pub axis: (Option<f64>, Option<f64>),
+    /// The HFR band, Hz, while HFR is on.
+    pub hfr: Option<(f64, f64)>,
+}
+
+impl Bands {
+    /// The main view's. Reads no signals reactively.
+    pub fn now(state: AppState) -> Self {
+        Self {
+            axis: (
+                state.view.min_display_freq().get_untracked(),
+                state.view.max_display_freq().get_untracked(),
+            ),
+            hfr: state
+                .viewmode
+                .hfr_enabled()
+                .get_untracked()
+                .then(|| state.band_ff_range_untracked())
+                .flatten(),
+        }
+    }
+
+    /// The frequencies a sound has to be in to be shown, in Hz: the HFR band
+    /// while HFR is on, as those are the sounds being listened to, else what
+    /// the frequency axis shows.
+    pub fn sought(&self, rate: u32) -> (f32, f32) {
+        let top = f64::from(rate) / 2.0;
+        let (lo, hi) = self
+            .hfr
+            .unwrap_or_else(|| (self.axis.0.unwrap_or(0.0), self.axis.1.unwrap_or(top)));
+        // Under 300 Hz there is mostly wind and handling noise.
+        (lo.max(300.0) as f32, hi.min(top) as f32)
+    }
+
+    /// The frequency axis, kHz.
+    pub fn axis_khz(&self, rate: u32) -> (f64, f64) {
+        let top = f64::from(rate) / 2.0;
+        let lo = self.axis.0.unwrap_or(0.0);
+        let hi = self.axis.1.unwrap_or(top).min(top);
+        if hi - lo < 100.0 {
+            return (0.0, top / 1000.0);
+        }
+        (lo / 1000.0, hi / 1000.0)
+    }
 }

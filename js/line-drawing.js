@@ -3,16 +3,24 @@
 // the README has what the regions are and why each has its shape.
 //
 // The box calls, each with its element:
-//   oversampleLineDrawing.start(el, key, rate)      another sound: forget the last one
+//   oversampleLineDrawing.start(el, key, rate, first, late)
+//                                                   another sound: forget the last one. `first`
+//                                                   is the first piece there will be. A moment
+//                                                   without a reading uses the last one of the
+//                                                   `late` moments before it
 //   oversampleLineDrawing.sound(el, piece, samples) 0.1 s of sound, the piece'th from the start
 //   oversampleLineDrawing.readings(el, first, w)    32 values for each 1/3 s from `first` on
 //                                                   (Table::details in oversample-ipc/src/
 //                                                   moments.rs): NaN not read yet, all 0
 //                                                   digital silence
 //   oversampleLineDrawing.frame(el, t, style)       draw the moment t, in seconds
+//   oversampleLineDrawing.picture(el, t, style, scale)
+//                                                   the canvas with the moment t, for a video
 //   oversampleLineDrawing.dispose(el)
 // Every drawing is a function of t, so a moment looks the same however the
-// play position came to it.
+// play position came to it: nothing here may depend on what was drawn or
+// measured before (e2e/line_drawing.spec.ts). It uses the sound from 8.7 s
+// before t to 0.1 s after, and the readings from 13 moments before to 2 after.
 //
 // The region says which kind of line is drawn. Its details are never random:
 //   the sound itself     clicks, loudness, pitch, partials, bands, throb (`detail`)
@@ -173,25 +181,34 @@
   const pct = (a, p) => a.sort()[Math.floor(p * (a.length - 1))];
   const pos = (f) => clamp(Math.log(f / LOW) / Math.log(HIGH / LOW));
 
+  // Loudness and spectrum at a time are shown against the levels of the SCALE_S
+  // before it, so a quiet recording moves as much as a loud one. The levels
+  // are worked out every GRID_S.
+  const SCALE_S = 5, GRID_S = 0.25;
+
   class Sound {
-    constructor(rate) {
+    constructor(rate, first) {
       this.rate = rate;
+      // The first time that can be measured: a frame needs sound on both sides.
+      this.start = first ? first * PIECE_S + FFT / 2 / rate : 0;
       this.x = new Float32Array(Math.round(KEEP_S * rate));
       this.have = new Int32Array(PIECES).fill(-1);
       this.done = new Int32Array(FRAMES).fill(-1);
       this.db = new Float32Array(FRAMES);
-      this.pitch = new Float32Array(FRAMES);
-      this.peak = new Float32Array(FRAMES); // the loudest frequency, not smoothed
+      this.peak = new Float32Array(FRAMES); // the loudest frequency
       this.wide = new Float32Array(FRAMES); // share of the spectrum within 15 dB of it
       this.fine = new Float32Array(FINES).fill(-120);
       this.spec = new Float32Array(FRAMES * BINS);
       this.edge = Array.from({ length: BINS + 1 }, (_, i) => (LOW * (HIGH / LOW) ** (i / BINS) * FFT) / rate);
       this.P = new Float32Array(FFT / 2);
-      this.scale = null;
-      this.scaledAt = 0;
+      this.kept = new Map(); // levels, by GRID_S
+      this.part = new Map(); // the same with sound missing, until more comes
+      this.to = Infinity; // `at` gives no sound from here on
+      this.scale = null; // the levels in use: see `use`
     }
-    at(i) { return i < 0 ? 0 : this.x[i % this.x.length]; }
+    at(i) { return i < 0 || i >= this.to ? 0 : this.x[i % this.x.length]; }
     add(piece, samples) {
+      this.part.clear();
       const n = this.x.length;
       let to = Math.round(piece * PIECE_S * this.rate) % n;
       for (let i = 0; i < samples.length; i++) { this.x[to] = samples[i]; if (++to === n) to = 0; }
@@ -207,12 +224,17 @@
       for (let p = Math.max(0, Math.floor(s0 / PIECE_S)); p * PIECE_S < s1; p++) if (this.have[p % PIECES] !== p) return false;
       return true;
     }
-    // Measures the frames up to `t` that the drawings use, at most 150 a
-    // call: a seek needs 340, about 15 ms of work.
+    // The first and last frame whose levels and sound pictures at t0 to t1 use.
+    span(t0, t1) {
+      return [Math.ceil(Math.max(this.start, t0 - SCALE_S - 2 * GRID_S - 0.1) / STEP), Math.floor(Math.max(t1, this.start + 1) / STEP) + 1];
+    }
+    // Measures the frames that a picture at `t` uses, the newest first and at
+    // most 150 a call: a seek needs about 860, 40 ms of work.
     measure(t) {
       let left = 150;
-      const half = FFT / 2 / this.rate, last = Math.floor(t / STEP) + 1;
-      for (let k = Math.max(0, last - 340); k <= last && left; k++) {
+      this.part.clear(); this.to = Infinity;
+      const half = FFT / 2 / this.rate, [first, last] = this.span(t - 3, t);
+      for (let k = last; k >= first && left; k--) {
         const j = k % FRAMES;
         if (this.done[j] === k) continue;
         const mid = (k + 0.5) * STEP;
@@ -232,45 +254,68 @@
         for (let b = 0; b < BINS; b++) if (this.spec[j * BINS + b] > line) near++;
         this.wide[j] = near / BINS; this.peak[j] = pos((ti * this.rate) / FFT);
         this.done[j] = k;
-        if (!this.scale) this.rescale(k);
-        // Pitch follows the loud parts and holds still in the quiet ones.
-        const before = (k - 1) % FRAMES, q = this.peak[j];
-        this.pitch[j] = k && this.done[before] === k - 1 ? lerp(this.pitch[before], q, 0.45 * this.loud(j) ** 1.5) : q;
       }
-      const clock = performance.now();
-      if (left < 150 && clock - this.scaledAt > 250) { this.scaledAt = clock; this.rescale(last); }
       return left > 0;
     }
-    // Loudness and spectrum are shown against the 10 s before: a quiet
-    // recording moves as much as a loud one.
-    rescale(k) {
-      const db = [], sp = [];
-      for (let i = Math.max(0, k - 1000); i <= k; i++) {
-        const j = i % FRAMES;
-        if (this.done[j] !== i) continue;
+    // All that pictures at t0 to t1 use is there and measured.
+    whole(t0, t1 = t0) {
+      const [first, last] = this.span(t0, t1);
+      if (!this.has(first * STEP, last * STEP + 0.07)) return false;
+      for (let k = first; k <= last; k++) if (this.done[k % FRAMES] !== k) return false;
+      return true;
+    }
+    // The levels at q * GRID_S. The first second has those at its end.
+    levels(q) {
+      const old = this.kept.get(q) || this.part.get(q); if (old) return old;
+      const end = Math.max(q * GRID_S, this.start + 1), from = Math.max(this.start, end - SCALE_S);
+      const db = [], sp = [], fine = []; let all = this.has(from, end);
+      for (let k = Math.ceil(from / STEP); k < Math.floor(end / STEP); k++) {
+        const j = k % FRAMES;
+        if (this.done[j] !== k) { all = false; continue; }
+        // Digital silence is not a level of the recording.
+        if (this.db[j] < -115) continue;
         db.push(this.db[j]);
-        if (i % 4 === 0 || !sp.length) for (let b = i % 7; b < BINS; b += 7) sp.push(this.spec[j * BINS + b]);
+        if (k % 4 === 0) for (let b = k % 7; b < BINS; b += 7) sp.push(this.spec[j * BINS + b]);
       }
-      if (!db.length || !sp.length) return;
-      const D = Float32Array.from(db), S = Float32Array.from(sp);
+      for (let i = 5 * Math.ceil(from / FINE / 5); i < end / FINE; i += 5) { const v = this.fineAt(i); if (v > -115) fine.push(v); }
+      const D = Float32Array.from(db.length ? db : [-120]), S = Float32Array.from(sp.length ? sp : [-90]), E = Float32Array.from(fine.length ? fine : [-120]);
       // -45 dB here is the noise of a 16-bit file: anything under it stays small.
-      const top = Math.max(-45, pct(D, 0.985)), st = Math.max(-60, pct(S, 0.997));
-      const fine = [];
-      for (let i = Math.max(0, Math.floor(((k - 1000) * STEP) / FINE)); i < (k * STEP) / FINE; i += 5) if (this.has(i * FINE, i * FINE + FINE / 2)) fine.push(this.fine[i % FINES]);
-      const E = Float32Array.from(fine.length ? fine : [-120]), et = Math.max(-90, pct(E, 0.99));
-      this.scale = { top, low: Math.min(top - 14, pct(D, 0.1)), st, sl: Math.max(st - 65, pct(S, 0.3)), et, el: Math.min(et - 14, pct(E, 0.1)) };
+      const top = Math.max(-45, pct(D, 0.985)), st = Math.max(-60, pct(S, 0.997)), et = Math.max(-90, pct(E, 0.99));
+      const c = { top, low: Math.min(top - 14, pct(D, 0.1)), st, sl: Math.max(st - 65, pct(S, 0.3)), et, el: Math.min(et - 14, pct(E, 0.1)) };
+      if (!all) this.part.set(q, c);
+      else { this.kept.set(q, c); if (this.kept.size > 200) this.kept.delete(this.kept.keys().next().value); }
+      return c;
+    }
+    // Sets the levels that `loud`, `fineLoud`, `level` and `pitch` go by to
+    // those of time t, and `to` to the end of the sound there is after t: past
+    // it the buffer has the sound of 16 s before. Every picture starts with it.
+    use(t) {
+      let p = Math.floor(Math.max(0, t) / PIECE_S);
+      for (const most = p + 3; p < most && this.have[p % PIECES] === p; p++);
+      this.to = Math.round(p * PIECE_S * this.rate);
+      const x = Math.max(0, t) / GRID_S, q = Math.floor(x), a = this.levels(q - 1), b = this.levels(q);
+      this.scale = {}; for (const k in a) this.scale[k] = lerp(a[k], b[k], x - q);
     }
     loud(j) { const c = this.scale; return clamp((this.db[j] - c.low) / (c.top - c.low)); }
-    fineLoud(i) { const c = this.scale; return clamp((this.fine[((i % FINES) + FINES) % FINES] - c.el) / (c.et - c.el)); }
+    fineAt(i) { const p = Math.floor(i / FINE_IN_PIECE); return i >= 0 && this.have[p % PIECES] === p ? this.fine[i % FINES] : -120; }
+    fineLoud(i) { const c = this.scale; return clamp((this.fineAt(i) - c.el) / (c.et - c.el)); }
     level(k, b) { const c = this.scale; return clamp((this.spec[(k % FRAMES) * BINS + b] - c.sl) / (c.st - c.sl)); }
-    measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return !!this.scale && this.done[k % FRAMES] === k; }
+    // Pitch at frame k: it follows the loud parts and holds still in the quiet
+    // ones after them.
+    pitch(k) {
+      let v = 0, w = 0;
+      for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
+      return w ? v / w : 0.5;
+    }
+    measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
   }
 
-  // Loudness and pitch at t, 0 to 1.
+  // Loudness and pitch at t, 0 to 1. Sets the levels to those of t.
   function now(s, t) {
+    s.use(t);
     const k = Math.max(0, t / STEP - 0.5), i = Math.floor(k), a = i % FRAMES, b = (i + 1) % FRAMES, f = s.done[b] === i + 1 ? k - i : 0;
     if (s.done[a] !== i) return { loud: 0, pitch: 0.5 };
-    return { loud: lerp(s.loud(a), s.loud(b), f), pitch: lerp(s.pitch[a], s.pitch[b], f) };
+    return { loud: lerp(s.loud(a), f ? s.loud(b) : 0, f), pitch: lerp(s.pitch(i), f ? s.pitch(i + 1) : 0, f) };
   }
   // About 4 to 45 waves of the sound at t, as a function of the place along the
   // line that joins up at the ends. Starts where the wave rises through zero, so a
@@ -334,7 +379,7 @@
     // Pitch over the last second, weighted by loudness: too slow for the
     // number of teeth to flicker.
     let sum = 0, weight = 1e-6;
-    for (let k = last - 99; k <= last; k += 2) if (ok(k)) { const w = S.loud(k % FRAMES) ** 2; sum += w * S.pitch[k % FRAMES]; weight += w; }
+    for (let k = last - 99; k <= last; k += 2) if (ok(k)) { const w = S.loud(k % FRAMES) ** 2; sum += w * S.peak[k % FRAMES]; weight += w; }
     D.teeth = 2 * Math.round(lerp(6, 30, sum / weight));
 
     // Slot i of the line is at u = i / SLOTS. In time, that is the newest
@@ -388,7 +433,7 @@
     // Clicks: 8 dB or more over the 16 ms before, and the highest for 8 ms on
     // both sides.
     D.clicks = [];
-    const end = Math.floor(t / FINE), first = Math.max(8, end - Math.round(span / FINE)), x = (i) => S.fine[((i % FINES) + FINES) % FINES];
+    const end = Math.floor(t / FINE), first = Math.max(8, end - Math.round(span / FINE)), x = (i) => S.fineAt(i);
     for (let i = first; i <= end; i++) {
       const v = x(i), size = S.fineLoud(i); if (size < 0.2) continue;
       let least = v, top = true;
@@ -425,15 +470,27 @@
   const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, f: () => 0 };
 
   // The style at t, between the readings at the middles of the two nearest
-  // moments. `null` when neither is there. While the microphone is on the
-  // readings come up to 2 s after the sound, so the newest one is used.
+  // moments. `null` when neither is there, nor one of the `late` moments
+  // before them.
   function styleAt(v, t) {
     const k = t * 3 - 0.5, i = Math.floor(k), a = v.shares.get(i), b = v.shares.get(i + 1);
-    if (a && b) { const f = smooth(k - i); return fromReading(a.map((x, j) => lerp(x, b[j], f))); }
+    if (a && b) {
+      const f = smooth(k - i), p = heard(a), q = heard(b);
+      if (p && q) return fromReading(a.map((x, j) => lerp(x, b[j], f)));
+      return p || q ? fading(fromReading(p ? a : b), p ? 1 - f : f) : PLAIN;
+    }
     let w = a || b;
-    for (let m = i - 1; !w && m >= i - 6; m--) w = v.shares.get(m);
+    for (let m = i - 1; !w && m > i - v.late; m--) w = v.shares.get(m);
     return w && (heard(w) ? fromReading(w) : PLAIN);
   }
+  // Between the plain line of digital silence and a style: `much` 1 is the style.
+  const fading = (st, much) => ({
+    ...st,
+    rgb: st.rgb.map((c, i) => Math.round(lerp(PLAIN.rgb[i], c, much))),
+    width: lerp(PLAIN.width, st.width, much),
+    wave: lerp(PLAIN.wave, st.wave, much),
+    f: (u, s, D) => much * st.f(u, s, D),
+  });
   const heard = (v) => v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7] + v[8] + v[9] > 0;
 
   // Where the reading is on the two directions of movement at t, averaged
@@ -453,10 +510,12 @@
     return [x / far, y / far];
   }
   // `detail` with the movement at t: `stir` is 0 while the reading holds still.
+  // Its 2/3 s end 1/6 s after t: later than that would need a reading that the
+  // app has not sent.
   function details(v, t, along) {
     const D = detail(v.sound, t, along);
     D.spot = spotAt(v, t) || [0, 0];
-    D.stir = clamp(Math.hypot(...moved(v, t - 1 / 3, t + 1 / 3)) * 1.4);
+    D.stir = clamp(Math.hypot(...moved(v, t - 1 / 2, t + 1 / 6)) * 1.4);
     return D;
   }
 
@@ -465,9 +524,10 @@
   const css = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
   const dash = (g, st, k) => { g.setLineDash(st.dots > 0.25 ? [lerp(14, 0.4, st.dots) * k, lerp(3, 5.5, st.dots) * k] : []); g.lineCap = st.dots > 0.25 ? 'round' : 'butt'; };
   // The style of a moment in the past, once its sound is measured.
-  const past = (v, t) => (v.sound.measured(t) && v.sound.has(t - 0.05, t) ? styleAt(v, t) : null);
-  // Its picture is kept once its own reading is in.
-  const keep = (v, key, t, c) => { if (v.shares.has(Math.floor(t * 3))) v.kept.set(key, c); };
+  const past = (v, t) => (v.sound.measured(t) && v.sound.has(t - 0.35, t) ? styleAt(v, t) : null);
+  // Its picture is kept once all of the sound it uses is there. A reading that
+  // it uses and that comes later drops it (`readings`).
+  const keep = (v, key, t, c) => { if (v.sound.whole(t)) { c.t = t; v.kept.set(key, c); } };
 
   // The lines of one ring, as paths of radius about 1.
   function ringPaths(v, st, t, points) {
@@ -581,7 +641,7 @@
   // Drawn at most this often, so the spectrogram's own work keeps its share.
   const GAP_MS = 30;
 
-  function start(el, key, rate) {
+  function start(el, key, rate, first = 0, late = 6) {
     let v = views.get(el);
     if (v && v.key === key) return;
     if (!v) {
@@ -591,7 +651,8 @@
       v.seen.observe(el);
       views.set(el, v);
     }
-    Object.assign(v, { key, sound: new Sound(rate), shares: new Map(), kept: new Map(), t: -1, style: '', drawnAt: 0, dirty: true });
+    v.canvas.width = 0;
+    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), kept: new Map(), late, t: -1, style: '', drawnAt: 0, dirty: true });
   }
 
   function sound(el, piece, samples) {
@@ -606,10 +667,11 @@
       const row = Array.from(w.subarray(i * VALUES, (i + 1) * VALUES));
       if (Number.isNaN(row[0])) continue;
       const m = first + i, old = v.shares.get(m);
-      // A second reading of a moment moves it a little; what was drawn from
-      // the first is drawn again only when it moved a lot.
-      if (old && row.some((x, j) => j < N && Math.abs(x - old[j]) > 0.2)) v.kept.clear();
-      v.shares.set(m, row);
+      // Put in again at the end: the ones not sent for longest go first.
+      v.shares.delete(m); v.shares.set(m, row);
+      if (old && row.every((x, j) => x === old[j])) continue;
+      // The pictures that use it are drawn again.
+      for (const [k, c] of v.kept) if (m > 3 * c.t - 3 - v.late && m < 3 * c.t + 3) v.kept.delete(k);
       v.dirty = true;
     }
     for (const m of v.shares.keys()) { if (v.shares.size <= 200) break; v.shares.delete(m); }
@@ -619,21 +681,38 @@
     const v = views.get(el);
     if (!v) return;
     if (style !== v.style) { v.style = style; v.kept.clear(); v.dirty = true; }
-    const clock = performance.now();
+    const dpr = Math.min(2, devicePixelRatio || 1), clock = performance.now();
+    if (dpr !== v.dpr) { v.dpr = dpr; v.dirty = true; }
     if ((t === v.t && !v.dirty) || clock - v.drawnAt < GAP_MS) return;
-    const c = v.canvas, W = el.clientWidth, H = el.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
-    if (!W || !H) return;
+    if (!el.clientWidth || !el.clientHeight) return;
     v.t = t; v.drawnAt = clock;
-    // Not all of the sound before t is measured yet: again next frame.
-    v.dirty = !v.sound.measure(t);
-    const w = Math.round(W * dpr), h = Math.round(H * dpr);
+    // Again next frame while not all that the picture uses is measured.
+    v.sound.measure(t);
+    v.dirty = !v.sound.whole(t - 3, t);
+    draw(el, v, t, style, dpr);
+  }
+
+  // The canvas with the picture at t, whatever is measured already and however
+  // long it takes, with `scale` px for each px of the element. For a video.
+  function picture(el, t, style, scale) {
+    const v = views.get(el);
+    if (!v || !el.clientWidth || !el.clientHeight) return null;
+    if (style !== v.style) { v.style = style; v.kept.clear(); }
+    for (let i = 0; i < 20 && !v.sound.measure(t); i++);
+    draw(el, v, t, style, scale);
+    return v.canvas;
+  }
+
+  // The last picture stays while the sound at t is on its way.
+  function draw(el, v, t, style, dpr) {
+    if (!v.sound.measured(t)) return;
+    const c = v.canvas, W = el.clientWidth, H = el.clientHeight, w = Math.round(W * dpr), h = Math.round(H * dpr);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     const g = c.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
-    if (!v.sound.scale) return;
     DRAW[style](g, W, H, v, t, clamp(Math.min(W, H) / 420, 0.45, 1.2));
-    if (v.kept.size > 300) v.kept.clear();
+    for (const k of v.kept.keys()) { if (v.kept.size <= 100) break; v.kept.delete(k); }
   }
 
   function dispose(el) {
@@ -641,5 +720,5 @@
     if (v) { v.seen.disconnect(); v.canvas.remove(); views.delete(el); }
   }
 
-  window.oversampleLineDrawing = { start, sound, readings, frame, dispose };
+  window.oversampleLineDrawing = { start, sound, readings, frame, picture, dispose };
 })();

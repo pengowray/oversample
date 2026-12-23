@@ -2629,6 +2629,12 @@ pub struct ExportState {
     /// the video is then in 3D when the main view is
     /// (`video_export::in_3d`).
     pub video_3d: Option<bool>,
+    /// The user's own tick or untick of "Waveform below" and of "Picture in
+    /// picture". `None` until they change it. Each is offered while the main
+    /// view shows the thing, and is then ticked unless they untick it
+    /// (`video_export::wave_pane`, `components::pip::video`).
+    pub video_wave_below: Option<bool>,
+    pub video_pip: Option<bool>,
     pub video_codec: VideoCodec,
     /// Selected audio codec for video export.
     pub video_audio_codec: AudioCodecOption,
@@ -4149,6 +4155,8 @@ impl AppState {
                 video_resolution: VideoResolution::default(),
                 video_fps: VideoFps::default(),
                 video_3d: None,
+                video_wave_below: None,
+                video_pip: None,
                 video_codec: VideoCodec::default(),
                 video_audio_codec: AudioCodecOption::default(),
                 video_view_mode: VideoViewMode::default(),
