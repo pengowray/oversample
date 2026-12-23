@@ -157,7 +157,8 @@ test("the pulse box follows playback, and Freeze keeps one pulse", async ({ page
   await page.mouse.move(2, 2);
   await page.keyboard.press("Space");
   const time = () => box(page, "pulse").locator(".pip-detail").innerText();
-  await expect.poll(time).toBe("0.75s");
+  // Each pulse shows for 0.5 s; by default, poll soon looks only once a second.
+  await expect.poll(time, { intervals: [100] }).toBe("0.75s");
   await box(page, "pulse").getByRole("button", { name: "Freeze" }).click();
   const kept = await time();
   await page.waitForTimeout(1200);
