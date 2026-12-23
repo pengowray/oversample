@@ -149,7 +149,7 @@ export type WorkerOptions = {
  * the centre of region `region`, for `WorkerOptions.steps`. */
 export function readingOf(region: number): number[] {
   const file = fs.readFileSync("research/latent-decode/v3-moments.bin");
-  const [LEN, STEPS, AXES, REGIONS] = [1280, 9, 12, 10];
+  const [LEN, STEPS, AXES, REGIONS, MARKS] = [1280, 9, 12, 10, 26];
   let at = 0;
   const block = (n: number) => {
     const scale = file.readFloatLE(at);
@@ -158,11 +158,26 @@ export function readingOf(region: number): number[] {
     return out;
   };
   const [offset, axes, centres] = [block(STEPS * LEN), block(AXES * LEN), block(REGIONS * AXES)];
-  return Array.from({ length: LEN }, (_, i) => {
+  // Middles, traits and movement, which the reading does not need.
+  for (const n of [REGIONS * AXES, REGIONS * 2 * AXES, 2 * AXES]) block(n);
+  const marks = block(MARKS * LEN);
+  const out = Array.from({ length: LEN }, (_, i) => {
     let x = offset[4 * LEN + i];
     for (let a = 0; a < AXES; a++) x += centres[region * AXES + a] * axes[a * LEN + i];
     return Math.max(0, x) ** 2;
   });
+  // The app scales a reading to a sum of 1. What is missing from that goes into
+  // the value that counts least in the axes and the marks: scaling the others up
+  // would move the reading away from the centre.
+  const counts = new Array<number>(LEN).fill(0);
+  for (const rows of [axes, marks]) {
+    const own = new Array<number>(LEN).fill(0);
+    rows.forEach((v, k) => (own[k % LEN] = Math.max(own[k % LEN], Math.abs(v))));
+    const all = Math.max(...own);
+    own.forEach((v, i) => (counts[i] += v / all));
+  }
+  out[counts.indexOf(Math.min(...counts))] += 1 - out.reduce((a, b) => a + b, 0);
+  return out;
 }
 
 /**

@@ -493,10 +493,13 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
 
   // Between the two boxes beside it, also in a narrower window.
   await page.setViewportSize({ width: 1280, height: 720 });
-  const own = await inside();
-  const [left, right] = [(await box(page, "formants").boundingBox())!, (await box(page, "spectrum").boundingBox())!];
-  expect(own.x).toBeGreaterThanOrEqual(left.x + left.width);
-  expect(own.x + own.width).toBeLessThanOrEqual(right.x);
+  // The boxes move a moment after the window does.
+  await expect(async () => {
+    const own = await inside();
+    const [left, right] = [(await box(page, "formants").boundingBox())!, (await box(page, "spectrum").boundingBox())!];
+    expect(own.x).toBeGreaterThanOrEqual(left.x + left.width);
+    expect(own.x + own.width).toBeLessThanOrEqual(right.x);
+  }).toPass({ timeout: 10_000 });
 
   // In a phone's strip it is 160 px wide or so: a list, and a shorter name.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -527,7 +530,7 @@ test("the line drawing box offers the model, then follows the kind of sound", as
     waitMs: 0,
     tones: [LEFT.tone, RIGHT.tone],
     classes: V3_CLASSES,
-    steps: { left: readingOf(0), right: readingOf(4), neither: readingOf(9) },
+    steps: { left: readingOf(0), right: readingOf(5), neither: readingOf(9) },
   };
 
   await storeModels(page, options, []);
@@ -544,8 +547,8 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   // At the pointer, on a paused file.
   for (const [t, name] of [
     [2, "Sounds like insects"],
-    // The clicks region, and far out towards rustling, so that is named.
-    [6, "Sounds like rustling"],
+    // The motor region, and far enough towards machinery to be named after it.
+    [6, "Sounds like machinery"],
     [10, "Sounds like faint outdoor noise"],
   ] as const) {
     await pointAt(page, t, secs);
@@ -581,7 +584,7 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   await expect(facts(page, "drawing")).toHaveText("Sounds like insects", { timeout: 15_000 });
   const first = (await drawn(page)).sum;
   await expect.poll(async () => (await drawn(page)).sum).not.toBe(first);
-  await expect(facts(page, "drawing")).toHaveText("Sounds like rustling", { timeout: 15_000 });
+  await expect(facts(page, "drawing")).toHaveText("Sounds like machinery", { timeout: 15_000 });
 
   // 15 s after the box is closed the model and its worker, which holds 400 MB,
   // stop.
