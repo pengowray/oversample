@@ -992,7 +992,7 @@ pub fn Toolbar() -> impl IntoView {
                             <span class="about-title"><b>"Oversample"</b></span>
                             <div style="font-size: 12px; color: #bbb; margin-top: 4px;">
                                 {
-                                    let ver = env!("CARGO_PKG_VERSION");
+                                    let ver = crate::version::APP_VERSION;
                                     let hash = env!("GIT_HASH");
                                     if ver.starts_with("0.") {
                                         format!("v{ver} (beta) [{hash}]")

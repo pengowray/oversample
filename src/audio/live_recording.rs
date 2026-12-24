@@ -1424,7 +1424,7 @@ fn build_recording_meta(
         is_mobile,
         &guano_extra,
         &crate::format_time::recording_timestamp(duration_secs),
-        env!("CARGO_PKG_VERSION"),
+        crate::version::APP_VERSION,
     );
 
     let wav_markers = if preroll > 0 {

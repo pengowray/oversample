@@ -13,8 +13,8 @@
 # --strip-all drops the wasm `name` section: 48 MB of the app's 60 MB wasm and
 # 6.6 MB of the BirdNET worker's 23 MB. Panic messages keep their file:line,
 # but stack frames show as wasm-function[N]. To find the function behind N,
-# build the same commit with plain `trunk build --release`: it has the same
-# functions in the same order, with names.
+# build the same commit with `trunk build --release --cargo-profile release`: it
+# has the same functions in the same order, with names.
 #
 # --strip-all also drops `target_features`, which wasm-bindgen reads to turn on
 # externref and multivalue, so --keep-section keeps it.
@@ -64,6 +64,7 @@ if grep -q -e 'dev-models"' "$page"; then
     exit 1
 fi
 
+# Trunk.toml sets a quicker profile for local builds, so name the shipped one.
 # The page goes before --release: with nothing between them, Trunk reads the
 # page's name as --release's value and stops.
-trunk build "$page" --release "$@"
+trunk build "$page" --release --cargo-profile release "$@"

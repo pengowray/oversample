@@ -1,13 +1,14 @@
 //! Pictures of the recorders and microphones that a file's metadata names: a
 //! small one beside each row in the Info tab, and a dialog with all of them,
-//! larger. `js/device-view.js` draws them and handles turning them; which
+//! larger. A microphone that is part of the recorder has no picture in the tab:
+//! its name opens the dialog, which shows where it is. `js/device-view.js` draws them and handles turning them; which
 //! drawing goes with which text is in `oversample_core::device_drawings`.
 
 use crate::components::modal::Modal;
 use crate::state::MetadataView;
 use crate::web_util::call_js;
 use leptos::prelude::*;
-use oversample_core::device_drawings::{drawing_for, Drawing};
+use oversample_core::device_drawings::{drawing_for, own_mic, Drawing};
 use send_wrapper::SendWrapper;
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
@@ -55,19 +56,31 @@ impl Device {
     }
 }
 
-/// The devices in the open dialog, and the one that was clicked.
+/// The devices one file names, in the order of their rows.
+#[derive(Clone, Debug, Default)]
+struct Devices {
+    list: Vec<Device>,
+    /// The drawing whose microphone the file's is.
+    marked: Option<&'static str>,
+}
+
+/// The devices in the open dialog, and the `data-device` of the one that was
+/// clicked.
 #[derive(Clone, Debug)]
 pub struct OpenDevices {
-    devices: Vec<Device>,
+    devices: Devices,
     clicked: &'static str,
 }
+
+/// The `data-device` of a microphone's name that opens the dialog.
+const OWN_MIC: &str = "own-mic";
 
 /// The pictures of one file's Info tab. Each device has one, beside the first
 /// row that names it. A click on any of them opens a dialog with them all.
 pub struct DevicePictures {
     /// The Original view has only what is in the file.
     off: bool,
-    shown: Arc<Mutex<Vec<Device>>>,
+    shown: Arc<Mutex<Devices>>,
     dialog: RwSignal<Option<OpenDevices>>,
 }
 
@@ -93,12 +106,8 @@ impl DevicePictures {
     pub fn picture(&mut self, text: &str) -> Option<AnyView> {
         let device = self.next(text)?;
         let clicked = device.drawing.id;
-        let (shown, dialog) = (self.shown.clone(), self.dialog);
-        let open = move |_| {
-            let devices = shown.lock().map(|d| d.clone()).unwrap_or_default();
-            dialog.set(Some(OpenDevices { devices, clicked }));
-        };
-        let (host, drawn) = mounted::<leptos::html::Button>(clicked);
+        let open = self.opens(clicked);
+        let (host, drawn) = mounted::<leptos::html::Button>(clicked, false);
         Some(
             view! {
                 <button
@@ -117,27 +126,84 @@ impl DevicePictures {
         )
     }
 
+    /// The name of a microphone that is part of the recorder ("built-in", "MEMS"),
+    /// as a button that opens the dialog. For a row after the recorder's. `None`
+    /// when the dialog would show nothing about it.
+    pub fn own_mic(&mut self, text: &str) -> Option<AnyView> {
+        self.add_own_mic(text, |id| {
+            call_js("oversampleDevices", "hasMic", &[&id.into()]).is_some_and(|v| v.is_truthy())
+        })?;
+        Some(
+            view! {
+                <button
+                    type="button"
+                    class="device-mic-name"
+                    title="Show the microphone"
+                    aria-label=format!("{}. Show the microphone", text.trim())
+                    data-testid="device-mic-name"
+                    data-device=OWN_MIC
+                    on:click=self.opens(OWN_MIC)
+                >{text.to_string()}</button>
+            }
+            .into_any(),
+        )
+    }
+
+    /// Opens the dialog, from the element with this `data-device`.
+    fn opens(&self, clicked: &'static str) -> impl Fn(web_sys::MouseEvent) + 'static {
+        let (shown, dialog) = (self.shown.clone(), self.dialog);
+        move |_| {
+            let devices = shown.lock().map(|d| d.clone()).unwrap_or_default();
+            dialog.set(Some(OpenDevices { devices, clicked }));
+        }
+    }
+
+    /// `has_mic`: whether a drawing says where its microphone is.
+    fn add_own_mic(&mut self, text: &str, has_mic: impl Fn(&str) -> bool) -> Option<()> {
+        if self.off {
+            return None;
+        }
+        let mut shown = self.shown.lock().ok()?;
+        let recorder = shown.list.first().map(|d| d.drawing);
+        let mic = own_mic(text, recorder.as_ref())?;
+        let marked = recorder
+            .filter(|r| mic.in_recorder && has_mic(r.id))
+            .map(|r| r.id);
+        if marked.is_none() && mic.capsule.is_none() {
+            return None;
+        }
+        shown.marked = marked;
+        if let Some(drawing) = mic.capsule {
+            shown.list.push(Device {
+                drawing,
+                text: text.to_string(),
+            });
+        }
+        Some(())
+    }
+
     fn next(&mut self, text: &str) -> Option<Device> {
         if self.off {
             return None;
         }
         let (drawing, _) = drawing_for(text)?;
         let mut shown = self.shown.lock().ok()?;
-        if shown.iter().any(|d| d.drawing.id == drawing.id) {
+        if shown.list.iter().any(|d| d.drawing.id == drawing.id) {
             return None;
         }
         let device = Device {
             drawing,
             text: text.to_string(),
         };
-        shown.push(device.clone());
+        shown.list.push(device.clone());
         Some(device)
     }
 }
 
 /// Draws `id` in the element with this node ref, for as long as the calling
-/// component is mounted. The signal is false when the browser has no WebGL 2.
-fn mounted<E>(id: &'static str) -> (NodeRef<E>, RwSignal<bool>)
+/// component is mounted, with a ring around its microphone when `mark_mic`. The
+/// signal is false when the browser has no WebGL 2.
+fn mounted<E>(id: &'static str, mark_mic: bool) -> (NodeRef<E>, RwSignal<bool>)
 where
     E: leptos::html::ElementType + 'static,
     E::Output: JsCast + Clone + Into<JsValue> + 'static,
@@ -148,7 +214,11 @@ where
     Effect::new(move |_| {
         let Some(el) = host.get() else { return };
         let el: JsValue = el.into();
-        let ok = call_js("oversampleDevices", "mount", &[&el, &id.into()]);
+        let ok = call_js(
+            "oversampleDevices",
+            "mount",
+            &[&el, &id.into(), &mark_mic.into()],
+        );
         drawn.set(ok.is_some_and(|v| v.is_truthy()));
         mounted.set_value(Some(SendWrapper::new(el)));
     });
@@ -164,12 +234,12 @@ where
 /// by side, or one above the other on a phone.
 #[component]
 pub fn DeviceDialog(open: RwSignal<Option<OpenDevices>>) -> impl IntoView {
-    // The keyboard focus goes back to the picture. The panel may have made a new
-    // one in the meantime.
+    // The keyboard focus goes back to what was clicked. The panel may have made it
+    // again in the meantime.
     let close = move |clicked: &str| {
         open.set(None);
         let picture = document()
-            .query_selector(&format!(".device-picture[data-device=\"{clicked}\"]"))
+            .query_selector(&format!(".right-sidebar button[data-device=\"{clicked}\"]"))
             .ok()
             .flatten()
             .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
@@ -181,7 +251,9 @@ pub fn DeviceDialog(open: RwSignal<Option<OpenDevices>>) -> impl IntoView {
     // dialog must not go with it.
     move || {
         open.get().map(|OpenDevices { devices, clicked }| {
-            let devices = StoredValue::new(devices);
+            let Devices { list, marked } = devices;
+            let count = list.len();
+            let list = StoredValue::new(list);
             view! {
                 <leptos::portal::Portal>
                     <Modal
@@ -189,8 +261,11 @@ pub fn DeviceDialog(open: RwSignal<Option<OpenDevices>>) -> impl IntoView {
                         on_close=move |_| close(clicked)
                         class="device-dialog"
                     >
-                        <div class="modal-body" style=format!("--devices: {}", devices.with_value(Vec::len))>
-                            {devices.get_value().into_iter().map(|d| view! { <DeviceFigure device=d /> }).collect_view()}
+                        <div class="modal-body" class:marks-mic=marked.is_some() style=format!("--devices: {count}")>
+                            {list.get_value().into_iter().map(|d| {
+                                let mark_mic = marked == Some(d.drawing.id);
+                                view! { <DeviceFigure device=d mark_mic=mark_mic /> }
+                            }).collect_view()}
                         </div>
                     </Modal>
                 </leptos::portal::Portal>
@@ -200,17 +275,26 @@ pub fn DeviceDialog(open: RwSignal<Option<OpenDevices>>) -> impl IntoView {
 }
 
 #[component]
-fn DeviceFigure(device: Device) -> impl IntoView {
-    let (host, _) = mounted::<leptos::html::Div>(device.drawing.id);
+fn DeviceFigure(
+    device: Device,
+    /// The file's microphone is the one on this device.
+    mark_mic: bool,
+) -> impl IntoView {
+    let (host, _) = mounted::<leptos::html::Div>(device.drawing.id, mark_mic);
+    let mic = if mark_mic {
+        ", with its microphone marked"
+    } else {
+        ""
+    };
     view! {
-        <figure data-testid="device-figure" data-device=device.drawing.id>
+        <figure class:device-capsule=device.drawing.capsule data-testid="device-figure" data-device=device.drawing.id>
             <div class="device-view-area">
                 <div
                     node_ref=host
                     class="device-view"
                     tabindex="0"
                     role="img"
-                    aria-label=format!("Drawing: {}. Left and right arrow keys turn it.", device.pictured())
+                    aria-label=format!("Drawing: {}{mic}. Left and right arrow keys turn it.", device.pictured())
                     title="Drag to turn"
                 ><canvas></canvas></div>
             </div>
@@ -289,7 +373,39 @@ mod tests {
         assert!(d.next("built-in").is_none());
         assert!(d.next("Wildlife Acoustics Echo Meter Touch 2").is_none());
         assert!(d.next("Samsung J4+").is_some());
-        assert_eq!(d.shown.lock().unwrap().len(), 2);
+        assert_eq!(d.shown.lock().unwrap().list.len(), 2);
         assert!(pictures(MetadataView::Original).next("Zoom H5").is_none());
+    }
+
+    #[test]
+    fn a_recorders_own_microphone_is_in_the_dialog() {
+        let read = |view, device: &str, mic: &str| {
+            let mut p = DevicePictures {
+                off: view == MetadataView::Original,
+                shown: Default::default(),
+                dialog: RwSignal::new(None),
+            };
+            p.next(device);
+            p.add_own_mic(mic, |id| id != "anabat-walkabout")?;
+            let shown = p.shown.lock().unwrap();
+            let ids: Vec<_> = shown.list.iter().map(|d| d.drawing.id).collect();
+            Some((shown.marked, ids.join(" ")))
+        };
+        let formatted = |device, mic| read(MetadataView::Formatted, device, mic);
+        assert_eq!(
+            formatted("AudioMoth 1.2.0", "MEMS"),
+            Some((Some("audiomoth"), "audiomoth mems-chip".into()))
+        );
+        assert_eq!(
+            formatted("Song Meter Mini Bat 2", "built-in"),
+            Some((Some("sm-mini-bat-2"), "sm-mini-bat-2".into()))
+        );
+        // Drawings that don't say where the microphone is.
+        assert_eq!(
+            formatted("Titley Walkabout", "Knowles FG"),
+            Some((None, "anabat-walkabout electret-capsule".into()))
+        );
+        assert_eq!(formatted("Titley Walkabout", "built-in"), None);
+        assert_eq!(read(MetadataView::Original, "AudioMoth", "MEMS"), None);
     }
 }

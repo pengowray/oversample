@@ -765,7 +765,7 @@ fn build_export_guano(
     loc_position: Option<&str>,
 ) -> crate::audio::guano::GuanoMetadata {
     use crate::audio::guano::GuanoMetadata;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::version::APP_VERSION;
     let wav_duration_secs = frames as f64 / output_rate as f64;
 
     let mut g = GuanoMetadata::new();

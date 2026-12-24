@@ -293,7 +293,7 @@ pub fn may_differ(record: &KeptRecord) -> Option<String> {
 fn unreadable(record: &KeptRecord) -> String {
     let newer = |v: &str| {
         let parts = |s: &str| -> Vec<u32> { s.split('.').filter_map(|p| p.parse().ok()).collect() };
-        parts(v) > parts(env!("CARGO_PKG_VERSION"))
+        parts(v) > parts(crate::version::APP_VERSION)
     };
     if newer(&record.app_version) {
         format!("needs Oversample {} or later", record.app_version)

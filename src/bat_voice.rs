@@ -18,7 +18,7 @@ use web_sys::{MessageEvent, Worker};
 
 /// The worker script, copied to the root of the build by index.html. The
 /// version makes a new release load the new script instead of a cached one.
-const WORKER_URL: &str = concat!("bat-voice-worker.js?v=", env!("CARGO_PKG_VERSION"));
+const WORKER_URL: &str = concat!("bat-voice-worker.js?v=", env!("OVERSAMPLE_VERSION"));
 
 /// Sample rate of the recordings, Hz. The model's calls reach about 150 kHz.
 pub const SAMPLE_RATE: u32 = 500_000;

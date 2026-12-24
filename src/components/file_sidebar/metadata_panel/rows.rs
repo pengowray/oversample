@@ -106,13 +106,24 @@ pub(super) fn spacious_row_as(
     kind: FieldKind,
     open: Option<String>,
 ) -> impl IntoView {
-    let value_for_copy = value.clone();
+    let body = render_value_body(&label, &value, kind, view_mode);
+    spacious_row_showing(body, label, value, label_title, open)
+}
+
+/// A spacious row that shows `body` for its value. Copy still copies `value`.
+pub(super) fn spacious_row_showing(
+    body: AnyView,
+    label: String,
+    value: String,
+    label_title: Option<String>,
+    open: Option<String>,
+) -> impl IntoView {
+    let value_for_copy = value;
     let on_copy = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
         super::super::copy_to_clipboard(&value_for_copy);
     };
 
-    let body = render_value_body(&label, &value, kind, view_mode);
     let open = open.map(|href| {
         view! {
             <a class="copy-btn copy-btn-spacious open-link-btn" href=href target="_blank"

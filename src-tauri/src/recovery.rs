@@ -225,7 +225,7 @@ pub fn build_meta(
         app_version: args
             .app_version
             .clone()
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+            .unwrap_or_else(|| env!("OVERSAMPLE_VERSION").to_string()),
         is_mobile: cfg!(target_os = "android"),
         latitude: args.loc_latitude,
         longitude: args.loc_longitude,

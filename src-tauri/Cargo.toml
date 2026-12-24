@@ -1,6 +1,8 @@
 [package]
 name = "oversample-desktop"
-version = "0.5.595"
+# The app's version is in src-tauri/tauri.conf.json (see src/version.rs). This
+# one stays 0.0.0: Cargo compiles a package from scratch when its version changes.
+version = "0.0.0"
 edition = "2021"
 license = "GPL-3.0-only"
 

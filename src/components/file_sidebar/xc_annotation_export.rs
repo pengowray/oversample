@@ -112,7 +112,7 @@ pub fn XcAnnotationExport(on_close: Callback<()>) -> impl IntoView {
             annotator: non_empty(annotator.get()),
             set_name: non_empty(set_name.get()),
             license: non_empty(license.get()),
-            software: format!("Oversample {}", env!("CARGO_PKG_VERSION")),
+            software: format!("Oversample {}", crate::version::APP_VERSION),
         };
         let rc = to_file_rate.get();
         state.annotations.store().with(|store| {

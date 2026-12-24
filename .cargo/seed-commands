@@ -1,0 +1,4 @@
+# Built by `rust-seed` (~/.claude/skills/rust-builds) for new worktrees.
+trunk build --release --dist "$CARGO_TARGET_DIR/dist-seed"
+cargo check
+cargo test --workspace --lib --no-run

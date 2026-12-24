@@ -1,14 +1,15 @@
 //! The section for the metadata of the site the file came from (Xeno-canto,
 //! Wikimedia Commons, ...).
 
-use super::rows::{open_link, spacious_row_as};
+use super::rows::{open_link, spacious_row_as, spacious_row_showing};
 use super::values::{classify, FieldKind};
 use crate::components::device_drawing::DevicePictures;
 use crate::state::MetadataView;
 use leptos::prelude::*;
 
 /// The fields the site gives for the recording, under the site's name. A picture of
-/// the device or microphone goes beside the row that names it.
+/// the device or microphone goes beside the row that names it. The name of a
+/// microphone that is part of the recorder opens the pictures instead.
 pub(super) fn site_section(
     f: &crate::state::LoadedFile,
     view_mode: MetadataView,
@@ -16,14 +17,17 @@ pub(super) fn site_section(
 ) -> impl IntoView {
     let site = f.site_metadata.as_ref().map(|m| m.site.clone());
     let is_xc = f.site_metadata.as_ref().is_some_and(|m| m.is_xeno_canto());
-    let (xc_fields, source_label) = f.site_metadata.as_ref()
+    let (xc_fields, source_label) = f
+        .site_metadata
+        .as_ref()
         .map(|m| (m.fields.clone(), m.site.name().to_string()))
         .unwrap_or_default();
     let has_xc = !xc_fields.is_empty();
     let license_url = super::super::file_badges::get_xc_field(&xc_fields, "License URL");
     let mut items: Vec<AnyView> = Vec::with_capacity(xc_fields.len());
     for (key, value) in xc_fields {
-        let label = site.as_ref()
+        let label = site
+            .as_ref()
             .map_or(key.as_str(), |s| s.field_label(&key))
             .to_string();
         // Xeno-canto recordists write their remarks in Markdown.
@@ -33,15 +37,25 @@ pub(super) fn site_section(
             classify(&label)
         };
         let open = open_link(kind, &value, license_url.as_deref());
-        let device = matches!(key.as_str(), "Device" | "dvc" | "Microphone" | "mic")
-            .then(|| value.clone());
-        let row = spacious_row_as(label, value, None, view_mode, kind, open);
-        items.push(pictures.beside(device.as_deref(), row));
+        let device =
+            matches!(key.as_str(), "Device" | "dvc" | "Microphone" | "mic").then(|| value.clone());
+        let own_mic = matches!(key.as_str(), "Microphone" | "mic")
+            .then(|| pictures.own_mic(&value))
+            .flatten();
+        items.push(match own_mic {
+            Some(name) => spacious_row_showing(name, label, value, None, open).into_any(),
+            None => {
+                let row = spacious_row_as(label, value, None, view_mode, kind, open);
+                pictures.beside(device.as_deref(), row)
+            }
+        });
     }
-    has_xc.then(|| view! {
-        <div class="setting-group">
-            <div class="setting-group-title setting-group-title-major">{source_label}</div>
-            {items}
-        </div>
+    has_xc.then(|| {
+        view! {
+            <div class="setting-group">
+                <div class="setting-group-title setting-group-title-major">{source_label}</div>
+                {items}
+            </div>
+        }
     })
 }

@@ -529,7 +529,7 @@ fn build_report(
 ) -> String {
     let mut s = String::new();
     s.push_str("# Oversample live-render benchmark\n\n");
-    s.push_str(&format!("- Version: {}\n", env!("CARGO_PKG_VERSION")));
+    s.push_str(&format!("- Version: {}\n", crate::version::APP_VERSION));
     let date = js_sys::Date::new_0().to_iso_string();
     s.push_str(&format!("- Date: {}\n", String::from(date)));
     if let Some(dev) = device {
@@ -636,7 +636,7 @@ fn emit_report(state: &AppState, report: String, cancelled: bool) {
             entries.drain(0..entries.len() - 500);
         }
     });
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::version::APP_VERSION;
     download_text(&format!("oversample-bench-{}.md", version), &report);
     copy_to_clipboard(&report);
     state.show_info_toast(if cancelled {

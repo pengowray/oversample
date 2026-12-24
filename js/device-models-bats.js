@@ -32,10 +32,10 @@
     });
     d.in((m) => m.at(0, 0, -1), () => usbC(d, 7.4));
   }
-  D["emt2"] = { size: [45, 38, 16], view: { yaw: 22, pitch: 20 }, build: (d) => echoMeter(d, false) };
-  D["emt2-pro"] = { size: [45, 38, 16], view: { yaw: 22, pitch: 20 }, build: (d) => echoMeter(d, true) };
+  D["emt2"] = { size: [45, 38, 16], view: { yaw: 22, pitch: 20 }, mic: [0, 31, 7, 10], build: (d) => echoMeter(d, false) };
+  D["emt2-pro"] = { size: [45, 38, 16], view: { yaw: 22, pitch: 20 }, mic: [0, 31, 7, 10], build: (d) => echoMeter(d, true) };
 
-  D["pettersson-u384"] = { size: [43, 35, 13], view: { yaw: 26, pitch: 24 }, build(d) {
+  D["pettersson-u384"] = { size: [43, 35, 13], view: { yaw: 26, pitch: 24 }, mic: [-9, 35, 0, 5], build(d) {
     d.add(slab(rect(43, 32, 1.2, 0, 17.5), 13, 1.2), BLACK);
     for (const y of [0.9, 34.1]) d.add(slab(rect(43, 1.8, 0.5, 0, y), 13, 0.4), DEEP);
     d.label("Pettersson", 2.7, 0, 20, 6.56, PRINT);
@@ -44,7 +44,7 @@
     usbC(d, 7);
   } };
 
-  D["pettersson-m500-384"] = { size: [43, 114, 13], view: { yaw: 26, pitch: 12 }, build(d) {
+  D["pettersson-m500-384"] = { size: [43, 114, 13], view: { yaw: 26, pitch: 12 }, mic: [0, 111, 0, 8], build(d) {
     d.add(slab(rect(43, 88, [1, 1, 1.5, 1.5], 0, 44), 13, 1.2), BLACK);
     d.add(slab(rect(37, 82, 0.5, 0, 42), 1, 0.3).at(0, 0, 6.3), "#34373c");
     d.add(slab(poly([[-21.5, 88], [21.5, 88], [4.5, 100.5, 2], [-4.5, 100.5, 2]]), 12.6, { f: [0.6, 0.6], b: [0.6, 0.6] }), "#303338");
@@ -89,7 +89,7 @@
 
   // ---- Detectors with their own case ----
 
-  D["pettersson-d1000x"] = { size: [80, 170, 35], view: { yaw: 24, pitch: 12 }, build(d) {
+  D["pettersson-d1000x"] = { size: [80, 170, 35], view: { yaw: 24, pitch: 12 }, mic: [0, 223, 0, 18], build(d) {
     backOf(d, 16.5, 58, 12, 60, 0);
     d.add(slab(rect(76, 164, 3, 0, 85), 33, 1.5), BLACK);
     for (const y of [2.5, 167.5]) d.add(slab(rect(80, 35, 4), 5, 0.8).rx(90).at(0, y, 0), DEEP);
@@ -118,7 +118,7 @@
     onRight(d, 38.8, () => { for (const y of [128, 104]) d.add(gripKnob(8.5, 4, 22).at(2, y, 0), DEEP); });
   } };
 
-  D["pettersson-d500x"] = { size: [165, 170, 53], view: { yaw: 26, pitch: 16 }, build(d) {
+  D["pettersson-d500x"] = { size: [165, 170, 53], view: { yaw: 26, pitch: 16 }, mic: [-20, 214, 0, 17], build(d) {
     d.add(slab(rect(162, 146, 3, 0, 88), 51, 2), BLACK);
     for (const y of [17.5, 157.5]) d.add(slab(rect(165, 53, 6), 9, 1.5).rx(90).at(0, y, 0), DEEP);
     d.add(slab(rect(150, 44, 5), 14, 2).rx(90).at(0, 7, 0), "#303338");
@@ -143,7 +143,7 @@
     });
   } };
 
-  D["pettersson-d980"] = { size: [100, 170, 65], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["pettersson-d980"] = { size: [100, 170, 65], view: { yaw: 24, pitch: 13 }, mic: [0, 216, 0, 18], build(d) {
     backOf(d, 27, 60, 6, 60, 0);
     d.add(slab(rect(90, 168, 3, 0, 85), 47, 2.5).at(0, 0, -3.5), BLACK);
     for (const y of [3, 167]) d.add(slab(rect(91, 6, 2, 0, y), 50, 1.5).at(0, 0, -3.5), DEEP);
@@ -168,7 +168,7 @@
     d.add(gripKnob(5, 15, 18).rx(-90).at(-21, 170, 0), DEEP);
     d.add(cyl(1.2, 8, 0.4).rz(-12).at(21, 174, 0), STEEL, { mat: "metal" });
   } };
-  D["pettersson-d240x"] = { size: [60, 119, 25], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["pettersson-d240x"] = { size: [60, 119, 25], view: { yaw: 24, pitch: 13 }, mic: [10, 120, 0, 6], build(d) {
     backOf(d, 12.5, 46, 4, 40, 0);
     d.add(slab(rect(58, 119, 3, 0, 59.5), 11, 1.5).at(0, 0, -7), BLACK);
     d.add(slab(rect(58, 119, 3, 0, 59.5), 13.6, { f: [2.5, 2], b: 0 }).at(0, 0, 5.4), "#42454b");
@@ -232,7 +232,7 @@
   function stripes(d, x, y, z, s, colour) {
     for (let i = 0; i < 3; i++) d.ink(sheet([[-0.3, -0.36], [-0.12, -0.36], [0.28, 0.3], [0.1, 0.3]].map(([a, b]) => [x + (a + (i - 1) * 0.27) * s, y + b * s])).at(0, 0, z), colour);
   }
-  D["batlogger-m"] = { size: [80, 155, 38], view: { yaw: 24, pitch: 14 }, build(d) {
+  D["batlogger-m"] = { size: [80, 155, 38], view: { yaw: 24, pitch: 14 }, mic: [12, 172, -2, 9], build(d) {
     backOf(d, 19, 40, 0, 0, 100);
     const side = [[40, 0, 5], [39.5, 30, 60], [35, 78, 70], [40, 124, 60], [38, 155, 8]];
     d.add(slab(mirrored([...side].reverse()), 34, { f: [4, 3], b: [5, 5] }).at(0, 0, -2), "#565b62");
@@ -315,7 +315,7 @@
     d.add(box(3, 34, 12, 1.4, 1).at(49, 122, -2), "#50565e");
   } };
 
-  D["anabat-swift"] = { size: [119, 182, 43], view: { yaw: 28, pitch: 14 }, build(d) {
+  D["anabat-swift"] = { size: [119, 182, 43], view: { yaw: 28, pitch: 14 }, mic: [-14, 120, 46, 16], build(d) {
     // Upright, latches on the right, as it hangs on a tree. Camouflage print.
     const o = rect(104, 164, 14, -6, 82);
     d.add(slab(o, 20, { f: 0, b: 6 }).at(0, 0, -11.5), "#7d7336");
@@ -339,7 +339,7 @@
     d.add(cyl(5, 18, 2).at(-68, 95, 4), DEEP);
   } };
 
-  D["anabat-scout"] = { size: [74, 150, 38], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["anabat-scout"] = { size: [74, 150, 38], view: { yaw: 24, pitch: 13 }, mic: [0, 150, -2, 6], build(d) {
     const YELLOW = "#f2c31b", side = [[37, 150, 7], [37, 120, 40], [31, 0, 6]], front = [[30, 148.6, 6], [30.4, 120, 40], [25, 1.4, 5]];
     backOf(d, 19, 44, 12, 62);
     d.add(slab(mirrored(side), 33, { f: 5, b: 5 }).at(0, 0, -2.5), "#4a4e55");
@@ -360,7 +360,7 @@
     onTop(d, 150.05, () => { d.ink(sheet(circle(5, 0, 2)), "#15161a"); d.ink(sheet(circle(3.6, 0, 2)).at(0, 0, 0.05), "#7d8288", "mesh"); });
   } };
   // A black box lying on its back, its microphone at one end.
-  D["teensy-active-recorder"] = { view: { yaw: -26, pitch: 38 }, build(d) {
+  D["teensy-active-recorder"] = { view: { yaw: -26, pitch: 38 }, mic: [109, 19, 0, 20], build(d) {
     d.add(slab(rect(150, 36, 1.4, 0, 19), 80, 0.8), "#2e3035");
     d.add(slab(rect(149, 1, 0, 0, 1.2), 79, 0), DEEP);
     onTop(d, 37.06, () => {
@@ -385,7 +385,7 @@
     });
   } };
   // Drawn 120 mm tall. That is an estimate: no size was found.
-  D["magenta-bat5"] = { view: { yaw: 24, pitch: 13 }, build(d) {
+  D["magenta-bat5"] = { view: { yaw: 24, pitch: 13 }, mic: [17, 121, 0, 6], build(d) {
     const OLIVE = "#8a9444", z = 14.06;
     backOf(d, 14, 42, 8, 52);
     d.add(slab(rect(66, 118, 4, 0, 59), 28, { f: 2.4, b: 3 }), BLACK);
@@ -409,7 +409,7 @@
 
   // ---- Bare circuit boards ----
 
-  D["audiomoth"] = { size: [58, 48, 15], view: { yaw: 28, pitch: 26 }, build(d) {
+  D["audiomoth"] = { size: [58, 48, 15], view: { yaw: 28, pitch: 26 }, mic: [-23.6, 44.8, 7.5, 4], build(d) {
     const GREEN = "#1f7a55", INK = "#eef3ee";
     // The battery box behind the board, with the cells' end contacts showing.
     d.add(slab(rect(57, 46, 1.5, 0, 23.6), 9, 0.8).at(0, 0, 0.6), "#2b2d31");
@@ -444,7 +444,7 @@
     d.ink(sheet(rect(s, s, 0, x, y)).at(0, 0, z), WHITE);
     for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) if ((i * 5 + j * 3 + i * j) % 3 === 0 || ((i < 2 || i > 4) && (j < 2 && i < 2 || j > 4))) d.ink(sheet(rect(s * 0.12, s * 0.12, 0, x + (i - 3) * s * 0.13, y + (j - 3) * s * 0.13)).at(0, 0, z + 0.03), "#17181b");
   };
-  D["pippyg"] = { size: [50, 60, 24], view: { yaw: -26, pitch: 16 }, build(d) {
+  D["pippyg"] = { size: [50, 60, 24], view: { yaw: -26, pitch: 16 }, mic: [-18, 53, 12, 4], build(d) {
     cellHolder(d, 48, 58, 15, 3, -4.5);
     d.add(slab(rect(50, 60, 1.2, 0, 30), 1.6, 0).at(0, 0, 11.2), "#2a2c30");
     for (const [x, y] of [[-20, 6], [20, 6], [-20, 54], [20, 54]]) d.add(cyl(1.8, 7.5, 0).rx(90).at(x, y, 6.7), PALE, { mat: "metal" });
@@ -457,7 +457,7 @@
     for (const [x, y] of [[22, 30], [22, 24]]) d.label(y > 25 ? "ON" : "OFF", 1.5, x, y, z, WHITE);
     d.add(box(8, 4, 3, 0.5).at(0, 58.6, 8.6), STEEL, { mat: "metal" });
   } };
-  D["pipistrelle"] = { view: { yaw: -26, pitch: 16 }, build(d) {
+  D["pipistrelle"] = { view: { yaw: -26, pitch: 16 }, mic: [-20.5, 54, 10, 4], build(d) {
     cellHolder(d, 46, 56, 12, 3, -4);
     d.add(slab(rect(50, 62, 2, 0, 31), 1.6, 0).at(0, 0, 9.4), "#b3282b");
     for (const [x, y] of [[-21, 26], [21, 26], [-21, 55]]) d.add(cyl(1.8, 7, 0).rx(90).at(x, y, 5.4), PALE, { mat: "metal" });

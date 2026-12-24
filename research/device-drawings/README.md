@@ -6,6 +6,11 @@ opens a dialog with every device the file names, larger, with its name and size.
 Dragging a drawing, or the left and right arrow keys, turns it. The Original
 view of the Info tab has no drawings.
 
+A microphone that is part of the recorder ("built-in", "MEMS", "Advanced
+electret") has no small drawing. Its name opens the dialog, which has a ring
+around the microphone on the recorder and, when the text says what kind it is,
+a drawing of that kind.
+
 | File | What it does |
 |---|---|
 | `js/device-kit.js` | Shapes: outlines, slabs with rounded edges, turned parts, bent tubes, lettering |
@@ -39,7 +44,9 @@ shape. It is in `../batchi-extras/device-drawings`.
    and names to `device_drawings.rs`, with the page its size came from. Tests
    there fail if either is missing, or if the two sizes differ. A name is found
    anywhere in a text, so try short ones on real texts: "TCM-5000" contains
-   "M500".
+   "M500". If the device has a microphone of its own that can be seen from the
+   front, add where it is: `mic: [x, y, z, radius]`, or `mics: [[...], ...]` for
+   more than one. A pair that crosses gets one ring in `mics`.
 4. Look at it from several sides, beside a photo:
 
    ```sh

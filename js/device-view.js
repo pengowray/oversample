@@ -2,14 +2,18 @@
 // their own colours, with a line along every edge, on a clear background.
 //
 //   oversampleDevices.has(id)               whether there is a drawing
-//   oversampleDevices.mount(host, id)       draws it in `host`, an element that
+//   oversampleDevices.hasMic(id)            whether its microphone can be marked:
+//                                           the drawing says where it is, in `mic`
+//                                           or `mics` ([x, y, z, radius] in mm)
+//   oversampleDevices.mount(host, id, mark) draws it in `host`, an element that
 //                                           holds one canvas. The host gets the
 //                                           device's shape, as large as its CSS
 //                                           max-width and max-height (in px)
 //                                           allow. Dragging or the left and right
 //                                           arrow keys turn the device, and it
 //                                           turns back when let go. A drag is not
-//                                           a click
+//                                           a click. With `mark`, a ring and a
+//                                           label show where its microphone is
 //   oversampleDevices.unmount(host)
 //   oversampleDevices.paint(canvas, id, view) one still picture that fills the
 //                                           canvas; view is { yaw, pitch } in
@@ -309,13 +313,58 @@
     return true;
   }
 
+  // Rings around the microphones of `m`, added to `host`, and one label. Returns a
+  // function that moves them to where the microphones are when the device is turned
+  // to `view`, and one that takes them away. `size` and `at` are as in mount().
+  const RING_LEAST = 9, LABEL_GAP = 5; // CSS pixels
+  function markMics(host, canvas, id, m) {
+    const { mic, mics = [mic] } = window.oversampleDeviceModels[id];
+    const add = (name, text = "") => { const el = document.createElement("div"); el.className = name; el.textContent = text; host.append(el); return el; };
+    const rings = mics.map(() => add("device-mic-ring")), label = add("device-mic-label", mics.length > 1 || !mic ? "Microphones" : "Microphone");
+    const places = (view, size, at) => {
+      const R = rotation(view), far = m.radius * DISTANCE;
+      return mics.map(([x, y, z, r]) => {
+        const p = [x, y, z].map((v, k) => v - m.middle[k]), [a, b, c] = R.map((q) => q[0] * p[0] + q[1] * p[1] + q[2] * p[2]);
+        return { x: size.W / 2 + (a / (far - c) - at.x) * size.zoom, y: size.H / 2 - (b / (far - c) - at.y) * size.zoom, r: Math.max(RING_LEAST, (r * size.zoom) / (far - c)) };
+      });
+    };
+    // Where the label goes, measured from the first ring: of the places beside, above
+    // and below the rings that are inside the figure, the one that covers the least
+    // of the device. It stays there while the device turns.
+    let offset = null, placedAt = 0; // the figure's width at rest when it was placed
+    const placeLabel = (now, size) => {
+      const w = label.offsetWidth, h = label.offsetHeight, area = host.parentElement.getBoundingClientRect(), box = host.getBoundingClientRect();
+      const least = (k, s) => Math.min(...now.map((q) => q[k] + s * q.r)), most = (k) => Math.max(...now.map((q) => q[k] + q.r));
+      const [x0, x1, y0, y1] = [least("x", -1), most("x"), least("y", -1), most("y")], left = area.left - box.left, right = area.right - box.left, top = area.top - box.top;
+      const across = Math.max(left, Math.min(right - w, (x0 + x1 - w) / 2)), beside = (y0 + y1 - h) / 2;
+      const spots = [[x1 + LABEL_GAP, beside], [x0 - LABEL_GAP - w, beside], [across, y0 - 2 - h], [across, y1 + 2]].filter(([x, y]) => x >= left && x + w <= right && y >= top && y + h <= size.H);
+      const scale = canvas.width / size.W, { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+      const covered = ([left, top]) => {
+        let n = 0;
+        for (let y = Math.max(0, top); y < top + h; y += 2) for (let x = Math.max(0, left); x < Math.min(size.W, left + w); x += 2) if (data[4 * (Math.floor(y * scale) * canvas.width + Math.floor(x * scale)) + 3]) n++;
+        return n;
+      };
+      const best = spots.map((s) => [covered(s), s]).sort((a, b) => a[0] - b[0])[0]?.[1] ?? [across, y0 - 2 - h];
+      offset = [best[0] - now[0].x, best[1] - now[0].y];
+    };
+    return {
+      move(view, size, at, rests) {
+        const now = places(view, size, at);
+        now.forEach(({ x, y, r }, i) => Object.assign(rings[i].style, { left: x - r + "px", top: y - r + "px", width: 2 * r + "px", height: 2 * r + "px" }));
+        if (!offset || (rests && placedAt !== size.W)) { placeLabel(now, size); placedAt = rests ? size.W : 0; }
+        if (offset) Object.assign(label.style, { left: now[0].x + offset[0] + "px", top: now[0].y + offset[1] + "px" });
+      },
+      remove() { for (const el of [...rings, label]) el.remove(); },
+    };
+  }
+
   const live = new Map();
   // How each drawing was turned at its last unmount, by place and device. The Info
   // panel builds its contents again when anything about the open files changes. That
   // unmounts each drawing and mounts it again at once, in the same element or a
   // new one, and a drag or a turn made with the keys goes on from here.
   const left = new Map(), FOLLOWS_MS = 500;
-  function mount(host, id) {
+  function mount(host, id, mark = false) {
     unmount(host);
     const g = setup(), m = g && model(g, id);
     if (!m) { host.style.display = "none"; return false; }
@@ -326,6 +375,7 @@
     const resumes = was && performance.now() - was.at < FOLLOWS_MS;
     if (resumes) Object.assign(now, was.now);
     let drag = null, settle = null, frame = 0, moved = false, size = null;
+    const marks = mark && hasMic(id) ? markMics(host, canvas, id, m) : null;
     // The host's size, in CSS pixels, and how far the device can reach past its
     // edges when turned.
     const measure = () => {
@@ -346,6 +396,7 @@
       if (!m) return;
       render(g, m, now, W, H, size.zoom * dpr, at);
       copy(g, canvas);
+      marks?.move(now, size, at, !turned);
     };
     const tick = (t) => {
       frame = 0;
@@ -419,14 +470,19 @@
       left.set(place, { now, drag, moved, focused, keyed: focused && !settle, at: performance.now() });
       for (const [k, f] of Object.entries(on)) host.removeEventListener(k, f, k === "click");
       window.removeEventListener("resize", resized); cancelAnimationFrame(frame);
+      marks?.remove();
     });
     return true;
+  }
+  function hasMic(id) {
+    const def = window.oversampleDeviceModels[id];
+    return !!(def?.mic || def?.mics) && !!setup();
   }
   function unmount(host) { live.get(host)?.(); live.delete(host); }
 
   window.oversampleDevices = {
     has: (id) => !!window.oversampleDeviceModels[id],
-    mount, unmount, paint,
+    hasMic, mount, unmount, paint,
     // For the checks in research/device-drawings.
     info(id) { const g = setup(), m = g && model(g, id); return m && { bounds: m.bounds, triangles: m.count / 3 }; },
   };

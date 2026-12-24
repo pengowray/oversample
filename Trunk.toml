@@ -1,6 +1,10 @@
 [build]
 target = "index.html"
 dist = "dist"
+# `trunk build --release` and `trunk serve --release` use [profile.quick] in
+# Cargo.toml, which rebuilds in about a fifth of the time. Shipped builds
+# use the `release` profile: scripts/trunk-release.sh asks for it.
+cargo_profile = "quick"
 
 [watch]
 # Agent worktrees live under .claude/worktrees/; edits there are not this

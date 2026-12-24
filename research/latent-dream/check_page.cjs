@@ -628,7 +628,9 @@ async function layout(browser) {
     if (shots) {
       const shot = n => p.screenshot({ path: path.join(shots, `${w}-${n}.png`) });
       await p.evaluate(() => { if (explorer.sound.live) document.querySelector('#play').click(); scrollTo(0, 0); });
-      await p.pick('#start', 'magpie goose');
+      const weakest = await p.evaluate(() => { const v3 = [...atob(SPECIES.v3)].slice(0, SPECIES.known).map(c => c.charCodeAt(0)); return SPECIES.rows.split('\n')[v3.indexOf(Math.min(...v3))].split('|')[0]; });
+      await p.pick('#start', weakest);
+      ok(`a weak song's score is grey at ${w} px`, await p.evaluate(() => !!document.querySelector('#sure .model + .weak')), weakest);
       await shot('weak');
       await p.pick('#with', 'snowy owl');
       await shot('blend');

@@ -226,7 +226,7 @@ impl KeptRecord {
         KeptRecord {
             id: id.to_string(),
             made_at: made_at.to_string(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::version::APP_VERSION.to_string(),
             sample_rate_hz: Some(sample_rate_hz),
             channels: channels.channels.clone(),
             channel_mix: channels.mix.map(|m| m.as_str().to_string()),
