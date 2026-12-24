@@ -1,3 +1,4 @@
+use crate::dsp::level_stats::{CLIPPED_PEAK, CLIPPED_SAMPLES, FULL_SCALE_SAMPLE};
 use realfft::RealFftPlanner;
 
 /// wSNR grade thresholds (from xeno-canto wSNR v38J).
@@ -149,9 +150,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
             );
         }
         Ultrasonic::Some { pct } => warnings.push(format!(
-            "Possible ultrasonic content ({}kHz SR, {:.0}% energy above 20kHz) \u{2014} wSNR reflects audible-band quality only.",
-            sample_rate / 1000,
-            pct
+            "{pct:.0}% of energy is above 20 kHz. wSNR covers audible sound only."
         )),
         Ultrasonic::None => {}
     }
@@ -160,7 +159,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
     let peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
     if peak < 1e-10 {
         return WsnrResult::not_measured(
-            "File appears silent".to_string(),
+            "The analysed part is silent".to_string(),
             FadeInfo {
                 fade_in_secs: 0.0,
                 fade_out_secs: 0.0,
@@ -194,21 +193,21 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
     };
 
     if start_transient && start_exclude <= 0.2 {
-        warnings.push("Start transient removed (0.2s)".into());
+        warnings
+            .push("The first 0.2 s is left out: it is much louder than the sound after it.".into());
     }
     if end_transient && end_exclude <= 0.7 {
-        warnings.push("End transient removed (0.7s)".into());
+        warnings
+            .push("The last 0.7 s is left out: it is much louder than the sound before it.".into());
     }
     if fade_in_secs > 0.0 {
         warnings.push(format!(
-            "Fade-in detected and excluded ({:.1}s)",
-            start_exclude
+            "The first {start_exclude:.1} s is left out as a fade-in."
         ));
     }
     if fade_out_secs > 0.0 {
         warnings.push(format!(
-            "Fade-out detected and excluded ({:.1}s)",
-            end_exclude
+            "The last {end_exclude:.1} s is left out as a fade-out."
         ));
     }
 
@@ -220,7 +219,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
 
     if end_sample <= start_sample + (sample_rate as usize / 10) {
         return WsnrResult::not_measured(
-            "Usable region too short after fade/transient removal".to_string(),
+            "Too little sound is left without the fades and loud noises at the ends".to_string(),
             FadeInfo {
                 fade_in_secs,
                 fade_out_secs,
@@ -251,7 +250,10 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
     // Step 10: Dense soundscape detection
     let (dense_soundscape, dense_pct) = detect_dense_soundscape(&itu_filtered, noise_db);
     if dense_soundscape {
-        warnings.push(format!("(Beta) Dense soundscape detected ({:.1}% near noise floor) \u{2014} measurement may be less accurate", dense_pct));
+        warnings.push(format!(
+            "Only {dense_pct:.1}% of the recording is near its background level, so wSNR may be \
+             less accurate."
+        ));
     }
 
     // Step 11: Compute SNR and grade
@@ -259,12 +261,12 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
     let grade = WsnrGrade::from_snr(snr_db);
 
     if snr_db < 20.0 && !dense_soundscape {
-        warnings.push("Low SNR detected \u{2014} reliability may be reduced below 20 dB".into());
+        warnings.push("wSNR is less reliable under 20 dB.".into());
     }
     if has_silent_gaps {
         warnings.push(
-            "Silent gaps detected \u{2014} noise floor estimated from active audio only; \
-             SNR may be overestimated in files with very low ITU-band noise"
+            "The background is measured without the silent gaps in this recording. wSNR may \
+             be too high if the background is very quiet."
                 .into(),
         );
     }
@@ -301,11 +303,11 @@ fn detect_clipping(samples: &[f32]) -> (bool, usize, f32) {
         if a > peak {
             peak = a;
         }
-        if a > 0.999 {
+        if a > FULL_SCALE_SAMPLE {
             clip_count += 1;
         }
     }
-    let is_clipped = peak > 0.9999 && clip_count > 4;
+    let is_clipped = peak > CLIPPED_PEAK && clip_count >= CLIPPED_SAMPLES;
     (is_clipped, clip_count, peak)
 }
 
