@@ -59,16 +59,26 @@ async function selects(page: Page, t0: number, t1: number, f0: number, f1: numbe
 }
 
 const name = (page: Page) => page.locator(".part-name");
+const facts = (page: Page) => page.locator(".part-facts");
+
+/** `CALLS` with silence before the first call at or after `secs`. */
+function silentUntil(secs: number): Buffer {
+  const b = Buffer.from(CALLS);
+  b.fill(0, 68, 68 + 2 * Math.round(secs * RATE));
+  return b;
+}
 
 test("parts: one choice for all tabs, and the whole file without losing the selection", async ({ page }) => {
   await opens(page, "Power spectrum");
-  await expect(name(page)).toHaveText(/^Whole file\s*auto$/);
+  await expect(name(page)).toHaveText("Whole file");
+  await expect(facts(page)).toHaveText(/^Auto\s\u00b7 4\.0s$/);
   await selects(page, 0.5, 0.9, 20, 60);
-  await expect(name(page)).toHaveText(/^Selection\s*auto$/);
-  await expect(page.locator(".part-facts")).toHaveText(/kHz$/);
+  await expect(name(page)).toHaveText("Selection");
+  await expect(facts(page)).toHaveText(/^Auto.*kHz$/);
 
   await picks(page, "Whole file");
   await expect(name(page)).toHaveText("Whole file");
+  await expect(facts(page)).toHaveText("4.0s");
   await expect.poll(async () => (await snap(page)).partEnd).toBeCloseTo(SECS, 3);
   await opensTab(page, "Data analysis");
   await expect(name(page)).toHaveText("Whole file");
@@ -85,7 +95,7 @@ test("parts: one choice for all tabs, and the whole file without losing the sele
 test("parts: a locked part stays when another area is selected", async ({ page }) => {
   await opens(page, "Power spectrum");
   await selects(page, 0.5, 0.9, 20, 60);
-  await expect(name(page)).toHaveText(/^Selection\s*auto$/);
+  await expect(name(page)).toHaveText("Selection");
   const before = await snap(page);
   await page.locator(".part-lock").click();
   await expect(page.locator(".part-lock")).toHaveText("Unlock");
@@ -265,4 +275,78 @@ test("parts: the keyboard reaches every line of the menu", async ({ page }) => {
   await page.waitForTimeout(150);
   for (let i = 0; i < 15; i++) await page.keyboard.press("ArrowDown");
   await expect(page.locator(".part-menu .part-opt", { hasText: "Zoom to this part" })).toBeFocused();
+});
+
+test("parts: without a pulse near the play position, the arrow goes on to the next one", async ({ page }) => {
+  await opens(page, "Power spectrum", silentUntil(2.5));
+  await picks(page, "Pulse");
+  await expect(facts(page)).toHaveText(/^No pulse within 1\ss of the play position\.$/, { timeout: 30_000 });
+  await expect(name(page)).toHaveText("Pulse");
+  await page.locator('.part-step[title="Next pulse"]').click();
+  await expect.poll(async () => (await snap(page)).partStart, { timeout: 15_000 }).toBeGreaterThan(2.45);
+  const first = callTimes(LEFT, SECS).find((t) => t >= 2.5)!;
+  expect(Math.abs((await snap(page)).partStart! - first)).toBeLessThan(0.005);
+});
+
+test("parts: the bar says why it shows another part than the one chosen", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  const chosen = page.locator('.part-menu .part-opt[aria-selected="true"]');
+  await selects(page, 0.5, 0.9, 20, 60);
+  await picks(page, "Selection");
+  await expect(facts(page)).not.toContainText("Nothing selected");
+  await page.locator(".part-button").click();
+  await expect(chosen).toContainText("Selection");
+  await page.keyboard.press("Escape");
+
+  await page.keyboard.press("Escape");
+  await expect(name(page)).toHaveText("Whole file");
+  await expect(page.locator(".part-note")).toHaveText("Nothing selected");
+  await page.locator(".part-button").click();
+  await expect(chosen).toContainText("Auto");
+  await page.keyboard.press("Escape");
+
+  await picks(page, "Play position");
+  await opensTab(page, "Voice (beta)");
+  await expect(name(page)).toHaveText("In view");
+  await expect(page.locator(".part-note")).toHaveText("No play position in this tab");
+});
+
+test("parts: Unlock says what comes back", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await picks(page, "In view");
+  const lock = page.locator(".part-lock");
+  await lock.click();
+  await expect(lock).toHaveAttribute("title", 'Go back to "In view"');
+});
+
+test.describe("parts on a phone", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  test("a pulse is tapped with the sidebar closed", async ({ page }) => {
+    await opens(page, "Power spectrum");
+    await picks(page, "Pulse");
+    await expect.poll(async () => (await snap(page)).partKind, { timeout: 30_000 }).toBe("Pulse");
+    const before = (await snap(page)).partStart!;
+    // The strip of the main view beside the sidebar closes it.
+    await page.locator(".sidebar-backdrop").tap({ position: { x: 20, y: 400 } });
+    await expect(page.locator(".right-sidebar")).toHaveClass(/collapsed/);
+    const s = await snap(page);
+    const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+    const pxPerSec = s.zoom / (512 / s.sampleRate);
+    const target = callTimes(LEFT, SECS).find((t) => (t - s.scrollOffset) * pxPerSec > box.width * 0.7)!;
+    await page.touchscreen.tap(box.x + (target + 0.0025 - s.scrollOffset) * pxPerSec, box.y + box.height * 0.6);
+    await page.locator('button[title="Show info panel"]').first().tap();
+    await expect.poll(async () => Math.abs(((await snap(page)).partStart ?? 99) - target)).toBeLessThan(0.02);
+    expect((await snap(page)).partStart).not.toBe(before);
+  });
+
+  test("Zoom to this part closes the sidebar", async ({ page }) => {
+    await opens(page, "Power spectrum");
+    await picks(page, "Pulse");
+    await expect.poll(async () => (await snap(page)).partKind, { timeout: 30_000 }).toBe("Pulse");
+    const { zoom } = await snap(page);
+    await picks(page, "Zoom to this part");
+    await expect(page.locator(".right-sidebar")).toHaveClass(/collapsed/);
+    expect((await snap(page)).zoom).toBeGreaterThan(zoom);
+  });
 });

@@ -1,7 +1,7 @@
 //! The pieces that a strip under the spectrogram draws, measured before they
 //! come into view.
 
-use super::queue::{Priority, Slices};
+use super::queue::{Priority, Slices, Urgency};
 use super::{piece, plan, store, Ended};
 use crate::region::Sound;
 use crate::state::AppState;
@@ -67,6 +67,7 @@ struct Runner<M: Measure> {
     version: Cell<u32>,
     running: Cell<bool>,
     gone: Cell<bool>,
+    urgency: Urgency,
 }
 
 /// Measures the pieces in view and the ones after it, for as long as the
@@ -88,6 +89,7 @@ pub fn ahead<M: Measure>(
         version: Cell::new(0),
         running: Cell::new(false),
         gone: Cell::new(false),
+        urgency: Urgency::new(Priority::Ahead),
     });
     let for_cleanup = StoredValue::new_local(runner.clone());
     on_cleanup(move || {
@@ -97,11 +99,15 @@ pub fn ahead<M: Measure>(
         let want = wanted();
         // At once, not when the piece being measured is done: while audio
         // plays that can take seconds, and the view moves on.
-        if let Some(w) = &want {
-            runner.show(w);
-        }
+        let missing = want.as_ref().and_then(|w| runner.show(w));
         *runner.newest.borrow_mut() = want;
         runner.version.set(runner.version.get().wrapping_add(1));
+        // One piece is measured after the other, so while one in view is
+        // missing, the piece in work is as urgent.
+        if let Some((_, true)) = missing {
+            runner.urgency.raise(Priority::InView);
+        }
+        runner.urgency.look_again();
         if !runner.running.replace(true) {
             leptos::task::spawn_local(run(runner.clone()));
         }
@@ -192,21 +198,13 @@ async fn run<M: Measure>(r: Rc<Runner<M>>) {
             continue;
         }
         let wanted = || r.wants(&want, span);
-        let slices = Slices::new(&wanted);
-        let priority = if in_view {
+        r.urgency.set(if in_view {
             Priority::InView
         } else {
             Priority::Ahead
-        };
-        let made = piece::<M>(
-            r.state,
-            &want.sound,
-            &want.settings,
-            span,
-            priority,
-            &slices,
-        )
-        .await;
+        });
+        let slices = Slices::new(r.urgency.clone(), &wanted);
+        let made = piece::<M>(r.state, &want.sound, &want.settings, span, &slices).await;
         match made {
             Ok(_) => {}
             Err(Ended::NotWanted) => settled = false,

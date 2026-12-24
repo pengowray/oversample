@@ -83,7 +83,7 @@ function value(page: Page, name: string) {
 
 test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await openVoice(page);
-  await expect(page.locator(".part-name")).toHaveText(/^In view\s*auto$/, { timeout: 30_000 });
+  await expect(page.locator(".part-name")).toHaveText("In view", { timeout: 30_000 });
   const pitch = value(page, "Pitch");
   await expect(pitch).toHaveText(/^\d+ Hz$/, { timeout: 30_000 });
   const hz = Number((await pitch.textContent())!.replace(/\D/g, ""));
@@ -406,4 +406,36 @@ test("voice: the part can be the whole file, and the strip stays with another ta
   await page.locator(".sidebar-tab-option", { hasText: /^Info$/ }).click();
   await expect(page.locator(".pitch-strip-row")).toBeVisible();
   await expect.poll(async () => (await lineColumns(page)).length).toBeGreaterThan(100);
+});
+
+test("voice: the strip gets what comes into view before the rest of the whole file", async ({ page }) => {
+  test.setTimeout(180_000);
+  await openVoice(page, vowelWav(90));
+  const snap = () => page.evaluate(() => (window as any).__oversample_test());
+  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  const middle = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.mouse.move(...middle);
+  for (let i = 0; i < 80 && (await snap()).visibleTime > 6; i++) {
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -200);
+    await page.keyboard.up("Control");
+    await page.waitForTimeout(30);
+  }
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).last().click();
+  const full = box.width * 0.9;
+  const { visibleTime } = await snap();
+  // One screen at a time: the piece that was measured ahead comes into view.
+  for (let screen = 0; screen < 3; screen++) {
+    const from = (await snap()).scrollOffset;
+    for (let i = 0; i < 60 && (await snap()).scrollOffset < from + 2 * visibleTime; i++) {
+      await page.mouse.move(...middle);
+      await page.mouse.wheel(200, 0);
+      await page.waitForTimeout(20);
+    }
+    expect((await snap()).scrollOffset).toBeGreaterThan(from + visibleTime);
+    await expect.poll(async () => (await lineColumns(page)).length, { timeout: 20_000 }).toBeGreaterThan(full);
+  }
+  // The tab was still at work: the strip did not wait for it.
+  expect((await snap()).partWork).toMatch(/^Measuring/);
 });

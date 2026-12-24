@@ -35,6 +35,15 @@ impl Listed {
         self == Self::WholeRecording
     }
 
+    /// The text in place of a list before the recording is analysed.
+    pub(super) fn analyse_text(self) -> &'static str {
+        if self.is_whole() {
+            "Analyse to list the species found in this recording."
+        } else {
+            "Analyse to list the species found in this part."
+        }
+    }
+
     /// The heading over a list.
     pub(super) fn heading(self) -> &'static str {
         if self.is_whole() {

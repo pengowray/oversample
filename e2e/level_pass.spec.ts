@@ -149,7 +149,7 @@ test("Data analysis Level group ends on the whole file", async ({ page }) => {
 
   const level = page.locator(".setting-group").filter({ has: page.locator(".setting-group-title", { hasText: /^Level$/i }) });
   // The bar over the tab says which part of the file is measured.
-  await expect(page.locator(".part-name")).toHaveText(/^Whole file\s*auto$/);
+  await expect(page.locator(".part-name")).toHaveText("Whole file");
   const peak = level.locator("details.da-row").first();
   // 20 log10(0.8) = -1.9 dBFS.
   await expect(peak).toContainText("1.9 dBFS", { timeout: 180_000 });

@@ -264,7 +264,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
             Needs::Nothing,
             "How much of the measured part has a pitch. Silence, noise, whispering and \
              consonants such as s have no pitch.",
-            get(|s| s.voiced_fraction.map(|v| format!("{:.0}%", v * 100.0))),
+            get(|s| s.voiced_fraction.map(share_text)),
         ),
         Row {
             missing: "too little voice",
@@ -380,6 +380,16 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
         spectrum: shown(spectrum),
         syllables: syllable_rows(r),
         noise: r.and_then(|r| Some((r.rhythm.too_noisy_db()?, r.rhythm.pauses_by))),
+    }
+}
+
+/// "42%", and "under 1%" for a share that is not zero but rounds to it.
+fn share_text(share: f32) -> String {
+    let percent = share * 100.0;
+    if percent > 0.0 && percent < 0.5 {
+        "under 1%".to_string()
+    } else {
+        format!("{percent:.0}%")
     }
 }
 
@@ -727,9 +737,12 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             .unwrap_or_else(|| state.voice.settings().get_untracked());
         let mut text = String::from("Voice\n");
         if let Some(r) = &result {
-            let of = region::text::so_far(&r.part, state.region.work().get_untracked());
-            let of = of.unwrap_or_else(|| region::text::facts(&r.part, false));
-            text.push_str(&format!("{}: {of}\n", r.part.kind.label()));
+            let facts = region::text::facts(&r.part, false);
+            text.push_str(&format!("{}: {facts}\n", r.part.kind.label()));
+            let work = state.region.work().get_untracked();
+            if let Some(so_far) = region::text::so_far(&r.part, work) {
+                text.push_str(&format!("{so_far}\n"));
+            }
         }
         text.push_str(&format!(
             "Voice of: {}\nPitch looked for: {}\n",

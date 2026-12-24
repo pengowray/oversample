@@ -293,6 +293,21 @@ pub fn App() -> impl IntoView {
         });
     }
 
+    // Work beside the drawing takes short turns while the view moves or audio
+    // plays, whichever main view is open.
+    Effect::new(move |_| {
+        crate::canvas::tile_work::set_playing(state.playback.is_playing().get());
+    });
+    Effect::new(move |before: Option<()>| {
+        state.view.scroll_offset().track();
+        state.view.zoom_level().track();
+        let has_tiles = state.viewmode.main_view().get_untracked() == MainView::Spectrogram
+            && state.timeline.active().with_untracked(Option::is_none);
+        if before.is_some() && !has_tiles {
+            crate::canvas::tile_work::note_other_view_moved();
+        }
+    });
+
     // Live-mode safety: when a playback-mode or filter parameter changes
     // while listening or recording, clear the live DSP state so PS overlap
     // buffers, HET filter delay lines, and the IIR bandpass warmup tail don't

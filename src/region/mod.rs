@@ -225,7 +225,9 @@ pub enum Why {
     BeingSaved,
     LookingForPulse,
     NoPulse,
-    /// Call detection has not run, or found nothing.
+    /// The in-built call detection has not run on this recording.
+    NotSearched,
+    /// It has found nothing.
     NoCall,
     /// A zero-crossing file, which has the times of dots and no waveform.
     ZeroCrossing,
@@ -234,7 +236,10 @@ pub enum Why {
 impl Why {
     /// There is a recording, but nothing of the kind chosen in it.
     pub fn is_no_item(self) -> bool {
-        matches!(self, Self::LookingForPulse | Self::NoPulse | Self::NoCall)
+        matches!(
+            self,
+            Self::LookingForPulse | Self::NoPulse | Self::NotSearched | Self::NoCall
+        )
     }
 }
 
@@ -466,7 +471,10 @@ fn of_kind(state: AppState, needs: &Needs, sound: &Sound, kind: Kind) -> Result<
             }
         }
         Kind::Call => {
-            let call = step::call_now(state).ok_or(Why::NoCall)?;
+            let call = step::call_now(state).ok_or_else(|| match step::searched(state) {
+                true => Why::NoCall,
+                false => Why::NotSearched,
+            })?;
             Some(Part::of_item(kind, sound.clone(), &call))
         }
         Kind::PlayPosition => {
@@ -528,6 +536,20 @@ fn in_view(state: AppState, sound: &Sound) -> Part {
 fn in_steps(from: f64, to: f64) -> (f64, f64) {
     let step = ((to - from) / 32.0).log2().floor().exp2();
     ((from / step).floor() * step, (to / step).ceil() * step)
+}
+
+/// Where the search for the next or previous pulse begins when none is shown:
+/// an empty part at the play position. Tracked.
+pub fn before_first_pulse(state: AppState, needs: &Needs) -> Option<Part> {
+    let sound = Sound::open(state, needs.view(state))?;
+    let start = sound.sample(play_moment(state));
+    Some(Part {
+        kind: Kind::Pulse,
+        start,
+        end: start,
+        band: None,
+        sound,
+    })
 }
 
 /// The part of the tab with `needs`, while the sidebar is open. Tracked. For

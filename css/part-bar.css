@@ -107,23 +107,11 @@
     text-overflow: ellipsis;
 }
 
-/* "auto" goes to a second line, which is not seen, when there is no room. */
 .part-name {
     flex: 1;
-    display: flex;
-    flex-wrap: wrap;
-    align-content: flex-start;
-    column-gap: 5px;
-    height: 1.4em;
-    line-height: 1.4;
     overflow: hidden;
+    text-overflow: ellipsis;
     text-align: left;
-}
-
-.part-auto {
-    color: #999;
-    font-size: 11px;
-    font-weight: 400;
 }
 
 /* "Lock" and "Unlock" take the same width. */
@@ -195,6 +183,23 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     overflow: hidden;
+}
+
+/* The times on the first line, and on the second how far the measurement is or
+   why the tab shows another part than the one chosen. */
+.part-facts.with-note {
+    display: block;
+}
+
+.part-facts.with-note > span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.part-note {
+    color: #eee;
 }
 
 /* Beside the arrows, in the narrowest sidebar (220 px): the times on one line,

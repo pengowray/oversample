@@ -47,9 +47,10 @@ impl Kind {
     }
 
     /// What the menu says under a kind whose name does not say it.
-    pub fn detail(self) -> Option<&'static str> {
+    pub fn detail(self, touch: bool) -> Option<&'static str> {
         Some(match self {
-            Self::Pulse => "Newest while playing, or the one you click",
+            Self::Pulse if touch => "Newest while playing, or the one you tap in the spectrogram",
+            Self::Pulse => "Newest while playing, or the one you click in the spectrogram",
             Self::Call => "From the Call detection tab",
             _ => return None,
         })
@@ -57,16 +58,16 @@ impl Kind {
 }
 
 impl Why {
-    pub fn text(self, touch: bool) -> &'static str {
+    pub fn text(self) -> &'static str {
         match self {
             Self::NoRecording => "No recording is open.",
             Self::Timeline => "Not available for a timeline. Open one of its recordings.",
             Self::MicOn => "Not available while the mic is on.",
             Self::BeingSaved => crate::off::BEING_SAVED,
             Self::LookingForPulse => "Looking for a pulse\u{2026}",
-            Self::NoPulse if touch => "No pulse found here. Tap a pulse in the spectrogram.",
-            Self::NoPulse => "No pulse found here. Click a pulse in the spectrogram.",
-            Self::NoCall => "No detected calls. Find them in the Call detection tab.",
+            Self::NoPulse => "No pulse within 1\u{a0}s of the play position.",
+            Self::NotSearched => crate::off::CALLS_NOT_SEARCHED,
+            Self::NoCall => crate::off::NO_CALLS,
             Self::ZeroCrossing => "Not available for a zero-crossing file: it has no waveform.",
         }
     }
@@ -114,18 +115,25 @@ pub fn facts(part: &Part, uses_band: bool) -> String {
     all.join("\u{a0}\u{b7} ")
 }
 
-/// What is measured so far of a part that is not done: "First 42.0s of
-/// 2m10s". Or that it can't be measured.
+/// How far the measurement of a part is that is not done: "42.0s measured".
+/// Or that the part can't be measured.
 pub fn so_far(part: &Part, work: Work) -> Option<String> {
     let samples = match work {
         Work::Failed => return Some("Couldn't read the audio".to_string()),
-        Work::Measuring(n) | Work::Paused(n) if n > 0 => n,
-        _ => return None,
+        Work::Measuring(0) => return Some("Measuring\u{2026}".to_string()),
+        Work::Measuring(n) | Work::Paused(n) => n,
+        Work::None | Work::Done => return None,
     };
-    let rate = part.sound.rate();
-    Some(format!(
-        "First {} of {}",
-        format_duration_compact(samples as f64 / rate),
-        format_duration_compact(part.len_secs())
-    ))
+    let secs = samples as f64 / part.sound.rate();
+    Some(format!("{} measured", format_duration_compact(secs)))
+}
+
+/// Why a tab shows its own choice although the user has chosen `kind`.
+/// `takes`: the tab can show that kind.
+pub fn why_auto(kind: Kind, takes: bool) -> String {
+    match kind {
+        _ if !takes => format!("No {} in this tab", kind.label().to_lowercase()),
+        Kind::Annotation => "No annotation selected".to_string(),
+        _ => "Nothing selected".to_string(),
+    }
 }

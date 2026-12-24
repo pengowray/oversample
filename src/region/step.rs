@@ -58,8 +58,7 @@ pub fn at_moment(items: impl Iterator<Item = (f64, f64)>, t: f64, playing: bool)
 /// one that has begun, else the one picked in the list, else the nearest to
 /// the play position. Tracked.
 pub(super) fn call_now(state: AppState) -> Option<Item> {
-    let open = state.current_file_id_tracked()?;
-    if state.detected_on() != Some(open) {
+    if !searched(state) {
         return None;
     }
     let playing = state.playback.is_playing().get();
@@ -80,6 +79,12 @@ pub(super) fn call_now(state: AppState) -> Option<Item> {
         .call_detection
         .detected()
         .with(|calls| calls.get(index).map(call_item))
+}
+
+/// The in-built call detection has run on the open recording. Tracked.
+pub fn searched(state: AppState) -> bool {
+    let open = state.current_file_id_tracked();
+    open.is_some() && state.detected_on() == open
 }
 
 fn call_item(c: &crate::dsp::call_detect::DetectedCall) -> Item {

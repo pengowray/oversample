@@ -10,17 +10,22 @@
 
 use super::step::{at_moment, stepped_to, Dir};
 use super::{
-    locked_here, open_tab, play_moment, Item, Kind, NoMore, Part, Pick, PulseAt, PulseSearch, Sound,
+    locked_here, open_tab, play_moment, tabs, Item, Kind, Needs, NoMore, Part, Pick, PulseAt,
+    PulseSearch, Sound,
 };
 use crate::dsp::pulse_find::{Pulse, PulseBand, Pulses};
 use crate::measure;
 use crate::pip::focus::Bands;
 use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::web_util::sleep_ms;
 use leptos::prelude::*;
 
-/// Searched on each side of the moment, seconds.
+/// Searched on each side of the moment, seconds. The bar's text for
+/// `Why::NoPulse` has this number.
 const AROUND_S: f64 = 1.0;
+/// While there is no pulse and the view scrolls, wait until it stops, ms.
+const SCROLL_SETTLE_MS: i32 = 200;
 
 /// The band searched: the HFR band while HFR is on, else what the frequency
 /// axis shows, and a tenth more at each end, so that a call just past the end
@@ -76,11 +81,19 @@ fn set_search(state: AppState, to: PulseSearch) {
     }
 }
 
-/// The pulse is what the open tab shows, and it is not locked. Tracked.
-fn is_shown(state: AppState) -> bool {
+/// The pulse is what the sidebar's tab shows, also while the sidebar is
+/// closed, and it is not locked. Tracked.
+fn is_chosen(state: AppState) -> bool {
     state.region.pick().get() == Pick::Pulse
         && locked_here(state).is_none()
-        && open_tab(state).is_some_and(|n| n.takes(Kind::Pulse))
+        && tab(state).is_some_and(|n| n.takes(Kind::Pulse))
+}
+
+/// The needs of the sidebar's tab, also while the sidebar is closed: on a
+/// phone it covers the spectrogram, so a pulse is tapped with it closed.
+/// Tracked.
+fn tab(state: AppState) -> Option<&'static Needs> {
+    tabs::needs(state.panels.right_tab().get())
 }
 
 /// The open recording, with the channels the sidebar measures. Tracked.
@@ -88,7 +101,7 @@ fn sound(state: AppState) -> Option<Sound> {
     if state.timeline.active().with(Option::is_some) || crate::off::sound_is_partial(state) {
         return None;
     }
-    Sound::open(state, open_tab(state)?.view(state))
+    Sound::open(state, tab(state)?.view(state))
 }
 
 /// `of` is still the open recording. Not tracked.
@@ -101,7 +114,14 @@ pub(super) fn install(state: AppState) {
     // one, and when the file's rate is corrected.
     let open = Memo::new(move |_| sound(state));
     Effect::new(move |_| {
-        if !is_shown(state) {
+        open.track();
+        set_search(state, PulseSearch::Idle);
+    });
+    let run = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        run.update_value(|r| *r = r.wrapping_add(1));
+        let this = run.get_value();
+        if !is_chosen(state) || open_tab(state).is_none() {
             return;
         }
         // Tracked: about ten times a second while playing.
@@ -114,7 +134,12 @@ pub(super) fn install(state: AppState) {
         if have && !playing {
             return;
         }
-        let t = untrack(|| play_moment(state));
+        // Without a pulse, look again where the view scrolls to.
+        let t = match playing {
+            true => untrack(|| play_moment(state)),
+            false => play_moment(state),
+        };
+        let none_here = state.region.pulse_search().get_untracked() == PulseSearch::NoneFound;
         // A new moment does not end the search for the one before: at the
         // start of playback each search would else be stopped by the next.
         let wanted = move || {
@@ -125,6 +150,12 @@ pub(super) fn install(state: AppState) {
                 .is_some_and(|p| p == Pick::Pulse)
         };
         leptos::task::spawn_local(async move {
+            if none_here && !playing {
+                sleep_ms(SCROLL_SETTLE_MS).await;
+                if run.try_get_value() != Some(this) {
+                    return;
+                }
+            }
             look(state, sound, t, playing, &wanted).await;
         });
     });
@@ -136,7 +167,8 @@ async fn look(state: AppState, sound: Sound, t: f64, playing: bool, wanted: &dyn
         p.as_ref()
             .is_some_and(|p| p.sound.same_recording(&sound.id()))
     });
-    if !have {
+    // The text that there is none stays until there is one.
+    if !have && state.region.pulse_search().get_untracked() != PulseSearch::NoneFound {
         set_search(state, PulseSearch::Looking);
     }
     let range = if playing {
@@ -170,7 +202,7 @@ async fn look(state: AppState, sound: Sound, t: f64, playing: bool, wanted: &dyn
 /// The spectrogram was clicked at `t` seconds. Shows the pulse there when the
 /// tab is about a pulse.
 pub fn clicked(state: AppState, t: f64) {
-    if !untrack(|| is_shown(state)) || state.playback.is_playing().get_untracked() {
+    if !untrack(|| is_chosen(state)) || state.playback.is_playing().get_untracked() {
         return;
     }
     let Some(sound) = untrack(|| sound(state)) else {
@@ -203,6 +235,7 @@ pub(super) fn step(state: AppState, part: Part, dir: Dir) {
         let still = || {
             state.region.stepping().try_get_untracked().flatten() == Some(dir)
                 && is_open_now(state, &sound)
+                && untrack(|| open_tab(state)).is_some()
         };
         let found = find_beside(state, &part, dir, &still).await;
         let is_open = still();

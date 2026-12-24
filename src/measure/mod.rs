@@ -21,14 +21,15 @@ mod store;
 mod strip;
 
 pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
-pub use queue::Priority;
+use queue::Priority;
 pub use store::{forget_file, size};
 pub use strip::{ahead, Strip, StripWanted};
 
+use crate::pip::focus::SoundId;
 use crate::region::Sound;
 use crate::state::AppState;
 use oversample_core::measure::{Edges, Measure, PieceSound, Pieces, Span};
-use queue::Slices;
+use queue::{Begun, Slices, Urgency};
 use std::sync::Arc;
 
 /// Why a piece was not measured.
@@ -39,24 +40,47 @@ enum Ended {
     Unreadable,
 }
 
+/// Which piece of which measure it is.
+struct Which<M: Measure> {
+    sound: SoundId,
+    settings: M::Settings,
+    span: Span,
+    alone: bool,
+}
+
+impl<M: Measure> PartialEq for Which<M> {
+    fn eq(&self, other: &Self) -> bool {
+        self.sound == other.sound
+            && self.settings == other.settings
+            && (self.span, self.alone) == (other.span, other.alone)
+    }
+}
+
 /// One piece, from the store or measured now.
 async fn piece<M: Measure>(
     state: AppState,
     sound: &Sound,
     settings: &M::Settings,
     (span, alone): (Span, bool),
-    priority: Priority,
     slices: &Slices<'_>,
 ) -> Result<Arc<M::Piece>, Ended> {
     let id = sound.id();
     if let Some(p) = store::get::<M>(&id, settings, span, alone) {
         return Ok(p);
     }
-    let _turn = queue::take_turn(priority, slices).await?;
+    let which = Which::<M> {
+        sound: id.clone(),
+        settings: settings.clone(),
+        span,
+        alone,
+    };
+    queue::raise_begun(&which, slices);
+    let _turn = queue::take_turn(slices).await?;
     // Measured by another panel while this one waited.
     if let Some(p) = store::get::<M>(&id, settings, span, alone) {
         return Ok(p);
     }
+    let _begun = Begun::new(which, slices);
     let made = unkept::<M>(state, sound, settings, (span, alone), slices).await?;
     let made = Arc::new(made);
     if sound.is_open(state) {
@@ -146,12 +170,12 @@ pub async fn get_with_progress<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
-    let slices = Slices::new(wanted);
+    let slices = Slices::new(Urgency::new(Priority::Asked), wanted);
     let mut pieces = Vec::new();
     let plan = plan::<M>(sound, settings, span);
     let count = plan.len() as f64;
     for (s, alone) in plan {
-        let made = piece::<M>(state, sound, settings, (s, alone), Priority::Asked, &slices)
+        let made = piece::<M>(state, sound, settings, (s, alone), &slices)
             .await
             .ok()?;
         pieces.push((s, made));

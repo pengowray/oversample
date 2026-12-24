@@ -123,9 +123,11 @@ pub enum Off {
     /// "Group" and "Ungroup", under the annotation list.
     NoAnnotationPicked,
     NoGroupPicked,
-    /// The sidebar's choice of a part: no annotation is selected, call
-    /// detection has found nothing, or the tab has no part now.
+    /// The sidebar's choice of a part: no annotation is selected, the in-built
+    /// call detection has not run or has found nothing, or the tab has no
+    /// part now.
     NoAnnotationSelected,
+    CallsNotSearched,
     NoCalls,
     NoPart,
     /// The pulse box has not found a pulse yet.
@@ -151,6 +153,8 @@ pub enum Off {
 }
 
 pub const BEING_SAVED: &str = "This recording is still being saved.";
+pub const CALLS_NOT_SEARCHED: &str = "First pick the in-built detector in the Call detection tab.";
+pub const NO_CALLS: &str = "The in-built detector found no calls in this recording.";
 
 impl Off {
     /// The reason, as shown to the user. `touch`: for a finger, which taps and
@@ -205,7 +209,7 @@ impl Off {
             Off::NoBandSelection => {
                 "First select an area or annotation that has a frequency range.".into()
             }
-            Off::NoPartBand => "This part has no frequency range. Select an area of the spectrogram, or choose a pulse or a call in the bar above.".into(),
+            Off::NoPartBand => "This part has no frequency range. A selection or a pulse has one.".into(),
             Off::NoPeaks => "No peaks were found in this part.".into(),
             Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::NoMicPicked => format!("{press} the mic button to choose a mic."),
@@ -248,7 +252,8 @@ impl Off {
                 "Oversample doesn't know the recording's folder. {press} \"Save as\u{2026}\"."
             ),
             Off::NoAnnotationSelected => "Select an annotation first.".into(),
-            Off::NoCalls => "No detected calls. Find them in the Call detection tab.".into(),
+            Off::CallsNotSearched => CALLS_NOT_SEARCHED.into(),
+            Off::NoCalls => NO_CALLS.into(),
             Off::NoPart => "No part of a recording is shown now.".into(),
             Off::NoPulseShown => "No pulse is shown now.".into(),
             Off::NoMoreItems => "There are no more in this direction.".into(),
@@ -824,6 +829,7 @@ mod tests {
             | Off::NoFolder
             | Off::NoAnnotationPicked
             | Off::NoAnnotationSelected
+            | Off::CallsNotSearched
             | Off::NoCalls
             | Off::NoPart
             | Off::NoPulseShown
@@ -886,6 +892,7 @@ mod tests {
             Off::NoFolder,
             Off::NoAnnotationPicked,
             Off::NoAnnotationSelected,
+            Off::CallsNotSearched,
             Off::NoCalls,
             Off::NoPart,
             Off::NoPulseShown,

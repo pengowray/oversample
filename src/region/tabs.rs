@@ -56,6 +56,8 @@ pub struct Needs {
     pub moment_every_ms: i32,
     /// It measures the frequencies of a selection only, when it has some.
     pub uses_band: bool,
+    /// It lists results for the part, and measures nothing itself.
+    pub lists: bool,
     /// It has something to show without a part too: with the microphone on,
     /// in a timeline, or with nothing open. The bar is left out then.
     pub works_without: bool,
@@ -93,6 +95,7 @@ static POWER_SPECTRUM: Needs = Needs {
     moment_samples: 16_384,
     moment_every_ms: 100,
     uses_band: true,
+    lists: false,
     works_without: false,
     zero_crossing: false,
 };
@@ -107,6 +110,7 @@ static STEREO_IMAGE: Needs = Needs {
     // The plot moves with the sound.
     moment_every_ms: 33,
     uses_band: true,
+    lists: false,
     works_without: false,
     zero_crossing: false,
 };
@@ -127,6 +131,7 @@ static VOICE: Needs = Needs {
     moment_samples: 0,
     moment_every_ms: 100,
     uses_band: false,
+    lists: false,
     works_without: false,
     zero_crossing: false,
 };
@@ -140,6 +145,7 @@ static DATA_ANALYSIS: Needs = Needs {
     moment_samples: 0,
     moment_every_ms: 100,
     uses_band: false,
+    lists: false,
     works_without: false,
     zero_crossing: true,
 };
@@ -159,6 +165,7 @@ static CALL_DETECTION: Needs = Needs {
     moment_samples: 0,
     moment_every_ms: 100,
     uses_band: false,
+    lists: true,
     works_without: true,
     zero_crossing: true,
 };
@@ -204,7 +211,12 @@ impl Needs {
 
     /// The channel choice to read. Tracked.
     pub fn view(&self, state: AppState) -> ChannelView {
-        let own = || state.region.channels().get();
+        self.view_with(state, state.region.channels().get())
+    }
+
+    /// The one to read when the bar's choice is `own`. Tracked.
+    pub fn view_with(&self, state: AppState, own: Option<ChannelView>) -> ChannelView {
+        let own = || own;
         let same = || state.viewmode.channel_view().get();
         match self.channels {
             Channels::Any => own().unwrap_or_else(same),

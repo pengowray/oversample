@@ -11,7 +11,7 @@ use crate::components::menu_button::{MenuButton, MenuOpen};
 use crate::components::off_button::OffButton;
 use crate::off::{self, Off};
 use crate::region::step::{self, Dir};
-use crate::region::text::{facts, so_far};
+use crate::region::text::{facts, so_far, why_auto};
 use crate::region::{self, Auto, Channels, Found, Kind, Needs, Pick, Why, Work};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState};
@@ -27,6 +27,7 @@ fn kind_off(state: AppState, kind: Kind) -> Option<Off> {
         Kind::Annotation if state.annotations.selected_ids().with(Vec::is_empty) => {
             Some(Off::NoAnnotationSelected)
         }
+        Kind::Call if !step::searched(state) => Some(Off::CallsNotSearched),
         Kind::Call if state.call_detection.detected().with(Vec::is_empty) => Some(Off::NoCalls),
         _ => None,
     }
@@ -44,9 +45,31 @@ fn auto_detail(auto: Auto) -> &'static str {
     }
 }
 
+/// What the menu shows as chosen: the choice that the part shown came from.
+fn shown_pick(state: AppState, found: &Result<Found, Why>) -> Pick {
+    match found {
+        Ok(f) if f.locked => Pick::ALL
+            .into_iter()
+            .find(|p| p.kind() == Some(f.part.kind))
+            .unwrap_or_default(),
+        Ok(f) if f.auto => Pick::Auto,
+        _ => state.region.pick().get(),
+    }
+}
+
+/// On a phone the sidebar covers the main view: close it to show what an
+/// action did there.
+fn show_main_view(state: AppState) {
+    if state.status.is_mobile().get_untracked() {
+        state.panels.right_collapsed().set(true);
+    }
+}
+
 #[component]
 fn PartOption(
     pick: Pick,
+    /// The choice shown: see [`shown_pick`].
+    shown: Memo<Pick>,
     icon: Option<Icon>,
     label: &'static str,
     detail: Option<&'static str>,
@@ -55,7 +78,7 @@ fn PartOption(
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let menu = expect_context::<MenuOpen>();
-    let sel = move || state.region.pick().get() == pick;
+    let sel = move || shown.get() == pick;
     view! {
         <button
             class=move || format!("layer-panel-opt part-opt {class}{}", off::class(off.get()))
@@ -115,6 +138,11 @@ fn select(state: AppState, part: &region::Part) {
         .set(Some(ActiveFocus::TransientSelection));
 }
 
+fn select_and_show(state: AppState, part: &region::Part) {
+    select(state, part);
+    show_main_view(state);
+}
+
 fn annotate(state: AppState, part: &region::Part) {
     select(state, part);
     crate::components::overflow_menu::annotate_selection(&state);
@@ -122,19 +150,25 @@ fn annotate(state: AppState, part: &region::Part) {
 
 fn zoom_to(state: AppState, part: &region::Part) {
     crate::view_zoom::zoom_to_selection(state, part.selection());
+    show_main_view(state);
 }
 
 #[component]
-fn PartMenu(needs: &'static Needs) -> impl IntoView {
+fn PartMenu(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let no_part = Signal::derive(move || match region::find(state, needs) {
-        Ok(f) if f.part.kind != Kind::Microphone => None,
-        Ok(_) => Some(Off::StopListening),
-        Err(_) => Some(Off::NoPart),
+    let no_part = Signal::derive(move || {
+        found.with(|f| match f {
+            Ok(f) if f.part.kind != Kind::Microphone => None,
+            Ok(_) => Some(Off::StopListening),
+            Err(_) => Some(Off::NoPart),
+        })
     });
+    let shown = Memo::new(move |_| found.with(|f| shown_pick(state, f)));
+    let touch = state.status.is_mobile().get_untracked();
     view! {
         <PartOption
             pick=Pick::Auto
+            shown
             icon=None
             label="Auto"
             detail=Some(auto_detail(needs.auto))
@@ -148,16 +182,17 @@ fn PartMenu(needs: &'static Needs) -> impl IntoView {
             .map(|(pick, kind)| view! {
                 <PartOption
                     pick
+                    shown
                     icon=Some(kind.icon())
                     label=kind.label()
-                    detail=kind.detail()
+                    detail=kind.detail(touch)
                     class=kind.class()
                     off=Signal::derive(move || kind_off(state, kind))
                 />
             })
             .collect_view()}
         <hr/>
-        <PartAction label="Select this part" off=no_part act=select/>
+        <PartAction label="Select this part" off=no_part act=select_and_show/>
         <PartAction label="Annotate this part" off=no_part act=annotate/>
         <PartAction label="Zoom to this part" off=no_part act=zoom_to/>
     }
@@ -197,6 +232,15 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
         };
         of_part.or_else(next).map_or(String::new(), name_of)
     };
+    // The channels without a choice in the bar.
+    let own_choice = move || {
+        let view = needs.view_with(state, None);
+        let index = state.library.current_index().get();
+        state.library.files().with(|files| {
+            let file = index.and_then(|i| files.get(i));
+            file.map_or(view, |f| f.audio.source.shown_view(view))
+        })
+    };
     let live = move || found.with(|f| f.as_ref().is_ok_and(|f| f.part.kind == Kind::Microphone));
     let options = Memo::new(move |_| {
         let Some((n, layout)) = layout.get().filter(|_| !live()) else {
@@ -224,7 +268,11 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
     });
     let option = move |view: Option<ChannelView>| {
         let menu = expect_context::<MenuOpen>();
-        let sel = move || state.region.channels().get() == view;
+        // A choice that this tab doesn't have is one of another tab's.
+        let sel = move || {
+            let chosen = state.region.channels().get();
+            chosen.filter(|v| options.with(|o| o.contains(v))) == view
+        };
         view! {
             <button
                 class="layer-panel-opt"
@@ -237,9 +285,12 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
                 }
             >
                 {move || match view {
-                    None => "Same as the Ch menu".to_string(),
+                    None => format!("Auto: {}", name_of(own_choice())),
                     Some(v) => name_of(v),
                 }}
+                {view.is_none().then(|| view! {
+                    <span class="part-opt-detail">"Follows the Ch menu"</span>
+                })}
             </button>
         }
     };
@@ -279,9 +330,12 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
 
 /// The buttons for the previous and the next annotation, pulse or call.
 #[component]
-fn PartSteps(found: Memo<Result<Found, Why>>) -> impl IntoView {
+fn PartSteps(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let part = move || found.with(|f| f.as_ref().ok().map(|f| f.part.clone()));
+    let part = move || {
+        let shown = found.with(|f| f.as_ref().ok().map(|f| f.part.clone()));
+        shown.or_else(|| region::before_first_pulse(state, needs))
+    };
     let button = move |dir: Dir, icon: Icon, word: &'static str| {
         let off = Signal::derive(move || {
             let p = part()?;
@@ -324,29 +378,71 @@ fn PartSteps(found: Memo<Result<Found, Why>>) -> impl IntoView {
     }
 }
 
+/// A measurement for the bar's part has taken a moment, or has stopped. A
+/// quick one changes nothing in the bar. Tracked.
+fn slow_work(state: AppState) -> Signal<bool> {
+    const SLOW_MS: i32 = 300;
+    let measures = Memo::new(move |_| matches!(state.region.work().get(), Work::Measuring(_)));
+    let slow = RwSignal::new(false);
+    let run = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let this = run.with_value(|r| r.wrapping_add(1));
+        run.set_value(this);
+        slow.set(false);
+        if measures.get() {
+            leptos::task::spawn_local(async move {
+                crate::web_util::sleep_ms(SLOW_MS).await;
+                if run.try_get_value() == Some(this) {
+                    slow.set(true);
+                }
+            });
+        }
+    });
+    Signal::derive(move || {
+        slow.get() || matches!(state.region.work().get(), Work::Paused(_) | Work::Failed)
+    })
+}
+
 #[component]
 pub fn PartBar(needs: &'static Needs) -> impl IntoView {
     let state = expect_context::<AppState>();
     let found = Memo::new(move |_| region::find(state, needs));
-    let kind = Memo::new(move |_| found.with(|f| f.as_ref().ok().map(|f| f.part.kind)));
+    // Without a part, the kind that was chosen, so that it can be seen and
+    // changed.
+    let kind = Memo::new(move |_| {
+        let chosen = || state.region.pick().get().kind().filter(|k| needs.takes(*k));
+        found
+            .with(|f| f.as_ref().ok().map(|f| f.part.kind))
+            .or_else(chosen)
+    });
     let locked = Memo::new(move |_| found.with(|f| f.as_ref().is_ok_and(|f| f.locked)));
     let work = move || state.region.work().get();
 
-    let title = move || {
-        // The choice, when there is no part, so that it can be seen and changed.
-        let chosen = || state.region.pick().get().kind().filter(|k| needs.takes(*k));
-        kind.get().or_else(chosen).map_or("Auto", Kind::label)
+    let title = move || kind.get().map_or("Auto", Kind::label);
+    let line = move || match found.get() {
+        Ok(f) if f.auto && f.part.kind != Kind::Microphone => {
+            format!("Auto\u{a0}\u{b7} {}", facts(&f.part, needs.uses_band))
+        }
+        Ok(f) => facts(&f.part, needs.uses_band),
+        Err(why) => why.text().to_string(),
     };
-    let is_auto = move || {
-        found.with(|f| {
-            f.as_ref()
-                .is_ok_and(|f| f.auto && f.part.kind != Kind::Microphone)
+    let is_slow = slow_work(state);
+    // On the second line, in place of the facts that don't fit on the first.
+    let note = move || {
+        let f = found.get().ok()?;
+        let so_far = so_far(&f.part, work()).filter(|_| is_slow.get());
+        so_far.or_else(|| {
+            let kind = state.region.pick().get().kind()?;
+            let auto = f.auto && f.part.kind != Kind::Microphone;
+            auto.then(|| why_auto(kind, needs.takes(kind)))
         })
     };
-    let line = move || match found.get() {
-        Ok(f) => so_far(&f.part, work()).unwrap_or_else(|| facts(&f.part, needs.uses_band)),
-        Err(why) => why.text(state.status.is_mobile().get()).to_string(),
-    };
+    let steps = Memo::new(move |_| {
+        found.with(|f| match f {
+            Ok(f) => f.part.kind.is_item(),
+            Err(why) => matches!(why, Why::NoPulse | Why::LookingForPulse),
+        })
+    });
     let lock_off = Signal::derive(move || {
         found.with(|f| match f {
             Ok(f) if f.part.kind == Kind::Microphone => Some(Off::StopListening),
@@ -381,24 +477,28 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
                 <MenuButton
                     class="part-button"
                     menu_class="part-menu"
-                    title="Part of the recording to measure"
+                    title=if needs.lists {
+                        "Part of the recording to list"
+                    } else {
+                        "Part of the recording to measure"
+                    }
                     label=ToChildren::to_children(move || view! {
                         <span class="part-icon">
                             {move || view! { <Icon kind=kind.get().map_or(Icon::Wave, Kind::icon)/> }}
                         </span>
                         <span class="part-name">
                             {title}
-                            <Show when=is_auto><span class="part-auto">"auto"</span></Show>
                         </span>
                     })
                 >
-                    <PartMenu needs/>
+                    <PartMenu needs found/>
                 </MenuButton>
                 <OffButton
                     class="part-lock"
                     title=Signal::derive(move || {
                         if locked.get() {
-                            "Follow the choice at the left again".to_string()
+                            let back_to = state.region.pick().get().kind().map_or("Auto", Kind::label);
+                            format!("Go back to \"{back_to}\"")
                         } else {
                             "Keep exactly this part while the selection, view or play position changes".to_string()
                         }
@@ -416,14 +516,21 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
                 </OffButton>
             </div>
             <div class="part-line">
-                <span class="part-facts" title=line>{line}</span>
+                <span
+                    class="part-facts"
+                    class:with-note=move || note().is_some()
+                    title=line
+                >
+                    <span class="part-times">{line}</span>
+                    {move || note().map(|n| view! { <span class="part-note">{n}</span> })}
+                </span>
                 {move || paused.get().then(|| view! {
                     <button
                         class="part-go-on"
                         on:click=move |_| state.region.go_on().update(|n| *n = n.wrapping_add(1))
                     >"Measure the rest"</button>
                 })}
-                {move || kind.get().is_some_and(Kind::is_item).then(|| view! { <PartSteps found/> })}
+                {move || steps.get().then(|| view! { <PartSteps needs found/> })}
             </div>
             <PartChannels needs found/>
             <div class="part-progress" class:on=move || share().is_some()>

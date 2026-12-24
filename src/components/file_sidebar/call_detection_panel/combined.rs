@@ -748,6 +748,8 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .is_some_and(|f| combined::analysed(state, f))
     });
 
+    let in_bar = listed();
+    let part_chosen = Memo::new(move |_| !in_bar.get().is_whole());
     let primary = move || {
         let Some(file) = current_file.get() else {
             return view! { <div class="cd-no-file">"No file selected"</div> }.into_any();
@@ -784,12 +786,18 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .into_any(),
             _ => {
                 let first = !analysed.get();
+                let label = match (first, part_chosen.get()) {
+                    (false, _) => "Analyse again",
+                    // It is not for the part in the bar above.
+                    (true, true) => "Analyse whole file",
+                    (true, false) => "Analyse",
+                };
                 view! {
                     <OffButton
                         class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
                         off=Signal::derive(move || off::analyse(state))
                         on_press=Callback::new(move |_| combined::run(state, file))
-                    >{if first { "Analyse" } else { "Analyse again" }}</OffButton>
+                    >{label}</OffButton>
                 }
                 .into_any()
             }
@@ -911,7 +919,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     {move || match (analysed.get(), part.get().is_whole()) {
                         (true, true) => "No birds, bats or other sounds found in this recording.",
                         (true, false) => "No birds, bats or other sounds found in this part.",
-                        (false, _) => "Analyse to list the species found in this recording.",
+                        (false, _) => part.get().analyse_text(),
                     }}
                 </div></div>
             }

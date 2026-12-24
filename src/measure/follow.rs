@@ -1,9 +1,9 @@
 //! A panel's result for the part it shows, kept up to date.
 
-use super::queue::{Priority, Slices};
+use super::queue::{Priority, Slices, Urgency};
 use super::{join, piece, plan, store, unkept, Ended};
 use crate::canvas::tile_work::now_ms;
-use crate::region::{Kind, Part, Work};
+use crate::region::{Kind, Part, Sound, Work};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::sleep_ms;
@@ -127,6 +127,7 @@ struct Runner<M: Measure> {
     running: Cell<bool>,
     /// The panel is closed.
     gone: Cell<bool>,
+    urgency: Urgency,
 }
 
 /// Measures the part and settings that `wanted` gives, again whenever they
@@ -151,6 +152,7 @@ pub fn follow<M: Measure>(
         go_on_before: Cell::new(state.region.go_on().get_untracked()),
         running: Cell::new(false),
         gone: Cell::new(false),
+        urgency: Urgency::new(Priority::Tab),
     });
     let following = Following {
         shown: runner.shown,
@@ -196,20 +198,21 @@ impl<M: Measure> Runner<M> {
         if self.changing_since.get().is_none() {
             self.changing_since.set(Some(now));
         }
+        self.urgency.look_again();
     }
 
-    /// The result is of a recording that was left, or of the microphone. It is
-    /// taken away: its buttons would act on the one that is open now.
+    /// `sound` is of a recording that was left, or of the microphone. A result
+    /// for it is not shown: its buttons would act on what is open now.
+    fn was_left(&self, sound: &Sound) -> bool {
+        match self.newest.borrow().as_ref() {
+            Some(w) => !sound.id().same_recording(&w.part.sound.id()),
+            None => sound.key.file != self.state.current_file_id(),
+        }
+    }
+
     fn shows_another_sound(&self) -> bool {
-        self.shown.with_untracked(|s| {
-            let Some(shown) = s.as_ref().map(|s| &s.part.sound) else {
-                return false;
-            };
-            match self.newest.borrow().as_ref() {
-                Some(w) => !shown.id().same_recording(&w.part.sound.id()),
-                None => shown.key.file != self.state.current_file_id(),
-            }
-        })
+        self.shown
+            .with_untracked(|s| s.as_ref().is_some_and(|s| self.was_left(&s.part.sound)))
     }
 
     fn set_work(&self, to: Work) {
@@ -256,14 +259,22 @@ impl<M: Measure> Runner<M> {
 
     /// `w` is wanted no more, but only because its part still moves, as a view
     /// that follows playback or a selection that is dragged does. Its result
-    /// is needed: with a newer one each time, there would never be any.
+    /// is needed: with a newer one each time, there would never be any. Not
+    /// when the newest part has been measured already.
     fn still_moves(&self, w: &Wanted<M>) -> bool {
-        now_ms() - self.changed_ms.get() < SETTLE_MS
-            && self.newest.borrow().as_ref().is_some_and(|n| {
-                n.part.kind == w.part.kind
-                    && n.part.sound == w.part.sound
-                    && n.settings == w.settings
-            })
+        let newest = self.newest.borrow();
+        let Some(n) = newest.as_ref() else {
+            return false;
+        };
+        // A view that follows playback moves about once in 1/32 of its length.
+        let playing = || self.state.playback.is_playing().get_untracked();
+        let moving = now_ms() - self.changed_ms.get() < SETTLE_MS
+            || (n.part.kind == Kind::InView && playing());
+        moving
+            && n.part.kind == w.part.kind
+            && n.part.sound == w.part.sound
+            && n.settings == w.settings
+            && !is_stored(n)
     }
 
     fn show(&self, want: &Wanted<M>, pieces: &[(Span, Arc<M::Piece>)], complete: bool) {
@@ -279,7 +290,7 @@ impl<M: Measure> Runner<M> {
     }
 
     fn put(&self, want: &Wanted<M>, out: M::Out, complete: bool) {
-        if self.gone.get() {
+        if self.gone.get() || self.was_left(&want.part.sound) {
             return;
         }
         let _ = self.shown.try_set(Some(Arc::new(Shown {
@@ -405,24 +416,16 @@ async fn once<M: Measure>(r: &Runner<M>) -> u32 {
                         .contains(&current.get())
             })
     };
-    let slices = Slices::new(&wanted);
+    let slices = Slices::new(r.urgency.clone(), &wanted);
     let mut shown_ms = now_ms();
     for &(span, alone) in &plan[pieces.len()..] {
         current.set((span, alone));
-        let priority = if pieces.len() + 1 == plan.len() {
+        r.urgency.set(if pieces.len() + 1 == plan.len() {
             Priority::TabLast
         } else {
             Priority::Tab
-        };
-        let made = piece::<M>(
-            r.state,
-            &part.sound,
-            &want.settings,
-            (span, alone),
-            priority,
-            &slices,
-        )
-        .await;
+        });
+        let made = piece::<M>(r.state, &part.sound, &want.settings, (span, alone), &slices).await;
         match made {
             Ok(p) => pieces.push((span, p)),
             Err(Ended::NotWanted) => return version,
@@ -457,6 +460,15 @@ async fn once<M: Measure>(r: &Runner<M>) -> u32 {
     version
 }
 
+/// All its pieces are in the store.
+fn is_stored<M: Measure>(w: &Wanted<M>) -> bool {
+    let part = &w.part;
+    let id = part.sound.id();
+    plan::<M>(&part.sound, &w.settings, (part.start, part.end))
+        .into_iter()
+        .all(|(s, alone)| store::get::<M>(&id, &w.settings, s, alone).is_some())
+}
+
 /// Samples of `part` that `pieces` have, from its start.
 fn measured<M: Measure>(part: &Part, pieces: &[(Span, Arc<M::Piece>)]) -> u64 {
     pieces
@@ -478,7 +490,7 @@ async fn moment<M: Measure>(r: &Runner<M>, want: &Wanted<M>) {
         to: p.end,
     };
     let wanted = || !r.gone.get();
-    let slices = Slices::new(&wanted);
+    let slices = Slices::new(r.urgency.clone(), &wanted);
     let made = unkept::<M>(r.state, &p.sound, &want.settings, (span, true), &slices).await;
     if let Ok(made) = made {
         r.show(want, &[(span, Arc::new(made))], true);

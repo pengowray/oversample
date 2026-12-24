@@ -195,7 +195,7 @@ test("the peak's counts and the clipping row cover the whole file, and are copie
     timeout: 45_000,
   });
   // The bar says which part it is. Only a group of another part repeats it.
-  await expect(page.locator(".part-facts")).toHaveText("35.0s");
+  await expect(page.locator(".part-facts")).toHaveText(/^Auto\s\u00b7 35\.0s$/);
   await expect(group(page, "Level").locator(".da-group-note")).toHaveCount(0);
   await expect(row(page, "Level", "Clipping")).toHaveClass(/da-warning/);
   const peak = row(page, "Level", "Peak");

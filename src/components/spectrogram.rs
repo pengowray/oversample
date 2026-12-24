@@ -1137,7 +1137,6 @@ pub fn Spectrogram() -> impl IntoView {
                             crate::canvas::tile_cache::select_lod(zoom),
                             scroll_col,
                             scroll_col + display_w as f64 / zoom.max(1e-9),
-                            is_playing,
                         );
                         crate::canvas::tile_scheduler::schedule_normal_tiles(
                             state,

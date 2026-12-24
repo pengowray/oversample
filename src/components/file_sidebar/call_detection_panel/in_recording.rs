@@ -414,7 +414,7 @@ pub(super) fn in_recording_section(
             {move || section_head(listed.get().heading(), move || head_fact(), head_title)}
             {move || results_notes().map(|t| view! { <div class="cd-notes"><div class="detection-status-note">{t}</div></div> })}
             {move || (!has_results.get()).then(|| view! {
-                <div class="cd-notes"><div class="detection-status-note">"Analyse to list the species found in this recording."</div></div>
+                <div class="cd-notes"><div class="detection-status-note">{move || listed.get().analyse_text()}</div></div>
             })}
             // Hidden, not removed, before there are results: a row above the
             // spectrogram needs a run, so there is nothing to pin yet.

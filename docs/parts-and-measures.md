@@ -48,9 +48,9 @@ the selection or the view for this.
 Rules:
 
 - One choice for all tabs. A tab that cannot show the chosen kind shows its
-  own choice (`Auto`) and says so in the bar.
-- "Selection" and "Annotation" with nothing selected show the tab's own choice
-  until there is one.
+  own choice (`Auto`), and so does "Selection" or "Annotation" with nothing
+  selected. The bar then begins its facts with "Auto" and gives the reason
+  (`text::why_auto`), and its menu marks Auto.
 - "Lock" keeps the exact samples whatever is selected, shown or played. A
   locked part is of one recording, and has no effect while another is open.
 - The mouse pointer never changes the sidebar's numbers.
@@ -60,7 +60,10 @@ Rules:
   opened the result is removed at once: its buttons would act on the new one.
 - A closed sidebar measures nothing (`region::shown_part`).
 - Pulses are found a piece of the recording at a time around the moment asked
-  for. The arrows search on until there is a pulse or the recording ends.
+  for. The arrows search on until there is a pulse or the recording ends, also
+  from the play position when no pulse is near it. A click or tap on the
+  spectrogram chooses a pulse also while the sidebar is closed: on a phone the
+  sidebar covers the spectrogram.
 - A zero-crossing file has the times of dots and no waveform, so there is
   nothing to measure. The bar says so (`Why::ZeroCrossing`), except in tabs
   that work with such a file (`Needs::zero_crossing`).
@@ -97,6 +100,16 @@ with a higher `Priority` go first:
 3. `InView`: the pitch strip, in view or about to be played
 4. `Tab`: other pieces of the part the open tab shows
 5. `Ahead`: the pitch strip, later than the view
+
+A piece can become more urgent while it waits or is half done
+(`queue::Urgency`): when it comes into view, or when another panel needs the
+same piece, which then waits for it instead of measuring it again. When the
+part or the view changes, a waiting piece that is not needed any more ends at
+once, so that the new part does not wait for the old one's turn.
+
+`tile_work::set_playing` and `note_other_view_moved` tell the queue that the
+main view moves, for all main views. While the page is hidden there are no
+frames, and slices are 30 ms.
 
 `follow` shows a part whose pieces are all there at once. Otherwise it waits
 until the part has not changed for 120 ms (300 ms at most), measures from the
@@ -172,9 +185,12 @@ Data analysis has three measures (`oversample-core/src/dsp/data_tests.rs`):
 It reads one channel, never a mix: a mean of two channels has sample values
 that are in neither.
 
-Call detection's results are of the whole recording. The part only filters
-the lists (`call_detection_panel/listed.rs`), and Keep says that it includes
-results outside the part. The bar is left out where the tab works without a
+The part filters the lists of Call detection
+(`call_detection_panel/listed.rs`), and Keep says that it includes results
+outside the part. While a part is chosen a classifier has the button "Analyse
+this part" beside "Analyse whole file"; windows that have been scored are not
+scored again. "Birds and bats" and the in-built detector always read the whole
+recording. The bar is left out where the tab works without a
 part: with the mic on, and in a timeline (`Needs::works_without`).
 
 ## Not part of this

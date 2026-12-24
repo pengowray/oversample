@@ -146,6 +146,17 @@ pub(crate) fn now_ms() -> f64 {
         .unwrap_or_else(js_sys::Date::now)
 }
 
+/// Records whether audio plays. The view moves then, whichever view it is.
+pub(crate) fn set_playing(playing: bool) {
+    PLAYING.with(|p| p.set(playing));
+}
+
+/// Records that a view without spectrogram tiles, such as the Wave view, has
+/// scrolled or zoomed. The others are recorded by [`note_view`].
+pub(crate) fn note_other_view_moved() {
+    LAST_MOVE_MS.with(|t| t.set(now_ms()));
+}
+
 /// Records the view the spectrogram has just drawn: file, ideal level, and
 /// the visible range in baseline columns. Called on every draw. A scroll or
 /// zoom that keeps part of the previous range on screen marks the view as
@@ -153,8 +164,7 @@ pub(crate) fn now_ms() -> f64 {
 /// or a change of file, does not: nothing on screen moves smoothly then, so
 /// the tiles for the new range get the larger idle slices. A scroll at the
 /// same zoom also sets the direction that [`scroll_direction`] returns.
-pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64, playing: bool) {
-    PLAYING.with(|p| p.set(playing));
+pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64) {
     let prev = FOCUS.with(|f| f.get());
     let mut dir = prev.map(|p| p.dir).unwrap_or(0.0);
     let moved = match prev {
@@ -437,6 +447,9 @@ const OTHER_MOVING_MS: f64 = 5.0;
 /// The same while tiles are being computed too, or when drawing the frame
 /// has taken most of its time.
 const OTHER_LEAST_MS: f64 = 1.5;
+/// While the page is hidden. A slice then begins only every
+/// [`FRAME_WAIT_MAX_MS`].
+const OTHER_HIDDEN_MS: f64 = 30.0;
 /// While the view lacks even baseline tiles, other work gets one slice in
 /// this many frames.
 const OTHER_BEHIND_FRAMES: u32 = 10;
@@ -461,6 +474,10 @@ pub(crate) async fn next_other_slice() -> f64 {
 /// How long a slice of other work may last that begins `since_frame` ms after
 /// the frame began, while the view moves.
 fn other_slice_ms(since_frame: f64, beside_tiles: bool) -> f64 {
+    if since_frame >= 0.9 * f64::from(FRAME_WAIT_MAX_MS) {
+        // No frame was drawn (a hidden page): no frame to keep to.
+        return OTHER_HIDDEN_MS;
+    }
     if beside_tiles {
         return OTHER_LEAST_MS;
     }
@@ -644,7 +661,9 @@ mod tests {
     fn other_work_leaves_time_for_the_frame() {
         assert_eq!(other_slice_ms(3.0, false), OTHER_MOVING_MS);
         assert_eq!(other_slice_ms(10.0, false), FRAME_WORK_END_MS - 10.0);
-        assert_eq!(other_slice_ms(30.0, false), OTHER_LEAST_MS);
+        assert_eq!(other_slice_ms(50.0, false), OTHER_LEAST_MS);
+        assert_eq!(other_slice_ms(100.0, false), OTHER_HIDDEN_MS);
+        assert_eq!(other_slice_ms(100.0, true), OTHER_HIDDEN_MS);
         assert_eq!(other_slice_ms(3.0, true), OTHER_LEAST_MS);
     }
 
