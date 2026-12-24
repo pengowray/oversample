@@ -229,98 +229,85 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
 
     let read = crate::channel_choice::measured(state, file);
     // Wind and handling noise.
-    if let Some(rate) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    }) {
-        let events = classifier::noise_scan::events(read, rate).unwrap_or_default();
-        for kind in [NoiseKind::Wind, NoiseKind::Handling] {
-            let of_kind: Vec<_> = (events.iter())
-                .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
-                .collect();
-            let Some(first) = of_kind.first() else {
-                continue;
-            };
-            let n = of_kind.len();
-            let found = match kind {
-                NoiseKind::Wind => count(n, "stretch", "stretches"),
-                NoiseKind::Handling => count(n, "detection", "detections"),
-            };
-            out.push(Row {
-                group: Group::Noise,
-                title: match kind {
-                    NoiseKind::Wind => "Go to the first stretch".to_string(),
-                    NoiseKind::Handling => "Go to the first detection".to_string(),
-                },
-                name: classifier::noise_scan::kind_name(kind).to_string(),
-                species: false,
-                found,
-                low: 0,
-                n,
-                best: None,
-                below: None,
-                swatch: Swatch::Noise,
-                show: Some(Show::Time(first.start_s, first.end_s)),
-            });
-        }
+    let (noise, digital) = classifier::noise_scan::events(state, read).unwrap_or_default();
+    for kind in [NoiseKind::Wind, NoiseKind::Handling] {
+        let of_kind: Vec<_> = (noise.iter())
+            .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
+            .collect();
+        let Some(first) = of_kind.first() else {
+            continue;
+        };
+        let n = of_kind.len();
+        let found = match kind {
+            NoiseKind::Wind => count(n, "stretch", "stretches"),
+            NoiseKind::Handling => count(n, "detection", "detections"),
+        };
+        out.push(Row {
+            group: Group::Noise,
+            title: match kind {
+                NoiseKind::Wind => "Go to the first stretch".to_string(),
+                NoiseKind::Handling => "Go to the first detection".to_string(),
+            },
+            name: classifier::noise_scan::kind_name(kind).to_string(),
+            species: false,
+            found,
+            low: 0,
+            n,
+            best: None,
+            below: None,
+            swatch: Swatch::Noise,
+            show: Some(Show::Time(first.start_s, first.end_s)),
+        });
     }
 
     // Square waves and modulated carriers from electronics.
-    if let Some(rate) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    }) {
-        let events = classifier::noise_scan::digital(read, rate).unwrap_or_default();
-        for kind in [DigitalKind::SquareWave, DigitalKind::Modulated] {
-            let of_kind: Vec<_> = (events.iter())
-                .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
-                .collect();
-            let Some(first) = of_kind.first() else {
-                continue;
-            };
-            let n = of_kind.len();
-            out.push(Row {
-                group: Group::Noise,
-                title: "Go to the first detection".to_string(),
-                name: classifier::noise_scan::digital_kind_name(kind).to_string(),
-                species: false,
-                found: count(n, "detection", "detections"),
-                low: 0,
-                n,
-                best: None,
-                below: None,
-                swatch: Swatch::Noise,
-                show: Some(Show::Time(first.start_s, first.end_s)),
-            });
-        }
+    for kind in [DigitalKind::SquareWave, DigitalKind::Modulated] {
+        let of_kind: Vec<_> = (digital.iter())
+            .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
+            .collect();
+        let Some(first) = of_kind.first() else {
+            continue;
+        };
+        let n = of_kind.len();
+        out.push(Row {
+            group: Group::Noise,
+            title: "Go to the first detection".to_string(),
+            name: classifier::noise_scan::digital_kind_name(kind).to_string(),
+            species: false,
+            found: count(n, "detection", "detections"),
+            low: 0,
+            n,
+            best: None,
+            below: None,
+            swatch: Swatch::Noise,
+            show: Some(Show::Time(first.start_s, first.end_s)),
+        });
     }
 
     // Stretches on a dual-ADC recorder's low-gain ADC: one row per channel.
-    if let Some(rate) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    }) {
-        let (channels, stretches) =
-            classifier::noise_scan::low_gain(state, read, rate).unwrap_or_default();
-        for channel in 0..channels {
-            let of_channel: Vec<_> = (stretches.iter())
-                .filter(|s| s.channel == channel && listed.takes(s.start_s, s.end_s))
-                .collect();
-            let Some(first) = of_channel.first() else {
-                continue;
-            };
-            let n = of_channel.len();
-            out.push(Row {
-                group: Group::Noise,
-                title: "Go to the first stretch".to_string(),
-                name: classifier::noise_scan::low_gain_name(channel, channels),
-                species: false,
-                found: count(n, "stretch", "stretches"),
-                low: 0,
-                n,
-                best: None,
-                below: None,
-                swatch: Swatch::Noise,
-                show: Some(Show::Time(first.start_s, first.end_s)),
-            });
-        }
+    let (channels, stretches) =
+        classifier::noise_scan::low_gain(state, read).unwrap_or_default();
+    for channel in 0..channels {
+        let of_channel: Vec<_> = (stretches.iter())
+            .filter(|s| s.channel == channel && listed.takes(s.start_s, s.end_s))
+            .collect();
+        let Some(first) = of_channel.first() else {
+            continue;
+        };
+        let n = of_channel.len();
+        out.push(Row {
+            group: Group::Noise,
+            title: "Go to the first stretch".to_string(),
+            name: classifier::noise_scan::low_gain_name(channel, channels),
+            species: false,
+            found: count(n, "stretch", "stretches"),
+            low: 0,
+            n,
+            best: None,
+            below: None,
+            swatch: Swatch::Noise,
+            show: Some(Show::Time(first.start_s, first.end_s)),
+        });
     }
 
     // BattyBirdNET's bats, and BirdNET+ V3.0's other animals and sounds

@@ -322,6 +322,9 @@ pub struct Block<'a> {
     /// buffer can be shorter than `len`, when a file ends before its header
     /// says.
     pub views: Option<&'a [Vec<f32>]>,
+    /// The last block of one of [`Reading::spans`]: the next block does not
+    /// follow on from this one.
+    pub ends: bool,
 }
 
 impl<'a> Block<'a> {
@@ -412,6 +415,7 @@ pub mod testing {
                         at,
                         len: (to - at) as usize,
                         views: (!lost).then_some(&read),
+                        ends: to == end,
                     };
                     finish(scan.block(&block, &NoPause)).expect("a scan without a stop");
                     at = to;
@@ -541,6 +545,7 @@ mod tests {
             at: 10,
             len: 2,
             views: Some(&views),
+            ends: false,
         };
         assert_eq!(block.view(0), (&[1.0, 2.0][..], 0));
         assert_eq!(block.view(1), (&[4.0][..], 1));

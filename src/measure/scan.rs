@@ -149,6 +149,7 @@ async fn run<S: Scan>(
                     at,
                     len,
                     views: read.views.as_deref(),
+                    ends: at + len as u64 == end,
                 };
                 scan.block(&block, &slices).await?;
                 at += len as u64;

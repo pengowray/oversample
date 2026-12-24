@@ -631,7 +631,6 @@ pub fn forget_file(state: AppState, file_id: u64) {
     kept_order::forget_file(file_id);
     percentiles::forget_file(file_id);
     sound_boxes::forget_file(file_id);
-    noise_scan::forget_file(file_id);
 }
 
 /// Stop the worker and free its memory. Results are kept.

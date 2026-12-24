@@ -50,6 +50,13 @@ impl Asked {
         !self.whole && self.parts.is_empty()
     }
 
+    /// The parts of a recording of `total` samples that were asked for, also
+    /// those from before all of it was.
+    pub fn pieces(&self, total: u64) -> impl Iterator<Item = PartOf> + '_ {
+        let pieces = self.parts.pieces().iter();
+        pieces.map(move |&p| part_of(p, total))
+    }
+
     /// What to read of a recording of `total` samples. `analysed`: the models
     /// have results for all of it, also without Analyse under Birds and bats.
     pub fn scans(&self, total: u64, analysed: bool) -> Scans {
@@ -57,9 +64,8 @@ impl Asked {
         if self.whole || (analysed && sets != [None]) {
             return Scans::of_all();
         }
-        let pieces = self.parts.pieces().iter();
         Scans {
-            parts: pieces.map(|&p| part_of(p, total)).collect(),
+            parts: self.pieces(total).collect(),
             sets,
         }
     }

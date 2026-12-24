@@ -115,8 +115,8 @@ fn results(state: AppState) -> Option<Value> {
     })?;
     let channels = crate::channel_choice::measured(state, file);
     let low_gain = crate::low_gain_scan::result(state, file);
-    let noise = crate::classifier::noise_scan::events(channels, rate);
-    let digital = crate::classifier::noise_scan::digital(channels, rate);
+    let found = crate::classifier::noise_scan::events(state, channels);
+    let (noise, digital) = found.unzip();
     let detected = (state.detected_on() == Some(file)).then(|| {
         let d = state.call_detection;
         json!({

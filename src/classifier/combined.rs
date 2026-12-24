@@ -159,6 +159,20 @@ pub fn scans(state: AppState, file_id: u64) -> Scans {
     with_asked(state, channels, |a| a.scans(length.total, analysed))
 }
 
+/// The parts of `channels` that [`scans`] gives or gave: also the parts that
+/// Analyse was pressed for before it was pressed for the whole recording, for
+/// what to show until all of it has been read. Reactive.
+pub fn parts_asked(state: AppState, channels: MeasuredChannels) -> Vec<PartOf> {
+    let Some(length) = Length::of(state, channels.file) else {
+        return Vec::new();
+    };
+    let mut parts = scans(state, channels.file).parts().to_vec();
+    parts.extend(with_asked(state, channels, |a| {
+        a.pieces(length.total).collect::<Vec<_>>()
+    }));
+    parts
+}
+
 /// True when Analyse was pressed this session for the channels now chosen of
 /// file `file_id`, or for a part of them. Reactive.
 pub fn asked(state: AppState, file_id: u64) -> bool {
@@ -318,13 +332,7 @@ pub fn calls_in_modulated(state: AppState, file: u64) -> Vec<bool> {
     if state.detected_on() != Some(file) || !detector_runs(state, file) {
         return Vec::new();
     }
-    let rate = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    });
-    let channels = measured(state, file);
-    let bands = rate.map_or_else(Vec::new, |r| {
-        super::noise_scan::modulated_bands(channels, r)
-    });
+    let bands = super::noise_scan::modulated_bands(state, measured(state, file));
     state
         .call_detection
         .detected()
@@ -347,9 +355,9 @@ pub fn in_modulated(
                 return false;
             }
             let peak = c.event.peak_freq_hz as f64;
-            bands
-                .iter()
-                .any(|&(t0, t1, lo, hi)| c.end_s >= t0 && c.start_s <= t1 && peak >= lo && peak <= hi)
+            bands.iter().any(|&(t0, t1, lo, hi)| {
+                c.end_s >= t0 && c.start_s <= t1 && peak >= lo && peak <= hi
+            })
         })
         .collect()
 }
@@ -444,14 +452,7 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
     let bird_boxes = super::boxes::drawn(state);
     let runs = state.detected_on() == Some(file) && detector_runs(state, file);
     let modulated = if runs {
-        let rate = state.library.files().with(|fs| {
-            fs.iter()
-                .find(|f| f.id == file)
-                .map(|f| f.audio.sample_rate)
-        });
-        rate.map_or_else(Vec::new, |r| {
-            super::noise_scan::modulated_bands(measured(state, file), r)
-        })
+        super::noise_scan::modulated_bands(state, measured(state, file))
     } else {
         Vec::new()
     };
@@ -493,8 +494,7 @@ pub fn found_boxes_in(state: AppState, file: u64, set: PartOf) -> Vec<FoundBox> 
     let part = part_of::secs(span, length.rate);
     let channels = measured(state, file);
     let runs = state.detected_on() == Some(file) && detector_runs(state, file);
-    let noise = super::noise_scan::events(channels, length.rate).unwrap_or_default();
-    let digital = super::noise_scan::digital(channels, length.rate).unwrap_or_default();
+    let (noise, digital) = super::noise_scan::events(state, channels).unwrap_or_default();
     let modulated = super::noise_scan::modulated_of(&digital);
     let detector = runs.then(|| {
         let calls: Vec<_> = state.call_detection.detected().with(|calls| {
@@ -742,8 +742,10 @@ mod tests {
             noise: &noise,
             sounds: &sounds,
         });
-        let got: Vec<(f64, &str, BoxClass)> =
-            found.iter().map(|b| (b.t0, b.label.as_str(), b.class)).collect();
+        let got: Vec<(f64, &str, BoxClass)> = found
+            .iter()
+            .map(|b| (b.t0, b.label.as_str(), b.class))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -752,7 +754,11 @@ mod tests {
                 (2.0, "House Cricket 0.40", BoxClass::Animal),
                 (3.0, "Low rumble", BoxClass::Noise),
                 (5.0, IN_MODULATED, BoxClass::Noise),
-                (8.0, crate::call_annotations::kind_label(CallKind::Tone), BoxClass::Noise),
+                (
+                    8.0,
+                    crate::call_annotations::kind_label(CallKind::Tone),
+                    BoxClass::Noise
+                ),
             ]
         );
 

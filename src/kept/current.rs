@@ -420,16 +420,14 @@ fn combined_settings(state: AppState, file: u64, set: PartOf) -> CombinedSetting
         out.detector = out.calls.as_ref().map(|_| DETECTOR_ID.to_string());
     }
     let channels = crate::channel_choice::measured(state, file);
-    let rate = file_facts(state, file).map_or(0, |(r, _, _)| r);
     let finished = match by_parts {
-        true => (parts.iter()).all(|p| classifier::noise_scan::scanned(channels, rate, *p)),
-        false => classifier::noise_scan::events(channels, rate).is_some(),
+        true => (parts.iter()).all(|p| classifier::noise_scan::scanned(state, channels, *p)),
+        false => classifier::noise_scan::events(state, channels).is_some(),
     };
     unfinished |= by_parts && !finished;
     out.noise_scan = Some(NoiseScanKept {
         finished,
-        low_gain: set.is_none()
-            && classifier::noise_scan::low_gain(state, channels, rate).is_some(),
+        low_gain: set.is_none() && classifier::noise_scan::low_gain(state, channels).is_some(),
     });
     if by_parts {
         // Not `complete`, which is of a whole Analyse, and can be of a shorter

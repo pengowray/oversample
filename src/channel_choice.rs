@@ -15,6 +15,7 @@
 
 use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
 use crate::canvas::display_dc::{self, DcTarget};
+use crate::region::Sound;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
@@ -41,6 +42,12 @@ impl MeasuredChannels {
             file,
             view: ChannelView::MonoMix,
         }
+    }
+
+    /// The sound that they are read of, at its present rate. Reactive.
+    pub fn sound(self, state: AppState) -> Option<Sound> {
+        state.library.files().track();
+        Sound::of_file(state, self.file, |_| Some(self.view))
     }
 }
 

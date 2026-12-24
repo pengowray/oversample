@@ -189,6 +189,22 @@ pub(in crate::measure) fn look_untracked<S: Scan>(
     })
 }
 
+/// Every finished result of `sound`, with its settings. Tracked.
+pub fn finished<S: Scan>(sound: &SoundId) -> Vec<(S::Settings, Rc<S::Out>)> {
+    let (all, changed) = STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        let shelf = store.any_shelf(ScanShelf::<S>::new);
+        let of_sound = shelf
+            .kept
+            .iter()
+            .filter(|k| k.sound == *sound && k.finished);
+        let all = of_sound.filter_map(|k| Some((k.settings.clone(), k.out.clone()?)));
+        (all.collect(), shelf.changed.clone())
+    });
+    changed.track();
+    all
+}
+
 /// A result has changed without a scan: readers look again.
 pub fn result_changed<S: Scan>() {
     change::<S, _>(|store, shelf| ((), Some(shelf(store).changed.clone())));

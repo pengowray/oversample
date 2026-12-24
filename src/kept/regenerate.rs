@@ -705,13 +705,15 @@ async fn regenerate_combined(
         }
         None => None,
     };
-    let (noise, digital) = if plan.noise.finished {
+    let found = if plan.noise.finished {
         start(NOISE);
-        noise_scan::scan_view(&*source, view, rate, part, progress, alive).await?
+        let found = noise_scan::read(state, channels, part, &alive, progress);
+        found.await.filter(|_| alive())?
     } else {
         Default::default()
     };
-    let mut noise_boxes = noise_scan::noise_boxes_of(&noise, &digital);
+    let (noise, digital) = (&found.0, &found.1);
+    let mut noise_boxes = noise_scan::noise_boxes_of(noise, digital);
     if plan.noise.low_gain {
         start(LOW_GAIN);
         let each = low_gain_result(state, file, generation, alive).await;
@@ -721,7 +723,7 @@ async fn regenerate_combined(
         };
         noise_boxes.extend(noise_scan::low_gain_boxes_of(&each, rate));
     }
-    let modulated = noise_scan::modulated_of(&digital);
+    let modulated = noise_scan::modulated_of(digital);
 
     // The windows that name a box reach out of the part with it: they are of
     // no other use.
