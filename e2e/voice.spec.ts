@@ -244,7 +244,7 @@ test("voice: a preset that suits the part better is suggested, within people onl
   };
   await expect(preset).toHaveText("Adult speech");
   const before = await top();
-  await expect(line).toHaveText("TryDeep adult voice", { timeout: 60_000 });
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
   expect(await top()).toBe(before);
   // The menu marks the same one, and none of the animals.
   await preset.click();
@@ -255,28 +255,28 @@ test("voice: a preset that suits the part better is suggested, within people onl
 
   // Nothing changes before the press.
   await expect(preset).toHaveText("Adult speech");
-  await line.locator("button").click();
+  await line.click();
   await expect(preset).toHaveText("Deep adult voice");
   await expect(page.locator("#voice-formants")).toHaveValue("5");
-  await expect(line).toHaveText("");
+  await expect(line).toHaveCount(0);
   expect(await top()).toBe(before);
 
   await choose("Child");
-  await expect(line).toHaveText("TryDeep adult voice", { timeout: 60_000 });
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
 
   // Animals get no suggestion, and neither does Custom.
   await choose("Large mammal");
   await expect(value(page, "Pitch")).toHaveText(/^1[01]\d\sHz$/, { timeout: 30_000 });
-  await expect(line).toHaveText("");
+  await expect(line).toHaveCount(0);
   await preset.click();
   await expect(page.locator(".voice-of-menu .voice-of-tag")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await choose("Adult speech");
-  await expect(line).toHaveText("TryDeep adult voice", { timeout: 60_000 });
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
   await page.locator("#voice-pitch-max").fill("500");
   await page.keyboard.press("Enter");
   await expect(preset).toHaveText("Custom");
-  await expect(line).toHaveText("");
+  await expect(line).toHaveCount(0);
 });
 
 test("voice: the settings are remembered", async ({ page }) => {

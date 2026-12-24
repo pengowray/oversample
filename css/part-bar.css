@@ -249,6 +249,8 @@
     display: block;
     color: #888;
     font-size: 11px;
+    font-weight: 400;
+    white-space: normal;
 }
 
 /* Along the time axis, under the spectrogram's lowest frequency. */

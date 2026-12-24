@@ -302,7 +302,15 @@ test("a part of the recording is analysed on the whole one's grid", async ({ pag
 test("Analyse this part scores the part chosen in the bar", async ({ page }) => {
   test.setTimeout(90_000);
   const asked = await open(page, V3, { step: "1" });
-  // With some results, Analyse does not start by itself. Windows from 10 and 11 s.
+  // A reading at the play position can be one of the windows: it is kept, and
+  // not scored again.
+  const expectRead = async (n: number) => {
+    const read = () => count(asked, "window") + count(asked, "live");
+    await expect.poll(read).toBeGreaterThanOrEqual(n);
+    await page.waitForTimeout(300);
+    expect(read()).toBe(n);
+  };
+  // With some results, Analyse does not start by itself. Windows from 10 and 12 s.
   await analyseRange(page, "birdnet-v3@1", 12.5, 13);
   await openTab(page, "Call detection");
   const part = page.getByRole("button", { name: "Analyse this part" });
@@ -321,12 +329,12 @@ test("Analyse this part scores the part chosen in the bar", async ({ page }) => 
   await part.click();
   // Windows of 3 s, one each second.
   const inPart = Array.from({ length: 12 }, (_, i) => i).filter((t) => t < 10 && t < partEnd && t + 3 > partStart).length;
-  await expectScored(page, asked, 2 + inPart);
+  await expectRead(2 + inPart);
   await runDone(page);
   expect(await run(page)).toMatchObject({ windows: 2 + inPart, wholeFile: false });
 
   await whole.click();
-  await expectScored(page, asked, 12);
+  await expectRead(12);
   await expect.poll(async () => (await run(page))!.wholeFile).toBe(true);
   await expect(part).toHaveCount(0);
   await expect(whole).toHaveText("Analyse again");

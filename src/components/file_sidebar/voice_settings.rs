@@ -92,9 +92,8 @@ fn step_focus(menu: &Element, by: i32) {
 
 /// "Voice of": a button with the preset's name, and the list of presets with
 /// their pitch ranges. The list is wider than the sidebar, so it is a popup
-/// over the page. Under the button, the preset that suits the part better
-/// (`crate::voice::fit`); the line is there without one too, so that the
-/// fields under it do not move.
+/// over the page. Beside the label, the preset that suits the part better
+/// (`crate::voice::fit`): there, nothing moves when it comes or goes.
 #[component]
 fn PresetMenu(suggested: Memo<Option<VoicePreset>>) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -211,7 +210,21 @@ fn PresetMenu(suggested: Memo<Option<VoicePreset>>) -> impl IntoView {
         }
     };
     view! {
-        <span id="voice-of-label" class="setting-label">"Voice of"</span>
+        <div class="voice-of-label-row">
+            <span id="voice-of-label" class="setting-label">"Voice of"</span>
+            {move || suggested.get().map(|preset| view! {
+                <button
+                    class="voice-suggested"
+                    title=suggestion_title(preset)
+                    on:click=move |_| {
+                        choose_settings(state, preset.settings());
+                        focus_button();
+                    }
+                >
+                    {format!("Try {}", preset.name())}
+                </button>
+            })}
+        </div>
         <div node_ref=anchor>
             <button
                 id="voice-of"
@@ -225,21 +238,6 @@ fn PresetMenu(suggested: Memo<Option<VoicePreset>>) -> impl IntoView {
                 <span class="voice-of-name">{move || settings().name()}</span>
                 <span class="voice-of-caret" aria-hidden="true"></span>
             </button>
-        </div>
-        <div class="voice-suggested">
-            {move || suggested.get().map(|preset| view! {
-                <span>"Try"</span>
-                <button
-                    class="voice-suggested-btn"
-                    title=suggestion_title(preset)
-                    on:click=move |_| {
-                        choose_settings(state, preset.settings());
-                        focus_button();
-                    }
-                >
-                    {preset.name()}
-                </button>
-            })}
         </div>
         <PopupPanel
             is_open=Signal::derive(move || open.get())

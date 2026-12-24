@@ -1013,18 +1013,16 @@ details.da-row > summary:focus-visible {
     font-weight: 400;
     font-variant-numeric: tabular-nums;
 }
-/* The preset that suits the part better. Keeps its line when empty, so the
-   fields under it do not move when it comes or goes. */
-.voice-suggested {
-    box-sizing: border-box;
+/* The line is as high as the button, so nothing moves when the preset that
+   suits the part better comes or goes. */
+.voice-of-label-row {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
     height: 24px;
-    font-size: 12px;
-    color: #aaa;
 }
-.voice-suggested-btn {
+.voice-suggested {
     height: 24px;
     min-width: 0;
     padding: 0 8px;
@@ -1037,7 +1035,7 @@ details.da-row > summary:focus-visible {
     white-space: nowrap;
     cursor: pointer;
 }
-.voice-suggested-btn:hover {
+.voice-suggested:hover {
     background: #3a3a3a;
     color: #fff;
 }
@@ -1095,8 +1093,8 @@ details.da-row > summary:focus-visible {
         min-height: 40px;
         font-size: 14px;
     }
-    .voice-suggested,
-    .voice-suggested-btn {
+    .voice-of-label-row,
+    .voice-suggested {
         height: 40px;
         font-size: 14px;
     }
