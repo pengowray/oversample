@@ -339,6 +339,50 @@ test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page })
   expect(await page.evaluate(() => localStorage.getItem("oversample_bird_boxes"))).toBe("false");
 });
 
+test("a bird box without a name is left out where BirdNET+ V3.0 names a frog", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
+  // As V3_SEED, with a frog in the window of the second box.
+  const seed = {
+    method: "birdnet-v3",
+    labels: ["Turdus merula_Common Blackbird", "Erithacus rubecula_European Robin", "Hyla arborea_European Tree Frog"],
+    birds: [true, true, false],
+    windows: [
+      [0, 3, [[0, 0.8]]],
+      [1.5, 4.5, [[1, 0.6], [0, 0.2]]],
+      [3, 6, [[2, 0.5], [0, 0.1]]],
+      [4.5, 7.5, [[2, 0.4]]],
+      [6, 9, [[0, 0.4]]],
+    ],
+  };
+  const errs = await page.evaluate(
+    ([a, b]) => {
+      const h = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
+      return [h.seed(a), h.seedBoxes(b)];
+    },
+    [JSON.stringify(seed), BOX_SEED],
+  );
+  expect(errs).toEqual(["", ""]);
+  const drawn = () =>
+    page.evaluate(() =>
+      JSON.parse((window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.boxes()).map(
+        (b: { name: string | null }) => b.name,
+      ),
+    );
+  const list = page.locator(".cd-recording .cd-list");
+  await expect(list.locator("tr", { hasText: "European Tree Frog" })).toContainText("2 windows");
+  await expect(list.locator("tr", { hasText: "European Robin" })).toContainText("1 box");
+  await expect(list.locator("tr", { hasText: "Bird sp." })).toHaveCount(0);
+  // The bird that the box matched best is still listed, as a low match.
+  const blackbird = list.locator("tr.detection-row-other", { hasText: "Common Blackbird" });
+  await expect(blackbird).toContainText("no box");
+  await expect(blackbird.locator("td").last()).toHaveText("low 0.10");
+  expect(await drawn()).toEqual(["European Robin"]);
+  await pickMethod(page, "BirdNET+ V3.0");
+  await expect(page.locator(".cd-list tr", { hasText: "Bird sounds" })).toContainText("Bird sounds: 1 box");
+  expect(await drawn()).toEqual(["European Robin"]);
+});
+
 test("a file analysed without bird boxes asks for another Analyse", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("oversample_bird_boxes", "true"));
   await openFile(page);
@@ -450,6 +494,10 @@ test("Birds and bats lists what BirdNET+ V3.0 heard below the minimum confidence
   await expect(list.locator("tr.detection-row-other")).toHaveCount(5);
   await expect(list.locator("tr", { hasText: "Frog 6" }).locator("td").last()).toHaveText("low 0.19");
   await expect(page.locator(".cd-recording .cd-head-fact")).toHaveText("1 species, 7 low");
+  // A box like those on the spectrogram is beside the group's name, not in each row.
+  await expect(list.locator("tr.cd-group-row .cd-swatch-box")).toHaveCount(1);
+  await expect(list.locator("tr.detection-row .cd-swatch")).toHaveCount(0);
+  await expect(list.locator("th", { hasText: "Found" })).toHaveAttribute("title", /^Boxes, calls, or windows where the species is the top match\. A window is 3 s for BirdNET\+ V3\.0/);
   await page.screenshot({ path: "test-results/birds-and-bats-low.png" });
   await list.getByRole("button", { name: "Show all (8)" }).click();
   await expect(names).toHaveCount(8);
