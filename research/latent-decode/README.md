@@ -395,6 +395,30 @@ click, `water` and `squeaks` for each sudden sound in a frequency band,
 `low-whistle` and `rising` for each syllable; `night-insects` has a ring for
 each band that goes on.
 
+### Particles
+
+Small shapes that come off the 2nd stage's strokes (`born` in
+`js/line-drawing.js`; the shapes are in `js/line-particles.js`). A particle
+starts at a peak of the spectrum on a stroke, at most 3 for each 10 ms, moves
+with the line it came from, and fades half a second after its frequency stops
+sounding. In Rings + Traces a particle is in one of the two: clicks, sudden
+starts and pulses around the rings, where the angle is the time, and tones,
+harmonics, noise and the rest on the traces, along the frequencies. In Strokes
+they are faint and stay close to the newest strokes. Scope has none.
+
+| Of the particle | From the sound |
+|---|---|
+| shape | the texture that the 4th stage has most of at that time and frequency: rings in each other for harmonics, bars for pulses, specks for noise, a star for a sudden start. Without one: a ring where the wave repeats, else a dot |
+| parts of the shape | number of harmonics (2 or 3 rings), speed of the pulses (2 to 5 bars), width of the noise, how sudden the start is |
+| colour, way it goes | the stroke. Rising: ahead of its ring, or to the right on the traces. Falling: behind its ring, or to the left. Level: along the ring. Click: straight out |
+| size | loudness, and larger for lower sounds |
+| speed | how suddenly the sound comes up at that frequency |
+| distance from the stroke | how far the peak is from the stroke's own frequency, so noise is a wider cloud |
+| shiver | the regular beat in the loudness, 9 to 100 a second, shown 6 times slower |
+
+`particles/` has the measurements behind this, and `render.cjs`, which draws
+the box from what the app gave it for a recording.
+
 ### Traits and movement (`inside.txt`)
 
 A trait is one of the two directions that a region's moments spread along most,
