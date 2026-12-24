@@ -325,6 +325,32 @@ test.describe("Info panel device pictures", () => {
     expect(outside).toEqual([]);
   });
 
+  test("a flat print is above the prints it overlaps", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForFunction(() => "oversampleDevices" in window);
+    const { heights, far } = await page.evaluate(() => {
+      const w = window as any;
+      const { Device, sheet, rect } = w.oversampleDeviceKit;
+      const d = new Device();
+      // Three in one plane, of which the last is apart, and one a little higher.
+      const at = [5, 5, 5, 5.01];
+      [[10, 0], [4, 0], [4, 50], [2, 0]].forEach(([size, x], i) => d.ink(sheet(rect(size, size, 0, x, 0)).at(0, 0, at[i]), "#000"));
+      const heights = d.lifts().map((v: number[], i: number) => at[i] + v[2]);
+      // On the real devices, no print is lifted by a visible amount.
+      const far = Object.entries<any>(w.oversampleDeviceModels).flatMap(([id, m]) => {
+        const device = new Device();
+        m.build(device);
+        const most = Math.max(0, ...device.lifts().filter(Boolean).map((v: number[]) => Math.hypot(...v)));
+        return most > 0.5 ? [[id, most]] : [];
+      });
+      return { heights, far };
+    });
+    expect(heights[1]).toBeGreaterThan(heights[0]);
+    expect(heights[2]).toBeCloseTo(heights[0], 6);
+    expect(heights[3]).toBeGreaterThan(heights[1]);
+    expect(far).toEqual([]);
+  });
+
   test("the Original view has no pictures", async ({ page }) => {
     await open(page, "mini.wav", guanoWav(MINI_BAT));
     await expect(small(page)).toHaveCount(1);
