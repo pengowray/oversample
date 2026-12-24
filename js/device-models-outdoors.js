@@ -64,16 +64,16 @@
     // The plug in the second microphone's port.
     onRight(d, 67.5, () => { d.add(cyl(8, 1.6, 0.2, 24).rx(90).at(8.5, 85, 0.8), OLIVE_DARK); d.add(slab(circle(9.2, 0, 0, 6), 5, 0.6).at(8.5, 85, 3.8), OLIVE_DARK); });
   }
-  D["sm-mini-2"] = { size: [177, 120, 40], view: { yaw: 26, pitch: 9 }, build(d) {
+  D["sm-mini-2"] = { size: [177, 120, 40], view: { yaw: 26, pitch: 9 }, mic: [-86, 85, -8, 19], build(d) {
     mini2Case(d, bird);
     onLeft(d, -67.5, () => d.in((m) => m.at(-8.5, 85, 0), () => windscreen(d)));
   } };
-  D["sm-mini-bat-2"] = { size: [142, 120, 40], view: { yaw: 26, pitch: 9 }, build(d) {
+  D["sm-mini-bat-2"] = { size: [142, 120, 40], view: { yaw: 26, pitch: 9 }, mic: [-67.6, 57, -8, 6], build(d) {
     mini2Case(d, bat);
     // The ultrasonic microphone in the left end.
     onLeft(d, -67.56, () => { d.ink(sheet(rect(21.5, 24, 1.5, -8, 57)), "#6b4a3c"); d.ink(sheet(circle(4, -8, 57)).at(0, 0, 0.05), PALE, "mesh"); for (const y of [49, 65]) d.ink(text("ULTRASONIC", 1.8).at(-8, y, 0.05), WHITE); });
   } };
-  D["sm-micro-2"] = { size: [71, 102, 35], view: { yaw: 26, pitch: 9 }, build(d) {
+  D["sm-micro-2"] = { size: [71, 102, 35], view: { yaw: 26, pitch: 9 }, mic: [-26.4, 19.7, 12.9, 4], build(d) {
     d.add(slab(rect(71, 78, 5, 0, 48.8), 23, { f: 0, b: 1.6 }).at(0, 0, -5.8), OLIVE);
     d.add(slab(rect(71, 78, 5, 0, 48.8), 5, { f: 0.8, b: 0.3 }).at(0, 0, 8.4), OLIVE);
     // The lid, cut away at one corner around the microphone.
@@ -88,7 +88,7 @@
     tab(d, 14, 86, 101.8, -16, 97);
     hinge(d, -25.4, 7, 7.25, 12, 4.2, 6);
   } };
-  D["sm-mini-bat"] = { size: [134.6, 124.4, 35.5], view: { yaw: 26, pitch: 9 }, build(d) {
+  D["sm-mini-bat"] = { size: [134.6, 124.4, 35.5], view: { yaw: 26, pitch: 9 }, mic: [-67.4, 58, -4, 6], build(d) {
     const [GREEN, GREEN_DARK] = ["#667a45", "#4c5c34"]; // brighter than the later models
     const o = rect(134.6, 100, 7, 0, 61);
     d.add(slab(o, 23, { f: 0, b: 3 }).at(0, 0, -6.2), GREEN_DARK);
@@ -103,7 +103,7 @@
     onRight(d, 67.3, () => d.add(knob(7, 3, 0.8).at(6, 90, 0), GREEN_DARK));
     onLeft(d, -67.36, () => { d.ink(sheet(rect(13, 46, 1, -4, 58)), "#5a3d2e"); d.ink(sheet(circle(3.8, -4, 58)).at(0, 0, 0.05), PALE, "mesh"); });
   } };
-  D["sm3bat"] = { size: [200, 324, 65], view: { yaw: -26, pitch: 8 }, build(d) {
+  D["sm3bat"] = { size: [200, 324, 65], view: { yaw: -26, pitch: 8 }, mics: [[-117, 284, -6, 17], [117, 284, -6, 17]], build(d) {
     const BODY = "#85796f", SHADE = "#5f564f", PLATE = "#6a5346", z = 28.06;
     // One metal cover over a flat back plate with slots at both ends.
     const slots = (y, s) => [rect(20, 6, 3, -78, y), rect(20, 6, 3, 78, y), rect(4, 12, 2, -13, y), rect(4, 12, 2, 13, y), circle(2.4, 0, y + s * 5), circle(2.4, 0, y - s * 5), circle(2, -22, y), circle(2, 22, y)];
@@ -145,7 +145,7 @@
     d.add(knob(7, 6, 1).ry(90).at(60, 47, -14), DEEP);
   }
   D["sm4bat-fs"] = { size: [152, 218, 78], view: { yaw: -28, pitch: 7 }, build: (d) => sm4Case(d, bat) };
-  D["sm4"] = { size: [152, 218, 78], view: { yaw: 26, pitch: 7 }, build(d) {
+  D["sm4"] = { size: [152, 218, 78], view: { yaw: 26, pitch: 7 }, mic: [-88, 172, -12, 18], build(d) {
     sm4Case(d, bird);
     // A foam-covered microphone on each side, and the sockets on the left.
     for (const [on, x, front] of [[onLeft, -68, 1], [onRight, 60, -1]]) on(d, x, () => {
@@ -155,7 +155,7 @@
     onLeft(d, -68, () => { for (const y of [130, 92, 52]) { d.add(lathe([[8, 0], [8, 5], [6.6, 5.6], [6.6, 14], [5.6, 15], [0, 15]], 28).rx(90).at(-14, y, 0), DEEP); d.add(gripKnob(7.6, 5, 16).at(-14, y, 7), "#17181b"); } });
   } };
   // The older metal box. Drawn 200 mm square. That is an estimate: no size was found.
-  D["sm2bat"] = { view: { yaw: 30, pitch: 14 }, build(d) {
+  D["sm2bat"] = { view: { yaw: 30, pitch: 14 }, mics: [[-145, 158, -6, 18], [145, 158, -6, 18]], build(d) {
     const TEAL = "#3f6c70", o = rect(200, 200, 5, 0, 100);
     d.add(slab(o, 50, { f: 0, b: 3 }).at(0, 0, -9), "#386064");
     d.add(slab(rect(197, 197, 5, 0, 100), 1.6, 0).at(0, 0, 16.6), DEEP);
@@ -200,17 +200,17 @@
       d.add(knob(8, 8, 0.4), DEEP); d.add(knob(9.8, 2.2, 0.6).at(0, 0, 8.2), "#2f3237");
     });
   }
-  D["sm5"] = { size: [175, 191, 64], view: { yaw: -20, pitch: 9 }, build(d) {
+  D["sm5"] = { size: [175, 191, 64], view: { yaw: -20, pitch: 9 }, mic: [74, 25, -16, 20], build(d) {
     sm5Case(d, bird);
     onLeft(d, -52, () => d.in((m) => m.at(-16.4, 25, 0), () => windscreen(d)));
     onRight(d, 52, () => d.in((m) => m.at(16.4, 25, 0), () => windscreen(d)));
   } };
-  D["sm5bat"] = { size: [134, 191, 64], view: { yaw: -20, pitch: 9 }, build(d) {
+  D["sm5bat"] = { size: [134, 191, 64], view: { yaw: -20, pitch: 9 }, mics: [[-7.3, 146.5, 32, 4.5], [5.6, 146.5, 32, 4.5]], build(d) {
     sm5Case(d, bat);
     // The acoustic and the ultrasonic microphone, in the label.
     for (const x of [-7.3, 5.6]) { d.ink(sheet(circle(3.4, x, 146.5)).at(0, 0, 31.94), "#9c8781", "mesh"); d.ink(text("MICROPHONE", 1.3).at(x, 140.8, 31.94), WHITE); }
   } };
-  D["titley-ranger"] = { size: [123, 194, 50], view: { yaw: 26, pitch: 9 }, build(d) {
+  D["titley-ranger"] = { size: [123, 194, 50], view: { yaw: 26, pitch: 9 }, mics: [[-76, 32, 0, 20], [8, 134, 40, 12], [66, 32, 0, 20]], build(d) {
     const o = rect(101, 178, 14, -5, 97), z = 23.06;
     for (const y of [10, 184]) d.add(slab(rect(64, 20, 5, -5, y), 5, 1, { holes: [rect(8, 5, 2, -5, y > 90 ? 189.5 : 4.5), circle(2, -28, y > 90 ? 189.5 : 4.5), circle(2, 18, y > 90 ? 189.5 : 4.5)] }).at(0, 0, -16), "#7d7336");
     d.add(slab(o, 22, { f: 0, b: 5 }).at(0, 0, -14), "#7d7336");

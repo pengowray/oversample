@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { test, expect, type Locator, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
 
 /**
  * The pictures of recorders and microphones: small ones in the Info tab, and
@@ -55,9 +55,41 @@ async function open(page: Page, name: string, buffer: Buffer) {
   await expect(page.locator(".right-sidebar")).not.toHaveClass(/collapsed/);
 }
 
+/** Opens a demo recording whose Xeno-canto fields name this device and microphone. */
+async function openFromXenoCanto(page: Page, dvc: string, mic: string) {
+  const demo = "https://archive.oversample.com/**";
+  const files = { filename: "XC815138 demo.wav", metadata: "XC815138 demo.xc.json" };
+  const answer = (route: Route) => {
+    const url = route.request().url();
+    if (url.endsWith("/index.json")) {
+      const sound = { ...files, en: "Test bat", source: "xeno-canto", species: "Eptesicus nilssonii", xc_id: 815138 };
+      return route.fulfill({ json: { version: 1, sounds: [sound] } });
+    }
+    if (url.endsWith(".xc.json")) {
+      return route.fulfill({
+        json: {
+          id: "815138", en: "Test bat", gen: "Eptesicus", sp: "nilssonii", rec: "Test", cnt: "Sweden",
+          method: "field recording", rmk: "", type: "echolocation", url: "https://xeno-canto.org/815138", dvc, mic,
+        },
+      });
+    }
+    if (url.endsWith(".wav")) return route.fulfill({ contentType: "audio/wav", body: guanoWav([]) });
+    return route.fulfill({ status: 404, body: "" });
+  };
+  await page.route(demo, answer);
+  await page.route("https://cdn.jsdelivr.net/gh/pengowray/bat-demo-sounds@main/**", answer);
+  await page.goto("/#XC815138");
+  await expect(page.locator(".toolbar-badge-row .badge-sample-rate")).toBeVisible({ timeout: 60_000 });
+  const btn = page.locator('button[title="Show info panel"]');
+  if (await btn.count()) await btn.first().click();
+  await expect(page.locator(".right-sidebar")).toContainText(dvc);
+}
+
 const small = (page: Page) => page.locator(".right-sidebar").getByTestId("device-picture");
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Recording equipment" });
 const large = (page: Page) => dialog(page).getByTestId("device-figure");
+/** The name of a microphone that is part of the recorder, in the Info tab. */
+const ownMic = (page: Page) => page.locator(".right-sidebar").getByTestId("device-mic-name");
 
 /** A canvas's picture, and how many of its pixels have something on them. */
 const picture = (canvas: Locator) =>
@@ -192,6 +224,105 @@ test.describe("Info panel device pictures", () => {
     // Turned side on it is nearer the viewer, so it looks taller, never shorter.
     expect(Math.min(...heights)).toBeGreaterThan(0.85 * box.height);
     await page.mouse.up();
+  });
+
+  test("a built-in microphone is only a name until it is clicked", async ({ page }) => {
+    await openFromXenoCanto(page, "Pettersson D1000X", "Advanced electret");
+    await expect(small(page)).toHaveCount(1);
+    await expect(small(page)).toHaveAttribute("data-device", "pettersson-d1000x");
+    await expect(ownMic(page)).toHaveText("Advanced electret");
+    await ownMic(page).click();
+    await expect(large(page)).toHaveCount(2);
+    await expect(large(page).nth(0).locator("figcaption > div").first()).toHaveText("Pettersson D1000X");
+    await expect(large(page).nth(1).locator("figcaption > div")).toHaveText(["Advanced electret", "Typical electret microphone"]);
+
+    // The captions are level, and the kind of microphone is drawn smaller.
+    const [recorder, kind] = [large(page).nth(0), large(page).nth(1)];
+    const top = async (f: Locator) => (await f.locator("figcaption").boundingBox())!.y;
+    expect(await top(kind)).toBeCloseTo(await top(recorder), 0);
+    const height = async (f: Locator) => (await f.locator(".device-view").boundingBox())!.height;
+    expect(await height(kind)).toBeLessThan((await height(recorder)) / 2);
+
+    // The ring is around the microphone, on top of the recorder, and stays there
+    // while the recorder turns.
+    const ring = dialog(page).locator(".device-mic-ring");
+    await expect(ring).toHaveCount(1);
+    await expect(large(page).nth(0).locator(".device-mic-label")).toHaveText("Microphone");
+    const view = (await large(page).nth(0).locator(".device-view").boundingBox())!;
+    const middle = async () => {
+      const b = (await ring.boundingBox())!;
+      return { x: b.x + b.width / 2 - view.x - view.width / 2, y: b.y + b.height / 2 - view.y };
+    };
+    const rest = await middle();
+    expect(Math.abs(rest.x)).toBeLessThan(view.width / 4);
+    expect(rest.y).toBeLessThan(view.height / 5);
+    await page.mouse.move(view.x + view.width / 2, view.y + view.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(view.x + view.width / 2 + 150, view.y + view.height / 2, { steps: 4 });
+    await page.waitForTimeout(100);
+    const turned = await middle();
+    expect(turned).not.toEqual(rest);
+    expect(Math.abs(turned.x)).toBeLessThan(view.width / 4);
+    expect(turned.y).toBeLessThan(view.height / 5);
+    await page.mouse.up();
+
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(ownMic(page)).toBeFocused();
+    // The recorder's picture opens the same dialog.
+    await small(page).click();
+    await expect(large(page)).toHaveCount(2);
+    await expect(ring).toHaveCount(1);
+  });
+
+  test("a microphone called only built-in is marked on the recorder", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await openFromXenoCanto(page, "Song Meter Mini Bat 2", "built-in");
+    await ownMic(page).click();
+    await expect(large(page)).toHaveCount(1);
+    await expect(dialog(page).locator(".device-mic-ring")).toHaveCount(1);
+    // The label is inside the dialog, clear of its title.
+    const label = (await dialog(page).locator(".device-mic-label").boundingBox())!;
+    const box = (await dialog(page).locator(".modal-body").boundingBox())!;
+    expect(label.x).toBeGreaterThanOrEqual(box.x);
+    expect(label.x + label.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(label.y).toBeGreaterThanOrEqual(box.y);
+  });
+
+  test("a microphone with nothing to show is plain text", async ({ page }) => {
+    // Its place on a phone of any make is not known.
+    await openFromXenoCanto(page, "iPhone 16", "internal");
+    await expect(small(page)).toHaveCount(1);
+    await expect(ownMic(page)).toHaveCount(0);
+    await small(page).click();
+    await expect(large(page)).toHaveCount(1);
+    await expect(dialog(page).locator(".device-mic-ring")).toHaveCount(0);
+  });
+
+  test("the Original view shows a built-in microphone as plain text", async ({ page }) => {
+    await openFromXenoCanto(page, "AudioMoth 1.2.0", "MEMS");
+    await expect(ownMic(page)).toHaveCount(1);
+    await page.locator(".metadata-view-toggle").getByText("Original").click();
+    await expect(ownMic(page)).toHaveCount(0);
+    await expect(page.locator(".right-sidebar")).toContainText("MEMS");
+  });
+
+  test("the marked microphones are on their devices", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForFunction(() => "oversampleDevices" in window);
+    const { marked, outside } = await page.evaluate(() => {
+      const w = window as any;
+      const marks = Object.entries<any>(w.oversampleDeviceModels).flatMap(([id, m]) =>
+        (m.mics ?? (m.mic ? [m.mic] : [])).map((at: number[]) => ({ id, at })),
+      );
+      const outside = marks.filter(({ id, at }) => {
+        const [lo, hi] = w.oversampleDevices.info(id).bounds;
+        return at.length !== 4 || [0, 1, 2].some((k) => at[k] < lo[k] - 2 || at[k] > hi[k] + 2);
+      });
+      return { marked: marks.length, outside };
+    });
+    expect(marked).toBeGreaterThan(40);
+    expect(outside).toEqual([]);
   });
 
   test("the Original view has no pictures", async ({ page }) => {

@@ -2917,6 +2917,26 @@ a.open-link-btn {
 .device-picture:hover {
     filter: brightness(1.15);
 }
+/* The name of a microphone that is part of the recorder. It opens the dialog, so it
+   has the colour of a link (.xc-link-btn). 24 px tall, in the row's own height. */
+.device-mic-name {
+    display: block;
+    max-width: 100%;
+    min-height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: #6ea8fe;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.35;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.device-mic-name:hover {
+    text-decoration: underline;
+}
 .device-picture[hidden] {
     display: none;
 }
@@ -2936,6 +2956,7 @@ a.open-link-btn {
     outline: none;
 }
 .device-picture:focus-visible,
+.device-mic-name:focus-visible,
 .device-view:focus-visible {
     outline: 1px solid rgba(0, 200, 255, 0.6);
     outline-offset: 3px;
@@ -2954,6 +2975,7 @@ a.open-link-btn {
 .device-dialog .modal-body {
     --picture-width: min(300px, calc((94vw - 38px) / var(--devices) - 28px));
     --picture-height: max(70px, min(280px, 100vh - 230px));
+    --label-room: 0px;
     display: flex;
     justify-content: center;
     gap: 20px 28px;
@@ -2968,7 +2990,8 @@ a.open-link-btn {
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    min-height: var(--picture-height);
+    min-height: calc(var(--picture-height) + var(--label-room));
+    padding-top: var(--label-room);
 }
 @media (max-width: 640px) {
     .device-dialog .modal-body {
@@ -2980,6 +3003,46 @@ a.open-link-btn {
     .device-view-area {
         min-height: 0;
     }
+    .device-capsule .device-view-area {
+        padding-top: 0;
+    }
+}
+/* Room for the label over a recorder's own microphone. */
+.device-dialog .marks-mic {
+    --label-room: 20px;
+}
+/* The kind of microphone inside the recorder: smaller, as it is a few mm wide and
+   not a picture of the one in this recorder. */
+.device-dialog .device-capsule {
+    --picture-width: 170px;
+}
+.device-capsule .device-view-area {
+    align-items: center;
+}
+.device-capsule .device-view {
+    max-width: 110px;
+    max-height: 100px;
+}
+/* Where a recorder's own microphone is. Placed by device-view.js. The amber is the
+   one that marks a place on the maps. */
+.device-mic-ring,
+.device-mic-label {
+    position: absolute;
+    box-sizing: border-box;
+    pointer-events: none;
+}
+.device-mic-ring {
+    border: 1.5px solid #f5b041;
+    border-radius: 50%;
+}
+.device-mic-label {
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(20, 20, 32, 0.75);
+    color: #f5b041;
+    font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
 }
 .device-dialog figcaption {
     margin-top: 12px;

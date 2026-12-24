@@ -11,7 +11,7 @@
 
   // ---- Hand-held recorders ----
 
-  D["sony-pcm-d100"] = { size: [72, 156.8, 32.7], build(d) {
+  D["sony-pcm-d100"] = { size: [72, 156.8, 32.7], mics: [[-32, 149, 4, 12], [32, 149, 4, 12]], build(d) {
     backOf(d, 16.3, 60, 4, 28, 72);
     // Silver middle, black front plate, black battery side.
     d.add(slab(rect(70, 130, [5, 5, 7, 7], 0, 65), 13, 1).at(0, 0, 1), SILVER);
@@ -43,7 +43,7 @@
     d.add(gripKnob(8.5, 4, 24).ry(-90).at(-34, 80, 1), DEEP);
   } };
 
-  D["olympus-ls5"] = { size: [48, 131.5, 22.4], build(d) {
+  D["olympus-ls5"] = { size: [48, 131.5, 22.4], mics: [[-23, 133, 0, 9], [23, 133, 0, 9]], build(d) {
     backOf(d, 10.7, 38, 6, 62, 84, "#a4a8ad");
     const NAVY = "#3d4766";
     d.add(slab(poly([[-22, 0, 9], [22, 0, 9], [24, 60, 60], [22.5, 131.5, 7], [-22.5, 131.5, 7], [-24, 60, 60]]), 15, { f: 0.5, b: 2 }).at(0, 0, -3.2), SILVER);
@@ -64,7 +64,7 @@
   } };
 
 
-  D["sony-pcm-m10"] = { size: [62, 114, 21.8], view: { yaw: -24, pitch: 13 }, build(d) {
+  D["sony-pcm-m10"] = { size: [62, 114, 21.8], view: { yaw: -24, pitch: 13 }, mics: [[-18.6, 102, 11, 9], [18.6, 102, 11, 9]], build(d) {
     backOf(d, 10.9, 40, 8, 58, 84);
     const BODY = "#5f646b", z = 10.96;
     d.add(slab(rect(62, 113, 11, 0, 57), 14, { f: 0, b: 3 }).at(0, 0, -3.9), PALE);
@@ -88,7 +88,7 @@
     onRight(d, 31, () => { d.add(slab(rect(13, 26, 3, 1, 75), 3, 1).at(0, 0, 0.6), SILVER, { mat: "metal" }); });
     d.add(gripKnob(6.4, 8, 26).rx(90).at(29.6, 75.5, 3), STEEL, { mat: "metal" });
   } };
-  D["olympus-ls14"] = { size: [52.5, 138.7, 23.5], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["olympus-ls14"] = { size: [52.5, 138.7, 23.5], view: { yaw: 24, pitch: 13 }, mics: [[-28, 135, -1, 9], [28, 135, -1, 9]], build(d) {
     backOf(d, 11.7, 40, 6, 62, 92);
     const z = 11.86;
     d.add(slab(rect(52.5, 125, [7, 7, 5, 5], 0, 62.5), 21, { f: 1, b: 3 }).at(0, 0, -1.4), "#4b4f56");
@@ -108,7 +108,7 @@
     d.add(knob(2.4, 1, 0.4).at(-15.4, 25.6, z - 0.2), "#e6d24a");
     d.label("LINEAR PCM RECORDER", 1.7, 0, 9.6, z, PRINT);
   } };
-  D["olympus-lsp5"] = { size: [39.6, 112.2, 16.1], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["olympus-lsp5"] = { size: [39.6, 112.2, 16.1], view: { yaw: 24, pitch: 13 }, mics: [[-18, 107, 0, 8], [0, 96, 8, 7], [18, 107, 0, 8]], build(d) {
     backOf(d, 8, 28, 0, 0, 52);
     const z = 8.06, BODY = "#34383f";
     d.add(slab(poly([[-19.8, 0, 4], [19.8, 0, 4], [19.8, 100, 2], [13, 108, 3], [-13, 108, 3], [-19.8, 100, 2]]), 16, 1.6), BODY);
@@ -131,7 +131,7 @@
     d.add(knob(2.2, 1, 0.4).at(-9.6, 8.4, z - 0.2), "#e6d24a"); d.add(knob(2.8, 1, 0.4).at(10, 9, z - 0.2), "#1f2126");
     onLeft(d, -19.86, () => { d.add(box(5, 14, 1.6, 1, 0.5).at(0, 74, 0), "#24272c"); d.add(box(4, 8, 1.4, 1, 0.5).at(0, 54, 0), "#24272c"); });
   } };
-  D["sony-pcm-a10"] = { size: [39.2, 109.5, 16], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["sony-pcm-a10"] = { size: [39.2, 109.5, 16], view: { yaw: 24, pitch: 13 }, mics: [[-10, 102, 3, 6], [10, 102, 3, 6]], build(d) {
     backOf(d, 7.8, 28, 0, 0, 56);
     d.add(slab(rect(39.2, 96, [1, 1, 4, 4], 0, 48), 15.6, 1.4), BLACK);
     // The capsules sit in an opening under the top of the frame.
@@ -152,7 +152,7 @@
     onRight(d, 19.62, () => { d.add(box(4, 13, 1.6, 1, 0.5).at(0, 68, 0), DEEP); d.add(box(4, 9, 1.6, 1, 0.5).at(0, 42, 0), DEEP); });
   } };
 
-  D["tascam-x8"] = { size: [77, 205.6, 40], view: { yaw: 26, pitch: 14 }, build(d) {
+  D["tascam-x8"] = { size: [77, 205.6, 40], view: { yaw: 26, pitch: 14 }, mics: [[-38, 196, -2, 13], [38, 196, -2, 13]], build(d) {
     backOf(d, 19, 60, 14, 82, 112);
     d.add(slab(poly([[-34, 0, 7], [34, 0, 7], [38.5, 12, 8], [38.5, 151, 5], [34, 157, 4], [-34, 157, 4], [-38.5, 151, 5], [-38.5, 12, 8]]), 34, { f: 2, b: 3 }).at(0, 0, -2), BLACK);
     d.add(slab(poly([[-34, 47, 2], [34, 47, 2], [35.5, 150, 4], [32, 154, 3], [-32, 154, 3], [-35.5, 150, 4]]), 6, 1.4).at(0, 0, 16), "#46494f");
@@ -180,7 +180,7 @@
     for (const [on, s] of [[onLeft, -1], [onRight, 1]]) on(d, s * 38.5, () => { for (const y of [128, 102]) { combo(d, 11.4, 0, y, 0); d.add(box(6, 3, 2.4, 0.8).at(0, y + 11.6, 0.8), SILVER, { mat: "metal" }); } });
   } };
 
-  D["tascam-dr100mk3"] = { size: [80, 155.7, 35], view: { yaw: 24, pitch: 14 }, build(d) {
+  D["tascam-dr100mk3"] = { size: [80, 155.7, 35], view: { yaw: 24, pitch: 14 }, mics: [[-29, 146, 0, 12], [29, 146, 0, 12]], build(d) {
     backOf(d, 16.5, 58, 10, 66, 92);
     d.add(slab(poly([[-37, 0, 4], [37, 0, 4], [40, 8, 4], [40, 126, 4], [35, 132, 3], [-35, 132, 3], [-40, 126, 4], [-40, 8, 4]]), 33, { f: 2, b: 3 }), BLACK);
     d.add(slab(rect(37, 30, [3, 3, 0, 0], 0, 139), 31, 2), BLACK);
@@ -209,7 +209,7 @@
     onBottom(d, -0.05, () => { for (const x of [-20, 20]) combo(d, 12, x, 0, 0); });
   } };
 
-  D["tascam-dr05x"] = { size: [61, 141, 26], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["tascam-dr05x"] = { size: [61, 141, 26], view: { yaw: 24, pitch: 13 }, mics: [[-24, 130, 0, 9], [24, 130, 0, 9]], build(d) {
     backOf(d, 12.5, 40, 12, 72, 92);
     d.add(slab(poly([[-25.4, 0, 7], [25.4, 0, 7], [26, 60, 60], [26, 119, 5], [15, 134, 3], [-15, 134, 3], [-26, 119, 5], [-26, 60, 60]]), 25, { f: 2.5, b: 4 }), BLACK);
     const z = 12.56;
@@ -234,7 +234,7 @@
     d.label("LINEAR PCM RECORDER", 1.6, 0, 7.6, z, PRINT);
   } };
 
-  D["tascam-dr07x"] = { size: [68, 158, 26], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["tascam-dr07x"] = { size: [68, 158, 26], view: { yaw: 24, pitch: 13 }, mics: [[0, 149, 0, 24]], build(d) {
     backOf(d, 12.5, 40, 12, 72, 92);
     const z = 12.56;
     d.add(slab(mirrored([[26.5, 0, 8], [27.5, 60, 60], [25.6, 112, 22], [34, 130, 7], [31.4, 143, 3], [23, 145, 2], [8, 135, 8]]), 25, { f: 2.5, b: 4 }), BLACK);
@@ -251,7 +251,7 @@
     ringPad(d, 0, 33.6, z);
     d.label("LINEAR PCM RECORDER", 1.6, 0, 8, z, PRINT);
   } };
-  D["tascam-dr40"] = { size: [70, 155, 35], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["tascam-dr40"] = { size: [70, 155, 35], view: { yaw: 24, pitch: 13 }, mics: [[0, 140, 0, 23]], build(d) {
     backOf(d, 17, 48, 10, 74, 96);
     const z = 17.06, o = (k) => mirrored([[35 - k, k * 0.4, 3], [35 - k, 128, 3], [30 - k * 0.6, 135, 2], [22, 135, 3], [9, 126, 14]]);
     d.add(slab(o(0), 25, { f: 1, b: 4 }).at(0, 0, -4.5), BLACK);
@@ -274,7 +274,7 @@
     d.add(slab(rect(14.6, 10.6, 5, 16, 58.8), 1.4, 0.4).at(0, 0, z), RED); d.add(slab(rect(12.4, 8.4, 4, 16, 58.8), 1.8, 0.5).at(0, 0, z + 0.4), DEEP); d.ink(sheet(circle(2, 16, 58.8)).at(0, 0, z + 1.36), RED);
     ringPad(d, 0, 30.4, z);
   } };
-  D["zoom-h4n-pro"] = { size: [73, 157.2, 37], view: { yaw: 24, pitch: 14 }, build(d) {
+  D["zoom-h4n-pro"] = { size: [73, 157.2, 37], view: { yaw: 24, pitch: 14 }, mics: [[0, 151, -1, 13]], build(d) {
     backOf(d, 15, 48, 14, 72, 92);
     d.add(slab(rect(68, 121, 5, 0, 60.5), 30, 2), BLACK);
     // Rubber armour down both sides, open over the front.
@@ -303,7 +303,7 @@
     onBottom(d, -0.05, () => { for (const x of [-18, 18]) combo(d, 11, x, 0, 0); });
   } };
 
-  D["zoom-h5"] = { size: [66.8, 135.2, 42.1], view: { yaw: 24, pitch: 14 }, build(d) {
+  D["zoom-h5"] = { size: [66.8, 135.2, 42.1], view: { yaw: 24, pitch: 14 }, mics: [[0, 184, -1, 18]], build(d) {
     backOf(d, 21, 50, 10, 76, 100);
     d.add(slab(poly([[-31, 0, 6], [31, 0, 6], [33.4, 14, 14], [31.5, 72, 40], [33.4, 110, 30], [32.6, 135, 5], [-32.6, 135, 5], [-33.4, 110, 30], [-31.5, 72, 40], [-33.4, 14, 14]]), 38, { f: 3, b: 5 }).at(0, 0, -2), "#3a3f4a");
     const z = 17.06;
@@ -328,7 +328,7 @@
     for (const s of [-1, 1]) d.add(tube([[s * 25, 156, -8], [s * 31, 164, -10, 5], [s * 30, 172, -8, 5], [s * 24, 172, -4]], 1.6), DEEP);
   } };
 
-  D["zoom-h1n"] = { size: [50, 137.5, 32], view: { yaw: 24, pitch: 14 }, build(d) {
+  D["zoom-h1n"] = { size: [50, 137.5, 32], view: { yaw: 24, pitch: 14 }, mics: [[0, 122, 0, 14]], build(d) {
     backOf(d, 13.5, 28, 8, 66, 80);
     d.add(slab(mirrored([[23, 104, 10], [21.5, 92, 20], [19, 62, 60], [18.6, 0, 3]]), 27, { f: [3, 2.4], b: [4, 4] }), "#474b51");
     // The cage: ribs rising from the shoulders to a ring round the top.
@@ -370,7 +370,7 @@
     onBottom(d, -32.05, () => { for (const x of [-16, -3]) { d.add(knob(4.4, 1, 0.3).at(x, 0, 0), GREY); hole(d, 2.2, x, 0, 1.06); } d.add(box(16, 6, 1.4, 1, 0.4).at(15, 0, 0.4), GREY); });
   } };
 
-  D["olympus-lsp4"] = { size: [39.6, 108.9, 14.4], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["olympus-lsp4"] = { size: [39.6, 108.9, 14.4], view: { yaw: 24, pitch: 13 }, mics: [[-18, 102, 0, 8], [18, 102, 0, 8]], build(d) {
     backOf(d, 7, 28, 0, 0, 52);
     const z = 7.06, BODY = "#2c313a";
     d.add(slab(poly([[-19.8, 0, 3], [19.8, 0, 3], [19.8, 97, 3], [9, 108.9, 9], [-9, 108.9, 9], [-19.8, 97, 3]]), 14, 1.8), BODY);
@@ -390,7 +390,7 @@
     d.add(knob(2.5, 1, 0.4).at(-9.4, 12.6, z - 0.2), "#a9cf4a"); d.add(knob(2.7, 1, 0.4).at(9.6, 12.6, z - 0.2), "#1d2025");
     onLeft(d, -19.86, () => { for (const y of [82, 47]) d.add(box(4.4, 10, 1.4, 1, 0.5).at(0, y, 0), "#1d2025"); });
   } };
-  D["olympus-ls11"] = { size: [48, 131.5, 22.4], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["olympus-ls11"] = { size: [48, 131.5, 22.4], view: { yaw: 24, pitch: 13 }, mics: [[-23, 130, 0, 10], [23, 130, 0, 10]], build(d) {
     backOf(d, 10.7, 38, 6, 62, 84, "#8d9298");
     const FACE = "#b4b8bd", INK = "#33363b", z = 11.36;
     d.add(slab(poly([[-22, 0, 9], [22, 0, 9], [24, 60, 60], [22.5, 131.5, 7], [-22.5, 131.5, 7], [-24, 60, 60]]), 14, { f: 0.5, b: 3 }).at(0, 0, -3.7), "#4a4e55");
@@ -410,7 +410,7 @@
     d.label("LINEAR PCM RECORDER", 1.7, 0, 10.4, z, INK); d.label("LS-11", 1.9, 0, 7, z, INK);
     onRight(d, 23.4, () => { d.add(gripKnob(7, 3, 22).at(-1, 88, -0.6), GREY); d.add(box(5, 14, 1.4, 1, 0.5).at(0, 66, 0), "#33363b"); });
   } };
-  D["sony-pcm-d50"] = { size: [72, 154.5, 32.7], view: { yaw: -24, pitch: 13 }, build(d) {
+  D["sony-pcm-d50"] = { size: [72, 154.5, 32.7], view: { yaw: -24, pitch: 13 }, mics: [[0, 146, -4, 18]], build(d) {
     backOf(d, 14.5, 58, 6, 40, 70);
     const FACE = "#666a71", z = 14.06;
     // Dark lower body, silver top section.
@@ -438,7 +438,7 @@
     d.add(gripKnob(11, 6, 28).ry(90).at(33, 88, 0), DEEP); d.add(tube([[33.4, 104, 0], [38.6, 101, 0, 4], [38.6, 75, 0, 4], [33.4, 72, 0]], 1.8), STEEL, { mat: "metal" });
     onLeft(d, -35.6, () => { d.add(knob(6, 3, 0.8).at(0, 88, 0), SILVER, { mat: "metal" }); d.add(box(6, 14, 1.4, 1, 0.5).at(0, 60, 0), "#3a3d42"); });
   } };
-  D["marantz-pmd661"] = { size: [93, 165, 36], view: { yaw: -24, pitch: 13 }, build(d) {
+  D["marantz-pmd661"] = { size: [93, 165, 36], view: { yaw: -24, pitch: 13 }, mics: [[-37, 152, 17, 8], [37, 152, 17, 8]], build(d) {
     backOf(d, 17, 60, 14, 70, 96);
     const BODY = "#3b3e44", z = 17.06, oval = (w, h, x, y, c = "#1b1c1f") => d.add(slab(rect(w, h, h / 2 - 0.05, x, y), 1.8, 0.6).at(0, 0, z + 0.3), c);
     d.add(slab(rect(93, 146, 3, 0, 89), 34, { f: 1.6, b: 3 }), BODY);
@@ -463,7 +463,7 @@
     onLeft(d, -46.56, () => { for (const y of [130, 104]) d.add(gripKnob(6, 2.4, 20).at(0, y, 0), "#1b1c1f"); });
   } };
   // The two DR-07 cases that turn their microphones outwards at rest.
-  D["tascam-dr07mk2"] = { size: [68, 158, 26], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["tascam-dr07mk2"] = { size: [68, 158, 26], view: { yaw: 24, pitch: 13 }, mics: [[-35, 147, 0, 11], [35, 147, 0, 11]], build(d) {
     backOf(d, 12.5, 40, 12, 72, 92);
     const z = 12.56;
     d.add(slab(mirrored([[26, 0, 7], [27, 60, 60], [26, 114, 24], [34, 130, 4], [29, 140, 4], [16, 131, 10], [10, 133, 3]]), 25, { f: 2.5, b: 4 }), "#33363b");
@@ -504,7 +504,7 @@
     onLeft(d, X - 43.3, () => { for (const y of [59, 24]) { d.add(slab(circle(15, 0, y, 40), 9, 1.4).at(0, 0, 4), "#26282c"); combo(d, 12, 0, y, 8.4); d.add(box(7, 4, 5, 1, 0.5).at(0, y + 12.6, 9.6), PALE, { mat: "metal" }); } });
     onBottom(d, -0.05, () => { for (const x of [-18, -6]) hole(d, 2, X + x, 6, 0.06); d.ink(sheet(rect(12, 5, 1, X + 14, 6)).at(0, 0, 0.06), "#17181b"); });
   } };
-  D["zoom-h1"] = { size: [44, 136, 31], view: { yaw: -24, pitch: 13 }, build(d) {
+  D["zoom-h1"] = { size: [44, 136, 31], view: { yaw: -24, pitch: 13 }, mics: [[0, 121, -1, 12]], build(d) {
     backOf(d, 13, 27, 8, 62, 78);
     const BODY = "#3a3e47", z = 13.06, ellipse = (a, b) => Array.from({ length: 52 }, (_, i) => [a * Math.cos((i / 52) * 2 * Math.PI), b * Math.sin((i / 52) * 2 * Math.PI)]);
     d.add(slab(mirrored([[17.4, 0, 4], [17.6, 92, 30], [21.4, 113, 6], [19, 116, 3], [11, 105, 12]]), 26, { f: 3.4, b: 4 }), BODY);
@@ -532,7 +532,7 @@
     d.add(knob(5, 1, 0.3).at(0, rec, z - 0.2), "#17181b"); d.add(knob(4.2, 1.9, 0.6).at(0, rec, z - 0.2), "#33363b"); d.ink(sheet(circle(1.8, 0, rec)).at(0, 0, z + 1.76), RED);
     for (const x of [-9.4, 9.4]) for (const y of [4.8, -4.8]) { d.add(knob(3.3, 1.6, 0.5).at(x, rec + y, z - 0.2), "#1b1c1f"); d.ink(sheet(rect(2.2, 1, 0.3, x, rec + y)).at(0, 0, z + 1.46), PRINT); }
   }
-  D["zoom-h1essential"] = { size: [53.9, 136.6, 29], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["zoom-h1essential"] = { size: [53.9, 136.6, 29], view: { yaw: 24, pitch: 13 }, mics: [[0, 128, 0, 15]], build(d) {
     backOf(d, 13, 30, 10, 56, 78);
     const BODY = "#35373c", z = 14.06;
     d.add(slab(mirrored([[16, 0], [21, 5.6], [21, 27], [19, 54], [21, 99], [15, 110], [8, 113]]), 28, { f: [3.4, 3], b: 3 }, { flat: true }), BODY);
@@ -556,7 +556,7 @@
     onTop(d, 100, () => { for (const x of [-14.4, 14.4]) { d.add(slab(circle(12.6, x, 0, 40), 5, 0.8).at(0, 0, 2), DEEP); combo(d, 11, x, 0, 4); d.add(box(6, 4, 3, 0.6, 0.4).at(x, 11.4, 5), PALE, { mat: "metal" }); } });
     onLeft(d, -24, () => { d.add(box(7, 12, 1.6, 1, 0.5).at(0, 26, 0), "#1b1c1f"); });
   } };
-  D["zoom-h2n"] = { size: [67.6, 113.8, 42.7], view: { yaw: -24, pitch: 13 }, build(d) {
+  D["zoom-h2n"] = { size: [67.6, 113.8, 42.7], view: { yaw: -24, pitch: 13 }, mics: [[0, 90, 0, 30]], build(d) {
     d.in((m) => m.ry(180).at(0, 0, -20.56), () => { d.label("H2n", 7, 0, 18, 0, PRINT); d.label("Handy Recorder", 3, 0, 11, 0, PRINT); for (let i = 0; i < 16; i++) for (let j = 0; j < 4; j++) d.ink(sheet(rect(1, 1, 0, (i - 7.5) * 1.9, 52 - j * 1.9)), PALE); });
     const BODY = "#303237", z = 20.46;
     d.add(slab(rect(66, 62, [2, 2, 5, 5], 0, 32), 41, 6), BODY);
@@ -569,7 +569,7 @@
     onRight(d, 33, () => { d.add(gripKnob(9, 3.6, 26).at(-2, 41, -1), GREY); for (const y of [64, 24, 14]) d.add(box(6, 6, 1.4, 1, 0.5).at(0, y, 0), "#17181b"); });
     for (const x of [-18, 18]) d.add(cyl(3, 2, 0.4).at(x, 1, 0), DEEP);
   } };
-  D["zoom-h6"] = { size: [77.8, 152.8, 47.8], view: { yaw: 26, pitch: 12 }, build(d) {
+  D["zoom-h6"] = { size: [77.8, 152.8, 47.8], view: { yaw: 26, pitch: 12 }, mics: [[0, 196, -1, 22]], build(d) {
     backOf(d, 24, 54, 16, 84, 104);
     const BODY = "#3a404b", z = 24.06, side = [[24, 5, 3], [20, 0, 3], [-8, 0, 3], [-24, 42, 4], [-24, 152.8, 3], [24, 152.8, 5]];
     // Its lower end leans back, so that the screen faces whoever holds it.

@@ -227,6 +227,21 @@
   D["miniature-mic-mini-xlr"] = miniature(1, "mini-xlr");
   D["miniature-mic-mini-xlr-pair"] = miniature(2, "mini-xlr");
   // A slim condenser microphone, its grille towards the viewer.
+  // The kinds of microphone built into recorders. The first is about 10 mm wide, with
+  // the leads it is soldered by, and the second is a 5 mm chip on a small board.
+  D["electret-capsule"] = { view: { yaw: 28, pitch: 34 }, build(d) {
+    d.add(lathe([[4.4, 0], [4.85, 0.4], [4.85, 6.2], [4.4, 6.7]], 48), SILVER, { mat: "metal" });
+    onTop(d, 6.72, () => d.ink(sheet(circle(3.9, 0, 0, 40)), "#1b1c20", "mesh"));
+    d.add(tube([[-1.4, 0, 0], [-1.4, -4, 0, 2], [-3, -9, 1]], 0.35), "#d23a30");
+    d.add(tube([[1.4, 0, 0], [1.4, -4, 0, 2], [2.6, -9, 1]], 0.35), "#33363b");
+  } };
+  D["mems-chip"] = { view: { yaw: 30, pitch: 38 }, build(d) {
+    d.add(slab(rect(9, 7, 0.6), 0.8, 0.1).rx(-90), "#1f7a55");
+    d.add(slab(rect(4.7, 3.7, 0.4), 1.2, 0.25).rx(-90).at(0, 1, 0), SILVER, { mat: "metal" });
+    onTop(d, 1.62, () => d.ink(sheet(circle(0.55, -1.2, 0, 28)), "#0d0e10"));
+    onTop(d, 0.42, () => { for (const x of [-3.6, 3.6]) for (const y of [-2, 0, 2]) d.ink(sheet(circle(0.45, x, y, 16)), GOLD, "metal"); });
+  } };
+
   D["condenser-mic"] = { view: { yaw: 0, pitch: 34, roll: 122 }, build(d) {
     const r = 10.5;
     d.add(lathe([[8, -14], [9.4, -13], [9.4, 0], [r, 1], [r, 112], [r - 0.6, 113]], 48), BLACK); d.ink(lathe([[r + 0.05, 106], [r + 0.05, 107.6]], 48), PALE, "metal");
