@@ -180,6 +180,11 @@ pub fn RightSidebar() -> impl IntoView {
                     }}
                 </div>
             </div>
+            // Which part of the sound the tab is about, for every tab that is
+            // about one.
+            {move || crate::region::tabs::needs(state.panels.right_tab().get()).map(|needs| view! {
+                <crate::components::part_bar::PartBar needs/>
+            })}
             {move || match state.panels.right_tab().get() {
                 RightSidebarTab::Selection => view! { <SelectionPanel /> }.into_any(),
                 RightSidebarTab::Export => view! { <ExportPanel /> }.into_any(),

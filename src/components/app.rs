@@ -100,6 +100,8 @@ pub fn App() -> impl IntoView {
     // The Voice tab's measurement, kept running for its marks over the
     // spectrogram while another tab is shown.
     crate::voice::install(state);
+    // Which part of the sound the sidebar's tabs show.
+    crate::region::install(state);
     crate::channel_choice::install(state);
     crate::source_layers::install(state);
     // Expose synth-test start/stop on window for e2e (dev/test feature).

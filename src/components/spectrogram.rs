@@ -2203,6 +2203,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::components::timeline_rows::TimelineRowLabels/>
             <crate::components::zoom_corner::FullRangeButton/>
             <crate::components::pip::PulseMark/>
+            <crate::components::part_bar::PartMark/>
             <Playhead/>
             </div>
             </div>

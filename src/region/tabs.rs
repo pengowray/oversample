@@ -1,0 +1,209 @@
+//! What each sidebar tab needs to know about the part it shows.
+//!
+//! A new tab about a part of the sound gets a line in [`needs`]. The bar at
+//! the top of the sidebar then has the right menu for it.
+
+use super::Kind;
+use crate::audio::source::ChannelView;
+use crate::state::store_fields::*;
+use crate::state::{AppState, RightSidebarTab};
+use leptos::prelude::*;
+
+/// The part a tab shows when the user has chosen none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Auto {
+    WholeFile,
+    /// The selection or selected annotations, else the whole file.
+    SelectedElseWhole,
+    SelectedElseInView,
+    /// The play position while the recording plays. For a picture that moves
+    /// with the sound.
+    PlayingElseSelectedElseInView,
+}
+
+/// The channels a tab can measure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channels {
+    /// Any one channel, or channels averaged. The bar has a menu for them.
+    Any,
+    /// The left and the right one. For a recording with more than 2
+    /// channels, what a stereo choice of the Ch menu plays left and right:
+    /// the bar has a menu for those.
+    LeftAndRight,
+    /// What the detectors read (`channel_choice`): the mono mix, or for a
+    /// recording with more than 2 channels the choice of the Ch menu.
+    Detectors,
+}
+
+#[derive(Debug)]
+pub struct Needs {
+    /// The kinds of part it can show, in menu order.
+    pub kinds: &'static [Kind],
+    pub auto: Auto,
+    pub channels: Channels,
+    /// It can show the microphone's sound.
+    pub microphone: bool,
+    /// Seconds before the play position, or of the newest sound of the
+    /// microphone, that it measures.
+    pub moment_s: f64,
+    /// The least samples of a moment.
+    pub moment_samples: u64,
+    /// It measures the frequencies of a selection only, when it has some.
+    pub uses_band: bool,
+}
+
+const SPANS: &[Kind] = &[
+    Kind::WholeFile,
+    Kind::InView,
+    Kind::Selection,
+    Kind::Annotation,
+    Kind::Pulse,
+    Kind::Call,
+    Kind::PlayPosition,
+];
+
+/// All but the play position: a moment is too short for these.
+const LONGER_SPANS: &[Kind] = &[
+    Kind::WholeFile,
+    Kind::InView,
+    Kind::Selection,
+    Kind::Annotation,
+    Kind::Pulse,
+    Kind::Call,
+];
+
+static POWER_SPECTRUM: Needs = Needs {
+    kinds: SPANS,
+    auto: Auto::SelectedElseWhole,
+    channels: Channels::Any,
+    microphone: true,
+    moment_s: 0.1,
+    moment_samples: 16_384,
+    uses_band: true,
+};
+
+static STEREO_IMAGE: Needs = Needs {
+    kinds: SPANS,
+    auto: Auto::PlayingElseSelectedElseInView,
+    channels: Channels::LeftAndRight,
+    microphone: true,
+    moment_s: 0.05,
+    moment_samples: 2_048,
+    uses_band: true,
+};
+
+static VOICE: Needs = Needs {
+    kinds: &[
+        Kind::WholeFile,
+        Kind::InView,
+        Kind::Selection,
+        Kind::Annotation,
+        Kind::Pulse,
+        Kind::Call,
+    ],
+    auto: Auto::SelectedElseInView,
+    channels: Channels::Any,
+    microphone: false,
+    moment_s: 0.0,
+    moment_samples: 0,
+    uses_band: false,
+};
+
+static DATA_ANALYSIS: Needs = Needs {
+    kinds: LONGER_SPANS,
+    auto: Auto::WholeFile,
+    channels: Channels::Any,
+    microphone: false,
+    moment_s: 0.0,
+    moment_samples: 0,
+    uses_band: false,
+};
+
+static CALL_DETECTION: Needs = Needs {
+    kinds: &[
+        Kind::WholeFile,
+        Kind::InView,
+        Kind::Selection,
+        Kind::Annotation,
+        Kind::Pulse,
+    ],
+    auto: Auto::WholeFile,
+    channels: Channels::Detectors,
+    microphone: false,
+    moment_s: 0.0,
+    moment_samples: 0,
+    uses_band: true,
+};
+
+/// What `tab` needs, or `None` for a tab that is not about a part of the
+/// sound.
+pub fn needs(tab: RightSidebarTab) -> Option<&'static Needs> {
+    match tab {
+        RightSidebarTab::Psd => Some(&POWER_SPECTRUM),
+        RightSidebarTab::StereoImage => Some(&STEREO_IMAGE),
+        RightSidebarTab::Voice => Some(&VOICE),
+        RightSidebarTab::Analysis => Some(&DATA_ANALYSIS),
+        RightSidebarTab::CallDetection => Some(&CALL_DETECTION),
+        RightSidebarTab::Metadata
+        | RightSidebarTab::Selection
+        | RightSidebarTab::Export
+        | RightSidebarTab::LiveExplorer
+        | RightSidebarTab::BatBook
+        | RightSidebarTab::DebugLog => None,
+    }
+}
+
+/// A choice that is heard in stereo.
+pub fn in_stereo(view: &ChannelView) -> bool {
+    use ChannelView::{Pair, Stereo, StereoMix};
+    matches!(view, Stereo | StereoMix | Pair(..))
+}
+
+impl Needs {
+    pub fn takes(&self, kind: Kind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
+    /// Samples of a moment at `rate`.
+    pub fn moment(&self, rate: u32) -> u64 {
+        ((self.moment_s * f64::from(rate)) as u64).max(self.moment_samples)
+    }
+
+    /// The channel choice to read. Tracked.
+    pub fn view(&self, state: AppState) -> ChannelView {
+        let own = || state.region.channels().get();
+        let same = || state.viewmode.channel_view().get();
+        match self.channels {
+            Channels::Any => own().unwrap_or_else(same),
+            Channels::Detectors => same(),
+            Channels::LeftAndRight => own()
+                .filter(in_stereo)
+                .or_else(|| Some(same()).filter(in_stereo))
+                .unwrap_or(ChannelView::StereoMix),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_can_show_what_it_chooses_itself() {
+        for &tab in RightSidebarTab::ALL {
+            let Some(n) = needs(tab) else { continue };
+            let own: &[Kind] = match n.auto {
+                Auto::WholeFile => &[Kind::WholeFile],
+                Auto::SelectedElseWhole => &[Kind::Selection, Kind::WholeFile],
+                Auto::SelectedElseInView => &[Kind::Selection, Kind::InView],
+                Auto::PlayingElseSelectedElseInView => {
+                    &[Kind::PlayPosition, Kind::Selection, Kind::InView]
+                }
+            };
+            for &kind in own {
+                assert!(n.takes(kind), "{tab:?} {kind:?}");
+            }
+            assert_eq!(n.takes(Kind::PlayPosition), n.moment_s > 0.0, "{tab:?}");
+        }
+    }
+}

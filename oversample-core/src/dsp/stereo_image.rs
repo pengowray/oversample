@@ -10,6 +10,9 @@
 //! - pi/4 (up and right): right channel only
 //! - 0 or pi (flat): L and R are equal with opposite polarity
 
+use crate::audio::source::{ChannelView, StereoChoice};
+use crate::dsp::filters::butterworth_bandpass;
+use crate::measure::{Cut, Measure, Pace, PieceSound, Pieces};
 use std::f32::consts::PI;
 
 /// Result of [`polar_levels`].
@@ -33,6 +36,84 @@ impl PolarLevels {
     }
 }
 
+/// Sums over frames that [`PolarLevels`] is worked out from. The sums of
+/// several stretches add up to those of all of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolarSums {
+    frames: u64,
+    /// `L^2 + R^2` of the frames in each angle bin.
+    bins: Vec<f64>,
+    ll: f64,
+    rr: f64,
+    lr: f64,
+}
+
+impl PolarSums {
+    pub fn new(bins: usize) -> Self {
+        Self {
+            frames: 0,
+            bins: vec![0.0; bins],
+            ll: 0.0,
+            rr: 0.0,
+            lr: 0.0,
+        }
+    }
+
+    /// The mean of each channel, for [`PolarSums::add`].
+    pub fn means(left: &[f32], right: &[f32]) -> (f32, f32) {
+        let mean = |v: &[f32]| {
+            (v.iter().map(|&v| f64::from(v)).sum::<f64>() / v.len().max(1) as f64) as f32
+        };
+        (mean(left), mean(right))
+    }
+
+    /// Adds the frames both slices have, with `means` taken away from them.
+    pub fn add(&mut self, left: &[f32], right: &[f32], (mean_l, mean_r): (f32, f32)) {
+        let last = self.bins.len().saturating_sub(1);
+        if self.bins.is_empty() {
+            return;
+        }
+        let scale = self.bins.len() as f32 / PI;
+        self.frames += left.len().min(right.len()) as u64;
+        for (&l, &r) in left.iter().zip(right) {
+            let (l, r) = (l - mean_l, r - mean_r);
+            let energy = l * l + r * r;
+            if energy == 0.0 {
+                continue;
+            }
+            self.ll += f64::from(l * l);
+            self.rr += f64::from(r * r);
+            self.lr += f64::from(l * r);
+            let (mut x, mut y) = (r - l, l + r);
+            if y < 0.0 {
+                x = -x;
+                y = -y;
+            }
+            let bin = ((y.atan2(x) * scale) as usize).min(last);
+            self.bins[bin] += f64::from(energy);
+        }
+    }
+
+    pub fn merge(&mut self, other: &PolarSums) {
+        self.frames += other.frames;
+        for (a, b) in self.bins.iter_mut().zip(&other.bins) {
+            *a += b;
+        }
+        self.ll += other.ll;
+        self.rr += other.rr;
+        self.lr += other.lr;
+    }
+
+    pub fn levels(&self) -> PolarLevels {
+        let frames = self.frames.max(1) as f64;
+        PolarLevels {
+            mean_square: self.bins.iter().map(|s| (s / frames) as f32).collect(),
+            correlation: (self.ll > 0.0 && self.rr > 0.0)
+                .then(|| (self.lr / (self.ll * self.rr).sqrt()).clamp(-1.0, 1.0) as f32),
+        }
+    }
+}
+
 /// Measures the polar level of `left` and `right` in `bins` angle bins. Uses
 /// the frames both slices have. Each channel's mean is subtracted first, so a
 /// DC offset in one channel does not tilt the result.
@@ -40,46 +121,96 @@ impl PolarLevels {
 /// An odd `bins` puts equal channels in the middle of a bin. With an even
 /// count they fall on the edge between two bins.
 pub fn polar_levels(left: &[f32], right: &[f32], bins: usize) -> PolarLevels {
-    let frames = left.len().min(right.len());
-    let mut mean_square = vec![0.0f32; bins];
-    if frames == 0 || bins == 0 {
-        return PolarLevels {
-            mean_square,
-            correlation: None,
-        };
-    }
-    let (left, right) = (&left[..frames], &right[..frames]);
-    let mean_l = (left.iter().map(|&v| v as f64).sum::<f64>() / frames as f64) as f32;
-    let mean_r = (right.iter().map(|&v| v as f64).sum::<f64>() / frames as f64) as f32;
+    let mut sums = PolarSums::new(bins);
+    sums.add(left, right, PolarSums::means(left, right));
+    sums.levels()
+}
 
-    let mut sums = vec![0.0f64; bins];
-    let (mut ll, mut rr, mut lr) = (0.0f64, 0.0f64, 0.0f64);
-    let scale = bins as f32 / PI;
-    for (&l, &r) in left.iter().zip(right) {
-        let (l, r) = (l - mean_l, r - mean_r);
-        let energy = l * l + r * r;
-        if energy == 0.0 {
-            continue;
+/// Settings of [`StereoImage`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StereoSettings {
+    pub bins: usize,
+    /// Keep only these frequencies, Hz.
+    pub band: Option<(f64, f64)>,
+}
+
+/// The polar levels of a part: its left and right channel, or of a sound with
+/// more channels what the chosen view plays left and right.
+pub struct StereoImage;
+
+/// Samples before a piece that the band-pass filter settles on.
+const WARM_UP: u64 = 4_096;
+/// Frames between two pauses.
+const BLOCK: usize = 16_384;
+
+/// The left and the right side of `view` in a sound with `channels` channels.
+/// A view that is heard in mono gives the stereo mix.
+pub fn sides(view: ChannelView, channels: u32) -> [ChannelView; 2] {
+    let choice = match view {
+        _ if channels <= 2 => return [ChannelView::Channel(0), ChannelView::Channel(1)],
+        ChannelView::Stereo => StereoChoice::Standard,
+        ChannelView::Pair(a, b) => StereoChoice::Pair(a, b),
+        _ => StereoChoice::Mix,
+    };
+    [ChannelView::Left(choice), ChannelView::Right(choice)]
+}
+
+impl Measure for StereoImage {
+    const NAME: &'static str = "stereo image";
+    type Settings = StereoSettings;
+    type Join = ();
+    type Piece = PolarSums;
+    type Out = PolarLevels;
+
+    fn cut(s: &StereoSettings, _rate: u32, _total: u64) -> Cut {
+        Cut {
+            lead: if s.band.is_some() { WARM_UP } else { 0 },
+            ..Cut::exact(1 << 18)
         }
-        ll += (l * l) as f64;
-        rr += (r * r) as f64;
-        lr += (l * r) as f64;
-        let (mut x, mut y) = (r - l, l + r);
-        if y < 0.0 {
-            x = -x;
-            y = -y;
+    }
+
+    fn views(_: &StereoSettings, view: ChannelView, channels: u32) -> Vec<ChannelView> {
+        sides(view, channels).to_vec()
+    }
+
+    async fn piece(
+        s: &StereoSettings,
+        sound: &PieceSound<'_>,
+        pace: &impl Pace,
+    ) -> Option<PolarSums> {
+        let mut own = [Vec::new(), Vec::new()];
+        for (i, own) in own.iter_mut().enumerate() {
+            *own = match s.band {
+                Some((low, high)) => {
+                    let mut all = butterworth_bandpass(&sound.views[i], sound.rate, low, high);
+                    let skip = (sound.span.start - sound.span.from) as usize;
+                    all.drain(..skip.min(all.len()));
+                    all
+                }
+                None => sound.own(i).to_vec(),
+            };
+            pace.rest().await?;
         }
-        let bin = ((y.atan2(x) * scale) as usize).min(bins - 1);
-        sums[bin] += energy as f64;
+        let [left, right] = own;
+        let means = PolarSums::means(&left, &right);
+        let mut sums = PolarSums::new(s.bins);
+        for (l, r) in left.chunks(BLOCK).zip(right.chunks(BLOCK)) {
+            sums.add(l, r, means);
+            pace.rest().await?;
+        }
+        Some(sums)
     }
-    for (out, sum) in mean_square.iter_mut().zip(&sums) {
-        *out = (sum / frames as f64) as f32;
+
+    fn bytes(piece: &PolarSums) -> usize {
+        std::mem::size_of::<PolarSums>() + piece.bins.len() * 8
     }
-    let correlation =
-        (ll > 0.0 && rr > 0.0).then(|| (lr / (ll * rr).sqrt()).clamp(-1.0, 1.0) as f32);
-    PolarLevels {
-        mean_square,
-        correlation,
+
+    fn join(s: &StereoSettings, _: &(), pieces: &Pieces<'_, PolarSums>) -> PolarLevels {
+        let mut all = PolarSums::new(s.bins);
+        for (_, p) in pieces.pieces {
+            all.merge(p);
+        }
+        all.levels()
     }
 }
 
@@ -170,5 +301,43 @@ mod tests {
         let levels = polar_levels(&[], &[], BINS);
         assert!(levels.mean_square.iter().all(|&v| v == 0.0));
         assert_eq!(levels.correlation, None);
+    }
+
+    #[test]
+    fn a_part_is_the_same_in_pieces() {
+        use crate::measure::testing::{run, run_in_one};
+        let rate = 192_000;
+        let wave = |f: f32, len: u32| -> Vec<f32> {
+            (0..len)
+                .map(|i| (i as f32 * f / rate as f32 * std::f32::consts::TAU).sin())
+                .collect()
+        };
+        let len = 700_000;
+        // 30 kHz at the left, 60 kHz in both.
+        let (low, high) = (wave(30_000.0, len), wave(60_000.0, len));
+        let left: Vec<f32> = low
+            .iter()
+            .zip(&high)
+            .map(|(a, b)| a * 0.5 + b * 0.2)
+            .collect();
+        let right: Vec<f32> = high.iter().map(|b| b * 0.2).collect();
+        let views = [left, right];
+        for band in [None, Some((20_000.0, 40_000.0)), Some((50_000.0, 70_000.0))] {
+            let s = StereoSettings { bins: BINS, band };
+            let part = (150_000, 690_000);
+            let a = run::<StereoImage>(&s, &(), &views, rate, part);
+            let b = run_in_one::<StereoImage>(&s, &(), &views, rate, part);
+            for (x, y) in a.mean_square.iter().zip(&b.mean_square) {
+                assert!((x - y).abs() < 1e-3, "{band:?}: {x} {y}");
+            }
+            let c = (a.correlation.unwrap(), b.correlation.unwrap());
+            assert!((c.0 - c.1).abs() < 1e-3, "{band:?}: {c:?}");
+        }
+        let at = |band| {
+            let s = StereoSettings { bins: BINS, band };
+            loudest_angle_deg(&run::<StereoImage>(&s, &(), &views, rate, (0, 40_000)))
+        };
+        assert!((at(Some((20_000.0, 40_000.0))) - 135.0).abs() < 8.0);
+        assert!((at(Some((50_000.0, 70_000.0))) - 90.0).abs() < 8.0);
     }
 }

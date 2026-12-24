@@ -128,6 +128,7 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
     });
     if let Some(id) = closed {
         crate::live_state::forget_entry(state, id);
+        crate::measure::forget_file(id);
     }
     // Reconcile the positional caches + multi-select + timeline (shared with
     // the stop-listening removal path in live_recording).

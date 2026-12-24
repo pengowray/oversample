@@ -43,6 +43,9 @@ pub enum Icon {
     Grid,
     /// Sine wave (waveform overview).
     Wave,
+    /// One steep falling line between two short flat ones (a bat's call on a
+    /// spectrogram: one pulse).
+    Pulse,
     ArrowLeft,
     ArrowRight,
     ArrowUp,
@@ -163,6 +166,7 @@ impl Icon {
                 r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>"#
             }
             Icon::Wave => r#"<path d="M2 12c2-6 3-6 5 0s3 6 5 0 3-6 5 0 3 6 5 0"/>"#,
+            Icon::Pulse => r#"<path d="M9 3c0 9 1.5 14 8 16"/><path d="M3 21h18" stroke-dasharray="2 3"/>"#,
             Icon::ArrowLeft => r#"<path d="M19 12H5"/><path d="M12 5l-7 7 7 7"/>"#,
             Icon::ArrowRight => r#"<path d="M5 12h14"/><path d="M12 5l7 7-7 7"/>"#,
             Icon::ArrowUp => r#"<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>"#,

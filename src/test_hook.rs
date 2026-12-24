@@ -59,6 +59,21 @@ pub fn install(state: AppState) {
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
         let o = js_sys::Object::new();
+        {
+            // The part the open sidebar tab shows, and the pieces kept.
+            let part = crate::region::step::part_now(state);
+            let kind = part.as_ref().map(|p| format!("{:?}", p.kind));
+            set(&o, "partKind", kind.map_or(JsValue::NULL, JsValue::from));
+            set(&o, "partStart", opt_f64(part.as_ref().map(|p| p.secs().0)));
+            set(&o, "partEnd", opt_f64(part.as_ref().map(|p| p.secs().1)));
+            let work = format!("{:?}", state.region.work().get_untracked());
+            set(&o, "partWork", JsValue::from(work));
+            set(
+                &o,
+                "measureBytes",
+                JsValue::from_f64(crate::measure::size() as f64),
+            );
+        }
         // View
         set(
             &o,

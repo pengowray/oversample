@@ -23,6 +23,12 @@
 //!    off, and a faint sound straight after a much louder one is dropped as
 //!    its echo.
 //!
+//! ## A whole recording
+//!
+//! [`Pulses`] is the same search in pieces of a recording, for next and
+//! previous pulse and for measurements of a pulse. Each piece has a noise
+//! floor of its own.
+//!
 //! ## The picture
 //!
 //! [`picture`] computes one FFT per pixel column, with a window matched to
@@ -31,6 +37,7 @@
 //! sound in the recording.
 
 use super::fft::{hann_window, plan_fft_forward};
+use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces};
 use realfft::num_complex::Complex;
 use std::collections::VecDeque;
 
@@ -87,6 +94,85 @@ pub struct Pulse {
     pub peak_db: f32,
     /// The sound had not ended at the stretch's end.
     pub unfinished: bool,
+}
+
+/// The pulses of a recording, in pieces. A pulse belongs to the piece it
+/// starts in, and has the same start and end whichever part is asked for.
+pub struct Pulses;
+
+/// The band pulses are looked for in, Hz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PulseBand {
+    pub lo_hz: f32,
+    pub hi_hz: f32,
+}
+
+/// Columns computed between two pauses.
+const COLUMNS_PER_REST: usize = 32;
+
+impl Measure for Pulses {
+    const NAME: &'static str = "pulses";
+    type Settings = PulseBand;
+    type Join = ();
+    type Piece = Vec<Pulse>;
+    type Out = Vec<Pulse>;
+
+    fn cut(_: &PulseBand, rate: u32, _total: u64) -> Cut {
+        let secs = |s: f64| (s * f64::from(rate)).round() as u64;
+        // Bat calls are short and many. Syllables of birds and people are
+        // longer, and the floor needs quiet between them.
+        let (len, around) = if rate > 96_000 {
+            (0.8, 0.4)
+        } else {
+            (2.0, 1.0)
+        };
+        Cut {
+            len: secs(len).max(1),
+            lead: secs(around / 2.0),
+            trail: secs(around),
+            edges: Edges::Whole,
+        }
+    }
+
+    async fn piece(
+        band: &PulseBand,
+        sound: &PieceSound<'_>,
+        pace: &impl Pace,
+    ) -> Option<Vec<Pulse>> {
+        let span = sound.span;
+        let samples = &sound.views[0];
+        let mut columns = PulseColumns::new(sound.rate);
+        let hop = columns.hop * COLUMNS_PER_REST;
+        let mut to = span.from;
+        while to < span.to {
+            to = (to + hop as u64).min(span.to);
+            if let Some((start, len)) = columns.move_to(span.from, to) {
+                let at = (start - span.from) as usize;
+                columns.add(start, samples.get(at..at + len).unwrap_or(&[]));
+            }
+            pace.rest().await?;
+        }
+        let rate = f64::from(sound.rate);
+        let (from, to) = (span.start as f64 / rate, span.end as f64 / rate);
+        let mut found = columns.find((band.lo_hz, band.hi_hz));
+        // One that began before the piece is in the piece before.
+        found.retain(|p| (p.start_s >= from || span.start == 0) && p.start_s < to);
+        Some(found)
+    }
+
+    fn bytes(piece: &Vec<Pulse>) -> usize {
+        piece.capacity() * std::mem::size_of::<Pulse>()
+    }
+
+    fn join(_: &PulseBand, _: &(), pieces: &Pieces<'_, Vec<Pulse>>) -> Vec<Pulse> {
+        let (from, to) = pieces.secs();
+        pieces
+            .pieces
+            .iter()
+            .flat_map(|(_, p)| p.iter().copied())
+            .filter(|p| p.end_s > from && p.start_s < to)
+            .collect()
+    }
 }
 
 /// FFT columns of a stretch of a recording.
@@ -777,5 +863,46 @@ mod tests {
             assert!((start + 0.003 - mid).abs() < 0.0002, "{hz}: {start}");
         }
         assert!((start_along(&pic, frame, &m, &[]) - mid).abs() < 1e-9);
+    }
+
+    #[test]
+    fn each_pulse_of_a_recording_is_found_once() {
+        use crate::measure::testing::run;
+        let rate = 256_000u32;
+        let len = rate as usize * 4;
+        // Quiet noise with a sweep every 100 ms, some across the ends of
+        // pieces (0.8, 1.6, 2.4 s).
+        let mut x: Vec<f32> = (0..len as u32)
+            .map(|i| ((i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 - 0.5) * 0.002)
+            .collect();
+        let starts: Vec<f64> = (0..39).map(|i| 0.047 + f64::from(i) * 0.1003).collect();
+        for &s in &starts {
+            let at = (s * f64::from(rate)) as usize;
+            let n = rate as usize / 200;
+            let mut phase = 0.0f64;
+            for i in 0..n {
+                let t = i as f64 / n as f64;
+                phase += std::f64::consts::TAU * (80_000.0 - 40_000.0 * t) / f64::from(rate);
+                x[at + i] += (phase.sin() * (std::f64::consts::PI * t).sin() * 0.3) as f32;
+            }
+        }
+        let views = [x];
+        let band = PulseBand {
+            lo_hz: 15_000.0,
+            hi_hz: 120_000.0,
+        };
+        let all = run::<Pulses>(&band, &(), &views, rate, (0, len as u64));
+        assert_eq!(all.len(), starts.len(), "{all:?}");
+        for (p, s) in all.iter().zip(&starts) {
+            assert!((p.start_s - s).abs() < 0.003, "{p:?} at {s}");
+        }
+        // Asked for in a part, they are the same pulses.
+        let part = run::<Pulses>(&band, &(), &views, rate, (400_000, 700_000));
+        let expected: Vec<Pulse> = all
+            .iter()
+            .filter(|p| p.end_s > 400_000.0 / 256_000.0 && p.start_s < 700_000.0 / 256_000.0)
+            .copied()
+            .collect();
+        assert_eq!(part, expected);
     }
 }

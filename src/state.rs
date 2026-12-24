@@ -2795,6 +2795,7 @@ pub mod store_fields {
     pub use super::ClassifierStateStoreFields;
     pub use super::DriveStateStoreFields;
     pub use super::VoiceStateStoreFields;
+    pub use crate::region::RegionStateStoreFields;
     pub use crate::scenes::apply::SceneStateStoreFields;
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
@@ -3373,6 +3374,8 @@ pub struct AppState {
     /// Google Drive copies of annotation and project files.
     pub drive: Store<DriveState>,
     /// Voice tab: settings and the latest measurement.
+    /// Which part of the sound the sidebar's tabs are about (`crate::region`).
+    pub region: Store<crate::region::RegionState>,
     pub voice: Store<VoiceState>,
     /// Source layers overlay (beta, local development only).
     pub source_layers: Store<crate::source_layers::SourceLayersState>,
@@ -3932,6 +3935,7 @@ impl AppState {
 
             classifier: Store::new(ClassifierState::default()),
             drive: Store::new(DriveState::new()),
+            region: Store::new(crate::region::RegionState::default()),
             voice: Store::new(VoiceState {
                 settings: crate::voice::saved_settings(),
                 ..VoiceState::default()

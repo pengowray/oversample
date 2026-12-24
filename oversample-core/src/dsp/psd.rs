@@ -4,6 +4,9 @@
 //! with peak detection and bandwidth analysis (-6 dB, -10 dB).
 
 use crate::dsp::fft::{hann_window, plan_fft_forward};
+use crate::measure::{self, Cut, Edges, Measure, NoPause, Pace, PieceSound, Pieces, Span};
+use realfft::num_complex::Complex;
+use std::sync::Arc;
 
 /// Hann window power correction factor: sum of squared window values.
 fn hann_power_sum(size: usize) -> f64 {
@@ -50,86 +53,182 @@ pub struct PsdPeak {
 
 // ── Computation ─────────────────────────────────────────────────────────────
 
-/// Compute PSD using Welch's method (synchronous).
-///
-/// - `samples`: mono f32 audio
-/// - `sample_rate`: Hz
-/// - `nfft`: FFT size (e.g. 256, 512, 1024, 2048, 4096)
-///
-/// Uses 50% overlap and Hann window.
-pub fn compute_psd(
-    samples: &[f32],
-    sample_rate: u32,
-    nfft: usize,
-    peak_freq_range: Option<(f64, f64)>,
-) -> PsdResult {
-    let n_bins = nfft / 2 + 1;
-    let hop = nfft / 2;
-    let window = hann_window(nfft);
-    let power_norm = hann_power_sum(nfft) * sample_rate as f64;
+/// Frames a piece adds up between two pauses. A 16384-sample frame takes
+/// about 0.3 ms in the browser.
+const FRAMES_PER_REST: usize = 4;
 
-    let fft = plan_fft_forward(nfft);
-    let mut input = fft.make_input_vec();
-    let mut spectrum = fft.make_output_vec();
+/// Least samples in a piece. A multiple of every frame step, so frames have
+/// the same places whether a sound is measured in pieces or in one.
+const PIECE_LEN: u64 = 1 << 18;
 
-    let mut accum = vec![0.0f64; n_bins];
-    let mut frame_count = 0usize;
+/// Most pieces of a sound: 1024 of them are 8 MB at an FFT size of 4096.
+const MOST_PIECES: u64 = 1024;
 
-    let mut pos = 0usize;
-    while pos + nfft <= samples.len() {
-        let frame = &samples[pos..pos + nfft];
+/// The power spectrum by Welch's method: the mean power of Hann-windowed
+/// frames that overlap by half. The setting is the FFT size in samples, and
+/// peaks are looked for in the range of [`Measure::Join`], in Hz.
+pub struct Psd;
 
-        // Apply window
-        for (inp, (&s, &w)) in input.iter_mut().zip(frame.iter().zip(window.iter())) {
-            *inp = s * w;
+/// The frames of one piece, added up.
+pub struct PsdSum {
+    /// Power of each bin.
+    power: Vec<f32>,
+    /// What the sum is divided by for the power of a full frame: one for each
+    /// frame, less for a frame that is only partly filled with sound.
+    weight: f64,
+    frames: usize,
+}
+
+impl Measure for Psd {
+    const NAME: &'static str = "psd";
+    type Settings = usize;
+    type Join = Option<(f64, f64)>;
+    type Piece = PsdSum;
+    type Out = PsdResult;
+
+    fn cut(&nfft: &usize, _rate: u32, total: u64) -> Cut {
+        Cut {
+            len: Cut::len_for(PIECE_LEN.max(nfft as u64), total, MOST_PIECES),
+            lead: 0,
+            // Up to where the last frame that starts in the piece ends.
+            trail: nfft as u64,
+            edges: Edges::Exact,
         }
-
-        // FFT
-        fft.process(&mut input, &mut spectrum).expect("FFT failed");
-
-        // Accumulate |X[k]|²
-        for (acc, c) in accum.iter_mut().zip(spectrum.iter()) {
-            *acc += (c.re as f64) * (c.re as f64) + (c.im as f64) * (c.im as f64);
-        }
-
-        frame_count += 1;
-        pos += hop;
     }
 
-    // Average and normalize to PSD, convert to dB
-    let power_db: Vec<f64> = if frame_count > 0 {
-        accum
+    async fn piece(&nfft: &usize, sound: &PieceSound<'_>, pace: &impl Pace) -> Option<PsdSum> {
+        let samples = &sound.views[0];
+        let window = hann_window(nfft);
+        let full = hann_power_sum(nfft);
+        let fft = plan_fft_forward(nfft);
+        let mut input = fft.make_input_vec();
+        let mut spectrum = fft.make_output_vec();
+        let mut accum = vec![0.0f64; nfft / 2 + 1];
+        let mut weight = 0.0;
+        let mut frames = 0;
+        let own = sound.span.len() as usize;
+        let mut pos = 0;
+        while pos < own && pos + nfft <= samples.len() {
+            for (inp, (&s, &w)) in input.iter_mut().zip(samples[pos..].iter().zip(&window)) {
+                *inp = s * w;
+            }
+            fft.process(&mut input, &mut spectrum).ok()?;
+            add_power(&mut accum, &spectrum);
+            weight += 1.0;
+            frames += 1;
+            pos += nfft / 2;
+            if frames % FRAMES_PER_REST == 0 {
+                pace.rest().await?;
+            }
+        }
+        // A part shorter than a frame, such as a pulse: one window as long as
+        // the part, with zeros after it.
+        if frames == 0 && sound.alone && samples.len() >= 2 {
+            let short = hann_window(samples.len());
+            input.fill(0.0);
+            for (inp, (&s, &w)) in input.iter_mut().zip(samples.iter().zip(&short)) {
+                *inp = s * w;
+            }
+            fft.process(&mut input, &mut spectrum).ok()?;
+            add_power(&mut accum, &spectrum);
+            weight = hann_power_sum(samples.len()) / full;
+            frames = 1;
+        }
+        Some(PsdSum {
+            power: accum.iter().map(|&v| v as f32).collect(),
+            weight,
+            frames,
+        })
+    }
+
+    fn bytes(piece: &PsdSum) -> usize {
+        piece.power.len() * std::mem::size_of::<f32>()
+    }
+
+    fn join(
+        &nfft: &usize,
+        &peak_freq_range: &Option<(f64, f64)>,
+        pieces: &Pieces<'_, PsdSum>,
+    ) -> PsdResult {
+        let n_bins = nfft / 2 + 1;
+        let mut accum = vec![0.0f64; n_bins];
+        let mut weight = 0.0;
+        let mut frame_count = 0;
+        for (_, p) in pieces.pieces {
+            for (a, &v) in accum.iter_mut().zip(&p.power) {
+                *a += f64::from(v);
+            }
+            weight += p.weight;
+            frame_count += p.frames;
+        }
+        let norm = weight * hann_power_sum(nfft) * f64::from(pieces.rate);
+        let power_db: Vec<f64> = accum
             .iter()
             .enumerate()
             .map(|(i, &sum)| {
-                let mut psd = sum / (frame_count as f64 * power_norm);
-                // Double non-DC, non-Nyquist bins (one-sided spectrum)
-                if i > 0 && i < n_bins - 1 {
-                    psd *= 2.0;
-                }
+                // One-sided: the bins between 0 and Nyquist count twice.
+                let sides = if i > 0 && i < n_bins - 1 { 2.0 } else { 1.0 };
+                let psd = sum * sides / norm;
                 if psd > 0.0 {
                     10.0 * psd.log10()
                 } else {
                     -200.0
                 }
             })
-            .collect()
-    } else {
-        vec![-200.0; n_bins]
-    };
-
-    let freq_resolution = sample_rate as f64 / nfft as f64;
-    let peaks = find_peaks(&power_db, freq_resolution, peak_freq_range);
-
-    PsdResult {
-        power_db,
-        freq_resolution,
-        sample_rate,
-        nfft,
-        frame_count,
-        peaks,
-        peak_freq_range,
+            .collect();
+        let freq_resolution = f64::from(pieces.rate) / nfft as f64;
+        let peaks = find_peaks(&power_db, freq_resolution, peak_freq_range);
+        PsdResult {
+            power_db,
+            freq_resolution,
+            sample_rate: pieces.rate,
+            nfft,
+            frame_count,
+            peaks,
+            peak_freq_range,
+        }
     }
+}
+
+fn add_power(accum: &mut [f64], spectrum: &[Complex<f32>]) {
+    for (acc, c) in accum.iter_mut().zip(spectrum) {
+        *acc += f64::from(c.re) * f64::from(c.re) + f64::from(c.im) * f64::from(c.im);
+    }
+}
+
+/// The power spectrum of `samples` in one go. Peaks are looked for in
+/// `peak_freq_range` (Hz).
+pub fn compute_psd(
+    samples: &[f32],
+    sample_rate: u32,
+    nfft: usize,
+    peak_freq_range: Option<(f64, f64)>,
+) -> PsdResult {
+    let total = samples.len() as u64;
+    let span = Span {
+        start: 0,
+        end: total,
+        from: 0,
+        to: total,
+    };
+    let views = [samples.to_vec()];
+    let sound = PieceSound {
+        rate: sample_rate,
+        total,
+        span,
+        alone: true,
+        views: &views,
+    };
+    let sum = measure::testing::finish(Psd::piece(&nfft, &sound, &NoPause));
+    let pieces: Vec<_> = sum.into_iter().map(|p| (span, Arc::new(p))).collect();
+    let pieces = Pieces {
+        rate: sample_rate,
+        total,
+        start: 0,
+        end: total,
+        pieces: &pieces,
+    };
+    Psd::join(&nfft, &peak_freq_range, &pieces)
 }
 
 /// Async version that yields periodically via a caller-supplied future.
@@ -424,12 +523,45 @@ mod tests {
     }
 
     #[test]
-    fn short_input_returns_empty_frames() {
-        // nfft larger than the input → no full frame, zero frames averaged.
-        let result = compute_psd(&[0.1f32; 64], 44_100, 1024, None);
-        assert_eq!(result.frame_count, 0);
-        // Every bin should be the -200 dB "no data" sentinel.
-        assert!(result.power_db.iter().all(|&db| db <= -199.0));
+    fn a_part_shorter_than_a_frame_has_the_level_of_its_sound() {
+        let sr = 384_000;
+        // In the middle of a bin.
+        let samples = sine_wave(427.0 * 93.75, sr, sr as usize);
+        let long = compute_psd(&samples, sr, 4096, None);
+        // A pulse of 5 ms.
+        let short = compute_psd(&samples[..1920], sr, 4096, None);
+        assert_eq!(short.frame_count, 1);
+        let (l, s) = (&long.peaks[0], &short.peaks[0]);
+        assert!((s.freq_hz - l.freq_hz).abs() < 100.0);
+        // Its line is wider, by the ratio of the window lengths.
+        let wider = 10.0 * (4096.0f64 / 1920.0).log10();
+        assert!((s.power_db + wider - l.power_db).abs() < 0.2, "{s:?} {l:?}");
+        assert_eq!(compute_psd(&[], sr, 1024, None).frame_count, 0);
+    }
+
+    #[test]
+    fn pieces_give_the_same_as_the_whole() {
+        use crate::measure::testing::{run, run_in_one};
+        let sr = 48_000;
+        // Longer than two pieces, and not steady.
+        let samples: Vec<f32> = (0..700_001u32)
+            .map(|i| {
+                let t = f64::from(i) / 48_000.0;
+                ((t * t * 9_000.0).sin() * 0.3) as f32
+                    + (i.wrapping_mul(2_654_435_761) >> 20) as f32 / 40_960.0
+            })
+            .collect();
+        let views = [samples];
+        for nfft in [256, 4096] {
+            for part in [(0, 700_001), (262_144, 600_000), (300_000, 310_000)] {
+                let a = run::<Psd>(&nfft, &None, &views, sr, part);
+                let b = run_in_one::<Psd>(&nfft, &None, &views, sr, part);
+                assert_eq!(a.frame_count, b.frame_count, "{nfft} {part:?}");
+                for (x, y) in a.power_db.iter().zip(&b.power_db) {
+                    assert!((x - y).abs() < 1e-4, "{nfft} {part:?}: {x} {y}");
+                }
+            }
+        }
     }
 
     #[test]

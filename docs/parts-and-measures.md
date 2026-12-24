@@ -1,0 +1,108 @@
+# Parts and measures
+
+How the sidebar tabs choose which part of a recording they are about, how they
+show it, and how results worked out from the sound are kept.
+
+| Module | What it does |
+|---|---|
+| `src/region/` | Which part of the sound: one choice for all tabs |
+| `src/components/part_bar.rs` | The bar that shows and changes it, and its mark on the spectrogram |
+| `oversample-core/src/measure.rs` | `Measure`: the form of a calculation on a part, in pieces |
+| `src/measure/` | Runs measures and keeps their pieces |
+
+## Adding a kind of result
+
+1. The calculation: a `Measure` in `oversample-core`, with a test that its
+   pieces give what the whole gives (`measure::testing::run` and
+   `run_in_one`). `dsp/psd.rs` and `dsp/pulse_find.rs` have examples.
+2. A panel that calls `measure::follow` and draws `Following::shown`, or a
+   strip that calls `measure::ahead`.
+3. For a new sidebar tab: its `Needs` in `region/tabs.rs`. The compiler asks
+   for it. The tab then has the bar.
+4. To keep results as annotations that can be made again: see "Kept results".
+
+The part, its bar, progress, pausing, streamed files, the play position and
+the microphone as the part, the cache, and dropping results when the sound
+changes all come with these steps.
+
+## The part
+
+`Pick` is what the user chose, `Kind` what a part is, and `Part` the samples:
+`start..end` of a `Sound`, with a frequency range when a selection,
+annotation, pulse or call has one. `region::find(state, needs)` is reactive
+and is the only code that turns the pick into samples. A panel must not read
+the selection or the view for this.
+
+| Kind | What it is |
+|---|---|
+| Whole file | |
+| In view | What the main view shows. Its ends move in steps, so a view that follows playback is not a new part with each frame |
+| Selection, Annotation | The selection, or the selected annotations |
+| Pulse | The newest pulse while the recording plays, else the one that was clicked or stepped to |
+| Detected call | The same for the Call detection tab's list |
+| Play position | The last moment before it. `Needs::moment_s` says how long |
+| Microphone | The newest sound. It cannot be chosen: it is used while the mic is on |
+
+Rules:
+
+- One choice for all tabs. A tab that cannot show the chosen kind shows its
+  own choice (`Auto`) and says so in the bar.
+- "Selection" and "Annotation" with nothing selected show the tab's own choice
+  until there is one.
+- "Lock" keeps the exact samples whatever is selected, shown or played. It
+  belongs to the recording.
+- The mouse pointer never changes the sidebar's numbers.
+- The numbers a panel shows always have the part they are for
+  (`Shown::part`), so one part's numbers cannot stand under another's name.
+  A panel dims an old result (`Following::is_old`).
+- A closed sidebar measures nothing (`region::shown_part`).
+- Pulses are found a piece of the recording at a time around the moment asked
+  for. A long recording is never searched as a whole.
+
+Each kind has a name, an icon and a colour in `region/text.rs` and
+`css/part-bar.css`. Use them wherever something says what part it is about:
+the bar, the mark along the time axis, the picture-in-picture boxes.
+
+## Measures
+
+`Measure::cut` says how a sound is divided. Pieces are counted from the
+sound's first sample, so parts that overlap have pieces in common.
+
+- `Edges::Exact`: a part that ends inside a piece gets a piece of its own
+  there, and nothing outside the part is read. For sums (a spectrum, levels).
+- `Edges::Whole`: whole pieces are measured, and `join` leaves out what is
+  outside. For lists of times (pulses, pitch).
+
+`Settings` is what the pieces depend on. `Join` is what only the joining
+depends on, so that changing it needs no new pieces. A piece must not depend
+on which part was asked for, except through `PieceSound::alone`.
+
+`piece` is async and calls `Pace::rest` about every millisecond of work.
+
+### Running
+
+One piece is measured at a time, in slices after the tiles of the main view:
+8 ms while the view is still, 3 ms after each frame while it moves or sound
+plays, less when tiles are missing. `Priority` says which piece goes first.
+
+`follow` shows a part whose pieces are all there at once. Otherwise it waits
+until the part has not changed for 120 ms (300 ms at most), measures from the
+part's start, and shows what it has every 500 ms. After a minute of work on
+one part it pauses, and the bar offers "Measure the rest". The play position
+and the microphone's sound are measured as one piece, at once, and not kept.
+
+`ahead` measures the pieces in view and then the ones after it.
+
+### The cache
+
+One store for all measures, 96 MB, which drops the pieces used longest ago.
+The key is the sound (file, rate, channels, and the `AudioSource` itself), the
+settings, and the samples. `measure::forget_file` drops a file's pieces when it
+is closed or gets another sound.
+
+## Not part of this
+
+- `level_pass` and `low_gain_scan` read a file once from start to end for
+  several readers and have stores of their own.
+- The classifiers' results are in `classifier.results`: their windows are kept
+  for the session and joined with live readings.

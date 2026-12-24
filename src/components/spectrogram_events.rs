@@ -1147,6 +1147,16 @@ pub fn on_pointerup(
             if state.call_detection.picked_box().get_untracked() != picked {
                 state.call_detection.picked_box().set(picked);
             }
+            // The sidebar shows the pulse that is clicked.
+            let at = pointer_to_xtf(
+                ev.client_x() as f64,
+                ev.client_y() as f64,
+                canvas_ref,
+                &state,
+            );
+            if let Some((_, _, t, _)) = at {
+                crate::region::pulses::clicked(state, t);
+            }
         }
         if let Some(i) = strip_tap {
             // A label on the strip is drawn over everything else, so it wins.

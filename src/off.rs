@@ -111,6 +111,13 @@ pub enum Off {
     /// "Group" and "Ungroup", under the annotation list.
     NoAnnotationPicked,
     NoGroupPicked,
+    /// The sidebar's choice of a part: no annotation is selected, call
+    /// detection has found nothing, or the tab has no part now.
+    NoAnnotationSelected,
+    NoCalls,
+    NoPart,
+    /// The buttons for the previous and next annotation, pulse or call.
+    NoMoreItems,
     /// A project with no unsaved changes.
     ProjectSaved,
     /// The recording is still being read.
@@ -213,6 +220,10 @@ impl Off {
             Off::NoFolder => format!(
                 "Oversample doesn't know the recording's folder. {press} \"Save as\u{2026}\"."
             ),
+            Off::NoAnnotationSelected => "Select an annotation first.".into(),
+            Off::NoCalls => "No detected calls. Find them in the Call detection tab.".into(),
+            Off::NoPart => "No part of a recording is shown now.".into(),
+            Off::NoMoreItems => "There are no more in this direction.".into(),
             Off::NoAnnotationPicked => {
                 "First select one or more annotations in the list above.".into()
             }
@@ -783,6 +794,10 @@ mod tests {
             | Off::NoAnnotations
             | Off::NoFolder
             | Off::NoAnnotationPicked
+            | Off::NoAnnotationSelected
+            | Off::NoCalls
+            | Off::NoPart
+            | Off::NoMoreItems
             | Off::NoGroupPicked
             | Off::ProjectSaved
             | Off::StillLoading
@@ -834,6 +849,10 @@ mod tests {
             Off::NoAnnotations,
             Off::NoFolder,
             Off::NoAnnotationPicked,
+            Off::NoAnnotationSelected,
+            Off::NoCalls,
+            Off::NoPart,
+            Off::NoMoreItems,
             Off::NoGroupPicked,
             Off::ProjectSaved,
             Off::StillLoading,

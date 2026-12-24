@@ -427,6 +427,37 @@ fn moving_slice_end(now: f64, frame_start: f64, picture_behind: bool) -> f64 {
     }
 }
 
+/// Milliseconds of work that is not for tiles, such as a measurement for the
+/// sidebar, between two yields while the view is still.
+const OTHER_IDLE_MS: f64 = 8.0;
+/// The same after each drawn frame while the view moves or audio plays.
+const OTHER_MOVING_MS: f64 = 3.0;
+/// The same while tiles are being computed too.
+const OTHER_BESIDE_TILES_MS: f64 = 1.5;
+/// While the view lacks even baseline tiles, other work gets one slice in
+/// this many frames.
+const OTHER_BEHIND_FRAMES: u32 = 10;
+
+/// Waits until work that is not for tiles can go on, and returns how long its
+/// next slice may last (ms).
+pub(crate) async fn next_other_slice() -> f64 {
+    if !moving() {
+        yield_task().await;
+        return OTHER_IDLE_MS;
+    }
+    for _ in 0..OTHER_BEHIND_FRAMES {
+        after_frame().await;
+        if !picture_behind() {
+            break;
+        }
+    }
+    if BUSY.with(|b| b.get()) {
+        OTHER_BESIDE_TILES_MS
+    } else {
+        OTHER_MOVING_MS
+    }
+}
+
 /// Resolves after the browser has drawn its next frame, or after
 /// [`FRAME_WAIT_MAX_MS`] when it draws none (a hidden page).
 async fn after_frame() {

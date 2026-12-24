@@ -57,6 +57,36 @@ pub struct SoundId {
     source: Option<Weak<dyn AudioSource>>,
 }
 
+impl SoundId {
+    pub fn new(key: SoundKey, source: Option<&Arc<dyn AudioSource>>) -> Self {
+        Self {
+            key,
+            source: source.map(Arc::downgrade),
+        }
+    }
+
+    /// The file, or `None` for sound from the microphone.
+    pub fn file(&self) -> Option<u64> {
+        self.key.file
+    }
+
+    /// The same recording at the same rate, whichever channels are read.
+    pub fn same_recording(&self, other: &Self) -> bool {
+        let view = self.key.view;
+        let other = Self {
+            key: SoundKey { view, ..other.key },
+            source: other.source.clone(),
+        };
+        *self == other
+    }
+}
+
+impl std::fmt::Debug for SoundId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.key.fmt(f)
+    }
+}
+
 impl PartialEq for SoundId {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
