@@ -243,7 +243,9 @@ fn line_drawing_hidden() -> Field {
         (LinePart::NoteLines, "note_lines"),
         (LinePart::Particles, "particles"),
         (LinePart::RainDots, "rain_dots"),
-        (LinePart::DoubleImage, "double_image"),
+        (LinePart::SplitRings, "split_rings"),
+        // Its name in v0.5.603: read, not written.
+        (LinePart::SplitRings, "double_image"),
         (LinePart::Beats, "slow_beats"),
     ];
     field(

@@ -118,7 +118,7 @@ pub enum LinePart {
     RainDots,
     /// The second figure, further from the first the larger the share of the
     /// region of calls.
-    DoubleImage,
+    SplitRings,
     /// The rings swell with an even beat of 2 to 8 sounds a second.
     Beats,
 }
@@ -135,7 +135,7 @@ impl LinePart {
         Self::NoteLines,
         Self::Particles,
         Self::RainDots,
-        Self::DoubleImage,
+        Self::SplitRings,
         Self::Beats,
     ];
 
@@ -153,7 +153,7 @@ impl LinePart {
             Self::NoteLines => "notes",
             Self::Particles => "particles",
             Self::RainDots => "rain",
-            Self::DoubleImage => "double",
+            Self::SplitRings => "split",
             Self::Beats => "beats",
         }
     }
@@ -166,7 +166,7 @@ impl LinePart {
             Self::Older | Self::Shapes | Self::RainDots => style != Strokes,
             Self::Textures | Self::Particles => style != Scope,
             Self::NoteLines => matches!(style, RingsTraces | Traces),
-            Self::DoubleImage => matches!(style, RingsTraces | Rings | Scope),
+            Self::SplitRings => matches!(style, RingsTraces | Rings | Scope),
             Self::Beats => matches!(style, RingsTraces | Rings),
         }
     }
