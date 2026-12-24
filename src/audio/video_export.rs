@@ -17,7 +17,9 @@ use crate::audio::export::{
     save_export_bytes, show_export_failed, video_file_name, RegionError, RegionProcessor,
 };
 use crate::audio::webcodecs_bindings as wc;
+use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{self, ColormapMode, SpectDisplaySettings, TileSource};
+use crate::canvas::xform_picture;
 use crate::components::pip::video as pip_video;
 use crate::state::{AppState, AudioCodecOption, VideoCodec, VideoFreqRange, VideoViewMode};
 use crate::web_util::yield_now;
@@ -72,11 +74,15 @@ struct RenderParams {
     time_res: f64,
     duration: f64,
     start_time: f64,
+    /// The frequency at the top of the tiles.
     file_max_freq: f64,
     freq_crop_lo: f64,
     freq_crop_hi: f64,
     colormap: ColormapMode,
     display_settings: SpectDisplaySettings,
+    /// What PASS, the notch filter and noise reduction change in XForm's
+    /// picture, in dB for each row of a tile.
+    freq_adjustments: Option<Vec<f32>>,
     min_freq: f64,
     max_freq: f64,
     canvas_w: u32,
@@ -192,7 +198,7 @@ pub fn effective_freq_range(
 }
 
 /// The low and high frequency (Hz) of the video's picture for `choice`.
-/// `view` is what the spectrogram shows now, `nyquist` the file's top.
+/// `view` is what the spectrogram shows now, `nyquist` the top of its tiles.
 pub fn picture_freq_range(
     choice: VideoFreqRange,
     view: (f64, f64),
@@ -201,6 +207,12 @@ pub fn picture_freq_range(
     band: Option<(f64, f64)>,
 ) -> (f64, f64) {
     let view = (view.0.max(0.0), view.1.min(nyquist));
+    // A view above the top of resampled tiles, where there is no picture.
+    let view = if view.0 < view.1 {
+        view
+    } else {
+        (0.0, nyquist)
+    };
     match (
         effective_freq_range(choice, sound_top, band),
         sound_top,
@@ -385,7 +397,11 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
     // Snapshot rendering parameters from current state
     let time_res = file.spectrogram.time_resolution;
-    let file_max_freq = file.spectrogram.max_freq;
+    let file_max_freq = xform_picture::tiles_top(
+        file.spectrogram.max_freq,
+        sample_rate,
+        state.display.decimate_effective().get_untracked(),
+    );
     let max_display_freq = state.view.max_display_freq().get_untracked();
     let min_display_freq = state.view.min_display_freq().get_untracked();
     let view_freqs = (
@@ -410,17 +426,12 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let band_ff_lo = state.filter.band_ff_freq_lo().get_untracked();
     let band_ff_hi = state.filter.band_ff_freq_hi().get_untracked();
 
-    let colormap = if hfr_enabled && band_ff_hi > band_ff_lo {
-        ColormapMode::HfrFocus {
-            colormap: hfr_colormap_pref,
-            band_ff_lo_frac: band_ff_lo / file_max_freq,
-            band_ff_hi_frac: band_ff_hi / file_max_freq,
-        }
-    } else if hfr_enabled {
-        ColormapMode::Uniform(hfr_colormap_pref)
-    } else {
-        ColormapMode::Uniform(colormap_pref)
-    };
+    let colormap = xform_picture::colours(
+        colormap_pref,
+        hfr_enabled.then_some((hfr_colormap_pref, (band_ff_lo, band_ff_hi))),
+        file_max_freq,
+        xform_picture::changed(*state),
+    );
 
     let (spect_floor, spect_range) = untrack(|| state.spect_floor_range());
     let spect_gamma = state.spect.gamma().get_untracked();
@@ -493,6 +504,11 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         freq_crop_hi,
         colormap,
         display_settings,
+        freq_adjustments: compute_freq_adjustments(
+            state,
+            file_max_freq,
+            state.spect.fft_mode().get_untracked().max_fft_size() / 2 + 1,
+        ),
         min_freq,
         max_freq,
         canvas_w: vid_w,
@@ -1314,7 +1330,7 @@ fn draw_spectrogram(
         r.freq_crop_hi,
         spectrogram_renderer::TileRenderMode::Spectrogram(colormap),
         &r.display_settings,
-        None, // freq_adjustments — skip for simplicity in video export
+        r.freq_adjustments.as_deref(),
         None, // preview fallback — not needed, tiles should be cached
         scroll_offset,
         visible_time,
@@ -1642,6 +1658,11 @@ mod tests {
         assert_eq!(
             picture_freq_range(Sound, (30_000.0, 96_000.0), 96_000.0, Some(24_000.0), None),
             (30_000.0, 96_000.0)
+        );
+        // Resampling has lowered the top to below the view.
+        assert_eq!(
+            picture_freq_range(View, (30_000.0, 96_000.0), 24_000.0, None, None),
+            (0.0, 24_000.0)
         );
         // A band reaching past the file's top stops at the top.
         assert_eq!(

@@ -2,6 +2,7 @@ use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{
     self, Colormap, ColormapMode, FreqMarkerState, FreqShiftMode, PreRendered, SpectDisplaySettings,
 };
+use crate::canvas::xform_picture;
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
 use crate::components::spectrogram_events::{self, SpectInteraction, LABEL_AREA_WIDTH};
@@ -740,12 +741,8 @@ pub fn Spectrogram() -> impl IntoView {
                 .unwrap_or(192_000);
             let file_max_freq = if waterfall_active {
                 original_max_freq
-            } else if decim_effective > 0 && decim_effective < original_sample_rate {
-                let effective_rate =
-                    crate::dsp::filters::decimated_rate(original_sample_rate, decim_effective);
-                effective_rate as f64 / 2.0
             } else {
-                original_max_freq
+                xform_picture::tiles_top(original_max_freq, original_sample_rate, decim_effective)
             };
             let max_freq = max_display_freq.unwrap_or(file_max_freq).min(file_max_freq);
             let min_freq = min_display_freq.unwrap_or(0.0);
@@ -774,21 +771,15 @@ pub fn Spectrogram() -> impl IntoView {
             // --- Normal spectrogram mode ---
 
             // Build colormap
-            let xform_or_decim = state.display.transform().get_untracked()
-                || state.display.xform_enabled().get_untracked()
-                || decim_effective > 0;
             let colormap = if flow_on {
                 ColormapMode::Uniform(Colormap::Greyscale)
-            } else if hfr_enabled && band_ff_hi > band_ff_lo && !xform_or_decim {
-                ColormapMode::HfrFocus {
-                    colormap: hfr_colormap_pref,
-                    band_ff_lo_frac: band_ff_lo / file_max_freq,
-                    band_ff_hi_frac: band_ff_hi / file_max_freq,
-                }
-            } else if hfr_enabled {
-                ColormapMode::Uniform(hfr_colormap_pref)
             } else {
-                ColormapMode::Uniform(colormap_pref)
+                xform_picture::colours(
+                    colormap_pref,
+                    hfr_enabled.then_some((hfr_colormap_pref, (band_ff_lo, band_ff_hi))),
+                    file_max_freq,
+                    xform_picture::changed(state),
+                )
             };
             let colormap_3d = colormap;
             let colormap = if in_3d {
