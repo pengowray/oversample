@@ -42,6 +42,7 @@
 //! sound outside the band leaks little into it.
 
 use oversample_core::erased_sort::SortErased;
+use oversample_core::measure::{Block, Next, Pace, Reading, Scan};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -49,6 +50,7 @@ use realfft::num_complex::Complex;
 use realfft::RealToComplex;
 
 use crate::classifier::{Method, MethodFacts};
+use crate::region::Sound;
 
 /// Frames per model window.
 pub const FRAMES_PER_WINDOW: usize = 150;
@@ -117,6 +119,79 @@ impl FrameLevels {
             SILENT_CDB => f32::NEG_INFINITY,
             c => f32::from(c) / 100.0,
         }
+    }
+}
+
+/// Reads a whole recording for the [`FrameLevels`] of one model's windows.
+/// The result can be dropped to make room: once the quiet windows are known,
+/// only a new run on the recording needs it again.
+pub struct LevelScan {
+    /// `None` once it is read.
+    reading: Option<Reading>,
+    /// The recording can end before its header says.
+    estimated: bool,
+    ended: bool,
+    meter: LevelMeter,
+}
+
+impl LevelScan {
+    pub fn new(sound: &Sound, method: Method) -> Self {
+        let frame_secs = method.window_secs() / FRAMES_PER_WINDOW as f64;
+        let source = sound.source.as_deref();
+        Self {
+            reading: Some(Reading::whole(vec![sound.key.view], sound.total)),
+            estimated: source.is_some_and(|s| s.length_is_estimated()),
+            ended: false,
+            meter: LevelMeter::new(sound.key.rate, frame_secs, model_band(method)),
+        }
+    }
+}
+
+/// Samples measured between two looks at the clock.
+const RUN: usize = 1 << 14;
+
+impl Scan for LevelScan {
+    const NAME: &'static str = "quiet windows";
+    const STAYS: bool = false;
+    type Settings = Method;
+    type Out = FrameLevels;
+
+    async fn next(&mut self, _: &impl Pace) -> Option<Next> {
+        Some(self.reading.take().map_or(Next::Done, Next::Read))
+    }
+
+    async fn block(&mut self, block: &Block<'_>, pace: &impl Pace) -> Option<()> {
+        let (samples, missing) = block.view(0);
+        if self.ended {
+            return Some(());
+        }
+        for run in samples.chunks(RUN) {
+            self.meter.push(run);
+            pace.rest().await?;
+        }
+        // The recording is over, or samples that could not be read count as
+        // silence, as they do in the run.
+        if self.estimated && block.views.is_some() && missing > 0 {
+            self.ended = true;
+            return Some(());
+        }
+        let silence = [0.0; RUN];
+        let mut left = missing as usize;
+        while left > 0 {
+            let run = left.min(RUN);
+            self.meter.push(&silence[..run]);
+            left -= run;
+            pace.rest().await?;
+        }
+        Some(())
+    }
+
+    fn finish(self) -> FrameLevels {
+        self.meter.finish()
+    }
+
+    fn bytes(out: &FrameLevels) -> usize {
+        std::mem::size_of_val(&out.db[..]) + std::mem::size_of_val(&out.band_cdb[..])
     }
 }
 
@@ -500,6 +575,7 @@ pub fn quiet_windows(levels: &FrameLevels, windows: &[(f64, f64)]) -> Vec<bool> 
 mod tests {
     use super::*;
     use crate::pca::SplitMix64;
+    use oversample_core::audio::source::ChannelView;
 
     const RATE: u32 = 48_000;
     const BAND: (f32, f32) = (250.0, 15_000.0);
@@ -564,6 +640,34 @@ mod tests {
     /// as an amplitude factor.
     fn share(lo: f32, hi: f32, rate: u32) -> f32 {
         ((hi - lo) / (rate as f32 / 2.0)).sqrt()
+    }
+
+    /// The scan of `x`, read in blocks of `len`, with a source whose length
+    /// can be `estimated`.
+    fn scan(x: &[f32], len: usize, missing: &[(u64, u64)], estimated: bool) -> FrameLevels {
+        let method = Method::BirdNet;
+        let frame_secs = method.window_secs() / FRAMES_PER_WINDOW as f64;
+        let scan = LevelScan {
+            reading: Some(Reading::whole(vec![ChannelView::MonoMix], x.len() as u64)),
+            estimated,
+            ended: false,
+            meter: LevelMeter::new(RATE, frame_secs, model_band(method)),
+        };
+        oversample_core::measure::testing::scan_in_blocks(scan, |_| x.to_vec(), len, missing)
+    }
+
+    #[test]
+    fn the_levels_do_not_depend_on_the_blocks() {
+        let x = base(&mut SplitMix64::new(4));
+        let one = scan(&x, x.len(), &[], false);
+        assert_eq!(one, scan(&x, 50_021, &[], false));
+        assert_eq!(one, scan(&x, 1 << 19, &[], true));
+        let len = 48_000;
+        let lost = scan(&x, len, &[(48_000, 96_000)], true);
+        let mut silent = x.clone();
+        silent[48_000..96_000].fill(0.0);
+        assert_eq!(lost, scan(&silent, len, &[], false));
+        assert_ne!(lost, one);
     }
 
     #[test]
