@@ -778,12 +778,17 @@ test.describe("a save that takes minutes, in the apps", () => {
   /** The recorded length, by the native side's count, in seconds. */
   const recordedLength = (page: Page) => page.evaluate((rate) => (window as any).__wavFrames / rate, RATE);
 
-  /** Records "To memory" for `ms`, stops, and waits until the app asks for the
-   * samples, which it gets when `saveEnds`. */
-  async function stopsUnfetched(page: Page, ms: number) {
+  /** Records `seconds` of sound "To memory", stops, and waits until the app
+   * asks for the samples, which it gets when `saveEnds`. On a busy computer
+   * the mock mic takes longer than `seconds` to give that much sound. */
+  async function stopsUnfetched(page: Page, seconds: number) {
     await page.evaluate(() => { (window as any).__exactWav = true; });
     await records(page, "To memory");
-    await page.waitForTimeout(ms);
+    await expect.poll(() => page.evaluate((rate) => {
+      const w = window as any;
+      const source = Object.keys(w.__recording).find((s) => w.__recording[s]);
+      return source ? (w.__served[source] - w.__firstFrame) / rate : 0;
+    }, RATE), { timeout: 30_000 }).toBeGreaterThanOrEqual(seconds);
     await stops(page);
     await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
   }
@@ -791,9 +796,8 @@ test.describe("a save that takes minutes, in the apps", () => {
   for (const [when, late] of [["while it plays", false], ["after it has played what the app had", true]] as const) {
     test(`a "To memory" recording plays to its end when the app fetches it ${when}`, async ({ page }) => {
       await opensApp(page);
-      await stopsUnfetched(page, 5000);
+      await stopsUnfetched(page, 5);
       const length = await recordedLength(page);
-      expect(length).toBeGreaterThan(4);
       await notesPlayback(page);
       await page.keyboard.press("Space");
       await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
@@ -823,7 +827,7 @@ test.describe("a save that takes minutes, in the apps", () => {
 
   test("playback that waits for the rest of a recording ends when the app can't fetch it", async ({ page }) => {
     await opensApp(page);
-    await stopsUnfetched(page, 1000);
+    await stopsUnfetched(page, 1);
     await page.keyboard.press("Space");
     await expect.poll(() => buffering(page), { timeout: 15_000 }).toBe(true);
     // HFR on or off starts the sound again, and there is none left to play.
