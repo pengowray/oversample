@@ -489,6 +489,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 file.clone(),
                 vid_w,
                 vid_h - spec_h,
+                view_mode == VideoViewMode::StaticPlayhead,
                 annotations.as_ref(),
             )
         })
@@ -674,14 +675,14 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         None => None,
     };
 
+    let wave_status = |done: f64| {
+        state.export.status().set(Some(format!(
+            "Reading the waveform... {}%",
+            (done * 100.0) as u32
+        )));
+    };
     if let Some(pane) = &render.pane {
-        pane.read_file(|done| {
-            state.export.status().set(Some(format!(
-                "Reading the waveform... {}%",
-                (done * 100.0) as u32
-            )));
-        })
-        .await;
+        pane.read_file(wave_status).await;
         if state.export.cancel().get_untracked() {
             return Ok(None);
         }
@@ -930,7 +931,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 bg_canvas.get_context("2d")?.unwrap().dyn_into()?;
             ensure_tiles(state, &render, scroll_col, zoom).await;
             if let Some(pane) = &render.pane {
-                pane.draw(scroll, zoom).await;
+                pane.draw(scroll, zoom, wave_status).await;
             }
             match &three {
                 Some(three) => render_frame_3d(
@@ -1030,7 +1031,15 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
                 ensure_tiles(state, &render, scroll_col, zoom).await;
                 if let Some(pane) = &render.pane {
-                    pane.draw(scroll, zoom).await;
+                    // Later frames need little more of the waveform, and the
+                    // status has the share of the frames then.
+                    let first = frame_idx == 0;
+                    pane.draw(scroll, zoom, |done| {
+                        if first {
+                            wave_status(done);
+                        }
+                    })
+                    .await;
                 }
                 if let Some(boxes) = &mut boxes {
                     boxes.step(t * 1000.0, render.start_time + spect_t).await;

@@ -9,7 +9,9 @@ use crate::canvas::overlays::{draw_time_marker_lines, TimeMarkerStyle};
 use crate::canvas::wave_cells;
 use crate::canvas::wave_streamed::OnCanvas;
 use crate::canvas::wave_xform::{self, WaveXform, XformGain};
-use crate::components::file_wave::{draw_file_wave, BandSplit, FileWave, WHOLE_SPLIT_MAX};
+use crate::components::file_wave::{
+    draw_file_wave, moved, splits_at_band, BandSplit, FileWave, WHOLE_SPLIT_MAX,
+};
 use crate::components::hfr_switch::hfr_band;
 use crate::components::wave_below;
 use crate::dsp::filters::split_three_bands_fft;
@@ -93,7 +95,7 @@ impl Look {
 
     /// The wave is drawn split at the HFR band.
     fn split(&self) -> bool {
-        self.view == WaveformView::Triple || (self.view == WaveformView::Frequency && self.hfr_on)
+        splits_at_band(self.view, self.hfr_on, moved(self.xform.as_ref()))
     }
 
     /// One plain wave, which a long file's level pass has when zoomed out.
@@ -113,6 +115,8 @@ pub(super) struct WavePane {
     look: Look,
     split: Option<BandSplit>,
     streamed: bool,
+    /// Every frame has the same picture.
+    fixed: bool,
     /// Marker annotations, as lines.
     markers: Vec<(f64, Option<String>)>,
     canvas: HtmlCanvasElement,
@@ -134,6 +138,7 @@ impl WavePane {
         file: LoadedFile,
         width: u32,
         height: u32,
+        fixed: bool,
         annotations: Option<&AnnotationSet>,
     ) -> Result<Self, JsValue> {
         let canvas: HtmlCanvasElement = web_sys::window()
@@ -174,6 +179,7 @@ impl WavePane {
             look,
             split,
             streamed,
+            fixed,
             markers,
             canvas,
             ctx,
@@ -187,22 +193,26 @@ impl WavePane {
     }
 
     /// Draws the waveform from `scroll` seconds, `zoom` pixels for each
-    /// spectrogram column, once the samples it needs have been read.
-    pub(super) async fn draw(&self, scroll: f64, zoom: f64) {
+    /// spectrogram column, once the samples it needs have been read. While
+    /// it waits for them, `progress` gets the share that is ready, 0 to 1.
+    pub(super) async fn draw(&self, scroll: f64, zoom: f64, progress: impl Fn(f64)) {
         self.draw_now(scroll, zoom);
-        let mut left = wave_cells::for_export(wave_cells::slices_left);
+        let mut last = 0;
         let mut since = js_sys::Date::now();
-        while !wave_cells::for_export(wave_cells::settled) && !self.cancelled() {
+        while let Some((done, all)) = wave_cells::for_export(wave_cells::slices_done) {
+            if self.cancelled() {
+                return;
+            }
             // Running XForm's stages over a long file can take longer than
             // MOST_WAIT_MS, so the wait starts again after each slice.
-            let now_left = wave_cells::for_export(wave_cells::slices_left);
-            if now_left != left {
-                left = now_left;
+            if done != last {
+                last = done;
                 since = js_sys::Date::now();
+                progress(done as f64 / all.max(1) as f64);
             }
             if js_sys::Date::now() - since > MOST_WAIT_MS {
                 self.draw_now(scroll, zoom);
-                break;
+                return;
             }
             sleep_ms(2).await;
             if wave_cells::for_export(wave_cells::settled) {
@@ -277,6 +287,7 @@ impl WavePane {
                         on_canvas: OnCanvas::Nothing,
                         live: false,
                         live_pane: false,
+                        beside: !self.fixed,
                         tick: self.tick,
                     },
                 )

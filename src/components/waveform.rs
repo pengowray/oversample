@@ -1,7 +1,8 @@
 use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::is_streaming;
+use crate::canvas::tile_work;
 use crate::canvas::wave_streamed::OnCanvas;
-use crate::canvas::wave_xform::{self, XformGain};
+use crate::canvas::wave_xform::{self, WaveXform, XformGain};
 use crate::canvas::waveform_renderer;
 use crate::components::file_wave::{
     draw_file_wave, whole_buffer, BandSplit, FileWave, ZcChart, WHOLE_SPLIT_MAX,
@@ -16,6 +17,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, CanvasTool, FilterQuality, PlaybackMode, WaveformView};
 use crate::viewport;
 use leptos::prelude::*;
+use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
@@ -262,7 +264,9 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         shared
     });
 
-    // What XForm does to the open file's samples.
+    // What XForm does to the open file's samples. PASS follows the HFR band,
+    // so while an edge of the band is dragged the wave stays as it was, as
+    // `band_split` does.
     let het_band = wave_xform::selection_band(state);
     let open_file = Memo::new(move |_| {
         let idx = state.library.current_index().get()?;
@@ -271,7 +275,10 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             Some((audio.sample_rate, audio.source.channel_count()))
         })
     });
-    let wave_xform = Memo::new(move |_| {
+    let wave_xform = Memo::new(move |before: Option<&Option<Arc<WaveXform>>>| {
+        if let Some(before) = before.filter(|_| state.filter.band_ff_dragging().get()) {
+            return before.clone();
+        }
         let (sample_rate, channels) = open_file.get()?;
         let left_right = channels == 2
             && state.viewmode.waveform_view().get() == WaveformView::Simple
@@ -648,6 +655,15 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 }
             });
             let view = (scroll, zoom);
+            if let Some(idx) = idx.filter(|_| !pane && !is_live) {
+                // The spectrogram does this in its own views. Work done in
+                // slices between frames goes by it, also the wave's cells.
+                let from = scroll / file.spectrogram.time_resolution;
+                let to = from + display_w as f64 / zoom.max(1e-9);
+                let lod = crate::canvas::tile_cache::select_lod(zoom);
+                tile_work::note_view(idx, lod, from, to, is_playing);
+                tile_work::note_lacking(false, false);
+            }
             let on_canvas = match picture.get_value() {
                 Some((id, seen)) if id == file.id && seen == view => OnCanvas::SameView,
                 Some((id, _)) if id == file.id => OnCanvas::OtherView,
@@ -679,6 +695,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     on_canvas,
                     live: is_live,
                     live_pane,
+                    beside: true,
                     tick: cells_tick,
                 },
             );

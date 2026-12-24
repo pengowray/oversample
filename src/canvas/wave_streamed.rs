@@ -57,6 +57,8 @@ pub struct Streamed<'a> {
     pub vis: (u64, u64),
     /// Samples per pixel.
     pub spp: f64,
+    /// The wave beside the view is worked out too, for a view that can move.
+    pub beside: bool,
     /// Bumped as slices of cells are filled, to redraw.
     pub tick: RwSignal<u32>,
     /// What XForm does to the samples.
@@ -70,7 +72,14 @@ impl Streamed<'_> {
     pub fn cells(&self, kind: CellKind) -> Option<CellKey> {
         let key = CellKey::new(self.source, self.sample_rate, kind).with_xform(self.xform.clone());
         let (a0, a1) = self.vis;
-        wave_cells::request(self.source, &key, a0, a1, self.spp, self.tick);
+        wave_cells::request(
+            self.source,
+            &key,
+            self.vis,
+            self.spp,
+            self.beside,
+            self.tick,
+        );
         let stays = match (self.on_canvas, wave_cells::waiting(&key, a0, a1)) {
             (_, None) | (OnCanvas::Nothing, _) => false,
             (OnCanvas::SameView, Some(_)) => true,
