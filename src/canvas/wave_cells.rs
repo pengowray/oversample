@@ -1504,38 +1504,6 @@ fn trace(
     ctx.stroke();
 }
 
-/// Upper and lower edges of one channel's min/max as two lines.
-fn outline(
-    ctx: &CanvasRenderingContext2d,
-    sets: &[&CellSet],
-    band: usize,
-    spans: &[(f64, u64, u64)],
-    mid: f64,
-    scale: f64,
-    color: &str,
-) {
-    ctx.set_stroke_style_str(color);
-    ctx.set_line_width(1.25);
-    for upper in [true, false] {
-        ctx.begin_path();
-        let mut pen_down = false;
-        for &(x, a0, a1) in spans {
-            let Some((lo, hi)) = px_value(sets, band, a0, a1) else {
-                pen_down = false;
-                continue;
-            };
-            let y = mid - (if upper { hi } else { lo }) as f64 * scale;
-            if pen_down {
-                ctx.line_to(x + 0.5, y);
-            } else {
-                ctx.move_to(x + 0.5, y);
-                pen_down = true;
-            }
-        }
-        ctx.stroke();
-    }
-}
-
 /// Small text in a dark box, so it stays readable over a trace.
 fn boxed_label(ctx: &CanvasRenderingContext2d, text: &str, x: f64, top: f64) -> f64 {
     boxed_label_in(ctx, text, x, top, "rgba(255, 255, 255, 0.65)")
@@ -1747,12 +1715,15 @@ pub fn draw_lanes(
     })
 }
 
-/// Left channel: filled bars. Right channel: an outline over them. Where the
-/// two match, the orange outline sits on the edge of the blue fill.
-const LEFT_FILL: &str = "rgba(70, 160, 255, 0.6)";
-const RIGHT_LINE: &str = "rgba(255, 150, 50, 0.95)";
-/// Left channel when zoomed in to single samples, where it is a line, not a fill.
-const LEFT_LINE: &str = "rgba(70, 160, 255, 0.95)";
+/// Colours of the left and right overlay: what only the left channel covers,
+/// what only the right one covers, and what both do. Grey and not green for
+/// both, because green and this orange look alike to many colour-blind people.
+const LEFT_COLOUR: &str = "#3f8fe8";
+const RIGHT_COLOUR: &str = "#f08a2c";
+const BOTH_COLOUR: &str = "#9aa0a6";
+
+/// Line width of the overlay, and the least height of a channel in a column.
+const LR_LINE: f64 = 1.5;
 
 /// Pixels that left and right can be apart and still be drawn as one wave.
 const SAME_PX: f64 = 0.5;
@@ -1777,6 +1748,163 @@ fn one_wave_legend(
         .then_some("Left and right are nearly identical")
 }
 
+/// Top and bottom of a channel in one pixel column, in pixels.
+type Extent = (f64, f64);
+
+/// The extent of a channel in each pixel column, from its min and max there.
+/// Each is made to touch the column before it, so that a steep wave is one
+/// line and not separate dashes, and is at least [`LR_LINE`] tall.
+fn extents(
+    values: impl Iterator<Item = Option<(f32, f32)>>,
+    mid: f64,
+    scale: f64,
+) -> Vec<Option<Extent>> {
+    let mut before: Option<(f32, f32)> = None;
+    values
+        .map(|value| {
+            let Some((mut lo, mut hi)) = value else {
+                before = None;
+                return None;
+            };
+            if let Some((lo_before, hi_before)) = before.replace((lo, hi)) {
+                lo = lo.min(hi_before);
+                hi = hi.max(lo_before);
+            }
+            let (top, bottom) = (mid - f64::from(hi) * scale, mid - f64::from(lo) * scale);
+            let more = (LR_LINE - (bottom - top)).max(0.0) / 2.0;
+            Some((top - more, bottom + more))
+        })
+        .collect()
+}
+
+/// What only `a` covers, above and below `b`, and what both cover. A part
+/// that is not there has no height.
+fn compare(a: Extent, b: Extent) -> ([Extent; 2], Extent) {
+    let both = (a.0.max(b.0), a.1.min(b.1));
+    if both.0 >= both.1 {
+        return ([a, (0.0, 0.0)], (0.0, 0.0));
+    }
+    ([(a.0, both.0), (both.1, a.1)], both)
+}
+
+/// Draw left and right by pixel column: grey where both are, and the colour of
+/// a channel where only that one is. Neither is drawn over the other, so the
+/// louder one is the one that is seen at every zoom. `one_wave`: only the left
+/// channel, in green.
+fn draw_lr_columns(
+    ctx: &CanvasRenderingContext2d,
+    sets: &[&CellSet],
+    spans: &[(f64, u64, u64)],
+    mid: f64,
+    scale: f64,
+    one_wave: bool,
+) {
+    let channel = |band: usize| {
+        let values = spans
+            .iter()
+            .map(|&(_, a0, a1)| px_value(sets, band, a0, a1));
+        extents(values, mid, scale)
+    };
+    let fill = |colour: &str, parts: &mut dyn Iterator<Item = (f64, Extent)>| {
+        ctx.set_fill_style_str(colour);
+        ctx.begin_path();
+        for (x, (top, bottom)) in parts {
+            if bottom > top {
+                ctx.rect(x, top, 1.0, bottom - top);
+            }
+        }
+        ctx.fill();
+    };
+    let xs = || spans.iter().map(|s| s.0);
+    let left = channel(0);
+    if one_wave {
+        let mut parts = xs().zip(&left).filter_map(|(x, e)| Some((x, (*e)?)));
+        fill(WAVEFORM_GREEN, &mut parts);
+        return;
+    }
+    let right = channel(1);
+    for (colour, one, other) in [(LEFT_COLOUR, &left, &right), (RIGHT_COLOUR, &right, &left)] {
+        let mut own = xs().zip(one.iter().zip(other)).flat_map(|(x, (a, b))| {
+            match (*a, *b) {
+                (Some(a), Some(b)) => compare(a, b).0,
+                (Some(a), None) => [a, (0.0, 0.0)],
+                _ => [(0.0, 0.0); 2],
+            }
+            .map(|part| (x, part))
+        });
+        fill(colour, &mut own);
+    }
+    let mut both = xs()
+        .zip(left.iter().zip(&right))
+        .filter_map(|(x, (l, r))| Some((x, compare((*l)?, (*r)?).1)));
+    fill(BOTH_COLOUR, &mut both);
+}
+
+/// Draw left and right as lines through their samples, in grey where they are
+/// less than a pixel apart. For cells of one sample. `one_wave`: only the left
+/// channel, in green.
+fn draw_lr_lines(
+    ctx: &CanvasRenderingContext2d,
+    sets: &[&CellSet],
+    spans: &[(f64, u64, u64)],
+    v: &WaveView,
+    mid: f64,
+    scale: f64,
+    one_wave: bool,
+) {
+    let vp = compute_viewport(
+        v.total_duration,
+        v.sample_rate,
+        v.scroll,
+        v.zoom,
+        v.time_resolution,
+        v.width,
+        v.height,
+        0,
+    );
+    // One more sample on each side, so the lines reach the edges.
+    let (start, end) = under(spans);
+    let samples = start.saturating_sub(1)..end + 1;
+    let points: Vec<(f64, [Option<f64>; 2])> = samples
+        .map(|i| {
+            let t = i as f64 / f64::from(v.sample_rate);
+            let y =
+                |band| px_value(sets, band, i, i + 1).map(|(lo, _)| mid - f64::from(lo) * scale);
+            (
+                vp.data_x + (t - vp.start_time) * vp.px_per_sec,
+                [y(0), y(1)],
+            )
+        })
+        .collect();
+    ctx.set_line_width(LR_LINE);
+    ctx.set_line_join("round");
+    let line = |colour: &str, y_of: &dyn Fn(&[Option<f64>; 2]) -> Option<f64>| {
+        ctx.set_stroke_style_str(colour);
+        ctx.begin_path();
+        let mut pen_down = false;
+        for (x, ys) in &points {
+            match y_of(ys) {
+                Some(y) if pen_down => ctx.line_to(*x, y),
+                Some(y) => ctx.move_to(*x, y),
+                None => {}
+            }
+            pen_down = y_of(ys).is_some();
+        }
+        ctx.stroke();
+    };
+    if one_wave {
+        line(WAVEFORM_GREEN, &|ys| ys[0]);
+    } else {
+        line(LEFT_COLOUR, &|ys| ys[0]);
+        line(RIGHT_COLOUR, &|ys| ys[1]);
+        line(BOTH_COLOUR, &|ys| {
+            let (l, r) = (ys[0]?, ys[1]?);
+            ((l - r).abs() < 1.0).then_some((l + r) / 2.0)
+        });
+    }
+    ctx.set_line_join("miter");
+}
+
 /// Draw the left and right channels in one lane, with a legend: overlaid, or
 /// as one wave when no difference between them would be visible
 /// ([`one_wave_legend`]). Gives the legend's text, or `None` when no cells are
@@ -1799,27 +1927,10 @@ pub fn draw_left_right(
     let scale = 10f64.powf(v.gain_db / 20.0) * mid * 0.9;
     let one_wave = one_wave_legend(key.xform.as_deref(), key.sample_rate, difference, scale);
     with_sets(key, under(&spans), |sets| {
-        let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
-        if one_wave.is_some() {
-            let width = if line_mode { 1.5 } else { 1.0 };
-            trace(
-                ctx,
-                sets,
-                0,
-                &spans,
-                line_mode,
-                mid,
-                mid,
-                scale,
-                WAVEFORM_GREEN,
-                width,
-            );
-        } else if line_mode {
-            trace(ctx, sets, 0, &spans, true, mid, mid, scale, LEFT_LINE, 1.5);
-            trace(ctx, sets, 1, &spans, true, mid, mid, scale, RIGHT_LINE, 1.0);
+        if spp < 4.0 && sets.first().is_some_and(|s| s.plan.cell == 1) {
+            draw_lr_lines(ctx, sets, &spans, v, mid, scale, one_wave.is_some());
         } else {
-            trace(ctx, sets, 0, &spans, false, mid, mid, scale, LEFT_FILL, 1.0);
-            outline(ctx, sets, 1, &spans, mid, scale, RIGHT_LINE);
+            draw_lr_columns(ctx, sets, &spans, mid, scale, one_wave.is_some());
         }
         mark_streamed(ctx, key, v, sets, &spans, 2, "left-right");
         if let Some(pct) = pending_percent(sets) {
@@ -1843,24 +1954,23 @@ pub fn draw_left_right(
         let _ = ctx.fill_text(text, x + 20.0, top + 11.0);
         return one_wave;
     }
-    // A filled swatch for Left, an outlined one for Right.
-    let (lw, rw) = (text_width("Left"), text_width("Right"));
-    let box_w = 6.0 + 10.0 + 4.0 + lw + 10.0 + 10.0 + 4.0 + rw + 6.0;
+    let items = [
+        ("Left", LEFT_COLOUR),
+        ("Right", RIGHT_COLOUR),
+        ("Both", BOTH_COLOUR),
+    ];
+    let widths = items.map(|(text, _)| 14.0 + text_width(text) + 10.0);
     ctx.set_fill_style_str("rgba(10, 10, 10, 0.85)");
-    ctx.fill_rect(x, top, box_w, h);
+    ctx.fill_rect(x, top, 2.0 + widths.iter().sum::<f64>(), h);
     let mut cx = x + 6.0;
-    ctx.set_fill_style_str(LEFT_FILL);
-    ctx.fill_rect(cx, top + 3.0, 10.0, 9.0);
-    cx += 14.0;
-    ctx.set_fill_style_str("rgba(255, 255, 255, 0.75)");
-    let _ = ctx.fill_text("Left", cx, top + 11.0);
-    cx += lw + 10.0;
-    ctx.set_stroke_style_str(RIGHT_LINE);
-    ctx.set_line_width(1.25);
-    ctx.stroke_rect(cx + 0.5, top + 3.5, 9.0, 8.0);
-    cx += 14.0;
-    let _ = ctx.fill_text("Right", cx, top + 11.0);
-    Some("Left, Right")
+    for ((text, colour), width) in items.into_iter().zip(widths) {
+        ctx.set_fill_style_str(colour);
+        ctx.fill_rect(cx, top + 3.0, 10.0, 9.0);
+        ctx.set_fill_style_str("rgba(255, 255, 255, 0.75)");
+        let _ = ctx.fill_text(text, cx + 14.0, top + 11.0);
+        cx += width;
+    }
+    Some("Left, Right, Both")
 }
 
 #[cfg(test)]
@@ -1903,6 +2013,40 @@ mod tests {
         assert_eq!(legend(Some(1.0 / 32_768.0), 300.0), nearly);
         assert_eq!(legend(Some(1.0 / 32_768.0), 30_000.0), None);
         assert_eq!(legend(Some(0.5), 300.0), None);
+    }
+
+    #[test]
+    fn left_and_right_are_compared_the_same_way_round() {
+        // Left is louder: it is seen above and below what both cover.
+        let (left, right) = ((10.0, 90.0), (30.0, 70.0));
+        assert_eq!(
+            compare(left, right),
+            ([(10.0, 30.0), (70.0, 90.0)], (30.0, 70.0))
+        );
+        let (own, both) = compare(right, left);
+        assert!(own.iter().all(|(top, bottom)| bottom <= top));
+        assert_eq!(both, (30.0, 70.0));
+        // Apart: nothing is shared, and all of each is its own.
+        assert_eq!(compare((10.0, 20.0), (40.0, 50.0)).0[0], (10.0, 20.0));
+        assert_eq!(compare((40.0, 50.0), (10.0, 20.0)).0[0], (40.0, 50.0));
+    }
+
+    #[test]
+    fn a_steep_wave_has_no_gaps_between_columns() {
+        let values = [(0.0, 0.1), (0.5, 0.6), (-0.9, -0.8), (-0.8, -0.8)];
+        let all = extents(values.into_iter().map(Some), 100.0, 100.0);
+        for pair in all.windows(2) {
+            let (a, b) = (pair[0].unwrap(), pair[1].unwrap());
+            assert!(a.0 <= b.1 + 1e-4 && b.0 <= a.1 + 1e-4, "{a:?} and {b:?}");
+        }
+        // A flat wave has the width of a line.
+        let (top, bottom) = all[3].unwrap();
+        assert!((bottom - top - LR_LINE).abs() < 1e-4);
+        // A column with nothing read is not bridged.
+        let gap = [Some((0.0, 0.1)), None, Some((0.5, 0.6))];
+        let gap = extents(gap.into_iter(), 100.0, 100.0);
+        assert_eq!(gap[1], None);
+        assert!((gap[2].unwrap().1 - 50.0).abs() < 1e-4);
     }
 
     #[test]

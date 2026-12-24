@@ -376,6 +376,18 @@ pub fn left_right_difference(file: u64, rate: u32) -> Option<f32> {
         .left_right_difference
 }
 
+/// The current file has 2 channels that are the same in every frame. False
+/// until the whole file has been read. Reactive.
+pub fn current_channels_identical(state: AppState) -> bool {
+    state.current_file_id_tracked().is_some_and(|id| {
+        let rate = state.library.files().with(|files| {
+            let file = files.iter().find(|f| f.id == id)?;
+            Some(file.audio.sample_rate)
+        });
+        rate.and_then(|rate| left_right_difference(id, rate)) == Some(0.0)
+    })
+}
+
 /// The waveform envelopes of streamed file `file` at sample rate `rate`, as
 /// far as it has been read. Updated with [`levels`]. Reactive.
 pub fn waves(file: u64, rate: u32) -> Option<Rc<FileWaves>> {
