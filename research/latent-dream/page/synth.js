@@ -99,12 +99,14 @@
     let from = new Float64Array(OVERTONES + 1), to = new Float64Array(OVERTONES + 1);
     const slope = new Float64Array(OVERTONES + 1);
     // The notes of `list` in `size` samples, the first of which is sample `from`
-    // of the 3 s. The song gets louder or quieter by `ramp`.
-    function voice(z, higher, list = notes(z), begin = 0, size = WIN, ramp = sig(z[72]) - 0.5) {
+    // of the 3 s. The song gets louder or quieter by `ramp`. `key` moves it by so
+    // many octaves after its pitch was kept below 14 kHz, `higher` before that.
+    function voice(z, higher, list = notes(z), begin = 0, size = WIN, ramp = sig(z[72]) - 0.5, key = 0) {
       const x = new Float64Array(size);
       // The phase runs on from note to note, also through the pauses, where the
       // pitch stays at the end of the last note. `done` is the next sample.
       let phase = 0, done = begin, before = null;
+      const shift = 2 ** key;
       for (const { kind, start, length } of list) {
         const first = Math.max(0, Math.ceil(start * RATE)), last = Math.min(WIN, Math.ceil((start + length) * RATE));
         if (first >= WIN) break;
@@ -115,7 +117,7 @@
         const b = o[5] ** 2, trem = o[6] ** 2, tremRate = span(o[7], 8, 200), level = Math.pow(10, o[12] - 1);
         const pitch = i => {
           const t = i / RATE, u = (t - start) / length;
-          return Math.min(14000, Math.max(80, base * Math.pow(2, higher + range * smooth(z, at, PITCH, u) + wob * Math.sin(2 * Math.PI * wobRate * t) + roughness * rough[Math.min(i, WIN - 1)])));
+          return Math.min(14000, shift * Math.min(14000, Math.max(80, base * Math.pow(2, higher + range * smooth(z, at, PITCH, u) + wob * Math.sin(2 * Math.PI * wobRate * t) + roughness * rough[Math.min(i, WIN - 1)]))));
         };
         const pause = before || pitch;
         for (let n; done < first; done += n) {
@@ -179,13 +181,17 @@
       }
       return x;
     }
-    // One note of a kind, `higher` octaves above its own pitch. The noise in it is
-    // that of the 3 s from `start` on, so notes with other starts sound a little
-    // different, as they do in a song.
-    function note(z, kind, length, higher, start) {
+    // One note of a kind, `key` octaves above its own pitch, with a mean power of 1.
+    // level: how loud it was before. up: as for the voices after the first. The noise
+    // in it is that of the 3 s from `start` on, so notes with other starts sound a
+    // little different, as they do in a song.
+    function note(z, kind, length, key, start, up = 0) {
       start = Math.min(start, WIN / RATE - length - 0.02);
-      const from = Math.ceil(start * RATE);
-      return Float32Array.from(voice(z, higher, [{ kind, start, length }], from, Math.ceil(length * RATE) + 1, 0));
+      const x = voice(z, up, [{ kind, start, length }], Math.ceil(start * RATE), Math.ceil(length * RATE) + 1, 0, key);
+      let s = 0;
+      for (const v of x) s += v * v;
+      const level = Math.sqrt(s / x.length);
+      return { level, samples: Float32Array.from(x, v => v / (level || 1)) };
     }
     // The echo is noise that dies away. Its spectrum is kept for the next song,
     // which often has the same one.

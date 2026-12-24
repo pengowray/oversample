@@ -2,6 +2,8 @@
 them, and for the labels that only Perch 2.0 has.
 
   python every.py search [minutes]         goes on from every.npz if there is one
+  python every.py search [minutes] weak    goes on for the species that V3.0 gives at
+                                           most 50% in every-heard.npz
   python every.py search [minutes] perch   the labels only Perch has (names.py others)
   python every.py finish                   hears both songs of every species again,
                                            with Perch as judge: every-heard.npz
@@ -18,6 +20,11 @@ With the BirdNETs each species keeps two songs, from two ways to say what is
 best:
   price   both BirdNETs have to be sure, as in sing.py
   apart   the same, and the species has to be ahead of all other species too
+
+A new song is heard once more on two further windows if it may be better, and on
+five with "weak". That search begins by hearing the weak species' best songs
+again on six windows. A song that was kept because of one lucky window loses its
+lead that way, and a better one can take its place.
 """
 
 import json
@@ -183,6 +190,8 @@ class Search:
         self.rng = torch.Generator(DEV).manual_seed(seed)
         self.ears, self.play, self.n = ears, Fast(), len(ears.names)
         self.best, self.waiting = Best(ears), None
+        self.more = 2  # further windows for a song that may be better
+        self.turns = torch.ones(self.n, device=DEV)  # 0: no songs are made for the species
         genus = {}
         for k, s in enumerate(ears.names):
             genus.setdefault(s.split()[0], []).append(k)
@@ -214,10 +223,10 @@ class Search:
             self.again(*now)
 
     def again(self, x, z, step, target, loss, *heard):
-        """Two more windows. The mean of all three has to beat the best."""
-        best, a, b = self.best, self.hear(x), self.hear(x)
-        loss = (loss.transpose(0, 1) + a[0] + b[0]) / 3
-        heard = [(u + v + w) / 3 for u, v, w in zip(heard, a[1:], b[1:])]
+        """Further windows. The mean of all of them has to beat the best."""
+        best, more = self.best, [self.hear(x) for _ in range(self.more)]
+        loss = (loss.transpose(0, 1) + sum(m[0] for m in more)) / (1 + len(more))
+        heard = [(u + sum(m[k + 1] for m in more)) / (1 + len(more)) for k, u in enumerate(heard)]
         low, who = loss.min(1)  # [ways, species]
         won = torch.zeros(len(z), dtype=torch.bool, device=DEV)
         for w in range(len(loss)):
@@ -229,6 +238,19 @@ class Search:
             won[k[target[k] == s]] = True
         best.won.index_add_(0, target[won], torch.ones(int(won.sum()), device=DEV))
 
+    def only(self, species, windows=6):
+        """Makes songs for these species only, and hears their best songs again."""
+        b, self.more = self.best, 5
+        self.turns = torch.zeros(self.n, device=DEV).index_fill_(0, species, 1.0)
+        for w in range(len(b.z)):
+            for s in species.split(B):
+                x = self.play(b.z[w, s])
+                h = [self.hear(x) for _ in range(windows)]
+                k = torch.arange(len(s), device=DEV)
+                b.loss[w, s] = sum(m[0][w, k, s] for m in h) / windows
+                for name, j in (("l3", 1), ("l2", 2), ("lead", 3)):
+                    getattr(b, name)[w, s] = sum(m[j][k, s] for m in h) / windows
+
     def fine(self):
         """Species whose song is good enough to look for others first."""
         b = self.best
@@ -239,7 +261,7 @@ class Search:
         b, r, ways = self.best, lambda *s: torch.rand(*s, device=DEV), len(self.ears.ways)
         # A species whose songs still get better has more turns, and one with a
         # good song fewer.
-        t = torch.multinomial((b.won + 1) / (b.tried + 4) * torch.where(self.fine(), 0.2, 1.0) + 0.01, B)
+        t = torch.multinomial((b.won + 1) / (b.tried + 4) * torch.where(self.fine(), 0.2, 1.0) * self.turns + 0.01 * self.turns, B)
         way, kin = torch.randint(ways, (B,), device=DEV), lambda: self.kin[t, torch.randint(32, (B,), device=DEV)]
         # One in six starts from the best song of a relative.
         a = b.z[way, torch.where(r(B) < 1 / 6, kin(), t)]
@@ -275,7 +297,7 @@ def first_songs():
     return torch.tensor(z, dtype=torch.float32).clamp(-LIMIT, LIMIT)
 
 
-def search(ears, minutes):
+def search(ears, minutes, weak=False):
     start = time.time()
     s, history = Search(ears, int(start)), []
     show = lambda v: print(f"{v[0]:9.0f} songs {v[1]:6.1f} min  " + "  |  ".join(f"{n}: >50% {a:.3f} >90% {b:.3f} first {c:.3f}, V2.4 >50% {d:.3f}, mean loss {e:.2f}" for n, (a, b, c, d, e) in zip(ears.ways, np.reshape(v[2:], (-1, 5)))), flush=True)
@@ -295,6 +317,10 @@ def search(ears, minutes):
             if k % 100 == 99:
                 show(s.row(start))
         s.best.save(ears.file, history)
+    if weak:
+        k = np.nonzero(np.load(ears.file.replace(".npz", "-heard.npz"))["v3"][1] <= 0.5)[0]
+        s.only(torch.tensor(k, device=DEV))
+        print(f"{len(k)} weak species heard again, {(time.time() - start) / 60:.1f} min", flush=True)
     said = saved = time.time()
     while time.time() - start < minutes * 60:
         t, z, step = s.new()
@@ -409,7 +435,7 @@ if __name__ == "__main__":
     with torch.no_grad():
         ears = OnlyPerch if "perch" in a else BirdNETs
         if a[0] == "search":
-            search(ears(), float(a[1]) if len(a) > 1 and a[1] != "perch" else 60)
+            search(ears(), float(([v for v in a[1:] if v[0].isdigit()] or [60])[0]), "weak" in a)
         elif a[0] == "finish":
             finish(ears())
         else:
