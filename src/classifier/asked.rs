@@ -53,6 +53,15 @@ impl Asked {
         !self.whole && self.parts.is_empty()
     }
 
+    /// All that was asked for on a recording of `total` samples: `[None]` for
+    /// the whole of it, otherwise the parts, those that touch as one.
+    pub fn all(&self, total: u64) -> Vec<PartOf> {
+        if self.whole {
+            return vec![None];
+        }
+        self.joined(total)
+    }
+
     /// The parts of a recording of `total` samples, those that touch as one:
     /// `[None]` when they are all of it.
     pub fn joined(&self, total: u64) -> Vec<PartOf> {
@@ -194,6 +203,18 @@ mod tests {
         assert_eq!(a.add(Some((0, 200 * S)), LENGTH, V3), Some((0, 200 * S)));
         assert_eq!(a.add(None, LENGTH, V3), None);
         assert_eq!(a.scans(LENGTH.total, false).parts(), [None]);
+    }
+
+    /// Results of the whole recording from before do not make a part more
+    /// than a part of what was asked for.
+    #[test]
+    fn all_that_was_asked_for() {
+        let mut a = asked(&[(10, 20)]);
+        assert_eq!(a.all(LENGTH.total), [Some((10 * S, 20 * S))]);
+        assert_eq!(a.scans(LENGTH.total, true).sets(), [None]);
+        a.add(None, LENGTH, V3);
+        assert_eq!(a.all(LENGTH.total), [None]);
+        assert!(Asked::default().all(LENGTH.total).is_empty());
     }
 
     #[test]

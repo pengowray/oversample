@@ -203,8 +203,11 @@ pub fn models_done(state: AppState, file_id: u64, set: PartOf) -> bool {
 /// session with the channels now chosen of file `file_id`: the run is going,
 /// was stopped or failed. Reactive.
 pub fn part_way(state: AppState, file_id: u64) -> bool {
-    asked(state, file_id)
-        && (scans(state, file_id).sets().iter()).any(|set| !models_done(state, file_id, *set))
+    let Some(length) = Length::of(state, file_id) else {
+        return false;
+    };
+    let asked = with_asked(state, measured(state, file_id), |a| a.all(length.total));
+    asked.iter().any(|set| !models_done(state, file_id, *set))
 }
 
 /// True when all of the part from `from` to `to` (seconds) of file `file_id`
