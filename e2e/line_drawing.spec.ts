@@ -274,6 +274,30 @@ test("the earlier layers add strokes and textures to every style but Scope", asy
   expect(out).toEqual(STYLES.map((style) => ({ style, strokes: !["rings", "scope"].includes(style), textures: style !== "scope" })));
 });
 
+test("Strokes has a key of its colours under the drawing where there is room", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box } = window as any;
+    // Rising, falling, level and click, as in STROKES of the script.
+    const colours = [[255, 179, 71], [92, 200, 255], [236, 236, 240], [255, 107, 139]];
+    return ["240px", "160px"].map((width) => {
+      const box = new Box("strokes", 0, undefined, undefined, () => [[], new Array(96).fill(0)]);
+      box.el.style.width = width;
+      box.video(7.42);
+      const c = box.el.querySelector("canvas") as HTMLCanvasElement;
+      const row = c.getContext("2d")!.getImageData(0, c.height - 16, c.width, 16).data;
+      const has = ([r, g, b]: number[]) => {
+        for (let i = 0; i < row.length; i += 4) {
+          if (row[i + 3] > 250 && Math.abs(row[i] - r) + Math.abs(row[i + 1] - g) + Math.abs(row[i + 2] - b) < 6) return true;
+        }
+        return false;
+      };
+      return colours.map(has);
+    });
+  });
+  expect(out).toEqual([[true, true, true, true], [false, false, false, false]]);
+});
+
 test("no shape flickers during a long steady note", async ({ page }) => {
   await open(page);
   const flickers = await page.evaluate(({ VALUES, FIRST_MARK }) => {

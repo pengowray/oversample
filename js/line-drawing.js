@@ -605,6 +605,29 @@
   // By direction. Under an octave in a second is level.
   const STROKES = { up: [255, 179, 71], down: [92, 200, 255], level: [236, 236, 240], click: [255, 107, 139] };
   const strokeColour = (s) => STROKES[s.click ? 'click' : s.rise > 0.14 ? 'up' : s.rise < -0.14 ? 'down' : 'level'];
+  // The key of the Strokes style: each kind as it is drawn, and its name.
+  const KEY = [['up', 'rising', [1, 9, 13, 2]], ['down', 'falling', [1, 2, 13, 9]], ['level', 'level', [1, 5.5, 13, 5.5]], ['click', 'click', [7, 0, 7, 11]]];
+  const KEY_HEIGHT = 16, KEY_MARK = 14;
+
+  // The key in one row along the bottom of the picture, in px of the box. Returns
+  // the height it takes: 0 when the row is wider than the picture.
+  function strokesKey(g, W, H, font) {
+    g.save();
+    g.font = `11px ${font}`; g.textBaseline = 'middle'; g.lineCap = 'round';
+    const widths = KEY.map(([, name]) => KEY_MARK + 4 + g.measureText(name).width), gap = 12;
+    const fits = widths.reduce((a, b) => a + b + gap, -gap) <= W, top = H - KEY_HEIGHT + 3;
+    if (fits) {
+      let x = 0;
+      KEY.forEach(([kind, name, [x0, y0, x1, y1]], i) => {
+        g.strokeStyle = css(STROKES[kind], 1); g.lineWidth = kind === 'click' ? 1.8 : 2.6;
+        g.beginPath(); g.moveTo(x + x0, top + y0); g.lineTo(x + x1, top + y1); g.stroke();
+        g.fillStyle = '#b9bdc9'; g.fillText(name, x + KEY_MARK + 4, top + 6);
+        x += widths[i] + gap;
+      });
+    }
+    g.restore();
+    return fits ? KEY_HEIGHT : 0;
+  }
   // Mixed with the ground, not see-through: joined strokes lie over each other.
   const onGround = (rgb, a) => css(rgb.map((c) => lerp(16, c, clamp(a))), 1);
 
@@ -908,8 +931,9 @@
   // Strokes: the last 3 s from left to right, frequency upwards, with only what
   // the model's first layers make of them. The textures say what is drawn where
   // the sound is: lines on the partials of a stack of harmonics, upright ticks on
-  // pulses, dots on noise.
+  // pulses, dots on noise. Under it, the key of the strokes' colours.
   function strokes(g, W, H, v, t, z) {
+    H -= strokesKey(g, W, H, v.font);
     const S = v.sound, SPAN = 3, pad = 8 * z, X = (at) => W - pad - ((t - at) / SPAN) * (W - 2 * pad), Y = (p) => H - pad - clamp(p) * (H - 2 * pad);
     const frame = (k) => S.done[((k % FRAMES) + FRAMES) % FRAMES] === k, seen = (at) => at > t - SPAN && at <= t, dot = 1.1 * z;
     for (let i = Math.floor((t - SPAN) * 6); i <= t * 6; i++) {
@@ -996,7 +1020,7 @@
       views.set(el, v);
     }
     v.canvas.width = 0;
-    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', drawnAt: 0, dirty: true });
+    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', drawnAt: 0, dirty: true, font: getComputedStyle(el).fontFamily || 'sans-serif' });
   }
 
   function sound(el, piece, samples) {
