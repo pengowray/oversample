@@ -14,6 +14,11 @@
 //!  3. If even the quietest window has too much analog noise, LSB tests are
 //!     inconclusive — analog noise dithers any DSP signature into uniformity.
 
+use crate::measure::{finish, NoPause, Pace};
+
+/// Samples gone through between two pauses.
+const RUN: usize = 1 << 15;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LsbVerdict {
     /// Low N bits are literally zero across the *whole* file — N bits of
@@ -118,22 +123,23 @@ pub fn analyze_lsb_autocorr(
     bits_per_sample: u16,
     is_float: bool,
 ) -> LsbAutocorrResult {
-    analyze_lsb_autocorr_opts(
+    finish(analyze_lsb_autocorr_with(
         samples,
         bits_per_sample,
         is_float,
-        DEFAULT_N_LOW,
-        DEFAULT_WINDOW,
-    )
+        &NoPause,
+    ))
+    .expect("NoPause never stops")
 }
 
-pub fn analyze_lsb_autocorr_opts(
+/// [`analyze_lsb_autocorr`] with pauses. `None` when `pace` ends it.
+pub async fn analyze_lsb_autocorr_with(
     samples: &[f32],
     bits_per_sample: u16,
     is_float: bool,
-    n_low: u16,
-    window: usize,
-) -> LsbAutocorrResult {
+    pace: &impl Pace,
+) -> Option<LsbAutocorrResult> {
+    let (n_low, window) = (DEFAULT_N_LOW, DEFAULT_WINDOW);
     let default = LsbAutocorrResult {
         verdict: LsbVerdict::NotApplicable,
         explanation: String::new(),
@@ -151,7 +157,7 @@ pub fn analyze_lsb_autocorr_opts(
     };
 
     if is_float || bits_per_sample < n_low + 4 || samples.len() < window * 2 {
-        return LsbAutocorrResult {
+        return Some(LsbAutocorrResult {
             explanation: if is_float {
                 "Float format — LSB tests only meaningful for integer audio".into()
             } else if bits_per_sample == 0 {
@@ -165,25 +171,35 @@ pub fn analyze_lsb_autocorr_opts(
                 format!("Need at least {} samples", window * 2)
             },
             ..default
-        };
+        });
     }
 
     let scale = (1u32 << (bits_per_sample - 1)) as f64;
-    let ints: Vec<i32> = samples
-        .iter()
-        .map(|&s| {
+    let mut ints: Vec<i32> = Vec::with_capacity(samples.len());
+    for run in samples.chunks(RUN) {
+        ints.extend(run.iter().map(|&s| {
             (s as f64 * scale)
                 .round()
                 .clamp(i32::MIN as f64, i32::MAX as f64) as i32
-        })
-        .collect();
+        }));
+        pace.rest().await?;
+    }
 
-    let g = stride_gcd(&ints);
+    let mut g = 0;
+    for run in ints.chunks(RUN) {
+        g = stride_gcd(g, run);
+        if g == 1 {
+            break;
+        }
+        pace.rest().await?;
+    }
+    // 0 when every sample is 0.
+    let g = g.max(1);
     if g >= 2 && g.is_power_of_two() {
         let pad = g.trailing_zeros() as u16;
         let pad = pad.min(bits_per_sample - 1);
         let eff = bits_per_sample.saturating_sub(pad);
-        return LsbAutocorrResult {
+        return Some(LsbAutocorrResult {
             verdict: LsbVerdict::ZeroPaddedNBit {
                 effective_bits: eff,
                 padding_bits: pad,
@@ -199,12 +215,12 @@ pub fn analyze_lsb_autocorr_opts(
             low_bit_period: Some(1),
             low_bit_period_match: 1.0,
             ..default
-        };
+        });
     }
 
     // Skip a small warmup region (first ~1 window worth) to avoid filter startup transients.
     let warmup = window.min(ints.len() / 8);
-    let (qi_rel, qsd) = find_quietest_window(&ints[warmup..], window);
+    let (qi_rel, qsd) = find_quietest_window(&ints[warmup..], window, pace).await?;
     let qi = qi_rel + warmup;
     let seg = &ints[qi..qi + window];
 
@@ -268,7 +284,7 @@ pub fn analyze_lsb_autocorr_opts(
         && qsd < 0.5  // window is essentially silent
         && nonzero_frac < 0.01;
     if quiet_window_all_zero {
-        return LsbAutocorrResult {
+        return Some(LsbAutocorrResult {
             verdict: LsbVerdict::QuietSectionZeroPadded {
                 effective_bits_in_quiet: bits_per_sample.saturating_sub(n_low),
                 padding_bits: n_low,
@@ -281,7 +297,7 @@ pub fn analyze_lsb_autocorr_opts(
                 n_low, bits_per_sample,
             ),
             ..result
-        };
+        });
     }
 
     // Check for DSP signature. If LSBs are non-uniform or autocorrelated
@@ -293,7 +309,7 @@ pub fn analyze_lsb_autocorr_opts(
         chi2 > CHI2_THRESHOLD || r1.abs() > ACF_THRESHOLD || r256.abs() > ACF_THRESHOLD;
 
     if dsp_signature {
-        return LsbAutocorrResult {
+        return Some(LsbAutocorrResult {
             verdict: LsbVerdict::DspPaddedLowBitDepth {
                 effective_bits_guess: bits_per_sample.saturating_sub(n_low),
             },
@@ -308,11 +324,11 @@ pub fn analyze_lsb_autocorr_opts(
                 bits_per_sample - n_low
             ),
             ..result
-        };
+        });
     }
 
     if qsd > QUIET_STDEV_LIMIT {
-        return LsbAutocorrResult {
+        return Some(LsbAutocorrResult {
             verdict: LsbVerdict::Inconclusive,
             explanation: format!(
                 "Quietest window's noise floor (stdev {:.1} LSB) exceeds {} \u{2014} \
@@ -321,10 +337,10 @@ pub fn analyze_lsb_autocorr_opts(
                 qsd, QUIET_STDEV_LIMIT as i32, bits_per_sample
             ),
             ..result
-        };
+        });
     }
 
-    LsbAutocorrResult {
+    Some(LsbAutocorrResult {
         verdict: LsbVerdict::ConsistentWithClaimedBitDepth,
         explanation: format!(
             "Low {} bits are uniform and uncorrelated in the quietest window \
@@ -332,12 +348,12 @@ pub fn analyze_lsb_autocorr_opts(
             n_low, bits_per_sample
         ),
         ..result
-    }
+    })
 }
 
 /// GCD of |s| for nonzero s. Returns 1 if any sample is ±1, else the GCD.
-fn stride_gcd(samples: &[i32]) -> u32 {
-    let mut g: u32 = 0;
+/// The greatest common divisor of `g` and all `samples` that are not 0.
+fn stride_gcd(mut g: u32, samples: &[i32]) -> u32 {
     for &v in samples {
         if v != 0 {
             g = gcd_u32(g, v.unsigned_abs());
@@ -346,11 +362,7 @@ fn stride_gcd(samples: &[i32]) -> u32 {
             }
         }
     }
-    if g == 0 {
-        1
-    } else {
-        g
-    }
+    g
 }
 
 fn gcd_u32(a: u32, b: u32) -> u32 {
@@ -361,9 +373,13 @@ fn gcd_u32(a: u32, b: u32) -> u32 {
     }
 }
 
-fn find_quietest_window(samples: &[i32], window: usize) -> (usize, f64) {
+async fn find_quietest_window(
+    samples: &[i32],
+    window: usize,
+    pace: &impl Pace,
+) -> Option<(usize, f64)> {
     if samples.len() < window {
-        return (0, 0.0);
+        return Some((0, 0.0));
     }
     let mut best_sd = f64::INFINITY;
     let mut best_i = 0usize;
@@ -385,8 +401,9 @@ fn find_quietest_window(samples: &[i32], window: usize) -> (usize, f64) {
             best_i = i;
         }
         i += window;
+        pace.rest().await?;
     }
-    (best_i, best_sd)
+    Some((best_i, best_sd))
 }
 
 /// Search for the smallest period (in samples) at which the low `n_low`

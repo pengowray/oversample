@@ -152,7 +152,7 @@ test("the pulse box shows the pulse at the pointer and marks it", async ({ page 
   expect(errors).toEqual([]);
 });
 
-test("the pulse box follows playback, and Freeze keeps one pulse", async ({ page }) => {
+test("the pulse box follows playback, and Lock keeps one pulse", async ({ page }) => {
   await open(page);
   await toggle(page, "pulse");
   await page.mouse.move(2, 2);
@@ -160,11 +160,11 @@ test("the pulse box follows playback, and Freeze keeps one pulse", async ({ page
   const time = () => box(page, "pulse").locator(".pip-detail").innerText();
   // Each pulse shows for 0.5 s; by default, poll soon looks only once a second.
   await expect.poll(time, { intervals: [100] }).toBe("0.75s");
-  await box(page, "pulse").getByRole("button", { name: "Freeze" }).click();
+  await box(page, "pulse").getByRole("button", { name: "Lock" }).click();
   const kept = await time();
   await page.waitForTimeout(1200);
   expect(await time()).toBe(kept);
-  await box(page, "pulse").getByRole("button", { name: "Freeze" }).click();
+  await box(page, "pulse").getByRole("button", { name: "Lock" }).click();
   await expect.poll(time).not.toBe(kept);
   // Not a pulse the play position has yet to reach.
   expect(parseFloat(await time())).toBeLessThanOrEqual((await snap(page)).playheadTime + 0.05);

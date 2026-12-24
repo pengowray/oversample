@@ -178,7 +178,7 @@ pub(super) fn entries() -> Vec<Entry> {
             "overlays.voice",
             "Pitch and formants",
             Stage::Overlays,
-            plain!(voice.show_on_spectrogram, true, false),
+            plain!(voice.show_on_spectrogram, false, true),
         ),
         Entry::new(
             "overlays.voice.formants_up_to",

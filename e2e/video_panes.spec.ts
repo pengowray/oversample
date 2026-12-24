@@ -1,7 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
 import fs from "fs";
-import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
+import { type Drawn, recordCanvasText, setRows, xformSwitch } from "./xform_util";
+import { LEFT, readingOf, RIGHT, status, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
  * "Waveform below" and the picture-in-picture boxes in an MP4 export
@@ -325,6 +326,101 @@ test("the waveform is under the spectrogram, with its bursts at their times", as
   expect(errors).toEqual([]);
 });
 
+test("the spectrogram in a video has XForm's PASS filter, and labels for its resampled range", async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.addInitScript(recordCanvasText);
+  // 5 kHz in the even seconds, 20 kHz in the odd ones.
+  const tones = wav(4, RATE, (t) => 0.5 * Math.sin(2 * Math.PI * (Math.floor(t) % 2 ? 20_000 : 5_000) * t));
+  const errors = await open(page, "tones.wav", tones);
+  await openMp4Options(page);
+  await page
+    .locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) })
+    .locator(".switch-btn-value")
+    .click();
+  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.keyboard.press("Escape");
+  await xformSwitch(page).click();
+  await setRows(page, { "PASS filter": "Off", "Playback mode": "Off", Gain: "Off", Resampling: "As heard" });
+  /** The video's kHz labels: each number and the height of its line. */
+  const exported = async () => {
+    await page.evaluate(() => ((window as any).__canvasText as unknown[]).splice(0));
+    const picture = new Picture(await exportMp4(page), 0.1);
+    const drawn = await page.evaluate(() => (window as any).__canvasText as Drawn[]);
+    const labels = new Map(
+      drawn.filter((d) => d.where === "" && d.x < 20 && /^\d+$/.test(d.text)).map((d) => [Number(d.text), d.y]),
+    );
+    return { picture, labels };
+  };
+  /** The lightest row of the picture at `t` seconds, above the time labels. */
+  const row = (p: Picture, t: number) => {
+    const at = (y: number) => {
+      let sum = 0;
+      for (let x = Math.round((t / 4) * W) - 5; x < Math.round((t / 4) * W) + 5; x++)
+        sum += p.px[(y * W + x) * 3] + p.px[(y * W + x) * 3 + 1] + p.px[(y * W + x) * 3 + 2];
+      return sum;
+    };
+    return Array.from({ length: H - 30 }, (_, y) => y).reduce((best, y) => (at(y) > at(best) ? y : best), 0);
+  };
+  const raw = await exported();
+  raw.picture.save("video-resampled");
+  expect(Math.max(...raw.labels.keys())).toBeLessThanOrEqual(24);
+  for (const [khz, t] of [[5, 2.5], [20, 1.5]]) {
+    expect(Math.abs(row(raw.picture, t) - raw.labels.get(khz)!), `${khz} kHz`).toBeLessThan(10);
+  }
+  // The glow just above each tone, which PASS lowers by 40 dB. The tone's own
+  // row has the label's line.
+  const above = (t: number): Rect => {
+    const x = Math.round((t / 4) * W);
+    return { x: x - 20, y: row(raw.picture, t) - 8, w: 40, h: 5 };
+  };
+  const [low, high] = [above(2.5), above(1.5)];
+  expect(raw.picture.lit(low)).toBeGreaterThan(150);
+  expect(raw.picture.lit(high)).toBeGreaterThan(150);
+
+  await setRows(page, { "PASS filter": "As heard" });
+  const pass = await exported();
+  pass.picture.save("video-resampled-pass");
+  expect(pass.picture.lit(low)).toBe(0);
+  expect(pass.picture.lit(high)).toBeGreaterThan(150);
+  expect(errors).toEqual([]);
+});
+
+test("the waveform in a video is after XForm's stages", async ({ page }) => {
+  test.setTimeout(300_000);
+  // PASS takes out the 5 kHz of the even seconds.
+  const tones = wav(4, RATE, (t) => 0.5 * Math.sin(2 * Math.PI * (Math.floor(t) % 2 ? 40_000 : 5_000) * t));
+  const errors = await open(page, "tones.wav", tones);
+  await toggleWave(page);
+  await openMp4Options(page);
+  const share = await page.evaluate(() => {
+    const wave = document.querySelector(".wave-below-stage")!.getBoundingClientRect().height;
+    const spec = document.querySelector(".main-view .chart-stage")!.getBoundingClientRect().height;
+    return wave / (wave + spec);
+  });
+  const paneH = Math.round(H * share);
+  const column = (t: number): Rect => ({
+    x: Math.round((t / 4) * W) - 3,
+    y: H - paneH + Math.round(paneH * 0.12),
+    w: 8,
+    h: Math.round(paneH * 0.6),
+  });
+  const raw = new Picture(await exportMp4(page), 0.1);
+  expect(raw.lit(column(2.5))).toBeGreaterThan(0.7 * raw.lit(column(3.5)));
+  await page
+    .locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) })
+    .locator(".switch-btn-value")
+    .click();
+  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.keyboard.press("Escape");
+  await xformSwitch(page).click();
+  await setRows(page, { "Playback mode": "Off", Gain: "Off", Resampling: "Off" });
+  const after = new Picture(await exportMp4(page), 0.1);
+  after.save("video-wave-xform");
+  expect(after.lit(column(2.5))).toBeLessThan(0.2 * after.lit(column(3.5)));
+  expect(after.lit(column(3.5))).toBeGreaterThan(0.7 * raw.lit(column(3.5)));
+  expect(errors).toEqual([]);
+});
+
 test("the pulse and power spectrum boxes show the sound at the frame's time", async ({ page }) => {
   test.setTimeout(300_000);
   const errors = await open(page, "bursts.wav", bursts(4));
@@ -420,6 +516,43 @@ test("the latent space box needs the model on the device, and is left out with a
   // The other species: the marker has moved and the text has its name.
   expect(first.diff(second, under(r))).toBeGreaterThan(4 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});
+
+test("the latent space box in a video uses stored readings, and keeps the ones it makes", async ({ page }) => {
+  test.setTimeout(400_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const worker = { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true };
+  const names = Array.from({ length: 6522 }, (_, i) => `Genus species${i}_Species ${i}`).join("\n");
+  const asked = await storeModels(page, worker, [
+    { name: V3_FILE, bytes: V3_BYTES },
+    { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+    { name: "birdnet-v2.4-labels.txt", bytes: 259_894, text: names },
+  ]);
+  const live = () => asked.filter((a) => a === "live").length;
+  await page.goto("/");
+  await load(page, "tones.wav", twoTones());
+  await toggleBoxes(page, "map");
+  await openMp4Options(page);
+  // No results: BirdNET V2.4 reads for the first video, not for the second.
+  await exportMp4(page);
+  const read = live();
+  expect(read).toBeGreaterThan(5);
+  await exportMp4(page);
+  expect(live()).toBe(read);
+  // With results of BirdNET+ V3.0 the box shows its map.
+  await page.evaluate(() => (window as any).__oversample_classifier.run("birdnet-v3@1"));
+  await expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
+  const r = await boxInVideo(page, "map");
+  const mp4 = await exportMp4(page);
+  expect(live()).toBe(read);
+  const [first, second] = [3.2, 7.7].map((t) => new Picture(mp4, t));
+  first.save("video-map-stored-0");
+  second.save("video-map-stored-1");
+  expect(first.lit(under(r), 60)).toBeGreaterThan(500);
+  const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
+  expect(first.diff(second, text)).toBeGreaterThan(2);
   expect(errors).toEqual([]);
 });
 

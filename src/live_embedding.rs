@@ -7,8 +7,9 @@
 //! It has a worker of its own (the same `birdnet-worker` WASM as the
 //! classifier, started a second time), so a classifier run or the denoiser
 //! never wait for it and it never waits for them. The worker holds one model
-//! (BirdNET's backbone, about 300 MB, BirdNET+ V3.0, or Perch's two files);
-//! turning the view off stops it, and picking another model restarts it.
+//! (BirdNET's backbone, about 300 MB, BirdNET+ V3.0, or Perch's two files). It
+//! starts with the first window that has no stored reading ([`need_model`]),
+//! and stops when the views close or another model is shown.
 //!
 //! One request is in flight at a time: the next goes out after the answer and
 //! at least the model's `min_gap_ms` after the last one, so a slow device
@@ -18,11 +19,16 @@
 //! registered element; only the status line (loading, the update interval, an
 //! error) goes through the store, so nothing reactive changes per reading.
 //!
-//! Readings of a file (while it plays, and the paused reading) are kept in
-//! the file's results, and a window already there is shown from the results
-//! without running the model (`classifier::played`). While a file plays, the
-//! window read starts on that module's grid, so it ends up to
+//! A file's windows are shown from its stored results where there are any
+//! near enough, without running the model, and what the model reads is kept,
+//! so no part of a file is read twice (`classifier::played`). While a file
+//! plays, the window read starts on that module's grid, so it ends up to
 //! `played::GRID_S` before the playhead.
+//!
+//! With only the map box open, the model is one that has results for the file
+//! ([`wanted`]). Another model's names, maps and components are read while
+//! the last one's stay on screen, and then replace them at once
+//! ([`show_model`]).
 
 use crate::channel_choice::{measured_untracked, MeasuredChannels};
 use crate::classifier::{
@@ -38,8 +44,7 @@ use futures_channel::oneshot;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_ipc::classifier::{
-    attach, live_cut, FromWorker, LiveCut, ToWorker, EMBEDDING_LEN, PERCH_EMBEDDING_LEN,
-    V3_EMBEDDING_LEN,
+    attach, live_cut, FromWorker, ToWorker, EMBEDDING_LEN, PERCH_EMBEDDING_LEN, V3_EMBEDDING_LEN,
 };
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
@@ -347,9 +352,14 @@ pub fn model_for(method: Method) -> &'static LiveModel {
     method.info().live_model.unwrap_or(&BIRDNET)
 }
 
-/// The model the worker runs now (or last ran).
+/// The model whose readings are shown now (or were last).
 pub fn active() -> &'static LiveModel {
     model_for(MODEL.with(|m| m.get()))
+}
+
+/// [`active`], or the model on its way in its place. Reactive.
+pub fn shown_model() -> &'static LiveModel {
+    model_for(NAMED.with(|n| n.clone()).get())
 }
 
 /// What the live view is doing, for its status line.
@@ -372,6 +382,9 @@ pub enum LiveStatus {
 struct Reading {
     t: f64,
     scores: Vec<f32>,
+    /// The stored window it is, from its start to its end in the file (s).
+    /// `None` for what the model has just read.
+    of: Option<(f64, f64)>,
     /// Map position of the marker on the t-SNE layout, if a map is loaded.
     at: Option<(f32, f32)>,
     /// The same on the UMAP layout.
@@ -397,20 +410,39 @@ impl Drop for Link {
 thread_local! {
     /// The method picked in the Call detection tab, for its live view.
     static PICKED: Cell<Method> = const { Cell::new(Method::BirdNet) };
-    /// The model of the running worker: see [`wanted`].
+    /// The model shown, whose readings are drawn: see [`wanted`].
     static MODEL: Cell<Method> = const { Cell::new(Method::BirdNet) };
+    /// What [`shown_model`] returns.
+    static NAMED: ArcRwSignal<Method> = ArcRwSignal::new(Method::BirdNet);
     /// The model that `LABELS`, `MAP`, `PCS` and `PC_UMAP` are for.
     static DATA_FOR: Cell<Option<Method>> = const { Cell::new(None) };
+    /// [`show_model`] is done for `MODEL`, with or without its files.
+    static SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// The files of `MODEL` are on this device.
+    static ON_DEVICE: Cell<bool> = const { Cell::new(false) };
     static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
+    /// [`start_worker_with_model`] is under way.
+    static STARTING: Cell<bool> = const { Cell::new(false) };
+    /// Why the worker stopped or did not start. It is not started again until
+    /// [`restart`] or another model.
+    static BROKEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Since when a window without a stored reading is wanted while there is
+    /// no worker (ms).
+    static MISSING_SINCE: Cell<Option<f64>> = const { Cell::new(None) };
+    /// Videos whose map is being drawn: the model stays the same meanwhile.
+    static VIDEOS: Cell<u32> = const { Cell::new(0) };
     /// Goes up with each start and stop; an older loop stops when it changes.
     static GENERATION: Cell<u32> = const { Cell::new(0) };
     static HISTORY: RefCell<VecDeque<Reading>> = const { RefCell::new(VecDeque::new()) };
+    /// The part of the file (s) of the stored window shown last, when it is
+    /// digital silence: [`HISTORY`] has only windows with scores.
+    static SILENT: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
     /// The request in flight: its number and when it went out.
     static IN_FLIGHT: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
     static LAST_SENT: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(1) };
-    /// The chart element, while the view is shown.
-    static CHART: RefCell<Option<web_sys::HtmlElement>> = const { RefCell::new(None) };
+    /// The chart element, while the view is shown, and the model it is for.
+    static CHART: RefCell<Option<(web_sys::HtmlElement, Method)>> = const { RefCell::new(None) };
     /// The species map box over the main view (`components::pip::map`): the
     /// chart's map without the component maps.
     static MAP_BOX_EL: RefCell<Option<web_sys::HtmlElement>> = const { RefCell::new(None) };
@@ -425,8 +457,7 @@ thread_local! {
     static LAST_READING: Cell<f64> = const { Cell::new(0.0) };
     /// Sample rate of the audio last sent.
     static RATE: Cell<u32> = const { Cell::new(0) };
-    /// Which views want readings ([`LIVE_VIEW`], [`EXPLORER`]). The worker
-    /// runs while this is not 0.
+    /// Which views want readings ([`LIVE_VIEW`], [`EXPLORER`], [`MAP_BOX`]).
     static USERS: Cell<u8> = const { Cell::new(0) };
     /// Readings of this session for the Live explorer: embedding and top
     /// classes, the newest last, at most [`SESSION_MAX`].
@@ -452,7 +483,7 @@ thread_local! {
     /// answer goes. The worker answers in order, so it can wait beside the
     /// one in flight.
     #[allow(clippy::type_complexity)]
-    static VIDEO_REQ: RefCell<Option<(u32, oneshot::Sender<Vec<f32>>)>> =
+    static VIDEO_REQ: RefCell<Option<(u32, oneshot::Sender<(Vec<f32>, Vec<Score>)>)>> =
         const { RefCell::new(None) };
     /// The file window the request in flight reads, with the request's
     /// number, when it is a window of a file.
@@ -471,27 +502,71 @@ struct FileWindow {
     method: Method,
     /// The file's sample rate when the audio was read.
     source_rate: u32,
+    /// In seconds. A start before 0 is a window zero-padded at the front:
+    /// the beginning of the file, or a file shorter than a window.
     start_s: f64,
     end_s: f64,
-    /// The reading goes into the file's results: a method Analyse has, and
-    /// all of the cut's audio was read.
-    keep: bool,
+}
+
+/// The audio of a [`FileWindow`] in the file, in samples. With `at`, a cut
+/// (`live_cut`) whose window starts `at` model samples in; without, all of
+/// it, padded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Audio {
+    from: u64,
+    len: u64,
+    at: Option<u32>,
 }
 
 impl FileWindow {
-    fn new(channels: MeasuredChannels, method: Method, source_rate: u32, cut: &LiveCut) -> Self {
-        FileWindow {
+    /// The window starting at `start_s` of a recording of `total` samples at
+    /// `source_rate`, and its audio. `None` when it runs past the end.
+    fn cut(
+        channels: MeasuredChannels,
+        method: Method,
+        source_rate: u32,
+        start_s: f64,
+        total: u64,
+    ) -> Option<(Self, Audio)> {
+        let window = |start_s, end_s| FileWindow {
             channels,
             method,
             source_rate,
-            start_s: cut.start_s,
-            end_s: cut.end_s,
-            keep: method.info().live_model.is_some(),
+            start_s,
+            end_s,
+        };
+        if let Some(c) = live_cut(method, source_rate, start_s, total) {
+            let audio = Audio {
+                from: c.from,
+                len: c.len,
+                at: Some(c.skip),
+            };
+            return Some((window(c.start_s, c.end_s), audio));
         }
+        if start_s >= 0.0 || source_rate == 0 {
+            return None;
+        }
+        let end_s = start_s + method.window_secs();
+        let len = ((end_s * source_rate as f64).round().max(0.0) as u64).min(total);
+        let audio = Audio {
+            from: 0,
+            len,
+            at: None,
+        };
+        (len > 0).then(|| (window(start_s, end_s), audio))
     }
 
     fn id(&self) -> (MeasuredChannels, i64) {
         (self.channels, (self.start_s * 1000.0).round() as i64)
+    }
+
+    fn run_key(&self) -> classifier::RunKey {
+        (self.channels, self.method)
+    }
+
+    /// Its part of the file, in seconds.
+    fn times(&self) -> (f64, f64) {
+        (self.start_s.max(0.0), self.end_s)
     }
 }
 
@@ -511,6 +586,10 @@ type PreviewKey = (MeasuredChannels, i64, i64);
 /// A reading of the 3 s that Play would start with (see [`preview_window`]).
 struct Preview {
     key: PreviewKey,
+    /// The window read, in seconds: the one of `key`, or the stored window
+    /// nearest to it.
+    of: (f64, f64),
+    /// Empty when the window is digital silence, which is not scored.
     scores: Vec<f32>,
     at: Option<(f32, f32)>,
     at_umap: Option<(f32, f32)>,
@@ -548,6 +627,8 @@ pub struct SessionPoint {
     pub top: Vec<(usize, f32)>,
     /// All scores of the newest reading only (kept for the explorer's bars).
     pub scores: Option<Vec<f32>>,
+    /// The stored window it is, in seconds.
+    of: Option<(f64, f64)>,
 }
 
 /// BirdNET's default component maps: PCA of its class rows (12 components),
@@ -681,11 +762,16 @@ pub struct ReadoutClass {
 }
 
 /// The reading the Call detection tab shows at the play position: its top
-/// classes (the first always, the others at 0.05 or above), and for a paused
-/// reading the part of the file it is of, in seconds.
+/// classes (the first always, the others at 0.05 or above; none for digital
+/// silence).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Readout {
+    /// The model that made it.
+    pub method: Method,
     pub top: Vec<ReadoutClass>,
+    /// The part of the file it is of, in seconds, for a paused reading or a
+    /// stored one. `None` for what the model has just read of the sound
+    /// playing or of the microphone.
     pub range: Option<(f64, f64)>,
     /// The paused reading is of the picked window, not of the play start.
     pub picked: bool,
@@ -722,7 +808,7 @@ pub fn redraw(state: AppState) {
 /// Unregister `el` as the chart, if it is the one registered (a view that
 /// replaced it may have registered its own first).
 pub fn clear_chart(el: &web_sys::HtmlElement) {
-    let ours = CHART.with(|c| c.borrow().as_ref().is_some_and(|c| c == el));
+    let ours = CHART.with(|c| c.borrow().as_ref().is_some_and(|(c, _)| c == el));
     if ours {
         set_chart(None);
     }
@@ -738,111 +824,177 @@ pub fn component_pins_apply(method: Method) -> bool {
 }
 
 /// Say whether view `who` ([`LIVE_VIEW`], [`EXPLORER`] or [`MAP_BOX`]) wants
-/// readings. The
-/// worker starts with the first view and stops with the last; readings are
-/// cleared when it stops. It restarts when the model it should run changes
-/// (see [`wanted`]).
+/// readings. They start with the first view and stop with the last, which
+/// clears them. When the model to show changes (see [`wanted`]), the loop
+/// changes it.
 pub fn set_user(state: AppState, who: u8, on: bool) {
     let before = USERS.with(|u| u.get());
     let after = if on { before | who } else { before & !who };
     USERS.with(|u| u.set(after));
-    let model_changed = after != 0 && wanted() != MODEL.with(|m| m.get());
-    if (before == 0) != (after == 0) || model_changed {
+    if (before == 0) != (after == 0) {
         restart(state);
     }
 }
 
-/// Note the method picked in the Call detection tab, without restarting (the
-/// live view calls this before [`set_user`] when it is shown).
+/// Note the method picked in the Call detection tab (the live view calls this
+/// before [`set_user`] when it is shown).
 pub fn set_picked(method: Method) {
     PICKED.with(|p| p.set(method));
 }
 
-/// The method picked in the Call detection tab changed: run its model if the
-/// live view is shown.
-pub fn set_model(state: AppState, method: Method) {
-    set_picked(method);
-    let on = USERS.with(|u| u.get()) != 0;
-    if on && wanted() != MODEL.with(|m| m.get()) {
-        restart(state);
-    }
-}
-
-/// The model the worker should run: the one picked in the Call detection
-/// tab while its live view is shown, else BirdNET (the Live explorer or the
-/// map box on its own).
-fn wanted() -> Method {
-    if USERS.with(|u| u.get()) & LIVE_VIEW != 0 {
+/// The model to show: the one picked in the Call detection tab while its live
+/// view is shown, and BirdNET V2.4 for the Live explorer. The map box on its
+/// own shows a model that has results for the current file, or BirdNET V2.4
+/// when none has.
+fn wanted(state: AppState) -> Method {
+    let users = USERS.with(|u| u.get());
+    if users & LIVE_VIEW != 0 {
         model_for(PICKED.with(|p| p.get())).method
+    } else if users == MAP_BOX {
+        with_results(state).unwrap_or(Method::BirdNet)
     } else {
         Method::BirdNet
     }
 }
 
-/// Stop, and start again if any view wants readings (for example after the
-/// model was downloaded).
-pub fn restart(state: AppState) {
-    GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
-    // Stopping keeps the model, so turning the view off and on again does
-    // not reload it.
-    let model = if USERS.with(|u| u.get()) == 0 {
-        MODEL.with(|m| m.get())
-    } else {
-        wanted()
-    };
-    if MODEL.with(|m| m.replace(model)) != model {
-        // Another model: the chart starts again with its species.
-        for el in charts() {
-            call("dispose", &[&el]);
+/// The model with the most results for the current file: one that covered all
+/// of it, else one that scored a part, when that does not take away a reading
+/// on screen. Of several, the one shown, then the one picked. A reading stays
+/// on screen after playback stops, and so does its model until the next
+/// reading.
+fn with_results(state: AppState) -> Option<Method> {
+    if not_of_a_file(state) {
+        return None;
+    }
+    let (channels, rate) = current_channels(state)?;
+    let shown = MODEL.with(|m| m.get());
+    if !sound_on(state) && !nothing_drawn() {
+        return Some(shown);
+    }
+    let order = [
+        shown,
+        PICKED.with(|p| p.get()),
+        Method::BirdNetV3,
+        Method::BirdNet,
+        Method::Perch,
+    ];
+    let mut best = None;
+    for method in order {
+        if method.info().live_model.is_none() {
+            continue;
         }
-        PAUSED_DRAWN.with(|p| p.set(None));
+        let key = (channels, method);
+        let covers = state.classifier.results().with_untracked(|m| {
+            let run = m.get(&key).filter(|r| r.source_rate == rate)?;
+            (!run.windows.is_empty()).then_some(run.whole_file)
+        });
+        match covers {
+            Some(true) => return Some(method),
+            Some(false)
+                if best.is_none()
+                    && (method == shown || nothing_drawn())
+                    && !analysing(state, key) =>
+            {
+                best = Some(method);
+            }
+            _ => {}
+        }
     }
-    if DATA_FOR.with(|d| d.replace(Some(model))) != Some(model) {
-        // Another model's labels, maps and components: start() loads this
-        // one's.
-        LABELS.with(|l| *l.borrow_mut() = None);
-        MAP.with(|m| *m.borrow_mut() = None);
-        PCS.with(|p| *p.borrow_mut() = None);
-        PC_UMAP.with(|u| *u.borrow_mut() = None);
-    }
+    best
+}
+
+/// The current file with the channels read of it, and its sample rate.
+fn current_channels(state: AppState) -> Option<(MeasuredChannels, u32)> {
+    let idx = state.library.current_index().get_untracked()?;
+    let (id, rate) = state
+        .library
+        .files()
+        .with_untracked(|f| f.get(idx).map(|f| (f.id, f.audio.sample_rate)))?;
+    Some((measured_untracked(state, id), rate))
+}
+
+/// True while Analyse works on the file and method of `key`.
+fn analysing(state: AppState, (channels, method): classifier::RunKey) -> bool {
+    use classifier::RunStatus::{LoadingModel, Running};
+    state.classifier.run().with_untracked(|r| match r {
+        LoadingModel { file_id, method: m }
+        | Running {
+            file_id, method: m, ..
+        } => *file_id == channels.file && *m == method,
+        _ => false,
+    })
+}
+
+/// True while the model loads for an Analyse of the file and method of `key`.
+fn loading_to_analyse(state: AppState, (channels, method): classifier::RunKey) -> bool {
+    state.classifier.run().with_untracked(|r| {
+        *r == classifier::RunStatus::LoadingModel {
+            file_id: channels.file,
+            method,
+        }
+    })
+}
+
+/// True when no reading is on screen.
+fn nothing_drawn() -> bool {
+    HISTORY.with(|h| h.borrow().is_empty()) && PREVIEW.with(|p| p.borrow().is_none())
+}
+
+/// Forget the worker and what it was asked. A new one starts when a window
+/// needs it.
+fn drop_worker() {
     LINK.with(|l| *l.borrow_mut() = None);
+    STARTING.with(|s| s.set(false));
+    BROKEN.with(|b| *b.borrow_mut() = None);
+    MISSING_SINCE.with(|m| m.set(None));
     IN_FLIGHT.with(|f| f.set(None));
     REQ_WINDOW.with(|r| r.set(None));
     VIDEO_REQ.with(|r| r.take());
     LAST_WINDOW.with(|w| w.set(None));
+    LAST_SENT.with(|l| l.set(f64::NEG_INFINITY));
+}
+
+/// Forget the readings on screen.
+fn clear_readings(state: AppState) {
     classifier::played::flush(state, now_ms());
     stop_filling(state);
     HISTORY.with(|h| h.borrow_mut().clear());
+    SILENT.with(|s| s.set(None));
     set_readout(None);
     SESSION.with(|h| h.borrow_mut().clear());
-    SPECTRUM.with(|h| *h.borrow_mut() = None);
     crate::live_explorer::reset();
     PREVIEW.with(|p| *p.borrow_mut() = None);
     PREVIEW_REQ.with(|p| p.set(None));
     PREVIEW_WANT.with(|p| p.set(None));
     PAUSED_DRAWN.with(|p| p.set(None));
     INTERVAL.with(|i| i.set(0.0));
+}
+
+/// Stop, and start again if any view wants readings (for example after the
+/// model was downloaded).
+pub fn restart(state: AppState) {
+    let gen = next_generation();
+    SHOWN.with(|s| s.set(false));
+    drop_worker();
+    clear_readings(state);
+    SPECTRUM.with(|h| *h.borrow_mut() = None);
     if USERS.with(|u| u.get()) == 0 {
         state.classifier.live().set(LiveStatus::Off);
         return;
     }
-    let gen = generation();
-    spawn_local(async move {
-        // Without the model the loop still runs, for the explorer's spectrum.
-        if let Err(e) = start(state, gen).await {
-            if generation() != gen {
-                return;
-            }
-            LINK.with(|l| *l.borrow_mut() = None);
-            state.classifier.live().set(e);
-        }
-        run_loop(state, gen).await;
-    });
+    spawn_local(run_loop(state, gen));
+}
+
+fn next_generation() -> u32 {
+    GENERATION.with(|g| {
+        g.set(g.get().wrapping_add(1));
+        g.get()
+    })
 }
 
 /// True while the worker has the model and takes requests.
 fn worker_ready() -> bool {
-    LINK.with(|l| l.borrow().as_ref().is_some_and(|l| l.loaded.is_none()))
+    !STARTING.with(|s| s.get()) && LINK.with(|l| l.borrow().is_some())
 }
 
 /// Register the explorer's element (`None` when its tab closes).
@@ -877,8 +1029,9 @@ pub fn class_name(c: usize) -> String {
         .unwrap_or_else(|| format!("Class {c}"))
 }
 
-/// Register the element the readings are drawn into (`None` when it goes).
-pub fn set_chart(el: Option<web_sys::HtmlElement>) {
+/// Register the element that the readings of `Method`'s model are drawn into
+/// (`None` when it goes).
+pub fn set_chart(el: Option<(web_sys::HtmlElement, Method)>) {
     CHART.with(|c| *c.borrow_mut() = el);
     // A new element shows nothing yet, so the paused reading is drawn again.
     PAUSED_DRAWN.with(|p| p.set(None));
@@ -889,102 +1042,256 @@ pub fn set_map_box(el: Option<web_sys::HtmlElement>) {
     MAP_BOX_EL.with(|c| *c.borrow_mut() = el);
 }
 
+/// The Call detection tab's chart, when it is for the model shown.
+fn chart() -> Option<web_sys::HtmlElement> {
+    let shown = MODEL.with(|m| m.get());
+    CHART.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(_, method)| *method == shown)
+            .map(|(el, _)| el.clone())
+    })
+}
+
 /// The elements each reading is drawn into.
 fn charts() -> impl Iterator<Item = web_sys::HtmlElement> {
-    let chart = CHART.with(|c| c.borrow().clone());
-    chart
+    chart()
         .into_iter()
         .chain(MAP_BOX_EL.with(|c| c.borrow().clone()))
 }
 
-async fn start(state: AppState, gen: u32) -> Result<(), LiveStatus> {
-    let model = active();
-    // A restart (another model picked) while this waits: stop here, so this
-    // model's labels and maps never land on the next model's readings.
-    let stale = || generation() != gen;
+/// What the readings of a model are shown with.
+struct ModelData {
+    labels: Arc<Vec<SpeciesLabel>>,
+    /// Each is optional: without the map the names still show, without the
+    /// components their maps do not, and without the UMAP places the maps use
+    /// the t-SNE layout only.
+    map: Option<Arc<Vec<Option<(f32, f32)>>>>,
+    pcs: Option<Arc<Components>>,
+    umap: Option<Arc<Vec<Option<(f32, f32)>>>>,
+    /// The model's files are on this device.
+    on_device: bool,
+}
+
+/// Read what `model`'s readings are shown with. Not the model: its files may
+/// even be gone, when a file's results are from before they were removed.
+async fn load_data(state: AppState, model: &LiveModel) -> Result<ModelData, LiveStatus> {
+    let mut on_device = true;
     for f in model.parts.iter().copied().chain(model.labels) {
-        if !classifier::store::is_downloaded(f).await {
-            return Err(LiveStatus::NeedsDownload);
-        }
+        on_device &= classifier::store::is_downloaded(f).await;
     }
-    if stale() {
-        return Err(LiveStatus::Off);
+    let labels = classifier::cached_method_labels(model.method);
+    if !on_device && labels.is_none() {
+        return Err(LiveStatus::NeedsDownload);
     }
-    state.classifier.live().set(LiveStatus::Loading);
-    let fail = |e: String| LiveStatus::Failed(e);
-    let labels = match model.method {
-        Method::Perch => classifier::perch_labels(state).await,
-        Method::BirdNetV3 => classifier::birdnet_v3_labels().await,
-        Method::BirdNet | Method::Bats => classifier::birdnet_labels(state).await,
+    // Shown until the names and maps are here, unless a map is on screen that
+    // stays until then.
+    if USERS.with(|u| u.get()) & LIVE_VIEW != 0 || nothing_drawn() {
+        set_status(state, LiveStatus::Loading);
     }
-    .map_err(|e| fail(e.to_string()))?;
-    if stale() {
-        return Err(LiveStatus::Off);
+    let labels = match (labels, model.method) {
+        (Some(labels), _) => Ok(labels),
+        (None, Method::Perch) => classifier::perch_labels(state).await,
+        (None, Method::BirdNetV3) => classifier::birdnet_v3_labels().await,
+        (None, Method::BirdNet | Method::Bats) => classifier::birdnet_labels(state).await,
     }
-    LABELS.with(|l| *l.borrow_mut() = Some(labels));
+    .map_err(|e| LiveStatus::Failed(e.to_string()))?;
+    // What an earlier start read of the same model.
+    let ours = DATA_FOR.with(|d| d.get()) == Some(model.method);
+    let (mut map, mut pcs, mut umap) = (None, None, None);
+    if ours {
+        map = MAP.with(|m| m.borrow().clone());
+        pcs = PCS.with(|p| p.borrow().clone());
+        umap = PC_UMAP.with(|u| u.borrow().clone());
+    }
     let fetch = crate::components::file_sidebar::fetch_bytes;
-    if MAP.with(|m| m.borrow().is_none()) {
-        // The map is optional: without it the strip still works.
-        let bytes = fetch(model.map.file).await;
-        if stale() {
-            return Err(LiveStatus::Off);
-        }
-        if let Ok(bytes) = bytes {
-            let m = classifier::species_map::parse_map(&bytes);
-            MAP.with(|c| *c.borrow_mut() = Some(Arc::new(m)));
-        }
+    let places = |b: Vec<u8>| Arc::new(classifier::species_map::parse_map(&b));
+    if map.is_none() {
+        map = fetch(model.map.file).await.ok().map(places);
     }
-    if PCS.with(|m| m.borrow().is_none()) {
-        // Optional too: without it the component maps are not shown.
+    if pcs.is_none() {
         let file = match model.pc_rec_file {
             Some(rec) if !pc_rows(model) => rec,
             _ => model.pc_file,
         };
-        let bytes = fetch(file).await;
-        if stale() {
-            return Err(LiveStatus::Off);
-        }
-        if let Some(c) = bytes
+        pcs = fetch(file)
+            .await
             .ok()
             .and_then(|b| Components::parse(&b))
             .filter(|c| c.dim == model.embedding_len)
-        {
-            PCS.with(|p| *p.borrow_mut() = Some(Arc::new(c)));
+            .map(Arc::new);
+    }
+    if umap.is_none() {
+        umap = fetch(model.umap_file).await.ok().map(places);
+    }
+    Ok(ModelData {
+        labels,
+        map,
+        pcs,
+        umap,
+        on_device,
+    })
+}
+
+/// Show the readings of `method`'s model. Its names, maps and components are
+/// read first, and then replace the last model's in one go, so a map on
+/// screen changes from one model to the other without an empty moment. The
+/// last model's worker stops. Returns the generation to go on with, or
+/// `None` when a restart came first.
+async fn show_model(state: AppState, gen: u32, method: Method) -> Option<u32> {
+    NAMED.with(|n| {
+        if n.get_untracked() != method {
+            n.set(method);
+        }
+    });
+    let data = load_data(state, model_for(method)).await;
+    if generation() != gen {
+        return None;
+    }
+    if wanted(state) != method {
+        // Another one meanwhile: the loop comes back here for it.
+        return Some(gen);
+    }
+    // An answer of the last model's worker is not this one's.
+    let gen = next_generation();
+    drop_worker();
+    if MODEL.with(|m| m.replace(method)) != method {
+        clear_readings(state);
+        for el in charts() {
+            let _ = js_sys::Reflect::set(&el, &"__liveSpecies".into(), &JsValue::FALSE);
         }
     }
-    if PC_UMAP.with(|m| m.borrow().is_none()) {
-        // Optional: without it the maps use the t-SNE layout only.
-        let bytes = fetch(model.umap_file).await;
-        if stale() {
-            return Err(LiveStatus::Off);
-        }
-        if let Ok(bytes) = bytes {
-            let m = classifier::species_map::parse_map(&bytes);
-            PC_UMAP.with(|u| *u.borrow_mut() = Some(Arc::new(m)));
-        }
+    SHOWN.with(|s| s.set(true));
+    let (data, status) = match data {
+        Ok(d) => (Some(d), None),
+        Err(e) => (None, Some(e)),
+    };
+    ON_DEVICE.with(|d| d.set(data.as_ref().is_some_and(|d| d.on_device)));
+    DATA_FOR.with(|d| d.set(data.is_some().then_some(method)));
+    let (labels, map, pcs, umap) = match data {
+        Some(d) => (Some(d.labels), d.map, d.pcs, d.umap),
+        None => Default::default(),
+    };
+    LABELS.with(|l| *l.borrow_mut() = labels);
+    MAP.with(|m| *m.borrow_mut() = map);
+    PCS.with(|p| *p.borrow_mut() = pcs);
+    PC_UMAP.with(|u| *u.borrow_mut() = umap);
+    set_status(state, status.unwrap_or(READY));
+    Some(gen)
+}
+
+/// Running, with no reading timed yet.
+const READY: LiveStatus = LiveStatus::Ready {
+    interval_ms: 0.0,
+    model_ms: 0.0,
+};
+
+fn set_status(state: AppState, status: LiveStatus) {
+    if state.classifier.live().with_untracked(|s| *s != status) {
+        state.classifier.live().set(status);
     }
+}
+
+/// How long a window without a stored reading waits for an Analyse of the
+/// same file with the same model, under way or about to start, before the
+/// live view starts a worker of its own beside it. The time in which the
+/// Analyse loads the model does not count: this worker needs as long.
+const ANALYSE_FIRST_MS: f64 = 5_000.0;
+
+/// A window is wanted that has no stored reading, and the worker is not there
+/// to read it: start it with the model, unless it is on its way, or say why
+/// not.
+fn need_model(state: AppState, gen: u32, now: f64) {
+    if !SHOWN.with(|s| s.get()) || DATA_FOR.with(|d| d.get()).is_none() {
+        return;
+    }
+    if let Some(e) = BROKEN.with(|b| b.borrow().clone()) {
+        set_status(state, LiveStatus::Failed(e));
+        return;
+    }
+    if !ON_DEVICE.with(|d| d.get()) {
+        set_status(state, LiveStatus::NeedsDownload);
+        return;
+    }
+    let nothing_shown = READOUT.with(|r| r.with_untracked(Option::is_none));
+    if STARTING.with(|s| s.get()) {
+        if nothing_shown {
+            set_status(state, LiveStatus::Loading);
+        }
+        return;
+    }
+    let key = current_channels(state).map(|(c, _)| (c, active().method));
+    let since = MISSING_SINCE.with(|m| {
+        let since = m
+            .get()
+            .filter(|_| !key.is_some_and(|k| loading_to_analyse(state, k)))
+            .unwrap_or(now);
+        m.set(Some(since));
+        since
+    });
+    let starts_soon = crate::components::file_sidebar::call_detection_panel::analyse_starts_soon;
+    if key.is_some_and(|k| analysing(state, k) || (live_view_on() && starts_soon(state, k)))
+        && !not_of_a_file(state)
+        && now - since < ANALYSE_FIRST_MS
+    {
+        if nothing_shown {
+            set_status(state, LiveStatus::Loading);
+        }
+        return;
+    }
+    STARTING.with(|s| s.set(true));
+    if nothing_shown {
+        set_status(state, LiveStatus::Loading);
+    }
+    spawn_local(async move {
+        let started = start_worker_with_model(state, gen).await;
+        if generation() != gen {
+            return;
+        }
+        STARTING.with(|s| s.set(false));
+        MISSING_SINCE.with(|m| m.set(None));
+        match started {
+            Ok(()) => {
+                if state.classifier.live().get_untracked() == LiveStatus::Loading {
+                    set_status(state, READY);
+                }
+            }
+            Err(e) => {
+                LINK.with(|l| *l.borrow_mut() = None);
+                BROKEN.with(|b| *b.borrow_mut() = Some(e.clone()));
+                set_status(state, LiveStatus::Failed(e));
+            }
+        }
+    });
+}
+
+/// Start the worker and load the model shown into it.
+async fn start_worker_with_model(state: AppState, gen: u32) -> Result<(), String> {
+    let model = active();
     let mut files = Vec::new();
     for f in model.parts {
         let bytes = classifier::store::read_js(f)
             .await
-            .map_err(|e: ClassifierError| fail(e.to_string()))?;
+            .map_err(|e: ClassifierError| e.to_string())?;
         files.push((*f, bytes));
     }
+    // A restart or another model while this waited: its caller drops the
+    // answer.
+    let stopped = || Err(String::new());
     if generation() != gen {
-        return Err(LiveStatus::Off);
+        return stopped();
     }
     let (tx, rx) = oneshot::channel();
-    start_worker(state, gen, tx).map_err(fail)?;
+    start_worker(state, gen, tx)?;
     // The worker drops messages sent before its WASM starts, so wait for Ready
     // (the first `loaded` answer) before sending the model.
     match rx.await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(fail(e)),
-        Err(_) => return Err(LiveStatus::Off),
+        Ok(r) => r?,
+        Err(_) => return stopped(),
     }
     for (file, bytes) in files {
         let Some(part) = file.part() else {
-            return Err(fail(format!("{} is not a model", file.id)));
+            return Err(format!("{} is not a model", file.id));
         };
         let (tx, rx) = oneshot::channel();
         LINK.with(|l| {
@@ -1002,15 +1309,10 @@ async fn start(state: AppState, gen: u32) -> Result<(), LiveStatus> {
             }
         });
         match rx.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(fail(e)),
-            Err(_) => return Err(LiveStatus::Off),
+            Ok(r) => r?,
+            Err(_) => return stopped(),
         }
     }
-    state.classifier.live().set(LiveStatus::Ready {
-        interval_ms: 0.0,
-        model_ms: 0.0,
-    });
     Ok(())
 }
 
@@ -1053,6 +1355,7 @@ fn start_worker(
             .unwrap_or_else(|| "the worker stopped".to_string());
         if generation() == gen {
             LINK.with(|l| *l.borrow_mut() = None);
+            BROKEN.with(|b| *b.borrow_mut() = Some(message.clone()));
             state.classifier.live().set(LiveStatus::Failed(message));
         }
     });
@@ -1092,7 +1395,7 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
                 .map(|a| a.to_vec())
                 .unwrap_or_default();
             if let Some((_, tx)) = VIDEO_REQ.with(|r| r.borrow_mut().take_if(|(r, _)| *r == req)) {
-                let _ = tx.send(payload);
+                let _ = tx.send((payload, top));
                 return;
             }
             if IN_FLIGHT.with(|f| f.get().map(|(r, _)| r)) == Some(req) {
@@ -1103,30 +1406,33 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
                 .filter(|&(r, _)| r == req)
                 .map(|(_, w)| w);
             let len = active().embedding_len;
-            // The reading describes the file's window whatever happens next
-            // (a pause, another file), so it is kept either way. A window of
-            // digital silence comes back from BirdNET+ V3.0 with no scores,
-            // only an embedding of zeros, as Analyse stores it: it is kept,
-            // but neither drawn nor shown as the paused reading.
-            if let Some(w) = window {
-                if payload.len() >= len {
-                    keep(state, w, top, &payload[..len]);
-                }
-            }
             let preview = PREVIEW_REQ
                 .with(|p| p.get())
                 .filter(|&(r, ..)| r == req)
                 .map(|(_, key, _)| key);
+            // The reading describes the file's window whatever happens next
+            // (a pause, another file), so it is kept either way. A window of
+            // digital silence comes back from BirdNET+ V3.0 with no scores,
+            // only an embedding of zeros, as Analyse stores it: it is kept,
+            // but shows no classes.
+            if let Some(w) = window.filter(|_| payload.len() >= len) {
+                keep(state, w, top, &payload[..len]);
+                if preview.is_none() {
+                    classifier::played::read(w.run_key(), w.start_s);
+                }
+            }
             if let Some(key) = preview {
                 if sound_on(state) {
                     // Playback or the microphone started meanwhile: the live
                     // readings take over, and the next pause asks again.
                     PREVIEW_REQ.with(|p| p.set(None));
-                } else if payload.len() > len {
-                    add_preview(state, key, &payload);
+                } else if payload.len() >= len {
+                    let ms = |ms: i64| ms as f64 / 1000.0;
+                    let of = window.map_or((ms(key.1), ms(key.2)), |w| w.times());
+                    add_preview(state, key, of, payload[len..].to_vec());
                 }
             } else if payload.len() > len {
-                add_reading(state, payload, Some(ms));
+                add_reading(state, payload, Some(ms), None);
             }
         }
         FromWorker::Error { error, run } => {
@@ -1190,134 +1496,137 @@ async fn current_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
     Some((s, rate))
 }
 
-/// The next reading to show.
-enum Next {
-    /// Audio to send to the model, at `rate`. With `at`, a cut of a file
-    /// (`live_cut`) whose window starts `at` model samples in; without, the
-    /// last window of it.
-    Audio {
-        samples: Vec<f32>,
-        rate: u32,
-        at: Option<u32>,
-        window: Option<FileWindow>,
-    },
-    /// The window's reading is in the file's results already: its embedding
-    /// and every class's score, shown without the model.
-    Stored {
-        payload: Vec<f32>,
-        window: FileWindow,
-    },
-    /// The window shown last: nothing new yet (a slow playback speed).
-    Same,
+/// True when the readings are of the microphone, or of a timeline: not of a
+/// window of a file ([`current_audio`]).
+fn not_of_a_file(state: AppState) -> bool {
+    state.sound_in_untracked() || state.timeline.active().with_untracked(Option::is_some)
 }
 
-/// What to read next: the microphone's last window, or while a file plays,
-/// its window on the grid (`played::snap_start`) a window before the
-/// playhead. Before a whole window has played, and for a timeline, the last
-/// window before the playhead, as [`current_audio`] reads it.
-async fn next_reading(state: AppState) -> Option<Next> {
-    let plain = |a: Option<(Vec<f32>, u32)>| {
-        a.map(|(samples, rate)| Next::Audio {
-            samples,
-            rate,
-            at: None,
-            window: None,
-        })
-    };
-    let mic = state.sound_in_untracked();
-    if mic || state.timeline.active().with_untracked(Option::is_some) {
-        return plain(current_audio(state).await);
-    }
-    if !state.playback.is_playing().get_untracked() {
+/// The window that the playhead of the playing file asks for: the one on the
+/// grid (`played::snap_start`) a window before it, and its audio.
+fn playing_window(state: AppState) -> Option<(FileWindow, Audio)> {
+    if not_of_a_file(state) || !state.playback.is_playing().get_untracked() {
         return None;
     }
-    let model = active();
-    let idx = state.library.current_index().get_untracked()?;
-    let (file_id, source, rate) = state.library.files().with_untracked(|f| {
-        f.get(idx)
-            .map(|f| (f.id, f.audio.source.clone(), f.audio.sample_rate))
-    })?;
+    let (channels, rate) = current_channels(state)?;
+    let total = file_samples(state, channels.file)?;
     let playhead = state.playback.playhead_time().get_untracked();
-    let cut = classifier::played::snap_start(playhead, model.window_s)
-        .and_then(|start| live_cut(model.method, rate, start, source.total_samples()));
-    let Some(cut) = cut else {
-        return plain(current_audio(state).await);
-    };
-    let channels = measured_untracked(state, file_id);
-    let window = FileWindow::new(channels, model.method, rate, &cut);
-    if LAST_WINDOW.with(|w| w.get()) == Some(window.id()) {
-        return Some(Next::Same);
-    }
-    if let Some(payload) = stored_payload(state, &window, true) {
-        return Some(Next::Stored { payload, window });
-    }
-    let samples = crate::audio::streaming_source::read_region_ready(
-        &*source,
-        channels.view,
-        cut.from,
-        cut.len as usize,
-    )
-    .await?;
-    // A file whose length is still a guess can end early: such a reading is
-    // shown but not kept.
-    let whole = samples.len() as u64 == cut.len;
-    Some(Next::Audio {
-        samples,
-        rate,
-        at: Some(cut.skip),
-        window: Some(FileWindow {
-            keep: window.keep && whole,
-            ..window
-        }),
+    window_before(channels, active().method, rate, total, playhead)
+}
+
+/// The window on the grid a window before `at_s` in a recording of `total`
+/// samples at `rate`.
+fn window_before(
+    channels: MeasuredChannels,
+    method: Method,
+    rate: u32,
+    total: u64,
+    at_s: f64,
+) -> Option<(FileWindow, Audio)> {
+    let secs = total as f64 / rate.max(1) as f64;
+    let start = classifier::played::snap_start(at_s, method.window_secs(), secs)?;
+    FileWindow::cut(channels, method, rate, start, total)
+}
+
+/// The length of file `id` in samples.
+fn file_samples(state: AppState, id: u64) -> Option<u64> {
+    state.library.files().with_untracked(|f| {
+        f.iter()
+            .find(|f| f.id == id)
+            .map(|f| f.audio.source.total_samples())
     })
 }
 
-/// The stored reading of `window` as the worker would send it: the embedding,
-/// then every class's score. With `full`, only when the scores kept show the
-/// same as all of them would (`played::full_scores`); without, for the
-/// paused reading, which uses the top 3 classes only.
-fn stored_payload(state: AppState, window: &FileWindow, full: bool) -> Option<Vec<f32>> {
-    let classes = LABELS.with(|l| l.borrow().as_ref().map(|l| l.len()))?;
-    let (top, embedding) = classifier::played::stored(
-        state,
-        (window.channels, window.method),
-        window.source_rate,
-        window.start_s,
-    )?;
-    let scores = if full {
-        classifier::played::full_scores(&top, classes)?
-    } else {
-        classifier::played::fill_scores(&top, classes)?
-    };
-    let mut payload = embedding;
-    payload.extend(scores);
-    Some(payload)
+/// The audio `audio` of the file and channels of `window`. `None` when it is
+/// not decoded yet, or when the file is no longer at the window's sample rate.
+async fn read_audio(state: AppState, window: &FileWindow, audio: Audio) -> Option<Vec<f32>> {
+    let source = state.library.files().with_untracked(|f| {
+        f.iter()
+            .find(|f| f.id == window.channels.file && f.audio.sample_rate == window.source_rate)
+            .map(|f| f.audio.source.clone())
+    })?;
+    crate::audio::streaming_source::read_region_ready(
+        &*source,
+        window.channels.view,
+        audio.from,
+        audio.len as usize,
+    )
+    .await
 }
 
-/// Keep a reading of `window` in the file's results (`played`), if it is one
-/// to keep.
+/// A stored reading, as the views show it.
+struct Stored {
+    embedding: Vec<f32>,
+    /// Every class's score. Empty for digital silence, which is not scored.
+    scores: Vec<f32>,
+    /// Its part of the file, in seconds.
+    of: (f64, f64),
+    /// A window of Analyse's.
+    analysed: bool,
+}
+
+/// The stored reading that answers for the window starting at `start_s`
+/// (`classifier::played`), so the model does not run for it. A reading kept
+/// apart from the results goes into them while the live view is on.
+fn stored(
+    state: AppState,
+    key: classifier::RunKey,
+    source_rate: u32,
+    start_s: f64,
+) -> Option<Stored> {
+    use classifier::played;
+    let classes = LABELS.with(|l| l.borrow().as_ref().map(|l| l.len()))?;
+    let found = played::stored(state, key, source_rate, start_s)?;
+    if found.apart && found.start_s >= 0.0 && live_view_on() {
+        if let Some(r) = played::take_apart(key, found.start_s) {
+            played::keep(state, r, now_ms());
+        }
+    }
+    let scores = match found.top.is_empty() {
+        true => Vec::new(),
+        false => played::fill_scores(&found.top, classes)?,
+    };
+    Some(Stored {
+        embedding: found.embedding,
+        scores,
+        of: (found.start_s.max(0.0), found.end_s),
+        analysed: found.analysed,
+    })
+}
+
+fn live_view_on() -> bool {
+    USERS.with(|u| u.get()) & LIVE_VIEW != 0
+}
+
+/// Keep a reading of `window` (`played`): in the file's results while the live
+/// view of the Call detection tab is on, else apart from them, as the Live
+/// explorer and the map box on their own do not add to a file's results. No
+/// top classes is BirdNET+ V3.0's answer for digital silence, which Analyse
+/// keeps the same way.
 fn keep(state: AppState, window: FileWindow, top: Vec<Score>, embedding: &[f32]) {
-    // Only while the Live view in the Call detection tab is on: the Live
-    // explorer on its own does not add to a file's results. No top classes
-    // is BirdNET+ V3.0's answer for digital silence, which Analyse keeps the
-    // same way.
-    if !window.keep || USERS.with(|u| u.get()) & LIVE_VIEW == 0 {
+    // Not when the file's sample rate was corrected after the window was read.
+    let same_rate = state.library.files().with_untracked(|f| {
+        f.iter()
+            .any(|f| f.id == window.channels.file && f.audio.sample_rate == window.source_rate)
+    });
+    if !same_rate {
         return;
     }
-    classifier::played::keep(
-        state,
-        classifier::played::Reading {
-            channels: window.channels,
-            method: window.method,
-            source_rate: window.source_rate,
-            start_s: window.start_s,
-            end_s: window.end_s,
-            top,
-            embedding: embedding.to_vec(),
-        },
-        now_ms(),
-    );
-    let key = Some((window.channels, window.method));
+    let reading = classifier::played::Reading {
+        channels: window.channels,
+        method: window.method,
+        source_rate: window.source_rate,
+        start_s: window.start_s,
+        end_s: window.end_s,
+        top,
+        embedding: embedding.to_vec(),
+    };
+    if !live_view_on() || window.start_s < 0.0 {
+        classifier::played::keep_apart(reading);
+        return;
+    }
+    classifier::played::keep(state, reading, now_ms());
+    let key = Some(window.run_key());
     if state.playback.is_playing().get_untracked()
         && state.classifier.live_filling().get_untracked() != key
     {
@@ -1346,6 +1655,10 @@ thread_local! {
     /// window as last seen, and whether the picked window is the one shown.
     static PREVIEW_SOURCE: Cell<(Option<i64>, Option<PreviewKey>, bool)> =
         const { Cell::new((None, None, false)) };
+    /// Where the paused reading starts by the play position or the picked
+    /// window, before it is moved to fit in the file (s): what
+    /// [`preview_key`] last gave a key for.
+    static PREVIEW_START: Cell<f64> = const { Cell::new(0.0) };
     /// The paused reading's window when it is the picked window
     /// (`call_detection.selected_window`), not the play start.
     static PICKED_KEY: Cell<Option<PreviewKey>> = const { Cell::new(None) };
@@ -1381,15 +1694,17 @@ fn preview_key(state: AppState) -> Option<PreviewKey> {
         use_picked = false;
     }
     PREVIEW_SOURCE.with(|p| p.set((picked_ms, play, use_picked)));
-    let picked = picked_start.filter(|_| use_picked).and_then(key_from);
+    let picked_start = picked_start.filter(|_| use_picked);
+    let picked = picked_start.and_then(key_from);
     PICKED_KEY.with(|p| p.set(picked));
+    PREVIEW_START.with(|p| p.set(picked_start.unwrap_or(start)));
     picked.or(play)
 }
 
 /// What the chart should show for the pause now (see [`PausedView`]).
 /// `key` is [`preview_key`], asked for only while paused.
 fn paused_view(state: AppState, key: impl FnOnce() -> Option<PreviewKey>) -> PausedView {
-    if sound_on(state) || USERS.with(|u| u.get()) & LIVE_VIEW == 0 {
+    if sound_on(state) || !live_view_on() {
         return None;
     }
     let key = key()?;
@@ -1402,6 +1717,7 @@ fn paused_view(state: AppState, key: impl FnOnce() -> Option<PreviewKey>) -> Pau
 
 /// The sound of file `file` has changed: a reading asked for before is not kept.
 pub fn forget_file(file: u64) {
+    PC_HIST_CACHE.with(|c| c.borrow_mut().take_if(|((key, ..), _)| key.0.file == file));
     REQ_WINDOW.with(|r| {
         if r.get().is_some_and(|(_, w)| w.channels.file == file) {
             r.set(None);
@@ -1443,18 +1759,45 @@ async fn preview_tick(state: AppState, gen: u32, now: f64) {
     if PAUSED_DRAWN.with(|p| p.get()) != view || flags_changed || picked_changed {
         draw_view(state, view);
     }
-    if USERS.with(|u| u.get()) & LIVE_VIEW == 0 {
+    if !live_view_on() {
+        // The map box or the explorer waits for playback: the model is
+        // loaded meanwhile when the play position has no stored reading.
+        if !place_is_stored(state) {
+            need_model(state, gen, now);
+        }
         return;
     }
     let Some(key) = key else {
         PREVIEW_WANT.with(|p| p.set(None));
         return;
     };
-    let have = matches!(view, Some(Some(_)));
+    if matches!(view, Some(Some(_))) || !SHOWN.with(|s| s.get()) {
+        return;
+    }
+    let Some((channels, rate)) = current_channels(state).filter(|(c, _)| *c == key.0) else {
+        return;
+    };
+    if rate == 0 {
+        return;
+    }
+    let model = active();
+    let Some(total) = file_samples(state, channels.file) else {
+        return;
+    };
+    let starts = preview_starts(key, model.window_s, total as f64 / rate as f64);
+    let run_key = (channels, model.method);
+    if let Some(r) = starts
+        .iter()
+        .find_map(|&start| stored(state, run_key, rate, start))
+    {
+        RATE.with(|r| r.set(rate));
+        add_preview(state, key, r.of, r.scores);
+        return;
+    }
     let asked = PREVIEW_REQ
         .with(|p| p.get())
         .is_some_and(|(_, k, sent)| k == key && now - sent < PREVIEW_RETRY_MS);
-    if have || asked {
+    if asked {
         return;
     }
     match PREVIEW_WANT.with(|p| p.get()) {
@@ -1468,73 +1811,76 @@ async fn preview_tick(state: AppState, gen: u32, now: f64) {
             return;
         }
     }
-    let busy = IN_FLIGHT.with(|f| {
-        f.get()
-            .is_some_and(|(_, t)| now - t < active().lost_after_ms)
-    });
-    if !worker_ready() || busy || now - LAST_SENT.with(|l| l.get()) < active().min_gap_ms {
+    if !worker_ready() {
+        need_model(state, gen, now);
         return;
     }
-    let Some(idx) = state.library.current_index().get_untracked() else {
-        return;
-    };
-    let Some((source, rate)) = state.library.files().with_untracked(|f| {
-        f.get(idx)
-            .filter(|f| f.id == key.0.file)
-            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
-    }) else {
-        return;
-    };
-    if rate == 0 {
+    let busy = IN_FLIGHT.with(|f| f.get().is_some_and(|(_, t)| now - t < model.lost_after_ms));
+    if busy || now - LAST_SENT.with(|l| l.get()) < model.min_gap_ms {
         return;
     }
-    let total = source.total_samples();
-    let model = active();
-    // A whole window: cut so that it has the samples Analyse gives a window
-    // with this start, and shown from the file's results when it is there.
+    // A whole window is cut so that it has the samples Analyse gives a window
+    // with this start; a file shorter than a window is padded at the front.
     // The key's times are rounded to the ms, which can put the last window
     // of a file a fraction of a ms past its end: 1 ms earlier then.
-    let cut = (key.2 - key.1 >= (model.window_s * 1000.0).round() as i64)
-        .then(|| {
-            let from = key.1 as f64 / 1000.0;
-            live_cut(model.method, rate, from, total)
-                .or_else(|| live_cut(model.method, rate, from - 0.001, total))
-        })
-        .flatten();
-    let window = cut.map(|c| FileWindow::new(key.0, model.method, rate, &c));
-    if let Some(payload) = window.and_then(|w| stored_payload(state, &w, false)) {
-        add_preview(state, key, &payload);
-        return;
-    }
-    let at = |ms: i64| ((ms as f64 / 1000.0 * rate as f64) as u64).min(total);
-    let (start, len) = match cut {
-        Some(c) => (c.from, c.len),
-        None => (at(key.1), at(key.2).saturating_sub(at(key.1))),
-    };
-    if len == 0 {
-        return;
-    }
-    // Not decoded yet (a long file still streaming in): tried again next tick.
-    let Some(samples) = crate::audio::streaming_source::read_region_ready(
-        &*source,
-        key.0.view,
-        start,
-        len as usize,
-    )
-    .await
+    let start = starts[1];
+    let Some((window, audio)) = [start, start - 0.001]
+        .into_iter()
+        .find_map(|s| FileWindow::cut(channels, model.method, rate, s, total))
     else {
+        return;
+    };
+    // Not decoded yet (a long file still streaming in): tried again next tick.
+    let Some(samples) = read_audio(state, &window, audio).await else {
         return;
     };
     if generation() != gen || sound_on(state) || preview_key(state) != Some(key) {
         return;
     }
-    let window = window.map(|w| FileWindow {
-        keep: w.keep && samples.len() as u64 == len,
-        ..w
-    });
-    if let Some(req) = send(&samples, rate, cut.map(|c| c.skip), window, now) {
+    if let Some(req) = send(&samples, rate, audio, Some(window), now) {
         PREVIEW_REQ.with(|p| p.set(Some((req, key, now))));
     }
+}
+
+/// The starts, in seconds, of the windows to look for among the stored
+/// readings for the paused reading of `key` in a file of `total_s` seconds:
+/// from the play position itself, which near the end of the file finds a last
+/// window that starts after `key`'s, and then the window `key` is of (for a
+/// file shorter than a window, the one that ends with the file).
+fn preview_starts(key: PreviewKey, window_s: f64, total_s: f64) -> [f64; 2] {
+    let from = key.1 as f64 / 1000.0;
+    let own = if total_s < window_s {
+        total_s - window_s
+    } else {
+        from
+    };
+    [PREVIEW_START.with(|p| p.get()), own]
+}
+
+/// True when the window the play position asks for now has a stored reading,
+/// or a file has just started and asks for none yet, so that nothing needs
+/// the model. False with the microphone on, for a timeline and with no file.
+fn place_is_stored(state: AppState) -> bool {
+    use classifier::played::stored_times;
+    if not_of_a_file(state) || untrack(|| crate::off::sound_is_partial(state)) {
+        return false;
+    }
+    if state.playback.is_playing().get_untracked() {
+        return playing_window(state).is_none_or(|(w, _)| {
+            stored_times(state, w.run_key(), w.source_rate, w.start_s).is_some()
+        });
+    }
+    let Some(key) = preview_key(state) else {
+        return false;
+    };
+    let Some((channels, rate)) = current_channels(state) else {
+        return false;
+    };
+    let total = file_samples(state, channels.file).unwrap_or(0);
+    let model = active();
+    preview_starts(key, model.window_s, total as f64 / rate.max(1) as f64)
+        .iter()
+        .any(|&start| stored_times(state, (channels, model.method), rate, start).is_some())
 }
 
 /// Send `samples` for a reading: the last window of them, or with `at` the
@@ -1544,11 +1890,14 @@ async fn preview_tick(state: AppState, gen: u32, now: f64) {
 fn send(
     samples: &[f32],
     rate: u32,
-    at: Option<u32>,
+    audio: Audio,
     window: Option<FileWindow>,
     now: f64,
 ) -> Option<u32> {
-    let req = post_live(samples, rate, at)?;
+    // A file whose length is still a guess can end early: such a reading is
+    // shown but not kept.
+    let window = window.filter(|_| samples.len() as u64 == audio.len);
+    let req = post_live(samples, rate, audio.at)?;
     IN_FLIGHT.with(|f| f.set(Some((req, now))));
     REQ_WINDOW.with(|r| r.set(window.map(|w| (req, w))));
     RATE.with(|r| r.set(rate));
@@ -1583,14 +1932,32 @@ fn post_live(samples: &[f32], rate: u32, at: Option<u32>) -> Option<u32> {
     sent.then_some(req)
 }
 
-async fn run_loop(state: AppState, gen: u32) {
+async fn run_loop(state: AppState, mut gen: u32) {
     loop {
-        crate::web_util::sleep_ms(TICK_MS as i32).await;
+        // Another model to show: at the start, for another pick in the tab,
+        // and for the map box when the file has another model's results.
+        let video = VIDEOS.with(|v| v.get()) > 0;
+        let shown = SHOWN.with(|s| s.get());
+        if !shown || (!video && wanted(state) != active().method) {
+            let Some(next) = show_model(state, gen, wanted(state)).await else {
+                return;
+            };
+            gen = next;
+            if !SHOWN.with(|s| s.get()) {
+                continue;
+            }
+            if !place_is_stored(state) {
+                need_model(state, gen, now_ms());
+            }
+        } else {
+            crate::web_util::sleep_ms(TICK_MS as i32).await;
+        }
         if generation() != gen {
             return;
         }
         let now = now_ms();
         if !sound_on(state) {
+            classifier::played::stopped();
             stop_filling(state);
             LAST_WINDOW.with(|w| w.set(None));
             // Nothing to read live: the paused reading instead.
@@ -1602,19 +1969,22 @@ async fn run_loop(state: AppState, gen: u32) {
             // before the first live reading.
             draw(state);
         }
+        let of_file = playing_window(state);
+        match &of_file {
+            Some((w, _)) => classifier::played::playing(w.run_key(), w.start_s, now),
+            None => classifier::played::stopped(),
+        }
+        // Less of the file than a step of the grid has played.
+        let too_early = of_file.is_none() && !not_of_a_file(state);
         // A request lost (the worker answered with something else) is given up
         // after the model's `lost_after_ms`, so the view never stalls for good.
         let busy = IN_FLIGHT.with(|f| {
             f.get()
                 .is_some_and(|(_, t)| now - t < active().lost_after_ms)
         });
-        let want_reading =
-            worker_ready() && !busy && now - LAST_SENT.with(|l| l.get()) >= active().min_gap_ms;
+        let want_reading = !busy && now - LAST_SENT.with(|l| l.get()) >= active().min_gap_ms;
         let want_spectrum = USERS.with(|u| u.get()) & EXPLORER != 0
             && now - LAST_SPECTRUM.with(|l| l.get()) >= SPECTRUM_GAP_MS;
-        if !want_reading && !want_spectrum {
-            continue;
-        }
         if want_spectrum {
             let Some((samples, rate)) = current_audio(state).await else {
                 continue;
@@ -1633,51 +2003,90 @@ async fn run_loop(state: AppState, gen: u32) {
             SPECTRUM.with(|s| *s.borrow_mut() = Some(Spectrum { rate, psd }));
             if !want_reading {
                 crate::live_explorer::draw(state);
+            }
+        }
+        if !want_reading || too_early {
+            continue;
+        }
+        if let Some((w, _)) = &of_file {
+            if LAST_WINDOW.with(|l| l.get()) == Some(w.id()) {
+                // The window shown last: nothing new yet (a slow playback
+                // speed).
                 continue;
             }
-        }
-        let next = next_reading(state).await;
-        if generation() != gen {
-            return;
-        }
-        match next {
-            Some(Next::Audio {
-                samples,
-                rate,
-                at,
-                window,
-            }) => {
-                if send(&samples, rate, at, window, now).is_none() {
-                    return;
-                }
-                LAST_WINDOW.with(|w| w.set(window.map(|w| w.id())));
-            }
-            Some(Next::Stored { payload, window }) => {
+            if let Some(r) = stored(state, w.run_key(), w.source_rate, w.start_s) {
                 // Shown at the pace the model would be asked, so the strip
                 // and the interval on the status line stay as they are.
                 LAST_SENT.with(|l| l.set(now));
-                LAST_WINDOW.with(|w| w.set(Some(window.id())));
-                RATE.with(|r| r.set(window.source_rate));
-                add_reading(state, payload, None);
+                LAST_WINDOW.with(|l| l.set(Some(w.id())));
+                RATE.with(|l| l.set(w.source_rate));
+                MISSING_SINCE.with(|m| m.set(None));
+                if r.analysed {
+                    classifier::played::analysed();
+                } else {
+                    classifier::played::read(w.run_key(), w.start_s);
+                }
+                if r.scores.is_empty() {
+                    add_silence(state, r.of);
+                } else {
+                    let mut payload = r.embedding;
+                    payload.extend(r.scores);
+                    add_reading(state, payload, None, Some(r.of));
+                }
+                continue;
             }
-            Some(Next::Same) | None => {}
+        }
+        if !worker_ready() {
+            need_model(state, gen, now);
+            continue;
+        }
+        let audio = match &of_file {
+            Some((w, audio)) => read_audio(state, w, *audio)
+                .await
+                .map(|samples| (samples, w.source_rate, *audio)),
+            None => current_audio(state).await.map(|(samples, rate)| {
+                let len = samples.len() as u64;
+                let audio = Audio {
+                    from: 0,
+                    len,
+                    at: None,
+                };
+                (samples, rate, audio)
+            }),
+        };
+        if generation() != gen {
+            return;
+        }
+        let Some((samples, rate, audio)) = audio else {
+            continue;
+        };
+        let window = of_file.map(|(w, _)| w);
+        if send(&samples, rate, audio, window, now).is_some() {
+            LAST_WINDOW.with(|w| w.set(window.map(|w| w.id())));
         }
     }
 }
 
-/// Keep the paused reading and draw it.
-fn add_preview(state: AppState, key: PreviewKey, payload: &[f32]) {
-    let model = active();
-    let scores = payload[model.embedding_len..].to_vec();
+/// Keep the paused reading and draw it: every class's `scores` for the part
+/// `of` the file (s).
+fn add_preview(state: AppState, key: PreviewKey, of: (f64, f64), scores: Vec<f32>) {
     let (at, at_umap) = places(&scores);
     PREVIEW.with(|p| {
         *p.borrow_mut() = Some(Preview {
             key,
+            of,
             scores,
             at,
             at_umap,
         })
     });
+    if !matches!(
+        state.classifier.live().get_untracked(),
+        LiveStatus::Ready { .. }
+    ) {
+        set_status(state, READY);
+    }
+    MISSING_SINCE.with(|m| m.set(None));
     draw(state);
 }
 
@@ -1716,8 +2125,8 @@ fn flag_scores(state: AppState) -> Option<Arc<Vec<f32>>> {
 }
 
 /// Add a reading to the history and draw it. `model_ms` is the model's time
-/// for it, `None` for a reading from the file's results.
-fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>) {
+/// for it, `None` for a stored reading, whose part of the file is `of`.
+fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>, of: Option<(f64, f64)>) {
     let t = now_ms();
     let model = active();
     let (embedding, scores) = payload.split_at(model.embedding_len);
@@ -1746,6 +2155,11 @@ fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>) {
         SESSION.with(|ss| {
             let mut ss = ss.borrow_mut();
             if let Some(last) = ss.back_mut() {
+                if of.is_some() && last.of == of {
+                    // The same stored window as the last time: one point.
+                    last.t = t;
+                    return;
+                }
                 last.scores = None;
             }
             ss.push_back(SessionPoint {
@@ -1753,17 +2167,20 @@ fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>) {
                 embedding: embedding.clone(),
                 top: top_classes(&scores, 5),
                 scores: Some(scores.clone()),
+                of,
             });
             while ss.len() > SESSION_MAX {
                 ss.pop_front();
             }
         });
     }
+    SILENT.with(|s| s.set(None));
     HISTORY.with(|h| {
         let mut h = h.borrow_mut();
         h.push_back(Reading {
             t,
             scores,
+            of,
             at,
             at_umap,
             pc,
@@ -1786,11 +2203,22 @@ fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>) {
         interval_ms,
         model_ms,
     };
-    if state.classifier.live().with_untracked(|s| *s != status) {
-        state.classifier.live().set(status);
-    }
+    set_status(state, status);
     draw(state);
     crate::live_explorer::draw(state);
+}
+
+/// Show that the stored window of the part `of` the file (s) is digital
+/// silence. The charts keep the readings before it.
+fn add_silence(state: AppState, of: (f64, f64)) {
+    SILENT.with(|s| s.set(Some(of)));
+    if !matches!(
+        state.classifier.live().get_untracked(),
+        LiveStatus::Ready { .. }
+    ) {
+        set_status(state, READY);
+    }
+    draw(state);
 }
 
 /// Cosine distance between two embeddings: 0 for the same direction, 1 for
@@ -1849,8 +2277,8 @@ pub fn top_classes(scores: &[f32], n: usize) -> Vec<(usize, f32)> {
 thread_local! {
     /// [`stored_pc_hist`]'s last answer, with what it was made from: the
     /// run's key and how many windows and embedding values there
-    /// were. Percentiles for every window of a long file are too much work
-    /// to repeat several times a second while it plays.
+    /// were. The rows of a long file are too much work to repeat several
+    /// times a second while it plays.
     #[allow(clippy::type_complexity)]
     static PC_HIST_CACHE: RefCell<Option<((classifier::RunKey, usize, usize), Rc<Vec<Vec<f32>>>)>> =
         const { RefCell::new(None) };
@@ -1878,13 +2306,15 @@ fn stored_pc_hist(state: AppState, run_key: classifier::RunKey) -> Rc<Vec<Vec<f3
             }) {
                 return rows;
             }
+            let class_rows = pc_rows(model_for(run_key.1));
+            let by_slot = classifier::percentiles::by_slot(run_key, class_rows, e, &pcs);
             let rows: Vec<Vec<f32>> = run
                 .windows
                 .iter()
                 .filter_map(|w| {
-                    let emb = classifier::types::embedding(e, run_key.1, w.slot as usize)?;
+                    let percentiles = by_slot.get(w.slot as usize)?;
                     let mut row = vec![round3(w.start_s as f32)];
-                    row.extend(pcs.percentiles(emb).into_iter().map(round3));
+                    row.extend(percentiles.iter().copied().map(round3));
                     Some(row)
                 })
                 .collect();
@@ -1904,7 +2334,8 @@ fn draw_view(state: AppState, view: PausedView) {
     if charts().next().is_none() {
         return;
     }
-    let with_components = CHART.with(|c| c.borrow().is_some());
+    let main = chart();
+    let with_components = main.is_some();
     let model = active();
     let min = classifier::min_confidence_untracked(state, model.method);
     if let Some(fresh) = classifier::cached_method_labels(model.method) {
@@ -1948,7 +2379,7 @@ fn draw_view(state: AppState, view: PausedView) {
     let was_shown = PAUSED_DRAWN.with(|p| p.replace(view)).flatten();
     PICKED_DRAWN.with(|p| p.set(shown.is_some() && shown == PICKED_KEY.with(|p| p.get())));
     // The paused reading: its top classes and its place on both layouts.
-    let preview = shown.and_then(|key| {
+    let preview = shown.and_then(|_| {
         PREVIEW.with(|p| {
             let p = p.borrow();
             let p = p.as_ref()?;
@@ -1964,11 +2395,7 @@ fn draw_view(state: AppState, view: PausedView) {
                         "s": round3(s),
                     })
                 }),
-                format!(
-                    "{} to {}",
-                    format_time_display(key.1 as f64 / 1000.0, 1),
-                    format_time_display(key.2 as f64 / 1000.0, 1)
-                ),
+                p.of,
             ))
         })
     });
@@ -1996,9 +2423,17 @@ fn draw_view(state: AppState, view: PausedView) {
             .iter()
             .map(|&(c, s)| (name(c), round3(s), unlikely(c)))
             .collect();
+        // The part of the file the reading shown is of, when it is a paused
+        // reading or a stored one.
+        let of = match &preview {
+            Some(p) => Some(p.2),
+            None if pending => None,
+            None => h.back().and_then(|r| r.of),
+        };
         // The same classes for the tab's rows, which need the scientific
         // name (for the pin) as well.
-        shown_readout = (!top_kept.is_empty()).then(|| Readout {
+        shown_readout = (!top_kept.is_empty() || preview.is_some()).then(|| Readout {
+            method: model.method,
             top: top_kept
                 .iter()
                 .map(|&(c, s)| {
@@ -2013,7 +2448,7 @@ fn draw_view(state: AppState, view: PausedView) {
                     }
                 })
                 .collect(),
-            range: shown.map(|key| (key.1 as f64 / 1000.0, key.2 as f64 / 1000.0)),
+            range: of,
             picked: shown.is_some() && shown == PICKED_KEY.with(|p| p.get()),
             ultrasonic: RATE.with(|r| r.get()) >= ULTRASONIC_RATE,
         });
@@ -2045,14 +2480,12 @@ fn draw_view(state: AppState, view: PausedView) {
         // marker at the place shown (the paused reading's window, or the
         // window ending at the playhead). Only the microphone's graphs move.
         let file_at = match shown {
-            Some(key) => Some((key.0, key.1 as f64 / 1000.0)),
+            Some(key) => Some((key.0, of.map_or(key.1 as f64 / 1000.0, |of| of.0))),
             None if !pending && state.playback.is_playing().get_untracked() => {
                 state.current_file_id().map(|id| {
                     let t = state.playback.playhead_time().get_untracked();
-                    (
-                        measured_untracked(state, id),
-                        (t - model.window_s).max(0.0),
-                    )
+                    let from = of.map_or(t - model.window_s, |of| of.0);
+                    (measured_untracked(state, id), from.max(0.0))
                 })
             }
             None => None,
@@ -2097,7 +2530,11 @@ fn draw_view(state: AppState, view: PausedView) {
             "heard": !h.is_empty(),
             "preview": preview.as_ref().map(|p| serde_json::json!({
                 "at": p.1,
-                "range": p.2,
+                "range": format!(
+                    "{} to {}",
+                    format_time_display(p.2 .0, 1),
+                    format_time_display(p.2 .1, 1)
+                ),
                 "picked": shown == PICKED_KEY.with(|p| p.get()),
             })),
             "pending": pending,
@@ -2105,6 +2542,17 @@ fn draw_view(state: AppState, view: PausedView) {
             "model": model_json(model),
         }))
     });
+    if let Some(of) = SILENT.with(|s| s.get()) {
+        if preview.is_none() && !pending {
+            shown_readout = Some(Readout {
+                method: model.method,
+                top: Vec::new(),
+                range: Some(of),
+                picked: false,
+                ultrasonic: false,
+            });
+        }
+    }
     set_readout(shown_readout);
     let Some(json) = json else { return };
     // The species are sent to an element once.
@@ -2123,7 +2571,6 @@ fn draw_view(state: AppState, view: PausedView) {
     let json = JsValue::from_str(&json.to_string());
     let species_json = str_or_null(species_json);
     let (pc_json, places_json) = (str_or_null(pc_json), str_or_null(places_json));
-    let main = CHART.with(|c| c.borrow().clone());
     for el in charts() {
         let (species, pcs) = if has_species(&el) {
             (&JsValue::NULL, &JsValue::NULL)
@@ -2293,29 +2740,95 @@ fn places(scores: &[f32]) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
 
 // ── The map in an MP4 export (`components::pip::video`) ──────────────────
 
-/// Waits until the model takes requests, with the map box open. An error
-/// says why it does not. Never downloads anything.
-pub async fn ready_for_video(state: AppState) -> Result<(), String> {
-    let name = active().name;
+/// Waits until the map can be drawn for a video of `file` from `range.0` to
+/// `range.1` seconds, with the map box open: until its model has loaded, or
+/// only its names and maps when stored readings cover the range. The map stays
+/// the same model's while the value returned is there. An error says why it
+/// cannot. Never downloads anything.
+pub async fn ready_for_video(
+    state: AppState,
+    file: &crate::state::LoadedFile,
+    range: (f64, f64),
+) -> Result<KeepModel, String> {
+    // A reading on screen can be of a model without results for the file,
+    // from before another one's Analyse: the video is made from the results.
+    if wanted_for_video(state, file, range) {
+        clear_readings(state);
+    }
     let mut waited_ms = 0;
     while !state.export.cancel().get_untracked() {
-        match state.classifier.live().get_untracked() {
-            LiveStatus::Ready { .. } if worker_ready() => return Ok(()),
-            LiveStatus::NeedsDownload => return Err(format!("{name} is not downloaded")),
-            LiveStatus::Failed(e) => return Err(format!("{name} stopped ({e})")),
-            LiveStatus::Loading => {
-                state
-                    .export
-                    .status()
-                    .set(Some(format!("Loading {name}\u{2026}")));
+        let name = active().name;
+        let shown = SHOWN.with(|s| s.get()) && wanted(state) == active().method;
+        if shown && DATA_FOR.with(|d| d.get()).is_none() {
+            return Err(match state.classifier.live().get_untracked() {
+                LiveStatus::Failed(e) => format!("{name} stopped ({e})"),
+                _ => format!("{name} is not downloaded"),
+            });
+        }
+        if shown {
+            if worker_ready() || range_is_stored(state, file, range) {
+                return Ok(KeepModel::new());
             }
+            if let Some(e) = BROKEN.with(|b| b.borrow().clone()) {
+                return Err(format!("{name} stopped ({e})"));
+            }
+            if !ON_DEVICE.with(|d| d.get()) {
+                return Err(format!("{name} is not downloaded"));
+            }
+            need_model(state, generation(), now_ms());
+            state
+                .export
+                .status()
+                .set(Some(format!("Loading {name}\u{2026}")));
+        } else if waited_ms > 10_000 {
+            return Err(format!("{name} is not running"));
+        } else {
             // It looks for the model's files, or starts again.
-            _ if waited_ms > 10_000 => return Err(format!("{name} is not running")),
-            _ => waited_ms += TICK_MS,
+            waited_ms += TICK_MS;
         }
         crate::web_util::sleep_ms(TICK_MS as i32).await;
     }
-    Err(format!("{name} is not running"))
+    Err(format!("{} is not running", active().name))
+}
+
+/// True when the map box is alone, the model on screen lacks readings for a
+/// video of `file` from `range.0` to `range.1` seconds, and another model has
+/// analysed all of the file.
+fn wanted_for_video(state: AppState, file: &crate::state::LoadedFile, range: (f64, f64)) -> bool {
+    let channels = measured_untracked(state, file.id);
+    let shown = MODEL.with(|m| m.get());
+    USERS.with(|u| u.get()) == MAP_BOX
+        && !range_is_stored(state, file, range)
+        && state.classifier.results().with_untracked(|m| {
+            m.iter().any(|((c, method), run)| {
+                *c == channels
+                    && *method != shown
+                    && method.info().live_model.is_some()
+                    && run.whole_file
+                    && run.source_rate == file.audio.sample_rate
+            })
+        })
+}
+
+/// True when a video of `file` from `range.0` to `range.1` seconds needs no
+/// reading that is not stored.
+fn range_is_stored(state: AppState, file: &crate::state::LoadedFile, range: (f64, f64)) -> bool {
+    let (rate, total) = (file.audio.sample_rate, file.audio.source.total_samples());
+    let (channels, method) = (measured_untracked(state, file.id), active().method);
+    let mut at = range.0;
+    loop {
+        let window = window_before(channels, method, rate, total, at.min(range.1));
+        let stored = window.is_none_or(|(w, _)| {
+            classifier::played::stored_times(state, w.run_key(), rate, w.start_s).is_some()
+        });
+        if !stored {
+            return false;
+        }
+        if at >= range.1 {
+            return true;
+        }
+        at += classifier::played::GRID_S;
+    }
 }
 
 /// The map for one moment of a video.
@@ -2327,13 +2840,36 @@ pub struct VideoMap {
 }
 
 /// The readings of a video: of the window that ends at the playhead, as while
-/// the file plays. They go neither into the file's results nor on the map on
-/// screen.
+/// the file plays, and from the stored ones where there are any. What the
+/// model reads goes neither into the file's results nor on the map on screen,
+/// but is kept for the next time (`played::keep_apart`).
 pub struct VideoReadings {
     channels: MeasuredChannels,
     history: VecDeque<Reading>,
-    /// Start of the window read last, ms.
-    last_window: Option<i64>,
+    /// The window asked for last, and when in the video (ms).
+    last_window: Option<(FileWindow, f64)>,
+    /// The start of the last window the model read, while the video plays on
+    /// from it.
+    last_read: Option<f64>,
+    _keep: KeepModel,
+}
+
+/// While one of these is there, the map on screen does not change to another
+/// model, which a video being made uses too.
+pub struct KeepModel(());
+
+impl KeepModel {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        VIDEOS.with(|v| v.set(v.get() + 1));
+        Self(())
+    }
+}
+
+impl Drop for KeepModel {
+    fn drop(&mut self) {
+        VIDEOS.with(|v| v.set(v.get().saturating_sub(1)));
+    }
 }
 
 impl VideoReadings {
@@ -2342,6 +2878,8 @@ impl VideoReadings {
             channels: measured_untracked(state, file.id),
             history: VecDeque::new(),
             last_window: None,
+            last_read: None,
+            _keep: KeepModel::new(),
         }
     }
 
@@ -2363,52 +2901,58 @@ impl VideoReadings {
             return None;
         }
         let rate = focus.key.rate;
-        let cut = classifier::played::snap_start(focus.at_s, model.window_s)
-            .and_then(|start| live_cut(model.method, rate, start, focus.end));
-        let window = cut.map(|c| FileWindow::new(self.channels, model.method, rate, &c));
-        let id = window.map(|w| w.id().1);
-        if id.is_some() && id == self.last_window {
+        let (window, audio) =
+            window_before(self.channels, model.method, rate, focus.end, focus.at_s)?;
+        let last = self.last_window.replace((window, now));
+        if last.is_some_and(|(w, _)| w.id() == window.id()) {
             return None;
         }
-        self.last_window = id;
-        let payload = match window.and_then(|w| stored_payload(state, &w, true)) {
-            Some(payload) => payload,
-            None => {
-                // Before a whole window: what there is up to the playhead.
-                let (from, len, at) = cut.map_or_else(
-                    || {
-                        let to = focus.sample(focus.at_s);
-                        let from = to.saturating_sub((f64::from(rate) * model.window_s) as u64);
-                        (from, to - from, None)
-                    },
-                    |c| (c.from, c.len, Some(c.skip)),
-                );
-                if len == 0 {
-                    return None;
+        if !last.is_some_and(|(w, at)| {
+            classifier::played::plays_on(w.start_s, window.start_s, now - at)
+        }) {
+            self.last_read = None;
+        }
+        let key = window.run_key();
+        let (scores, of) = match stored(state, key, rate, window.start_s) {
+            Some(r) => {
+                if r.analysed {
+                    self.last_read = None;
                 }
-                let source = state.library.files().with_untracked(|f| {
-                    f.iter()
-                        .find(|f| f.id == self.channels.file)
-                        .map(|f| f.audio.source.clone())
-                })?;
-                let samples = crate::audio::streaming_source::read_region_ready(
-                    &*source,
-                    self.channels.view,
-                    from,
-                    len as usize,
-                )
-                .await?;
-                ask(state, &samples, rate, at).await?
+                (r.scores, Some(r.of))
+            }
+            None => {
+                let samples = read_audio(state, &window, audio).await?;
+                let (payload, top) = ask(state, &samples, rate, audio.at).await?;
+                let (embedding, scores) = payload.split_at_checked(model.embedding_len)?;
+                if samples.len() as u64 == audio.len {
+                    classifier::played::keep_apart(classifier::played::Reading {
+                        channels: self.channels,
+                        method: model.method,
+                        source_rate: rate,
+                        start_s: window.start_s,
+                        end_s: window.end_s,
+                        top,
+                        embedding: embedding.to_vec(),
+                    });
+                    let from = self.last_read.replace(window.start_s);
+                    classifier::played::read_through(
+                        key,
+                        from.unwrap_or(window.start_s),
+                        window.start_s,
+                    );
+                }
+                (scores.to_vec(), None)
             }
         };
-        if payload.len() <= model.embedding_len {
+        // Digital silence: the map stays as it was.
+        if scores.is_empty() {
             return None;
         }
-        let scores = payload[model.embedding_len..].to_vec();
         let (at, at_umap) = places(&scores);
         self.history.push_back(Reading {
             t: now,
             scores,
+            of,
             at,
             at_umap,
             pc: Vec::new(),
@@ -2432,16 +2976,22 @@ impl VideoReadings {
     }
 }
 
-/// The model's answer for `samples`, or `None` without one: no answer in the
+/// The model's answer for `samples` (the embedding with every class's score
+/// after it, and the top classes), or `None` without one: no answer in the
 /// model's time, or the export was cancelled.
-async fn ask(state: AppState, samples: &[f32], rate: u32, at: Option<u32>) -> Option<Vec<f32>> {
+async fn ask(
+    state: AppState,
+    samples: &[f32],
+    rate: u32,
+    at: Option<u32>,
+) -> Option<(Vec<f32>, Vec<Score>)> {
     let (tx, mut rx) = oneshot::channel();
     let req = post_live(samples, rate, at)?;
     VIDEO_REQ.with(|r| *r.borrow_mut() = Some((req, tx)));
     let sent = now_ms();
     loop {
         match rx.try_recv() {
-            Ok(Some(payload)) => return Some(payload),
+            Ok(Some(answer)) => return Some(answer),
             Ok(None) => {}
             Err(_) => return None,
         }

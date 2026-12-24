@@ -242,6 +242,11 @@ pub fn KeptSet(id: String) -> impl IntoView {
                 Maker::LowGain => {
                     return format!("Run the low-gain ADC scan again, and replace the {these}.")
                 }
+                Maker::Measured(_) => {
+                    return format!(
+                        "Measure the same part again with these settings and channels, and replace the {these}."
+                    )
+                }
                 Maker::BirdsAndBats => {
                     return format!(
                         "Run every step of Birds and bats again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."

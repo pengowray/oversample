@@ -1,5 +1,6 @@
-//! Level figures of a run of samples: lowest and highest sample, mean (DC
-//! offset), RMS, and the level of the quietest 512-sample piece.
+//! Level figures of a run of samples: lowest and highest sample and how often
+//! each occurs, samples at full scale, mean (DC offset), RMS, and the level of
+//! the quietest 512-sample piece.
 //!
 //! [`LevelAccumulator`] takes the samples in pieces of any size, so a whole
 //! file can be measured while it is read. [`LevelStats::measure`] is the same
@@ -8,10 +9,25 @@
 /// Samples per piece for [`LevelStats::floor_rms`].
 pub const FLOOR_PIECE: usize = 512;
 
+/// A sample further from zero than this counts as at full scale: within
+/// 0.01 dB of it, so that the highest value of a 16-bit file counts.
+pub const FULL_SCALE_SAMPLE: f32 = 0.999;
+/// The sound counts as clipped when a sample is over this...
+pub(crate) const CLIPPED_PEAK: f32 = 0.9999;
+/// ...and at least this many samples are at full scale.
+pub(crate) const CLIPPED_SAMPLES: usize = 5;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelStats {
     pub min: f32,
     pub max: f32,
+    /// Samples whose value is exactly `min`.
+    pub at_min: usize,
+    /// Samples whose value is exactly `max`.
+    pub at_max: usize,
+    /// Samples at or above full scale, on both sides of zero
+    /// ([`FULL_SCALE_SAMPLE`]).
+    pub at_full_scale: usize,
     /// Largest distance of a sample from the mean, 1.0 = full scale.
     pub peak: f64,
     pub rms: f64,
@@ -37,6 +53,12 @@ impl LevelStats {
         self.min.abs().max(self.max.abs())
     }
 
+    /// Five or more samples are at full scale. The same rule as
+    /// `wsnr::detect_clipping`.
+    pub fn is_clipped(&self) -> bool {
+        self.raw_peak() > CLIPPED_PEAK && self.at_full_scale >= CLIPPED_SAMPLES
+    }
+
     /// The offset is large enough to mention: over 1% of full scale, or over
     /// 5% of the average level, in at least 10,000 samples.
     pub fn dc_notable(&self) -> bool {
@@ -52,6 +74,9 @@ impl LevelStats {
 pub struct LevelAccumulator {
     min: f32,
     max: f32,
+    at_min: usize,
+    at_max: usize,
+    at_full_scale: usize,
     sum: f64,
     sum_sq: f64,
     samples: usize,
@@ -74,6 +99,9 @@ impl LevelAccumulator {
         LevelAccumulator {
             min: f32::INFINITY,
             max: f32::NEG_INFINITY,
+            at_min: 0,
+            at_max: 0,
+            at_full_scale: 0,
             sum: 0.0,
             sum_sq: 0.0,
             samples: 0,
@@ -86,8 +114,17 @@ impl LevelAccumulator {
     /// Adds the next samples.
     pub fn push(&mut self, samples: &[f32]) {
         for &s in samples {
-            self.min = self.min.min(s);
-            self.max = self.max.max(s);
+            if s < self.min {
+                self.min = s;
+                self.at_min = 0;
+            }
+            if s > self.max {
+                self.max = s;
+                self.at_max = 0;
+            }
+            self.at_min += (s == self.min) as usize;
+            self.at_max += (s == self.max) as usize;
+            self.at_full_scale += (s.abs() > FULL_SCALE_SAMPLE) as usize;
             self.sum += s as f64;
             self.sum_sq += s as f64 * s as f64;
         }
@@ -122,6 +159,44 @@ impl LevelAccumulator {
         }
     }
 
+    /// Adds the figures of `other`, measured on other samples. A 512-sample
+    /// piece that neither has all of is left out.
+    pub fn add(&mut self, other: &Self) {
+        let take = |mine: &mut f32, at: &mut usize, theirs: f32, n: usize, better: bool| {
+            if better {
+                (*mine, *at) = (theirs, n);
+            } else if theirs == *mine {
+                *at += n;
+            }
+        };
+        let lower = other.min < self.min;
+        take(
+            &mut self.min,
+            &mut self.at_min,
+            other.min,
+            other.at_min,
+            lower,
+        );
+        let higher = other.max > self.max;
+        take(
+            &mut self.max,
+            &mut self.at_max,
+            other.max,
+            other.at_max,
+            higher,
+        );
+        self.at_full_scale += other.at_full_scale;
+        self.sum += other.sum;
+        self.sum_sq += other.sum_sq;
+        self.samples += other.samples;
+        self.missing += other.missing;
+        self.partial.clear();
+        self.floor_var = match (self.floor_var, other.floor_var) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
     /// Samples measured so far.
     pub fn samples(&self) -> usize {
         self.samples
@@ -142,6 +217,9 @@ impl LevelAccumulator {
         Some(LevelStats {
             min: self.min,
             max: self.max,
+            at_min: self.at_min,
+            at_max: self.at_max,
+            at_full_scale: self.at_full_scale,
             peak: (self.min as f64 - dc)
                 .abs()
                 .max((self.max as f64 - dc).abs()),
@@ -183,6 +261,7 @@ mod tests {
             sum += s as f64;
             sum_sq += s as f64 * s as f64;
         }
+        let count = |f: &dyn Fn(f32) -> bool| samples.iter().filter(|s| f(**s)).count();
         let n = samples.len() as f64;
         let dc = sum / n;
         let floor_rms = samples
@@ -200,6 +279,9 @@ mod tests {
         Some(LevelStats {
             min,
             max,
+            at_min: count(&|s| s == min),
+            at_max: count(&|s| s == max),
+            at_full_scale: count(&|s| s.abs() > 0.999),
             peak: (min as f64 - dc).abs().max((max as f64 - dc).abs()),
             rms: (sum_sq / n - dc * dc).max(0.0).sqrt(),
             dc,
@@ -251,10 +333,14 @@ mod tests {
     #[test]
     fn any_piece_sizes_give_the_same_figures() {
         let mut rng = Rng(0x1234_5678_9abc_def1);
-        let samples = test_signal(250_000, &mut rng);
-        let whole = LevelStats::measure(&samples).unwrap();
-        assert!(whole.floor_rms.is_some());
+        let fine = test_signal(250_000, &mut rng);
+        // On coarse steps, so that many samples share the extreme values.
+        let coarse: Vec<f32> = fine.iter().map(|s| (s * 20.0).round() / 20.0).collect();
         for round in 0..40 {
+            let samples = if round % 2 == 0 { &fine } else { &coarse };
+            let whole = LevelStats::measure(samples).unwrap();
+            assert!(whole.floor_rms.is_some());
+            assert!(round % 2 == 0 || whole.at_min > 100);
             let mut acc = LevelAccumulator::new();
             let mut at = 0;
             while at < samples.len() {
@@ -270,6 +356,41 @@ mod tests {
             }
             assert_eq!(acc.stats().unwrap(), whole, "round {round}");
         }
+    }
+
+    #[test]
+    fn extremes_are_counted_across_pieces() {
+        let mut acc = LevelAccumulator::new();
+        // A new extreme starts its count again; an equal one adds to it.
+        for piece in [
+            &[0.5f32, -0.25, 0.5][..],
+            &[0.75, -0.25, 0.5],
+            &[-0.25],
+            &[0.75, 0.75, 0.0],
+        ] {
+            acc.push(piece);
+        }
+        let s = acc.stats().unwrap();
+        assert_eq!((s.min, s.at_min), (-0.25, 3));
+        assert_eq!((s.max, s.at_max), (0.75, 3));
+        assert_eq!(s.at_full_scale, 0);
+        // Equal samples only: each one is both the lowest and the highest.
+        let flat = LevelStats::measure(&[0.0; 700]).unwrap();
+        assert_eq!((flat.at_min, flat.at_max), (700, 700));
+    }
+
+    #[test]
+    fn clipped_needs_five_samples_at_full_scale() {
+        let top = 32767.0 / 32768.0;
+        let mut samples = vec![0.1f32; 100];
+        samples[..4].copy_from_slice(&[top, -1.0, top, -1.0]);
+        let s = LevelStats::measure(&samples).unwrap();
+        assert_eq!(s.at_full_scale, 4);
+        assert!(!s.is_clipped());
+        samples[4] = top;
+        let s = LevelStats::measure(&samples).unwrap();
+        assert_eq!((s.at_full_scale, s.at_max, s.at_min), (5, 3, 2));
+        assert!(s.is_clipped());
     }
 
     #[test]

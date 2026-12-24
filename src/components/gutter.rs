@@ -56,8 +56,8 @@ pub(crate) fn gutter_nyquist(state: AppState) -> f64 {
 }
 
 /// The top of the recording's whole frequency range as the kHz strip shows
-/// it (Nyquist, or the resampled Nyquist under XForm's Resam), tracked. 0
-/// with no file.
+/// it (Nyquist, or beside a spectrogram the resampled Nyquist under XForm's
+/// Resam), tracked. 0 with no file.
 pub(crate) fn strip_whole_top(state: AppState) -> f64 {
     let files = state.library.files().get();
     // On a timeline the strip covers the range of the file with the
@@ -70,15 +70,17 @@ pub(crate) fn strip_whole_top(state: AppState) -> f64 {
                 .and_then(|tl| tl.primary_segment().map(|s| s.file_index))
         })
         .or_else(|| state.library.current_index().get());
-    let decim = state.display.decimate_effective().get();
+    // The Wave view has no picture of the frequencies, and the band is set on
+    // the recording's.
+    let decim = if state.viewmode.main_view().get().is_spectrogram() {
+        state.display.decimate_effective().get()
+    } else {
+        0
+    };
     idx.and_then(|i| files.get(i))
         .map(|f| {
             let rate = f.audio.sample_rate;
-            if decim > 0 && decim < rate {
-                crate::dsp::filters::decimated_rate(rate, decim) as f64 / 2.0
-            } else {
-                rate as f64 / 2.0
-            }
+            crate::canvas::xform_picture::tiles_top(rate as f64 / 2.0, rate, decim)
         })
         .unwrap_or(0.0)
 }
@@ -147,7 +149,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
             let edge = if lo == anchor { hi } else { lo };
             state.interaction.axis_drag_start_freq().set(Some(anchor));
             state.interaction.axis_drag_current_freq().set(Some(edge));
-            state.set_band_ff_range(lo, hi);
+            state.move_band_ff_edges(lo, hi);
         }
     };
     // Canvas-local y at pointerdown — used with TAP_SLOP_PX to block
@@ -226,6 +228,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
     Effect::new(move |_| {
         let band_lo = state.filter.band_ff_freq_lo().get();
         let band_hi = state.filter.band_ff_freq_hi().get();
+        let band_mark = state.filter.band_ff_mark().get();
         let hfr_on = state.viewmode.hfr_enabled().get();
         let shield_style = state.viewmode.shield_style().get();
         // Live drag range from either this gutter or the spectrogram's
@@ -309,6 +312,9 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
                 shown.whole_hi * axis_scale,
                 band_lo * axis_scale,
                 band_hi * axis_scale,
+                band_mark
+                    .filter(|_| drag_range.is_none() || extending.get_value())
+                    .map(|m| m * axis_scale),
                 hfr_on,
                 shield_style,
                 drag_range.map(|(s, c)| (s * axis_scale, c * axis_scale)),
@@ -941,7 +947,7 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         // Under XForm with TE the labels give the times heard. Clock-time
         // labels are times of day and stay as they are. PS leaves time
         // unchanged, so its strip keeps the recording's times.
-        let heard = crate::heard_axis::heard_axis(&state).filter(|h| h.scales_time());
+        let heard = crate::heard_axis::heard_time_axis(&state).filter(|h| h.scales_time());
         let Some((scroll, visible_time, duration, _time_res, clock)) = time_window() else {
             return;
         };

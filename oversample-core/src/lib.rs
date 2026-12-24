@@ -1,5 +1,6 @@
 pub mod annotation_tags;
 pub mod audio;
+pub mod bit_charts;
 pub mod bit_depth_certainty;
 pub mod canvas;
 pub mod data_report;
@@ -9,6 +10,7 @@ pub mod devices;
 pub mod dsp;
 pub mod erased_sort;
 pub mod heterodyne_hint;
+pub mod measure;
 pub mod position;
 pub mod species_range;
 pub mod types;

@@ -923,6 +923,73 @@ pub fn draw_band_ff_overlay(
     }
 }
 
+/// Yellow of the HFR band's edges while it has the focus, and of the peak it
+/// was set around, in every view.
+pub const BAND_RGB: &str = "255, 220, 60";
+
+/// A band drawn at least this high has room for a line between its edges.
+const MARK_LINE_MIN_BAND_PX: f64 = 8.0;
+
+/// Draw the peak that the HFR band was set around: a line at `mark`, with its
+/// frequency at the right. In a band too low for a line between its edges,
+/// the line is only as long as the label.
+pub fn draw_band_mark(
+    ctx: &CanvasRenderingContext2d,
+    mark: f64,
+    (band_lo, band_hi): (f64, f64),
+    (min_freq, max_freq): (f64, f64),
+    (canvas_width, canvas_height): (f64, f64),
+) {
+    if !(min_freq..=max_freq).contains(&mark) {
+        return;
+    }
+    let y_of = |hz: f64| {
+        freq_to_y(
+            hz.clamp(min_freq, max_freq),
+            min_freq,
+            max_freq,
+            canvas_height,
+        )
+    };
+    let (y, y_top, y_bottom) = (y_of(mark), y_of(band_hi), y_of(band_lo));
+
+    let label = crate::format_units::khz(mark.round() as i64, 2);
+    ctx.set_font("11px sans-serif");
+    let label_w = ctx.measure_text(&label).map_or(50.0, |m| m.width());
+    let right = canvas_width - 8.0;
+    let x0 = if y_bottom - y_top >= MARK_LINE_MIN_BAND_PX {
+        0.0
+    } else {
+        right - label_w - 6.0
+    };
+    ctx.set_stroke_style_str(&format!("rgba({BAND_RGB}, 0.85)"));
+    ctx.set_line_width(1.0);
+    ctx.begin_path();
+    ctx.move_to(x0, y);
+    ctx.line_to(canvas_width, y);
+    ctx.stroke();
+
+    // The label is above the line, or above the band when the band's top
+    // edge would run through it, or below when there is no room above.
+    const LABEL_H: f64 = 15.0;
+    let above = if y - y_top > LABEL_H + 3.0 { y } else { y_top };
+    let bottom = if above - 3.0 - LABEL_H >= 0.0 {
+        above - 3.0
+    } else {
+        y_bottom.max(y) + 3.0 + LABEL_H
+    };
+    ctx.set_text_align("right");
+    ctx.set_text_baseline("bottom");
+    if !crate::view_3d::drawing_marks() {
+        ctx.set_fill_style_str("rgba(0, 0, 0, 0.7)");
+        ctx.fill_rect(right - label_w - 3.0, bottom - LABEL_H, label_w + 6.0, LABEL_H);
+    }
+    ctx.set_fill_style_str(&format!("rgba({BAND_RGB}, 0.95)"));
+    crate::view_3d::fill_text(ctx, &label, right, bottom - 1.0);
+    ctx.set_text_align("start");
+    ctx.set_text_baseline("alphabetic");
+}
+
 /// How high one of the comb's bands is drawn, in pixels.
 pub fn comb_band_px(bands: CombBands, min_freq: f64, max_freq: f64, canvas_height: f64) -> f64 {
     bands.tuning().width_hz / (max_freq - min_freq).max(1.0) * canvas_height

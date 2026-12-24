@@ -1,13 +1,13 @@
 //! Reading a long region of a file a piece at a time, for measurements that
-//! need every sample of it (Data analysis "Analyse whole file", Power
-//! spectrum). A streamed file's chunk cache holds 128 MB, so a long region
+//! need every sample of it at once (wSNR and the firmware tests of the Data
+//! analysis tab). A streamed file's chunk cache holds 128 MB, so a long region
 //! is loaded and read in pieces.
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::{is_streaming, read_views_ready};
 
 /// Frames read at a time: two chunks of a streamed WAV file's cache.
-const PIECE_FRAMES: usize = 1 << 19;
+pub const PIECE_FRAMES: usize = 1 << 19;
 
 /// Load and read `[start, start + len)` for each of `views`, a piece at a
 /// time. Stops at the first piece that can't be loaded (after one more

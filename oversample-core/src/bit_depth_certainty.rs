@@ -24,8 +24,10 @@
 //! - The strongest **upper bound** (and best estimate) we can prove.
 //! - A list of supporting `Fact`s, certainty-strongest-first.
 
+use crate::data_report::{count, signed};
 use crate::dsp::audiomoth::{AudioMothResult, AudioMothVerdict};
 use crate::dsp::bit_analysis::BitAnalysis;
+use crate::dsp::firmware_test::WINDOW;
 use crate::dsp::float_grid::{FloatGridResult, FloatGridVerdict};
 use crate::dsp::lsb_autocorr::{LsbAutocorrResult, LsbVerdict};
 use crate::dsp::pipistrelle::{PipistrelleResult, PipistrelleVerdict};
@@ -59,12 +61,10 @@ pub fn lossy_verdict(format: AudioFormat, container_bits: u16) -> BitDepthCertai
             kind: FactKind::Lossy,
             certainty: CertaintyLevel::Certain,
             statement: format!(
-                "{format} is a lossy format. Its decoder rebuilds the sound, so the \
-                 decoded samples say nothing about the recorder's bit depth."
+                "{format} does not store exact sample values, which the tests for the \
+                 recorder's bit depth need."
             ),
-            how: "Bit-depth tests look at exact sample values. A lossy file does not store \
-                  sample values, so the tests are skipped."
-                .into(),
+            how: String::new(),
             data: String::new(),
             numbers: Vec::new(),
         }],
@@ -228,16 +228,22 @@ pub struct BitDepthCertainty {
     pub facts: Vec<Fact>,
 }
 
-fn count(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
+/// "1 piece", "6 pieces": the parts of the audio that a firmware test reads.
+pub(crate) fn pieces_text(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "piece" } else { "pieces" })
+}
+
+/// Which samples a firmware test used.
+pub(crate) fn firmware_data(used: usize, too_quiet: usize) -> String {
+    let mut text = format!(
+        "{} of {} samples, spread over the analysed audio.",
+        pieces_text(used),
+        count(WINDOW as u64)
+    );
+    if too_quiet > 0 {
+        text.push_str(&format!(" {too_quiet} more left out as too quiet."));
     }
-    out
+    text
 }
 
 pub fn compose(
@@ -278,8 +284,7 @@ pub fn compose(
     let mut best_estimate = container_bits;
     let mut sample_bits = container_bits;
     let low_bit_data = format!(
-        "{} samples starting at sample {}, the quietest stretch of the analysed audio. \
-         No other samples are used.",
+        "{} samples starting at sample {}, the quietest stretch of the analysed audio.",
         count(lsb.window_size as u64),
         count(lsb.quietest_window_idx as u64),
     );
@@ -493,15 +498,12 @@ pub fn compose(
                 kind: FactKind::PipistrelleFit,
                 certainty: CertaintyLevel::Suggestive,
                 statement: format!(
-                    "The Pipistrelle firmware's filter fits: undoing it gives whole \
-                     numbers from 0 to 4095, the range of a 12-bit converter (error {:.2}%).",
+                    "The Pipistrelle firmware's filter fits: undoing it gives values from 0 to \
+                     4095, the range of a 12-bit converter (error {:.2}%).",
                     p.best_normalized_residual * 100.0,
                 ),
                 how: PIPISTRELLE_HOW.into(),
-                data: format!(
-                    "{} stretches of the analysed audio; {} skipped as too quiet.",
-                    p.windows_used, p.windows_skipped_silent
-                ),
+                data: firmware_data(p.windows_used, p.windows_skipped_silent),
                 numbers: Vec::new(),
             });
             best_estimate = best_estimate.min(12);
@@ -519,10 +521,7 @@ pub fn compose(
                         s.cutoff_hz, s.gain_total,
                     ),
                     how: AUDIOMOTH_HOW.into(),
-                    data: format!(
-                        "{} stretches of the analysed audio; {} skipped as too quiet.",
-                        a.windows_used, a.windows_skipped_silent
-                    ),
+                    data: firmware_data(a.windows_used, a.windows_skipped_silent),
                     numbers: vec![(
                         "Average distance from a whole number".into(),
                         format!("{:.3} (unrelated audio gives 0.25)", s.mean_abs_frac),
@@ -632,13 +631,16 @@ fn low_bit_base_numbers(lsb: &LsbAutocorrResult) -> Vec<(String, String)> {
             (
                 "Link to the next sample".to_string(),
                 format!(
-                    "{:+.3} (autocorrelation at lag 1; random bits give about 0, beyond \u{00B1}0.05 counts as a pattern)",
-                    lsb.quiet_lsb_lag1_acf
+                    "{} (autocorrelation at lag 1; random bits give about 0, beyond \u{00B1}0.05 counts as a pattern)",
+                    signed(lsb.quiet_lsb_lag1_acf, 3)
                 ),
             ),
             (
                 "Link to the sample 256 later".to_string(),
-                format!("{:+.3} (autocorrelation at lag 256)", lsb.quiet_lsb_lag256_acf),
+                format!(
+                    "{} (autocorrelation at lag 256)",
+                    signed(lsb.quiet_lsb_lag256_acf, 3)
+                ),
             ),
             (
                 "Samples with any low bit set".to_string(),
@@ -652,17 +654,15 @@ fn low_bit_base_numbers(lsb: &LsbAutocorrResult) -> Vec<(String, String)> {
 
 pub const PIPISTRELLE_HOW: &str = "The firmware of the Pipistrelle family of bat detectors \
     is published. It takes 12-bit readings (whole numbers from 0 to 4095) and filters them in \
-    a known way before writing the file. The app undoes that filter on the loudest stretches \
-    of the file. If the file came from this firmware, undoing the filter gives nearly whole \
-    numbers from 0 to 4095, and applying the filter to them again gives back the file. The \
-    test needs a 16-bit file at about 384 kHz.";
+    a known way before writing the file. The app undoes that filter. If the file came from \
+    this firmware, the results are inside 0 to 4095, and rounding them and applying the \
+    filter again gives back nearly the same sound.";
 
 pub const AUDIOMOTH_HOW: &str = "AudioMoth firmware is published. It takes 12-bit readings, \
     removes very low frequencies with a simple filter (cut-off 8 or 48 Hz) and multiplies by \
-    a fixed gain. The app undoes the filter and the gain for each setting the firmware \
-    allows (two cut-offs, four gains). If the file came from this firmware, the results are \
-    whole numbers. Files from a Song Meter Mini Bat with its firmware version 2 or later \
-    also match.";
+    a fixed gain. The app undoes the filter and the gain, with both cut-offs and four of the \
+    firmware's gains. If the file came from this firmware, the results are nearly whole \
+    numbers.";
 
 /// Verdict for a float file from the per-channel grid results, or `None` when
 /// no channel could be tested yet. Reports the channel with the most structure,
@@ -867,6 +867,7 @@ mod tests {
             warnings: vec![],
             positive_counts: vec![],
             negative_counts: vec![],
+            negative_size_counts: vec![],
             positive_total: 0,
             negative_total: 0,
             zero_total: 0,

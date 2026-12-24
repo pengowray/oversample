@@ -2,11 +2,11 @@
 //! windows at or above the minimum confidence, the species they name, and the
 //! annotations made from them.
 
-use oversample_core::erased_sort::SortErased;
 use super::{ClassifierRun, Method, MethodFacts, Score, SpeciesLabel, WindowScores};
-use oversample_ipc::classifier::V3_STEPS;
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, Region};
 use oversample_core::annotation_tags::{self, Tag, AUTO, UNLIKELY_HERE};
+use oversample_core::erased_sort::SortErased;
+use oversample_ipc::classifier::V3_STEPS;
 
 /// How a window's top class compares with the minimum confidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +127,16 @@ pub struct Summary {
 }
 
 pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
+    summarise_where(run, min_confidence, |_, _| true)
+}
+
+/// [`summarise`] for the windows that `takes` is true for, given the start and
+/// end in seconds of each one's cell.
+pub fn summarise_where(
+    run: &ClassifierRun,
+    min_confidence: f32,
+    takes: impl Fn(f64, f64) -> bool,
+) -> Summary {
     let mut out = Summary {
         overlapping: run.overlapping(),
         ..Summary::default()
@@ -134,7 +144,11 @@ pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
     let cells = run.cells();
     let mut low: Vec<SpeciesRow> = Vec::new();
     for (i, w) in run.windows.iter().enumerate() {
-        let secs = cells.get(i).map_or(0.0, |(s, e)| e - s);
+        let (start, end) = cells.get(i).copied().unwrap_or((w.start_s, w.start_s));
+        if !takes(start, end) {
+            continue;
+        }
+        let secs = end - start;
         match window_kind(run, i, min_confidence) {
             WindowKind::Below => match low_match(run, i, min_confidence) {
                 Some(top) => {
@@ -354,6 +368,15 @@ pub fn time_amount(secs: f64) -> String {
 pub fn step_text(secs: f64) -> String {
     let t = (secs * 10_000.0).round() / 10_000.0;
     format!("{t} s")
+}
+
+/// The whole recording has windows every `has` seconds, not every `asked`.
+pub fn step_note(has: f64, asked: f64) -> String {
+    format!(
+        "Results use a {} step. Analyse again for a {} step.",
+        step_text(has),
+        step_text(asked)
+    )
 }
 
 /// The Step picked above the Analyse button, as saved
@@ -577,7 +600,9 @@ mod tests {
         // The last steps of a window and the first of the next one touch.
         assert_eq!(thirds(&s[0].heard), [(7, 10), (13, 14)]);
         // Not known for one of them: not known for the stretch.
-        assert!(spans(&heard_in(&[0b11, 0, 0b11]), 0.5, true)[0].heard.is_empty());
+        assert!(spans(&heard_in(&[0b11, 0, 0b11]), 0.5, true)[0]
+            .heard
+            .is_empty());
     }
 
     #[test]

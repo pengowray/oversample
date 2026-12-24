@@ -13,7 +13,7 @@ use super::codec::{self, decode, encode, Encoded, Recording};
 use super::keys::{Control, POSITION};
 use super::{stored, Scene};
 use crate::annotations::AnnotationId;
-use crate::focus_stack::{FocusLayer, FocusRange};
+use crate::focus_stack::{BeforePeak, FocusLayer, FocusRange, HfrChoices};
 use crate::setting_table::{self as settings_table, entry, snapshot, table, Role, Snapshot, Value};
 use crate::state::store_fields::*;
 use crate::state::{AppState, Selection};
@@ -85,6 +85,11 @@ pub(super) struct Session {
     own: Snapshot,
     own_layers: Vec<FocusLayer>,
     own_selected: Vec<AnnotationId>,
+    /// The HFR band from before one was set around a peak.
+    own_before_peak: Option<BeforePeak>,
+    /// Whether the app chose the user's mode and PASS. A scene has its own,
+    /// which the app must not change for a band or take for its own choice.
+    own_choices: HfrChoices,
     /// The scene's settings as the app shows them. `None` until the Effects
     /// have run.
     pub baseline: Option<Encoded>,
@@ -202,6 +207,13 @@ fn settings_of(
             snap.insert(key, Value::new(false));
         }
     }
+    if codec::lookup(&scene.show, &scene.hear, codec::VOICE_OVERLAY).is_none() {
+        let own = SESSION.with_borrow(|s| {
+            s.as_ref()
+                .is_some_and(|s| codec::read::<bool>(&s.own, "overlays.voice"))
+        });
+        snap.insert("overlays.voice", Value::new(own));
+    }
     (snap, problems)
 }
 
@@ -251,6 +263,8 @@ async fn write_settings(state: AppState, snap: &Snapshot, epoch: u32) -> bool {
         for e in untrack(|| settings_table::apply(state, snap)).errors {
             log::warn!("Scene: {e}");
         }
+        // Turning HFR on marked its start mode as the app's.
+        set_app_choices(state, HfrChoices::default());
         if !settle(epoch).await {
             return false;
         }
@@ -364,10 +378,25 @@ fn hold_own(state: AppState, file_id: u64, scene: &Scene) {
                     .focus_stack()
                     .with_untracked(|f| f.focus_selections().1),
                 own_selected: state.annotations.selected_ids().get_untracked(),
+                own_before_peak: state
+                    .viewmode
+                    .focus_stack()
+                    .with_untracked(|f| f.before_peak().cloned()),
+                own_choices: state.viewmode.focus_stack().with_untracked(|f| f.choices()),
                 baseline: None,
                 closing: false,
             });
         }
+    });
+    set_app_choices(state, HfrChoices::default());
+}
+
+/// Marks the mode and PASS in force as the app's where `from` has them so. The
+/// user's own are table entries.
+fn set_app_choices(state: AppState, from: HfrChoices) {
+    state.viewmode.focus_stack().update(|f| {
+        f.set_app_mode(from.app_mode);
+        f.set_app_pass(from.app_pass);
     });
 }
 
@@ -512,9 +541,16 @@ pub(super) fn end(state: AppState) {
 /// Writes the user's settings, also the values whose Auto is on, so that
 /// turning an Auto off later shows the number it had.
 fn put_own_back(state: AppState, own: &Snapshot) {
-    let (layers, selected) = SESSION.with_borrow(|s| {
+    let (layers, selected, before_peak, choices) = SESSION.with_borrow(|s| {
         s.as_ref()
-            .map(|s| (s.own_layers.clone(), s.own_selected.clone()))
+            .map(|s| {
+                (
+                    s.own_layers.clone(),
+                    s.own_selected.clone(),
+                    s.own_before_peak.clone(),
+                    s.own_choices,
+                )
+            })
             .unwrap_or_default()
     });
     for e in settings_table::apply(state, own).errors {
@@ -533,7 +569,16 @@ fn put_own_back(state: AppState, own: &Snapshot) {
     if state.annotations.selected_ids().get_untracked() != selected {
         state.annotations.selected_ids().set(selected);
     }
+    set_app_choices(state, HfrChoices::default());
     set_layers(state, layers);
+    // Writing the band takes it away.
+    if before_peak.is_some() {
+        state
+            .viewmode
+            .focus_stack()
+            .update(|f| f.set_before_peak(before_peak));
+    }
+    set_app_choices(state, choices);
 }
 
 /// "Close scene and keep these settings": the settings on screen become the

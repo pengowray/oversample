@@ -1,0 +1,183 @@
+//! Runs the calculations that give a result for a part of the sound
+//! (`oversample_core::measure::Measure`), and keeps their pieces.
+//!
+//! - A panel calls [`follow`] with a closure that gives the part and the
+//!   settings, and draws [`Following::shown`]. That is all it needs for
+//!   measuring in steps, progress, stopping, streamed files, the store, and
+//!   the play position or microphone as the part.
+//! - A strip under the spectrogram calls [`ahead`], which measures what is in
+//!   view and the seconds after it.
+//! - [`get`] is for a single answer, such as the next pulse.
+//!
+//! One piece is measured at a time ([`queue`]), between the frames the main
+//! view draws. Pieces are kept in one [`store`] for all measures.
+//! [`forget_file`] drops those of a file that was closed, or whose sound
+//! changed. Pieces of another sound, rate, channel choice or setting have
+//! another key, so an old result is never shown for new sound.
+
+mod follow;
+mod queue;
+mod store;
+mod strip;
+
+pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
+use queue::Priority;
+pub use store::{forget_file, size};
+pub use strip::{ahead, Strip, StripWanted};
+
+use crate::pip::focus::SoundId;
+use crate::region::Sound;
+use crate::state::AppState;
+use oversample_core::measure::{Edges, Measure, PieceSound, Pieces, Span};
+use queue::{PieceKey, Slices, Urgency};
+use std::sync::Arc;
+
+/// Why a piece was not measured.
+enum Ended {
+    /// It is not needed any more.
+    NotWanted,
+    /// The sound could not be read.
+    Unreadable,
+}
+
+/// Which piece of which measure it is.
+struct Which<M: Measure> {
+    sound: SoundId,
+    settings: M::Settings,
+    span: Span,
+    alone: bool,
+}
+
+impl<M: Measure> PartialEq for Which<M> {
+    fn eq(&self, other: &Self) -> bool {
+        self.sound == other.sound
+            && self.settings == other.settings
+            && (self.span, self.alone) == (other.span, other.alone)
+    }
+}
+
+/// One piece, from the store or measured now.
+async fn piece<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    (span, alone): (Span, bool),
+    slices: &Slices<'_>,
+) -> Result<Arc<M::Piece>, Ended> {
+    let id = sound.id();
+    if let Some(p) = store::get::<M>(&id, settings, span, alone) {
+        return Ok(p);
+    }
+    let which = Which::<M> {
+        sound: id.clone(),
+        settings: settings.clone(),
+        span,
+        alone,
+    };
+    let _turn = queue::take_turn(slices, PieceKey::new(which)).await?;
+    // Measured by another panel while this one waited.
+    if let Some(p) = store::get::<M>(&id, settings, span, alone) {
+        return Ok(p);
+    }
+    let made = unkept::<M>(state, sound, settings, (span, alone), slices).await?;
+    let made = Arc::new(made);
+    if sound.is_open(state) {
+        store::put::<M>(id, settings, span, alone, made.clone());
+    }
+    Ok(made)
+}
+
+/// One piece, measured now and not kept.
+async fn unkept<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    (span, alone): (Span, bool),
+    slices: &Slices<'_>,
+) -> Result<M::Piece, Ended> {
+    let views = M::views(settings, sound.key.view, sound.channels);
+    let read = sound
+        .read(state, &views, span.from, span.to)
+        .await
+        .ok_or(Ended::Unreadable)?;
+    let input = PieceSound {
+        rate: sound.key.rate,
+        total: sound.total,
+        span,
+        alone,
+        views: &read,
+    };
+    let made = M::piece(settings, &input, slices).await;
+    slices.end();
+    made.ok_or(Ended::NotWanted)
+}
+
+/// The pieces of `sound` for samples `start..end`.
+fn plan<M: Measure>(
+    sound: &Sound,
+    settings: &M::Settings,
+    (start, end): (u64, u64),
+) -> Vec<(Span, bool)> {
+    let cut = M::cut(settings, sound.key.rate, sound.total);
+    let spans = cut.plan(start, end, sound.total);
+    // A whole piece is the same one in every part.
+    let alone = spans.len() == 1 && cut.edges == Edges::Exact;
+    spans.into_iter().map(|s| (s, alone)).collect()
+}
+
+fn join<M: Measure>(
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    (start, end): (u64, u64),
+    pieces: &[(Span, Arc<M::Piece>)],
+) -> M::Out {
+    M::join(
+        settings,
+        how,
+        &Pieces {
+            rate: sound.key.rate,
+            total: sound.total,
+            start,
+            end,
+            pieces,
+        },
+    )
+}
+
+/// The result for samples `start..end` of `sound`. `None` when `wanted` turns
+/// false first, or the sound cannot be read.
+pub async fn get<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+) -> Option<M::Out> {
+    get_with_progress::<M>(state, sound, settings, how, span, wanted, &|_| ()).await
+}
+
+/// [`get`], with `done` called with the share measured, 0 to 1.
+pub async fn get_with_progress<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<M::Out> {
+    let slices = Slices::new(Urgency::new(Priority::Asked), wanted);
+    let mut pieces = Vec::new();
+    let plan = plan::<M>(sound, settings, span);
+    let count = plan.len() as f64;
+    for (s, alone) in plan {
+        let made = piece::<M>(state, sound, settings, (s, alone), &slices)
+            .await
+            .ok()?;
+        pieces.push((s, made));
+        done(pieces.len() as f64 / count);
+    }
+    Some(join::<M>(sound, settings, how, span, &pieces))
+}

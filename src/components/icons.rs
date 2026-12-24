@@ -43,6 +43,9 @@ pub enum Icon {
     Grid,
     /// Sine wave (waveform overview).
     Wave,
+    /// One steep falling line between two short flat ones (a bat's call on a
+    /// spectrogram: one pulse).
+    Pulse,
     ArrowLeft,
     ArrowRight,
     ArrowUp,
@@ -90,6 +93,8 @@ pub enum Icon {
     FolderOpen,
     /// Magnifying glass (find something in a list or library).
     Search,
+    /// Headphones (hear one part of the sound).
+    Headphones,
 }
 
 const STAR: &str =
@@ -163,6 +168,7 @@ impl Icon {
                 r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>"#
             }
             Icon::Wave => r#"<path d="M2 12c2-6 3-6 5 0s3 6 5 0 3-6 5 0 3 6 5 0"/>"#,
+            Icon::Pulse => r#"<path d="M9 3c0 9 1.5 14 8 16"/><path d="M3 21h18" stroke-dasharray="2 3"/>"#,
             Icon::ArrowLeft => r#"<path d="M19 12H5"/><path d="M12 5l-7 7 7 7"/>"#,
             Icon::ArrowRight => r#"<path d="M5 12h14"/><path d="M12 5l7 7-7 7"/>"#,
             Icon::ArrowUp => r#"<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>"#,
@@ -190,6 +196,9 @@ impl Icon {
                 r#"<path d="M3 19V6a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v1"/><path d="M3 19l2.6-7.3A2 2 0 0 1 7.5 10H20a1.5 1.5 0 0 1 1.4 2l-2 5.7A2 2 0 0 1 17.5 19z"/>"#
             }
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>"#,
+            Icon::Headphones => {
+                r#"<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="1.5"/><rect x="16" y="14" width="5" height="7" rx="1.5"/>"#
+            }
             Icon::Document => {
                 r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h6"/>"#
             }

@@ -7,6 +7,7 @@
 use super::bird_boxes;
 use super::classifier_section::RunInfo;
 use super::count;
+use super::listed::Listed;
 use super::parts::{pin_button, section_head};
 use super::rows::{
     class_name, component_picked, flag_cell, flag_header, low_before, low_tag, row_swatch,
@@ -89,13 +90,16 @@ pub(super) fn in_recording_section(
     summary: Memo<Option<summary::Summary>>,
     results_info: Memo<Option<RunInfo>>,
     has_results: Memo<bool>,
+    part_unread: Memo<bool>,
     bat_scope: Memo<classifier::BatScope>,
     step_pick: RwSignal<summary::StepPick>,
+    listed: ReadSignal<Listed>,
 ) -> impl IntoView {
     let min_conf = move || classifier::min_confidence(state, method);
+    let to_analyse = move || !has_results.get() || part_unread.get();
     // "2 species, 1 sound, 16 windows", or "No species".
     let head_fact = move || {
-        let s = summary.get()?;
+        let s = summary.get().filter(|_| !part_unread.get())?;
         if s.species.is_empty() {
             return Some(if s.low.is_empty() {
                 "No species".to_string()
@@ -149,13 +153,7 @@ pub(super) fn in_recording_section(
         let differs = !summary::step_choices(method).is_empty()
             && (r.spacing_secs - picked).abs() > 1e-6
             && r.complete;
-        differs.then(|| {
-            format!(
-                "Results use a {} step. Analyse again for a {} step.",
-                summary::step_text(r.spacing_secs),
-                summary::step_text(picked)
-            )
-        })
+        differs.then(|| summary::step_note(r.spacing_secs, picked))
     };
 
     let flag_col = location::applies_to(method);
@@ -168,16 +166,17 @@ pub(super) fn in_recording_section(
     // second while a file plays) redraw nothing.
     let species_rows = Memo::new(move |_| {
         let min = min_conf();
+        let summed = summary.get();
         state.classifier.results().with(|m| {
-            let Some((key, run)) = current_file
+            let Some(((key, run), s)) = current_file
                 .get()
                 .map(|f| classifier::run_key(state, f, method))
                 .and_then(|key| m.get(&key).map(|r| (key, r)))
+                .zip(summed)
             else {
                 return (false, Vec::new(), 0, 0);
             };
             let order = classifier::kept_order::colour_order(key, run, min);
-            let s = summary::summarise(run, min);
             let pinned = |class: u16| {
                 state.call_detection.strip_species().with(|v| {
                     v.iter().any(|p| {
@@ -408,14 +407,14 @@ pub(super) fn in_recording_section(
 
     view! {
         <div class="cd-section cd-recording">
-            {section_head("In this recording", move || head_fact(), head_title)}
+            {move || section_head(listed.get().heading(), move || head_fact(), head_title)}
             {move || results_notes().map(|t| view! { <div class="cd-notes"><div class="detection-status-note">{t}</div></div> })}
-            {move || (!has_results.get()).then(|| view! {
-                <div class="cd-notes"><div class="detection-status-note">"Analyse to list the species found in this recording."</div></div>
+            {move || to_analyse().then(|| view! {
+                <div class="cd-notes"><div class="detection-status-note">{move || listed.get().analyse_text()}</div></div>
             })}
             // Hidden, not removed, before there are results: a row above the
             // spectrogram needs a run, so there is nothing to pin yet.
-            <table class="detection-table cd-list" style:display=move || if has_results.get() { "" } else { "none" }>
+            <table class="detection-table cd-list" style:display=move || if to_analyse() { "none" } else { "" }>
                 <thead>
                     <tr>
                         <th></th>

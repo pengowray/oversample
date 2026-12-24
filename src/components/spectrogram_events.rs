@@ -351,7 +351,7 @@ pub fn apply_band_handle_drag(
     let lo = state.filter.band_ff_freq_lo().get_untracked();
     let hi = state.filter.band_ff_freq_hi().get_untracked();
     if let Some((new_lo, new_hi)) = dragged_band(handle, lo, hi, freq_at_pointer, file_max_freq) {
-        state.set_band_ff_range(new_lo, new_hi);
+        state.move_band_ff_edges(new_lo, new_hi);
     }
 }
 
@@ -1147,6 +1147,16 @@ pub fn on_pointerup(
             if state.call_detection.picked_box().get_untracked() != picked {
                 state.call_detection.picked_box().set(picked);
             }
+            // The sidebar shows the pulse that is clicked.
+            let at = pointer_to_xtf(
+                ev.client_x() as f64,
+                ev.client_y() as f64,
+                canvas_ref,
+                &state,
+            );
+            if let Some((_, _, t, _)) = at {
+                crate::region::pulses::clicked(state, t);
+            }
         }
         if let Some(i) = strip_tap {
             // A label on the strip is drawn over everything else, so it wins.
@@ -1236,6 +1246,8 @@ pub fn on_pointerup(
             follow_selection_with_band(state);
         } else {
             state.interaction.selection().set(None);
+            // A press without a drag. The sidebar shows the pulse there.
+            crate::region::pulses::clicked(state, t);
         }
     }
 }

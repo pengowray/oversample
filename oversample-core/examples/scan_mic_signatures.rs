@@ -95,7 +95,7 @@ fn main() {
             pipistrelle::PipistrelleVerdict::Match => "match",
             pipistrelle::PipistrelleVerdict::Possible => "possible",
             pipistrelle::PipistrelleVerdict::NoMatch => "no-match",
-            pipistrelle::PipistrelleVerdict::NotApplicable => "n/a",
+            pipistrelle::PipistrelleVerdict::NotApplicable(_) => "n/a",
         };
 
         let period_str = lsb
@@ -107,7 +107,7 @@ fn main() {
             audiomoth::AudioMothVerdict::Match => "match",
             audiomoth::AudioMothVerdict::Possible => "possible",
             audiomoth::AudioMothVerdict::NoMatch => "no-match",
-            audiomoth::AudioMothVerdict::NotApplicable => "n/a",
+            audiomoth::AudioMothVerdict::NotApplicable(_) => "n/a",
         };
         let (am_cutoff, am_osdiv, am_gain, am_mf, am_nip) = match am.best.as_ref() {
             Some(b) => (
@@ -128,6 +128,7 @@ fn main() {
             bits_per_sample: bits,
             is_float,
             format: oversample_core::types::AudioFormat::Wav,
+            about: String::new(),
             scope: data_report::Scope {
                 analysed_secs: dur,
                 total_secs: dur,
@@ -138,17 +139,22 @@ fn main() {
                 text: claim_text.clone(),
                 source: "Xeno-canto".into(),
             }),
-            levels: None,
+            part: Some(data_report::PartInput {
+                whole_file: true,
+                bits: &bit,
+                levels: None,
+                highest: &nyq,
+            }),
             bit: Some(&bit),
             lsb: Some(&lsb),
             pip: Some(&pip),
             am: Some(&am),
-            nyq: Some(&nyq),
             float_grid: &[],
             low_gain: oversample_core::data_report::LowGainInput::None,
-            whole_levels: oversample_core::data_report::WholeLevels::None,
             wsnr: None,
+            wsnr_secs: None,
             xc_rating: None,
+            bit_view: Default::default(),
         });
         let head = report
             .groups

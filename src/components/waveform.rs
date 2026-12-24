@@ -1,5 +1,7 @@
 use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::is_streaming;
+use crate::canvas::wave_streamed::OnCanvas;
+use crate::canvas::wave_xform::{self, WaveXform, XformGain};
 use crate::canvas::waveform_renderer;
 use crate::components::file_wave::{
     draw_file_wave, whole_buffer, BandSplit, FileWave, ZcChart, WHOLE_SPLIT_MAX,
@@ -14,6 +16,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, CanvasTool, FilterQuality, PlaybackMode, WaveformView};
 use crate::viewport;
 use leptos::prelude::*;
+use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
@@ -260,6 +263,30 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         shared
     });
 
+    // What XForm does to the open file's samples. PASS follows the HFR band,
+    // so while an edge of the band is dragged the wave stays as it was, as
+    // `band_split` does.
+    let het_band = wave_xform::selection_band(state);
+    let open_file = Memo::new(move |_| {
+        let idx = state.library.current_index().get()?;
+        state.library.files().with(|files| {
+            let audio = &files.get(idx)?.audio;
+            Some((audio.sample_rate, audio.source.channel_count()))
+        })
+    });
+    let wave_xform = Memo::new(move |before: Option<&Option<Arc<WaveXform>>>| {
+        if let Some(before) = before.filter(|_| state.filter.band_ff_dragging().get()) {
+            return before.clone();
+        }
+        let (sample_rate, channels) = open_file.get()?;
+        let left_right = channels == 2
+            && state.viewmode.waveform_view().get() == WaveformView::Simple
+            && state.viewmode.wave_overlay_lr().get();
+        wave_xform::current(state, sample_rate, het_band.get(), left_right)
+    });
+    // The file, scroll and zoom of the picture on the canvas.
+    let picture: StoredValue<Option<(u64, (f64, f64))>> = StoredValue::new(None);
+
     // Bumped when the canvas's box changes size (window, sidebars, the
     // divider over the pane), so the Effect below redraws.
     let size_tick = RwSignal::new(0u32);
@@ -322,10 +349,16 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         // of it (canvas::wave_streamed); a live recording never is one. The
         // split of a long file held in memory is drawn the same way, also of a
         // finished recording that is not saved yet.
+        // After XForm the wave of every file is worked out in the same slices.
         let live = state.live_view_shown_tracked();
+        let zc_chart = mode == PlaybackMode::ZeroCrossing;
+        let xform = (!live && !zc_chart).then(|| wave_xform.get()).flatten();
+        let xform_gain = XformGain::current(state);
         let streamed = !timeline_on
             && idx.and_then(|i| files.get(i)).is_some_and(|f| {
-                if is_streaming(f.audio.source.as_ref()) {
+                if xform.is_some() {
+                    true
+                } else if is_streaming(f.audio.source.as_ref()) {
                     f.status == FileStatus::Saved
                 } else {
                     split_shown && !live && f.audio.samples.len() > WHOLE_SPLIT_MAX
@@ -341,7 +374,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         if uses_cells || timeline_on {
             cells_tick.track();
         }
-        if !uses_cells {
+        if !uses_cells || timeline_on || live {
             crate::canvas::wave_cells::clear();
         }
         // Read only in Stacked bands, so the scale animation redraws nothing
@@ -428,6 +461,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         if canvas.width() != display_w || canvas.height() != display_h {
             canvas.set_width(display_w);
             canvas.set_height(display_h);
+            picture.set_value(None);
         }
         // Guarded so a redraw doesn't churn canvas_width subscribers every frame.
         if !pane && state.viewmode.spectrogram_canvas_width().get_untracked() != display_w as f64 {
@@ -463,6 +497,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             let visible_end = scroll + visible_time;
             let sel_time = selection.map(|s| (s.time_start, s.time_end));
 
+            picture.set_value(None);
             // Clear canvas
             ctx.set_fill_style_str("#111");
             ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
@@ -618,7 +653,13 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     ZcChart::Bins(zc_bins.get())
                 }
             });
-            let texts = draw_file_wave(
+            let view = (scroll, zoom);
+            let on_canvas = match picture.get_value() {
+                Some((id, seen)) if id == file.id && seen == view => OnCanvas::SameView,
+                Some((id, _)) if id == file.id => OnCanvas::OtherView,
+                _ => OnCanvas::Nothing,
+            };
+            let drawn = draw_file_wave(
                 &ctx,
                 &FileWave {
                     state,
@@ -639,11 +680,22 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     band,
                     split: band_data.as_ref(),
                     streamed,
+                    xform,
+                    xform_gain,
+                    on_canvas,
                     live: is_live,
                     live_pane,
+                    beside: true,
                     tick: cells_tick,
                 },
             );
+            if drawn.kept {
+                return;
+            }
+            // A picture with no wave in it is not worth keeping.
+            let wave_drawn = !is_live && (!streamed || crate::canvas::wave_streamed::drew_some());
+            picture.set_value(wave_drawn.then_some((file.id, view)));
+            let texts = drawn.texts;
             // For tests: the canvas has no text to query.
             match texts.triple_lanes {
                 Some(t) => canvas.set_attribute("data-triple-lanes", &t),
@@ -727,6 +779,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 );
             }
         } else {
+            picture.set_value(None);
             ctx.set_fill_style_str("#0a0a0a");
             ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
         }

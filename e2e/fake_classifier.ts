@@ -5,7 +5,7 @@ import { openIn } from "./streamed_util";
 /**
  * A 6-channel test recording, and a stand-in for the classifier worker, for
  * specs that run the classifiers without their models
- * (multichannel_detection.spec.ts, keep_overlays.spec.ts).
+ * (multichannel_detection.spec.ts, keep_overlays.spec.ts, detect_reuse.spec.ts).
  *
  * Surround left and surround right of the test file have bat calls at
  * different frequencies and a low tone each. The other channels have noise
@@ -127,6 +127,8 @@ export const V3_CRICKET = 63;
 export type WorkerOptions = {
   analyse: boolean;
   waitMs: number;
+  /** How long it takes to load a model (0). */
+  loadMs?: number;
   tones: number[];
   classes: number;
   /** Length of a live answer's embedding: 1280 for BirdNET+ V3.0 (the
@@ -143,6 +145,13 @@ export type WorkerOptions = {
   /** The reading of each 1/3 s (`Steps`) with the left tone, with the right
    * tone and with neither: see `readingOf`. */
   steps?: { left: number[]; right: number[]; neither: number[] };
+  /** Answer every pass of a run with the windows the real worker gives, also
+   * those of a shorter step and the padded last one, without those the app
+   * asks to leave out (`filter`, `skip`). Each window scored is logged as
+   * "window". Every answer has 10 classes, the last at 0.3, and a window of
+   * digital silence has none. The model loaded last answers: `classes` and
+   * `embedding` are not used. */
+  passes?: boolean;
 };
 
 /** A reading of BirdNET+ V3.0 that `oversample-ipc/src/moments.rs` puts at
@@ -194,6 +203,8 @@ export function fakeWorker(options: WorkerOptions) {
     req?: number;
     source_rate?: number;
     offsets?: number[];
+    filter?: { spans: [number, number][]; inside: boolean } | null;
+    skip?: number[];
     method?: string;
     at?: number;
     boxes_only?: boolean;
@@ -215,6 +226,12 @@ export function fakeWorker(options: WorkerOptions) {
   };
   const top = (x: Float32Array, rate: number) => {
     const [left, right] = options.tones.map((hz) => level(x, rate, hz) > 0.002);
+    if (options.passes) {
+      if (x.every((v) => v === 0)) return [];
+      const others = Array.from({ length: 10 }, (_, i) => ({ class: 100 + i, confidence: 0.39 - i * 0.01 }));
+      const found = left || right ? [{ class: left && right ? 2 : right ? 1 : 0, confidence: 0.9 }] : [];
+      return [...found, ...others].slice(0, 10);
+    }
     return left || right ? [{ class: left && right ? 2 : right ? 1 : 0, confidence: 0.9 }] : [];
   };
   let run = -1;
@@ -228,6 +245,41 @@ export function fakeWorker(options: WorkerOptions) {
   let heard: Float32Array[] = [];
   let heardLen = 0;
   let clips = 0;
+  // `options.passes`: the model loaded last, by its rate, the length of its
+  // embedding and its classes.
+  let model = { rate: 32_000, embedding: 1280, classes: options.classes };
+  // What the pass scores, and the window looked at next.
+  let pass: Msg = { cmd: "" };
+  let next = 0;
+  const sendPass = (r: number, done: boolean) => {
+    const audio = new Float32Array(heardLen);
+    let at = 0;
+    for (const h of heard) {
+      audio.set(h, at);
+      at += h.length;
+    }
+    const offsets = pass.offsets?.length ? pass.offsets.map((o) => o / model.rate) : [0];
+    const secs = heardLen / rate;
+    for (; ; next++) {
+      const start = Math.floor(next / offsets.length) * 3 + offsets[next % offsets.length];
+      const left = secs - start;
+      const tail = done && !endToEnd ? left + 0.01 >= 3 : done && left > 0 && (left >= 1 || next === 0);
+      if (left < 3 && !tail) break;
+      const from = Math.round(start * rate);
+      const part = pass.filter?.spans.some(([a, b]) => start < b && start + 3 > a);
+      if (pass.filter && part !== pass.filter.inside) continue;
+      if (pass.skip?.some((s) => Math.abs(s - start) < 0.001)) continue;
+      const clip = new Float32Array(3 * rate);
+      clip.set(audio.subarray(from, Math.min(from + clip.length, heardLen)));
+      log("window");
+      const end = Math.min(start + 3, secs);
+      post(
+        { type: "Window", run: r, index, start_s: start, end_s: end, top: top(clip, rate) },
+        new Float32Array(model.embedding).fill(0.1),
+      );
+      index++;
+    }
+  };
   const post = (msg: unknown, embedding?: Float32Array) => scope.postMessage({ msg, embedding });
   const sendClips = (r: number, all: boolean) => {
     const audio = new Float32Array(heardLen);
@@ -249,7 +301,11 @@ export function fakeWorker(options: WorkerOptions) {
   };
   scope.onmessage = ({ data: { msg, samples } }) => {
     if (msg.cmd === "Load") {
-      post({ type: "Loaded", key: msg.key, ms: 1 });
+      if (msg.key!.includes("birdnet-v2.4")) model = { rate: 48_000, embedding: 1024, classes: 6522 };
+      else model = { rate: 32_000, embedding: 1280, classes: 11_725 };
+      const loaded = () => post({ type: "Loaded", key: msg.key, ms: 1 });
+      if (options.loadMs) setTimeout(loaded, options.loadMs);
+      else loaded();
     } else if (msg.cmd === "Start") {
       log(msg.boxes_only ? "boxes" : "start");
       run = msg.run!;
@@ -263,6 +319,8 @@ export function fakeWorker(options: WorkerOptions) {
       heard = [];
       heardLen = 0;
       clips = 0;
+      pass = msg;
+      next = 0;
     } else if (msg.cmd === "Chunk") {
       if (!options.analyse) return;
       if (boxesOnly) {
@@ -274,12 +332,23 @@ export function fakeWorker(options: WorkerOptions) {
         setTimeout(() => run === msg.run && post({ type: "ChunkDone", run: msg.run, seq: msg.seq }), options.waitMs);
         return;
       }
+      if (options.passes) {
+        heard.push(samples!.slice());
+        heardLen += samples!.length;
+        sendPass(msg.run!, false);
+        setTimeout(() => run === msg.run && post({ type: "ChunkDone", run: msg.run, seq: msg.seq }), options.waitMs);
+        return;
+      }
       const all = new Float32Array(held.length + samples!.length);
       all.set(held);
       all.set(samples!, held.length);
       const len = rate * 3;
       let at = 0;
       for (; endToEnd && at + len <= all.length; at += len) {
+        if (pass.skip?.some((s) => Math.abs(s - index * 3) < 0.001)) {
+          index++;
+          continue;
+        }
         let found = top(all.subarray(at, at + len), rate);
         if (v3 && options.extra !== undefined && found.length && index % 2 === 1) {
           found = [{ class: options.extra, confidence: options.extraConfidence ?? 0.9 }];
@@ -297,15 +366,24 @@ export function fakeWorker(options: WorkerOptions) {
         sendClips(msg.run!, true);
         post({ type: "BoxesDone", run: msg.run, windows: clips, samples: Math.round((heardLen * 32_000) / rate) });
       }
+      if (options.passes && options.analyse && !boxesOnly) sendPass(msg.run!, true);
       post({ type: "Done", run: msg.run, windows: index });
     } else if (msg.cmd === "Cancel") {
       log("cancel");
       run = -1;
     } else if (msg.cmd === "Live") {
       log("live");
-      const scores = top(samples!, msg.source_rate!);
-      const len = options.embedding ?? 1280;
-      const payload = new Float32Array(len + options.classes).fill(0.1, 0, len);
+      // The window starts `at` samples of the model's into the audio, which
+      // has some more round it.
+      const first = options.passes && msg.at ? Math.round((msg.at / model.rate) * msg.source_rate!) : 0;
+      const scores = top(samples!.subarray(first, first + 3 * msg.source_rate!), msg.source_rate!);
+      const len = options.passes ? model.embedding : (options.embedding ?? 1280);
+      if (options.passes && !scores.length) {
+        post({ type: "Live", req: msg.req, ms: 1, top: [] }, new Float32Array(len));
+        return;
+      }
+      const classes = options.passes ? model.classes : options.classes;
+      const payload = new Float32Array(len + classes).fill(0.1, 0, len);
       for (const s of scores) payload[len + s.class] = s.confidence;
       post({ type: "Live", req: msg.req, ms: 1, top: scores }, payload);
     } else if (msg.cmd === "Steps") {

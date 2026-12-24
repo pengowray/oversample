@@ -26,5 +26,6 @@ pub mod synth_bench;
 pub mod synthetic_mic;
 pub mod video_export;
 pub mod wav_encoder;
+mod web_capture;
 pub mod webcodecs_bindings;
 pub mod webusb_mic;

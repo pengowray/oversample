@@ -59,6 +59,21 @@ pub fn install(state: AppState) {
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
         let o = js_sys::Object::new();
+        {
+            // The part the open sidebar tab shows, and the pieces kept.
+            let part = crate::region::step::part_now(state);
+            let kind = part.as_ref().map(|p| format!("{:?}", p.kind));
+            set(&o, "partKind", kind.map_or(JsValue::NULL, JsValue::from));
+            set(&o, "partStart", opt_f64(part.as_ref().map(|p| p.secs().0)));
+            set(&o, "partEnd", opt_f64(part.as_ref().map(|p| p.secs().1)));
+            let work = format!("{:?}", state.region.work().get_untracked());
+            set(&o, "partWork", JsValue::from(work));
+            set(
+                &o,
+                "measureBytes",
+                JsValue::from_f64(crate::measure::size() as f64),
+            );
+        }
         // View
         set(
             &o,
@@ -416,6 +431,16 @@ pub fn install(state: AppState) {
             "hfrBandHi",
             JsValue::from_f64(state.filter.band_ff_freq_hi().get_untracked()),
         );
+        // The peak that band was set around, or null.
+        set(
+            &o,
+            "hfrBandMark",
+            state
+                .filter
+                .band_ff_mark()
+                .get_untracked()
+                .map_or(JsValue::NULL, JsValue::from_f64),
+        );
         // The PASS (bandpass) band, whether HFR is on, and whether the
         // "Playing 1:1" card above Play is showing.
         set(
@@ -621,8 +646,10 @@ pub fn install(state: AppState) {
                 None => JsValue::NULL,
             },
         );
-        // The Wave view of a streamed file as last drawn: `{ fileId, mode,
-        // draws, firstTime, secsPerPx, bands }`. `mode` is "wave", "split"
+        // The waveform of a streamed file, or of any file after XForm, as last
+        // drawn in the Wave view or below the spectrogram: `{ fileId, mode,
+        // draws, firstTime, secsPerPx, bands, standIn }`. With `standIn` it is
+        // the wave of the settings before. `mode` is "wave", "split"
         // (below, inside, above the band, then the whole wave), "lanes",
         // "left-right" or "zc"; `bands` holds per band one `[min, max]`
         // (without gain; for "zc" the rate in Hz twice) per pixel column
@@ -638,6 +665,7 @@ pub fn install(state: AppState) {
                     set(&wo, "draws", JsValue::from_f64(draws as f64));
                     set(&wo, "firstTime", JsValue::from_f64(d.first_time));
                     set(&wo, "secsPerPx", JsValue::from_f64(d.secs_per_px));
+                    set(&wo, "standIn", JsValue::from_bool(d.stand_in));
                     let bands = js_sys::Array::new();
                     for band in &d.bands {
                         let arr = js_sys::Array::new();

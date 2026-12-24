@@ -155,6 +155,9 @@ pub mod keys {
     /// Site admins: show Find recordings' admin rows, buttons and quality tags
     /// ("true", the default, or "false").
     pub const FIND_ADMIN_TOOLS: &str = "oversample_find_admin_tools";
+    /// How Data analysis' bit charts show samples below zero
+    /// (`oversample_core::bit_charts::BitView::key`). Unset means two charts.
+    pub const BIT_CHARTS: &str = "oversample_bit_charts";
 }
 
 /// Load the persisted per-device effective-bit-depth map (device name -> bits).

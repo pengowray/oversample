@@ -2,6 +2,8 @@
 
 use super::Setup;
 use crate::dsp::filters::decimate;
+use crate::measure::testing::finish;
+use crate::measure::{NoPause, Pace};
 use realfft::num_complex::Complex64;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::sync::Arc;
@@ -31,36 +33,98 @@ impl Signal {
             .copied()
             .unwrap_or(0.0) as f64
     }
+
+    /// Decimated samples `lo..hi`, or those of them that there are.
+    pub(super) fn slice(&self, lo: usize, hi: usize) -> Vec<f32> {
+        (lo..hi).map(|j| self.at(j as isize) as f32).collect()
+    }
 }
 
-/// Decimated samples `d0..d1`, computed in fixed blocks of the output so the
-/// values do not depend on `d0` and `d1`.
-pub(super) fn decimated_span(
-    samples: &[f32],
-    sample_rate: u32,
-    m: usize,
-    d0: usize,
-    d1: usize,
-) -> Vec<f32> {
-    if m <= 1 {
-        return samples[d0..d1].to_vec();
-    }
-    let target = sample_rate / m as u32;
-    let mut out = Vec::with_capacity(d1 - d0);
-    let mut k = d0 / DECIM_BLOCK;
-    while k * DECIM_BLOCK < d1 {
-        let b_lo = k * DECIM_BLOCK;
-        let b_hi = (k + 1) * DECIM_BLOCK;
-        let in_lo = b_lo.saturating_sub(DECIM_WARMUP) * m;
-        let in_hi = (b_hi * m).min(samples.len());
-        let dec = decimate(&samples[in_lo..in_hi], sample_rate, target);
-        let first = in_lo / m;
-        for j in b_lo.max(d0)..b_hi.min(d1) {
-            out.push(dec[j - first]);
+/// A recording's samples, or the part of them that a measurement reads.
+#[derive(Clone, Copy)]
+pub(super) struct Sound<'a> {
+    samples: &'a [f32],
+    /// Where `samples` starts in the recording.
+    offset: usize,
+    /// Samples in the recording.
+    pub(super) total: usize,
+    pub(super) rate: u32,
+}
+
+impl<'a> Sound<'a> {
+    pub(super) fn whole(samples: &'a [f32], rate: u32) -> Self {
+        Self {
+            samples,
+            offset: 0,
+            total: samples.len(),
+            rate,
         }
-        k += 1;
     }
-    out
+
+    pub(super) fn part(samples: &'a [f32], offset: u64, total: u64, rate: u32) -> Self {
+        Self {
+            samples,
+            offset: offset as usize,
+            total: total as usize,
+            rate,
+        }
+    }
+
+    /// Samples `lo..hi` of the recording.
+    fn slice(&self, lo: usize, hi: usize) -> &'a [f32] {
+        let at = |i: usize| i.saturating_sub(self.offset).min(self.samples.len());
+        debug_assert!(lo >= self.offset && hi <= self.offset + self.samples.len());
+        &self.samples[at(lo)..at(hi)]
+    }
+
+    /// Every `m`-th sample after a low-pass: `d0..d1` of the decimated
+    /// signal. Computed in fixed blocks of the output, so the values do not
+    /// depend on `d0` and `d1`.
+    pub(super) fn decimated(&self, m: usize, d0: usize, d1: usize) -> Vec<f32> {
+        finish(self.decimated_in_turns(m, d0, d1, &NoPause)).unwrap_or_default()
+    }
+
+    /// [`Sound::decimated`], with a pause after each block.
+    pub(super) async fn decimated_in_turns(
+        &self,
+        m: usize,
+        d0: usize,
+        d1: usize,
+        pace: &impl Pace,
+    ) -> Option<Vec<f32>> {
+        if m <= 1 {
+            return Some(self.slice(d0, d1).to_vec());
+        }
+        let target = self.rate / m as u32;
+        let mut out = Vec::with_capacity(d1 - d0);
+        let mut k = d0 / DECIM_BLOCK;
+        while k * DECIM_BLOCK < d1 {
+            let b_lo = k * DECIM_BLOCK;
+            let b_hi = (k + 1) * DECIM_BLOCK;
+            let in_lo = b_lo.saturating_sub(DECIM_WARMUP) * m;
+            // The end of a block does not change what is before it.
+            let in_hi = (b_hi.min(d1) * m).min(self.total);
+            let dec = decimate(self.slice(in_lo, in_hi), self.rate, target);
+            let first = in_lo / m;
+            for j in b_lo.max(d0)..b_hi.min(d1) {
+                // Shorter only when the sound has fewer samples than it says.
+                out.push(dec.get(j - first).copied().unwrap_or(0.0));
+            }
+            k += 1;
+            pace.rest().await?;
+        }
+        Some(out)
+    }
+}
+
+/// Samples of the recording before a stretch that [`Sound::decimated`] reads
+/// for it.
+pub(super) fn decimation_lead(m: usize) -> usize {
+    if m <= 1 {
+        0
+    } else {
+        (DECIM_BLOCK + DECIM_WARMUP) * m
+    }
 }
 
 /// FFT plans and buffers for one call.

@@ -10,6 +10,7 @@
 
 use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
 use super::in_recording::LOW_ROWS;
+use super::listed::{listed, Listed};
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, section_head, settings_button};
 use super::rows::{low_before, low_for, no_swatch, species_swatch};
@@ -98,8 +99,8 @@ struct Row {
 }
 
 /// The rows for the channels now chosen of file `file`, from every model's
-/// results. Reactive.
-fn rows(state: AppState, file: u64) -> Vec<Row> {
+/// results in the part `listed`. Reactive.
+fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
     let mut out = Vec::new();
     // V3.0's birds are listed by their boxes once boxes were looked for;
     // before that (an Analyse with BirdNET+ V3.0 alone), by their windows.
@@ -107,7 +108,12 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
 
     // Birds: the bird boxes, one row per name. Before BirdNET+ V3.0 has
     // scored the file, the boxes without a name are not called birds.
-    let boxes::NamedBoxes { drawn, left_out } = boxes::named_boxes(state);
+    let boxes::NamedBoxes {
+        mut drawn,
+        mut left_out,
+    } = boxes::named_boxes(state);
+    drawn.retain(|b| listed.takes(b.t0, b.t1));
+    left_out.retain(|b| listed.takes(b.t0, b.t1));
     let mut birds: Vec<Row> = Vec::new();
     for b in drawn.iter() {
         let name = b.label().to_string();
@@ -164,6 +170,9 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
             // Bat calls inside a modulated carrier: one row under Noise.
             let mut in_modulated: Option<(usize, f64, f64)> = None;
             for (i, c) in calls.iter().enumerate() {
+                if !listed.takes(c.start_s, c.end_s) {
+                    continue;
+                }
                 if digital.get(i).copied().unwrap_or(false) {
                     match &mut in_modulated {
                         Some(m) => m.0 += 1,
@@ -227,7 +236,9 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     }) {
         let events = classifier::noise_scan::events(read, rate).unwrap_or_default();
         for kind in [NoiseKind::Wind, NoiseKind::Handling] {
-            let of_kind: Vec<_> = events.iter().filter(|e| e.kind == kind).collect();
+            let of_kind: Vec<_> = (events.iter())
+                .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
+                .collect();
             let Some(first) = of_kind.first() else {
                 continue;
             };
@@ -261,7 +272,9 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
     }) {
         let events = classifier::noise_scan::digital(read, rate).unwrap_or_default();
         for kind in [DigitalKind::SquareWave, DigitalKind::Modulated] {
-            let of_kind: Vec<_> = events.iter().filter(|e| e.kind == kind).collect();
+            let of_kind: Vec<_> = (events.iter())
+                .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
+                .collect();
             let Some(first) = of_kind.first() else {
                 continue;
             };
@@ -289,7 +302,9 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
         let (channels, stretches) =
             classifier::noise_scan::low_gain(read, rate).unwrap_or_default();
         for channel in 0..channels {
-            let of_channel: Vec<_> = stretches.iter().filter(|s| s.channel == channel).collect();
+            let of_channel: Vec<_> = (stretches.iter())
+                .filter(|s| s.channel == channel && listed.takes(s.start_s, s.end_s))
+                .collect();
             let Some(first) = of_channel.first() else {
                 continue;
             };
@@ -319,7 +334,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
             let Some(run) = m.get(&key) else {
                 return;
             };
-            let s = summary::summarise(run, min);
+            let s = summary::summarise_where(run, min, |a, b| listed.takes(a, b));
             let order = classifier::kept_order::colour_order(key, run, min);
             let is_bird = boxes::bird_test(&run.labels);
             let by = method.info().name;
@@ -733,9 +748,12 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .is_some_and(|f| combined::analysed(state, f))
     });
 
+    let in_bar = listed();
+    let part_chosen = Memo::new(move |_| !in_bar.get().is_whole());
     let primary = move || {
         let Some(file) = current_file.get() else {
-            return view! { <div class="cd-no-file">"No file selected"</div> }.into_any();
+            // The bar above says that no recording is open.
+            return ().into_any();
         };
         if busy() {
             let downloading = match status.get() {
@@ -769,12 +787,18 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .into_any(),
             _ => {
                 let first = !analysed.get();
+                let label = match (first, part_chosen.get()) {
+                    (false, _) => "Analyse again",
+                    // It is not for the part in the bar above.
+                    (true, true) => "Analyse whole file",
+                    (true, false) => "Analyse",
+                };
                 view! {
                     <OffButton
                         class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
                         off=Signal::derive(move || off::analyse(state))
                         on_press=Callback::new(move |_| combined::run(state, file))
-                    >{if first { "Analyse" } else { "Analyse again" }}</OffButton>
+                    >{label}</OffButton>
                 }
                 .into_any()
             }
@@ -841,10 +865,11 @@ pub(super) fn CombinedSection() -> impl IntoView {
         })
     };
 
+    let part = listed();
     let all_rows = Memo::new(move |_| {
         current_file
             .get()
-            .map(|f| rows(state, f))
+            .map(|f| rows(state, f, part.get()))
             .unwrap_or_default()
     });
     let head_fact = move || {
@@ -892,7 +917,11 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }
             return view! {
                 <div class="cd-notes"><div class="detection-status-note">
-                    {move || if analysed.get() { "No birds, bats or other sounds found in this recording." } else { "Analyse to list the species found in this recording." }}
+                    {move || match (analysed.get(), part.get().is_whole()) {
+                        (true, true) => "No birds, bats or other sounds found in this recording.",
+                        (true, false) => "No birds, bats or other sounds found in this part.",
+                        (false, _) => part.get().analyse_text(),
+                    }}
                 </div></div>
             }
             .into_any();
@@ -1023,11 +1052,11 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {error}
             {settings}
             <div class="cd-section cd-recording">
-                {section_head("In this recording", head_fact, || "Named species, and matches below the minimum confidence (low)".to_string())}
+                {move || section_head(part.get().heading(), head_fact, || "Named species, and matches below the minimum confidence (low)".to_string())}
                 {list}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>
-            {super::combined_annotate::annotate_fold(state, current_file)}
+            {super::combined_annotate::annotate_fold(state, current_file, part)}
             {models}
         </div>
     }

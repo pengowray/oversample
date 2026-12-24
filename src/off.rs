@@ -18,6 +18,7 @@
 //! it. Its press handlers start with [`refused`].
 
 use crate::audio::playback;
+use crate::live_state::Live;
 use crate::state::store_fields::*;
 use crate::state::{
     ActiveFocus, AppState, BandpassMode, LeftSidebarTab, MainView, MicStrategy, PlaybackMode,
@@ -44,9 +45,14 @@ pub enum Off {
     MicOff,
     /// The Record menu is set to "Listen only".
     ListenOnly,
-    /// XForm in the Wave or Dots view. Holds the kind of spectrogram that the
-    /// View bar's first button names.
+    /// XForm in the Dots view. Holds the kind of spectrogram that the View
+    /// bar's first button names, as do the two below.
     XformView(MainView),
+    /// XForm in the Wave view on a timeline, whose clips are drawn as recorded.
+    XformTimeline(MainView),
+    /// XForm in the Wave view in ZC mode: the zero-crossing chart is of the
+    /// recording.
+    XformZcChart(MainView),
     /// 3D in a view that has none.
     View3d,
     /// 3D while a timeline shows recordings on several rows.
@@ -63,6 +69,13 @@ pub enum Off {
     NoSelection,
     /// Nothing with a frequency range is selected.
     NoBandSelection,
+    /// Power spectrum, "Peak kHz: Part": the part has no frequency range of
+    /// its own.
+    NoPartBand,
+    /// Its "Keep peaks as annotations": there are none.
+    NoPeaks,
+    /// Keep, while the part is still being measured.
+    NotAllMeasured,
     /// Mic menu, "Selected": no mic picked in the Choose Microphone window is
     /// in use.
     NoMicPicked,
@@ -111,6 +124,21 @@ pub enum Off {
     /// "Group" and "Ungroup", under the annotation list.
     NoAnnotationPicked,
     NoGroupPicked,
+    /// The sidebar's choice of a part: no annotation is selected, the in-built
+    /// call detection has not run or has found nothing, or the tab has no
+    /// part now.
+    NoAnnotationSelected,
+    /// The annotations selected are groups, markers or measurements.
+    NoAnnotationTimes,
+    CallsNotSearched,
+    NoCalls,
+    NoPart,
+    /// "Analyse this part": there are results for all of it.
+    PartAnalysed,
+    /// The pulse box has not found a pulse yet.
+    NoPulseShown,
+    /// The buttons for the previous and next annotation, pulse or call.
+    NoMoreItems,
     /// A project with no unsaved changes.
     ProjectSaved,
     /// The recording is still being read.
@@ -125,9 +153,13 @@ pub enum Off {
     NoiseLeftOut,
     /// Saving a new scene: the recording has as many as it can.
     ScenesFull,
+    /// The bit charts' "Flipped", for a 32-bit float recording.
+    FloatFlip,
 }
 
 pub const BEING_SAVED: &str = "This recording is still being saved.";
+pub const CALLS_NOT_SEARCHED: &str = "First pick the in-built detector in the Call detection tab.";
+pub const NO_CALLS: &str = "The in-built detector found no calls in this recording.";
 
 impl Off {
     /// The reason, as shown to the user. `touch`: for a finger, which taps and
@@ -155,7 +187,15 @@ impl Off {
                 "The Record menu is set to \"Listen only\". Choose another option.".into()
             }
             Off::XformView(first) => format!(
-                "XForm works only in a spectrogram view. {press} \"{}\".",
+                "XForm doesn't work in the Dots view. {press} \"{}\".",
+                first.short_label()
+            ),
+            Off::XformTimeline(first) => format!(
+                "On a timeline, XForm works only in a spectrogram view. {press} \"{}\".",
+                first.short_label()
+            ),
+            Off::XformZcChart(first) => format!(
+                "In ZC mode, XForm works only in a spectrogram view. {press} \"{}\".",
                 first.short_label()
             ),
             Off::View3d => "3D works only in the Spectrogram and Resonators views.".into(),
@@ -174,6 +214,11 @@ impl Off {
             Off::NoBandSelection => {
                 "First select an area or annotation that has a frequency range.".into()
             }
+            Off::NoPartBand => {
+                "This part has no frequency range. A selection or a pulse has one.".into()
+            }
+            Off::NoPeaks => "No peaks were found in this part.".into(),
+            Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::NoMicPicked => format!("{press} the mic button to choose a mic."),
             Off::BrowserMic => "\"Browser\" works only on the Oversample website.".into(),
             Off::ToFile => "\"To file\" works only in the desktop and Android apps.".into(),
@@ -213,6 +258,14 @@ impl Off {
             Off::NoFolder => format!(
                 "Oversample doesn't know the recording's folder. {press} \"Save as\u{2026}\"."
             ),
+            Off::NoAnnotationSelected => "Select an annotation first.".into(),
+            Off::NoAnnotationTimes => "Select an annotation that has a start and an end.".into(),
+            Off::PartAnalysed => "This part is already analysed.".into(),
+            Off::CallsNotSearched => CALLS_NOT_SEARCHED.into(),
+            Off::NoCalls => NO_CALLS.into(),
+            Off::NoPart => "No part of a recording is shown now.".into(),
+            Off::NoPulseShown => "No pulse is shown now.".into(),
+            Off::NoMoreItems => "There are no more in this direction.".into(),
             Off::NoAnnotationPicked => {
                 "First select one or more annotations in the list above.".into()
             }
@@ -234,6 +287,9 @@ impl Off {
                 "This recording has {} scenes, the most it can have.",
                 crate::scenes::MAX_SCENES
             ),
+            Off::FloatFlip => {
+                "Not needed for 32-bit float, which stores the sign separately.".into()
+            }
         }
     }
 }
@@ -413,6 +469,12 @@ pub fn sound_is_partial(state: AppState) -> bool {
     (open.is_some() && state.live_index() == open) || being_saved(state)
 }
 
+/// The open recording's entry is empty: it waits for Listen or Record. Tracked.
+pub fn nothing_recorded(state: AppState) -> bool {
+    matches!(state.mic.live().get(), Live::Armed { entry }
+        if state.current_file_id_tracked() == Some(entry) && !state.being_saved(entry))
+}
+
 /// The open recording is being made or saved, and the app has only a part of its
 /// sound in memory.
 fn being_made(state: AppState) -> Option<Off> {
@@ -498,11 +560,22 @@ pub fn channel(state: AppState) -> Option<Off> {
     }
 }
 
-/// XForm, which changes only what a spectrogram shows.
+/// XForm, which changes what the spectrogram and the waveform show.
 pub fn xform(state: AppState) -> Option<Off> {
     no_recording(state).or_else(|| {
-        (!state.viewmode.main_view().get().is_spectrogram())
-            .then(|| Off::XformView(crate::components::view_button::first_view_kind(state)))
+        let view = state.viewmode.main_view().get();
+        let why = if view.is_spectrogram() {
+            return None;
+        } else if view != MainView::Waveform {
+            Off::XformView
+        } else if state.timeline.active().with(|t| t.is_some()) {
+            Off::XformTimeline
+        } else if state.playback.mode().get() == PlaybackMode::ZeroCrossing {
+            Off::XformZcChart
+        } else {
+            return None;
+        };
+        Some(why(crate::components::view_button::first_view_kind(state)))
     })
 }
 
@@ -544,27 +617,9 @@ pub fn selected(state: AppState) -> Option<(ActiveFocus, Selection)> {
     on_screen(state, |kind| playback::selection_with_focus(&state, kind))
 }
 
-/// The same for the options that use its frequency range. Tracked.
-pub fn selected_band(state: AppState) -> Option<(ActiveFocus, (f64, f64))> {
-    on_screen(state, |kind| {
-        playback::selection_with_focus(&state, kind)
-            .and_then(|s| s.freq_low.zip(s.freq_high))
-            .filter(|(lo, hi)| lo < hi)
-    })
-}
-
 /// Play menu, "Selected".
 pub fn play_selected(state: AppState) -> Option<Off> {
     selected(state).is_none().then_some(Off::NothingSelected)
-}
-
-/// Power spectrum, "Sel": the selection's frequency range.
-pub fn psd_selection(state: AppState) -> Option<Off> {
-    if selected_band(state).is_some() {
-        None
-    } else {
-        no_recording(state).or(Some(Off::NoBandSelection))
-    }
 }
 
 /// A power spectrum button for a setting: `off`, unless the setting is on. The
@@ -750,6 +805,8 @@ mod tests {
             | Off::MicOff
             | Off::ListenOnly
             | Off::XformView(_)
+            | Off::XformTimeline(_)
+            | Off::XformZcChart(_)
             | Off::View3d
             | Off::View3dRows
             | Off::OneChannel
@@ -758,6 +815,9 @@ mod tests {
             | Off::NothingSelected
             | Off::NoSelection
             | Off::NoBandSelection
+            | Off::NoPartBand
+            | Off::NoPeaks
+            | Off::NotAllMeasured
             | Off::NoMicPicked
             | Off::BrowserMic
             | Off::ToFile
@@ -783,6 +843,14 @@ mod tests {
             | Off::NoAnnotations
             | Off::NoFolder
             | Off::NoAnnotationPicked
+            | Off::NoAnnotationSelected
+            | Off::NoAnnotationTimes
+            | Off::PartAnalysed
+            | Off::CallsNotSearched
+            | Off::NoCalls
+            | Off::NoPart
+            | Off::NoPulseShown
+            | Off::NoMoreItems
             | Off::NoGroupPicked
             | Off::ProjectSaved
             | Off::StillLoading
@@ -790,7 +858,8 @@ mod tests {
             | Off::AtBand(..)
             | Off::FullRange
             | Off::NoiseLeftOut
-            | Off::ScenesFull => {}
+            | Off::ScenesFull
+            | Off::FloatFlip => {}
         }
         vec![
             Off::NoRecording,
@@ -801,6 +870,8 @@ mod tests {
             Off::ListenOnly,
             Off::XformView(MainView::Spectrogram),
             Off::XformView(MainView::Chromagram),
+            Off::XformTimeline(MainView::Spectrogram),
+            Off::XformZcChart(MainView::Spectrogram),
             Off::View3d,
             Off::View3dRows,
             Off::OneChannel,
@@ -809,6 +880,9 @@ mod tests {
             Off::NothingSelected,
             Off::NoSelection,
             Off::NoBandSelection,
+            Off::NoPartBand,
+            Off::NoPeaks,
+            Off::NotAllMeasured,
             Off::NoMicPicked,
             Off::BrowserMic,
             Off::ToFile,
@@ -834,6 +908,14 @@ mod tests {
             Off::NoAnnotations,
             Off::NoFolder,
             Off::NoAnnotationPicked,
+            Off::NoAnnotationSelected,
+            Off::NoAnnotationTimes,
+            Off::PartAnalysed,
+            Off::CallsNotSearched,
+            Off::NoCalls,
+            Off::NoPart,
+            Off::NoPulseShown,
+            Off::NoMoreItems,
             Off::NoGroupPicked,
             Off::ProjectSaved,
             Off::StillLoading,
@@ -842,6 +924,7 @@ mod tests {
             Off::FullRange,
             Off::NoiseLeftOut,
             Off::ScenesFull,
+            Off::FloatFlip,
         ]
     }
 

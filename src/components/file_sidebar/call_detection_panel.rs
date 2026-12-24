@@ -18,6 +18,7 @@ mod combined;
 mod combined_annotate;
 mod every_window;
 mod in_recording;
+mod listed;
 mod live_view;
 mod model_line;
 mod parts;
@@ -32,14 +33,13 @@ use crate::call_annotations::{
 };
 use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
-use crate::dsp::call_detect::{
-    group_trains, CallKind, CallScanParams, DetectedCall, TrainParams,
-};
+use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use listed::Listed;
 use parts::{in_force_line, section_head, settings_button, Fold};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,9 +67,9 @@ fn khz(hz: f32) -> String {
 }
 
 /// What the in-built detector found in the current file: all detections,
-/// bat calls and call trains. None while it searches, and when it has no
-/// results for this file. Reactive.
-fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
+/// bat calls and call trains, of those in the part `listed`. None while it
+/// searches, and when it has no results for this file. Reactive.
+fn found_counts(state: AppState, listed: Listed) -> Option<(usize, usize, usize)> {
     let scanned = state.detected_on();
     let has_results = state.call_detection.scanning().with(|s| s.is_none())
         && scanned.is_some()
@@ -78,12 +78,17 @@ fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
         return None;
     }
     let (total, bats) = state.call_detection.detected().with(|d| {
+        let found = || d.iter().filter(|c| listed.takes(c.start_s, c.end_s));
         (
-            d.len(),
-            d.iter().filter(|c| c.kind == CallKind::Bat).count(),
+            found().count(),
+            found().filter(|c| c.kind == CallKind::Bat).count(),
         )
     });
-    let trains = state.call_detection.trains().with(|t| t.len());
+    let trains = (state.call_detection.trains()).with(|t| {
+        t.iter()
+            .filter(|t| listed.takes(t.start_s, t.end_s))
+            .count()
+    });
     Some((total, bats, trains))
 }
 
@@ -91,7 +96,10 @@ fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
 /// "Nothing detected". None with no results ([`found_counts`]). Reactive.
 /// The Overlays menu's note shows it too, so the two agree.
 pub fn found_summary(state: AppState) -> Option<String> {
-    let (total, bats, trains) = found_counts(state)?;
+    summary_of(found_counts(state, Listed::WholeRecording)?)
+}
+
+fn summary_of((total, bats, trains): (usize, usize, usize)) -> Option<String> {
     if total == 0 {
         return Some("Nothing detected".to_string());
     }
@@ -106,11 +114,13 @@ pub fn found_summary(state: AppState) -> Option<String> {
 /// detector found anything other than bat calls. Reactive. The Overlays
 /// menu's note shows it too.
 pub fn others_summary(state: AppState) -> Option<String> {
-    let (total, bats, _) = found_counts(state)?;
+    others_of(found_counts(state, Listed::WholeRecording)?)
+}
+
+fn others_of((total, bats, _): (usize, usize, usize)) -> Option<String> {
     let others = total - bats;
     (others > 0).then(|| count(others, "other detection", "other detections"))
 }
-
 
 fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
     match kind {
@@ -202,15 +212,24 @@ pub(crate) fn drop_search(state: AppState, file_id: u64) {
 }
 
 /// The sound of file `file_id` has changed: a recording's entry gets the whole
-/// recording. Stops what is reading the file, and drops all that the call
+/// recording, or the file is read at another sample rate, which moves every
+/// time in it. Stops what is reading the file, and drops all that the call
 /// detector, the classifiers and the scans found in it.
 pub(crate) fn sound_changed(state: AppState, file_id: u64) {
     drop_search(state, file_id);
     crate::classifier::forget_file(state, file_id);
     crate::live_embedding::forget_file(file_id);
+    crate::components::sound_groups::forget_file(file_id);
     crate::low_gain_scan::forget_file(file_id);
+    crate::measure::forget_file(file_id);
     classifier_section::sound_changed(file_id);
     combined::sound_changed(file_id);
+}
+
+/// True when Analyse is about to start by itself on the file, channels and
+/// method of `key`, whose tab is shown.
+pub(crate) fn analyse_starts_soon(state: AppState, key: crate::classifier::RunKey) -> bool {
+    classifier_section::starts_soon(state, key)
 }
 
 /// Search `channels` of the current file for calls. The whole search reads
@@ -452,11 +471,15 @@ fn InbuiltDetection() -> impl IntoView {
         });
         let Some(sel) = found else { return };
         let mid = 0.5 * (sel.time_start + sel.time_end);
-        state.interaction.selection().set(Some(sel));
-        state
-            .interaction
-            .active_focus()
-            .set(Some(crate::state::ActiveFocus::TransientSelection));
+        // While the list follows the selection, another selection would take
+        // the other rows away.
+        if !listed::follows_selection(state) {
+            state.interaction.selection().set(Some(sel));
+            state
+                .interaction
+                .active_focus()
+                .set(Some(crate::state::ActiveFocus::TransientSelection));
+        }
         let files = state.library.files().get_untracked();
         let idx = state.library.current_index().get_untracked();
         if let Some(file) = idx.and_then(|i| files.get(i)) {
@@ -582,7 +605,12 @@ fn InbuiltDetection() -> impl IntoView {
     };
 
     // The heading's right side: what was found.
-    let head_fact = move || found_summary(state).unwrap_or_default();
+    let part = listed::listed();
+    let head_fact = move || {
+        found_counts(state, part.get())
+            .and_then(summary_of)
+            .unwrap_or_default()
+    };
     let notes = move || {
         if !has_results.get() {
             return None;
@@ -600,14 +628,16 @@ fn InbuiltDetection() -> impl IntoView {
                 .into_any(),
             );
         }
-        others_summary(state).map(|others| {
-            view! {
-                <div class="cd-notes">
-                    <div class="detection-status-note">{others}</div>
-                </div>
-            }
-            .into_any()
-        })
+        found_counts(state, part.get())
+            .and_then(others_of)
+            .map(|others| {
+                view! {
+                    <div class="cd-notes">
+                        <div class="detection-status-note">{others}</div>
+                    </div>
+                }
+                .into_any()
+            })
     };
 
     // Outline on the spectrogram the regions a choice would add, while the
@@ -740,6 +770,7 @@ fn InbuiltDetection() -> impl IntoView {
                     " Bat calls only"
                 </label>
             </div>
+            {listed::keep_note(part)}
             {reason}
             {note}
             <button
@@ -771,6 +802,7 @@ fn InbuiltDetection() -> impl IntoView {
             return None;
         }
         let filter = list_filter.get();
+        let listed = part.get();
         let params = state.call_detection_params();
         // Which train each call is in.
         let train_of: std::collections::HashMap<usize, usize> =
@@ -786,6 +818,7 @@ fn InbuiltDetection() -> impl IntoView {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| filter == ListFilter::All || c.kind == CallKind::Bat)
+                .filter(|(_, c)| listed.takes(c.start_s, c.end_s))
                 .map(|(i, c)| {
                     let is_bat = c.kind == CallKind::Bat;
                     let tooltip = row_tooltip(i + 1, c, train_of.get(&i).copied());
@@ -953,7 +986,7 @@ fn InbuiltDetection() -> impl IntoView {
     view! {
         <div class="cd-inbuilt">
             {move || match current_file.get() {
-                None => view! { <div class="cd-no-file">"No file selected"</div> }.into_any(),
+                None => ().into_any(),
                 Some(_) => view! {
                     <div class="cd-action-row">
                         <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>
@@ -966,7 +999,7 @@ fn InbuiltDetection() -> impl IntoView {
             {settings}
             {move || has_results.get().then(|| view! {
                 <div class="cd-section">
-                    {section_head("In this recording", head_fact, String::new)}
+                    {move || section_head(part.get().heading(), head_fact, String::new)}
                     {notes}
                     {list_section}
                 </div>
@@ -1091,6 +1124,7 @@ fn MethodPicker() -> impl IntoView {
 #[component]
 pub(crate) fn CallDetectionPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
+    listed::provide(state);
     let method = move || state.call_detection.method().get();
 
     // What "Auto" gives the current recording, and where that came from.

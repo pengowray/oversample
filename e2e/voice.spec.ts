@@ -83,9 +83,9 @@ function value(page: Page, name: string) {
 
 test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await openVoice(page);
-  await expect(page.locator(".voice-caption")).toHaveText(/^In view, [1-9]/, { timeout: 30_000 });
+  await expect(page.locator(".part-name")).toHaveText("In view", { timeout: 30_000 });
   const pitch = value(page, "Pitch");
-  await expect(pitch).toHaveText(/^\d+ Hz$/);
+  await expect(pitch).toHaveText(/^\d+ Hz$/, { timeout: 30_000 });
   const hz = Number((await pitch.textContent())!.replace(/\D/g, ""));
   expect(hz).toBeGreaterThanOrEqual(117);
   expect(hz).toBeLessThanOrEqual(123);
@@ -121,8 +121,8 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   // A held vowel is not speech to the speech network.
   await expect(row(page, "Pauses")).toHaveAttribute("title", /because less than half of the voiced sound was detected as speech\.$/);
 
-  // The pitch strip under the spectrogram, with its own Hz scale round the
-  // 120 Hz pitch, shown only while "Pitch and formants" is on.
+  // The pitch strip under the spectrogram, with the pitch range of the
+  // settings as its scale, shown only while "Pitch and formants" is on.
   const strip = page.locator(".pitch-strip-row");
   await expect(strip).toBeVisible();
   const ticks = (await strip.locator(".pitch-strip-tick").allTextContents()).map(Number);
@@ -136,14 +136,16 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(strip).toBeHidden();
   // The spectrogram takes the strip's height back.
   await expect.poll(spectrogramHeight).toBeGreaterThan(withStrip + 40);
-  // Under XForm the picture is the transformed audio, and the strip (measured
-  // on the recording) is hidden even with "Pitch and formants" on.
+  // Under XForm the picture is the transformed audio, and pitch is measured
+  // on the recording: the strip stays where it is and says so.
   await page.getByRole("switch", { name: /^Pitch and formants/ }).check();
   await expect(strip).toBeVisible();
+  const says = strip.locator(".pitch-strip-text");
+  await expect(says).toHaveCount(0);
   await xformSwitch(page).click();
-  await expect(strip).toBeHidden();
+  await expect(says).toHaveText("Pitch is not shown while XForm is on");
   await xformSwitch(page).click();
-  await expect(strip).toBeVisible();
+  await expect(says).toHaveCount(0);
 });
 
 /** Two groups of three 0.1 s syllables 0.1 s apart, with 0.5 s between the
@@ -227,6 +229,78 @@ test("voice: a preset sets the fields, and a changed field makes it Custom", asy
   await page.keyboard.press("Enter");
   await expect(preset).toHaveText("Adult speech");
   await expect(page.locator("#voice-formants")).toHaveValue("5.5");
+});
+
+test("voice: a preset that suits the part better is suggested, within people only", async ({ page }) => {
+  // 110 Hz, with resonances as in a long vocal tract.
+  await openVoice(page, vowelWav(3, undefined, 0, 110));
+  const preset = page.locator("#voice-of");
+  const line = page.locator(".voice-suggested");
+  const top = () => page.locator("#voice-pitch-min").evaluate((e) => e.getBoundingClientRect().top);
+  const choose = async (name: string) => {
+    await preset.click();
+    await page.locator(".voice-of-menu [role=option]", { hasText: name }).click();
+    await expect(preset).toHaveText(name.replace(/ \(.*/, ""));
+  };
+  await expect(preset).toHaveText("Adult speech");
+  const before = await top();
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
+  expect(await top()).toBe(before);
+  // The menu marks the same one, and none of the animals.
+  await preset.click();
+  const marked = page.locator(".voice-of-menu [role=option]", { hasText: "suggested" });
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toContainText("Deep adult voice");
+  await page.keyboard.press("Escape");
+
+  // Nothing changes before the press.
+  await expect(preset).toHaveText("Adult speech");
+  await line.click();
+  await expect(preset).toHaveText("Deep adult voice");
+  await expect(page.locator("#voice-formants")).toHaveValue("5");
+  await expect(line).toHaveCount(0);
+  expect(await top()).toBe(before);
+
+  await choose("Child");
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
+
+  // Animals get no suggestion, and neither does Custom.
+  await choose("Large mammal");
+  await expect(value(page, "Pitch")).toHaveText(/^1[01]\d\sHz$/, { timeout: 30_000 });
+  await expect(line).toHaveCount(0);
+  await preset.click();
+  await expect(page.locator(".voice-of-menu .voice-of-tag")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await choose("Adult speech");
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
+  await page.locator("#voice-pitch-max").fill("500");
+  await page.keyboard.press("Enter");
+  await expect(preset).toHaveText("Custom");
+  await expect(line).toHaveCount(0);
+});
+
+test("voice: the suggestion stays while the view follows playback, and never for an animal", async ({ page }) => {
+  await openVoice(page, vowelWav(12, undefined, 0, 110));
+  const preset = page.locator("#voice-of");
+  const line = page.locator(".voice-suggested");
+  const choose = async (name: string) => {
+    await preset.click();
+    await page.locator(".voice-of-menu [role=option]", { hasText: name }).click();
+    await expect(preset).toHaveText(name.replace(/ \(.*/, ""));
+  };
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
+  const playing = () => page.evaluate(() => (window as any).__oversample_test().isPlaying);
+  await page.keyboard.press("Space");
+  await expect.poll(playing).toBe(true);
+  await page.waitForTimeout(500);
+  await expect(line).toHaveText("Try Deep adult voice");
+  await choose("Large mammal");
+  await expect(line).toHaveCount(0);
+  await choose("Bird");
+  await expect(line).toHaveCount(0);
+  expect(await playing()).toBe(true);
 });
 
 test("voice: the settings are remembered", async ({ page }) => {
@@ -331,4 +405,102 @@ test("voice: the pauses are found again when the speech network's file arrives l
   await expect(pauses).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/, { timeout: 40_000 });
   arrive();
   await expect(pauses).toHaveAttribute("title", /Found with the Silero speech detector\.$/, { timeout: 30_000 });
+});
+
+/** The columns of the pitch strip's canvas that have the pitch line. */
+function lineColumns(page: Page): Promise<number[]> {
+  return page.locator(".pitch-strip-stage canvas").evaluate((c: HTMLCanvasElement) => {
+    const { data, width, height } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+    const has: number[] = [];
+    for (let x = 0; x < width; x++) {
+      for (let y = 0; y < height; y++) {
+        const [r, g, b] = [0, 1, 2].map((i) => data[4 * (y * width + x) + i]);
+        // #8fd8ff on dark.
+        if (r > 120 && r < 170 && g > 190 && b > 230) {
+          has.push(x);
+          break;
+        }
+      }
+    }
+    return has;
+  });
+}
+
+test("voice: the pitch strip has the pitch of what comes next, on a scale that stays", async ({ page }) => {
+  test.setTimeout(150_000);
+  // 40 s at 120 Hz: more than one screen at the zoom used here.
+  await openVoice(page, vowelWav(40));
+  const strip = page.locator(".pitch-strip-row");
+  await expect(strip).toBeVisible();
+  const scale = () => strip.locator(".pitch-strip-tick").allTextContents();
+  const before = await scale();
+  const canvas = page.locator(".main-view .chart-stage > canvas");
+  const box = (await canvas.boundingBox())!;
+  const snap = () => page.evaluate(() => (window as any).__oversample_test());
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  for (let i = 0; i < 60 && (await snap()).visibleTime > 4; i++) {
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -200);
+    await page.keyboard.up("Control");
+    await page.waitForTimeout(30);
+  }
+  expect((await snap()).visibleTime).toBeLessThan(5);
+  const full = box.width * 0.9;
+  await expect.poll(async () => (await lineColumns(page)).length, { timeout: 60_000 }).toBeGreaterThan(full);
+  // What comes after the view is measured too: pieces of 6.4 s, to 30 s after
+  // the view.
+  const piece = 140_000;
+  await expect.poll(async () => (await snap()).measureBytes, { timeout: 90_000 }).toBeGreaterThan(5 * piece);
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await snap()).scrollOffset, { timeout: 20_000 }).toBeGreaterThan(1);
+  for (let i = 0; i < 10; i++) {
+    expect((await lineColumns(page)).length).toBeGreaterThan(full);
+    expect(await scale()).toEqual(before);
+    await page.waitForTimeout(250);
+  }
+});
+
+test("voice: the part can be the whole file, and the strip stays with another tab open", async ({ page }) => {
+  await openVoice(page, vowelWav(4, (t) => (t < 2 ? 1 : 0)));
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).last().click();
+  await expect(page.locator(".part-name")).toHaveText("Whole file");
+  // Pitch is found up to half a window past the vowel's end.
+  await expect(value(page, "Voiced")).toHaveText(/^(49|5[0-2])%$/, { timeout: 30_000 });
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Info$/ }).click();
+  await expect(page.locator(".pitch-strip-row")).toBeVisible();
+  await expect.poll(async () => (await lineColumns(page)).length).toBeGreaterThan(100);
+});
+
+test("voice: the strip gets what comes into view before the rest of the whole file", async ({ page }) => {
+  test.setTimeout(180_000);
+  await openVoice(page, vowelWav(90));
+  const snap = () => page.evaluate(() => (window as any).__oversample_test());
+  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  const middle = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.mouse.move(...middle);
+  for (let i = 0; i < 80 && (await snap()).visibleTime > 6; i++) {
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -200);
+    await page.keyboard.up("Control");
+    await page.waitForTimeout(30);
+  }
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).last().click();
+  const full = box.width * 0.9;
+  const { visibleTime } = await snap();
+  // One screen at a time: the piece that was measured ahead comes into view.
+  for (let screen = 0; screen < 3; screen++) {
+    const from = (await snap()).scrollOffset;
+    for (let i = 0; i < 60 && (await snap()).scrollOffset < from + 2 * visibleTime; i++) {
+      await page.mouse.move(...middle);
+      await page.mouse.wheel(200, 0);
+      await page.waitForTimeout(20);
+    }
+    expect((await snap()).scrollOffset).toBeGreaterThan(from + visibleTime);
+    await expect.poll(async () => (await lineColumns(page)).length, { timeout: 20_000 }).toBeGreaterThan(full);
+  }
+  // The tab was still at work: the strip did not wait for it.
+  expect((await snap()).partWork).toMatch(/^Measuring/);
 });

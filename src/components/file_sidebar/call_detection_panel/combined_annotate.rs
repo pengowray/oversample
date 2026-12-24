@@ -3,6 +3,7 @@
 //! time and frequency range, tagged `#auto=birds-and-bats` so the next Keep
 //! replaces them (`crate::kept::current::keep_combined`).
 
+use super::listed::{keep_note, Listed};
 use super::parts::Fold;
 use super::{count, event_target_checked};
 use crate::classifier::summary::has_auto_tag;
@@ -12,7 +13,11 @@ use crate::state::AppState;
 use leptos::prelude::*;
 
 /// The fold, for the current file; nothing before anything is found.
-pub(super) fn annotate_fold(state: AppState, current_file: Memo<Option<u64>>) -> impl IntoView {
+pub(super) fn annotate_fold(
+    state: AppState,
+    current_file: Memo<Option<u64>>,
+    listed: ReadSignal<Listed>,
+) -> impl IntoView {
     // Shared with the Keep button of the Call detection results overlay row.
     let noise = RwSignal::from(crate::kept::options::combined_noise());
     let found = Memo::new(move |_| {
@@ -46,6 +51,7 @@ pub(super) fn annotate_fold(state: AppState, current_file: Memo<Option<u64>>) ->
                         <div class="detection-status-note detection-annotate-row">{text}</div>
                     })
             }}
+            {keep_note(listed)}
             <button
                 class="psd-btn cd-add-btn"
                 disabled=move || to_add.get() == 0

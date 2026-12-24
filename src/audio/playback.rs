@@ -339,7 +339,7 @@ pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
     let mode = state.playback.start_mode().get_untracked();
     let window = ViewWindow::now(state);
     let selection = match mode {
-        PlayStartMode::Selected | PlayStartMode::Auto => effective_selection(state),
+        PlayStartMode::Selected | PlayStartMode::Auto => selection_to_play(state),
         _ => None,
     };
     let in_view = selection
@@ -349,11 +349,31 @@ pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
     (start, selection.filter(|_| start == PlayStart::Selection))
 }
 
+/// What Play plays when a selection is played: the one in focus, or the one
+/// beside a peak that was chosen in the Power spectrum tab. Untracked.
+pub fn selection_to_play(state: &AppState) -> Option<Selection> {
+    effective_selection(state).or_else(|| selection_beside_peak(state))
+}
+
+/// The time span of the selection that had the focus before the HFR band was
+/// set around a peak of its power spectrum. It has no frequencies: what is
+/// heard is the band around the peak.
+fn selection_beside_peak(state: &AppState) -> Option<Selection> {
+    let focus = untrack(|| crate::listen::selection_focus(*state))?;
+    let selection = selection_with_focus(state, focus)?;
+    Some(Selection {
+        freq_low: None,
+        freq_high: None,
+        ..selection
+    })
+}
+
 /// Tracks what [`play_start`] reads, for a caption that follows it.
 pub fn track_play_start(state: &AppState) {
     state.playback.start_mode().track();
     state.interaction.selection().track();
     state.interaction.active_focus().track();
+    state.filter.band_ff_mark().track();
     state.annotations.selected_ids().track();
     state.view.scroll_offset().track();
     state.view.zoom_level().track();

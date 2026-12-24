@@ -9,6 +9,8 @@
 //! - `markDownloaded(id)`: list one catalog file as downloaded without
 //!   storing it, so a run that needs it fails as with a lost file
 //! - `run(choice)`: analyse the current file
+//! - `analyseRange(choice, start, end)`: analyse the part from `start` to
+//!   `end` seconds of the current file ([`analyse_range`])
 //! - `seed(json)`: made-up results for the current file (see [`seed`])
 //! - `rescore(region)`, `cancel()`, `unload()`
 //! - `status()`: a JSON string with downloads, the run status and a summary of
@@ -48,6 +50,14 @@ fn parse_choice(s: &str) -> Option<ModelChoice> {
     }
     let r = s.strip_prefix("bats:")?;
     parse_region(r).map(ModelChoice::Bats)
+}
+
+/// "birdnet", or "birdnet@1" for a 1 s step between window starts.
+fn parse_choice_and_step(s: &str) -> Option<(ModelChoice, f64)> {
+    let (choice, step) = s
+        .split_once('@')
+        .map_or((s, 0.0), |(c, s)| (c, s.parse().unwrap_or(0.0)));
+    Some((parse_choice(choice)?, step))
 }
 
 fn method_name(m: Method) -> &'static str {
@@ -141,6 +151,9 @@ fn status_json(state: AppState) -> String {
                     "method": method_name(*method),
                     "region": r.region.map(|g| g.stem()),
                     "windows": r.windows.len(),
+                    "liveWindows": r.windows.iter().filter(|w| w.live).count(),
+                    "wholeFile": r.whole_file,
+                    "sourceRate": r.source_rate,
                     "embeddingFloats": emb,
                     "complete": r.complete,
                     "stepSecs": r.step_secs,
@@ -224,6 +237,11 @@ fn seed(state: AppState, json: &str) -> String {
         })
         .collect();
     let window = method.window_secs();
+    let rate = state.library.files().with_untracked(|fs| {
+        fs.iter()
+            .find(|f| f.id == file_id)
+            .map_or(48_000, |f| f.audio.sample_rate)
+    });
     let n = windows.len();
     let labels = Arc::new(labels);
     // `"birds": [true, false, ...]`: which BirdNET+ V3.0 classes are birds
@@ -243,7 +261,7 @@ fn seed(state: AppState, json: &str) -> String {
             _ => &catalog::BACKBONE,
         },
         head: None,
-        source_rate: 48_000,
+        source_rate: rate,
         model_rate: 48_000,
         window_secs: window,
         step_secs: window,
@@ -417,18 +435,28 @@ pub fn install(state: AppState) {
     );
     set(
         "run",
-        // "BirdNet", or "BirdNet@1" for a 1 s step between window starts.
         Closure::<dyn Fn(String) -> bool>::new(move |c: String| {
-            let (c, step) = c
-                .split_once('@')
-                .map_or((c.as_str(), 0.0), |(c, s)| (c, s.parse().unwrap_or(0.0)));
-            let Some(choice) = parse_choice(c) else {
+            let Some((choice, step)) = parse_choice_and_step(&c) else {
                 return false;
             };
             let Some(file_id) = current_file_id(state) else {
                 return false;
             };
             run(state, file_id, choice, step);
+            true
+        })
+        .into_js_value(),
+    );
+    set(
+        "analyseRange",
+        Closure::<dyn Fn(String, f64, f64) -> bool>::new(move |c: String, start: f64, end: f64| {
+            let (Some((choice, step)), Some(file_id)) =
+                (parse_choice_and_step(&c), current_file_id(state))
+            else {
+                return false;
+            };
+            let channels = measured_untracked(state, file_id);
+            analyse_range(state, channels, choice, start, end, step);
             true
         })
         .into_js_value(),

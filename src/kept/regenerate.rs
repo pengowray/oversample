@@ -17,6 +17,7 @@
 
 use super::current::keep_low_gain_of;
 use super::current::{classifier_annotations, classifier_settings, tagged};
+use super::measured::Again;
 use super::makers::{self, call_parts, classifier_parts, maker_of, CombinedProblem, Maker};
 use super::record::{to_file_value, KeptRecord};
 use super::{keep, Kept};
@@ -113,10 +114,17 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
     let maker = maker_of(&record.id);
     let classifier = matches!(maker, Maker::Classifier(_));
     let combined = maker == Maker::BirdsAndBats;
-    if !matches!(maker, Maker::Calls | Maker::LowGain) && !classifier && !combined {
+    let measured = match maker {
+        Maker::Measured(p) => Some(p),
+        _ => None,
+    };
+    if maker == Maker::Other {
         return Err(None);
     }
     let cannot = |why: String| Err(Some(format!("Can't regenerate: {why}")));
+    if let Some(Err(why)) = measured.map(|p| (p.check)(record)) {
+        return cannot(why.unwrap_or_else(|| unreadable(record)));
+    }
     let plan = if combined {
         match makers::combined_parts(record) {
             Ok(p) => Some(p),
@@ -160,7 +168,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
         return cannot("this recording is not a 32-bit float file".to_string());
     }
     // Made from the recording's channels at a rate it no longer has.
-    let from_channels = maker == Maker::Calls || classifier || combined;
+    let from_channels = maker == Maker::Calls || classifier || combined || measured.is_some();
     match record.sample_rate_hz {
         Some(made) if from_channels && made != rate => {
             return cannot(format!(
@@ -354,8 +362,22 @@ pub fn regenerate(state: AppState, id: String, using: Using) {
             generation,
         }))
     });
-    let alive =
-        move || GENERATION.with(|g| g.get()) == generation && state.current_file_id() == Some(file);
+    // The file at this sample rate: a time expansion correction moves every
+    // time in it.
+    let rate_now = move || {
+        state.library.files().with_untracked(|files| {
+            files
+                .iter()
+                .find(|f| f.id == file)
+                .map(|f| f.audio.sample_rate)
+        })
+    };
+    let rate = rate_now();
+    let alive = move || {
+        GENERATION.with(|g| g.get()) == generation
+            && state.current_file_id() == Some(file)
+            && rate_now() == rate
+    };
     match maker_of(&id) {
         Maker::Calls => spawn_local(async move {
             let kept = regenerate_calls(state, file, &record, using, generation, alive).await;
@@ -394,7 +416,23 @@ pub fn regenerate(state: AppState, id: String, using: Using) {
             }
             finish(generation);
         }),
-        _ => finish(generation),
+        Maker::Measured(p) => spawn_local(async move {
+            let kept = (p.again)(Again {
+                state,
+                file,
+                record,
+                done: Box::new(move |done| set_done(generation, done)),
+                alive: Box::new(alive),
+            })
+            .await;
+            if alive() {
+                if let Some(kept) = kept {
+                    toast(state, kept, previous);
+                }
+            }
+            finish(generation);
+        }),
+        Maker::Other => finish(generation),
     }
 }
 

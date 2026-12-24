@@ -136,23 +136,20 @@ pub fn display_name(label: &super::SpeciesLabel) -> String {
 }
 
 /// For each component in `picked` (0 for PC1), each window's percentile.
-/// `embeddings` holds `method`'s embeddings back to back in the order the
-/// windows arrived (`ClassifierState::embeddings`); `slots` is each window's
-/// place in it (`WindowScores::slot`), in window order. A window without one
-/// yet gets `None`. `percentiles` maps one embedding to its percentile on
-/// every component.
+/// `by_slot` holds the percentiles on every component in the order the
+/// windows arrived (`percentiles::by_slot`); `slots` is each window's place
+/// in it (`WindowScores::slot`), in window order. A window without one yet
+/// gets `None`.
 pub fn component_cells(
-    embeddings: &[f32],
-    method: Method,
+    by_slot: &[Vec<f32>],
     slots: &[u32],
     picked: &[usize],
-    percentiles: impl Fn(&[f32]) -> Vec<f32>,
 ) -> Vec<Vec<Option<f32>>> {
     let mut rows = vec![Vec::with_capacity(slots.len()); picked.len()];
     for &slot in slots {
-        let p = super::types::embedding(embeddings, method, slot as usize).map(&percentiles);
+        let p = by_slot.get(slot as usize);
         for (row, &k) in rows.iter_mut().zip(picked) {
-            row.push(p.as_ref().and_then(|p| p.get(k).copied()));
+            row.push(p.and_then(|p| p.get(k).copied()));
         }
     }
     rows
@@ -557,23 +554,17 @@ mod tests {
 
     #[test]
     fn component_rows_per_window() {
-        let len = Method::BirdNet.embedding_len();
-        // Two windows of embeddings for three windows: the last is missing.
-        let mut e = vec![0.0; len];
-        e[0] = 0.25;
-        e.extend(vec![0.0; len]);
-        e[len] = 0.75;
-        // A stand-in for the percentiles: component k is the first value + k/10.
-        let p = |x: &[f32]| (0..3).map(|k| x[0] + k as f32 / 10.0).collect::<Vec<f32>>();
-        let rows = component_cells(&e, Method::BirdNet, &[0, 1, 2], &[2, 0], p);
+        // Two windows' percentiles for three windows: the last is missing.
+        let by_slot = [vec![0.25, 0.35, 0.45], vec![0.75, 0.85, 0.95]];
+        let rows = component_cells(&by_slot, &[0, 1, 2], &[2, 0]);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], vec![Some(0.45), Some(0.95), None]);
         assert_eq!(rows[1], vec![Some(0.25), Some(0.75), None]);
         // A component past the file's count has no value.
-        let rows = component_cells(&e, Method::BirdNet, &[0], &[7], p);
+        let rows = component_cells(&by_slot, &[0], &[7]);
         assert_eq!(rows[0], vec![None]);
-        // Windows whose embeddings arrived in another order.
-        let rows = component_cells(&e, Method::BirdNet, &[1, 0], &[0], p);
+        // Windows that arrived in another order.
+        let rows = component_cells(&by_slot, &[1, 0], &[0]);
         assert_eq!(rows[0], vec![Some(0.75), Some(0.25)]);
     }
 

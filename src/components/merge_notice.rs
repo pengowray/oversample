@@ -92,7 +92,10 @@ fn auto_name(v: &str) -> String {
         Some(m) => m.info().name.to_string(),
         None if v == "birds-and-bats" => "Birds and bats".to_string(),
         None if v == crate::kept::makers::LOW_GAIN_ID => "Low-gain ADC".to_string(),
-        None => format!("Automatic annotations ({v})"),
+        None => match crate::kept::measured::Program::of_set(v) {
+            Some(p) => p.title.to_string(),
+            None => format!("Automatic annotations ({v})"),
+        },
     }
 }
 

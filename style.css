@@ -227,9 +227,11 @@ body.sidebar-resizing {
     background: #1f2f25;
 }
 
-/* Bit analysis grid */
+/* Bit charts (Data analysis tab). Grey: the sign bit and bits whose value
+   follows from it. Green: in use. Red: the same in every sample. Amber: odd. */
 .bit-grid {
     display: grid;
+    grid-template-columns: repeat(4, 1fr);
     gap: 2px;
     padding: 4px 12px;
 }
@@ -256,17 +258,7 @@ body.sidebar-resizing {
     color: #fc8;
 }
 
-.bit-cell.used.always1 {
-    background: #1a2a3a;
-    color: #8cf;
-}
-
 .bit-cell.used.full {
-    background: #3a1a1a;
-    color: #f88;
-}
-
-.bit-cell.unused-expected {
     background: #3a1a1a;
     color: #f88;
 }
@@ -412,21 +404,7 @@ body.sidebar-resizing {
 .da-scope {
     padding: 8px 12px 2px;
 }
-.da-scope-text {
-    font-size: 10px;
-    color: #999;
-}
-/* The buttons are on their own line in every state (Analyse whole file is
-   disabled while tests run, not added when they end, and is last, so
-   removing it once the whole file is analysed moves nothing), so the report
-   under them never moves. */
-.da-scope-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    margin-top: 6px;
-}
-/* "Running the tests…", under the last group while the first tests run. */
+/* "Running the tests…", before there are results. */
 .da-status {
     padding: 3px 12px;
     font-size: 11px;
@@ -582,24 +560,9 @@ details.da-row > summary:focus-visible {
     padding-right: 0;
 }
 
-.analysis-scope-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 12px;
-}
-
-.analysis-scope-badge {
-    font-size: 10px;
-    color: #aaa;
-    background: #333;
-    padding: 1px 6px;
-    border-radius: 3px;
-}
-
-.analysis-scope-badge.analysis-scope-full {
-    color: #8f8;
-    background: #243024;
+/* Under the charts, not the heading of one. */
+.data-analysis .bit-zero {
+    font-weight: normal;
 }
 
 .analysis-full-btn {
@@ -645,28 +608,12 @@ details.da-row > summary:focus-visible {
     text-align: left;
 }
 
-.bit-grid-mini {
+.bit-view-choice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
     padding: 2px 0;
-}
-
-.bit-grid-mini .bit-cell {
-    min-height: 24px;
-    padding: 2px 1px;
-}
-
-.bit-grid-mini .bit-label {
-    font-size: 7px;
-}
-
-.bit-grid-mini .bit-value {
-    font-size: 8px;
-}
-
-.bit-zero-row {
-    font-size: 10px;
-    color: #999;
-    text-align: center;
-    padding: 4px 0 2px;
 }
 
 .bit-depth-stat {
@@ -773,11 +720,43 @@ details.da-row > summary:focus-visible {
 }
 
 /* PSD panel */
-.psd-controls-row {
+/* One line for each setting. The names have one width, so the controls are in
+   line. It fits the narrowest sidebar (220 px). */
+.psd-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px 4px;
+    font-size: 11px;
+    color: #999;
+}
+
+.psd-control {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 2px 0;
+}
+
+.psd-control > :first-child {
+    flex: 0 0 48px;
+    white-space: nowrap;
+}
+
+.psd-control .psd-btn {
+    min-height: 24px;
+    padding: 0 6px;
+    font-size: 11px;
+}
+
+.psd-scale {
+    margin-left: auto;
+}
+
+@media (pointer: coarse) {
+    .psd-control .psd-btn,
+    .psd-control .psd-nfft-select {
+        min-height: 34px;
+    }
 }
 
 .psd-nfft-select {
@@ -785,24 +764,9 @@ details.da-row > summary:focus-visible {
     color: #ccc;
     border: 1px solid #444;
     border-radius: 3px;
-    padding: 2px 4px;
+    height: 24px;
+    padding: 2px 2px;
     font-size: 11px;
-}
-
-.psd-filter-toggles {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 4px 12px;
-    font-size: 11px;
-}
-
-.psd-controls-sep {
-    width: 1px;
-    height: 14px;
-    background: #333;
-    margin: 0 2px;
 }
 
 .psd-btn-group {
@@ -881,10 +845,47 @@ details.da-row > summary:focus-visible {
     padding: 4px 8px;
 }
 
+/* The height is HEIGHT in psd_panel/chart.rs. */
+.psd-chart-stage {
+    position: relative;
+    height: 200px;
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.psd-chart-stage canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    /* A finger moved sideways reads the curve; up and down still scrolls. */
+    touch-action: pan-y;
+}
+
+/* The pointer's place: over the plot, between the chart's margins. */
+.psd-chart-line {
+    position: absolute;
+    top: 18px;
+    bottom: 24px;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.45);
+    pointer-events: none;
+}
+
+/* At the bottom of the plot, where it covers no peaks. */
+.psd-chart-tip {
+    bottom: 28px;
+    white-space: nowrap;
+}
+
 .psd-meta-text {
     font-size: 10px;
     color: #888;
-    padding: 2px 0;
+    padding: 2px 12px 6px;
+}
+
+.psd-keep {
+    padding: 0 12px;
 }
 
 /* Stereo image tab. The canvas is as wide as the sidebar and a little taller
@@ -896,18 +897,14 @@ details.da-row > summary:focus-visible {
     cursor: crosshair;
 }
 
-/* The hover readout has its own row of the same fixed height, so the rows
-   below stay still when it appears. */
-.stereo-image-caption {
+/* The hover readout has its own row of fixed height, so the rows below stay
+   still when it appears. */
+.stereo-image-hover {
     padding: 2px 12px;
     min-height: 18px;
     font-size: 11px;
-    color: #999;
-    font-variant-numeric: tabular-nums;
-}
-
-.stereo-image-hover {
     color: #ccc;
+    font-variant-numeric: tabular-nums;
 }
 
 .stereo-corr {
@@ -960,33 +957,6 @@ details.da-row > summary:focus-visible {
 }
 
 /* Voice tab. */
-.voice-caption {
-    padding: 2px 12px 0;
-    min-height: 16px;
-    font-size: 11px;
-    color: #999;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-}
-
-/* Always takes its 2px, so nothing moves when a measurement starts. */
-.voice-progress {
-    height: 2px;
-    margin: 2px 12px 4px;
-    background: transparent;
-    overflow: hidden;
-}
-.voice-progress.active {
-    background: #2a2a2a;
-}
-.voice-progress-fill {
-    height: 100%;
-    background: #2fb4e9;
-}
-.voice-progress:not(.active) .voice-progress-fill {
-    display: none;
-}
-
 /* "Formants up to" sits above its select: the option labels are long. */
 .voice-setting {
     padding: 4px 16px 2px;
@@ -1021,8 +991,9 @@ details.da-row > summary:focus-visible {
     border-bottom: 1.5px solid #ccc;
     transform: rotate(45deg);
 }
-/* Over the sidebar, which on phones lies over the page. */
-.layer-panel.voice-of-menu {
+/* Over the sidebar, which on phones lies over the page. `menu-button-panel`:
+   every menu of components/menu_button.rs. */
+.layer-panel:is(.voice-of-menu, .menu-button-panel) {
     z-index: 1100;
 }
 .voice-of-menu [role="group"] + .layer-panel-title {
@@ -1041,6 +1012,40 @@ details.da-row > summary:focus-visible {
     color: #999;
     font-weight: 400;
     font-variant-numeric: tabular-nums;
+}
+/* The line is as high as the button, so nothing moves when the preset that
+   suits the part better comes or goes. */
+.voice-of-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    height: 24px;
+}
+.voice-of-label-row > .setting-label {
+    min-width: 0;
+}
+.voice-suggested {
+    flex: none;
+    height: 24px;
+    padding: 0 8px;
+    background: #2b2b2b;
+    border: none;
+    border-radius: 4px;
+    color: #ddd;
+    font-family: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.voice-suggested:hover {
+    background: #3a3a3a;
+    color: #fff;
+}
+.voice-of-tag {
+    margin-left: auto;
+    color: #999;
+    font-weight: 400;
 }
 /* Name, fields, unit. The fields and the units are in line from row to row. */
 .voice-setting-row {
@@ -1091,6 +1096,11 @@ details.da-row > summary:focus-visible {
         min-height: 40px;
         font-size: 14px;
     }
+    .voice-of-label-row,
+    .voice-suggested {
+        height: 40px;
+        font-size: 14px;
+    }
     .layer-panel-opt.voice-of-opt {
         padding: 10px;
     }
@@ -1113,7 +1123,10 @@ details.da-row > summary:focus-visible {
 /* Keeps its line when empty, so the table does not move when the line
    appears. */
 .voice-message {
-    min-height: 16px;
+    box-sizing: border-box;
+    /* One line of text and the padding. */
+    min-height: 22px;
+    line-height: 16px;
     /* 11px: in line with the table's row names. */
     padding: 4px 11px 2px;
     font-size: 11px;
@@ -1181,6 +1194,7 @@ details.da-row > summary:focus-visible {
     padding-bottom: 0;
 }
 .voice-table .voice-name {
+    min-width: 24px;
     min-height: 24px;
     padding: 3px 0;
     background: none;
@@ -1277,7 +1291,8 @@ details.da-row > summary:focus-visible {
     justify-content: flex-end;
     padding: 8px 12px;
 }
-.voice-actions .copy-report-btn {
+.voice-actions .copy-report-btn,
+.da-scope .copy-report-btn {
     min-height: 24px;
     /* #aaa: 5.9:1 on the button's #2a2a2a (the shared #888 is 4.05:1). */
     color: #aaa;
@@ -1300,8 +1315,7 @@ details.da-row > summary:focus-visible {
 }
 
 .psd-peak-table th:first-child {
-    width: 12px;
-    text-align: center;
+    width: 24px;
 }
 
 .psd-peak-row {
@@ -1312,16 +1326,55 @@ details.da-row > summary:focus-visible {
     background: #1a2a3a;
 }
 
-.psd-peak-idx {
-    text-align: center;
-    padding: 2px 2px;
+/* The peak the HFR band is set around. */
+.psd-peak-row.chosen {
+    background: #2a3a4a;
 }
 
-.psd-peak-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
+.psd-peak-table .psd-peak-row.chosen .psd-peak-bw {
+    color: #bbb;
+}
+
+.psd-peak-row.chosen .psd-peak-freq {
+    color: rgb(255, 220, 60);
+}
+
+.psd-listen-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: #2a2a2a;
+    /* The peak's colour in the chart (peak_table.rs). */
+    color: var(--peak);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.psd-listen-btn:hover {
+    background: #3c3c3c;
+}
+
+.psd-listen-btn[aria-pressed="true"] {
+    background: var(--peak);
+    color: #111;
+}
+
+.app.mobile .psd-listen-btn {
+    width: 32px;
+    height: 28px;
+}
+
+.psd-peak-table .psd-peak-idx {
+    padding: 2px 0 2px 4px;
+}
+
+.psd-peak-ends {
+    white-space: nowrap;
 }
 
 .psd-peak-freq,
@@ -4259,7 +4312,7 @@ a.open-link-btn {
    on the same time scale. Its height comes out of the chart row above, so
    the time axis does not move when it appears. */
 .pitch-strip-row {
-    flex: 0 0 60px;
+    flex: 0 0 76px;
     min-height: 0;
     overflow: hidden;
     flex-direction: row;
@@ -4267,7 +4320,7 @@ a.open-link-btn {
     border-top: 1px solid #333;
 }
 .app.mobile .pitch-strip-row {
-    flex-basis: 44px;
+    flex-basis: 56px;
 }
 /* The scale sits in the column of the spectrogram's frequency numbers. */
 .pitch-strip-scale {
@@ -4303,6 +4356,19 @@ a.open-link-btn {
     left: 4px;
     font-size: 10px;
     line-height: 12px;
+    color: #999;
+    pointer-events: none;
+}
+/* Why there is no line. */
+.pitch-strip-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 8px;
+    font-size: 12px;
+    text-align: center;
     color: #999;
     pointer-events: none;
 }
@@ -13801,11 +13867,17 @@ body.hfr-nudge-on .hfr-switch {
     gap: 6px;
     flex-wrap: wrap;
 }
-.live-exp-download {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
+/* Two lines of text, or one line and the download button. */
+.live-exp-status {
+    flex: none;
+    height: 40px;
+    overflow: hidden;
+}
+.live-exp-status-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
 }
 .live-exp-panel {
     margin-top: 8px;
@@ -13823,15 +13895,37 @@ body.hfr-nudge-on .hfr-switch {
 .live-exp-empty:empty {
     display: none;
 }
+/* Each chart's box keeps its size with a chart or a text in it: nothing
+   below moves while audio plays. */
+.live-exp-box {
+    position: relative;
+}
+.live-exp-chart-area {
+    position: absolute;
+    inset: 0;
+}
 .live-exp-empty {
-    padding: 12px 0;
+    position: absolute;
+    top: 12px;
+    left: 0;
+    right: 0;
     font-style: italic;
 }
-.live-exp-chart-spectrum { height: 150px; }
-.live-exp-chart-top { height: 60px; }
-.live-exp-chart-map { width: 100%; aspect-ratio: 1; max-height: 360px; }
-.live-exp-chart-sim { width: 100%; height: 200px; }
-.live-exp-chart-emb { height: 200px; }
+.live-exp-box-spectrum { height: 150px; }
+/* 10 rows of 17px and the axis: TOP_ROWS in live-explorer.js. */
+.live-exp-box-top { height: 196px; }
+.live-exp-box-map { aspect-ratio: 1; max-height: 360px; }
+.live-exp-box-sim { aspect-ratio: 1; min-height: 120px; max-height: 220px; }
+.live-exp-box-emb { height: 200px; }
+/* On its own line under the buttons, which has its height without a text. */
+.live-exp-mapinfo {
+    flex: 0 0 100%;
+    height: 15px;
+    line-height: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .live-exp-mapbar {
     display: flex;
     align-items: center;
@@ -14078,17 +14172,23 @@ body.hfr-nudge-on .hfr-switch {
     margin: 0 0 2px;
     min-height: 28px;
 }
+/* "Analyse whole file" and "Analyse this part" side by side. */
+.cd-analyse {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+/* One under the other where the sidebar is too narrow for both labels. */
+.cd-analyse > * {
+    flex: 1 1 max-content;
+    white-space: nowrap;
+}
 /* After a run, Analyse is no longer the main action: the outlined style. */
 .psd-btn.cd-again-btn {
     width: 100%;
     min-height: 28px;
     padding: 4px 10px;
     font-size: 12px;
-}
-.cd-no-file {
-    padding: 4px 0;
-    color: #888;
-    font-size: 13px;
 }
 .cd-progress-text {
     font-size: 12px;
@@ -14434,9 +14534,6 @@ body.hfr-nudge-on .hfr-switch {
 /* No fold applies yet (no results): no divider either. */
 .cd-folds:empty {
     display: none;
-}
-.cd-inbuilt > .cd-no-file {
-    padding: 8px 16px 4px;
 }
 /* The reading at the play position keeps one height: room for the note and
    three rows, the most it shows. Otherwise the map under it moves up and
@@ -15266,6 +15363,10 @@ body.hfr-nudge-on .hfr-switch {
 .pip-toggle:hover {
     background-color: #252525;
     color: #fff;
+}
+.pip-toggle.disabled {
+    opacity: 0.45;
+    cursor: default;
 }
 .pip-toggle.on {
     background: #3a8;

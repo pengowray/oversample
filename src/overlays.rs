@@ -126,7 +126,7 @@ impl Overlay {
             Overlay::CuePoints => cue_count(state) > 0,
             Overlay::Detections => detections_available(state),
             Overlay::LowGain => !crate::classifier::noise_scan::low_gain_boxes(state).is_empty(),
-            Overlay::Voice => voice_available(state),
+            Overlay::Voice => crate::voice::open_sound(state).is_some(),
             Overlay::NotchBands => state.notch.bands().with(|b| !b.is_empty()),
             Overlay::LoudestLine => {
                 state.current_file_id_tracked().is_some()
@@ -326,18 +326,6 @@ pub fn chapters(state: AppState) -> bool {
             .get(idx)
             .is_some_and(|f| f.audio.metadata.format == crate::types::AudioFormat::M4a)
     })
-}
-
-/// True when the Voice tab has a measurement of the current file.
-fn voice_available(state: AppState) -> bool {
-    let Some(file) = state.current_file_id_tracked() else {
-        return false;
-    };
-    state.voice.used().get()
-        && state
-            .voice
-            .result()
-            .with(|r| r.as_ref().is_some_and(|r| r.request.file_id == file))
 }
 
 /// True when the method picked in the Call detection tab has results for the

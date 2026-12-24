@@ -351,21 +351,21 @@
 
   // Stood up with its display to the viewer, sockets on the top end.
   D["zoom-f3"] = { size: [75, 77.3, 47.8], view: { yaw: 28, pitch: 26 }, build(d) {
-    const CASE = "#4b4f55", half = [[14, 32, 5], [22, 38.6, 2], [32, 38.6, 2.5], [37.5, 33, 2.5], [37.5, 23, 2], [31.5, 14, 5], [31.5, -14, 5], [37.5, -23, 2], [37.5, -33, 2.5], [32, -38.6, 2.5], [22, -38.6, 2], [14, -32, 5]];
+    const CASE = "#4b4f55", half = [[17, 26, 3], [27, 37, 1.5], [31.3, 38.6, 1.5], [37.5, 33, 1.5], [37.5, 28.6, 1.5], [25.8, 17, 4], [25.8, -17, 4], [37.5, -28.6, 1.5], [37.5, -33, 1.5], [31.3, -38.6, 1.5], [27, -37, 1.5], [17, -26, 3]];
     // The dark core, then the frame: four corner legs that run front to back.
-    d.add(slab(rect(63, 64, 2), 42, 1).at(0, 0, -1), "#2a2c31");
+    d.add(slab(rect(63, 64, 2), 42, { f: 5, b: 1 }).at(0, 0, -1), "#2a2c31");
     const plate = mirrored(half);
     d.add(slab(plate, 13, { f: [3.4, 3], b: 0.6 }).at(0, 0, 17.4), CASE);
-    for (const x of [-1, 1]) for (const y of [-1, 1]) d.add(slab(poly([[20, 32], [22, 38.4, 2], [32, 38.4, 2.5], [37.3, 33, 2.5], [37.3, 23, 2], [30, 20]].map(([a, b, r]) => [a * x, b * y, r])), 40, { f: 0, b: 3 }).at(0, 0, -3.9), CASE);
+    for (const x of [-1, 1]) for (const y of [-1, 1]) d.add(slab(poly([[20, 29], [27, 36.8, 1.5], [31.3, 38.4, 1.5], [37.3, 33, 1.5], [37.3, 28.6, 1.5], [28, 19]].map(([a, b, r]) => [a * x, b * y, r])), 40, { f: 0, b: 3 }).at(0, 0, -3.9), CASE);
     const z = 23.96;
-    d.label("ZOOM", 4.8, 0, 22.4, z, PRINT, { wide: 1.7 }); d.label("F3", 3.4, -8, 16, z, PRINT); d.label("Field Recorder", 1.7, 6, 15.7, z, PRINT);
-    d.add(slab(rect(39, 28, 2, 0, -1), 1.2, 0.4).at(0, 0, z), "#17181c");
-    display(d, 32, 21, 0, -1, z + 0.66, "wave", { back: "#cfd6e6", ink: "#36418c" });
-    for (const x of [-13.2, -4.4, 4.4, 13.2]) d.add(box(8, 3.4, 2, 0.8, 0.5).at(x, -21, z), DEEP);
-    d.add(box(3, 5, 3, 0.8, 0.5).at(31.4, 5.5, 20), "#e2683a");
+    d.label("ZOOM", 4.4, 0, 18.6, z, PRINT, { wide: 1.7 }); d.label("F3", 3, -8, 13.6, z, PRINT); d.label("Field Recorder", 1.7, 6, 13.6, z, PRINT);
+    d.add(slab(rect(37.4, 25.2, 2, 0, -1.8), 1.2, 0.4).at(0, 0, z), "#17181c");
+    display(d, 31, 19.6, 0, -1.6, z + 0.66, "wave", { back: "#cfd6e6", ink: "#36418c" });
+    for (const x of [-13.2, -4.4, 4.4, 13.2]) d.add(box(8, 3.2, 2, 0.8, 0.5).at(x, -19.4, z), DEEP);
+    d.add(box(4, 2.4, 2, 0.6, 0.4).at(23.6, 8.6, 22.6), "#e2683a");
     // Bars at the back between the legs, sockets, side keys.
-    for (const s of [-1, 1]) d.add(cyl(2, 50, 0).at(s * 35, 0, -19), STEEL, { mat: "metal" });
-    onTop(d, 32.05, () => { for (const x of [-13.6, 13.6]) xlr(d, 11.6, x, 2, 0); });
+    for (const s of [-1, 1]) d.add(cyl(2, 58, 0).at(s * 35, 0, -19), STEEL, { mat: "metal" });
+    onTop(d, 32.05, () => { for (const x of [-12.2, 12.2]) xlr(d, 10.4, x, 2, 0); });
     onLeft(d, -31.56, () => { for (const y of [10, 0, -10]) d.add(box(7, 7, 1.6, 1, 0.5).at(-4, y, 0.4), GREY); });
     onBottom(d, -32.05, () => { for (const x of [-16, -3]) { d.add(knob(4.4, 1, 0.3).at(x, 0, 0), GREY); hole(d, 2.2, x, 0, 1.06); } d.add(box(16, 6, 1.4, 1, 0.4).at(15, 0, 0.4), GREY); });
   } };

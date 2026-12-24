@@ -122,6 +122,8 @@ thread_local! {
     static LAST_PAN_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static PAN_DIR: Cell<i8> = const { Cell::new(0) };
     static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// When the last slice of [`next_other_slice`] began.
+    static LAST_OTHER_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     /// Read only while the view scrolls. [`note_view`] clears it when a new
     /// scroll begins.
     static LACKING: Cell<Lacking> = const { Cell::new(Lacking { own: None, picture: None }) };
@@ -146,6 +148,17 @@ pub(crate) fn now_ms() -> f64 {
         .unwrap_or_else(js_sys::Date::now)
 }
 
+/// Records whether audio plays. The view moves then, whichever view it is.
+pub(crate) fn set_playing(playing: bool) {
+    PLAYING.with(|p| p.set(playing));
+}
+
+/// Records that a view without spectrogram tiles, such as the Wave view, has
+/// scrolled or zoomed. The others are recorded by [`note_view`].
+pub(crate) fn note_other_view_moved() {
+    LAST_MOVE_MS.with(|t| t.set(now_ms()));
+}
+
 /// Records the view the spectrogram has just drawn: file, ideal level, and
 /// the visible range in baseline columns. Called on every draw. A scroll or
 /// zoom that keeps part of the previous range on screen marks the view as
@@ -153,8 +166,7 @@ pub(crate) fn now_ms() -> f64 {
 /// or a change of file, does not: nothing on screen moves smoothly then, so
 /// the tiles for the new range get the larger idle slices. A scroll at the
 /// same zoom also sets the direction that [`scroll_direction`] returns.
-pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64, playing: bool) {
-    PLAYING.with(|p| p.set(playing));
+pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64) {
     let prev = FOCUS.with(|f| f.get());
     let mut dir = prev.map(|p| p.dir).unwrap_or(0.0);
     let moved = match prev {
@@ -427,6 +439,70 @@ fn moving_slice_end(now: f64, frame_start: f64, picture_behind: bool) -> f64 {
     }
 }
 
+/// Milliseconds of work that is not for tiles, such as a measurement for the
+/// sidebar, between two yields while the view is still.
+const OTHER_IDLE_MS: f64 = 8.0;
+/// The most after each drawn frame while the view moves or audio plays. The
+/// pitch of a second of voiced sound takes about 100 ms, so this keeps the
+/// pitch strip ahead of playback.
+const OTHER_MOVING_MS: f64 = 5.0;
+/// The same while tiles are being computed too, or when drawing the frame
+/// has taken most of its time.
+const OTHER_LEAST_MS: f64 = 1.5;
+/// While the page is hidden. A slice then begins only every
+/// [`FRAME_WAIT_MAX_MS`].
+const OTHER_HIDDEN_MS: f64 = 30.0;
+/// The least share of a frame's time on a device that draws few a second.
+/// A few ms after each frame would be next to nothing there, and the pitch
+/// strip would fall behind the play position.
+const OTHER_SHARE: f64 = 0.15;
+/// Frames further apart than this are of a device that draws few.
+const SLOW_FRAME_MS: f64 = 25.0;
+/// Slices further apart than this are of different work.
+const OTHER_WORK_MS: f64 = 300.0;
+/// While the view lacks even baseline tiles, other work gets one slice in
+/// this many frames.
+const OTHER_BEHIND_FRAMES: u32 = 10;
+
+/// Waits until work that is not for tiles can go on, and returns how long its
+/// next slice may last (ms).
+pub(crate) async fn next_other_slice() -> f64 {
+    if !moving() {
+        yield_task().await;
+        return OTHER_IDLE_MS;
+    }
+    let mut frames = 0;
+    while frames < OTHER_BEHIND_FRAMES && (frames == 0 || picture_behind()) {
+        after_frame().await;
+        frames += 1;
+    }
+    if web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.hidden())
+    {
+        return OTHER_HIDDEN_MS;
+    }
+    let now = now_ms();
+    let since_last = now - LAST_OTHER_MS.with(|t| t.replace(now));
+    let since_frame = now - FRAME_START_MS.with(|f| f.get());
+    let frame = since_last / f64::from(frames);
+    other_slice_ms(since_frame, frame, BUSY.with(|b| b.get()))
+}
+
+/// How long a slice of other work may last that begins `since_frame` ms after
+/// the frame began, while the view moves. `frame` is the time from one frame
+/// to the next, since the slice before.
+fn other_slice_ms(since_frame: f64, frame: f64, beside_tiles: bool) -> f64 {
+    let slow = (SLOW_FRAME_MS..OTHER_WORK_MS).contains(&frame);
+    let share = if slow { OTHER_SHARE * frame } else { 0.0 };
+    let after_frame = if beside_tiles {
+        OTHER_LEAST_MS
+    } else {
+        (FRAME_WORK_END_MS - since_frame).clamp(OTHER_LEAST_MS, OTHER_MOVING_MS)
+    };
+    after_frame.max(share)
+}
+
 /// Resolves after the browser has drawn its next frame, or after
 /// [`FRAME_WAIT_MAX_MS`] when it draws none (a hidden page).
 async fn after_frame() {
@@ -598,6 +674,24 @@ mod tests {
         assert!(late(next_baseline_tile.own, 5100.0));
         assert!(!late(next_baseline_tile.picture, 5100.0));
         assert!(late(next_baseline_tile.picture, 5500.0));
+    }
+
+    #[test]
+    fn other_work_leaves_time_for_the_frame() {
+        assert_eq!(other_slice_ms(3.0, 16.7, false), OTHER_MOVING_MS);
+        assert_eq!(other_slice_ms(10.0, 16.7, false), FRAME_WORK_END_MS - 10.0);
+        assert_eq!(other_slice_ms(20.0, 16.7, false), OTHER_LEAST_MS);
+        assert_eq!(other_slice_ms(3.0, 16.7, true), OTHER_LEAST_MS);
+        // Work that has just begun.
+        assert_eq!(other_slice_ms(3.0, 5000.0, true), OTHER_LEAST_MS);
+    }
+
+    #[test]
+    fn a_slow_device_gives_other_work_a_share() {
+        for beside_tiles in [false, true] {
+            let slice = other_slice_ms(60.0, 140.0, beside_tiles);
+            assert!((slice - 21.0).abs() < 1e-9, "{slice}");
+        }
     }
 
     #[test]

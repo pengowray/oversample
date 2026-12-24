@@ -51,9 +51,22 @@ pub(super) fn secs_text(secs: f32) -> String {
 }
 
 /// "500 to 10,000 Hz"
-pub(super) fn pitch_text(s: VoiceSettings) -> String {
+pub(crate) fn pitch_text(s: VoiceSettings) -> String {
     let (lo, hi) = s.pitch_hz;
     format!("{} to {}\u{a0}Hz", hz_value(lo), hz_value(hi))
+}
+
+/// The tooltip of the suggested preset's button.
+fn suggestion_title(preset: VoicePreset) -> String {
+    let s = preset.settings();
+    let formants = s
+        .formants_up_to_hz
+        .map(|f| format!(", formants up to {}\u{a0}kHz", khz_text(f)))
+        .unwrap_or_default();
+    format!(
+        "Suits this part's pitch and formants better. Pitch {}{formants}.",
+        pitch_text(s)
+    )
 }
 
 /// Moves the focus to the option before or after the one that has it.
@@ -79,9 +92,10 @@ fn step_focus(menu: &Element, by: i32) {
 
 /// "Voice of": a button with the preset's name, and the list of presets with
 /// their pitch ranges. The list is wider than the sidebar, so it is a popup
-/// over the page.
+/// over the page. Beside the label, the preset that suits the part better
+/// (`crate::voice::fit`): there, nothing moves when it comes or goes.
 #[component]
-fn PresetMenu() -> impl IntoView {
+fn PresetMenu(suggested: Memo<Option<VoicePreset>>) -> impl IntoView {
     let state = expect_context::<AppState>();
     let settings = move || state.voice.settings().get();
     let open = RwSignal::new(false);
@@ -180,6 +194,9 @@ fn PresetMenu() -> impl IntoView {
                 }
             >
                 <span>{name}</span>
+                {move || (suggested.get() == Some(preset)).then(|| view! {
+                    <span class="voice-of-tag">"suggested"</span>
+                })}
                 <span class="voice-of-range">{pitch_text(preset.settings())}</span>
             </button>
         }
@@ -193,7 +210,21 @@ fn PresetMenu() -> impl IntoView {
         }
     };
     view! {
-        <span id="voice-of-label" class="setting-label">"Voice of"</span>
+        <div class="voice-of-label-row">
+            <span id="voice-of-label" class="setting-label">"Voice of"</span>
+            {move || suggested.get().map(|preset| view! {
+                <button
+                    class="voice-suggested"
+                    title=suggestion_title(preset)
+                    on:click=move |_| {
+                        choose_settings(state, preset.settings());
+                        focus_button();
+                    }
+                >
+                    {format!("Try {}", preset.name())}
+                </button>
+            })}
+        </div>
         <div node_ref=anchor>
             <button
                 id="voice-of"
@@ -225,7 +256,7 @@ fn PresetMenu() -> impl IntoView {
 
 /// The menu and the fields under it.
 #[component]
-pub(super) fn VoiceSettingRows() -> impl IntoView {
+pub(super) fn VoiceSettingRows(suggested: Memo<Option<VoicePreset>>) -> impl IntoView {
     let state = expect_context::<AppState>();
     let settings = move || state.voice.settings().get();
     let change = move |new: Option<VoiceSettings>| {
@@ -236,7 +267,7 @@ pub(super) fn VoiceSettingRows() -> impl IntoView {
     let now = move || state.voice.settings().get_untracked();
     let formants_on = Memo::new(move |_| settings().formants_up_to_hz.is_some());
     view! {
-        <PresetMenu />
+        <PresetMenu suggested=suggested />
         <div class="voice-setting-row voice-pitch-row">
             <span>"Look for pitch"</span>
             <span class="voice-pitch-fields">

@@ -47,6 +47,9 @@ shape. It is in `../batchi-extras/device-drawings`.
    "M500". If the device has a microphone of its own that can be seen from the
    front, add where it is: `mic: [x, y, z, radius]`, or `mics: [[...], ...]` for
    more than one. A pair that crosses gets one ring in `mics`.
+
+   Flat prints (`d.ink`) may lie in the same plane. `js/device-kit.js` lifts each
+   one slightly above those it overlaps, so the later one is on top.
 4. Look at it from several sides, beside a photo:
 
    ```sh

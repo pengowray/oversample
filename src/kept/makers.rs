@@ -7,7 +7,9 @@
 //! | BirdNET V2.4, BattyBirdNET, Perch 2.0, BirdNET+ V3.0 | `birdnet`, `battybirdnet-<region>`, `perch2`, `birdnet-v3` | [`ClassifierSettings`] | [`ClassifierKeep`] |
 //! | Birds and bats | `birds-and-bats` | [`CombinedSettings`] | [`CombinedKeep`] |
 //! | Low-gain ADC | `low-gain-1` | none | none |
+//! | Each of [`PROGRAMS`](super::measured::PROGRAMS) | its id and part | its `Saved` | none |
 
+use super::measured::Program;
 use super::record::{ChannelMix, ChannelsRead, KeptRecord};
 use crate::call_annotations::AnnotateWhat;
 use crate::classifier::{BatRegion, BatScope, Method};
@@ -28,6 +30,8 @@ pub enum Maker {
     Classifier(Method),
     BirdsAndBats,
     LowGain,
+    /// A measure of a part of the recording.
+    Measured(&'static Program),
     /// A program this version does not know.
     Other,
 }
@@ -46,7 +50,7 @@ pub fn maker_of(id: &str) -> Maker {
         _ if id == "battybirdnet" || id.starts_with("battybirdnet-") => {
             Maker::Classifier(Method::Bats)
         }
-        _ => Maker::Other,
+        _ => Program::of_set(id).map_or(Maker::Other, Maker::Measured),
     }
 }
 
@@ -619,6 +623,7 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
             groups.push((None, rows));
         }
         Maker::LowGain => groups.push((None, Vec::new())),
+        Maker::Measured(p) => groups.push((None, (p.rows)(record)?)),
         Maker::Other => return None,
     }
     let mut last = Vec::new();
@@ -670,6 +675,7 @@ pub fn summary(record: &KeptRecord) -> Option<String> {
             ));
             v
         }
+        Maker::Measured(p) => return p.summary(record),
         Maker::LowGain | Maker::Other => return None,
     };
     Some(parts.join(" \u{00B7} "))
@@ -691,6 +697,7 @@ pub fn channels_text(c: &ChannelsRead) -> Option<String> {
         (1, None) if c.channels == [1] => return None,
         (1, _) => format!("Channel {}", c.channels[0]),
         (n, Some(ChannelMix::StereoMix)) => format!("Stereo mix of {n} channels"),
+        (_, Some(ChannelMix::Difference)) => "Left minus right".to_string(),
         (_, Some(ChannelMix::Separate)) => format!("Channels {} separately", list(" and ")),
         _ => format!("Channels {} mixed", list(" + ")),
     })

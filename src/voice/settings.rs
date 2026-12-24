@@ -2,7 +2,7 @@
 //! to look for formants, and how long a gap is a pause. "Voice of" sets all of
 //! them at once ([`VoicePreset`]); the fields under it change one.
 
-use crate::dsp::voice::VoiceParams;
+use crate::dsp::voice::{VoiceParams, VoicePieceSettings};
 
 /// Limits of the typed fields, and of a scene's values.
 pub const PITCH_HZ: (f32, f32) = (10.0, 20_000.0);
@@ -44,6 +44,22 @@ pub enum VoicePreset {
     Bird,
 }
 
+/// People and animals: no preset is compared with one of the other group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceGroup {
+    People,
+    Animals,
+}
+
+impl VoiceGroup {
+    pub fn presets(self) -> &'static [VoicePreset] {
+        match self {
+            Self::People => &VoicePreset::PEOPLE,
+            Self::Animals => &VoicePreset::ANIMALS,
+        }
+    }
+}
+
 impl VoicePreset {
     pub const PEOPLE: [Self; 3] = [Self::DeepAdult, Self::AdultSpeech, Self::Child];
     pub const ANIMALS: [Self; 4] = [
@@ -52,6 +68,15 @@ impl VoicePreset {
         Self::SmallMammal,
         Self::Bird,
     ];
+
+    pub fn group(self) -> VoiceGroup {
+        match self {
+            Self::DeepAdult | Self::AdultSpeech | Self::Child => VoiceGroup::People,
+            Self::LargeMammal | Self::MediumMammal | Self::SmallMammal | Self::Bird => {
+                VoiceGroup::Animals
+            }
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -119,6 +144,17 @@ fn within(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 impl VoiceSettings {
+    /// What the kept pieces depend on: all but the shortest pause.
+    pub fn of_pieces(self) -> VoicePieceSettings {
+        VoicePieceSettings {
+            params: VoiceParams {
+                min_pause_s: VoiceParams::default().min_pause_s,
+                ..self.params()
+            },
+            cycles: self.formants_up_to_hz.is_some(),
+        }
+    }
+
     /// The preset with these values, or `None` for "Custom".
     pub fn preset(self) -> Option<VoicePreset> {
         VoicePreset::PEOPLE

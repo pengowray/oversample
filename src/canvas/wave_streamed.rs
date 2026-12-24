@@ -14,7 +14,10 @@
 //!   kept as min/max cells (`crate::canvas::wave_cells`), as are the band
 //!   split (Band wave with HFR, Triple) and the zero-crossing rate.
 //!
-//! Files held in memory never come here: they draw as before.
+//! Files held in memory come here while XForm changes their samples
+//! (`crate::canvas::wave_xform`): the wave is then worked out in slices too,
+//! and the parts still to do are drawn as not read. The level pass's envelope
+//! is of the recording itself, so it is not used then.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -24,12 +27,25 @@ use web_sys::CanvasRenderingContext2d;
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
+use crate::canvas::wave_xform::WaveXform;
 use crate::canvas::waveform_renderer::{
     band_label, compute_viewport, draw_center_line, draw_not_read, draw_selection,
     draw_triple_dividers, draw_triple_labels, TripleLane, TRIPLE_COLORS,
 };
 use crate::state::AppState;
 use oversample_core::dsp::wave_envelope::OVERVIEW_BUCKETS;
+
+/// What the canvas has when the wave is drawn again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnCanvas {
+    /// Nothing, or a picture of another file or size.
+    #[default]
+    Nothing,
+    /// This file with the view elsewhere or at another zoom.
+    OtherView,
+    /// This file, at the same place and zoom.
+    SameView,
+}
 
 /// The streamed file being drawn and the part of it in view.
 pub struct Streamed<'a> {
@@ -41,15 +57,36 @@ pub struct Streamed<'a> {
     pub vis: (u64, u64),
     /// Samples per pixel.
     pub spp: f64,
+    /// The wave beside the view is worked out too, for a view that can move.
+    pub beside: bool,
     /// Bumped as slices of cells are filled, to redraw.
     pub tick: RwSignal<u32>,
+    /// What XForm does to the samples.
+    pub xform: Option<Arc<WaveXform>>,
+    pub on_canvas: OnCanvas,
 }
 
-/// Ask for the cells of `kind` for the view and return them per pixel.
-fn cells(s: &Streamed, v: &WaveView, kind: CellKind, bands: usize) -> wave_cells::Columns {
-    let key = CellKey::new(s.source, s.sample_rate, kind);
-    wave_cells::request(s.source, &key, s.vis.0, s.vis.1, s.spp, s.tick);
-    wave_cells::columns(&key, v, bands)
+impl Streamed<'_> {
+    /// Asks for the cells of `kind` for the view. `None` when none are ready
+    /// and the picture on the canvas is to stay until they are.
+    pub fn cells(&self, kind: CellKind) -> Option<CellKey> {
+        let key = CellKey::new(self.source, self.sample_rate, kind).with_xform(self.xform.clone());
+        let (a0, a1) = self.vis;
+        wave_cells::request(
+            self.source,
+            &key,
+            self.vis,
+            self.spp,
+            self.beside,
+            self.tick,
+        );
+        let stays = match (self.on_canvas, wave_cells::waiting(&key, a0, a1)) {
+            (_, None) | (OnCanvas::Nothing, _) => false,
+            (OnCanvas::SameView, Some(_)) => true,
+            (OnCanvas::OtherView, Some(ms)) => !wave_cells::long_wait(ms),
+        };
+        (!stays).then_some(key)
+    }
 }
 
 /// The plain wave per pixel from the level pass's envelope, when the view is
@@ -77,6 +114,7 @@ fn envelope_columns(s: &Streamed, v: &WaveView, cv: ChannelView) -> Option<wave_
         spans,
         line_mode: false,
         values: vec![values],
+        stand_in: false,
     })
 }
 
@@ -195,21 +233,37 @@ pub fn draw_nothing_read(
         values: vec![vec![None; spans.len()]],
         spans,
         line_mode: false,
+        stand_in: false,
     };
     hatch_columns(ctx, &cols, &[0], v);
     record(s.file_id, mode, v, &cols);
 }
 
-/// The plain wave: Simple, and Band wave without HFR.
+/// The plain wave: Simple, and Band wave without HFR. False when the picture
+/// on the canvas stays (see [`Streamed::cells`]).
 pub fn draw_wave(
     ctx: &CanvasRenderingContext2d,
     s: &Streamed,
     v: &WaveView,
     cv: ChannelView,
     color: &str,
-) {
-    let cols =
-        envelope_columns(s, v, cv).unwrap_or_else(|| cells(s, v, CellKind::Wave { view: cv }, 1));
+) -> bool {
+    let envelope = match s.xform {
+        None => envelope_columns(s, v, cv),
+        Some(_) => None,
+    };
+    let cols = match envelope {
+        Some(cols) => {
+            wave_cells::stop();
+            cols
+        }
+        None => {
+            let Some(key) = s.cells(CellKind::Wave { view: cv }) else {
+                return false;
+            };
+            wave_cells::columns(&key, v, 1)
+        }
+    };
     background(ctx, v);
     let mid = v.height / 2.0;
     draw_center_line(ctx, mid, v.width);
@@ -226,11 +280,13 @@ pub fn draw_wave(
     );
     hatch_columns(ctx, &cols, &[0], v);
     record(s.file_id, "wave", v, &cols);
+    true
 }
 
 /// Band wave with HFR (`lanes` `None`): the whole wave dimmed with the band
 /// `lo..hi` Hz over it. Triple: the `lanes` from
-/// `waveform_renderer::triple_lanes` for that band, top first.
+/// `waveform_renderer::triple_lanes` for that band, top first. False when the
+/// picture on the canvas stays.
 pub fn draw_split(
     ctx: &CanvasRenderingContext2d,
     s: &Streamed,
@@ -238,8 +294,11 @@ pub fn draw_split(
     cv: ChannelView,
     (lo, hi): (f64, f64),
     lanes: Option<&[TripleLane]>,
-) {
-    let cols = cells(s, v, CellKind::Split { lo, hi, view: cv }, 4);
+) -> bool {
+    let Some(key) = s.cells(CellKind::Split { lo, hi, view: cv }) else {
+        return false;
+    };
+    let cols = wave_cells::columns(&key, v, 4);
     background(ctx, v);
     let gain = 10f64.powf(v.gain_db / 20.0);
     let (spans, line) = (&cols.spans, cols.line_mode);
@@ -293,10 +352,12 @@ pub fn draw_split(
         let _ = ctx.fill_text(&band_label(lo, hi, v.sample_rate), 4.0, 12.0);
     }
     record(s.file_id, "split", v, &cols);
+    true
 }
 
 /// The zero-crossing rate chart (ZC playback): bins in and around the view,
-/// computed from the samples read there.
+/// computed from the samples read there. False when the picture on the canvas
+/// stays.
 pub fn draw_zc(
     ctx: &CanvasRenderingContext2d,
     s: &Streamed,
@@ -305,19 +366,16 @@ pub fn draw_zc(
     filter: crate::components::zc_chart::ZcFilter,
     lowest_bat_hz: f32,
     max_freq_khz: f64,
-) {
+) -> bool {
     let bin = wave_cells::zc_bin_samples(s.sample_rate);
-    let key = CellKey::new(
-        s.source,
-        s.sample_rate,
-        CellKind::Zc {
-            view: cv,
-            filter,
-            lowest_bat_hz,
-            bin,
-        },
-    );
-    wave_cells::request(s.source, &key, s.vis.0, s.vis.1, s.spp, s.tick);
+    let Some(key) = s.cells(CellKind::Zc {
+        view: cv,
+        filter,
+        lowest_bat_hz,
+        bin,
+    }) else {
+        return false;
+    };
     let bin_secs = bin as f64 / s.sample_rate as f64;
     let total_bins = s.source.total_samples().div_ceil(bin) as usize;
     let first = (s.vis.0 / bin) as usize;
@@ -362,12 +420,15 @@ pub fn draw_zc(
         spans,
         line_mode: false,
         values: vec![rates],
+        stand_in: false,
     };
     hatch_columns(ctx, &cols, &[0], v);
     record(s.file_id, "zc", v, &cols);
+    true
 }
 
-/// What the Wave view last drew for a streamed file, for the test hook.
+/// What the Wave view last drew for a streamed file or after XForm, for the
+/// test hook.
 pub struct Drawn {
     pub file_id: u64,
     pub mode: &'static str,
@@ -377,6 +438,8 @@ pub struct Drawn {
     /// Per band or channel, per pixel column: `(min, max)` without gain, or
     /// for the zero-crossing chart `(Hz, Hz)`; `None` where not read.
     pub bands: Vec<Vec<Option<(f32, f32)>>>,
+    /// See [`wave_cells::Columns::stand_in`].
+    pub stand_in: bool,
 }
 
 thread_local! {
@@ -406,6 +469,7 @@ pub fn record(file_id: u64, mode: &'static str, v: &WaveView, cols: &wave_cells:
             first_time,
             secs_per_px,
             bands: cols.values.clone(),
+            stand_in: cols.stand_in,
         })
     });
     DRAWS.with(|n| n.set(n.get().wrapping_add(1)));
@@ -416,4 +480,11 @@ pub fn record(file_id: u64, mode: &'static str, v: &WaveView, cols: &wave_cells:
 pub fn with_drawn<R>(f: impl FnOnce(Option<&Drawn>, u32) -> R) -> R {
     let draws = DRAWS.with(|n| n.get());
     DRAWN.with(|d| f(d.borrow().as_ref(), draws))
+}
+
+/// Whether the last drawing has any of the wave in it.
+pub fn drew_some() -> bool {
+    with_drawn(|drawn, _| {
+        drawn.is_some_and(|d| d.bands.iter().any(|band| band.iter().any(Option::is_some)))
+    })
 }

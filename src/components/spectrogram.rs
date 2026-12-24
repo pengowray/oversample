@@ -2,6 +2,7 @@ use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{
     self, Colormap, ColormapMode, FreqMarkerState, FreqShiftMode, PreRendered, SpectDisplaySettings,
 };
+use crate::canvas::xform_picture;
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
 use crate::components::spectrogram_events::{self, SpectInteraction, LABEL_AREA_WIDTH};
@@ -263,6 +264,7 @@ fn debug_tile_kind(
 #[component]
 pub fn Spectrogram() -> impl IntoView {
     let state = expect_context::<AppState>();
+    let voice_strip = expect_context::<crate::voice::VoiceStrip>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
 
     // Bumped by a ResizeObserver whenever the canvas' CSS box changes size.
@@ -508,6 +510,7 @@ pub fn Spectrogram() -> impl IntoView {
             let pointer_down = state.interaction.pointer_is_down().get();
             let band_ff_lo = state.filter.band_ff_freq_lo().get();
             let band_ff_hi = state.filter.band_ff_freq_hi().get();
+            let band_ff_mark = state.filter.band_ff_mark().get();
             let het_freq_auto = state.transform.het_freq_auto().get();
             let het_cutoff_auto = state.transform.het_cutoff_auto().get();
             let hfr_enabled = state.viewmode.hfr_enabled().get();
@@ -550,13 +553,10 @@ pub fn Spectrogram() -> impl IntoView {
             calls_as_noise.track();
             let detection_file = state.detected_on();
             let annotate_preview = state.call_detection.preview().get();
-            // The Voice tab's marks: changes only when a measurement finishes.
-            let voice_marks = state
-                .voice
-                .show_on_spectrogram()
-                .get()
-                .then(|| state.voice.result().get())
-                .flatten();
+            // The formant dots, and the Voice tab's result for their labels.
+            let voice_marks = (voice_strip.shows.get() == crate::voice::StripShows::Pitch)
+                .then(|| (voice_strip.measured.pieces.get(), state.voice.result().get()));
+            let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
             // the XForm toggle reuses the Spectrogram menu's intensity sliders.
@@ -741,12 +741,8 @@ pub fn Spectrogram() -> impl IntoView {
                 .unwrap_or(192_000);
             let file_max_freq = if waterfall_active {
                 original_max_freq
-            } else if decim_effective > 0 && decim_effective < original_sample_rate {
-                let effective_rate =
-                    crate::dsp::filters::decimated_rate(original_sample_rate, decim_effective);
-                effective_rate as f64 / 2.0
             } else {
-                original_max_freq
+                xform_picture::tiles_top(original_max_freq, original_sample_rate, decim_effective)
             };
             let max_freq = max_display_freq.unwrap_or(file_max_freq).min(file_max_freq);
             let min_freq = min_display_freq.unwrap_or(0.0);
@@ -775,21 +771,15 @@ pub fn Spectrogram() -> impl IntoView {
             // --- Normal spectrogram mode ---
 
             // Build colormap
-            let xform_or_decim = state.display.transform().get_untracked()
-                || state.display.xform_enabled().get_untracked()
-                || decim_effective > 0;
             let colormap = if flow_on {
                 ColormapMode::Uniform(Colormap::Greyscale)
-            } else if hfr_enabled && band_ff_hi > band_ff_lo && !xform_or_decim {
-                ColormapMode::HfrFocus {
-                    colormap: hfr_colormap_pref,
-                    band_ff_lo_frac: band_ff_lo / file_max_freq,
-                    band_ff_hi_frac: band_ff_hi / file_max_freq,
-                }
-            } else if hfr_enabled {
-                ColormapMode::Uniform(hfr_colormap_pref)
             } else {
-                ColormapMode::Uniform(colormap_pref)
+                xform_picture::colours(
+                    colormap_pref,
+                    hfr_enabled.then_some((hfr_colormap_pref, (band_ff_lo, band_ff_hi))),
+                    file_max_freq,
+                    xform_picture::changed(state),
+                )
             };
             let colormap_3d = colormap;
             let colormap = if in_3d {
@@ -1138,7 +1128,6 @@ pub fn Spectrogram() -> impl IntoView {
                             crate::canvas::tile_cache::select_lod(zoom),
                             scroll_col,
                             scroll_col + display_w as f64 / zoom.max(1e-9),
-                            is_playing,
                         );
                         crate::canvas::tile_scheduler::schedule_normal_tiles(
                             state,
@@ -1543,21 +1532,16 @@ pub fn Spectrogram() -> impl IntoView {
                     });
                 }
 
-                // Voice tab: pitch line and formant dots. Measured on the
-                // original audio, so left off when XForm or decimation
-                // changes the picture, as the Reassignment line is.
-                if let Some(result) = voice_marks.as_ref().filter(|r| {
-                    timeline.is_none()
-                        && !waterfall_active
-                        && !xform_on
-                        && decim_effective == 0
-                        && Some(r.request.file_id) == state.current_file_id()
-                        && idx.and_then(|i| files.get(i)).map(|f| f.audio.sample_rate)
-                            == Some(r.request.rate)
-                }) {
+                // The formant dots. They are off for XForm and decimated
+                // sound (`voice::StripShows`).
+                if let Some((pieces, counted)) =
+                    voice_marks.as_ref().filter(|_| !waterfall_active)
+                {
                     crate::canvas::voice_marks::draw_voice_marks(
                         &ctx,
-                        result,
+                        pieces,
+                        voice_hop_s,
+                        counted.as_deref(),
                         &crate::canvas::voice_marks::MarksView {
                             scroll_s: scroll,
                             px_per_sec: zoom / time_res,
@@ -1616,6 +1600,15 @@ pub fn Spectrogram() -> impl IntoView {
                         pointer_down,
                         mouse_freq,
                     );
+                    if let Some(mark) = band_ff_mark {
+                        spectrogram_renderer::draw_band_mark(
+                            &ctx,
+                            mark,
+                            (overlay_lo, overlay_hi),
+                            (min_freq, max_freq),
+                            (display_w as f64, display_h as f64),
+                        );
+                    }
                 }
 
                 // Output frequency highlight (from HFR panel hover)
@@ -2226,6 +2219,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::components::timeline_rows::TimelineRowLabels/>
             <crate::components::zoom_corner::FullRangeButton/>
             <crate::components::pip::PulseMark/>
+            <crate::components::part_bar::PartMark/>
             <Playhead/>
             </div>
             </div>

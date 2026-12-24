@@ -37,15 +37,15 @@
 //!    for changes between voiced and unvoiced. The path is solved in fixed
 //!    blocks of [`VITERBI_BLOCK`] frames, each with [`VITERBI_MARGIN`] frames
 //!    either side, so a long recording can be measured in pieces with the
-//!    same result.
+//!    same result. Block `b` has the frames centred from `b` to `b + 1`
+//!    times `VITERBI_BLOCK * hop_s` seconds.
 //! 6. HNR from the chosen candidate's correlation r: 10 log10(r / (1 - r)).
 //!    Then, in this order, a frame on the path becomes unvoiced when:
 //!    its pitch is a subharmonic of a pitch above `f0_max_hz`
 //!    (`above_range_margin`); its HNR is below `min_voiced_hnr_db`, unless
 //!    passing frames within `voiced_bridge_frames` on both sides agree with
-//!    its pitch; the sound is dying away (`pitch_tail_drop_db`). The
-//!    bridging looks at the path up to `voiced_bridge_frames` either side,
-//!    so each call solves the path that far beyond its range.
+//!    its pitch; the sound is dying away (`pitch_tail_drop_db`). At the
+//!    ends of a path block the bridging looks at the block's margins.
 //! 7. Formants (Praat's "To Formant (burg)"): pre-emphasis from
 //!    `pre_emphasis_hz`, a Gaussian window that spans 2 x `frame_s` (so
 //!    `frame_s` is its effective length), Burg LPC, roots of the predictor
@@ -97,24 +97,30 @@
 mod cycles;
 mod formants;
 mod gates;
+mod part;
 mod pitch;
 mod rhythm;
 mod signal;
 mod spectrum;
 mod speech;
 mod summary;
+mod trials;
 mod variation;
 
+use crate::measure::testing::finish;
+use crate::measure::{NoPause, Pace};
 use gates::{Levels, Picked, PickedFrames};
 use pitch::{viterbi, Candidates};
 use serde::{Deserialize, Serialize};
-use signal::{decimated_span, Ffts, Signal};
+use signal::{Ffts, Signal, Sound};
 use std::f64::consts::TAU;
 
-pub use cycles::{voice_cycles, CycleMeter, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MATCH};
+pub use cycles::{voice_cycles, Cycle, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MATCH};
+pub use part::{SpeechNet, SpeechOfPart, VoiceOfPart, VoicePart, VoicePiece, VoicePieceSettings};
 pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_SYLLABLES_FOR_RATE};
-pub use speech::{Speech, SpeechMeter, SpeechModel, SPEECH_MODEL_BYTES};
+pub use speech::{Speech, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
+pub use trials::{VoiceTrial, VoiceTrials};
 pub use variation::{voice_variation, VoiceVariation, MIN_PITCH_MOVE_ST};
 
 /// Settings for [`analyze_voice`]. Frequencies in Hz, times in seconds.
@@ -184,7 +190,7 @@ pub struct VoiceParams {
     /// 10% of its own. Without it the limit splits voiced stretches: on
     /// synthetic vowels 2.7 stretches per clip against 1.4 with no limit; at
     /// 16 frames 1.3, with bat recordings voiced 3.3% of the time against
-    /// 2.7%. 0 turns it off.
+    /// 2.7%. 0 turns it off, and [`VITERBI_MARGIN`] is the most.
     pub voiced_bridge_frames: usize,
     /// Echo tails: a frame is unvoiced when it is more than this many dB
     /// below the loudest frame of the previous [`TAIL_WINDOW_S`] and has risen
@@ -403,9 +409,9 @@ pub const MIN_H1_H2_S: f64 = 0.1;
 /// When no reference level is given to [`analyze_voice_range`], each frame's
 /// level is compared with the loudest frame within this many seconds either
 /// side. After a pause longer than this, a quiet sound becomes its own
-/// reference: a hum 40 dB below a vowel and more than 1 s after it got
-/// pitch and formants. [`analyze_voice`] does not use this.
-pub const REFERENCE_S: f64 = 1.0;
+/// reference: a hum 40 dB below a vowel gets pitch and formants when it is
+/// further than this from it. [`analyze_voice`] does not use this.
+pub const REFERENCE_S: f64 = 3.0;
 /// Formant roots wider than this fraction of the ceiling are not formants
 /// (825 Hz at the default 5500 Hz). Wide poles model the slope of the
 /// spectrum rather than a resonance, and counting them puts later formants
@@ -487,7 +493,9 @@ pub fn voice_reference_level_range(
     let first = first_frame.min(setup.n_frames);
     let last = first.saturating_add(frame_count).min(setup.n_frames);
     (first < last).then(|| {
-        let sig = setup.signal(samples, sample_rate, first, last, setup.level_len);
+        let sound = Sound::whole(samples, sample_rate);
+        let sig = finish(setup.signal(&sound, first, last, setup.level_len, &NoPause))
+            .expect("nothing stops it");
         (first..last)
             .map(|i| setup.level(&sig, i))
             .fold(LEVEL_FLOOR_DB, f32::max)
@@ -567,7 +575,11 @@ fn analyze(
             params: params.clone(),
         };
     };
-    let (frames, measured) = setup.run(samples, sample_rate, first_frame, frame_count, reference);
+    let sound = Sound::whole(samples, sample_rate);
+    let run = setup.run(&sound, first_frame, frame_count, reference, &NoPause);
+    let Run {
+        frames, measured, ..
+    } = finish(run).expect("nothing stops it");
     let mut params = params.clone();
     if matches!(reference, Reference::WholeInput) {
         params.reference_level_db = measured;
@@ -582,6 +594,52 @@ fn analyze(
     }
 }
 
+/// Largest whole factor that keeps the rate at or above 2 x `ceiling`.
+/// `decimate` rounds the rate over its target to find its factor, so step
+/// down until that rounding gives the factor back.
+fn decimation_factor(sample_rate: u32, ceiling: f64) -> usize {
+    let sr = f64::from(sample_rate);
+    let mut m = ((sr / (2.0 * ceiling)).floor() as usize).max(1);
+    while m > 1 && (sr / (sample_rate / m as u32) as f64).round() as usize != m {
+        m -= 1;
+    }
+    m
+}
+
+/// Lengths of the analysis windows, in samples at the analysis rate.
+struct Windows {
+    gauss_len: usize,
+    level_len: usize,
+    pitch_len: usize,
+    /// Half the longest one, in seconds, and one sample more.
+    half_s: f64,
+}
+
+impl Windows {
+    fn new(p: &VoiceParams, fs: f64) -> Self {
+        let gauss_len = (2.0 * p.frame_s as f64 * fs).round() as usize;
+        let level_len = ((p.frame_s as f64 * fs).round() as usize).max(1);
+        let pitch_len = (PITCH_PERIODS / p.f0_min_hz as f64 * fs).round() as usize;
+        let longest = gauss_len.max(pitch_len).max(level_len);
+        Self {
+            gauss_len,
+            level_len,
+            pitch_len,
+            half_s: (longest as f64 / 2.0 + 1.0) / fs,
+        }
+    }
+}
+
+/// What [`Setup::run`] gives.
+#[derive(Default)]
+struct Run {
+    frames: Vec<VoiceFrame>,
+    /// The reference level when it was the whole input's.
+    measured: Option<f32>,
+    /// The decimated signal round the frames.
+    signal: Option<Signal>,
+}
+
 /// Everything fixed for one call: rates, window shapes, frame grid.
 struct Setup {
     params: VoiceParams,
@@ -594,6 +652,8 @@ struct Setup {
     n_frames: usize,
     half_s: f64,
     hop_s: f64,
+    /// Whole hops before the first frame. See [`Setup::block_of`].
+    hops_before: usize,
     order: usize,
     top_hz: f64,
     max_bw_hz: f64,
@@ -639,21 +699,18 @@ impl Setup {
         let sr = sample_rate as f64;
         let ceiling = p.formant_ceiling_hz as f64;
 
-        // Largest whole factor that keeps the rate at or above 2 x ceiling.
-        // `decimate` rounds sr / target to find its factor, so step down
-        // until that rounding gives m back.
-        let mut m = ((sr / (2.0 * ceiling)).floor() as usize).max(1);
-        while m > 1 && (sr / (sample_rate / m as u32) as f64).round() as usize != m {
-            m -= 1;
-        }
+        let m = decimation_factor(sample_rate, ceiling);
         let fs = sr / m as f64;
         let nyquist = fs / 2.0;
         let top_hz = ceiling.min(nyquist);
         let order = 2 * ((p.max_formants as f64 * nyquist / ceiling).round() as usize).max(1);
 
-        let gauss_len = (2.0 * p.frame_s as f64 * fs).round() as usize;
-        let level_len = ((p.frame_s as f64 * fs).round() as usize).max(1);
-        let pitch_len = (PITCH_PERIODS / p.f0_min_hz as f64 * fs).round() as usize;
+        let Windows {
+            gauss_len,
+            level_len,
+            pitch_len,
+            half_s,
+        } = Windows::new(p, fs);
         let lag_lo =
             ((fs / (p.f0_max_hz as f64 * (1.0 + RANGE_TOLERANCE))).floor() as usize).max(2);
         let lag_hi = (fs / (p.f0_min_hz as f64 / (1.0 + RANGE_TOLERANCE))).ceil() as usize;
@@ -661,8 +718,6 @@ impl Setup {
             return None;
         }
 
-        let longest = gauss_len.max(pitch_len).max(level_len);
-        let half_s = (longest as f64 / 2.0 + 1.0) / fs;
         let hop_s = p.hop_s as f64;
         let duration = n_samples as f64 / sr;
         let n_frames = if duration >= 2.0 * half_s {
@@ -696,6 +751,7 @@ impl Setup {
             n_frames,
             half_s,
             hop_s,
+            hops_before: (half_s / hop_s).floor() as usize,
             order,
             top_hz,
             max_bw_hz: MAX_BANDWIDTH_OF_CEILING as f64 * ceiling,
@@ -726,70 +782,84 @@ impl Setup {
         (self.time(frame) * self.fs - (len as f64 - 1.0) / 2.0).round() as isize
     }
 
+    /// The path block that `frame` is in.
+    fn block_of(&self, frame: usize) -> usize {
+        (frame + self.hops_before) / VITERBI_BLOCK
+    }
+
+    /// The frames of path block `block`, with `margin` more either side.
+    fn block(&self, block: usize, margin: usize) -> (usize, usize) {
+        let lo = (block * VITERBI_BLOCK).saturating_sub(self.hops_before + margin);
+        let hi = ((block + 1) * VITERBI_BLOCK + margin).saturating_sub(self.hops_before);
+        (lo, hi.min(self.n_frames))
+    }
+
     /// Decimated signal covering windows of `len` centred on frames
     /// `lo..hi`.
-    fn signal(
+    async fn signal(
         &self,
-        samples: &[f32],
-        sample_rate: u32,
+        sound: &Sound<'_>,
         lo: usize,
         hi: usize,
         len: usize,
-    ) -> Signal {
+        pace: &impl Pace,
+    ) -> Option<Signal> {
         let d0 = (self.window_start(lo, len) - 2).max(0) as usize;
         let d1 =
             ((self.window_start(hi - 1, len) + len as isize + 2).max(0) as usize).min(self.n_dec);
-        Signal {
+        Some(Signal {
             start: d0,
-            data: decimated_span(samples, sample_rate, self.m, d0, d1.max(d0)),
+            data: sound
+                .decimated_in_turns(self.m, d0, d1.max(d0), pace)
+                .await?,
             n_dec: self.n_dec,
+        })
+    }
+
+    /// Frames of `reference` before and after a frame that its level is
+    /// compared with.
+    fn reference_frames(&self, reference: Reference) -> usize {
+        match reference {
+            Reference::Local => (REFERENCE_S / self.hop_s).ceil() as usize,
+            _ => 0,
         }
     }
 
-    /// The frames, and the reference level when it was the whole input's.
-    fn run(
+    /// Measures frames `first_frame .. first_frame + frame_count`. `None`
+    /// when `pace` stopped it.
+    async fn run(
         &self,
-        samples: &[f32],
-        sample_rate: u32,
+        sound: &Sound<'_>,
         first_frame: usize,
         frame_count: usize,
         reference: Reference,
-    ) -> (Vec<VoiceFrame>, Option<f32>) {
+        pace: &impl Pace,
+    ) -> Option<Run> {
         let n = self.n_frames;
         let first = first_frame.min(n);
         let last = first.saturating_add(frame_count).min(n);
         if first >= last {
-            return (Vec::new(), None);
+            return Some(Run::default());
         }
 
-        // Frames whose path choice is needed: the range, plus the bridging
-        // distance either side.
-        let bridge = self.params.voiced_bridge_frames;
-        let ext_lo = first.saturating_sub(bridge);
-        let ext_hi = last.saturating_add(bridge).min(n);
-        // Frames whose pitch candidates are needed: the path blocks that
-        // cover those, with their margins.
-        let b0 = ext_lo / VITERBI_BLOCK;
-        let b1 = (ext_hi - 1) / VITERBI_BLOCK;
-        let cand_lo = (b0 * VITERBI_BLOCK).saturating_sub(VITERBI_MARGIN);
-        let cand_hi = ((b1 + 1) * VITERBI_BLOCK + VITERBI_MARGIN).min(n);
+        // The path blocks that cover the range, and the frames whose pitch
+        // candidates they need.
+        let (b0, b1) = (self.block_of(first), self.block_of(last - 1));
+        let cand_lo = self.block(b0, VITERBI_MARGIN).0;
+        let cand_hi = self.block(b1, VITERBI_MARGIN).1;
         // Frames whose level is needed: those, plus the reference stretch,
         // plus the tail window before the first frame.
-        let ref_frames = match reference {
-            Reference::Local => (REFERENCE_S / self.hop_s).ceil() as usize,
-            _ => 0,
-        };
-        let tail_frames = self.tail_frames();
+        let ref_frames = self.reference_frames(reference);
         let (lev_lo, lev_hi) = match reference {
             Reference::WholeInput => (0, n),
             _ => (
-                cand_lo.saturating_sub(ref_frames.max(tail_frames)),
+                cand_lo.saturating_sub(ref_frames.max(self.tail_frames())),
                 (cand_hi + ref_frames).min(n),
             ),
         };
 
         let longest = self.gauss.len().max(self.hann.len()).max(self.level_len);
-        let sig = self.signal(samples, sample_rate, lev_lo, lev_hi, longest);
+        let sig = self.signal(sound, lev_lo, lev_hi, longest, pace).await?;
 
         let levels = Levels::new(
             lev_lo,
@@ -797,73 +867,83 @@ impl Setup {
             reference,
             ref_frames,
         );
+        pace.rest().await?;
 
         let mut ffts = Ffts::new(self);
-        let cands: Vec<Candidates> = (cand_lo..cand_hi)
-            .map(|i| {
-                self.pitch_candidates(&sig, i, levels.at(i), levels.reference_at(i), &mut ffts)
-            })
-            .collect();
-
-        // Choose a candidate per frame, block by block.
-        let mut choice = vec![0usize; ext_hi - ext_lo];
-        for b in b0..=b1 {
-            let s = (b * VITERBI_BLOCK).saturating_sub(VITERBI_MARGIN);
-            let e = ((b + 1) * VITERBI_BLOCK + VITERBI_MARGIN).min(n);
-            let path = viterbi(&cands[s - cand_lo..e - cand_lo], self.hop_s);
-            let keep_lo = (b * VITERBI_BLOCK).max(ext_lo);
-            let keep_hi = ((b + 1) * VITERBI_BLOCK).min(ext_hi);
-            choice[keep_lo - ext_lo..keep_hi - ext_lo]
-                .copy_from_slice(&path[keep_lo - s..keep_hi - s]);
+        let mut cands: Vec<Candidates> = Vec::with_capacity(cand_hi - cand_lo);
+        for i in cand_lo..cand_hi {
+            let (level, reference) = (levels.at(i), levels.reference_at(i));
+            cands.push(self.pitch_candidates(&sig, i, level, reference, &mut ffts));
+            pace.rest().await?;
         }
 
-        // Each frame's chosen candidate, over the range and the bridging
-        // distance either side.
-        let min_hnr = self.params.min_voiced_hnr_db;
-        let picked = PickedFrames::new(
-            ext_lo,
-            (ext_lo..ext_hi)
-                .map(|i| Picked::new(&cands[i - cand_lo].list[choice[i - ext_lo]], min_hnr))
-                .collect(),
-            bridge,
-        );
+        let bridge = self.params.voiced_bridge_frames.min(VITERBI_MARGIN);
+        let mut frames = Vec::with_capacity(last - first);
+        for b in b0..=b1 {
+            let (s, e) = self.block(b, VITERBI_MARGIN);
+            let path = viterbi(&cands[s - cand_lo..e - cand_lo], self.hop_s);
+            let picked = PickedFrames::new(
+                s,
+                (s..e)
+                    .map(|i| {
+                        let chosen = &cands[i - cand_lo].list[path[i - s]];
+                        Picked::new(chosen, self.params.min_voiced_hnr_db)
+                    })
+                    .collect(),
+                bridge,
+            );
+            let (lo, hi) = self.block(b, 0);
+            for i in lo.max(first)..hi.min(last) {
+                let best_r = cands[i - cand_lo].best_r;
+                frames.push(self.frame(i, &sig, &levels, &picked, best_r, &mut ffts));
+                pace.rest().await?;
+            }
+        }
+        Some(Run {
+            frames,
+            measured: matches!(reference, Reference::WholeInput).then_some(levels.whole),
+            signal: Some(sig),
+        })
+    }
 
-        let frames = (first..last)
-            .map(|i| {
-                let c = &cands[i - cand_lo];
-                let chosen = picked.at(i);
-                let hnr = chosen.hnr;
-                let voiced = self.voiced(&picked, &levels, i);
-                let level_db = levels.at(i);
-                let mut frame = VoiceFrame {
-                    time_s: self.time(i),
-                    level_db,
-                    f0_hz: voiced.then_some(chosen.freq as f32),
-                    voicing: if voiced { chosen.r } else { c.best_r }.clamp(0.0, 1.0) as f32,
-                    hnr_db: voiced.then_some(hnr),
-                    formants: Vec::new(),
-                    centroid_hz: None,
-                    tilt_db_per_octave: None,
-                    harmonics: None,
-                    h1_h2_db: None,
-                };
-                if voiced {
-                    let shape = self.spectrum_shape(&sig, i, chosen.freq, chosen.r, &mut ffts);
-                    frame.centroid_hz = shape.centroid;
-                    frame.tilt_db_per_octave = shape.tilt;
-                    frame.harmonics = Some(shape.harmonics);
-                    if self.formants_allowed(chosen, shape.harmonics, &levels, i) {
-                        frame.formants = self.formants(&sig, i);
-                        frame.h1_h2_db = shape
-                            .h1_h2
-                            .and_then(|d| self.source_h1_h2(d, chosen.freq, &frame.formants));
-                    }
-                }
-                frame
-            })
-            .collect();
-        let measured = matches!(reference, Reference::WholeInput).then_some(levels.whole);
-        (frames, measured)
+    /// Frame `i` with everything that is measured of it. `best_r`: the
+    /// correlation of its best pitch candidate.
+    fn frame(
+        &self,
+        i: usize,
+        sig: &Signal,
+        levels: &Levels,
+        picked: &PickedFrames,
+        best_r: f64,
+        ffts: &mut Ffts,
+    ) -> VoiceFrame {
+        let chosen = picked.at(i);
+        let voiced = self.voiced(picked, levels, i);
+        let mut frame = VoiceFrame {
+            time_s: self.time(i),
+            level_db: levels.at(i),
+            f0_hz: voiced.then_some(chosen.freq as f32),
+            voicing: if voiced { chosen.r } else { best_r }.clamp(0.0, 1.0) as f32,
+            hnr_db: voiced.then_some(chosen.hnr),
+            formants: Vec::new(),
+            centroid_hz: None,
+            tilt_db_per_octave: None,
+            harmonics: None,
+            h1_h2_db: None,
+        };
+        if voiced {
+            let shape = self.spectrum_shape(sig, i, chosen.freq, chosen.r, ffts);
+            frame.centroid_hz = shape.centroid;
+            frame.tilt_db_per_octave = shape.tilt;
+            frame.harmonics = Some(shape.harmonics);
+            if self.formants_allowed(chosen, shape.harmonics, levels, i) {
+                frame.formants = self.formants(sig, i);
+                frame.h1_h2_db = shape
+                    .h1_h2
+                    .and_then(|d| self.source_h1_h2(d, chosen.freq, &frame.formants));
+            }
+        }
+        frame
     }
 
     fn level(&self, sig: &Signal, frame: usize) -> f32 {

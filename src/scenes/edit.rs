@@ -1,7 +1,7 @@
 //! Changes to the scenes of the open file. Each is one step of Undo.
 
 use super::apply::{self, How, Notice, OpenScene, Reopen};
-use super::codec::{controls_of, decode, encode, put};
+use super::codec::{controls_of, decode, encode, lookup, put, VOICE_OVERLAY};
 use super::keys::{Control, Field};
 use super::{tidy_name, Scene};
 use crate::annotations::{generate_uuid, now_iso8601, AnnotationSet};
@@ -125,7 +125,11 @@ fn changed_fields(state: AppState) -> Option<Vec<&'static Field>> {
     if !changed.is_empty() {
         let scene = apply::with_session(|s| decode(&s.scene.show, &s.scene.hear, rec).0)?;
         let not_as_saved = now.changed_from(&encode(&scene, rec));
-        changed.retain(|f| not_as_saved.iter().any(|n| n.path == f.path));
+        let unsaid =
+            apply::with_session(|s| lookup(&s.scene.show, &s.scene.hear, VOICE_OVERLAY).is_none())?;
+        changed.retain(|f| {
+            (unsaid && f.path == VOICE_OVERLAY) || not_as_saved.iter().any(|n| n.path == f.path)
+        });
     }
     Some(changed)
 }

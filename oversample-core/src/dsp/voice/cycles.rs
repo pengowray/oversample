@@ -30,8 +30,8 @@
 //! - A very rough voice (jitter over about 1.5%) reads too low, because its
 //!   least regular cycles are left out.
 
-use super::signal::{decimated_span, Signal};
-use super::{Setup, VoiceTrack};
+use super::signal::{Signal, Sound};
+use super::{Setup, VoiceFrame, VoiceTrack};
 use std::f64::consts::{PI, TAU};
 
 /// Width of the Hann window put round each cycle, in periods.
@@ -57,7 +57,7 @@ pub const MIN_CYCLES: usize = 30;
 /// below the voice, 25 at 20 dB, 4 at 15 dB and 1 at 10 dB.
 pub const MIN_CLEAR_SHARE: f64 = 0.7;
 /// Longer voiced stretches are measured in pieces of up to this length, in
-/// seconds, so that one [`CycleMeter::step`] is short. The two cycles at each
+/// seconds, so that each takes little time. The two cycles at each
 /// cut are not measured.
 const PIECE_S: f64 = 0.5;
 /// Half-width, in lags, of the windowed sinc that refines the best lag.
@@ -82,110 +82,136 @@ pub struct VoiceCycles {
     pub shimmer: Option<f32>,
 }
 
+impl VoiceCycles {
+    /// The values for a stretch with these cycles.
+    pub fn of<'a>(cycles: impl Iterator<Item = &'a Cycle>) -> Self {
+        let mut followed = 0;
+        let (mut jitter, mut shimmer) = ((0.0, 0usize), (0.0, 0usize));
+        for c in cycles {
+            followed += usize::from(c.followed);
+            for (sum, value) in [(&mut jitter, c.jitter), (&mut shimmer, c.shimmer)] {
+                if let Some(v) = value {
+                    sum.0 += f64::from(v);
+                    sum.1 += 1;
+                }
+            }
+        }
+        let needed = MIN_CYCLES.max((MIN_CLEAR_SHARE * followed as f64).ceil() as usize);
+        let mean = |(sum, n): (f64, usize)| (n >= needed).then(|| (sum / n as f64) as f32);
+        Self {
+            followed,
+            measured: jitter.1,
+            // Shimmer also takes the first cycle of each piece.
+            measured_shimmer: shimmer.1.min(followed),
+            jitter: mean(jitter),
+            shimmer: mean(shimmer),
+        }
+    }
+}
+
+/// How one cycle of the voice differs from its two neighbours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cycle {
+    /// Seconds from the recording's start.
+    pub time_s: f64,
+    /// It has a neighbour on both sides.
+    pub followed: bool,
+    /// The difference between its length and the mean of the three, over that
+    /// mean. `None` when it is not clear.
+    pub jitter: Option<f32>,
+    /// The same for its amplitude.
+    pub shimmer: Option<f32>,
+}
+
 /// One cycle and the next: the first one's length in samples, how well the
 /// two match, and the second one's amplitude over the first one's.
 #[derive(Clone, Copy, Debug)]
 struct Pair {
+    /// Where the first one is, in decimated samples.
+    at: f64,
     period: f64,
     matched: f64,
     ratio: f64,
 }
 
-/// Measures a track's cycles in pieces, so that a caller can stop or let
-/// other work run in between.
-pub struct CycleMeter {
-    setup: Setup,
-    sample_rate: u32,
-    /// First and last frame of each piece of voiced sound.
-    pieces: Vec<(usize, usize)>,
-    next: usize,
-    followed: usize,
-    jitter: (f64, usize),
-    shimmer: (f64, usize),
+/// The pieces of voiced sound in `frames`: the first and the last frame of
+/// each.
+pub(super) fn voiced_pieces(frames: &[VoiceFrame], hop_s: f64) -> Vec<(usize, usize)> {
+    let longest = ((PIECE_S / hop_s) as usize).max(2);
+    let mut pieces = Vec::new();
+    for (lo, hi) in super::rhythm::voiced_runs(frames, 2) {
+        let n = (hi - lo).div_ceil(longest);
+        let cut = |i: usize| lo + (hi - lo) * i / n;
+        pieces.extend((0..n).map(|i| (cut(i), cut(i + 1))));
+    }
+    pieces
 }
 
-impl CycleMeter {
-    /// `n_samples` and `sample_rate` are those of the samples `track` was
-    /// measured from; the track must hold every frame.
-    pub fn new(track: &VoiceTrack, n_samples: usize, sample_rate: u32) -> Option<Self> {
-        let setup = Setup::new(n_samples, sample_rate, &track.params)?;
-        let longest = ((PIECE_S / setup.hop_s) as usize).max(2);
-        let mut pieces = Vec::new();
-        for (lo, hi) in super::rhythm::voiced_runs(&track.frames, 2) {
-            let n = (hi - lo).div_ceil(longest);
-            let cut = |i: usize| lo + (hi - lo) * i / n;
-            pieces.extend((0..n).map(|i| (cut(i), cut(i + 1))));
+/// Each of the cycles in `pairs`, which follow each other.
+fn compared(pairs: &[Pair], fs: f64) -> impl Iterator<Item = Cycle> + '_ {
+    let good = |p: &Pair| p.matched >= MIN_CYCLE_MATCH;
+    let near = |a: f64, b: f64, factor: f64| a / b < factor && b / a < factor;
+    pairs.iter().enumerate().map(move |(i, p)| {
+        let before = i.checked_sub(1).map(|j| &pairs[j]);
+        let after = pairs.get(i + 1);
+        let jitter = before.zip(after).and_then(|(b, a)| {
+            let (x, y, z) = (b.period, p.period, a.period);
+            let mean = (x + y + z) / 3.0;
+            (good(b)
+                && good(p)
+                && good(a)
+                && near(x, y, MAX_PERIOD_FACTOR)
+                && near(y, z, MAX_PERIOD_FACTOR))
+            .then(|| ((y - mean).abs() / mean) as f32)
+        });
+        let shimmer = before.and_then(|b| {
+            // This cycle's amplitude is 1.
+            let (x, z) = (1.0 / b.ratio, p.ratio);
+            let mean = (x + 1.0 + z) / 3.0;
+            (good(b)
+                && good(p)
+                && near(x, 1.0, MAX_AMPLITUDE_FACTOR)
+                && near(z, 1.0, MAX_AMPLITUDE_FACTOR))
+            .then(|| ((1.0 - mean).abs() / mean) as f32)
+        });
+        Cycle {
+            time_s: p.at / fs,
+            followed: before.is_some() && after.is_some(),
+            jitter,
+            shimmer,
         }
-        Some(Self {
-            setup,
-            sample_rate,
-            pieces,
-            next: 0,
-            followed: 0,
-            jitter: (0.0, 0),
-            shimmer: (0.0, 0),
-        })
-    }
+    })
+}
 
-    /// Measures the next piece. `false` when there are no more.
-    pub fn step(&mut self, samples: &[f32], track: &VoiceTrack) -> bool {
-        let Some(&(lo, hi)) = self.pieces.get(self.next) else {
-            return false;
-        };
-        self.next += 1;
-        let pairs = self.follow(samples, track, lo, hi);
-        self.add(&pairs);
-        self.next < self.pieces.len()
-    }
-
-    /// The result for the pieces measured so far.
-    pub fn result(&self) -> VoiceCycles {
-        let needed = MIN_CYCLES.max((MIN_CLEAR_SHARE * self.followed as f64).ceil() as usize);
-        let mean = |(sum, n): (f64, usize)| (n >= needed).then(|| (sum / n as f64) as f32);
-        VoiceCycles {
-            followed: self.followed,
-            measured: self.jitter.1,
-            // Shimmer also takes the first cycle of each piece.
-            measured_shimmer: self.shimmer.1.min(self.followed),
-            jitter: mean(self.jitter),
-            shimmer: mean(self.shimmer),
-        }
-    }
-
-    fn add(&mut self, pairs: &[Pair]) {
-        self.followed += pairs.len().saturating_sub(2);
-        let good = |p: &Pair| p.matched >= MIN_CYCLE_MATCH;
-        let near = |a: f64, b: f64, factor: f64| a / b < factor && b / a < factor;
-        for w in pairs.windows(3) {
-            let [a, b, c] = [w[0].period, w[1].period, w[2].period];
-            if w.iter().all(good) && near(a, b, MAX_PERIOD_FACTOR) && near(b, c, MAX_PERIOD_FACTOR)
-            {
-                let mean = (a + b + c) / 3.0;
-                self.jitter.0 += (b - mean).abs() / mean;
-                self.jitter.1 += 1;
-            }
-        }
-        for w in pairs.windows(2) {
-            // The middle cycle's amplitude is 1.
-            let (a, c) = (1.0 / w[0].ratio, w[1].ratio);
-            if w.iter().all(good)
-                && near(a, 1.0, MAX_AMPLITUDE_FACTOR)
-                && near(c, 1.0, MAX_AMPLITUDE_FACTOR)
-            {
-                let mean = (a + 1.0 + c) / 3.0;
-                self.shimmer.0 += (1.0 - mean).abs() / mean;
-                self.shimmer.1 += 1;
-            }
-        }
+impl Setup {
+    /// The cycles in the piece of voiced sound `lo..=hi` of `frames`.
+    /// `first` is the number of the first of `frames` in the recording, and
+    /// `decimated` gives a stretch of the decimated signal.
+    pub(super) fn cycles(
+        &self,
+        frames: &[VoiceFrame],
+        first: usize,
+        (lo, hi): (usize, usize),
+        decimated: impl Fn(usize, usize) -> Vec<f32>,
+    ) -> Vec<Cycle> {
+        let pairs = self.follow(frames, first, lo, hi, decimated);
+        compared(&pairs, self.fs).collect()
     }
 
     /// The cycles of the voiced frames `lo..=hi`, in time order.
-    fn follow(&self, samples: &[f32], track: &VoiceTrack, lo: usize, hi: usize) -> Vec<Pair> {
-        let s = &self.setup;
-        let frames = &track.frames;
-        let (t0, t1) = (s.time(lo) * s.fs, s.time(hi) * s.fs);
+    fn follow(
+        &self,
+        frames: &[VoiceFrame],
+        first: usize,
+        lo: usize,
+        hi: usize,
+        decimated: impl Fn(usize, usize) -> Vec<f32>,
+    ) -> Vec<Pair> {
+        let s = self;
+        let (t0, t1) = (s.time(first + lo) * s.fs, s.time(first + hi) * s.fs);
         let period_at = |t: f64| -> f64 {
-            let x = ((t / s.fs - s.half_s) / s.hop_s).clamp(lo as f64, hi as f64);
+            let x = (t / s.fs - s.half_s) / s.hop_s - first as f64;
+            let x = x.clamp(lo as f64, hi as f64);
             let i = x.floor() as usize;
             let a = frames[i].f0_hz.unwrap_or(0.0) as f64;
             let b = frames[(i + 1).min(hi)].f0_hz.unwrap_or(0.0) as f64;
@@ -200,7 +226,7 @@ impl CycleMeter {
         if d0 >= d1 {
             return Vec::new();
         }
-        let mut data = decimated_span(samples, self.sample_rate, s.m, d0, d1);
+        let mut data = decimated(d0, d1);
         let mean = data.iter().map(|v| *v as f64).sum::<f64>() / data.len() as f64;
         data.iter_mut().for_each(|v| *v -= mean as f32);
         let sig = Signal {
@@ -221,13 +247,15 @@ impl CycleMeter {
         for direction in [-1.0, 1.0] {
             let mut t = start;
             loop {
-                let Some(p) = pair(&sig, t.round() as isize, period_at(t), direction) else {
+                let Some(mut p) = pair(&sig, t.round() as isize, period_at(t), direction) else {
                     break;
                 };
+                let from = t;
                 t += direction * p.period;
                 if t < t0 || t > t1 {
                     break;
                 }
+                p.at = from.min(t);
                 pairs.push(p);
             }
             if direction < 0.0 {
@@ -241,11 +269,16 @@ impl CycleMeter {
 /// Measures the whole of a track's cycles. `samples` are those `track` was
 /// measured from, and it must hold every frame.
 pub fn voice_cycles(samples: &[f32], sample_rate: u32, track: &VoiceTrack) -> VoiceCycles {
-    let Some(mut meter) = CycleMeter::new(track, samples.len(), sample_rate) else {
+    let Some(setup) = Setup::new(samples.len(), sample_rate, &track.params) else {
         return VoiceCycles::default();
     };
-    while meter.step(samples, track) {}
-    meter.result()
+    let sound = Sound::whole(samples, sample_rate);
+    let frames = &track.frames;
+    let all: Vec<Cycle> = voiced_pieces(frames, setup.hop_s)
+        .into_iter()
+        .flat_map(|piece| setup.cycles(frames, 0, piece, |a, b| sound.decimated(setup.m, a, b)))
+        .collect();
+    VoiceCycles::of(all.iter())
 }
 
 /// The signal's value, 0 outside the part held.
@@ -332,6 +365,7 @@ fn pair(sig: &Signal, base: isize, period: f64, direction: f64) -> Option<Pair> 
         return None;
     }
     Some(Pair {
+        at: 0.0,
         period: lag,
         matched: matched(product, other),
         ratio: if step > 0 { grown } else { 1.0 / grown },

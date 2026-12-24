@@ -56,7 +56,8 @@ async function openStereoImage(page: Page, ...kinds: Kind[]) {
   await showInfo.click();
   await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
   await page.locator(".sidebar-tab-option", { hasText: /^Stereo image$/ }).click();
-  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^In view: /, { timeout: 30_000 });
+  await expect(page.locator(".part-name")).toHaveText("In view", { timeout: 30_000 });
+  await expect(page.locator(".stereo-corr-value")).not.toBeEmpty();
 }
 
 /** The directions (of 45, 90 and 135 degrees) where the plot is filled. */
@@ -119,7 +120,7 @@ test("stereo image: a 1-channel file has no plot", async ({ page }) => {
   await showInfo.click();
   await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
   await page.locator(".sidebar-tab-option", { hasText: /^Stereo image$/ }).click();
-  await expect(page.locator(".right-sidebar .sidebar-panel-empty")).toHaveText("This recording has one channel");
+  await expect(page.locator(".right-sidebar .sidebar-panel-empty")).toHaveText("This recording has one channel.");
   await expect(page.locator(".stereo-image-canvas")).toHaveCount(0);
 });
 
@@ -127,7 +128,8 @@ test("stereo image: the plot follows the playhead", async ({ page }) => {
   await openStereoImage(page, "left", "right", "same");
   await page.locator(".main-view .chart-stage > canvas").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("Space");
-  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Playing: last 50/, { timeout: 10_000 });
+  await expect(page.locator(".part-name")).toHaveText("Play position", { timeout: 10_000 });
+  await expect(page.locator(".part-facts")).toContainText("50.0\u00a0ms");
   // The peak outline of the section before is a line, not a fill, so each
   // section fills one direction.
   await expect.poll(() => filledDirections(page), { timeout: 10_000 }).toEqual([135]);
@@ -159,7 +161,8 @@ test("stereo image: a selection is measured while paused", async ({ page }) => {
   await expect.poll(() => filledDirections(page)).toEqual([45, 90, 135]);
   // Inside the right-only section, 2 s to 4 s, around the 12 kHz tone.
   await select(page, 2.4, 3.6, 9, 16);
-  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Selection: 1\.\d\d.s, \d+.*kHz$/);
+  await expect(page.locator(".part-name")).toHaveText("Selection");
+  await expect(page.locator(".part-facts")).toHaveText(/1\.\d\ds\s· \d+.*kHz$/);
   await expect.poll(() => filledDirections(page)).toEqual([45]);
 });
 
@@ -167,7 +170,8 @@ test("stereo image: a selection's frequency range limits the plot", async ({ pag
   // 3 kHz in L and 12 kHz in R, both for the whole file.
   await openStereoImage(page, "split");
   await select(page, 0.4, 1.6, 9, 16);
-  await expect(page.locator(".stereo-image-caption").first()).toHaveText(/^Selection: .*kHz$/);
+  await expect(page.locator(".part-name")).toHaveText("Selection");
+  await expect(page.locator(".part-facts")).toHaveText(/kHz$/);
   await expect.poll(() => filledDirections(page)).toEqual([45]);
   await select(page, 0.4, 1.6, 1.5, 5);
   await expect.poll(() => filledDirections(page)).toEqual([135]);

@@ -36,7 +36,7 @@ pub struct MeasuredChannels {
 
 impl MeasuredChannels {
     /// The mono mix of file `file`.
-    pub fn mono(file: u64) -> Self {
+    pub const fn mono(file: u64) -> Self {
         MeasuredChannels {
             file,
             view: ChannelView::MonoMix,

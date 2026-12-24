@@ -70,6 +70,7 @@ pub mod sound_boxes;
 pub mod kept_order;
 pub mod location;
 pub mod method_info;
+pub mod percentiles;
 pub mod played;
 pub mod quiet;
 pub mod sound_groups;
@@ -100,6 +101,7 @@ use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::erased_sort::SortErased;
+use oversample_ipc::classifier::WindowFilter;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -625,6 +627,7 @@ pub fn forget_file(state: AppState, file_id: u64) {
         asked.len() != before
     });
     kept_order::forget_file(file_id);
+    percentiles::forget_file(file_id);
     sound_boxes::forget_file(file_id);
     noise_scan::forget_file(file_id);
 }
@@ -737,9 +740,10 @@ pub async fn ensure_files(
 
 /// Analyse file `file_id` (the current file) with `choice`, with `step_secs`
 /// between window starts ([`step_for`]). Reads the channels chosen now to the
-/// end of the run. Replaces their earlier results for the same method, except
-/// the readings the live view made of them ([`played`]), and cancels any
-/// other run.
+/// end of the run. Replaces their earlier results for the same method, and
+/// cancels any other run. Windows scored before are not scored again: those of
+/// an earlier Analyse that this step has too, and the readings the live view
+/// made ([`played`]).
 ///
 /// With a step shorter than the window the run goes over the recording more
 /// than once (`oversample_ipc::classifier::refine_passes`): first the windows
@@ -748,17 +752,31 @@ pub async fn ensure_files(
 /// With bird boxes ([`BirdBoxes`]), the windows end to end and on the 1.5 s
 /// grid that overlap a box come first ([`plan_steps`]).
 pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
+    let channels = measured_untracked(state, file_id);
+    let boxes = BirdBoxes::for_channels(state, channels, finds_boxes(state, file_id, choice));
+    start_run(state, file_id, choice.method(), move |generation| {
+        run_task(state, generation, channels, choice, step_secs, boxes)
+    });
+}
+
+/// Cancel any other run and do `task`, which gets this run's number, showing
+/// how it goes in `run()`.
+fn start_run<F>(
+    state: AppState,
+    file_id: u64,
+    method: Method,
+    task: impl FnOnce(u32) -> F + 'static,
+) where
+    F: std::future::Future<Output = Result<(), Stopped>> + 'static,
+{
     cancel(state);
     let generation = next_generation(state);
-    let method = choice.method();
     state
         .classifier
         .run()
         .set(RunStatus::LoadingModel { file_id, method });
-    let channels = measured_untracked(state, file_id);
-    let boxes = BirdBoxes::for_channels(state, channels, finds_boxes(state, file_id, choice));
     spawn_local(async move {
-        let res = run_task(state, generation, channels, choice, step_secs, boxes).await;
+        let res = task(generation).await;
         if !is_latest(state, generation) {
             return;
         }
@@ -777,6 +795,160 @@ pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
     });
 }
 
+/// Score the part of `channels` from `start_s` to `end_s` (seconds) with
+/// `choice`: the windows that overlap it, of those a whole Analyse with
+/// `step_secs` between window starts has. They are added to the results
+/// `channels` has for the method; windows that have results are not scored
+/// again. `channels` must be of the current file, as for [`run`]. Finds no
+/// bird boxes. Cancels any other run.
+///
+/// The results cover the whole recording ([`ClassifierRun::whole_file`]), and
+/// are complete, only once every part of it has been scored.
+pub fn analyse_range(
+    state: AppState,
+    channels: MeasuredChannels,
+    choice: ModelChoice,
+    start_s: f64,
+    end_s: f64,
+    step_secs: f64,
+) {
+    start_run(state, channels.file, choice.method(), move |generation| {
+        range_task(
+            state,
+            generation,
+            channels,
+            choice,
+            (start_s, end_s),
+            step_secs,
+        )
+    });
+}
+
+async fn range_task(
+    state: AppState,
+    generation: u32,
+    channels: MeasuredChannels,
+    choice: ModelChoice,
+    span: (f64, f64),
+    step_secs: f64,
+) -> Result<(), Stopped> {
+    let method = choice.method();
+    let ready = load_for_run(state, generation, channels, choice, false).await?;
+    let (source, rate, region) = (ready.source.clone(), ready.rate, ready.region);
+    let key = (channels, method);
+    played::flush(state, worker::now_ms());
+    let step_secs = step_for(method, step_secs);
+    let goes_on = state.classifier.results().with_untracked(|m| {
+        m.get(&key)
+            .is_some_and(|r| r.source_rate == rate && r.region == region && r.analysed_windows() > 0)
+    });
+    if !goes_on {
+        begin_run(state, key, choice, ready, step_secs, |w| w.live);
+    }
+    let (passes, _) = passes_for(method, step_secs, false);
+    let filter = WindowFilter {
+        spans: vec![span],
+        inside: true,
+    };
+    let n = passes.len() as f64;
+    for (i, pass) in passes.iter().enumerate() {
+        let part = missing_part(state, key, &*source, rate, &pass.offsets, Some(&filter));
+        if let Some(part) = part {
+            let progress = |fraction| {
+                state.classifier.run().set(RunStatus::Running {
+                    file_id: channels.file,
+                    method,
+                    fraction: (i as f64 + fraction) / n,
+                    refining: None,
+                    naming_boxes: false,
+                    finding_boxes: false,
+                    of_part: true,
+                })
+            };
+            progress(0.0);
+            score_part(state, generation, key, &*source, rate, part, progress).await?;
+        }
+        state.classifier.results().update(|m| {
+            if let Some(r) = m.get_mut(&key) {
+                r.pass_done(|start| {
+                    on_pass(method, &pass.offsets, start)
+                        && filter.keeps(start, start + method.window_secs())
+                });
+            }
+        });
+    }
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key).filter(|r| step_secs < r.step_secs) {
+            r.step_secs = step_secs;
+            r.complete = false;
+        }
+    });
+    note_whole_passes(state, key, &*source, rate);
+    Ok(())
+}
+
+/// After parts of the recording were scored: the results cover the whole
+/// recording with each pass of their step that has no window left to score.
+fn note_whole_passes(
+    state: AppState,
+    key: RunKey,
+    source: &dyn oversample_core::audio::source::AudioSource,
+    rate: u32,
+) {
+    let method = key.1;
+    let Some(step_secs) = state
+        .classifier
+        .results()
+        .with_untracked(|m| m.get(&key).map(|r| r.step_secs))
+    else {
+        return;
+    };
+    let (passes, _) = passes_for(method, step_secs, false);
+    let whole = passes
+        .iter()
+        .take_while(|p| missing_part(state, key, source, rate, &p.offsets, None).is_none())
+        .count();
+    let Some(last) = whole.checked_sub(1).map(|i| &passes[i]) else {
+        return;
+    };
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key) {
+            r.whole_file = true;
+            r.spacing_secs = last.spacing as f64 / method.model_rate() as f64;
+            r.complete |= whole == passes.len();
+        }
+    });
+}
+
+/// `channels` has results of `method` for every window that overlaps `span`
+/// (seconds) with `step_secs` between window starts, so [`analyse_range`]
+/// would score nothing. Tracked.
+pub fn range_is_scored(
+    state: AppState,
+    channels: MeasuredChannels,
+    method: Method,
+    span: (f64, f64),
+    step_secs: f64,
+) -> bool {
+    state.classifier.results().track();
+    let sound = state.library.files().with(|files| {
+        let file = files.iter().find(|f| f.id == channels.file)?;
+        Some((file.audio.source.clone(), file.audio.sample_rate))
+    });
+    let Some((source, rate)) = sound else {
+        return false;
+    };
+    let filter = WindowFilter {
+        spans: vec![span],
+        inside: true,
+    };
+    let (passes, _) = passes_for(method, step_for(method, step_secs), false);
+    let key = (channels, method);
+    passes
+        .iter()
+        .all(|p| missing_part(state, key, &*source, rate, &p.offsets, Some(&filter)).is_none())
+}
+
 /// One Analyse of `channels` with `choice`. With `boxes` (BirdNET+ V3.0
 /// only), Just-Bird also finds bird boxes, or the boxes found already are
 /// named; the caller decides, so the combined scan can find them whatever
@@ -789,14 +961,118 @@ async fn run_task(
     step_secs: f64,
     boxes: BirdBoxes,
 ) -> Result<(), Stopped> {
-    let file_id = channels.file;
     let finds = boxes == BirdBoxes::Find;
     let names = boxes != BirdBoxes::None;
+    let method = choice.method();
+    let ready = load_for_run(state, generation, channels, choice, finds).await?;
+    let (source, rate) = (ready.source.clone(), ready.rate);
+
+    let step_secs = step_for(method, step_secs);
+    let model_rate = method.model_rate() as f64;
+    // Bird boxes are named from windows every 1.5 s. A step that does not
+    // give them (3 s or 1 s) gets a pass of its own for them, right after the
+    // windows end to end, so the boxes have names soon. It leaves the step
+    // the results report as it was.
+    let (passes, naming_pass) = passes_for(method, step_secs, names);
+    let key = (channels, method);
+    // The new run starts with the windows of these channels that are scored
+    // already: the readings the live view made (`played`), which are the
+    // windows Analyse gives for their starts, and those of an earlier Analyse
+    // that one of the passes would give. Each pass then leaves them out.
+    let wanted = |w: &WindowScores| {
+        w.live
+            || passes
+                .iter()
+                .any(|p| on_pass(method, &p.offsets, w.start_s))
+    };
+    begin_run(state, key, choice, ready, step_secs, wanted);
+    let running = |fraction, refining, naming_boxes, finding_boxes| {
+        state.classifier.run().set(RunStatus::Running {
+            file_id: channels.file,
+            method,
+            fraction,
+            refining,
+            naming_boxes,
+            finding_boxes,
+            of_part: false,
+        })
+    };
+    // Bird boxes are named first: Just-Bird finds them if the file does not
+    // have them yet, then the windows round them are scored before the rest.
+    let mut spans = Vec::new();
+    if names {
+        if finds {
+            let progress = |fraction| running(fraction, None, false, true);
+            progress(0.0);
+            box_pass(state, generation, channels, &*source, rate, progress).await?;
+        }
+        spans = boxes::box_spans(state, channels);
+    }
+    for step in plan_steps(&passes, naming_pass, &spans, model_rate) {
+        let Step {
+            offsets,
+            filter,
+            refining,
+            naming_boxes,
+            share: (i, n),
+            done,
+        } = step;
+        let part = missing_part(state, key, &*source, rate, &offsets, filter.as_ref());
+        if let Some(part) = part {
+            let progress = |fraction| {
+                running(
+                    (i as f64 + fraction) / n as f64,
+                    refining,
+                    naming_boxes,
+                    false,
+                )
+            };
+            progress(0.0);
+            score_part(state, generation, key, &*source, rate, part, progress).await?;
+        }
+        if let Some(spacing) = done {
+            state.classifier.results().update(|m| {
+                if let Some(r) = m.get_mut(&key) {
+                    r.pass_done(|start| on_pass(method, &offsets, start));
+                    r.whole_file = true;
+                    if let Some(spacing) = spacing {
+                        r.spacing_secs = spacing as f64 / model_rate;
+                    }
+                }
+            });
+        }
+    }
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key) {
+            r.complete = true;
+        }
+    });
+    Ok(())
+}
+
+/// What a run needs to begin: the file, and the names of the classes. The
+/// worker has the model.
+struct Ready {
+    source: Arc<dyn oversample_core::audio::source::AudioSource>,
+    rate: u32,
+    region: Option<BatScope>,
+    labels: Arc<Vec<SpeciesLabel>>,
+}
+
+/// Check that a run of `choice` on `channels` can go ahead, and load its model
+/// (with `finds`, the bird box model too).
+async fn load_for_run(
+    state: AppState,
+    generation: u32,
+    channels: MeasuredChannels,
+    choice: ModelChoice,
+    finds: bool,
+) -> Result<Ready, Stopped> {
     let method = choice.method();
     let file = state.library.files().with_untracked(|files| {
         files
             .iter()
-            .find(|f| f.id == file_id)
+            .find(|f| f.id == channels.file)
             .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
     });
     let (source, rate) = file.ok_or(ClassifierError::FileNotFound)?;
@@ -850,38 +1126,83 @@ async fn run_task(
             (None, labels)
         }
     };
-    let (backbone, head) = model_files(choice);
     if !is_latest(state, generation) {
         return Err(Stopped::Superseded);
     }
+    Ok(Ready {
+        source,
+        rate,
+        region,
+        labels,
+    })
+}
 
-    let step_secs = step_for(method, step_secs);
-    let model_rate = method.model_rate() as f64;
+/// The passes of a run of `method` with `step_secs` between window starts
+/// (`refine_passes`). With `names` (BirdNET+ V3.0's bird boxes), the windows
+/// on the 1.5 s grid that name them are a pass of their own, the second, when
+/// the step does not give them; true then.
+fn passes_for(
+    method: Method,
+    step_secs: f64,
+    names: bool,
+) -> (Vec<oversample_ipc::classifier::Pass>, bool) {
     let window = method.window_samples() as u32;
     let mut passes = oversample_ipc::classifier::refine_passes(
         window,
         method.step_samples(step_secs).unwrap_or(window),
     );
-    // Bird boxes are named from windows every 1.5 s. A step that does not
-    // give them (3 s or 1 s) gets a pass of its own for them, right after the
-    // windows end to end, so the boxes have names soon. It leaves the step
-    // the results report as it was.
-    let grid = (oversample_ipc::classifier::boxes::CLIP_HOP_S * model_rate) as u32;
+    let grid = (oversample_ipc::classifier::boxes::CLIP_HOP_S * method.model_rate() as f64) as u32;
     let naming_pass = names && !passes.iter().any(|p| p.offsets.contains(&grid));
     if naming_pass {
         passes.insert(
-            1,
+            1.min(passes.len()),
             oversample_ipc::classifier::Pass {
                 offsets: vec![grid],
                 spacing: window,
             },
         );
     }
-    let key = (channels, method);
-    // The new run starts with the readings the live view made of this file
-    // (`played`), which are the windows Analyse gives for their starts; the
-    // windows of an earlier Analyse go. Its own windows then go in around
-    // them, and one at a kept reading's start is not added twice.
+    (passes, naming_pass)
+}
+
+/// A time in the recording in model samples, if it is at one.
+fn model_sample(method: Method, secs: f64) -> Option<u64> {
+    let at = secs * method.model_rate() as f64;
+    let near = at.round();
+    (near >= 0.0 && (at - near).abs() < 0.01).then_some(near as u64)
+}
+
+/// True when the pass at `offsets` has a window starting at `start_s`.
+fn on_pass(method: Method, offsets: &[u32], start_s: f64) -> bool {
+    model_sample(method, start_s).is_some_and(|s| {
+        let into = (s % method.window_samples() as u64) as u32;
+        offsets.contains(&into) || (offsets.is_empty() && into == 0)
+    })
+}
+
+/// Put a run in the results under `key` in place of the one there, starting
+/// with the windows of that one that `wanted` picks, if it read the same audio
+/// with the same model.
+fn begin_run(
+    state: AppState,
+    key: RunKey,
+    choice: ModelChoice,
+    ready: Ready,
+    step_secs: f64,
+    wanted: impl Fn(&WindowScores) -> bool,
+) {
+    let Ready {
+        source,
+        rate,
+        region,
+        labels,
+    } = ready;
+    let secs = source.total_samples() as f64 / rate.max(1) as f64;
+    // The zero-padded last window of a recording whose length was a guess at
+    // the time can end before the recording does.
+    let whole = |w: &WindowScores| {
+        (w.end_s - (w.start_s + key.1.window_secs()).min(secs)).abs() < types::SAME_WINDOW_S
+    };
     played::flush(state, worker::now_ms());
     let old_embeddings = state
         .classifier
@@ -891,84 +1212,143 @@ async fn run_task(
         .unwrap_or_default();
     let (kept, kept_embeddings) = state.classifier.results().with_untracked(|m| {
         m.get(&key)
-            .filter(|r| r.source_rate == rate)
-            .map(|r| r.live_windows(&old_embeddings))
+            .filter(|r| r.source_rate == rate && r.region == region)
+            .map(|r| r.picked_windows(&old_embeddings, |w| wanted(w) && whole(w)))
             .unwrap_or_default()
     });
+    let (backbone, head) = model_files(choice);
     state.classifier.results().update(|m| {
-        let mut run = ClassifierRun::empty(method, region, backbone, head, rate, labels, step_secs);
+        let mut run = ClassifierRun::empty(key.1, region, backbone, head, rate, labels, step_secs);
         run.windows = kept;
         m.insert(key, run);
     });
     state.classifier.embeddings().update(|m| {
         m.insert(key, kept_embeddings);
     });
-    let running = |fraction, refining, naming_boxes, finding_boxes| {
-        state.classifier.run().set(RunStatus::Running {
-            file_id,
-            method,
-            fraction,
-            refining,
-            naming_boxes,
-            finding_boxes,
-        })
-    };
-    // Bird boxes are named first: Just-Bird finds them if the file does not
-    // have them yet, then the windows round them are scored before the rest.
-    let mut spans = Vec::new();
-    if names {
-        if finds {
-            let progress = |fraction| running(fraction, None, false, true);
-            progress(0.0);
-            box_pass(state, generation, channels, &*source, rate, progress).await?;
-        }
-        spans = boxes::box_spans(state, channels);
-    }
-    let run_id = generation;
-    for step in plan_steps(&passes, naming_pass, &spans, model_rate) {
-        let Step {
-            offsets,
-            filter,
-            refining,
-            naming_boxes,
-            share: (i, n),
-            done,
-        } = step;
-        let progress = |fraction| {
-            running(
-                (i as f64 + fraction) / n as f64,
-                refining,
-                naming_boxes,
-                false,
-            )
-        };
-        progress(0.0);
-        // About two windows per piece, as for the windows end to end, so a
-        // Stop never waits behind many slow windows.
-        let piece_secs = WINDOWS_PER_PIECE * method.window_secs() / offsets.len() as f64;
-        let piece = ((piece_secs * rate as f64) as u64).max(4096);
-        worker::start(run_id, key, rate, offsets, filter, worker::BoxPass::None)?;
-        stream_pass(
-            state, generation, channels, &*source, run_id, piece, progress,
-        )
-        .await?;
-        if let Some(spacing) = done {
-            state.classifier.results().update(|m| {
-                if let Some(r) = m.get_mut(&key) {
-                    r.whole_file = true;
-                    if let Some(spacing) = spacing {
-                        r.spacing_secs = spacing as f64 / model_rate;
-                    }
-                }
-            });
-        }
-    }
-    state.classifier.results().update(|m| {
-        if let Some(r) = m.get_mut(&key) {
-            r.complete = true;
-        }
+}
+
+/// A part of the recording to stream for one pass: from this sample to that.
+#[derive(Clone, Debug, PartialEq)]
+struct Part {
+    from: u64,
+    to: u64,
+    pass: worker::PassSpec,
+}
+
+/// The part to stream for the windows at `offsets` that `filter` keeps and
+/// that the results under `key` do not have. `None` when they have them all.
+fn missing_part(
+    state: AppState,
+    key: RunKey,
+    source: &dyn oversample_core::audio::source::AudioSource,
+    rate: u32,
+    offsets: &[u32],
+    filter: Option<&WindowFilter>,
+) -> Option<Part> {
+    let stored: std::collections::HashSet<u64> = state.classifier.results().with_untracked(|m| {
+        m.get(&key)
+            .filter(|r| r.source_rate == rate)
+            .map(|r| {
+                r.windows
+                    .iter()
+                    .filter_map(|w| model_sample(key.1, w.start_s))
+                    .collect()
+            })
+            .unwrap_or_default()
     });
-    Ok(())
+    part_for(
+        key.1,
+        rate,
+        source.total_samples(),
+        source.length_is_estimated(),
+        offsets,
+        filter,
+        |start| stored.contains(&start),
+    )
+}
+
+/// [`missing_part`] of a recording of `total` samples at `rate`; `stored` says
+/// which window starts (in model samples) have results. While `guessed` (the
+/// length is an estimate), the recording is always streamed to its end.
+fn part_for(
+    method: Method,
+    rate: u32,
+    total: u64,
+    guessed: bool,
+    offsets: &[u32],
+    filter: Option<&WindowFilter>,
+    stored: impl Fn(u64) -> bool,
+) -> Option<Part> {
+    use oversample_ipc::classifier::{pass_starts, stretch};
+    let secs = |s: u64| s as f64 / method.model_rate() as f64;
+    let whole = |filter: Option<&WindowFilter>, skip| Part {
+        from: 0,
+        to: total,
+        pass: worker::PassSpec {
+            offsets: offsets.to_vec(),
+            filter: filter.cloned(),
+            skip,
+            origin_s: 0.0,
+        },
+    };
+    let mut starts = pass_starts(method, rate, total, offsets);
+    if guessed {
+        starts.retain(|&s| stored(s));
+        return Some(whole(filter, starts.into_iter().map(secs).collect()));
+    }
+    let all = starts.len();
+    starts.retain(|&s| {
+        !stored(s) && filter.is_none_or(|f| f.keeps(secs(s), secs(s) + method.window_secs()))
+    });
+    let (&first, &last) = (starts.first()?, starts.last()?);
+    if starts.len() == all {
+        return Some(whole(None, Vec::new()));
+    }
+    let s = stretch(method, rate, total, first, last);
+    let skip = pass_starts(method, rate, s.to - s.from, offsets)
+        .into_iter()
+        .filter(|&c| starts.binary_search(&(c + s.origin)).is_err())
+        .map(secs)
+        .collect();
+    Some(Part {
+        from: s.from,
+        to: s.to,
+        pass: worker::PassSpec {
+            offsets: offsets.to_vec(),
+            skip,
+            origin_s: secs(s.origin),
+            ..Default::default()
+        },
+    })
+}
+
+/// Score the windows of `part` in the tab's worker.
+async fn score_part(
+    state: AppState,
+    generation: u32,
+    key: RunKey,
+    source: &dyn oversample_core::audio::source::AudioSource,
+    rate: u32,
+    part: Part,
+    progress: impl Fn(f64),
+) -> Result<(), Stopped> {
+    // About two windows per piece, as for the windows end to end, so a
+    // Stop never waits behind many slow windows.
+    let piece_secs =
+        WINDOWS_PER_PIECE * key.1.window_secs() / part.pass.offsets.len().max(1) as f64;
+    let piece = ((piece_secs * rate as f64) as u64).max(4096);
+    worker::start(generation, key, rate, part.pass, worker::BoxPass::None)?;
+    stream_pass(
+        state,
+        generation,
+        key.0,
+        source,
+        generation,
+        piece,
+        (part.from, part.to),
+        progress,
+    )
+    .await
 }
 
 /// One stream of the recording through the worker in an Analyse.
@@ -977,7 +1357,7 @@ struct Step {
     /// The windows it cuts (`oversample_ipc::classifier::Pass::offsets`).
     offsets: Vec<u32>,
     /// The ones of those it scores; all without a filter.
-    filter: Option<oversample_ipc::classifier::WindowFilter>,
+    filter: Option<WindowFilter>,
     /// For [`RunStatus::Running`].
     refining: Option<f64>,
     naming_boxes: bool,
@@ -1002,7 +1382,6 @@ fn plan_steps(
     spans: &[(f64, f64)],
     model_rate: f64,
 ) -> Vec<Step> {
-    use oversample_ipc::classifier::WindowFilter;
     let filter = |inside| {
         (!spans.is_empty()).then(|| WindowFilter {
             spans: spans.to_vec(),
@@ -1137,23 +1516,24 @@ async fn box_pass(
         run_id,
         (channels, method),
         rate,
-        vec![0],
-        None,
+        worker::PassSpec::all(vec![0]),
         worker::BoxPass::Only,
     )?;
     let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
     let piece = ((piece_secs * rate as f64) as u64).max(4096);
+    let part = (0, source.total_samples());
     stream_pass(
-        state, generation, channels, source, run_id, piece, progress,
+        state, generation, channels, source, run_id, piece, part, progress,
     )
     .await
 }
 
-/// Send the whole recording, read as `channels`, to the worker for one pass
-/// that [`worker::start`] began, `piece` samples at a time, and wait until the
-/// worker has scored its last window. `progress` gets the share of the
-/// recording done. Stops when the user switches files or chooses other
-/// channels.
+/// Send `part` of the recording (samples from and to), read as `channels`, to
+/// the worker for one pass that [`worker::start`] began, `piece` samples at a
+/// time, and wait until the worker has scored its last window. `progress` gets
+/// the share of the part done. Stops when the user switches files or chooses
+/// other channels.
+#[allow(clippy::too_many_arguments)]
 async fn stream_pass(
     state: AppState,
     generation: u32,
@@ -1161,6 +1541,7 @@ async fn stream_pass(
     source: &dyn oversample_core::audio::source::AudioSource,
     run_id: u32,
     piece: u64,
+    part: (u64, u64),
     progress: impl Fn(f64),
 ) -> Result<(), Stopped> {
     let still_wanted = || is_latest(state, generation) && is_current(state, channels);
@@ -1170,6 +1551,7 @@ async fn stream_pass(
         channels.view,
         run_id,
         piece,
+        part,
         progress,
         still_wanted,
     )
@@ -1180,33 +1562,34 @@ async fn stream_pass(
     res
 }
 
-/// Send the whole recording, read as `view`, to `lane`'s worker for one pass
-/// that [`worker::start_in`] began, `piece` samples at a time, and wait until
-/// the worker has scored its last window. `progress` gets the share of the
-/// recording done. Stops, as [`Stopped::Superseded`], once `still_wanted` is
-/// false.
+/// Send samples `from` to `to` of the recording, read as `view`, to `lane`'s
+/// worker for one pass that [`worker::start_in`] began, `piece` samples at a
+/// time, and wait until the worker has scored its last window. `progress` gets
+/// the share of them done. Stops, as [`Stopped::Superseded`], once
+/// `still_wanted` is false.
+#[allow(clippy::too_many_arguments)]
 async fn stream_in(
     lane: worker::Lane,
     source: &dyn oversample_core::audio::source::AudioSource,
     view: crate::audio::source::ChannelView,
     run_id: u32,
     piece: u64,
+    (from, to): (u64, u64),
     progress: impl Fn(f64),
     still_wanted: impl Fn() -> bool,
 ) -> Result<(), Stopped> {
-    let total = source.total_samples();
     let mut acks: std::collections::VecDeque<(worker::Waiter, u64)> = Default::default();
-    let mut at = 0u64;
+    let mut at = from;
     let mut seq = 0u32;
     let set_progress = |done: u64| {
-        progress(if total > 0 {
-            done as f64 / total as f64
+        progress(if to > from {
+            (done - from) as f64 / (to - from) as f64
         } else {
             1.0
         })
     };
-    while at < total {
-        let len = piece.min(total - at) as usize;
+    while at < to {
+        let len = piece.min(to - at) as usize;
         let read =
             crate::audio::streaming_source::read_region_ready(source, view, at, len).await;
         if !still_wanted() {
@@ -1347,28 +1730,17 @@ async fn rescore_task(
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_steps, Step};
-    use oversample_ipc::classifier::{refine_passes, Pass};
+    use super::{on_pass, part_for, passes_for, plan_steps, Method, Step, WindowFilter};
+    use oversample_ipc::classifier::Pass;
 
     const RATE: f64 = 32_000.0;
     const WINDOW: u32 = 96_000;
     const GRID: u32 = 48_000;
 
     /// BirdNET+ V3.0's passes for `step` samples, with the 1.5 s grid's pass
-    /// second, as `run_task` makes them.
+    /// second.
     fn passes(step: u32) -> (Vec<Pass>, bool) {
-        let mut passes = refine_passes(WINDOW, step);
-        let naming_pass = !passes.iter().any(|p| p.offsets.contains(&GRID));
-        if naming_pass {
-            passes.insert(
-                1,
-                Pass {
-                    offsets: vec![GRID],
-                    spacing: WINDOW,
-                },
-            );
-        }
-        (passes, naming_pass)
+        passes_for(Method::BirdNetV3, step as f64 / RATE, true)
     }
 
     type Brief = (Vec<u32>, Option<bool>, bool, (u32, u32), Option<Option<u32>>);
@@ -1433,5 +1805,77 @@ mod tests {
         assert_eq!(steps[4].filter, None);
         assert_eq!(steps[4].done, Some(Some(16_000)));
         assert_eq!(steps[4].offsets, p[2].offsets);
+    }
+
+    /// The window starts (s) that `part` has the worker score.
+    fn scored(part: &super::Part, rate: u32) -> Vec<f64> {
+        let pass = &part.pass;
+        oversample_ipc::classifier::pass_starts(
+            Method::BirdNetV3,
+            rate,
+            part.to - part.from,
+            &pass.offsets,
+        )
+        .into_iter()
+        .map(|s| s as f64 / RATE)
+        .filter(|s| !pass.skip.iter().any(|k| (k - s).abs() < 1e-9))
+        .map(|s| s + pass.origin_s)
+        .collect()
+    }
+
+    /// Each pass streams what the results lack, and nothing when they lack
+    /// nothing.
+    #[test]
+    fn a_pass_scores_only_the_windows_without_results() {
+        const HZ: u32 = 48_000;
+        // The last half second is too short for a window of its own.
+        let total = 60 * HZ as u64 + HZ as u64 / 2;
+        let part = |offsets: &[u32], filter: Option<&WindowFilter>, stored: &[f64]| {
+            let stored: Vec<u64> = stored.iter().map(|s| (s * RATE) as u64).collect();
+            part_for(Method::BirdNetV3, HZ, total, false, offsets, filter, |s| {
+                stored.contains(&s)
+            })
+        };
+        let end_to_end: Vec<f64> = (0..20).map(|k| k as f64 * 3.0).collect();
+        // Nothing stored: the whole recording, as one pass.
+        let p = part(&[0], None, &[]).unwrap();
+        assert_eq!((p.from, p.to), (0, total));
+        assert!(p.pass.skip.is_empty() && p.pass.filter.is_none());
+        assert_eq!(scored(&p, HZ), end_to_end);
+        // All stored (the same step again, or a finer one's first pass).
+        assert_eq!(part(&[0], None, &end_to_end), None);
+        // A 0.5 s step after a 1 s step: only the half seconds.
+        let ones: Vec<f64> = (0..59).map(f64::from).collect();
+        let halves = [16_000, 32_000, 64_000, 80_000];
+        let p = part(&halves, None, &ones).unwrap();
+        let got = scored(&p, HZ);
+        assert!(got.iter().all(|s| (s - s.floor() - 0.5).abs() < 1e-9));
+        assert_eq!(got.len(), 39);
+        // Stopped part way: from a little before the first window missing.
+        let p = part(&[0], None, &end_to_end[..12]).unwrap();
+        assert_eq!(scored(&p, HZ), end_to_end[12..].to_vec());
+        assert!(p.from > 30 * HZ as u64 && p.from <= 36 * HZ as u64);
+        assert!(p.to >= 60 * HZ as u64 && p.to <= total);
+        // Part of the recording: the windows that overlap 20 to 25 s.
+        let range = WindowFilter {
+            spans: vec![(20.0, 25.0)],
+            inside: true,
+        };
+        let p = part(&[0], Some(&range), &[21.0]).unwrap();
+        assert_eq!(scored(&p, HZ), vec![18.0, 24.0]);
+        assert!((p.to - p.from) < 13 * HZ as u64);
+        assert_eq!(part(&[0], Some(&range), &end_to_end), None);
+    }
+
+    #[test]
+    fn windows_of_an_earlier_step_on_the_grid_of_a_pass() {
+        let m = Method::BirdNetV3;
+        assert!(on_pass(m, &[0], 0.0) && on_pass(m, &[0], 33.0));
+        assert!(!on_pass(m, &[0], 1.0));
+        assert!(on_pass(m, &[32_000, 64_000], 31.0));
+        assert!(!on_pass(m, &[32_000, 64_000], 30.0));
+        assert!(!on_pass(m, &[0, 32_000, 64_000], 30.25));
+        assert!(!on_pass(m, &[0], -3.0));
+        assert!(on_pass(Method::Bats, &[0], 0.5625 * 7.0));
     }
 }

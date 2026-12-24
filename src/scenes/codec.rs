@@ -185,6 +185,12 @@ pub fn controls_of(changed: &[&'static Field]) -> (Vec<Control>, usize) {
     (controls, count)
 }
 
+/// "Pitch and formants". A scene always states it, also when it is on, which is
+/// the format's default. Up to v0.5.599 it was on for everybody and showed
+/// nothing before the Voice tab was opened, so a scene without this key says
+/// nothing about it (`apply::settings_of`).
+pub const VOICE_OVERLAY: &str = "show.overlays.voice";
+
 /// Writes the values of `paths` from `now` into `show` and `hear`.
 pub fn put(
     show: &mut Mapping,
@@ -201,7 +207,7 @@ pub fn put(
         }
         let value = values.0[i]
             .clone()
-            .filter(|v| defaults.0[i].as_ref() != Some(v));
+            .filter(|v| f.path == VOICE_OVERLAY || defaults.0[i].as_ref() != Some(v));
         let parts: Vec<&str> = f.path.split('.').collect();
         let map = if parts[0] == "show" {
             &mut *show

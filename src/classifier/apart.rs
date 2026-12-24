@@ -14,8 +14,8 @@ use super::boxes::BoxRun;
 pub use super::worker::Stopped;
 use super::worker::{self, Lane};
 use super::{
-    birdnet_v3_labels, catalog, labels, load_bat_heads_in, model_files, step_for, store, stream_in,
-    ClassifierError, ClassifierRun, ModelChoice, WINDOWS_PER_PIECE,
+    birdnet_v3_labels, catalog, labels, load_bat_heads_in, model_files, passes_for, step_for,
+    store, stream_in, ClassifierError, ClassifierRun, ModelChoice, WINDOWS_PER_PIECE,
 };
 use crate::channel_choice::MeasuredChannels;
 use crate::state::store_fields::*;
@@ -118,25 +118,9 @@ pub async fn run_with_boxes(
     let (backbone, head) = model_files(choice);
     let step_secs = step_for(method, step_secs);
     let model_rate = method.model_rate() as f64;
-    let window = method.window_samples() as u32;
-    let mut passes = oversample_ipc::classifier::refine_passes(
-        window,
-        method.step_samples(step_secs).unwrap_or(window),
-    );
     // As `super::run_task`: the windows on the 1.5 s grid name the boxes, in
-    // a pass of their own when the step does not give them. The step the
-    // results report stays as it was.
-    let grid = (oversample_ipc::classifier::boxes::CLIP_HOP_S * model_rate) as u32;
-    let naming_pass = boxes && !passes.iter().any(|p| p.offsets.contains(&grid));
-    if naming_pass {
-        passes.insert(
-            1.min(passes.len()),
-            oversample_ipc::classifier::Pass {
-                offsets: vec![grid],
-                spacing: window,
-            },
-        );
-    }
+    // a pass of their own when the step does not give them.
+    let (passes, naming_pass) = passes_for(method, step_secs, boxes);
     let key = (channels, method);
     // The box pass counts as one more pass for the progress.
     let n = (passes.len() + usize::from(boxes)).max(1) as f64;
@@ -158,8 +142,7 @@ pub async fn run_with_boxes(
             run_id,
             key,
             rate,
-            pass.offsets.clone(),
-            None,
+            worker::PassSpec::all(pass.offsets.clone()),
             worker::BoxPass::None,
         )?;
         stream_in(
@@ -168,6 +151,7 @@ pub async fn run_with_boxes(
             channels.view,
             run_id,
             piece,
+            (0, source.total_samples()),
             |done| progress(((first + i) as f64 + done) / n),
             alive,
         )
@@ -268,11 +252,20 @@ async fn box_pass(
         run_id,
         (channels, method),
         rate,
-        vec![0],
-        None,
+        worker::PassSpec::all(vec![0]),
         worker::BoxPass::Only,
     )?;
-    stream_in(Lane::Apart, source, channels.view, run_id, piece, progress, alive).await?;
+    stream_in(
+        Lane::Apart,
+        source,
+        channels.view,
+        run_id,
+        piece,
+        (0, source.total_samples()),
+        progress,
+        alive,
+    )
+    .await?;
     // `BoxesDone` comes before the pass's `Done`, which `stream_in` waits for.
     let (raw, samples) = worker::take_boxes(Lane::Apart);
     let mut b = BoxRun::new(rate);

@@ -156,6 +156,7 @@ pub struct ViewPos {
 pub struct FocusSnapshot {
     pub user_range: crate::focus_stack::FocusRange,
     pub overrides: Vec<crate::focus_stack::FocusLayer>,
+    pub before_peak: Option<crate::focus_stack::BeforePeak>,
 }
 
 /// Per-file scope state held in a side-table keyed by the stable `LoadedFile.id`,
@@ -2386,47 +2387,27 @@ pub struct PsdState {
     pub apply_eq: bool,
     pub apply_notch: bool,
     pub apply_nr: bool,
+    /// "Peak kHz".
+    pub peak_range: crate::power_spectrum::PeakRange,
     /// Temporary frequency overlays from PSD hover: (freq_hz, label, color_css).
     pub hover_freqs: Vec<(f64, String, String)>,
 }
 
-/// The Voice tab and its marks over the spectrogram (`crate::voice`). The
-/// measurement runs from an Effect in `crate::voice::install`, so the marks
-/// stay up to date while another tab is shown.
-#[derive(Clone, Debug, Store)]
+/// The Voice tab, the pitch strip and the formant dots (`crate::voice`).
+#[derive(Clone, Debug, Default, Store)]
 pub struct VoiceState {
-    /// "Show on spectrogram". Lasts for the session.
+    /// The switch "Pitch and formants". Off at the start, and turned on when
+    /// the Voice tab is first opened. Lasts for the session.
     pub show_on_spectrogram: bool,
     /// "Voice of" and the fields under it. Change it with
     /// `crate::voice::choose_settings`, which also stores it.
     pub settings: crate::voice::VoiceSettings,
-    /// Set when the Voice tab is first shown. Until then nothing is
-    /// measured, even with "Show on spectrogram" on.
+    /// The Voice tab has been opened.
     pub used: bool,
-    /// The latest finished measurement. Cleared when the current file
-    /// changes.
+    /// The Voice tab's latest measurement. Cleared when another sound is
+    /// opened.
     pub result: Option<std::sync::Arc<crate::voice::VoiceResult>>,
-    /// Share of the measurement done, 0 to 1, while one runs.
-    pub progress: Option<f32>,
-    /// Why the current stretch was not measured, when it was not.
-    pub not_measured: Option<crate::voice::NotMeasured>,
-    /// The speech network's weights are loaded. A result made without them is
-    /// then measured again.
-    pub speech_ready: bool,
-}
-
-impl Default for VoiceState {
-    fn default() -> Self {
-        Self {
-            show_on_spectrogram: true,
-            settings: crate::voice::VoiceSettings::default(),
-            used: false,
-            result: None,
-            progress: None,
-            not_measured: None,
-            speech_ready: false,
-        }
-    }
+    pub speech_file: crate::voice::SpeechFile,
 }
 
 /// Project (.batproj) state.
@@ -2783,6 +2764,9 @@ pub struct FilterState {
     /// when active. (Mirrors `FocusRange::is_active`.)
     pub band_ff_freq_lo: f64,
     pub band_ff_freq_hi: f64,
+    /// The peak the band was set around, while the band is active and the
+    /// peak is inside it (`FocusRange::mark`).
+    pub band_ff_mark: Option<f64>,
     /// True while the user is live-dragging the band gutter.
     pub band_ff_dragging: bool,
 }
@@ -2837,6 +2821,7 @@ pub mod store_fields {
     pub use super::ClassifierStateStoreFields;
     pub use super::DriveStateStoreFields;
     pub use super::VoiceStateStoreFields;
+    pub use crate::region::RegionStateStoreFields;
     pub use crate::scenes::apply::SceneStateStoreFields;
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
@@ -3415,6 +3400,8 @@ pub struct AppState {
     /// Google Drive copies of annotation and project files.
     pub drive: Store<DriveState>,
     /// Voice tab: settings and the latest measurement.
+    /// Which part of the sound the sidebar's tabs are about (`crate::region`).
+    pub region: Store<crate::region::RegionState>,
     pub voice: Store<VoiceState>,
     /// Source layers overlay (beta, local development only).
     pub source_layers: Store<crate::source_layers::SourceLayersState>,
@@ -3772,6 +3759,7 @@ impl AppState {
                 bandpass_range: BandpassRange::FollowFocus,
                 band_ff_freq_lo: 0.0,
                 band_ff_freq_hi: 0.0,
+                band_ff_mark: None,
                 band_ff_dragging: false,
             }),
             gain: Store::new(GainState {
@@ -3974,6 +3962,7 @@ impl AppState {
 
             classifier: Store::new(ClassifierState::default()),
             drive: Store::new(DriveState::new()),
+            region: Store::new(crate::region::RegionState::default()),
             voice: Store::new(VoiceState {
                 settings: crate::voice::saved_settings(),
                 ..VoiceState::default()
@@ -4052,6 +4041,7 @@ impl AppState {
                 apply_eq: false,
                 apply_notch: false,
                 apply_nr: false,
+                peak_range: crate::power_spectrum::PeakRange::Auto,
                 hover_freqs: Vec::new(),
             }),
 
@@ -5141,11 +5131,11 @@ impl AppState {
             self.viewmode.channel_view().get(),
             self.interaction.selection().get(),
             self.interaction.active_focus().get(),
+            self.filter.band_ff_mark().get(),
             self.annotations.selected_ids().get(),
         );
         let view = self.viewmode.channel_view().get_untracked();
-        // The same selection playback would use: its time range and band.
-        let selection = crate::audio::playback::effective_selection(self);
+        let selection = crate::audio::playback::selection_to_play(self);
         let range_secs = match selection {
             Some(sel) => (sel.time_start, sel.time_end),
             None => (0.0, crate::audio::peak::PROCESSED_PEAK_SECS),
@@ -5260,47 +5250,55 @@ impl AppState {
         self.sync_focus_outputs();
     }
 
-    /// Set only the lower BandFF bound (for drag handles).
-    pub fn set_band_ff_lo(&self, lo: f64) {
-        let hi = self.filter.band_ff_freq_hi().get_untracked();
-        self.set_band_ff_range(lo, hi);
+    /// Called when an edge or the whole of the band in force is dragged. A
+    /// marked peak stays marked while it is inside the band.
+    pub fn move_band_ff_edges(&self, lo: f64, hi: f64) {
+        self.viewmode.focus_stack().update(|s| s.move_edges(lo, hi));
+        self.sync_focus_outputs();
     }
 
-    /// Set only the upper BandFF bound (for drag handles).
-    pub fn set_band_ff_hi(&self, hi: f64) {
-        let lo = self.filter.band_ff_freq_lo().get_untracked();
-        self.set_band_ff_range(lo, hi);
+    /// Whether the HFR band is being dragged, in the main view or on the
+    /// frequency strip. Tracked.
+    pub fn band_ff_in_drag(&self) -> bool {
+        let handle = self.interaction.spec_drag_handle().get();
+        self.filter.band_ff_dragging().get() || handle.is_some_and(SpectrogramHandle::is_band_ff)
     }
 
     /// Push a bat book BandFF override. Enables HFR if not already on.
     pub fn push_bat_book_ff(&self, lo: f64, hi: f64) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        self.viewmode.focus_stack().update(|s| {
-            s.push_override(FocusSource::BatBook, FocusRange::new(lo, hi));
-            if !s.hfr_enabled() {
-                s.set_hfr_enabled(true);
-            }
+        self.push_ff_layer(crate::focus_stack::FocusSource::BatBook, lo, hi);
+    }
+
+    fn push_ff_layer(&self, source: crate::focus_stack::FocusSource, lo: f64, hi: f64) {
+        use crate::focus_stack::{AppMode, FocusRange};
+        let stack = self.viewmode.focus_stack();
+        let mode = self.playback.mode().get_untracked();
+        let (was_on, for_band, own_mode, own_pass) = stack.with_untracked(|s| {
+            (
+                s.hfr_enabled(),
+                matches!(s.app_mode(mode), Some(AppMode::ForBand(_))),
+                s.saved_playback_mode(),
+                s.saved_bandpass_mode(),
+            )
         });
-        // Ensure playback mode is not Normal when HFR is on
-        if self.playback.mode().get_untracked() == PlaybackMode::Normal {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_playback_mode();
-            self.playback
-                .mode()
-                .set(saved.unwrap_or(PlaybackMode::PitchShift));
+        stack.update(|s| {
+            s.push_override(source, FocusRange::new(lo, hi));
+            s.set_hfr_enabled(true);
+        });
+        if !was_on {
+            self.swap_gains();
+        }
+        // Ensure playback mode is not Normal when HFR is on. A mode chosen
+        // because of a peak is chosen again in `sync_focus_outputs`.
+        if mode == PlaybackMode::Normal && !for_band {
+            let start = own_mode.unwrap_or(PlaybackMode::PitchShift);
+            stack.update(|s| s.set_app_mode(own_mode.is_none().then_some(AppMode::Start(start))));
+            self.playback.mode().set(start);
         }
         if self.filter.bandpass_mode().get_untracked() == BandpassMode::Off {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_bandpass_mode();
             self.filter
                 .bandpass_mode()
-                .set(saved.unwrap_or(BandpassMode::Auto));
+                .set(own_pass.unwrap_or(BandpassMode::Auto));
         }
         self.sync_focus_outputs();
     }
@@ -5315,47 +5313,29 @@ impl AppState {
         if let Some(range) = restore {
             if !range.is_active() {
                 // No active focus to restore — turn off HFR
-                self.viewmode
-                    .focus_stack()
-                    .update(|s| s.set_hfr_enabled(false));
-                self.playback.mode().set(PlaybackMode::Normal);
-                self.filter.bandpass_mode().set(BandpassMode::Off);
+                self.turn_off_layers_hfr();
             }
         }
         // If adopted (restore is None): user range is correct, HFR stays as-is
         self.sync_focus_outputs();
     }
 
+    /// Turns HFR off when it was on only for the band of a species or an
+    /// annotation. The caller writes the outputs.
+    fn turn_off_layers_hfr(&self) {
+        let stack = self.viewmode.focus_stack();
+        if !stack.with_untracked(|s| s.hfr_enabled()) {
+            return;
+        }
+        stack.update(|s| s.set_hfr_enabled(false));
+        self.swap_gains();
+        self.playback.mode().set(PlaybackMode::Normal);
+        self.filter.bandpass_mode().set(BandpassMode::Off);
+    }
+
     /// Push an annotation BandFF override. Only for annotations with freq bounds.
     pub fn push_annotation_ff(&self, lo: f64, hi: f64) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        self.viewmode.focus_stack().update(|s| {
-            s.push_override(FocusSource::Annotation, FocusRange::new(lo, hi));
-            if !s.hfr_enabled() {
-                s.set_hfr_enabled(true);
-            }
-        });
-        if self.playback.mode().get_untracked() == PlaybackMode::Normal {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_playback_mode();
-            self.playback
-                .mode()
-                .set(saved.unwrap_or(PlaybackMode::PitchShift));
-        }
-        if self.filter.bandpass_mode().get_untracked() == BandpassMode::Off {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_bandpass_mode();
-            self.filter
-                .bandpass_mode()
-                .set(saved.unwrap_or(BandpassMode::Auto));
-        }
-        self.sync_focus_outputs();
+        self.push_ff_layer(crate::focus_stack::FocusSource::Annotation, lo, hi);
     }
 
     /// Pop the annotation BandFF override.
@@ -5373,11 +5353,7 @@ impl AppState {
                     .get_untracked()
                     .has_override(FocusSource::BatBook)
             {
-                self.viewmode
-                    .focus_stack()
-                    .update(|s| s.set_hfr_enabled(false));
-                self.playback.mode().set(PlaybackMode::Normal);
-                self.filter.bandpass_mode().set(BandpassMode::Off);
+                self.turn_off_layers_hfr();
             }
         }
         self.sync_focus_outputs();
@@ -5443,7 +5419,6 @@ impl AppState {
         }
     }
 
-    /// Toggle HFR on/off. Saves/restores playback mode, bandpass, and gain.
     /// Set the playback gain mode, keeping `gain.auto` and the mode the Gain
     /// switch turns back on in step.
     pub fn set_gain_mode(&self, mode: GainMode) {
@@ -5468,55 +5443,71 @@ impl AppState {
         }
     }
 
-    pub fn toggle_hfr(&self) {
-        // Swap gain_db between HFR-on and HFR-off so we don't blast eardrums
+    /// The mode HFR starts in: `saved`, the one it was last used with, else
+    /// pitch shift for a file that can hold ultrasound. `now` is the mode
+    /// before HFR is turned on.
+    pub(crate) fn hfr_start_mode(
+        &self,
+        saved: Option<PlaybackMode>,
+        now: PlaybackMode,
+    ) -> PlaybackMode {
+        if let Some(mode) = saved {
+            return mode;
+        }
+        // For ≤48 kHz files, keep 1:1 — HF is used for bandpass only.
+        let sample_rate = self.library.files().with_untracked(|files| {
+            self.library
+                .current_index()
+                .get_untracked()
+                .and_then(|i| files.get(i))
+                .map(|f| f.audio.sample_rate)
+                .unwrap_or(0)
+        });
+        let ultrasonic =
+            sample_rate == 0 || crate::dsp::ultrasonic::is_ultrasonic_rate(sample_rate);
+        if now == PlaybackMode::Normal && ultrasonic {
+            PlaybackMode::PitchShift
+        } else {
+            now
+        }
+    }
+
+    /// Swap gain_db between HFR-on and HFR-off so we don't blast eardrums.
+    /// Every way of turning HFR on or off calls this: files and scenes read the
+    /// two gains by whether HFR is on.
+    fn swap_gains(&self) {
         let current_gain = self.gain.db().get_untracked();
         let stashed_gain = self.gain.db_stash().get_untracked();
         self.gain.db().set(stashed_gain);
         self.gain.db_stash().set(current_gain);
+    }
 
+    /// Toggle HFR on/off. Saves/restores playback mode, bandpass, and gain.
+    pub fn toggle_hfr(&self) {
+        self.swap_gains();
         let stack = self.viewmode.focus_stack().get_untracked();
         if stack.hfr_enabled() {
             // Turning off: save current mode
             let current_mode = self.playback.mode().get_untracked();
             let current_bp = self.filter.bandpass_mode().get_untracked();
-            self.viewmode.focus_stack().update(|s| {
-                s.set_saved_playback_mode(Some(current_mode));
-                s.set_saved_bandpass_mode(Some(current_bp));
-                s.set_hfr_enabled(false);
-            });
+            self.viewmode
+                .focus_stack()
+                .update(|s| s.turn_hfr_off(current_mode, current_bp));
             self.filter.bandpass_mode().set(BandpassMode::Off);
             self.playback.mode().set(PlaybackMode::Normal);
         } else {
             // Turning on
-            self.viewmode.focus_stack().update(|s| {
-                s.set_hfr_enabled(true);
-            });
-            let stack = self.viewmode.focus_stack().get_untracked();
-            match stack.saved_playback_mode() {
-                Some(mode) => self.playback.mode().set(mode),
-                None => {
-                    if self.playback.mode().get_untracked() == PlaybackMode::Normal {
-                        // For ≤48 kHz files, keep 1:1 — HF is used for bandpass only.
-                        let sample_rate = self.library.files().with_untracked(|files| {
-                            self.library
-                                .current_index()
-                                .get_untracked()
-                                .and_then(|i| files.get(i))
-                                .map(|f| f.audio.sample_rate)
-                                .unwrap_or(0)
-                        });
-                        if sample_rate == 0
-                            || crate::dsp::ultrasonic::is_ultrasonic_rate(sample_rate)
-                        {
-                            self.playback.mode().set(PlaybackMode::PitchShift);
-                        }
-                    }
-                }
+            let now = self.playback.mode().get_untracked();
+            let mode = self.hfr_start_mode(stack.saved_playback_mode(), now);
+            if stack.saved_playback_mode().is_some() || mode != now {
+                self.playback.mode().set(mode);
             }
-            self.filter
-                .bandpass_mode()
-                .set(stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto));
+            let pass = stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto);
+            // At a peak `sync_focus_outputs` below chooses both for the band.
+            self.viewmode
+                .focus_stack()
+                .update(|s| s.turn_hfr_on(now, mode, pass));
+            self.filter.bandpass_mode().set(pass);
         }
         self.sync_focus_outputs();
     }
@@ -5530,11 +5521,12 @@ impl AppState {
     }
 
     /// Sync the focus stack's effective range to the output signals
-    /// (band_ff_freq_lo, band_ff_freq_hi, hfr_enabled). The output is clamped
-    /// to the active Nyquist (mic SR/2 when listening or recording, file SR/2
-    /// otherwise) so the band can never exceed what the source can resolve.
-    /// The unclamped user intent stays in the focus stack and re-applies when
-    /// the source changes back.
+    /// (band_ff_freq_lo, band_ff_freq_hi, band_ff_mark, hfr_enabled). The
+    /// output is clamped to the active Nyquist (mic SR/2 when listening or
+    /// recording, file SR/2 otherwise) so the band can never exceed what the
+    /// source can resolve. The unclamped user intent stays in the focus stack
+    /// and re-applies when the source changes back. A playback mode and PASS
+    /// that were chosen because of a peak are chosen again for the band.
     pub fn sync_focus_outputs(&self) {
         let stack = self.viewmode.focus_stack().get_untracked();
         let eff = stack.effective_range();
@@ -5548,9 +5540,14 @@ impl AppState {
         if self.filter.band_ff_freq_hi().get_untracked() != clamped_hi {
             self.filter.band_ff_freq_hi().set(clamped_hi);
         }
+        let mark = eff.with_edges(clamped_lo, clamped_hi).mark;
+        if self.filter.band_ff_mark().get_untracked() != mark {
+            self.filter.band_ff_mark().set(mark);
+        }
         if self.viewmode.hfr_enabled().get_untracked() != hfr {
             self.viewmode.hfr_enabled().set(hfr);
         }
+        crate::listen::sync_with_band(*self);
     }
 
     /// The app's "Lowest bat frequency" setting (Settings > Bats): where bat
@@ -5609,27 +5606,30 @@ impl AppState {
         }
     }
 
-    /// [`Self::lowest_bat_hz`] without tracking.
     /// The current file's peak sample level (linear), from the whole file
     /// when it has been scanned and else the first 30 s; 0 when unknown.
-    /// ZC playback compresses its clicks below this level.
-    pub fn zc_reference_untracked(&self) -> f32 {
-        let Some(idx) = self.library.current_index().get_untracked() else {
+    /// ZC playback compresses its clicks below this level. Tracked.
+    pub fn zc_reference(&self) -> f32 {
+        let Some(idx) = self.library.current_index().get() else {
             return 0.0;
         };
-        self.library.files().with_untracked(|files| {
+        self.library.files().with(|files| {
             files
                 .get(idx)
                 .and_then(|f| {
-                    untrack(|| {
-                        crate::channel_choice::whole_file_peak_db(self, f)
-                            .or_else(|| crate::channel_choice::first_30s_peak_db(self, f))
-                    })
+                    crate::channel_choice::whole_file_peak_db(self, f)
+                        .or_else(|| crate::channel_choice::first_30s_peak_db(self, f))
                 })
                 .map_or(0.0, |db| 10f64.powf(db / 20.0) as f32)
         })
     }
 
+    /// [`Self::zc_reference`] without tracking.
+    pub fn zc_reference_untracked(&self) -> f32 {
+        untrack(|| self.zc_reference())
+    }
+
+    /// [`Self::lowest_bat_hz`] without tracking.
     pub fn lowest_bat_hz_untracked(&self) -> f32 {
         match self.library.current_index().get_untracked() {
             Some(idx) => self.lowest_bat_hz_for(idx),

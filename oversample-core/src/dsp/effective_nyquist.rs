@@ -49,8 +49,8 @@ const N_BANDS: usize = 32;
 /// A band is considered "populated" if its peak power is within this
 /// many dB of the loudest band's peak.
 const POPULATED_GAP_DB: f64 = 50.0;
-/// Search NFFT for the PSD.
-const NFFT: usize = 4096;
+/// FFT size of the spectrum that [`of_spectrum`] takes.
+pub const NFFT: usize = 4096;
 /// Treat anything below this ratio as band-limited.
 const BAND_LIMITED_RATIO: f64 = 0.95;
 /// How far above the samples' rounding noise a band's level must be to count
@@ -88,6 +88,22 @@ pub fn detect(
     bits_per_sample: u16,
     is_float: bool,
 ) -> EffectiveNyquistResult {
+    of_spectrum(
+        &psd::compute_psd(samples, sample_rate, NFFT, None),
+        samples.len() as u64,
+        bits_per_sample,
+        is_float,
+    )
+}
+
+/// [`detect`] for a spectrum with FFT size [`NFFT`] of `samples` samples.
+pub fn of_spectrum(
+    psd: &PsdResult,
+    samples: u64,
+    bits_per_sample: u16,
+    is_float: bool,
+) -> EffectiveNyquistResult {
+    let sample_rate = psd.sample_rate;
     let claimed_nyquist = sample_rate as f64 / 2.0;
     let default = EffectiveNyquistResult {
         verdict: EffectiveNyquistVerdict::NotApplicable,
@@ -99,14 +115,13 @@ pub fn detect(
         drop_db: 0.0,
     };
 
-    if samples.len() < NFFT * 4 {
+    if samples < NFFT as u64 * 4 {
         return EffectiveNyquistResult {
             explanation: "Recording too short for effective-Nyquist analysis".into(),
             ..default
         };
     }
 
-    let psd: PsdResult = psd::compute_psd(samples, sample_rate, NFFT, None);
     let n_bins = psd.power_db.len(); // = NFFT/2 + 1
     if n_bins < N_BANDS * 2 {
         return EffectiveNyquistResult {

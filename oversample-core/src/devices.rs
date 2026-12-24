@@ -34,6 +34,36 @@ pub enum DeviceKind {
     FieldRecorder,
 }
 
+/// Where the resolution of a device's converter is known from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdcSource {
+    Maker,
+    /// Its published firmware takes readings of this size; the maker's
+    /// documents don't say.
+    Firmware,
+}
+
+/// A device's analogue-to-digital converter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Adc {
+    pub bits: u8,
+    pub source: AdcSource,
+}
+
+const fn stated(bits: u8) -> Option<Adc> {
+    Some(Adc {
+        bits,
+        source: AdcSource::Maker,
+    })
+}
+
+const fn from_firmware(bits: u8) -> Option<Adc> {
+    Some(Adc {
+        bits,
+        source: AdcSource::Firmware,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KnownDevice {
     pub id: &'static str,
@@ -43,8 +73,9 @@ pub struct KnownDevice {
     /// Lower-case letters and digits only. The device is recognised when a
     /// file's device text, reduced the same way, contains one of these.
     pub aliases: &'static [&'static str],
-    /// Resolution of the analogue-to-digital converter, when the maker states it.
-    pub adc_bits: Option<u8>,
+    /// The converter's resolution. `None` when neither the maker nor the
+    /// firmware says; a file's own bit depth is not evidence of it.
+    pub adc: Option<Adc>,
     /// The files it writes, in a few words: "16-bit WAV".
     pub files: &'static str,
     pub expect: Expect,
@@ -53,10 +84,11 @@ pub struct KnownDevice {
     /// Rates that few other devices use, so a file at one of them points to
     /// this device even when `rates` is not known in full.
     pub telltale_rates: &'static [u32],
-    /// What the app's test library showed, in one sentence. Empty when the
-    /// library has no files from this device.
+    /// What the app's test recordings showed, in a sentence or two. Empty when
+    /// there are none from this device.
     pub measured: &'static str,
-    /// Maker's documents: label and address.
+    /// Maker's documents: label and address. The first one is shown in Data
+    /// analysis. It must support an `adc` that the maker states.
     pub sources: &'static [(&'static str, &'static str)],
     /// Body size in millimetres: width, height and depth, standing as in its
     /// drawing.
@@ -138,6 +170,14 @@ mod tests {
                 "duplicate id {}",
                 d.id
             );
+        }
+    }
+
+    #[test]
+    fn a_converter_stated_by_the_maker_has_a_source() {
+        for d in DEVICES {
+            let stated = d.adc.is_some_and(|a| a.source == AdcSource::Maker);
+            assert!(!stated || !d.sources.is_empty(), "{} has no source", d.id);
         }
     }
 

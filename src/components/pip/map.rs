@@ -1,7 +1,9 @@
 //! The latent space box: where BirdNET places the last 3 s of sound among the
-//! species it knows. `crate::live_embedding` runs the model and draws the
-//! map, as it does for the Call detection tab. While that tab shows its own
-//! live view, both show the model picked there.
+//! species it knows. `crate::live_embedding` finds the reading among the
+//! file's results or runs the model, and draws the map, as it does for the
+//! Call detection tab. While that tab shows its own live view, both show the
+//! model picked there. Without it the box shows a model that has results for
+//! the file, and BirdNET V2.4 when none has.
 
 use super::{Frame, PipFrame};
 use crate::classifier::{self, DownloadStatus, ModelChoice};
@@ -34,7 +36,7 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
     classifier::refresh_downloads(state);
     // Start once the model has been downloaded.
     Effect::new(move |_| {
-        let model = live_embedding::active();
+        let model = live_embedding::shown_model();
         let ready = state.classifier.downloads().with(|d| {
             model
                 .parts
@@ -56,7 +58,7 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
     let sound_on = move || state.playback.is_playing().get() || state.sound_in();
     let downloading = move || {
         state.classifier.downloads().with(|d| {
-            live_embedding::active()
+            live_embedding::shown_model()
                 .parts
                 .iter()
                 .any(|f| matches!(d.get(f.id), Some(DownloadStatus::Downloading { .. })))
@@ -64,7 +66,7 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
     };
     // What to show in place of the map.
     let instead = move || -> Option<AnyView> {
-        let name = live_embedding::active().name;
+        let name = live_embedding::shown_model().name;
         let text = match state.classifier.live().get() {
             LiveStatus::NeedsDownload if downloading() => format!("Downloading {name}\u{2026}"),
             LiveStatus::NeedsDownload => {
@@ -82,9 +84,10 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
                     .into_any(),
                 )
             }
-            LiveStatus::Loading => format!("Loading {name}\u{2026}"),
             LiveStatus::Failed(e) => format!("{name} stopped: {e}"),
+            // A map on screen stays until the next model's takes its place.
             _ if readout.with(Option::is_some) => return None,
+            LiveStatus::Loading => format!("Loading {name}\u{2026}"),
             _ if sound_on() => format!("Starting {name}\u{2026}"),
             _ => "Press Play, or listen with the microphone".to_string(),
         };
@@ -94,7 +97,7 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
     // confidence.
     let facts = move || {
         let r = readout2.get()?;
-        let min = classifier::min_confidence(state, live_embedding::active().method);
+        let min = classifier::min_confidence(state, r.method);
         let best = r.top.first().map(|top| (top.common.as_str(), top.score));
         let f = live_embedding::facts(best, r.ultrasonic, min);
         let tag = (f.grade == Grade::Low).then(low_tag);
