@@ -340,11 +340,21 @@ fn other_views() -> Vec<Field> {
             "view.chroma.colors",
             VIEW,
             &[
-                (ChromaColormap::PitchClass, "pitch_class"),
+                (ChromaColormap::Name, "pitch_class"),
                 (ChromaColormap::Warm, "warm"),
-                (ChromaColormap::Solid, "solid"),
                 (ChromaColormap::Octave, "octave"),
-                (ChromaColormap::Flow, "flow"),
+                // Colours that earlier versions also had.
+                (ChromaColormap::Name, "solid"),
+                (ChromaColormap::Name, "flow"),
+            ],
+        ),
+        choice(
+            "show.chroma.layout",
+            "view.chroma.layout",
+            VIEW,
+            &[
+                (ChromaLayout::PianoRoll, "piano_roll"),
+                (ChromaLayout::TwelveNotes, "twelve_notes"),
             ],
         ),
         choice(
@@ -352,19 +362,11 @@ fn other_views() -> Vec<Field> {
             "view.chroma.range",
             VIEW,
             &[
+                (ChromaRange::Auto, "auto"),
                 (ChromaRange::Full, "full"),
                 (ChromaRange::Audible, "audible"),
                 (ChromaRange::Musical, "musical"),
                 (ChromaRange::Ultrasound, "ultrasound"),
-            ],
-        ),
-        choice(
-            "show.chroma.source",
-            "view.chroma.source",
-            VIEW,
-            &[
-                (ChromaSource::Resonators, "resonators"),
-                (ChromaSource::Fft, "fft"),
             ],
         ),
         float32(

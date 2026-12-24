@@ -24,7 +24,6 @@
 //! - Flow (120 MB) — optical-flow tiles
 //! - Reassignment: main-frequency line points (LOD 2+ only), kept in
 //!   `reassign_line`
-//! - Chromagram (64 MB) — chromagram tiles
 //!
 //! Tiles are computed asynchronously via `spawn_local` with `setTimeout(0)`
 //! yielding to keep the UI responsive. Concurrency is capped at
@@ -63,8 +62,6 @@ const XFORM_TILE_PAD: usize = 8192;
 const MAGNITUDE_MAX_BYTES: usize = 512 * 1024 * 1024;
 /// Flow cache budget.
 const FLOW_MAX_BYTES: usize = 120 * 1024 * 1024;
-/// Chromagram cache budget.
-const CHROMA_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Resonator cache budget. Resonator tiles have the same layout as magnitude
 /// tiles (dB per pixel) so this sizing mirrors the magnitude cache.
 const RESONATOR_MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -362,7 +359,7 @@ pub fn fallback_tile_info(
 // external callers keep using `tile_cache::Tile`; the wasm-coupled machinery
 // (thread-locals, scheduling, generations, `js_sys::Date` time) stays here.
 use oversample_core::canvas::tile_cache_core::{
-    in_flight_active_count, in_flight_is_active, ChromaKey, TileCache,
+    in_flight_active_count, in_flight_is_active, TileCache,
 };
 pub use oversample_core::canvas::tile_cache_core::{Tile, TileKey};
 
@@ -385,17 +382,6 @@ thread_local! {
     static FLOW_CACHE_GENERATION: RefCell<u64> = const { RefCell::new(0) };
 
 
-    /// Chromagram tile cache (baseline-LOD only). 512 LRU-compaction floor
-    /// matches the original ChromaTileCache (vs 1024 for the multi-LOD caches).
-    static CHROMA_CACHE: RefCell<TileCache<ChromaKey>> =
-        RefCell::new(TileCache::with_floor(CHROMA_MAX_BYTES, 512));
-    static CHROMA_IN_FLIGHT: RefCell<HashMap<ChromaKey, f64>> =
-        RefCell::new(HashMap::new());
-
-    /// Cached per-file global chromagram normalisation maxima (max_class, max_note).
-    static CHROMA_GLOBAL_MAX: RefCell<HashMap<usize, (f32, f32)>> =
-        RefCell::new(HashMap::new());
-
     /// Resonator tile cache — multi-LOD, same TileKey as magnitude tiles.
     /// Stores absolute dB values per pixel (identical layout to magnitude tiles).
     static RESONATOR_CACHE: RefCell<TileCache> = RefCell::new(TileCache::new(RESONATOR_MAX_BYTES));
@@ -414,11 +400,9 @@ pub(crate) fn at_spawn_limit() -> bool {
     let flow =
         FLOW_IN_FLIGHT.with(|s| in_flight_active_count(&s.borrow(), now, IN_FLIGHT_TIMEOUT_MS));
     let reassign = crate::canvas::reassign_line::in_flight_count(now);
-    let chroma =
-        CHROMA_IN_FLIGHT.with(|s| in_flight_active_count(&s.borrow(), now, IN_FLIGHT_TIMEOUT_MS));
     let reson = RESONATOR_IN_FLIGHT
         .with(|s| in_flight_active_count(&s.borrow(), now, IN_FLIGHT_TIMEOUT_MS));
-    mag + flow + reassign + chroma + reson >= MAX_CONCURRENT_SPAWNS
+    mag + flow + reassign + reson >= MAX_CONCURRENT_SPAWNS
 }
 
 /// Magnitude tiles in flight (scheduled and not yet done).
@@ -443,9 +427,6 @@ pub(crate) fn has_active_in_flight<K: Eq + std::hash::Hash>(
 // the public `*_tile` / `clear_*` functions below are thin shims that pick a
 // ctx. The wasm scheduling in `schedule_*` still drives the thread-locals
 // directly — only this wrapper layer is deduplicated.
-//
-// Chroma is intentionally excluded: its key is (file_idx, tile_idx) and it has
-// bespoke global-max bookkeeping, so it keeps its own wrappers.
 struct CacheCtx {
     cache: &'static std::thread::LocalKey<RefCell<TileCache>>,
     in_flight: &'static std::thread::LocalKey<RefCell<HashMap<TileKey, f64>>>,
@@ -607,7 +588,7 @@ pub fn clear_all_caches() {
     clear_all_tiles();
     clear_flow_cache();
     crate::canvas::reassign_line::clear_all();
-    clear_chroma_cache();
+    crate::canvas::note_tiles::clear();
     clear_resonator_cache();
 }
 
@@ -2410,416 +2391,6 @@ pub fn schedule_flow_tile(
 
         FLOW_CACHE.with(|c| c.borrow_mut().insert(file_idx, lod, tile_idx, rendered));
         FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
-    });
-}
-
-// ── Chromagram tile cache (baseline-LOD only) ───────────────────────────────
-
-pub fn get_chroma_tile(file_idx: usize, tile_idx: usize) -> Option<()> {
-    CHROMA_CACHE.with(|c| c.borrow().get(file_idx, tile_idx).map(|_| ()))
-}
-
-pub fn borrow_chroma_tile<R>(
-    file_idx: usize,
-    tile_idx: usize,
-    f: impl FnOnce(&Tile) -> R,
-) -> Option<R> {
-    CHROMA_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        let key = ChromaKey { file_idx, tile_idx };
-        if cache.contains_key(&key) {
-            cache.touch(key);
-            drop(cache);
-            CHROMA_CACHE.with(|c| c.borrow().get_keyed(&key).map(f))
-        } else {
-            None
-        }
-    })
-}
-
-pub fn clear_chroma_cache() {
-    CHROMA_CACHE.with(|c| c.borrow_mut().clear_all());
-    CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().clear());
-    CHROMA_GLOBAL_MAX.with(|m| m.borrow_mut().clear());
-}
-
-/// Clear rendered chroma tiles for a single file while preserving the
-/// running global-max cache. Used by the resonator chroma path when a
-/// freshly-computed tile raises the global max enough that previously
-/// rendered (over-bright) tiles need to be redone with the new max.
-/// In-flight requests are left alone — they'll overwrite when they finish
-/// and any still-stale tiles will be caught by the next growth event.
-fn clear_chroma_tiles_for_file_keep_max(file_idx: usize) {
-    CHROMA_CACHE.with(|c| c.borrow_mut().clear_keys(|k| k.file_idx == file_idx));
-}
-
-/// Schedule a chromagram tile for background generation (baseline LOD).
-///
-/// The compute source is selected by `state.chroma.source()`:
-/// - [`ChromaSource::Fft`] re-bins linear STFT magnitudes into notes,
-///   reusing cached STFT columns from `spectral_store` when available.
-/// - [`ChromaSource::Resonators`] (default) builds a constant-Q resonator
-///   bank with one resonator per note and reads its magnitudes directly,
-///   giving uniform pitch selectivity from sub-bass to ultrasound.
-pub fn schedule_chroma_tile(state: AppState, file_idx: usize, tile_idx: usize) {
-    use crate::state::ChromaSource;
-
-    let key = ChromaKey { file_idx, tile_idx };
-    if CHROMA_CACHE.with(|c| c.borrow().contains_key(&key)) {
-        return;
-    }
-    if CHROMA_IN_FLIGHT.with(|s| has_active_in_flight(&mut s.borrow_mut(), &key)) {
-        return;
-    }
-    if at_spawn_limit() {
-        return;
-    }
-    CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
-
-    match state.chroma.source().get_untracked() {
-        ChromaSource::Fft => schedule_chroma_tile_fft(state, file_idx, tile_idx, key),
-        ChromaSource::Resonators => schedule_chroma_tile_resonator(state, file_idx, tile_idx, key),
-    }
-}
-
-/// FFT-sourced chromagram tile: re-bins linear STFT magnitudes into notes.
-/// Reuses `spectral_store` columns when present, falls back to file-embedded
-/// columns, then to on-demand STFT computation from audio samples.
-fn schedule_chroma_tile_fft(state: AppState, file_idx: usize, tile_idx: usize, key: ChromaKey) {
-    use crate::canvas::spectral_store;
-    use crate::dsp::chromagram;
-
-    spawn_local(async move {
-        yield_to_browser().await;
-
-        let is_current = is_current_file(&state, file_idx);
-        if !is_current {
-            for _ in 0..3 {
-                yield_to_browser().await;
-            }
-        }
-
-        let still_loaded = state
-            .library
-            .files()
-            .with_untracked(|files| file_idx < files.len());
-        if !still_loaded {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        }
-
-        let col_start = tile_idx * TILE_COLS;
-
-        let freq_res = state
-            .library
-            .files()
-            .with_untracked(|files| files.get(file_idx).map(|f| f.spectrogram.freq_resolution))
-            .unwrap_or(1.0);
-
-        let (min_octave, num_octaves) = state.chroma.range().get_untracked().octave_params();
-        let gain_db = state.chroma.gain().get_untracked();
-        let adapt = state.chroma.adapt().get_untracked();
-        let floor_db = state.chroma.floor_db().get_untracked();
-
-        // Try spectral_store first, then file columns, then compute on-demand from audio
-        // This path needs OWNED columns (used later, outside the store borrow),
-        // so clone here — unlike the immediate-use tile renders above.
-        let cols_from_store =
-            spectral_store::with_columns(file_idx, col_start, col_start + TILE_COLS, |cols, _| {
-                cols.iter()
-                    .map(|&c| c.clone())
-                    .collect::<Vec<crate::types::SpectrogramColumn>>()
-            });
-        let cols_from_file = if cols_from_store.is_some() {
-            None
-        } else {
-            state.library.files().with_untracked(|files| {
-                files.get(file_idx).and_then(|f| {
-                    if f.spectrogram.columns.is_empty() {
-                        return None;
-                    }
-                    let end = (col_start + TILE_COLS).min(f.spectrogram.columns.len());
-                    if col_start >= end {
-                        return None;
-                    }
-                    Some(f.spectrogram.columns[col_start..end].to_vec())
-                })
-            })
-        };
-
-        let stft_cols = if let Some(c) = cols_from_store {
-            c
-        } else if let Some(c) = cols_from_file {
-            c
-        } else {
-            // On-demand: compute STFT from audio samples (same as schedule_tile_on_demand)
-            let file = state.library.files().with_untracked(|files| {
-                files
-                    .get(file_idx)
-                    .map(|f| (DcTarget::of(f), f.audio.clone()))
-            });
-            let Some((dc_target, audio)) = file else {
-                CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-                return;
-            };
-
-            let cv = state.viewmode.channel_view().get_untracked();
-            let Some(dc) = display_dc::offset(dc_target, audio.source.as_ref(), cv).await else {
-                CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-                return;
-            };
-            let hop_size = BASELINE_HOP;
-            let fft_size = active_baseline_fft(state);
-            let sample_start = col_start * hop_size;
-            let sample_len = TILE_COLS * hop_size + fft_size;
-            let frames = ColumnFrames::new(fft_size, hop_size);
-
-            // Made as the spectral store's other columns are
-            // (`schedule_tile_on_demand`): delayed so each window is centred
-            // on its column, or its step of the column.
-            let Some(samples) = read_delayed(
-                audio.source.as_ref(),
-                cv,
-                dc,
-                sample_start,
-                sample_len,
-                frames.lead(1),
-                frames.frames_len(audio.source.total_samples() as usize, 1),
-            )
-            .await
-            else {
-                CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-                return;
-            };
-            if state.viewmode.channel_view().get_untracked() != cv {
-                // Other channels were chosen during the read, which cleared
-                // the cache and the request.
-                return;
-            }
-            let cols = frames.columns(&samples, audio.sample_rate, 0, TILE_COLS);
-            if cols.is_empty() {
-                CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-                return;
-            }
-
-            // Cache in spectral_store for future use
-            spectral_store::insert_columns(file_idx, col_start, &cols);
-            cols
-        };
-
-        // Compute global normalization max (needed for consistent brightness)
-        let global_max = CHROMA_GLOBAL_MAX.with(|m| m.borrow().get(&file_idx).copied());
-        let (max_class, max_note) = if let Some(gm) = global_max {
-            gm
-        } else {
-            let from_store = spectral_store::compute_chroma_global_max(
-                file_idx,
-                freq_res,
-                min_octave,
-                num_octaves,
-            );
-            let gm = from_store.unwrap_or_else(|| {
-                chromagram::compute_chroma_max(&stft_cols, freq_res, min_octave, num_octaves)
-            });
-            if gm.0 > 0.0 {
-                CHROMA_GLOBAL_MAX.with(|m| m.borrow_mut().insert(file_idx, gm));
-            }
-            gm
-        };
-
-        let rendered = chromagram::pre_render_chromagram_columns(
-            &stft_cols,
-            freq_res,
-            max_class,
-            max_note,
-            min_octave,
-            num_octaves,
-            gain_db,
-            adapt,
-            floor_db,
-        );
-
-        CHROMA_CACHE.with(|c| c.borrow_mut().insert(file_idx, tile_idx, rendered));
-        CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
-    });
-}
-
-/// Resonator-sourced chromagram tile: one constant-Q resonator per note.
-///
-/// Pre-pads with warm-up samples derived from the lowest in-range note's
-/// bandwidth so the EMA has converged by the first emitted column (same
-/// pattern as [`schedule_resonator_tile`]). Warm-up is capped at 0.25 s of
-/// audio so the deepest octaves don't make every tile prohibitively
-/// expensive — they remain usable, just not fully converged.
-///
-/// The global normalisation max is tracked progressively: each new tile may
-/// raise it, and a large jump (≥1.5×) invalidates previously rendered tiles
-/// so they get re-normalised to the new ceiling. Convergence is fast because
-/// the max only grows.
-fn schedule_chroma_tile_resonator(
-    state: AppState,
-    file_idx: usize,
-    tile_idx: usize,
-    key: ChromaKey,
-) {
-    use crate::dsp::chromagram::{
-        self, compute_chroma_columns_resonators, compute_chroma_max_from_columns,
-        CHROMA_RESONATOR_Q, CHROMA_RESONATOR_TAU_MAX_SECS,
-    };
-    use crate::dsp::resonators::warmup_samples;
-
-    spawn_local(async move {
-        yield_to_browser().await;
-
-        let is_current = is_current_file(&state, file_idx);
-        if !is_current {
-            for _ in 0..3 {
-                yield_to_browser().await;
-            }
-        }
-
-        let file = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
-                .map(|f| (DcTarget::of(f), f.audio.clone()))
-        });
-        let Some((dc_target, audio)) = file else {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        };
-
-        let (min_octave, num_octaves) = state.chroma.range().get_untracked().octave_params();
-        let gain_db = state.chroma.gain().get_untracked();
-        let adapt = state.chroma.adapt().get_untracked();
-        let floor_db = state.chroma.floor_db().get_untracked();
-        let cv = state.viewmode.channel_view().get_untracked();
-        let sr = audio.sample_rate;
-        let hop_size = BASELINE_HOP;
-
-        // Warm-up: dominated by the slowest resonator in the bank, which is
-        // the lowest in-range note — but its bandwidth is floored by the τ
-        // cap in `compute_chroma_columns_resonators`, so warm-up follows the
-        // floored bandwidth (not the unbounded constant-Q value). This keeps
-        // every tile a sane size regardless of how low the range goes.
-        let low_note_freq = {
-            let midi = ((min_octave + 1) * 12) as f32; // pitch class 0 = C
-            440.0_f32 * 2.0_f32.powf((midi - 69.0) / 12.0)
-        }
-        .max(1.0);
-        let bw_floor = 1.0 / (std::f32::consts::TAU * CHROMA_RESONATOR_TAU_MAX_SECS);
-        let low_bw = (low_note_freq / CHROMA_RESONATOR_Q).max(bw_floor);
-        let warmup = warmup_samples(sr, low_bw);
-        let warmup_cols = warmup.div_ceil(hop_size);
-        let warmup_samples_aligned = warmup_cols * hop_size;
-
-        let tile_sample_start = tile_idx * TILE_COLS * hop_size;
-        let padded_start = tile_sample_start.saturating_sub(warmup_samples_aligned);
-        let pre_pad_cols = (tile_sample_start - padded_start) / hop_size;
-        let padded_len = (pre_pad_cols + TILE_COLS) * hop_size;
-
-        let Some(dc) = display_dc::offset(dc_target, audio.source.as_ref(), cv).await else {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        };
-        let read = streaming_source::read_region_ready(
-            audio.source.as_ref(),
-            cv,
-            padded_start as u64,
-            padded_len,
-        )
-        .await;
-
-        let still_loaded = state
-            .library
-            .files()
-            .with_untracked(|files| file_idx < files.len());
-        if !still_loaded {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        }
-
-        let Some(mut samples) = read else {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        };
-        if samples.is_empty() {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        }
-        display_dc::subtract_dc(&mut samples, dc);
-
-        yield_to_browser().await;
-
-        if state.viewmode.channel_view().get_untracked() != cv {
-            // Other channels were chosen during the read, which cleared the
-            // cache and the request.
-            return;
-        }
-
-        let chromas = compute_chroma_columns_resonators(
-            &samples,
-            sr,
-            hop_size,
-            pre_pad_cols,
-            TILE_COLS,
-            min_octave,
-            num_octaves,
-            CHROMA_RESONATOR_Q,
-        );
-
-        if chromas.is_empty() {
-            CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-            return;
-        }
-
-        // Progressive global max: merge this tile's local max into the
-        // per-file running max. The tile is always rendered against the
-        // most-recent (largest) max so it's never over-bright; if the
-        // running max jumped notably, evict earlier (over-bright) tiles
-        // so they get redone with the new ceiling.
-        let local = compute_chroma_max_from_columns(&chromas, min_octave, num_octaves);
-        let prev = CHROMA_GLOBAL_MAX.with(|m| m.borrow().get(&file_idx).copied());
-        let merged_class = prev.map(|p| p.0.max(local.0)).unwrap_or(local.0);
-        let merged_note = prev.map(|p| p.1.max(local.1)).unwrap_or(local.1);
-        let merged = (merged_class, merged_note);
-
-        let grew_significantly = match prev {
-            None => merged_class > 0.0,
-            Some((pc, pn)) => {
-                let pc = pc.max(f32::MIN_POSITIVE);
-                let pn = pn.max(f32::MIN_POSITIVE);
-                (merged_class / pc) >= 1.5 || (merged_note / pn) >= 1.5
-            }
-        };
-
-        if merged_class > 0.0 {
-            CHROMA_GLOBAL_MAX.with(|m| m.borrow_mut().insert(file_idx, merged));
-        }
-        if grew_significantly && prev.is_some() {
-            clear_chroma_tiles_for_file_keep_max(file_idx);
-        }
-
-        let rendered = chromagram::pre_render_chroma_from_columns(
-            &chromas,
-            merged.0,
-            merged.1,
-            min_octave,
-            num_octaves,
-            gain_db,
-            adapt,
-            floor_db,
-        );
-
-        CHROMA_CACHE.with(|c| c.borrow_mut().insert(file_idx, tile_idx, rendered));
-        CHROMA_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
         state
             .viewmode
             .tile_ready_signal()

@@ -9,8 +9,8 @@ use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
-    resonator_bw_to_slider, resonator_slider_to_bw, AppState, ChromaColormap, ChromaRange,
-    ChromaSource, FftMode, FlowColorScheme, LayerPanel, MainView, ResonatorAlphaMode,
+    resonator_bw_to_slider, resonator_slider_to_bw, AppState, ChromaColormap, ChromaLayout,
+    ChromaRange, FftMode, FlowColorScheme, LayerPanel, MainView, ResonatorAlphaMode,
     ResonatorDensity, ResonatorFftMode, ResonatorHybridMode, ResonatorLayout, SpectrogramDisplay,
     WaveformView, RESONATOR_BW_SLIDER_MAX,
 };
@@ -926,6 +926,19 @@ pub fn MainViewButton() -> impl IntoView {
             {move || (state.viewmode.main_view().get() == MainView::Chromagram).then(|| {
                 view! {
                     <hr />
+                    <div class="layer-panel-title">"Layout"</div>
+                    {ChromaLayout::ALL.iter().map(|&layout| {
+                        view! {
+                            <button
+                                class=move || layer_opt_class(state.chroma.layout().get() == layout)
+                                on:click=move |_| state.chroma.layout().set(layout)
+                            >
+                                {layout.label()}
+                            </button>
+                        }
+                    }).collect_view()}
+
+                    <hr />
                     <div class="layer-panel-title">"Colormap"</div>
                     {ChromaColormap::ALL.iter().map(|&mode| {
                         view! {
@@ -947,19 +960,6 @@ pub fn MainViewButton() -> impl IntoView {
                                 on:click=move |_| state.chroma.range().set(range)
                             >
                                 {range.label()}
-                            </button>
-                        }
-                    }).collect_view()}
-
-                    <hr />
-                    <div class="layer-panel-title">"Source"</div>
-                    {ChromaSource::ALL.iter().map(|&src| {
-                        view! {
-                            <button
-                                class=move || layer_opt_class(state.chroma.source().get() == src)
-                                on:click=move |_| state.chroma.source().set(src)
-                            >
-                                {src.label()}
                             </button>
                         }
                     }).collect_view()}
@@ -1023,7 +1023,7 @@ pub fn MainViewButton() -> impl IntoView {
                                         state.chroma.adapt().set((v / 100.0).clamp(0.0, 1.0));
                                     }
                                 }
-                                on:dblclick=move |_| state.chroma.adapt().set(0.0)
+                                on:dblclick=move |_| state.chroma.adapt().set(0.5)
                             />
                             <span class="dsp-custom-value">{move || {
                                 let pct = (state.chroma.adapt().get() * 100.0).round() as i32;
@@ -1035,20 +1035,20 @@ pub fn MainViewButton() -> impl IntoView {
                             <input
                                 type="range"
                                 class="setting-range"
-                                min="-80" max="0" step="1"
+                                min="-80" max="-10" step="1"
                                 prop:value=move || state.chroma.floor_db().get().round().to_string()
                                 on:input=move |ev: web_sys::Event| {
                                     let target = ev.target().unwrap();
                                     let input: web_sys::HtmlInputElement = target.unchecked_into();
                                     if let Ok(v) = input.value().parse::<f32>() {
-                                        state.chroma.floor_db().set(v.clamp(-80.0, 0.0));
+                                        state.chroma.floor_db().set(v.clamp(-80.0, -10.0));
                                     }
                                 }
-                                on:dblclick=move |_| state.chroma.floor_db().set(-80.0)
+                                on:dblclick=move |_| state.chroma.floor_db().set(-35.0)
                             />
                             <span class="dsp-custom-value">{move || {
                                 let db = state.chroma.floor_db().get().round() as i32;
-                                if db <= -80 { "off".to_string() } else { format!("{} dB", db) }
+                                format!("{db} dB")
                             }}</span>
                         </div>
                     </div>

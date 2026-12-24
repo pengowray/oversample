@@ -4009,6 +4009,29 @@ a.open-link-btn {
     display: block;
 }
 
+/* The Chromagram's note at the pointer: a light band over its row, with its
+   name beside the keys. */
+.chroma-note {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: rgba(255, 255, 255, 0.12);
+    pointer-events: none;
+}
+
+.chroma-note > span {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.8);
+    color: #eee;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 /* The 3D spectrogram (src/view_3d.rs) covers the spectrogram's own canvas,
    which then has only the marks that are laid over the surface. That canvas
    stays in place, see-through, for the pointer. */

@@ -62,9 +62,10 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.flow.color_gain", 3.0_f32);
     d.is("view.flow.contrast", 1.0_f32);
     d.is("view.flow.colors", FlowColorScheme::RedBlue);
-    d.is("view.chroma.colors", ChromaColormap::PitchClass);
+    d.is("view.chroma.colors", ChromaColormap::Name);
+    // Scenes from before this key had the notes of one name together.
+    d.is("view.chroma.layout", ChromaLayout::TwelveNotes);
     d.is("view.chroma.range", ChromaRange::Full);
-    d.is("view.chroma.source", ChromaSource::Resonators);
     d.is("view.chroma.gain_db", 0.0_f32);
     d.is("view.chroma.contrast", 1.0_f32);
     d.is("view.chroma.adapt", 0.0_f32);

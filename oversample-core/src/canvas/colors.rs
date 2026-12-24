@@ -383,6 +383,13 @@ fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
+/// An Oklch colour as sRGB. `hue` is in turns: 0.08 is red, 0.3 yellow, 0.4
+/// green and 0.7 blue. A colour outside sRGB is cut off at its limits.
+pub fn oklch_rgb(lightness: f32, chroma: f32, hue: f32) -> [u8; 3] {
+    let (r, g, b) = oklch_to_linear_srgb(lightness, chroma, hue * std::f32::consts::TAU);
+    [r, g, b].map(|c| (linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0) as u8)
+}
+
 /// Pre-computed 256-entry Oklch phase hue colormap.
 /// Index maps linearly to hue angle [0, 2*PI). Fixed L=0.75, C=0.12 for
 /// sRGB gamut safety and good visibility. Perceptually uniform: all hues

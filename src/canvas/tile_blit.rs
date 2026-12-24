@@ -126,7 +126,7 @@ impl TileBlitCoords {
 
 /// Compute source/destination rectangles for blitting a tile at a given LOD.
 ///
-/// This is the core geometry shared by all tile blit functions (normal, flow, chromagram).
+/// This is the core geometry shared by all tile blit functions (spectrogram, flow, Chromagram).
 /// Returns None if the tile has zero size or the clip range doesn't intersect.
 ///
 /// The whole tile is fitted to whole pixels, and the clip range is cut out of

@@ -9,7 +9,7 @@ use crate::pip::LineStyle;
 use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
-    AppState, CanvasTool, ChromaColormap, ChromaRange, ChromaSource, DisplayFilterMode, FftMode,
+    AppState, CanvasTool, ChromaColormap, ChromaLayout, ChromaRange, DisplayFilterMode, FftMode,
     MainView, OverviewView, PlayheadPosition, ResonatorFftMode, ShieldStyle, SmearShown,
     SpectrogramDisplay, WaveformView,
 };
@@ -425,21 +425,25 @@ pub(super) fn entries() -> Vec<Entry> {
             Stage::Picture,
             plain!(
                 chroma.colormap,
-                ChromaColormap::PitchClass,
+                ChromaColormap::Name,
                 ChromaColormap::Warm
+            ),
+        ),
+        Entry::new(
+            "view.chroma.layout",
+            "Chromagram: Layout",
+            Stage::Picture,
+            plain!(
+                chroma.layout,
+                ChromaLayout::PianoRoll,
+                ChromaLayout::TwelveNotes
             ),
         ),
         Entry::new(
             "view.chroma.range",
             "Chromagram: Freq Range",
             Stage::Picture,
-            plain!(chroma.range, ChromaRange::Full, ChromaRange::Musical),
-        ),
-        Entry::new(
-            "view.chroma.source",
-            "Chromagram: Source",
-            Stage::Picture,
-            plain!(chroma.source, ChromaSource::Resonators, ChromaSource::Fft),
+            plain!(chroma.range, ChromaRange::Auto, ChromaRange::Musical),
         ),
         Entry::new(
             "view.chroma.gain_db",
@@ -458,13 +462,13 @@ pub(super) fn entries() -> Vec<Entry> {
             "view.chroma.adapt",
             "Chromagram: Adapt",
             Stage::Picture,
-            plain!(chroma.adapt, 0.0_f32, 0.5),
+            plain!(chroma.adapt, 0.5_f32, 0.0),
         ),
         Entry::new(
             "view.chroma.floor_db",
             "Chromagram: Floor",
             Stage::Picture,
-            plain!(chroma.floor_db, -80.0_f32, -40.0),
+            plain!(chroma.floor_db, -35.0_f32, -60.0),
         )
         .unit(Unit::Db),
         // Resonators view.
