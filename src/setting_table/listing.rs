@@ -142,8 +142,9 @@ pub fn listings() -> Vec<Listing> {
             gain => In(&["view.chroma.gain_db"]),
             gamma => In(&["view.chroma.contrast"]),
             range => In(&["view.chroma.range"]),
-            source => In(&["view.chroma.source"]),
+            layout => In(&["view.chroma.layout"]),
             adapt => In(&["view.chroma.adapt"]),
+            overtones_db => In(&["view.chroma.overtones_db"]),
             floor_db => In(&["view.chroma.floor_db"]),
         }),
         listing!(ResonatorState {

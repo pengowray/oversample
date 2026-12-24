@@ -11,7 +11,6 @@ use wasm_bindgen::Clamped;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
-use crate::viewport;
 
 // Re-export from split modules so callers don't need to change imports
 pub use crate::canvas::flow::{
@@ -476,22 +475,20 @@ pub fn blit_preview_as_background(
         return;
     }
 
-    // Map viewport time range to preview pixel columns.
-    // The preview spans the entire file: column 0 = time 0, column W = total_duration.
-    let pw = preview.width as f64;
-    let Some((data_start, data_end, dst_x, dst_w)) =
-        viewport::data_region_px(scroll_offset, visible_time, total_duration, cw)
-    else {
-        return;
-    };
-    let src_x = (data_start / total_duration * pw).clamp(0.0, pw);
-    let remaining = pw - src_x;
-    if remaining < 0.5 {
+    // The whole file is fitted to whole pixels and the part in view is cut out
+    // of that, as with tiles (`tile_blit::compute_tile_blit_coords`), so the
+    // tiles that replace this picture are at the same place.
+    let px = |secs: f64| nearest_edge((secs - scroll_offset) * cw / visible_time);
+    let file_x = px(0.0);
+    let file_x_end = px(total_duration).max(file_x + 1.0);
+    let dst_x = file_x.max(0.0);
+    let dst_w = file_x_end.min(cw.ceil()) - dst_x;
+    if dst_w <= 0.0 || !dst_w.is_finite() {
         return;
     }
-    let src_w = (((data_end - data_start) / total_duration) * pw)
-        .max(0.5)
-        .min(remaining);
+    let cols_per_px = preview.width as f64 / (file_x_end - file_x);
+    let src_x = (dst_x - file_x) * cols_per_px;
+    let src_w = dst_w * cols_per_px;
 
     // Vertical crop: row 0 = highest freq, last row = 0 Hz
     let fc_lo = freq_crop_lo.max(0.0);
@@ -547,7 +544,7 @@ pub fn blit_preview_as_background(
 
 // ── Tile-based rendering ─────────────────────────────────────────────────────
 
-use crate::canvas::tile_blit::{compute_tile_blit_coords, ViewportGeometry};
+use crate::canvas::tile_blit::{compute_tile_blit_coords, nearest_edge, ViewportGeometry};
 use crate::canvas::tile_cache::{self, TileKey, TILE_COLS};
 use oversample_core::canvas::row_average::{average_rows, rows_to_average};
 use oversample_core::dsp::column_pool::{columns_to_join, mean_columns, pool_db_columns};
@@ -773,7 +770,7 @@ fn get_tmp_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingC
 }
 
 /// A new canvas with nothing on it.
-fn new_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+pub(crate) fn new_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
     let canvas = web_sys::window()?
         .document()?
         .create_element("canvas")
@@ -790,12 +787,12 @@ fn new_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingConte
     Some((canvas, ctx))
 }
 
-/// `picture` with its columns mixed into `width` columns, which are fewer. The
-/// rows stay as they are.
+/// `picture` with its columns mixed into `width` columns, or stretched to them.
+/// The rows stay as they are.
 ///
 /// Drawn straight to the view without smoothing, a picture with more columns
 /// than pixels loses some of them, and a short call can be in just those.
-fn fit_columns(picture: &HtmlCanvasElement, width: u32) -> Option<HtmlCanvasElement> {
+pub(crate) fn fit_columns(picture: &HtmlCanvasElement, width: u32) -> Option<HtmlCanvasElement> {
     let height = picture.height();
     let mut from = picture.clone();
     loop {
@@ -1445,195 +1442,3 @@ pub fn blit_tiles_viewport(
     any_drawn || preview.is_some()
 }
 
-/// Compute RGB for a chromagram flow pixel.
-/// class_byte (R), note_byte (G), flow_byte (B: 128=neutral, 0=decrease, 255=increase).
-fn chromagram_flow_pixel(class_byte: u8, note_byte: u8, flow_byte: u8) -> [u8; 3] {
-    use crate::canvas::colormap_2d::hsl_to_rgb;
-
-    let class = class_byte as f32 / 255.0;
-    let note = note_byte as f32 / 255.0;
-    let brightness = class * 0.4 + note * 0.6;
-    let shift = (flow_byte as f32 - 128.0) / 128.0; // -1.0 to 1.0
-
-    // Base hue = 60 (warm yellow)
-    // Increase (shift > 0) pushes toward 120 (green)
-    // Decrease (shift < 0) pushes toward 300 (purple/magenta)
-    let hue = if shift >= 0.0 {
-        60.0 + shift * 60.0 // 60..120
-    } else {
-        60.0 + shift * 120.0 // wraps: 60 - 120 = -60 -> 300
-    };
-    let hue = ((hue % 360.0) + 360.0) % 360.0;
-    let saturation = shift.abs() * 0.8;
-
-    hsl_to_rgb(hue, saturation, brightness * 0.5)
-}
-
-/// Blit chromagram tiles from the chromagram tile cache.
-///
-/// Chromagram tiles store packed (class_intensity, note_intensity) in R/G channels.
-/// A 2D colormap is applied during blit to convert to final RGB.
-pub fn blit_chromagram_tiles_viewport(
-    ctx: &CanvasRenderingContext2d,
-    canvas: &HtmlCanvasElement,
-    file_idx: usize,
-    total_cols: usize,
-    scroll_col: f64,
-    zoom: f64,
-    chroma_colormap: crate::state::ChromaColormap,
-    chroma_gamma: f32,
-    num_octaves: usize,
-) -> bool {
-    use crate::canvas::colormap_2d::{
-        build_chromagram_colormap, build_chromagram_octave_colormaps,
-        build_chromagram_pitch_class_colormaps, build_chromagram_solid_colormaps, Colormap2D,
-    };
-    use crate::state::ChromaColormap;
-
-    enum ChromaMode {
-        Single(Colormap2D),
-        PerPitchClass([Colormap2D; 12]),
-        PerOctave([Colormap2D; 10]),
-        FlowInline,
-    }
-
-    let mode = match chroma_colormap {
-        ChromaColormap::Warm => ChromaMode::Single(build_chromagram_colormap()),
-        ChromaColormap::PitchClass => {
-            ChromaMode::PerPitchClass(build_chromagram_pitch_class_colormaps())
-        }
-        ChromaColormap::Solid => ChromaMode::PerPitchClass(build_chromagram_solid_colormaps()),
-        ChromaColormap::Octave => ChromaMode::PerOctave(build_chromagram_octave_colormaps()),
-        ChromaColormap::Flow => ChromaMode::FlowInline,
-    };
-
-    let cw = canvas.width() as f64;
-    let ch = canvas.height() as f64;
-
-    ctx.set_fill_style_str("#000");
-    ctx.fill_rect(0.0, 0.0, cw, ch);
-
-    if total_cols == 0 || zoom <= 0.0 {
-        return false;
-    }
-
-    // Chromagram tiles have the baseline's columns at every zoom.
-    let Some(vg) = ViewportGeometry::new(cw, ch, total_cols, scroll_col, zoom, 0.0, 1.0) else {
-        return false;
-    };
-    let (src_start, src_end) = (vg.data_start, vg.data_end);
-
-    let first_tile = (src_start / TILE_COLS as f64).floor() as usize;
-    let last_tile = ((src_end - 1.0).max(0.0) / TILE_COLS as f64).floor() as usize;
-    let n_tiles = total_cols.div_ceil(TILE_COLS);
-
-    let mut any_drawn = false;
-
-    for tile_idx in first_tile..=last_tile.min(n_tiles.saturating_sub(1)) {
-        let tile_col_start = tile_idx * TILE_COLS;
-
-        let drawn = tile_cache::borrow_chroma_tile(file_idx, tile_idx, |tile| {
-            let tw = tile.rendered.width as f64;
-            let th = tile.rendered.height as f64;
-            if tw == 0.0 || th == 0.0 {
-                return;
-            }
-
-            // Apply gamma then 2D chromagram colormap: R=class intensity, G=note intensity, B=flow
-            // (Gain is baked into tiles at pre-render time for full dynamic range.)
-            let apply_gamma = chroma_gamma != 1.0;
-            #[inline]
-            fn adjust_gamma(val: u8, gamma: f32) -> u8 {
-                let norm = val as f32 / 255.0;
-                (norm.powf(gamma) * 255.0) as u8
-            }
-            let mut pixels = tile.rendered.pixels.clone();
-            for i in (0..pixels.len()).step_by(4) {
-                let class_byte = if apply_gamma {
-                    adjust_gamma(pixels[i], chroma_gamma)
-                } else {
-                    pixels[i]
-                };
-                let note_byte = if apply_gamma {
-                    adjust_gamma(pixels[i + 1], chroma_gamma)
-                } else {
-                    pixels[i + 1]
-                };
-                let flow_byte = pixels[i + 2];
-                let pixel_idx = i / 4;
-                let tile_w = tile.rendered.width as usize;
-                let row = pixel_idx / tile_w;
-
-                let scale = crate::dsp::chromagram::CHROMA_RENDER_SCALE;
-                const NUM_PITCH_CLASSES: usize = crate::dsp::chromagram::NUM_PITCH_CLASSES;
-                let logical_row = row / scale;
-                let [r, g, b] = match &mode {
-                    ChromaMode::Single(cm) => cm.apply(class_byte, note_byte),
-                    ChromaMode::PerPitchClass(cms) => {
-                        let pc = (NUM_PITCH_CLASSES - 1)
-                            .saturating_sub(logical_row / num_octaves)
-                            .min(NUM_PITCH_CLASSES - 1);
-                        cms[pc].apply(class_byte, note_byte)
-                    }
-                    ChromaMode::PerOctave(cms) => {
-                        let oct = (num_octaves - 1)
-                            .saturating_sub(logical_row % num_octaves)
-                            .min(9);
-                        cms[oct].apply(class_byte, note_byte)
-                    }
-                    ChromaMode::FlowInline => {
-                        chromagram_flow_pixel(class_byte, note_byte, flow_byte)
-                    }
-                };
-                pixels[i] = r;
-                pixels[i + 1] = g;
-                pixels[i + 2] = b;
-            }
-
-            let clamped = Clamped(&pixels[..]);
-            let Ok(img) = ImageData::new_with_u8_clamped_array_and_sh(
-                clamped,
-                tile.rendered.width,
-                tile.rendered.height,
-            ) else {
-                return;
-            };
-
-            let Some((tmp, tmp_ctx)) = get_tmp_canvas(tile.rendered.width, tile.rendered.height)
-            else {
-                return;
-            };
-            if tmp.width() != tile.rendered.width || tmp.height() != tile.rendered.height {
-                tmp.set_width(tile.rendered.width);
-                tmp.set_height(tile.rendered.height);
-            }
-            let _ = tmp_ctx.put_image_data(&img, 0.0, 0.0);
-
-            // No frequency cropping for chromagram — show full height
-            let Some(c) = compute_tile_blit_coords(
-                &vg,
-                tw,
-                th,
-                tile_cache::LOD_BASELINE,
-                tile_idx,
-                src_start.max(tile_col_start as f64),
-                src_end.min((tile_col_start + TILE_COLS) as f64),
-            ) else {
-                return;
-            };
-
-            // Enable smoothing for upscaling (chromagram has few rows)
-            ctx.set_image_smoothing_enabled(true);
-            let _ = ctx
-                .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-                    &tmp, c.src_x, c.src_y, c.src_w, c.src_h, c.dst_x, c.dst_y, c.dst_w, c.dst_h,
-                );
-        });
-
-        if drawn.is_some() {
-            any_drawn = true;
-        }
-    }
-
-    any_drawn
-}
