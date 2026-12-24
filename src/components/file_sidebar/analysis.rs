@@ -766,13 +766,13 @@ fn bit_charts_view(
         </details>
         <div class="da-row bit-charts">
             <div class="bit-view-choice">
-                <span class="da-label">"Below zero"</span>
+                <span class="da-label">"Samples below zero"</span>
                 <div class="psd-btn-group" role="group" aria-label="Samples below zero">
                     {choices}
                 </div>
             </div>
             {grids}
-            <div class="bit-sign-header">{charts.zero.clone()}</div>
+            <div class="bit-sign-header bit-zero">{charts.zero.clone()}</div>
         </div>
     }
 }
