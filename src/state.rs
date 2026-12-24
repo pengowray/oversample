@@ -310,7 +310,8 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
-    /// A file with a new id, before anything else is known about it. The caller
+    /// A file with a new id, before anything else is known about it but its metadata,
+    /// which says when the file is a synthetic sound. The caller
     /// sets `add_order` when it adds the file to the list.
     pub fn new(
         name: String,
@@ -318,6 +319,7 @@ impl LoadedFile {
         spectrogram: SpectrogramData,
         status: FileStatus,
     ) -> Self {
+        let site_metadata = crate::synth_file::site_metadata(audio.metadata.guano.as_ref());
         Self {
             id: next_file_id(),
             name,
@@ -325,7 +327,7 @@ impl LoadedFile {
             spectrogram,
             preview: None,
             overview_image: None,
-            site_metadata: None,
+            site_metadata,
             heterodyne_hint: None,
             species_range: None,
             xc_hashes: None,

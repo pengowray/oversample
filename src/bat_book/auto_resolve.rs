@@ -92,10 +92,14 @@ pub(crate) fn country_region(file: &LoadedFile) -> Option<BatBookRegion> {
 }
 
 /// Extract species scientific name from file metadata.
-/// Tries XC "Scientific name" first, then GUANO Species|Manual, then Species|Auto.
+/// Tries the species that a synthetic sound imitates, then XC "Scientific name",
+/// then GUANO Species|Manual, then Species|Auto.
 pub(crate) fn get_scientific_name(file: &LoadedFile) -> Option<String> {
     // Source-site metadata
     if let Some(meta) = &file.site_metadata {
+        if let Some(species) = crate::synth_file::imitated_species(meta) {
+            return Some(species.to_string());
+        }
         if let Some(val) = meta
             .fields
             .iter()

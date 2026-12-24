@@ -451,9 +451,10 @@ pub(crate) async fn load_named_bytes_id(
     });
 
     let opened_time_expansion = audio.metadata.time_expansion;
+    let base = LoadedFile::new(name, audio, placeholder_spec, FileStatus::Saved);
     let mut file = LoadedFile {
         preview: Some(preview),
-        site_metadata,
+        site_metadata: site_metadata.or_else(|| base.site_metadata.clone()),
         heterodyne_hint,
         xc_hashes,
         is_demo,
@@ -461,7 +462,7 @@ pub(crate) async fn load_named_bytes_id(
         wav_markers,
         loading_id: Some(load_id),
         opened_time_expansion,
-        ..LoadedFile::new(name, audio, placeholder_spec, FileStatus::Saved)
+        ..base
     };
     let new_id = file.id;
     // Needs the built file: the species is looked up as the typical-calls

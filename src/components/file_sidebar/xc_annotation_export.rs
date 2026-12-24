@@ -62,7 +62,9 @@ pub fn XcAnnotationExport(on_close: Callback<()>) -> impl IntoView {
         .and_then(|idx| {
             state.library.files().with_untracked(|files| {
                 files.get(idx).map(|f| {
-                    let fields = f.site_metadata.as_ref().map(|m| m.fields.clone());
+                    // A synthetic sound is not a recording of its species.
+                    let site = f.site_metadata.as_ref().filter(|m| !m.site.is_synth());
+                    let fields = site.map(|m| m.fields.clone());
                     (f.name.clone(), fields)
                 })
             })

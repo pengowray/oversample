@@ -2,7 +2,7 @@
 //! that is not a WAV. Also what the panel offers to write to the GUANO block.
 
 use super::position::lat_lon_rows;
-use super::rows::{inline_row_wrapping, spacious_row, spacious_row_as};
+use super::rows::{inline_row_wrapping, json_row, spacious_row, spacious_row_as};
 use super::values::FieldKind;
 use crate::components::device_drawing::DevicePictures;
 use crate::state::store_fields::*;
@@ -93,7 +93,9 @@ pub(super) fn guano_section(
                     matches!(r.key.as_str(), "Oversample|Mic|Name" | "Oversample|Mic|Audio Device")
                         .then(|| r.value.clone())
                 };
-                let row = if r.inline {
+                let row = if r.key == crate::synth_file::SETTINGS {
+                    json_row(r.label, r.value, r.key, view_mode).into_any()
+                } else if r.inline {
                     inline_row_wrapping(r.label, r.value, Some(r.key)).into_any()
                 } else if is_guano_position_key(&r.key) {
                     // Matched by key, so a vendor's label

@@ -13,7 +13,7 @@ use super::list_end;
 use super::load::load_button;
 use super::model::{Availability, Find, ListState, NearMode, Selected, SOUNDSCAPES_KEY};
 use super::random::random_recording_button;
-use super::synth::synth_lines;
+use super::synth::{synth_lines, synth_rows};
 use super::text::*;
 
 pub(super) fn detail_pane(find: Find) -> impl IntoView {
@@ -202,6 +202,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 class:sortable=move || !fixed && supports_sort.get()
             >
                 <span class="find-sort-label">{SORT_BY}</span>
+                <span class="find-head-plain">{TYPE_HEADING}</span>
                 {show_species.then(|| view! { <span class="find-head-plain find-head-species">"Species"</span> })}
                 // With a distance, Distance and Place are two columns on a desktop
                 // (style.css).
@@ -344,6 +345,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         let load = load_button(find, item.clone());
         view! {
             <div class="find-rec-row" class:with-species=show_species class:named=named class:with-dist=dist_on class:find-rec-off=move || off.get()>
+                <span class="find-rec-type">{item.file_type_text()}</span>
                 {species_cell}
                 // The distance is drawn also when empty, since it is a column of its own
                 // on a desktop.
@@ -694,6 +696,9 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 .into_any()
             }
             Selected::Species(hit) => {
+                let synths = synth_lines(find, hit.clone());
+                let has_table =
+                    Memo::new(move |_| has_rows.get() || synths.with(|s| !s.is_empty()));
                 let sci = hit.scientific();
                 let wiki = hit.wikipedia_url();
                 let bb = hit.beastiebot_url();
@@ -725,9 +730,11 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                         {no_rate_note}
                         {show_hidden_box}
                     </div>
-                    {synth_lines(find, hit)}
                     {empty_text(NO_RECORDINGS_SPECIES)}
-                    {recordings_table(false, has_rows)}
+                    {move || has_table.get().then(|| rec_head(false, false))}
+                    {random_pick(false)}
+                    {synth_rows(find, synths, near_on)}
+                    {move || has_rows.get().then(|| listed_rows(false))}
                     {loading_line}
                 }
                 .into_any()

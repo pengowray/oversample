@@ -112,11 +112,11 @@ async function setup(page: Page, admin: boolean): Promise<string[]> {
   await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await expect(page.locator(".find-modal")).toBeVisible();
   await page.locator(".find-species-row", { hasText: "Common Pipistrelle" }).click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(items.length);
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(items.length);
   return asked;
 }
 
-const method = (page: Page, i: number) => page.locator(".find-rec-row").nth(i).locator(".find-rec-method");
+const method = (page: Page, i: number) => page.locator(".find-rec-row:not(.find-synth)").nth(i).locator(".find-rec-method");
 
 test("the recording method on bat rows, for a signed-out user", async ({ page }) => {
   const asked = await setup(page, false);
@@ -136,15 +136,15 @@ test("the recording method on bat rows, for a signed-out user", async ({ page })
   await expect(method(page, 7)).toHaveText("Time-expanded \u00D710");
   await expect(method(page, 7)).toHaveAttribute("title", /factor is in the file's header, so the sample rate shown is the real one/);
   // It is first on the row's second line, before the recordist.
-  await expect(page.locator(".find-rec-row").nth(1).locator(".find-rec-detail")).toHaveText(/^Heterodyne recording\s*Jane Smith/);
+  await expect(page.locator(".find-rec-row:not(.find-synth)").nth(1).locator(".find-rec-detail")).toHaveText(/^Heterodyne recording\s*Jane Smith/);
   // A speech bubble after the sample rate when a person talks in the recording.
   const voice = page.locator(".find-rec-voice");
   await expect(voice).toHaveCount(2);
-  await expect(page.locator(".find-rec-row").nth(0).locator(".find-rec-rate .find-rec-voice svg")).toHaveCount(1);
+  await expect(page.locator(".find-rec-row:not(.find-synth)").nth(0).locator(".find-rec-rate .find-rec-voice svg")).toHaveCount(1);
   await expect(voice.first()).toHaveAttribute("title", "Speech detected for at least half of the recording.");
   await expect(voice.first()).toHaveAttribute("aria-label", "Contains speech");
   // The sample rate of a labelled row has the label's colour and tooltip.
-  const rate = (i: number) => page.locator(".find-rec-row").nth(i).locator(".find-rec-rate");
+  const rate = (i: number) => page.locator(".find-rec-row:not(.find-synth)").nth(i).locator(".find-rec-rate");
   await expect(rate(1)).toHaveClass(/detector/);
   await expect(rate(1)).toHaveAttribute("title", /not the bat's/);
   await expect(rate(2)).toHaveClass(/method/);
@@ -161,7 +161,7 @@ test("the recording method on bat rows, for a signed-out user", async ({ page })
 
 test("the method's evidence in an admin's quality tag", async ({ page }) => {
   await setup(page, true);
-  const row = (i: number) => page.locator(".find-rec-row").nth(i);
+  const row = (i: number) => page.locator(".find-rec-row:not(.find-synth)").nth(i);
   // Not measured, so the tag has the method alone.
   const het = row(1).locator(".find-quality");
   await expect(het).toHaveText("Worse: heterodyne recording");
@@ -178,7 +178,7 @@ test("the method's evidence in an admin's quality tag", async ({ page }) => {
   await expect(row(5).locator(".find-quality")).toHaveAttribute("title", /Sorted a little below other recordings of the same quality grade/);
   // The Silent list's new level.
   await page.locator(".find-fixed-row", { has: page.locator(".find-sp-name", { hasText: /^Silent or faint$/ }) }).click();
-  const fact = page.locator(".find-rec-row .find-admin-fact");
+  const fact = page.locator(".find-rec-row:not(.find-synth) .find-admin-fact");
   await expect(fact).toHaveText("Faint noise only");
   await expect(fact).toHaveAttribute("title", /Loudest point below/);
 });
@@ -217,11 +217,11 @@ test("a time-expanded row is listed and shown at its real rate", async ({ page }
   await page.goto("/");
   await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await page.locator(".find-species-row", { hasText: "Common Pipistrelle" }).click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(3);
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(3);
   await page.locator("label", { hasText: "Sample rate" }).locator("select").selectOption("96000");
   await expect.poll(() => asked.at(-1)).toBe("96000");
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
-  const rate = (i: number) => page.locator(".find-rec-row").nth(i).locator(".find-rec-rate");
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(2);
+  const rate = (i: number) => page.locator(".find-rec-row:not(.find-synth)").nth(i).locator(".find-rec-rate");
   await expect(rate(0)).toHaveText("384 kHz");
   await expect(method(page, 0)).toHaveText("Time-expanded \u00D710");
   await expect(rate(0)).toHaveAttribute("title", /stored at 38\.4\u00A0kHz\. The sample rate shown is the real one/);
