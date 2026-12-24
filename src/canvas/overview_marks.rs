@@ -355,6 +355,8 @@ mod tests {
             end_s: start_s + 3.0,
             best: 0.9,
             windows: 1,
+            reach: (start_s, start_s + 3.0),
+            heard: Vec::new(),
         };
         // Colour order: class 7, then 3, 5, 9.
         let order = [7, 3, 5, 9];

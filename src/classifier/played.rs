@@ -330,7 +330,7 @@ mod tests {
     }
 
     fn score(class: u16, confidence: f32) -> Score {
-        Score { class, confidence }
+        Score::new(class, confidence)
     }
 
     #[test]

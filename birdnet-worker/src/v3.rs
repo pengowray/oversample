@@ -12,10 +12,17 @@
 //! - the head's ConstantOfShape with no value gets an explicit float32 zero
 //!   (tract makes float64 zeros there, and the last Sigmoid fails on them).
 //!
+//! [`split_head`] then takes the last layer out, to run it on the window's 9
+//! steps too: they say when in the window each class is heard.
+//!
 //! The scores come out of the model's own sigmoid, so they are confidences
-//! already: [`crate::engine::top_confidences`] ranks them without another one.
+//! already: [`top_confidences`] ranks them without another one.
 
-use oversample_ipc::classifier::{V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES};
+use crate::engine::top_confidences;
+use oversample_ipc::classifier::{Score, V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES};
+use oversample_ipc::layers::{self, Layers};
+use std::collections::{HashMap, HashSet};
+use tract_onnx::pb::{ModelProto, TensorProto};
 use tract_onnx::prelude::*;
 
 const ONNX_FLOAT: i32 = 1;
@@ -29,6 +36,22 @@ const GRID: &str = "clamp_4";
 /// the smallest value it uses.
 const GRID_POWER: f32 = 6.635_971_5;
 const GRID_MIN: f32 = 6.103_515_6e-5;
+
+/// Where the model is cut in two. Its last layer takes an embedding and gives
+/// the classes' confidences. On its own it can also take the reading of each
+/// step, and its weights (60 MB, 30 MB in the file) are still there once.
+const EMBEDDING: &str = "embeddings";
+const CONFIDENCES: &str = "predictions";
+/// What the last layer gets in one go: the window's embedding, then its steps.
+const ROWS: usize = 1 + V3_STEPS;
+
+/// A class is heard in the steps that score at most this much under its best
+/// step, before the sigmoid (`research/latent-decode/times.txt`: 91% of them
+/// are in the sound, against 34% of the window).
+const HEARD_WITHIN: f32 = 2.0;
+/// The first and last step hear one side of their sound only, and are right
+/// about half as often: they count when they are this much nearer.
+const EDGE_NEARER: f32 = 2.0;
 
 /// What [`patch_proto`] changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -102,6 +125,81 @@ pub(crate) fn f16_tensor_to_f32(t: &mut tract_onnx::pb::TensorProto) {
     t.data_type = ONNX_FLOAT;
 }
 
+/// Takes the last layer out of the model: the nodes from [`EMBEDDING`] to
+/// [`CONFIDENCES`] and their weights, as a model of their own.
+fn split_head(proto: &mut ModelProto) -> TractResult<ModelProto> {
+    let missing = |what: &str| TractError::msg(format!("the model has no {what} output"));
+    let g = (proto.graph.as_mut()).ok_or_else(|| TractError::msg("the model has no graph"))?;
+    let info = |name: &str| (g.output.iter().find(|o| o.name == name)).ok_or_else(|| missing(name));
+    let (embedding, confidences) = (info(EMBEDDING)?.clone(), info(CONFIDENCES)?.clone());
+    let makes: HashMap<&str, usize> = (g.node.iter().enumerate())
+        .flat_map(|(i, n)| n.output.iter().map(move |o| (o.as_str(), i)))
+        .collect();
+    let (mut todo, mut inside, mut zeros) = (vec![CONFIDENCES], HashSet::new(), Vec::new());
+    while let Some(name) = todo.pop() {
+        let Some(&i) = makes.get(name).filter(|_| name != EMBEDDING) else {
+            continue;
+        };
+        // The zeros that its sum starts from have the size of the input's
+        // batch: one zero does for any size.
+        if g.node[i].op_type == "ConstantOfShape" {
+            zeros.push(TensorProto {
+                name: name.into(),
+                dims: vec![1],
+                data_type: ONNX_FLOAT,
+                raw_data: 0f32.to_le_bytes().to_vec(),
+                ..Default::default()
+            });
+        } else if inside.insert(i) {
+            todo.extend(g.node[i].input.iter().map(String::as_str));
+        }
+    }
+    let mut head = tract_onnx::pb::GraphProto {
+        input: vec![embedding.clone()],
+        output: vec![confidences],
+        ..Default::default()
+    };
+    let mut at = 0..;
+    let (inside, outside) = (std::mem::take(&mut g.node).into_iter())
+        .partition(|_| at.next().is_some_and(|i| inside.contains(&i)));
+    (head.node, g.node) = (inside, outside);
+    let uses = |nodes: &[tract_onnx::pb::NodeProto], t: &TensorProto| {
+        nodes.iter().any(|n| n.input.contains(&t.name))
+    };
+    let (own, rest): (Vec<_>, Vec<_>) = (std::mem::take(&mut g.initializer).into_iter())
+        .partition(|t| uses(&head.node, t) && !uses(&g.node, t));
+    (head.initializer, g.initializer) = (own, rest);
+    head.initializer.extend(zeros);
+    g.output = vec![embedding];
+    Ok(ModelProto {
+        ir_version: proto.ir_version,
+        opset_import: proto.opset_import.clone(),
+        graph: Some(head),
+        ..Default::default()
+    })
+}
+
+/// In which steps a class is heard, as in [`Score::heard`]: `steps` has its
+/// confidence in each, `None` in one without sound.
+fn heard_in(steps: [Option<f32>; V3_STEPS]) -> u16 {
+    // Before the sigmoid.
+    let score = |c: f32| {
+        let c = c.clamp(1e-30, 1.0 - 1e-7);
+        (c / (1.0 - c)).ln()
+    };
+    let steps = steps.map(|c| c.map(score));
+    let best = steps.iter().flatten().fold(f32::MIN, |a, &b| a.max(b));
+    let mut heard = 0;
+    for (k, s) in steps.iter().enumerate() {
+        let edge = k == 0 || k == V3_STEPS - 1;
+        let within = HEARD_WITHIN - if edge { EDGE_NEARER } else { 0.0 };
+        if s.is_some_and(|s| s >= best - within) {
+            heard |= 1 << k;
+        }
+    }
+    heard
+}
+
 /// True when every sample is exactly zero (digital silence). The pruned model
 /// scores such a window up to 0.25 for birds that are not there, so it is not
 /// run. Quiet noise is fine: the model normalises the level.
@@ -141,6 +239,8 @@ pub fn steps_without_sound(window: &[f32]) -> [bool; V3_STEPS] {
 /// BirdNET+ V3.0, built for one window.
 pub struct Model {
     plan: std::sync::Arc<TypedRunnableModel>,
+    head: std::sync::Arc<TypedRunnableModel>,
+    layers: layers::Table,
 }
 
 /// What the model gives for one window.
@@ -148,6 +248,13 @@ pub struct ModelOut {
     pub embedding: Vec<f32>,
     /// One confidence (0 to 1) per class, in label order.
     pub confidences: Vec<f32>,
+    /// The highest of them, with the steps each is heard in.
+    pub top: Vec<Score>,
+}
+
+fn values(t: &TValue) -> TractResult<Vec<f32>> {
+    let t = t.cast_to::<f32>()?;
+    Ok(t.to_plain_array_view::<f32>()?.iter().copied().collect())
 }
 
 impl Model {
@@ -157,81 +264,95 @@ impl Model {
             .with_ignore_output_shapes(true);
         let mut proto = onnx.proto_model_for_read(&mut std::io::Cursor::new(bytes))?;
         patch_proto(&mut proto);
+        let head_proto = split_head(&mut proto)?;
         let mut m = onnx
             .model_for_proto_model(&proto)?
             .with_input_fact(0, f32::fact([1, V3_WINDOW_SAMPLES]).into())?;
         // The parsed file is about as large as the model; free it before
         // tract optimises.
         drop(proto);
-        let outlets = m.output_outlets()?.to_vec();
-        let mut keep = Vec::with_capacity(3);
-        for want in ["embeddings", "predictions"] {
-            let o = outlets
-                .iter()
-                .find(|o| m.outlet_label(**o) == Some(want))
-                .ok_or_else(|| TractError::msg(format!("the model has no {want} output")))?;
-            keep.push(*o);
-        }
-        // Every run works the grid out anyway, so giving it out takes no
+        let head = onnx
+            .model_for_proto_model(&head_proto)?
+            .with_input_fact(0, f32::fact([ROWS, V3_EMBEDDING_LEN]).into())?;
+        drop(head_proto);
+        // Every run works the grids out anyway, so giving them out takes no
         // model time.
-        keep.push(
-            m.find_outlet_label(GRID)
-                .ok_or_else(|| TractError::msg(format!("the model has no {GRID} tensor")))?,
-        );
+        let mut keep = m.output_outlets()?.to_vec();
+        for want in [GRID, layers::STROKE_GRID.0, layers::TEXTURE_GRID.0] {
+            keep.push(
+                m.find_outlet_label(want)
+                    .ok_or_else(|| TractError::msg(format!("the model has no {want} tensor")))?,
+            );
+        }
         m.select_output_outlets(&keep)?;
-        let plan = m
-            .into_typed()?
-            .into_decluttered()?
-            .into_optimized()?
-            .into_runnable()?;
-        Ok(Model { plan })
+        let build = |m: InferenceModel| {
+            (m.into_typed()?.into_decluttered()?.into_optimized()?).into_runnable()
+        };
+        Ok(Model {
+            plan: build(m)?,
+            head: build(head)?,
+            layers: layers::Table::parse(include_bytes!(
+                "../../research/latent-decode/v3-layers.bin"
+            ))
+            .ok_or_else(|| TractError::msg("v3-layers.bin has the wrong size"))?,
+        })
     }
 
     pub fn run(&self, window: &[f32]) -> TractResult<ModelOut> {
-        self.run_grid(window).map(|(out, _)| out)
+        let (embedding, grids) = self.run_grids(window)?;
+        let steps = steps_of(grids[0].shape(), &values(&grids[0])?)?;
+        let rows = [&embedding[..], &steps[..]].concat();
+        let rows = Tensor::from_shape(&[ROWS, V3_EMBEDDING_LEN], &rows)?;
+        let all = values(&self.head.run(tvec!(rows.into()))?[0])?;
+        let classes = all.len() / ROWS;
+        let quiet = steps_without_sound(window);
+        let mut top = top_confidences(&all[..classes]);
+        for score in &mut top {
+            let in_step = |k: usize| all[(1 + k) * classes + usize::from(score.class)];
+            score.heard = heard_in(std::array::from_fn(|k| (!quiet[k]).then(|| in_step(k))));
+        }
+        Ok(ModelOut {
+            embedding,
+            confidences: all[..classes].to_vec(),
+            top,
+        })
     }
 
-    /// [`Model::run`], and the reading of each 1/3 s of the window: the
-    /// [`V3_STEPS`] steps one after another, [`V3_EMBEDDING_LEN`] values each.
-    pub fn run_steps(&self, window: &[f32]) -> TractResult<(ModelOut, Vec<f32>)> {
-        let (out, grid) = self.run_grid(window)?;
-        let grid = grid.cast_to::<f32>()?;
-        let steps = steps_of(grid.shape(), grid.to_plain_array_view::<f32>()?.iter())?;
-        Ok((out, steps))
+    /// The window's embedding, the reading of each 1/3 s of it (the
+    /// [`V3_STEPS`] steps one after another, [`V3_EMBEDDING_LEN`] values
+    /// each), and what the earlier layers have of it.
+    pub fn run_steps(&self, window: &[f32]) -> TractResult<(Vec<f32>, Vec<f32>, Layers)> {
+        let (embedding, grids) = self.run_grids(window)?;
+        let steps = steps_of(grids[0].shape(), &values(&grids[0])?)?;
+        let layers = (self.layers)
+            .read(&values(&grids[1])?, &values(&grids[2])?)
+            .ok_or_else(|| {
+                let shapes = (grids[1].shape(), grids[2].shape());
+                TractError::msg(format!("the earlier layers have the shapes {shapes:?}"))
+            })?;
+        Ok((embedding, steps, layers))
     }
 
-    fn run_grid(&self, window: &[f32]) -> TractResult<(ModelOut, TValue)> {
+    fn run_grids(&self, window: &[f32]) -> TractResult<(Vec<f32>, TVec<TValue>)> {
         let input = Tensor::from_shape(&[1, V3_WINDOW_SAMPLES], window)?;
         let mut out = self.plan.run(tvec!(input.into()))?;
-        let flat = |i: usize| -> TractResult<Vec<f32>> {
-            let t = out[i].cast_to::<f32>()?;
-            Ok(t.to_plain_array_view::<f32>()?.iter().copied().collect())
-        };
-        let embedding = flat(0)?;
+        let embedding = values(&out.remove(0))?;
         if embedding.len() != V3_EMBEDDING_LEN {
             return Err(TractError::msg(format!(
                 "embedding has {} values; expected {V3_EMBEDDING_LEN}",
                 embedding.len()
             )));
         }
-        let confidences = flat(1)?;
-        Ok((
-            ModelOut {
-                embedding,
-                confidences,
-            },
-            out.remove(2),
-        ))
+        Ok((embedding, out))
     }
 }
 
 /// The grid (`shape`: 1 x values x bands x steps) averaged over its frequency
 /// bands the way the model averages the whole grid: per step, all its values.
-fn steps_of<'a>(shape: &[usize], grid: impl Iterator<Item = &'a f32>) -> TractResult<Vec<f32>> {
+fn steps_of(shape: &[usize], grid: &[f32]) -> TractResult<Vec<f32>> {
     let &[1, V3_EMBEDDING_LEN, bands, V3_STEPS] = shape else {
         return Err(TractError::msg(format!("{GRID} has the shape {shape:?}")));
     };
-    let grid: Vec<f32> = grid.copied().collect();
     let mut steps = vec![0.0; V3_STEPS * V3_EMBEDDING_LEN];
     for (v, value) in grid.chunks_exact(bands * V3_STEPS).enumerate() {
         for step in 0..V3_STEPS {
@@ -288,12 +409,31 @@ mod tests {
             grid[bands * V3_STEPS + b * V3_STEPS + V3_STEPS - 1] = 2.0;
         }
         let shape = [1, V3_EMBEDDING_LEN, bands, V3_STEPS];
-        let steps = steps_of(&shape, grid.iter()).unwrap();
+        let steps = steps_of(&shape, &grid).unwrap();
         assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
         assert!((steps[0] - 0.5f32.powf(1.0 / GRID_POWER)).abs() < 1e-5);
         assert!((steps[(V3_STEPS - 1) * V3_EMBEDDING_LEN + 1] - 2.0).abs() < 1e-5);
         assert!(steps[1] <= GRID_MIN * 1.01);
-        assert!(steps_of(&[1, 3, bands, V3_STEPS], grid.iter()).is_err());
+        assert!(steps_of(&[1, 3, bands, V3_STEPS], &grid).is_err());
+    }
+
+    #[test]
+    fn a_class_is_heard_near_its_best_step_and_seldom_at_the_ends() {
+        let at = |scores: [f32; V3_STEPS]| scores.map(|z| Some(1.0 / (1.0 + (-z).exp())));
+        assert_eq!(
+            heard_in(at([1.5, -4., -4., 1., 2., 0.1, -0.1, -4., -4.])),
+            0b0000_111000
+        );
+        assert_eq!(
+            heard_in(at([-4., -4., -4., -4., -4., -4., -4., 1., 1.5])),
+            0b110000000
+        );
+        // As sure as can be in every step.
+        assert_eq!(heard_in([Some(1.0); V3_STEPS]), 0b111111111);
+        let mut quiet = at([-9.; V3_STEPS]);
+        quiet[4] = None;
+        assert_eq!(heard_in(quiet), 0b111101111);
+        assert_eq!(heard_in([None; V3_STEPS]), 0);
     }
 
     #[test]

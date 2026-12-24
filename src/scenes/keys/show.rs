@@ -212,8 +212,10 @@ fn picture() -> Vec<Field> {
             "view.pip.drawing_style",
             OVERLAYS,
             &[
+                (LineStyle::RingsTraces, "rings_and_traces"),
                 (LineStyle::Rings, "rings"),
                 (LineStyle::Traces, "traces"),
+                (LineStyle::Strokes, "strokes"),
                 (LineStyle::Scope, "scope"),
             ],
         ),

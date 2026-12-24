@@ -1040,10 +1040,10 @@ fn birdnet_v3_steps_average_to_the_embedding() {
         3.0,
     );
     let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
-    let (out, steps) = model.run_steps(&window).unwrap();
+    let (embedding, steps, _) = model.run_steps(&window).unwrap();
     assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
     let (power, mut worst) = (6.635_971_5f32, 0f32);
-    for (v, &want) in out.embedding.iter().enumerate() {
+    for (v, &want) in embedding.iter().enumerate() {
         let sum: f32 = (0..V3_STEPS)
             .map(|s| steps[s * V3_EMBEDDING_LEN + v].powf(power))
             .sum();
@@ -1068,6 +1068,8 @@ fn birdnet_v3_moments_for_the_python_check() {
     ))
     .unwrap();
     let (mut windows, mut places, mut details) = (Vec::new(), Vec::new(), Vec::new());
+    // For each window the number of strokes, then the flat values.
+    let mut earlier = Vec::new();
     for name in [
         "bat-demo-sounds/sounds/XC540767 - Gentoo Penguin - Pygoscelis papua.mp3",
         "no-bat-sounds/sounds/XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav",
@@ -1075,17 +1077,76 @@ fn birdnet_v3_moments_for_the_python_check() {
     ] {
         let (samples, rate) = load(&sounds_dir().join(name), 6.0);
         let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
-        let (_, steps) = model.run_steps(&window).unwrap();
+        let (_, steps, layers) = model.run_steps(&window).unwrap();
         for (k, reading) in steps.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
             let place = table.place(k, reading).unwrap();
             places.extend(place);
             details.extend(table.details(&place));
         }
         windows.extend(window);
+        earlier.push((layers.strokes.len() / oversample_ipc::layers::STROKE) as f32);
+        earlier.extend(layers.flat());
     }
-    for (name, v) in [("windows", windows), ("places", places), ("details", details)] {
+    for (name, v) in [
+        ("windows", windows),
+        ("places", places),
+        ("details", details),
+        ("layers", earlier),
+    ] {
         let bytes: Vec<u8> = v.iter().flat_map(|x: &f32| x.to_le_bytes()).collect();
         std::fs::write(Path::new(&dir).join(format!("{name}.f32")), bytes).unwrap();
+    }
+}
+
+/// A window's top class comes with the steps of 1/3 s that heard it: in a
+/// window of quiet noise with one cricket song in it, those at the song.
+#[test]
+fn birdnet_v3_says_when_it_heard_a_sound() {
+    let Some(model) = v3_model() else {
+        eprintln!("BIRDNET_V3_MODEL not set; skipped");
+        return;
+    };
+    let mut s = Session::new();
+    load_part(&mut s, ModelPart::BirdNetV3, &model);
+    let (song, rate) = load(
+        &sounds_dir()
+            .join("no-bat-sounds/sounds/XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav"),
+        4.0,
+    );
+    let second = rate as usize;
+    // The loudest second of the first 4.
+    let energy = |at: usize| song[at..at + second].iter().map(|x| x * x).sum::<f32>();
+    let at = (0..song.len() - second)
+        .step_by(second / 10)
+        .max_by(|&a, &b| energy(a).total_cmp(&energy(b)))
+        .unwrap();
+    let peak = song[at..at + second].iter().fold(0f32, |m, x| m.max(x.abs()));
+    for start in [0.7, 1.7] {
+        let mut seed = 1u32;
+        let mut sound: Vec<f32> = (0..3 * second)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as f32 / 65_536.0 * 0.002 - 0.001
+            })
+            .collect();
+        let first = (start * f64::from(rate)) as usize;
+        for (x, v) in sound[first..].iter_mut().zip(&song[at..at + second]) {
+            *x += 0.3 * v / peak;
+        }
+        let out = analyse(&mut s, Method::BirdNetV3, &sound, rate);
+        let top = out.windows[0].2[0];
+        let heard: Vec<usize> = (0..V3_STEPS).filter(|k| top.heard >> k & 1 == 1).collect();
+        eprintln!(
+            "song at {start} to {} s: class {}, {:.2}, steps {heard:?}",
+            start + 1.0,
+            top.class,
+            top.confidence
+        );
+        assert!(!heard.is_empty());
+        for k in heard {
+            let (a, b) = (k as f64 / 3.0, (k + 1) as f64 / 3.0);
+            assert!(b > start && a < start + 1.0, "step {k}");
+        }
     }
 }
 
