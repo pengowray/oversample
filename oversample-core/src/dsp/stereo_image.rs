@@ -27,6 +27,8 @@ pub struct PolarLevels {
     /// Correlation of the two channels, -1 to +1. `None` when either channel
     /// is silent.
     pub correlation: Option<f32>,
+    /// Left and right are the same in every frame.
+    pub identical: bool,
 }
 
 impl PolarLevels {
@@ -46,6 +48,8 @@ pub struct PolarSums {
     ll: f64,
     rr: f64,
     lr: f64,
+    /// Frames in which left and right are not the same.
+    different: u64,
 }
 
 impl PolarSums {
@@ -56,6 +60,7 @@ impl PolarSums {
             ll: 0.0,
             rr: 0.0,
             lr: 0.0,
+            different: 0,
         }
     }
 
@@ -76,6 +81,7 @@ impl PolarSums {
         let scale = self.bins.len() as f32 / PI;
         self.frames += left.len().min(right.len()) as u64;
         for (&l, &r) in left.iter().zip(right) {
+            self.different += u64::from(l != r);
             let (l, r) = (l - mean_l, r - mean_r);
             let energy = l * l + r * r;
             if energy == 0.0 {
@@ -102,6 +108,7 @@ impl PolarSums {
         self.ll += other.ll;
         self.rr += other.rr;
         self.lr += other.lr;
+        self.different += other.different;
     }
 
     pub fn levels(&self) -> PolarLevels {
@@ -110,6 +117,7 @@ impl PolarSums {
             mean_square: self.bins.iter().map(|s| (s / frames) as f32).collect(),
             correlation: (self.ll > 0.0 && self.rr > 0.0)
                 .then(|| (self.lr / (self.ll * self.rr).sqrt()).clamp(-1.0, 1.0) as f32),
+            identical: self.frames > 0 && self.different == 0,
         }
     }
 }
@@ -242,6 +250,17 @@ mod tests {
         let levels = polar_levels(&t, &t, BINS);
         assert!((loudest_angle_deg(&levels) - 90.0).abs() < 1.0);
         assert!(levels.correlation.unwrap() > 0.999);
+        assert!(levels.identical);
+    }
+
+    #[test]
+    fn one_different_frame_is_not_identical() {
+        let t = tone(4096);
+        let mut other = t.clone();
+        other[2000] += 1.0 / 32_768.0;
+        let levels = polar_levels(&t, &other, BINS);
+        assert!(levels.correlation.unwrap() > 0.9999);
+        assert!(!levels.identical);
     }
 
     #[test]

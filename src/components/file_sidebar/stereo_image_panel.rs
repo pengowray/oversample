@@ -54,6 +54,8 @@ struct Plot {
     /// The amplitude drawn at the full radius.
     norm: f32,
     correlation: Option<f32>,
+    /// Left and right are the same, sample for sample.
+    identical: bool,
     /// When it was measured, ms.
     at_ms: f64,
 }
@@ -67,6 +69,7 @@ impl Plot {
             hold: Vec::new(),
             mean_square: levels.mean_square.clone(),
             correlation: levels.correlation,
+            identical: levels.identical,
             at_ms: 0.0,
         }
     }
@@ -104,6 +107,7 @@ impl Plot {
                 (Some(a), Some(b)) => Some(mix(a, b, CORRELATION_KEPT)),
                 (_, b) => b,
             },
+            identical: new.identical,
             shape,
             mean_square: new.mean_square,
             at_ms: now_ms,
@@ -353,9 +357,13 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
     // To the two decimals shown: the plot changes 30 times a second.
     let correlation = Memo::new(move |_| {
         plot.with(|p| p.correlation)
-            .map(|c| (c * 100.0).round() / 100.0)
+            // Adding 0 makes -0 into 0.
+            .map(|c| (c * 100.0).round() / 100.0 + 0.0)
     });
+    // A correlation of +1.00 can be rounded.
+    let identical = Memo::new(move |_| plot.with(|p| p.identical));
     let correlation_text = move || match correlation.get() {
+        Some(_) if identical.get() => "+1.00 (identical)".to_string(),
         Some(c) => format!("{c:+.2}"),
         None if measured.shown.with(Option::is_none) => String::new(),
         None => "a channel is silent".to_string(),
@@ -381,30 +389,30 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     on:mouseleave=move |_| hover.set(None)
                 ></canvas>
                 <div class="stereo-image-hover">{hover_text}</div>
-                <div
-                    class="stereo-corr"
-                    title="+1: L and R are the same. 0: L and R are unrelated. -1: L and R are the same with opposite polarity."
-                >
+                // Upright, because a marker on a line across the panel looks
+                // like a balance between the L and R of the plot above.
+                <div class="stereo-corr">
                     <div class="stereo-corr-head">
                         <span>"Correlation"</span>
                         <span class=move || {
                             if correlation.get().is_some() { "stereo-corr-value" } else { "stereo-corr-value missing" }
                         }>{correlation_text}</span>
                     </div>
-                    <div class="stereo-corr-track">
-                        <div class="stereo-corr-zero"></div>
-                        <div
-                            class="stereo-corr-marker"
-                            style:display=move || if correlation.get().is_some() { "block" } else { "none" }
-                            style:left=move || {
-                                format!("{:.1}%", (correlation.get().unwrap_or(0.0) + 1.0) * 50.0)
-                            }
-                        ></div>
-                    </div>
                     <div class="stereo-corr-scale">
-                        <span>"-1"</span>
-                        <span>"0"</span>
-                        <span>"+1"</span>
+                        <div class="stereo-corr-track">
+                            <div
+                                class="stereo-corr-marker"
+                                style:display=move || if correlation.get().is_some() { "block" } else { "none" }
+                                style:top=move || {
+                                    format!("{:.1}%", (1.0 - correlation.get().unwrap_or(0.0)) * 50.0)
+                                }
+                            ></div>
+                        </div>
+                        <div class="stereo-corr-labels">
+                            <div><span>"+1"</span>"L and R are the same"</div>
+                            <div><span>"0"</span>"L and R are unrelated"</div>
+                            <div><span>"-1"</span>"Opposite polarity"</div>
+                        </div>
                     </div>
                 </div>
             </div>
