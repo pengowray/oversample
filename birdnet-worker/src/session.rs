@@ -4,7 +4,7 @@
 use crate::birdbox;
 use crate::denoise::stream::StreamDenoiser;
 use crate::denoise::{check_smooth_frames, Denoiser, TractMask};
-use crate::engine::{sigmoid, top_confidences, top_scores, Backbone, Head, MergedHeads};
+use crate::engine::{sigmoid, top_scores, Backbone, Head, MergedHeads};
 use crate::perch;
 use crate::resample::StreamResampler;
 use crate::v3;
@@ -488,10 +488,9 @@ impl Session {
                             Ok((vec![0.0; Method::BirdNetV3.embedding_len()], Vec::new()))
                         } else {
                             model.run(&window).map(|o| {
-                                let top = top_confidences(&o.confidences);
                                 let mut payload = o.embedding;
                                 payload.extend(o.confidences);
-                                (payload, top)
+                                (payload, o.top)
                             })
                         }
                     }
@@ -550,13 +549,14 @@ impl Session {
                 let steps = if quiet == [true; V3_STEPS] {
                     Ok(vec![0.0; V3_STEPS * V3_EMBEDDING_LEN])
                 } else {
-                    model.run_steps(&window).map(|(_, mut steps)| {
+                    model.run_steps(&window).map(|(_, mut steps, layers)| {
                         for (step, _) in (steps.chunks_exact_mut(V3_EMBEDDING_LEN))
                             .zip(quiet)
                             .filter(|&(_, q)| q)
                         {
                             step.fill(0.0);
                         }
+                        steps.extend(layers.flat());
                         steps
                     })
                 };
@@ -745,10 +745,9 @@ fn v3_window(
     if v3::is_digital_silence(samples) {
         return Ok((Vec::new(), vec![0.0; Method::BirdNetV3.embedding_len()]));
     }
-    // The model's outputs went through its own sigmoid already.
     model
         .run(samples)
-        .map(|o| (top_confidences(&o.confidences), o.embedding))
+        .map(|o| (o.top, o.embedding))
 }
 
 /// The last window of `samples` (3 s for BirdNET and BirdNET+ V3.0, 5 s for

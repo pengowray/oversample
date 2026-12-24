@@ -493,6 +493,20 @@ pub struct BatHeadPart {
 pub struct Score {
     pub class: u16,
     pub confidence: f32,
+    /// BirdNET+ V3.0: in which of the window's [`V3_STEPS`] steps of 1/3 s the
+    /// class is heard, a bit for each, the first step lowest. 0: not known.
+    #[serde(default)]
+    pub heard: u16,
+}
+
+impl Score {
+    pub fn new(class: u16, confidence: f32) -> Self {
+        Self {
+            class,
+            confidence,
+            heard: 0,
+        }
+    }
 }
 
 /// Why a download, run or rescore failed. `Display` gives a sentence the UI
@@ -861,7 +875,8 @@ pub enum FromWorker {
     /// The answer to `ToWorker::Steps`. [`attach::EMBEDDING`] holds
     /// [`V3_STEPS`] readings of [`V3_EMBEDDING_LEN`] values, in time order,
     /// all zeros for a window of digital silence. `crate::moments` says what
-    /// they mean.
+    /// they mean. After them comes what the model's earlier layers have of the
+    /// window, as `crate::layers` writes it.
     Steps { req: u32 },
     /// Something failed. `run` is `None` for model loading.
     Error {

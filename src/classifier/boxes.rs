@@ -495,7 +495,7 @@ mod tests {
     use super::*;
 
     fn sc(class: u16, confidence: f32) -> Score {
-        Score { class, confidence }
+        Score::new(class, confidence)
     }
 
     #[test]

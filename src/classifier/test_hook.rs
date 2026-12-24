@@ -205,6 +205,8 @@ fn seed(state: AppState, json: &str) -> String {
                     Some(Score {
                         class: s[0].as_u64()? as u16,
                         confidence: s[1].as_f64()? as f32,
+                        // The steps it is heard in, for BirdNET+ V3.0.
+                        heard: s[2].as_u64().unwrap_or(0) as u16,
                     })
                 })
                 .collect();

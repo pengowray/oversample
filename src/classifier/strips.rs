@@ -532,7 +532,7 @@ mod tests {
                     live: false,
                     top: top
                         .into_iter()
-                        .map(|(class, confidence)| Score { class, confidence })
+                        .map(|(class, confidence)| Score::new(class, confidence))
                         .collect(),
                 })
                 .collect(),

@@ -1040,10 +1040,10 @@ fn birdnet_v3_steps_average_to_the_embedding() {
         3.0,
     );
     let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
-    let (out, steps) = model.run_steps(&window).unwrap();
+    let (embedding, steps, _) = model.run_steps(&window).unwrap();
     assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
     let (power, mut worst) = (6.635_971_5f32, 0f32);
-    for (v, &want) in out.embedding.iter().enumerate() {
+    for (v, &want) in embedding.iter().enumerate() {
         let sum: f32 = (0..V3_STEPS)
             .map(|s| steps[s * V3_EMBEDDING_LEN + v].powf(power))
             .sum();
@@ -1075,7 +1075,7 @@ fn birdnet_v3_moments_for_the_python_check() {
     ] {
         let (samples, rate) = load(&sounds_dir().join(name), 6.0);
         let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
-        let (_, steps) = model.run_steps(&window).unwrap();
+        let (_, steps, layers) = model.run_steps(&window).unwrap();
         for (k, reading) in steps.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
             let place = table.place(k, reading).unwrap();
             places.extend(place);

@@ -188,10 +188,7 @@ fn top_k(values: &[f32], confidence: impl Fn(f32) -> f32) -> Vec<Score> {
     idx.truncate(k);
     idx.sort_by(|&a, &b| values[b].total_cmp(&values[a]));
     idx.into_iter()
-        .map(|i| Score {
-            class: i as u16,
-            confidence: confidence(values[i]),
-        })
+        .map(|i| Score::new(i as u16, confidence(values[i])))
         .collect()
 }
 

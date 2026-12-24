@@ -12,7 +12,8 @@ use super::worker::{self, Lane, Reply};
 use super::{catalog, store, ClassifierError, Method};
 use crate::pip::focus::{Focus, SoundKey, Why};
 use crate::state::AppState;
-use oversample_ipc::classifier::{live_cut, V3_EMBEDDING_LEN};
+use oversample_ipc::classifier::{live_cut, V3_EMBEDDING_LEN, V3_STEPS};
+use oversample_ipc::layers::Layers;
 use oversample_ipc::moments::{Place, Table, DETAILS, MIDDLE, PER_SECOND, PLACE};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -54,7 +55,14 @@ struct Readings {
     windows: HashSet<u32>,
     /// `None` where there is no sound for the model.
     moments: BTreeMap<u32, Option<Moment>>,
+    /// What the model's earlier layers have of each moment, from one window:
+    /// the one that has it nearest its middle, so that it does not depend on
+    /// the order in which the windows are read.
+    layers: BTreeMap<u32, (Centred, Rc<Layers>)>,
 }
+
+/// How far a step is from its window's middle one, then the window.
+type Centred = (usize, u32);
 
 impl Readings {
     fn add(&mut self, moment: u32, step: usize, place: Option<Place>) {
@@ -81,6 +89,14 @@ impl Readings {
                     }),
                 );
             }
+        }
+    }
+
+    /// `layers`: of the step alone, its times from the step's start.
+    fn add_layers(&mut self, window: u32, step: usize, layers: Layers) {
+        let (moment, centred) = (window + step as u32, (step.abs_diff(V3_STEPS / 2), window));
+        if (self.layers.get(&moment)).is_none_or(|(old, _)| centred < *old) {
+            self.layers.insert(moment, (centred, Rc::new(layers)));
         }
     }
 
@@ -283,10 +299,14 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
         // The sound read last is at the end; the oldest one goes.
         let mut of_sound = at.map_or_else(|| (focus.key, Readings::default()), |i| r.remove(i));
         of_sound.1.windows.insert(window);
-        for (k, reading) in steps.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
-            of_sound
-                .1
-                .add(window + k as u32, k, table.place(k, reading));
+        let (readings, layers) = steps.split_at(steps.len().min(V3_STEPS * V3_EMBEDDING_LEN));
+        let layers = Layers::of(layers);
+        for (k, reading) in readings.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
+            let place = table.place(k, reading);
+            of_sound.1.add(window + k as u32, k, place);
+            if let Some(layers) = layers.as_ref().filter(|_| place.is_some()) {
+                of_sound.1.add_layers(window, k, layers.step(k));
+            }
         }
         r.push(of_sound);
         if r.len() > SOUNDS {
@@ -310,6 +330,18 @@ pub fn details(key: SoundKey, m: u32) -> Option<[f32; DETAILS]> {
             *p = s / moment.windows as f32;
         }
         TABLE.with(|t| t.borrow().as_ref().map(|t| t.details(&place)))
+    })
+}
+
+/// What the model's earlier layers have of moment `m`, and the window it is
+/// from. `None` when it is not read yet, where there is no sound, or when it is
+/// still from the window `sent`.
+pub fn layers(key: SoundKey, m: u32, sent: Option<u32>) -> Option<(u32, Rc<Layers>)> {
+    READINGS.with(|r| {
+        let r = r.borrow();
+        let of_sound = r.iter().find(|(k, _)| *k == key)?;
+        let ((_, window), layers) = of_sound.1.layers.get(&m)?;
+        (sent != Some(*window)).then(|| (*window, layers.clone()))
     })
 }
 
@@ -380,6 +412,22 @@ mod tests {
         assert!(r.moments[&5].is_none());
         r.add(5, 4, Some([1.0; PLACE]));
         assert!(r.moments[&5].is_some());
+    }
+
+    #[test]
+    fn a_moment_s_layers_are_of_the_window_that_has_it_nearest_the_middle() {
+        let of = |v: f32| Layers {
+            textures: vec![v],
+            strokes: Vec::new(),
+        };
+        let windows = [(5, 5), (8, 2), (10, 0), (6, 4)];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1]] {
+            let mut r = Readings::default();
+            for (window, step) in order.map(|i: usize| windows[i]) {
+                r.add_layers(window, step, of(window as f32));
+            }
+            assert_eq!(r.layers[&10].1.textures, [6.0]);
+        }
     }
 
     #[test]

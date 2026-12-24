@@ -130,6 +130,8 @@ struct Sent {
     pieces: Vec<Option<u32>>,
     /// The readings as last sent, for each moment around the one shown.
     readings: HashMap<u32, [f32; DETAILS]>,
+    /// For each of those moments, the number of the layers sent.
+    layers: HashMap<u32, u32>,
 }
 
 /// The moment on show, in the sound and in the main view.
@@ -585,6 +587,7 @@ impl Sent {
                 first: if oldest > 0 { oldest + PIECES_SPARE } else { 0 },
                 pieces: vec![None; PIECES],
                 readings: HashMap::new(),
+                layers: HashMap::new(),
             };
             call_js(
                 "oversampleLineDrawing",
@@ -689,6 +692,24 @@ impl Sent {
                     &js_sys::Float32Array::from(&all[..]),
                 ],
             );
+        }
+        let around = moments::around(moments::moment_at(m.at_s));
+        self.layers.retain(|m, _| around.contains(m));
+        for i in around {
+            let sent = self.layers.get(&i).copied();
+            if let Some((number, layers)) = moments::layers(m.focus.key, i, sent) {
+                self.layers.insert(i, number);
+                call_js(
+                    "oversampleLineDrawing",
+                    "layers",
+                    &[
+                        el,
+                        &JsValue::from_f64(f64::from(i)),
+                        &js_sys::Float32Array::from(&layers.strokes[..]),
+                        &js_sys::Float32Array::from(&layers.textures[..]),
+                    ],
+                );
+            }
         }
     }
 }

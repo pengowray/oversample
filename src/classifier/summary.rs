@@ -435,7 +435,7 @@ mod tests {
                     end_s: (i + 1) as f64 * 0.5,
                     slot: i as u32,
                     live: false,
-                    top: vec![Score { class, confidence }],
+                    top: vec![Score::new(class, confidence)],
                 })
                 .collect(),
             whole_file: true,
