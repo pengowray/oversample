@@ -14,7 +14,7 @@ use crate::components::track_size::track_size;
 use crate::dsp::stereo_image::{PolarLevels, StereoImage, StereoSettings};
 use crate::measure::{follow, Wanted};
 use crate::region::{self, tabs, Kind};
-use crate::state::{AppState, RightSidebarTab};
+use crate::state::{AppState, PlaybackStateStoreFields, RightSidebarTab};
 use leptos::prelude::*;
 use std::f64::consts::PI;
 use wasm_bindgen::JsCast;
