@@ -12,6 +12,7 @@ type Snap = {
   isPlaying: boolean;
   playbackMode: string;
   hfrOn: boolean;
+  gainDb: number;
   hfrBandLo: number;
   hfrBandHi: number;
   hfrBandMark: number | null;
@@ -131,6 +132,19 @@ async function turnsHfrOn(page: Page) {
   await hfr(page).click();
   await expect.poll(async () => (await snap(page)).hfrBandHi).toBe(96_000);
   return hearing(page);
+}
+
+/** Chooses a species in the bat book, or with `add` adds it or takes it off. */
+async function species(page: Page, name: string, add = false) {
+  await page.locator(".bat-book-switch .switch-btn-value").click();
+  await page.locator(".bb-search").fill(name);
+  const found = page.locator(".bb-menu .bb-row", { hasText: name }).first();
+  await found.click({ modifiers: add ? ["Control"] : [] });
+  if (add) {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+  }
+  await expect(page.locator(".bb-menu")).toHaveCount(0);
 }
 
 /** The page position of a frequency on the chart, with its linear axis. */
@@ -471,6 +485,133 @@ test("PASS that is Off is on only at the peak", async ({ page }) => {
   await expect(pass(page)).toHaveAttribute("aria-checked", "false");
 });
 
+test("with HFR left on and PASS Off, a low peak is played at 1:1 with PASS on", async ({ page }) => {
+  await open(page);
+  await range(page, "All").click();
+  const low = button(row(page, "6.0"));
+  const own = await turnsHfrOn(page);
+  expect(own.playbackMode).toBe("PitchShift");
+  await pass(page).click();
+  await expect(pass(page)).toHaveAttribute("aria-checked", "false");
+  await low.click();
+  await expectBandAround(page, LOW, "Normal");
+  await expect(pass(page)).toHaveAttribute("aria-checked", "true");
+
+  await pressesAgain(page, low);
+  await expect.poll(() => hearing(page)).toEqual(own);
+  await expect(pass(page)).toHaveAttribute("aria-checked", "false");
+  // Also the next time.
+  await hfr(page).click();
+  await expect.poll(async () => (await snap(page)).hfrOn).toBe(false);
+  expect(await turnsHfrOn(page)).toEqual(own);
+  await expect(pass(page)).toHaveAttribute("aria-checked", "false");
+});
+
+test("leaving a peak goes back to the mode the user chose since, in another file", async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page);
+  await range(page, "All").click();
+  const low = button(row(page, "6.0"));
+  const own = await turnsHfrOn(page);
+  expect(own.playbackMode).toBe("PitchShift");
+  await low.click();
+  await expectBandAround(page, LOW, "Normal");
+
+  await add(page, "other.wav");
+  await expect.poll(async () => (await snap(page)).playbackMode).toBe("PitchShift");
+  await page.locator(".mode-radio-btn", { hasText: "HET" }).first().click();
+  await hfr(page).click();
+  await expect.poll(async () => (await snap(page)).hfrOn).toBe(false);
+  await pressesAgain(page, low);
+  await expectBandAround(page, LOW, "Normal");
+
+  await file(page, "two-tones.wav").click();
+  await expect.poll(async () => (await snap(page)).currentFile).toBe("two-tones.wav");
+  await expectBandAround(page, LOW, "Normal");
+  await expect(low).toBeVisible();
+  await pressesAgain(page, low);
+  await expect.poll(() => hearing(page)).toEqual({ ...own, playbackMode: "Heterodyne" });
+});
+
+test("1:1 as a second mode is still there after it has played", async ({ page }) => {
+  await open(page);
+  await turnsHfrOn(page);
+  const extra = page.locator(".play-mode-extra");
+  await page.locator(".mode-radio-btn", { hasText: "1:1" }).first().click({ modifiers: ["Control"] });
+  await expect(extra).toHaveText(/1:1/);
+  await extra.click();
+  await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+  await expect.poll(() => hearing(page)).toMatchObject({ hfrOn: false, playbackMode: "Normal" });
+  await expect(extra).toHaveText(/PS/);
+  await page.locator(".play-main-btn").first().click();
+  await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+  await expect.poll(() => hearing(page)).toMatchObject({ hfrOn: true, playbackMode: "Normal" });
+  await expect(extra).toHaveText(/PS/);
+});
+
+test("in a scene at 1:1 with HFR on, HFR comes back at 1:1", async ({ page }) => {
+  await open(page);
+  await turnsHfrOn(page);
+  await page.locator(".mode-radio-btn", { hasText: "1:1" }).first().click();
+  const saved = await hearing(page);
+  expect(saved).toMatchObject({ hfrOn: true, playbackMode: "Normal" });
+  await page.locator(".scenes-btn").click();
+  await page.locator(".scene-menu").getByRole("button", { name: "Save these settings as a scene", exact: true }).click();
+  await expect(page.locator(".scene-name-field")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".scene-bar")).toBeVisible();
+  // Longer than the rounds of write, wait and check in scenes/apply.rs.
+  await page.waitForTimeout(500);
+  await hfr(page).click();
+  await expect.poll(async () => (await snap(page)).hfrOn).toBe(false);
+  await hfr(page).click();
+  await expect.poll(() => hearing(page)).toEqual(saved);
+});
+
+test("the gains with HFR on and off are not mixed up by a species and a peak", async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page);
+  const gain = async () => {
+    const { hfrOn, gainDb } = await snap(page);
+    return { hfrOn, gainDb };
+  };
+  const off = { hfrOn: false, gainDb: 12 };
+  const on = { hfrOn: true, gainDb: 0 };
+  await page.locator(".gain-switch .switch-btn-value").click();
+  await page.locator('.layer-panel input[type="range"][max="60"]').fill("12");
+  await page.keyboard.press("Escape");
+  await expect.poll(gain).toEqual(off);
+  const [low, high] = [button(row(page, "6.0")), button(row(page, "45.0"))];
+
+  // The peak turns HFR on, and taking the species off turns it off.
+  await low.click();
+  await expect.poll(gain).toEqual(on);
+  await species(page, "Hoary Bat");
+  await range(page, "All").click();
+  await high.click();
+  await expectBandAround(page, HIGH, "PitchShift");
+  await species(page, "Hoary Bat", true);
+  await pressesAgain(page, high);
+  await expect.poll(gain).toEqual(off);
+
+  // The same, with the peak left first.
+  await pressesAgain(page, low);
+  await species(page, "Hoary Bat");
+  await pressesAgain(page, high);
+  await expectBandAround(page, HIGH, "PitchShift");
+  await pressesAgain(page, high);
+  await expect.poll(async () => (await snap(page)).hfrBandMark).toBe(null);
+  await expect.poll(gain).toEqual(on);
+  await species(page, "Hoary Bat", true);
+  await expect.poll(gain).toEqual(off);
+
+  // The species turns HFR on, and the switch turns it off.
+  await species(page, "Hoary Bat");
+  await expect.poll(gain).toEqual(on);
+  await hfr(page).click();
+  await expect.poll(gain).toEqual(off);
+});
+
 test("the mode does not change while an edge of the band is dragged", async ({ page }) => {
   await open(page);
   await button(row(page, "6.0")).click();
@@ -495,19 +636,8 @@ test("the mode does not change while an edge of the band is dragged", async ({ p
 test("a species chosen or taken off at a peak is not mixed up with the band from before", async ({ page }) => {
   await open(page);
   const start = await hearing(page);
-  const species = async (name: string, add = false) => {
-    await page.locator(".bat-book-switch .switch-btn-value").click();
-    await page.locator(".bb-search").fill(name);
-    const found = page.locator(".bb-menu .bb-row", { hasText: name }).first();
-    await found.click({ modifiers: add ? ["Control"] : [] });
-    if (add) {
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
-    }
-    await expect(page.locator(".bb-menu")).toHaveCount(0);
-  };
   const high = button(row(page, "45.0"));
-  await species("Hoary Bat");
+  await species(page, "Hoary Bat");
   await expect.poll(async () => (await snap(page)).hfrOn).toBe(true);
   const first = await hearing(page);
   await range(page, "All").click();
@@ -515,7 +645,7 @@ test("a species chosen or taken off at a peak is not mixed up with the band from
   await expectBandAround(page, HIGH, "PitchShift");
 
   // Another species: its band is what the next peak is left for.
-  await species("Serotine");
+  await species(page, "Serotine");
   await expect.poll(async () => (await snap(page)).hfrBandMark).toBe(null);
   const second = await hearing(page);
   expect(second).not.toEqual(first);
@@ -528,7 +658,7 @@ test("a species chosen or taken off at a peak is not mixed up with the band from
   // the species only.
   await pressesAgain(page, high);
   await expectBandAround(page, HIGH, "PitchShift");
-  await species("Serotine", true);
+  await species(page, "Serotine", true);
   await expectBandAround(page, HIGH, "PitchShift");
   await expect(high).toHaveAttribute("title", "Turn HFR off");
   await pressesAgain(page, high);
@@ -661,6 +791,9 @@ test.describe("what is played", () => {
     await open(page);
     await page.locator(".mode-radio-btn", { hasText: "HET" }).first().click();
     await expect.poll(async () => (await snap(page)).playbackMode).toBe("Heterodyne");
+    // HET turns HFR on. The row of the peak below its band goes, and the others
+    // move up.
+    await expect(row(page, "6.0")).toHaveCount(0);
     await button(row(page, "45.0")).click();
     await expectBandAround(page, HIGH, "Heterodyne");
     await expect.poll(async () => (await snap(page)).hetFreq).toBe(HIGH - 1_000);
