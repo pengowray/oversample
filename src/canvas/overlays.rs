@@ -1950,7 +1950,7 @@ pub fn low_gives_way(spans: &mut Vec<StripSpan>) {
 /// pixels. Clicks in this band select a window (spectrogram_events).
 pub const SPECIES_STRIP_H: f64 = 16.0;
 /// Height of the bar in it at the times a species is heard.
-const HEARD_H: f64 = 4.0;
+const HEARD_H: f64 = 3.0;
 
 /// Colour of the flag on a bird unlikely at the recording's place.
 const UNLIKELY_FLAG_COLOUR: &str = "#ffcc88";
