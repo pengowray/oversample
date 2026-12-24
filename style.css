@@ -985,6 +985,27 @@ details.da-row > summary:focus-visible {
     border-bottom: 1.5px solid #ccc;
     transform: rotate(45deg);
 }
+/* Over the sidebar, which on phones lies over the page. */
+.layer-panel.voice-of-menu {
+    z-index: 1100;
+}
+.voice-of-menu [role="group"] + .layer-panel-title {
+    padding-top: 8px;
+}
+.layer-panel-opt.voice-of-opt {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    color: #ccc;
+}
+.layer-panel-opt.voice-of-opt.sel {
+    color: #6da;
+}
+.voice-of-range {
+    color: #999;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
 /* The preset that suits the part better. Keeps its line when empty, so the
    fields under it do not move when it comes or goes. */
 .voice-suggested {
@@ -1017,27 +1038,6 @@ details.da-row > summary:focus-visible {
     margin-left: auto;
     color: #999;
     font-weight: 400;
-}
-/* Over the sidebar, which on phones lies over the page. */
-.layer-panel.voice-of-menu {
-    z-index: 1100;
-}
-.voice-of-menu [role="group"] + .layer-panel-title {
-    padding-top: 8px;
-}
-.layer-panel-opt.voice-of-opt {
-    display: flex;
-    justify-content: space-between;
-    gap: 20px;
-    color: #ccc;
-}
-.layer-panel-opt.voice-of-opt.sel {
-    color: #6da;
-}
-.voice-of-range {
-    color: #999;
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
 }
 /* Name, fields, unit. The fields and the units are in line from row to row. */
 .voice-setting-row {
