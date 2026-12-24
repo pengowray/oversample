@@ -165,7 +165,10 @@ pub fn follow<M: Measure>(
     Effect::new(move |_| {
         let want = wanted();
         has_part.set(want.is_some());
-        if *runner.newest.borrow() == want {
+        // The microphone can have new sound for a part of the same samples:
+        // see `Sound::read`.
+        let live = matches!(&want, Some(w) if w.part.kind == Kind::Microphone);
+        if !live && *runner.newest.borrow() == want {
             return;
         }
         runner.change(want);

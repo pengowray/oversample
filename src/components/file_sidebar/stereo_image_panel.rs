@@ -293,6 +293,11 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
     });
     let measured = follow::<StereoImage>(state, move || {
         let part = part.get().filter(|_| message.get().is_none())?;
+        if part.kind == Kind::Microphone {
+            // The browser gives the newest left and right between the blocks
+            // that make the part longer.
+            state.region.live_tick().track();
+        }
         Some(Wanted {
             settings: StereoSettings {
                 bins: BINS,
