@@ -268,6 +268,40 @@ page. Instead:
   1.07, 0.64 against 0.72). For a species' song with two or four sliders moved, and for small
   variations, it is no better (0.53 against 0.47, 0.76 against 0.75, 0.51 against 0.49).
 
+## Piano keys, MIDI and WAV files
+
+The Keyboard button of the slider page opens piano keys (`page/keys.js`). While a key
+is held, it repeats the song, or only the song's low, middle or high note, moved to the
+pitch of the key. It always plays at least one whole note.
+
+- The keys work with the mouse, with fingers, with the letters of the computer's
+  keyboard and with a MIDI keyboard. The octave follows the song: the letter A and
+  MIDI's middle C are the C at or below the song's own mean pitch, but at most the C at
+  8.4 kHz. An orange dot marks the key with that pitch. Notes above 14 kHz are cut off, so
+  keys above that are grey and silent.
+- The keys are tuned when a song is loaded, blended or replaced by a variation. A
+  synthesizer slider or a local component does not tune them again, so the Pitch slider
+  moves what every key plays.
+- Each note is made 0.1 s before it sounds, so a slider is heard from the next note on.
+- A MIDI knob, wheel or fader can move any slider. Move it, press "Choose slider" and
+  click the slider. The page calls it by its MIDI controller number, such as "CC 21". The
+  browser remembers the choice. Several can move at once, and what they change until none
+  has moved for 0.5 s is one step of Undo.
+- MIDI also plays while the piano keys are closed.
+- The pitch of a note is the mean over its length. Over 300 notes without overtones it
+  was 0.02 semitones off in the median, and between -0.34 and 0.58 for 90% of them. Notes
+  with a wide sweep are the ones that are off, and noisy notes have no clear pitch at all.
+- Every note is made as loud as its kind is at the song's own pitch. A held key is about as
+  loud as the song itself: 1.3 dB louder in the median of 24 songs, and between 3.4 dB
+  quieter and 5.0 dB louder for 22 of them.
+- claude.ai blocks MIDI for the pages it shows, so MIDI needs `serve.py`, which opens the
+  page from this computer. MIDI was tested with a MIDI file played into the computer's
+  own MIDI input, not with a real keyboard.
+
+Save WAV saves the 3 s and the echo after them, 16 bit at 32 kHz (`page/save.js`). The
+file's comment says that it is a synthetic song. claude.ai lets a page save zip files but
+not WAV files, so there the WAV is inside a zip.
+
 ## Control: rebuilding a real clip
 
 `control.py` asks for a sound with the same inner values as a real clip. It
@@ -316,16 +350,18 @@ Needs the files of `../latent-decode`. About 5 GB of GPU memory.
 | `bank.py grow`, `measure` | songs for the sliders of the latent space | about 9 min |
 | `names.py > names.txt` | which labels of the three models are the same species | 4 s |
 | `every.py search MINUTES`, `finish` | songs for all of V3.0's labels, their scores | the minutes given, then 28 min |
+| `every.py search MINUTES weak` | goes on, only for the species that V3.0 gives at most 50% in the last `finish` | the minutes given |
 | `names.py others NAMES.sqlite COL.zip` | the labels that only Perch has, needed once before the next row. The first file is the name list of the Oversample server (built in `../batchi-backend`), the second the ColDP download of the Catalogue of Life | not timed |
 | `every.py search MINUTES perch`, `finish perch` | songs for the labels that only Perch has | the minutes given, then 5 min |
 | `every.py show > every.txt` | the results of both | 2 s |
 | `bank.py near`, `learn`, `apart` | the network that guesses places, from the songs of the page and changed copies of them | 3 min |
 | `build_page.py [address]`, `build_explore.py [address]` | data of the two pages; the address is that of the other page | 2 min |
 | `build_species.py` | the slider page's songs per species. Always run it after `build_explore.py`: the page stops if the two files do not belong together | 5 s |
+| `python3 serve.py` | opens the slider page from this computer, for MIDI | until Ctrl+C |
 | `check_js.py > check_js.txt` | synth.js against song.py | 5 min |
 | `check_moves.py > check_moves.txt` | the slider page's estimates against measured places | 1 min |
 | `check_local.py > check_local.txt` | what the local components move | 80 s |
-| `node check_page.cjs [folder]` | the slider page in a browser: states, keyboard, sound, touch, six widths; screenshots go to the folder | 5 min |
+| `node check_page.cjs [folder] [part]` | the slider page in a browser: states, keyboard, sound, piano keys, MIDI, saved files, touch, six widths; screenshots go to the folder | 5 min |
 | `imitate.py` | the synthesizer fitted to real clips | 1 min |
 | `compare.py > compare.txt` | three models on every sound | 4 min |
 | `likeness.py > likeness.txt` | dreams beside real clips, and how full they are | 10 s |

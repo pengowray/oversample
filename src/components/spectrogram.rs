@@ -1151,6 +1151,7 @@ pub fn Spectrogram() -> impl IntoView {
                             is_playing,
                             // The line is left off with XForm or decimation.
                             line_on && !xform_on && decim_effective == 0,
+                            true,
                             &disposed,
                         );
                     }

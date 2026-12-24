@@ -140,7 +140,7 @@ pub fn Toolbar() -> impl IntoView {
         let files = state.library.files().get();
         let idx = state.library.current_index().get();
         idx.and_then(|i| files.get(i))
-            .map(|f| f.is_recording)
+            .map(|f| f.unsaved)
             .unwrap_or(false)
     });
 
@@ -474,7 +474,7 @@ pub fn Toolbar() -> impl IntoView {
                 // Clear unsaved state
                 state.library.files().update(|files| {
                     if let Some(f) = files.get_mut(idx) {
-                        f.is_recording = false;
+                        f.unsaved = false;
                     }
                 });
             }

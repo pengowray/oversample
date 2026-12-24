@@ -306,7 +306,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         let f = &file_vec[i];
                         let name = f.name.clone();
                         let preview = f.preview.clone();
-                        let is_rec = f.is_recording;
+                        let is_rec = f.unsaved;
                         let gi = &group_infos[i];
                         // A denoised copy whose original is loaded is listed
                         // under the original, indented.
@@ -439,7 +439,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             // Clear unsaved state after download
                             state.library.files().update(|files| {
                                 if let Some(f) = files.get_mut(i) {
-                                    f.is_recording = false;
+                                    f.unsaved = false;
                                 }
                             });
                         };

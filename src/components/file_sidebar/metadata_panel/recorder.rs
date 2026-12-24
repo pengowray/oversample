@@ -3,7 +3,7 @@
 
 use super::rows::{spacious_row, spacious_row_as};
 use super::values::FieldKind;
-use crate::components::device_drawing::DeviceDrawings;
+use crate::components::device_drawing::DevicePictures;
 use crate::state::MetadataView;
 use leptos::prelude::*;
 
@@ -12,13 +12,13 @@ use leptos::prelude::*;
 /// fields into the file's GUANO block, so rows with the same value as `guano` are
 /// folded into one closed "Same values as Guano metadata (N fields)" row, which keeps
 /// each value on screen once and still lets the user check the chunk's full contents.
-/// The recorder's drawing goes after the Model row, or under the heading when
+/// The recorder's picture goes beside the Model row, or under the heading when
 /// there is no such row.
 pub(super) fn recorder_section(
     block: Option<crate::types::RecorderBlock>,
     guano: &[(String, String)],
     view_mode: MetadataView,
-    drawings: &mut DeviceDrawings,
+    pictures: &mut DevicePictures,
 ) -> impl IntoView {
     let Some(block) = block else {
         return view! { <span></span> }.into_any();
@@ -35,14 +35,12 @@ pub(super) fn recorder_section(
         .rposition(|(k, _)| k.eq_ignore_ascii_case("LAT") || k.eq_ignore_ascii_case("LON"));
     let mut items: Vec<_> = Vec::with_capacity(differ.len() + 2);
     if !differ.iter().any(|(k, _)| k == "Model") {
-        items.extend(drawings.under(block.recorder));
+        items.extend(pictures.picture(block.recorder));
     }
     for (i, (k, v)) in differ.into_iter().enumerate() {
-        let drawing = (k == "Model")
-            .then(|| drawings.under(&v))
-            .flatten();
-        items.push(spacious_row(k, v, None, view_mode).into_any());
-        items.extend(drawing);
+        let model = (k == "Model").then(|| v.clone());
+        let row = spacious_row(k, v, None, view_mode);
+        items.push(pictures.beside(model.as_deref(), row));
         if let (Some((lat, lon)), true) = (position, position_after == Some(i)) {
             // The owner types the position into a D500X (it has no GPS), so
             // the row says so under the coordinates.

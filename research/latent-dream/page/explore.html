@@ -8,8 +8,8 @@
 <style>
 :root{color-scheme:dark;--bg:#111;--panel:#1a1a1a;--line:#333;--ink:#e0e0e0;--soft:#a0a0a0;--focus:#6ea8fe;--mark:#f0a050}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;overflow-x:clip}
-main{max-width:1440px;margin:0 auto;padding:16px 16px 40px;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr);gap:16px 28px;align-items:start}
+html{scroll-padding-bottom:var(--dock,0px)}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;overflow-x:clip}
+main{max-width:1440px;margin:0 auto;padding:16px 16px calc(40px + var(--dock,0px));display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr);gap:16px 28px;align-items:start}
 header{grid-column:1/-1}header p{max-width:none}h1{font-size:26px;line-height:1.2;font-weight:600;margin:0 0 4px}
 h2{font-size:18px;font-weight:600;margin:0 0 10px}
 p{margin:0;max-width:80ch;color:var(--soft)}a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
@@ -21,12 +21,20 @@ canvas{display:block;width:100%;background:#000;border-radius:6px}
 .pic{position:relative}.pic canvas{height:240px}.pic i{position:absolute;top:0;bottom:0;left:0;width:2px;background:#fff;display:none}
 .pic span{position:absolute;font-size:12px;line-height:1;color:#ddd;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}.pic .hz{left:6px}.pic .hz::before{content:"";position:absolute;left:-6px;top:50%;width:4px;height:1px;background:#ddd}.pic .s{bottom:5px;transform:translateX(-50%)}
 .bar{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.wide,.thin{display:inline}.thin{display:none}#keys[aria-pressed=true]{background:var(--focus);color:#111}
+#dock{position:fixed;z-index:4;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid #444;padding:8px 16px 12px}#dock[hidden]{display:none}#dock>*{max-width:1408px;margin:0 auto}
+.deck{position:relative;padding-right:44px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 22px;font-size:14px;color:var(--soft)}.deck button{min-height:32px;padding:4px 10px;font-size:14px}.deck>div{display:flex;align-items:center;gap:8px}#part{display:flex;gap:4px}#part button{white-space:nowrap}#part [aria-pressed=true]{background:var(--focus);color:#111}
+#lower,#higher{width:34px;padding:0;font-size:18px;line-height:1}#range{min-width:76px;text-align:center;color:var(--ink)}.dot{width:9px;height:9px;border-radius:5px;background:var(--mark);flex:none}/* The room for the MIDI text does not depend on the text, so that the rows stay. */#midi{flex:1 1 310px;justify-content:flex-end;min-height:32px}#midi>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#midi>span:last-child{display:flex;gap:6px}#midi button{white-space:nowrap}#shut{position:absolute;right:0;top:0;background:none;color:var(--soft);font-size:20px;line-height:1;width:32px;padding:0}#shut:hover{color:var(--ink)}
+#piano{position:relative;height:104px;margin-top:8px!important;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}#piano div{position:absolute;top:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:1px;border-radius:0 0 5px 5px;line-height:1.15}#piano .white{height:100%;background:#d9d9d9;border:1px solid #1a1a1a;border-top:0;color:#444;padding-bottom:6px}#piano .black{height:60%;background:#222;border:1px solid #000;border-top:0;color:#bbb;z-index:1;padding-bottom:4px}
+#piano kbd{font:600 13px/1.15 inherit;font-family:inherit}#piano span{font-size:12px}#piano .white:hover{background:#eee}#piano .black:hover{background:#333}#piano .off,#piano .off:hover{background:#555;cursor:default}#piano .on,#piano .on:hover{background:var(--focus);color:#111}#piano .own::before{content:"";position:absolute;top:13px;width:9px;height:9px;border-radius:5px;background:var(--mark);box-shadow:0 0 0 1px #1a1a1a}
+@media(hover:none){#piano kbd{display:none}}
+.knob{font-size:12px;color:var(--focus);margin-left:7px;white-space:nowrap}.asking .row{cursor:pointer;outline:1px dashed var(--focus);outline-offset:3px;border-radius:2px}.asking .row *{pointer-events:none}
 #play{background:var(--ink);color:#111;font-weight:600;width:88px}#play:hover{background:#fff}
 label.tick{display:inline-flex;gap:7px;align-items:center;cursor:pointer;min-height:28px}input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--focus)}
-.starts{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:3px 8px;margin-top:16px}.starts label{display:block;font-size:14px;color:var(--soft);margin-bottom:3px}.starts>label,#sure{grid-column:1/-1}.starts>label{margin:0}#startpick{grid-column:1/3}#blendrow{grid-column:2/-1;margin:0 0 0 12px}#blendrow input{height:36px;margin-top:3px}#unblend{position:absolute;right:26px;top:4px;min-height:28px;width:28px;padding:0;background:none;color:var(--soft);font-size:18px;line-height:1}#unblend:hover{color:var(--ink)}#unblend[hidden]{display:none}#with{padding-right:56px}#blendrow.off{color:#777}#blendrow.off output{visibility:hidden}
+.starts{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:3px 8px;margin-top:16px}.starts label{display:block;font-size:14px;color:var(--soft);margin-bottom:3px}.starts>label,#sure{grid-column:1/-1}.starts>label{margin:0}#startpick{grid-column:1/3}#blendrow{grid-column:2/-1;margin:0 0 0 12px}#blendrow input{height:36px;margin-top:3px}#unblend{position:absolute;right:26px;top:4px;min-height:28px;width:28px;padding:0;background:none;color:var(--soft);font-size:18px;line-height:1}#unblend:hover{color:var(--ink)}#unblend[hidden]{display:none}#with{padding-right:56px}#blendrow.off{color:#8a8a8a}#blendrow.off output{visibility:hidden}
 .pick{position:relative}.pick::after{content:"";position:absolute;right:11px;top:15px;border:5px solid transparent;border-top-color:var(--soft);border-bottom:0;pointer-events:none}
 input[type=text]{display:block;width:100%;font:inherit;color:var(--ink);background:#2a2a2a;border:0;border-radius:6px;padding:7px 28px 7px 12px;min-height:36px;text-overflow:ellipsis}input[type=text]:hover{background:#383838}input::placeholder{color:var(--soft);opacity:1}
-#list{position:absolute;z-index:3;left:0;right:0;background:#222;border:1px solid #444;border-radius:8px;box-shadow:0 8px 30px #000a;padding:8px 0 0;overflow:hidden}
+/* Above the piano keys, also when .sound is sticky. */.sound:has(#list:not([hidden])){z-index:5}#list{position:absolute;z-index:5;left:0;right:0;background:#222;border:1px solid #444;border-radius:8px;box-shadow:0 8px 30px #000a;padding:8px 0 0;overflow:hidden}
 .groups{display:flex;flex-wrap:wrap;gap:4px;padding:0 8px}.groups button{font-size:13px;min-height:28px;padding:3px 9px}.groups [aria-pressed=true]{background:var(--focus);color:#111}
 .cols{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;font-size:13px;color:var(--soft);padding:7px 14px 4px}
 #rows{position:relative;overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line);scrollbar-color:#666 transparent}
@@ -47,10 +55,14 @@ input[type=text]{display:block;width:100%;font:inherit;color:var(--ink);backgrou
 .legend b{flex:none;width:0;height:0;border:6px solid transparent;border-top:0;border-bottom:8px solid var(--mark)}.guess .legend b{border-bottom-color:#8f7a60}
 details{margin:4px 0 8px}summary{cursor:pointer;padding:5px 0;color:#9cc2ff;width:max-content}summary:hover{text-decoration:underline}#axes2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px;margin-top:4px}#axes2 h3{grid-column:1/-1}#axes2 h3:first-child{margin-top:4px}
 h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;color:var(--soft);margin-left:8px}h3:first-of-type{margin-top:0}
-@media(min-width:1001px) and (min-height:680px){.sound{position:sticky;top:0;align-self:start;padding-top:4px}.pic canvas{height:clamp(140px,calc(100vh - 575px),240px)}}
-@media(min-width:1001px) and (max-width:1250px){#sure :is(.of,.that){display:none}#withcell{grid-column:1/3}#blendrow{grid-column:1/-1;margin:6px 0 0}}
+/* The picture has the same height with the keys open and closed, so that the buttons under it stay where they are. If the column does not fit above the keys, it scrolls until its end is in view (--rest: its height without the picture). */
+@media(min-width:1001px) and (min-height:680px){.sound{--pic:clamp(140px,calc(100vh - 740px),240px);--rest:575px;position:sticky;top:min(0px,calc(100vh - var(--dock,0px) - var(--pic) - var(--rest)));align-self:start;padding-top:4px}.pic canvas{height:var(--pic)}}
+@media(max-width:1250px){.deck{gap:6px 14px}#part .wide{display:none}#part .thin{display:inline}#midi{flex-basis:250px}}
+@media(max-width:740px){.deck>div:first-child .wide{display:none}}
+@media(max-width:1000px){#midi{flex-basis:200px;order:1}#partrow{order:2;flex-basis:100%}#part .wide{display:inline}#part .thin{display:none}}
+@media(min-width:1001px) and (max-width:1250px){#keys .wide{display:none}#keys .thin{display:inline}.bar{gap:6px}.bar button{padding:7px 9px}#play{width:64px}#sure :is(.of,.that){display:none}#withcell{grid-column:1/3}#blendrow{grid-column:1/-1;margin:6px 0 0}}
 @media(max-width:1000px){main{grid-template-columns:1fr 1fr}.sound{grid-column:1/-1}}
-@media(max-width:640px){main{grid-template-columns:minmax(0,1fr);gap:22px}.sound{display:contents}.top{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}.pic canvas{height:110px}.vars{order:9;margin-top:0}.starts{margin-top:0;grid-template-columns:minmax(0,1fr) auto}#startpick{grid-column:1/2}#withcell,#blendrow{grid-column:1/-1}#blendrow{margin:6px 0 0}#sure :is(.of,.that){display:none}#rows div[role=option]{grid-template-columns:minmax(0,1fr) 76px}#rows div[role=option] span{align-self:end;grid-column:1}#rows i{grid-row:2;align-self:start}#rows b{grid-row:1/3;grid-column:2}.tiles{grid-template-columns:1fr 1fr}input[type=range]{height:30px}}
+@media(max-width:640px){main{grid-template-columns:minmax(0,1fr);gap:22px}.sound{display:contents}.wide{display:none}.thin{display:inline}.bar{gap:6px}.bar button{padding:7px 9px}#play{width:64px}.deck{gap:6px 12px}.deck>div{gap:6px}#range{min-width:70px}.deck #midi{display:none}.legend2{font-size:13px}#part .wide{display:none}#part .thin{display:inline}.top{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}.pic canvas{height:110px}.vars{order:9;margin-top:0}.starts{margin-top:0;grid-template-columns:minmax(0,1fr) auto}#startpick{grid-column:1/2}#withcell,#blendrow{grid-column:1/-1}#blendrow{margin:6px 0 0}#sure :is(.of,.that){display:none}#rows div[role=option]{grid-template-columns:minmax(0,1fr) 76px}#rows div[role=option] span{align-self:end;grid-column:1}#rows i{grid-row:2;align-self:start}#rows b{grid-row:1/3;grid-column:2}.tiles{grid-template-columns:1fr 1fr}input[type=range]{height:30px}}
 </style>
 </head>
 <body>
@@ -62,7 +74,7 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 <section class="sound">
 <div class="top">
 <div class="pic"><canvas id="pic" width="750" height="240" role="img" aria-label="Spectrogram of the song, 0 to 15 kHz, 3 seconds"></canvas><span class="hz" style="top:calc(33.3% - 6px)">10 kHz</span><span class="hz" style="top:calc(66.7% - 6px)">5 kHz</span><span class="s" style="left:33.3%">1 s</span><span class="s" style="left:66.7%">2 s</span><i id="head"></i></div>
-<div class="bar"><button id="play">Play</button><label class="tick"><input type="checkbox" id="repeat" checked>Loop</label><button id="back" aria-disabled="true">Undo</button></div>
+<div class="bar"><button id="play">Play</button><label class="tick"><input type="checkbox" id="repeat" checked>Loop</label><button id="back" aria-disabled="true">Undo</button><button id="keys" aria-pressed="false" aria-label="Keyboard"><span class="wide">Keyboard</span><span class="thin">Keys</span></button><button id="save" aria-label="Save WAV" hidden><span class="wide">Save </span>WAV</button></div>
 </div>
 <div class="starts">
 <label for="start">Start from</label>
@@ -70,7 +82,7 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 <button id="dice">Random</button>
 <div id="sure"></div>
 <div id="withcell"><label for="with">Blend with</label><div class="pick"><input type="text" id="with" role="combobox" aria-expanded="false" aria-controls="rows" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Nothing"><button id="unblend" aria-label="Remove the blend" title="Remove the blend" hidden>×</button></div></div>
-<div class="row" id="blendrow"><div><span>Blend</span><output id="blendout"></output></div><input type="range" id="blend" min="0" max="100" value="0" aria-label="Blend"></div>
+<div class="row" id="blendrow"><div><span>Blend</span><output id="blendout"></output></div><input type="range" id="blend" min="0" max="100" step="1" value="0" aria-label="Blend"></div>
 <div id="list" hidden><div class="groups" id="groups"></div><div class="cols"><span id="count"></span><span id="scale">BirdNET+ V3.0 score, grey: under 50%</span></div><div id="rows" role="listbox" aria-label="Songs"></div></div>
 </div>
 <div class="vars">
@@ -91,9 +103,21 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 </section>
 <section id="synth"><h2>Synthesizer</h2><p class="note">These sliders change the song you have now.</p><div id="knobs"></div></section>
 </main>
+<section id="dock" aria-label="Keyboard" hidden>
+<div class="deck">
+<div><span class="wide">Octave</span><button id="lower" aria-label="One octave lower" title="One octave lower (Z)">−</button><span id="range"></span><button id="higher" aria-label="One octave higher" title="One octave higher (X)">+</button></div>
+<div class="legend2" title="This key plays the song at its original pitch"><span class="dot"></span>original pitch</div>
+<div id="partrow">Keys play<span id="part" role="group" aria-label="Keys play"></span></div>
+<div id="midi"><span role="status"></span><span></span></div>
+<button id="shut" aria-label="Close the keyboard" title="Close the keyboard">×</button>
+</div>
+<div id="piano" aria-hidden="true"></div>
+</section>
 <script src="synth.js"></script>
 <script src="noise.js"></script>
 <script src="render.js"></script>
+<script src="save.js"></script>
+<script src="keys.js"></script>
 <script src="explore-data.js"></script>
 <script src="species-data.js"></script>
 <script>
@@ -141,11 +165,13 @@ function guess(z,known=[]){
 // name: what the song started from; chosen: its row in the list, or null if the
 // song was changed or blended (no scores then); origin: what a changed song was
 // before the change; mixed: a blend, {base: the state before it, other: the row
-// of the other song, f: its share}.
-let z=null,at=null,measured=true,known=[],want=null,name='',chosen=null,origin=null,mixed=null,wave=null,tail=null,past=[],options=[],round=0;
+// of the other song, f: its share}; root: the settings whose pitches the piano
+// keys are tuned to. Sliders of the synthesizer leave them as they are, so a new
+// pitch is heard on the keys.
+let z=null,at=null,measured=true,known=[],want=null,name='',chosen=null,origin=null,mixed=null,root=null,wave=null,tail=null,past=[],options=[],round=0;
 // All that is known about the song, to come back to it.
-const now=()=>({z:z.slice(),at:at.slice(),measured,known,name,chosen,origin,mixed});
-const set=s=>{({measured,known,name,chosen,origin,mixed}=s);z=s.z.slice();at=s.at.slice();label()};
+const now=()=>({z:z.slice(),at:at.slice(),measured,known,name,chosen,origin,mixed,root});
+const take=s=>{({measured,known,name,chosen,origin,mixed,root}=s);z=s.z.slice();at=s.at.slice()},set=s=>{take(s);label()};
 
 // ---- pictures
 const MAGMA=[[0,0,4],[28,16,68],[79,18,123],[129,37,129],[181,54,122],[229,80,100],[251,135,97],[254,194,135],[252,253,191]];
@@ -187,12 +213,12 @@ function sing(first){
   ending();
 }
 function silence(){starting='';clearTimeout(end);if(live)fadeOut(live,ctx.currentTime,.03);live=null;setPlaying(false)}
-// Without Loop the song stops at the end of its 3 s, but not while a slider is held.
+// Without Loop the song stops at the end of its 3 s, but not while a slider moves.
 // It fades over the last 20 ms: the timer alone would be late.
 function ending(){
   clearTimeout(end);if(!live)return;
   const t=ctx.currentTime,g=live.stop,left=LONG-(t-t0)%LONG;g.cancelScheduledValues(t);
-  if($('repeat').checked||grabbed){g.setTargetAtTime(1,t,.005);return}
+  if($('repeat').checked||move){g.setTargetAtTime(1,t,.005);return}
   g.setValueAtTime(1,Math.max(t,t+left-.02));g.linearRampToValueAtTime(0,t+left);end=setTimeout(silence,left*1000);
 }
 const setPlaying=on=>{$('play').textContent=on?'Stop':'Play';$('head').style.display=on?'block':'none'};
@@ -200,7 +226,8 @@ const run=()=>{if(!live)return;const t=Math.max(0,ctx.currentTime-(ctx.outputLat
 // Starts the song from its beginning: with the newest settings, or while a
 // slider moves with the next that are made.
 const sound=(when='newest')=>{wake();if(making){clearTimeout(end);starting=when}else sing(true)};
-const keepSounding=()=>{if(!live)sound('next')};
+// Not for a MIDI knob, and not while the piano is played.
+const keepSounding=()=>{if(!live&&!byKnob&&!move?.quiet&&!keyboard.busy())sound('next')};
 $('play').onclick=()=>{if(live||starting)silence();else sound()};
 $('repeat').onchange=ending;
 
@@ -266,9 +293,11 @@ const moved=(z,d,t)=>z.map((v,k)=>clamp(v+d[k]*t,-4.5,4.5));
 const placed=({z,d,to})=>to.reduce((y,t,c)=>t?y.map((v,k)=>v+d[c].d[k]*t*(t<0?d[c].low:d[c].high)):y,z).map(v=>clamp(v,-4.5,4.5));
 $('locals').innerHTML=Array.from({length:LOCAL},(_,c)=>`<div class="row"><div><span>Local ${c+1}</span><output></output></div><input type="range" data-local="${c}" min="-1" max="1" step="0.01" value="0" aria-label="Local component ${c+1}"></div>`).join('');
 const localInputs=[...document.querySelectorAll('[data-local]')];
+const directions=s=>({z:s.z,from:s,d:components(s.z),to:Array(LOCAL).fill(0),now:s.z});
+const fits=(l,z)=>!!l&&!l.now.some((v,k)=>v!==z[k]);
 // New directions, if the song is no longer the one that the sliders made.
-function renew(hold){if(!local||local.now.some((v,k)=>v!==z[k]))local={z:z.slice(),from:now(),d:components(z),to:Array(LOCAL).fill(0),now:z.slice()};showLocal(hold)}
-function showLocal(hold){localInputs.forEach((e,c)=>{const t=local?local.to[c]:0;if(e!==hold)e.value=t;e.previousElementSibling.lastElementChild.textContent=(t>0?'+':t<0?'−':'')+Math.round(Math.abs(t)*100)+'%'});$('zero').ariaDisabled=String(!local||!local.to.some(t=>t))}
+function renew(){if(!fits(local,z))local=directions(now());showLocal()}
+function showLocal(){localInputs.forEach((e,c)=>{const t=local?local.to[c]:0;if(!move?.sliders.has(e))e.value=t;e.previousElementSibling.lastElementChild.textContent=(t>0?'+':t<0?'−':'')+Math.round(Math.abs(t)*100)+'%'});$('zero').ariaDisabled=String(!local||!local.to.some(t=>t))}
 
 // ---- the sliders of the synthesizer
 const span=(v,a,b)=>a*(b/a)**v,range=(v,f)=>{const s=v.map(f);return s.every(x=>x===s[0])?s[0]:s[0]+' to '+s[s.length-1]};
@@ -289,13 +318,13 @@ const KNOBS=[
  {name:'Kinds of note',min:1,max:3,step:1,get:z=>used(z).length,set:(z,v)=>{let u=used(z);if(sig(z[u[0]*NOTE+A+12])<=.25)z[u[0]*NOTE+A+12]=1;while(u.length>v){z[u[u.length-1]*NOTE+A+12]=-3;u=used(z)}for(let k=0;k<KINDS&&u.length<v;k++)if(!u.includes(k)){z[k*NOTE+A+12]=1;u=used(z)}if(!u.some(k=>z[k*NOTE+A+12]>-1))z[u[0]*NOTE+A+12]=1},out:z=>{const u=used(z).length,h=heard(z).length;return u===h?String(u):`${u} (${h} heard)`}},
  each('Same note in a row',3,2,many(3,v=>Math.floor(1+7.99*v*v),[String,''])),
  {name:'Pause between phrases',min:0,max:1,step:.005,get:z=>sig(z[74]),set:(z,v)=>{z[74]=back(v)},out:z=>Math.round(span(sig(z[74]),10,1200))+' ms'},
- {name:'Tempo change',min:0,max:1,step:.005,get:z=>1-sig(z[73]),set:(z,v)=>{z[73]=back(1-v)},out:z=>{const p=Math.round((span(sig(z[73]),.94,1.06)-1)*100);return p?`${p>0?'slows':'speeds up'} ${Math.abs(p)}% per note`:'steady'}},
+ {name:'Tempo change per note',min:0,max:1,step:.005,get:z=>1-sig(z[73]),set:(z,v)=>{z[73]=back(1-v)},out:z=>{const p=Math.round((span(sig(z[73]),.94,1.06)-1)*100);return (p?p>0?'−':'+':'')+Math.abs(p)+'%'}},
  {name:'Echo',min:0,max:1,step:.005,get:z=>sig(z[76])**2,set:(z,v)=>{z[76]=back(Math.sqrt(v));if(v>.01&&z[77]<-1)z[77]=0},out:z=>Math.round(sig(z[76])**2*100)+'%'},
  0,
  each('Pitch',0,1,many(0,v=>span(v,250,8000),[khz,' kHz'])),
  each('Pitch sweep',14,1),
  each('Length',1,1,times('length')),
- each('Pause after each note',2,1,times('gap')),
+ each('Pause after a note',2,1,times('gap')),
  each('Overtones',4,1,null,true),
  each('Breath',5,2),each('Roughness',13,2),each('Vibrato',8,2),each('Tremolo',6,2),
 ];
@@ -311,10 +340,12 @@ function remake(){
     wave=w;tail=more;if(starting==='next'||starting&&!dirty){starting='';sing(true)}else if(live&&!starting)sing(false);
   }))}making=null;if(starting){starting='';sing(true)}})();
 }
-function show(hold){ // hold: the slider that is being moved, which stays where it is
+function show(){ // the sliders that are being moved stay where they are
+  const hold=move?.sliders;
   remake();showKeep();
-  axisInputs.forEach((e,k)=>{if(e!==hold)e.value=want[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);const b=e.nextElementSibling;b.style.left=`calc(8px + ${p} * (100% - 16px))`;b.className=at[k]<a.from-.05?'low':at[k]>a.to+.05?'high':'';b.title=b.className?'Past the end of the slider':''});
-  knobInputs.forEach(e=>{const k=KNOBS[e.dataset.knob];if(e!==hold)e.value=k.get(z);e.previousElementSibling.lastElementChild.textContent=k.out(z)});
+  axisInputs.forEach((e,k)=>{if(!hold?.has(e))e.value=want[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);const b=e.nextElementSibling;b.style.left=`calc(8px + ${p} * (100% - 16px))`;b.className=at[k]<a.from-.05?'low':at[k]>a.to+.05?'high':'';b.title=b.className?'Past the end of the slider':''});
+  knobInputs.forEach(e=>{const k=KNOBS[e.dataset.knob];if(!hold?.has(e))e.value=k.get(z);e.previousElementSibling.lastElementChild.textContent=k.out(z)});
+  keyboard.update();
   $('legend').textContent=measured?'BirdNET’s place for this song':'Estimated place for this song';$('place').classList.toggle('guess',!measured);
   const u=heard(z).length;$('kinds').textContent=u>1?`from the lowest to the highest of the ${u} kinds${u<used(z).length?' heard':''}`:'';
 }
@@ -322,67 +353,109 @@ function show(hold){ // hold: the slider that is being moved, which stays where 
 function label(){
   if(box!==$('start'))$('start').value=name;$('start').title=name;
   if(box!==$('with'))$('with').value=mixed?nameOf(mixed.other):'';
-  const p=mixed?Math.round(mixed.f*100):0;$('blend').value=p;$('blend').disabled=!mixed;$('blendout').textContent=p+'%';$('blendrow').classList.toggle('off',!mixed);$('unblend').hidden=!mixed;
+  const p=mixed?Math.round(mixed.f*100):0;if(!move?.sliders.has($('blend')))$('blend').value=p;$('blend').disabled=!mixed;$('blendout').textContent=p+'%';$('blendrow').classList.toggle('off',!mixed);$('unblend').hidden=!mixed;
   sure();
 }
 // The settings are no longer those of the song it started from.
 function changed(){if(mixed)origin=mixed.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:mixed.base.origin||name;origin??=name;chosen=mixed=null;label()}
 const undoable=()=>{$('back').ariaDisabled=String(!past.length)};
-const remember=()=>{past.push({...now(),want:want.slice(),local});if(past.length>60)past.shift();undoable()};
-function restore(){const p=past.pop();set(p);want=p.want.slice();local=p.local;undoable();show()}
+const remember=()=>{if(move)endMove();past.push({...now(),want:want.slice(),local});if(past.length>60)past.shift();undoable()};
+function restore(){clearTimeout(settle);settle=0;move=grabbed=prior=null;const p=past.pop();set(p);want=p.want.slice();local=p.local;undoable();show()}
 $('back').onclick=()=>{if(!past.length)return;restore();keepSounding();vary()};
 // A measured song: row i of the list, or a song that no row has (i null).
-const put=({z,p},name,i)=>set({z,at:p,measured:true,known:[measuredSong(z,p)],name,chosen:i,origin:null,mixed:null});
+const ready=({z,p},name,i)=>({z,at:p,measured:true,known:[measuredSong(z,p)],name,chosen:i,origin:null,mixed:null,root:z});
 
-// The song sounds while a slider moves. Moving the same slider again starts
-// from the song before its first move (held): a kind of note that reached the end
-// of its range then comes back to where it was.
-let grabbed=null,silent=false,held=null,lastSlider=null,lastZ=null,keys=false,joined=false;
-document.addEventListener('pointerdown',()=>{keys=joined=false});document.addEventListener('keydown',()=>{keys=true});
+// ---- moving sliders
+// A move is one step of Undo. It can have several sliders: the one that the mouse or
+// a finger holds (grabbed), and those that MIDI knobs turn. The song is made anew from
+// the one at the start of the move (base) with the newest value of each slider. So
+// no change is made twice, and a kind of note that reached the end of its range
+// comes back to where it was. prior: the move before.
+let move=null,prior=null,grabbed=null,finger=null,keys=false,byKnob=false,settle=0;
+document.addEventListener('pointerdown',e=>{keys=false;if(prior)prior.keys=false;if(e.target.type==='range')finger=e.pointerId});
+document.addEventListener('keydown',e=>{if(/^(Arrow|Page|Home|End)/.test(e.key))keys=true});
+function startMove(t){
+  // The same slider again: from the song before its first move.
+  const again=prior?.z===z&&prior.sliders.has(t),same=again&&!prior.local&&prior.values.has(t),pressed=keys&&!byKnob;
+  if(!(again&&pressed&&prior.keys))remember(); // key presses on one slider are one step of Undo
+  move={base:same?prior.base:now(),values:new Map(same?prior.values:[]),local:null,want:null,sliders:new Set(),silent:!live,quiet:false,keys:pressed};
+  move.values.delete(t);round++;if(!live)wake();
+}
 document.addEventListener('input',e=>{
   const t=e.target;if(t.type!=='range')return;
-  if(grabbed!==t){
-    const again=t===lastSlider&&z===lastZ;
-    if(!(again&&keys&&joined))remember(); // key presses on one slider are one step of Undo
-    joined=keys;grabbed=t;if(!again)held=z.slice();
-    round++;silent=!live;if(silent)wake()
-  }
+  if(!byKnob)grabbed=t;
+  if(!move)startMove(t);
+  const m=move,base=m.base;m.sliders.add(t);m.quiet||=keyboard.busy();
   if(t.dataset.axis!==undefined){
-    const k=+t.dataset.axis;want[k]=+t.value;const i=nearest(k);if(i<0)return;
-    if(i<BANK)put({z:settings(i),p:placeOf(i)},'Unnamed song '+en(i+1),null);else put(song(i-BANK),nameOf(i-BANK),i-BANK);
-  }else if(t.dataset.local!==undefined){
-    const v=+t.value;renew(t);useLocal(local.to.map((o,c)=>c===+t.dataset.local?!keys&&Math.abs(v)<.03?0:v:o));showLocal(t);
+    const k=+t.dataset.axis;m.want??=want.slice();m.want[k]=+t.value;want=m.want.slice();
+    const i=nearest(k);if(i<0)return;
+    m.base=i<BANK?ready({z:settings(i),p:placeOf(i)},'Unnamed song '+en(i+1),null):ready(song(i-BANK),nameOf(i-BANK),i-BANK);
   }else if(t.id==='blend'){
-    blend(mixed.base,mixed.other,t.value/100);
-  }else{
-    const k=KNOBS[t.dataset.knob];z=held.slice();k.set(z,+t.value);
-    at=guess(z,known);want=at.slice();measured=false;changed();
-  }
-  lastSlider=t;lastZ=z;show(t);keepSounding();
+    const b=base.mixed;if(!b)return;
+    m.base=blended(b.base,b.other,t.value/100);
+  }else if(t.dataset.local!==undefined){
+    const c=+t.dataset.local,v=+t.value;
+    if(!m.local){m.local=fits(local,base.z)?local:directions(base);m.was=m.local.to}
+    m.local={...m.local,to:m.local.to.map((o,k)=>k!==c?o:!m.keys&&Math.abs(v)<.03?0:v)};
+  }else m.values.set(t,+t.value);
+  if(m.local&&m.base!==base)m.local={...directions(m.base),to:m.local.to};
+  work();show();keepSounding();
 });
-function useLocal(to){
-  if(to.some(t=>t)){z=placed({...local,to});at=guess(z,known);measured=false;changed()}else set(local.from);
-  local={...local,to,now:z.slice()};want=at.slice();
+// The song of the move now.
+function work(){
+  const m=move;take(m.base);
+  if(m.local){
+    if(m.local.to.some(t=>t))z=placed(m.local);else take(m.local.from);
+    local=m.local={...m.local,now:z.slice()};
+  }
+  for(const [t,v] of m.values)KNOBS[t.dataset.knob].set(z,v);
+  if(m.values.size||m.local?.to.some(t=>t)){at=guess(z,known);measured=false;changed()}else label();
+  want=(m.want||at).slice();if(m.local)showLocal();
 }
-function blend(base,other,f){
-  const b=song(other);if(!f){set({...base,mixed:{base,other,f}});want=at.slice();return}
-  const y=base.z.map((v,k)=>v*(1-f)+b.z[k]*f),known=[...base.known,measuredSong(b.z,b.p)];
-  set({z:y,at:f===1?b.p:guess(y,known),measured:f===1,known,name:base.name,chosen:null,origin:null,mixed:{base,other,f}});want=at.slice();
+// The step of Undo is taken back if the song is the same as before the move.
+function endMove(){
+  const p=past[past.length-1],same=p&&!p.z.some((v,k)=>v!==z[k]);
+  clearTimeout(settle);settle=0;prior=same?null:{...move,z};move=grabbed=null;
+  if(same){past.pop();undoable()}
+  label();
 }
-$('zero').onclick=()=>{if($('zero').ariaDisabled==='true')return;remember();useLocal(local.to.map(()=>0));show();showLocal();keepSounding();vary()};
-// Ends a move; false if the song is the same as before it.
-function letGo(){
-  grabbed=null;const p=past[past.length-1];
-  if(!p||p.z.some((v,k)=>v!==z[k]))return true;
-  past.pop();joined=false;lastSlider=null;undoable();return false;
+const over=()=>{if(move)endMove();ending();vary()};
+document.addEventListener('change',e=>{if(e.target.type!=='range'||!grabbed)return;grabbed=null;if(!settle)over()});
+// Leaves the song as it was before the slider was moved.
+function cancel(){
+  const t=grabbed,m=move;grabbed=null;if(!m)return;
+  if(settle||m.sliders.size>1){ // only this slider: a knob was turned too
+    m.values.delete(t);m.sliders.delete(t);const c=t.dataset.local;if(c!==undefined)m.local={...m.local,to:m.local.to.map((o,k)=>k===+c?m.was[k]:o)};
+    work();show();if(!settle)over();return;
+  }
+  restore();if(m.silent)silence();vary();
 }
-document.addEventListener('change',e=>{if(e.target.type!=='range'||!grabbed)return;letGo();ending();vary()});
-// Leaves the song as it was before the move that has just begun.
-function cancel(){grabbed=lastSlider=null;restore();if(silent)silence();vary()}
 // A slider that is dragged back to where it was sends no change event.
-document.addEventListener('pointerup',()=>setTimeout(()=>{if(grabbed)cancel()}));
+document.addEventListener('pointerup',e=>{if(e.pointerId===finger)setTimeout(()=>{if(grabbed)cancel()})});
 // The browser takes over a finger that starts on a slider and scrolls the page.
-document.addEventListener('pointercancel',()=>{if(grabbed)cancel()});
+document.addEventListener('pointercancel',e=>{if(e.pointerId===finger&&grabbed)cancel()});
+// A MIDI knob moves a slider to v (0 to 1; was: the knob's value before). The move
+// ends when no knob has been turned for half a second. The sliders of the local
+// components go back to 0 by themselves, so a knob moves them by its own change.
+function turn(e,v,was){
+  if(e.disabled)return false;
+  const size=e.max-e.min,step=+e.step||1;
+  if(e.dataset.local!==undefined){if(was===undefined)return true;v+=(e.value-e.min)/size-was}
+  const to=+e.min+Math.round(clamp(v,0,1)*size/step)*step;if(Math.abs(e.value-to)<step/2)return true;
+  byKnob=true;e.value=to;e.dispatchEvent(new Event('input',{bubbles:true}));byKnob=false;
+  clearTimeout(settle);settle=setTimeout(()=>{settle=0;if(!grabbed)over()},500);
+  return true;
+}
+function blended(base,other,f){
+  if(!f)return {...base,mixed:{base,other,f}};
+  const b=song(other),y=base.z.map((v,k)=>v*(1-f)+b.z[k]*f),known=[...base.known,measuredSong(b.z,b.p)];
+  return {z:y,at:f===1?b.p:guess(y,known),measured:f===1,known,name:base.name,chosen:null,origin:null,mixed:{base,other,f},root:y};
+}
+$('zero').onclick=()=>{
+  if($('zero').ariaDisabled==='true')return;
+  if(move)over();if(!fits(local,z)){renew();return} // they are at 0 now
+  remember();set(local.from);local={...local,to:local.to.map(()=>0),now:z.slice()};want=at.slice();show();showLocal();keepSounding();vary();
+};
 
 // ---- the songs to start from: a row for each species, then the places
 const ROWS=SPECIES.rows.split('\n').map(r=>r.split('|')),M=ROWS.length,PLACES=DATA.songs,ALL=M+PLACES.length;
@@ -441,7 +514,8 @@ function open(e){
   if(box===e)return;if(box)close();box=e;e.setAttribute('aria-expanded','true');
   const l=$('list');l.hidden=false;l.style.top=e.getBoundingClientRect().bottom-l.parentElement.getBoundingClientRect().top+4+'px';
   const own=e.id==='start'?chosen:mixed?mixed.other:null;if(own!==null&&group[e.id]&&groupOf(own)!==group[e.id])group[e.id]='';
-  $('rows').style.height='300px';fill('');$('rows').style.height=Math.max(150,Math.min(400,innerHeight-$('rows').getBoundingClientRect().top-12))+'px';
+  $('rows').style.height='300px';fill('');const room=()=>innerHeight-$('rows').getBoundingClientRect().top-12;if(room()<200)scrollBy(0,200-room());
+  $('rows').style.height=Math.max(150,Math.min(400,room()))+'px';
   active=Math.max(0,found.indexOf(own));$('rows').scrollTop=active*tall-$('rows').clientHeight/2+tall/2;rows();
 }
 const shown=e=>e.id==='start'?name:mixed?nameOf(mixed.other):'';
@@ -449,7 +523,7 @@ function close(){if(!box)return;box.setAttribute('aria-expanded','false');box.re
 // A new blend begins half way, so that it can be heard at once. i null: none.
 function blendWith(i){
   remember();const base=mixed?mixed.base:now();
-  if(i===null){set(base);want=at.slice()}else blend(base,i,mixed?.f||.5);
+  set(i===null?base:blended(base,i,mixed?.f||.5));want=at.slice();
   show();keepSounding();vary();
 }
 function choose(k){
@@ -461,7 +535,7 @@ for(const e of [$('start'),$('with')]){
   e.onblur=()=>{if(box===e)close()};
   e.onkeydown=k=>{
     if(k.key==='Escape'&&box){close();k.preventDefault();return}
-    if(k.key==='Enter'){if(box)choose(active);else open(e);k.preventDefault();return}
+    if(k.key==='Enter'){if(box){choose(active);if(keyboard.open)e.blur()}else open(e);k.preventDefault();return} // then the letters play the keys
     const d={ArrowDown:1,ArrowUp:-1,PageDown:8,PageUp:-8}[k.key];if(!d)return;
     k.preventDefault();if(!box){open(e);return}active=clamp(active+d,0,found.length-1);rows(true);
   };
@@ -470,7 +544,7 @@ for(const e of [$('start'),$('with')]){
 $('list').onmousedown=e=>e.preventDefault();
 $('list').onclick=e=>{const g=e.target.closest('[data-group]'),o=e.target.closest('[data-row]');if(g){group[box.id]=g.dataset.group;fill(box.value===shown(box)?'':box.value)}else if(o){const e=box;choose(+o.dataset.row);e.blur()}};
 $('rows').onscroll=()=>{if(box)rows()};
-const begin=i=>{put(song(i),nameOf(i),i);want=at.slice()};
+const begin=i=>{set(ready(song(i),nameOf(i),i));want=at.slice()};
 const startFrom=i=>{remember();begin(i);show();sound();vary()};
 $('unblend').onclick=()=>{blendWith(null);$('with').focus({preventScroll:true});close()};
 $('dice').onclick=()=>{const g=group.start,some=order.filter(i=>i!==chosen&&(!g||groupOf(i)===g)&&!weak(i));startFrom(some[Math.random()*some.length|0])};
@@ -478,19 +552,46 @@ $('dice').onclick=()=>{const g=group.start,some=order.filter(i=>i!==chosen&&(!g|
 // ---- variations
 const normal=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random());
 function vary(){
-  setTimeout(()=>{if(!grabbed)renew()});
+  setTimeout(()=>{if(!move)renew()});
   const far=+$('far').value,me=++round,u=used(z);
   options=[now(),...Array.from({length:7},()=>{
     const y=z.map((v,k)=>k<72&&!u.includes(k/NOTE|0)&&far<1?v:Math.random()<.6&&(k<76||far>.5)?clamp(v+normal()*far,-4.5,4.5):v);
-    return {...now(),z:y,at:guess(y,known),measured:false}})];
+    return {...now(),z:y,at:guess(y,known),measured:false,root:y}})];
   $('tiles').innerHTML=options.map((_,i)=>`<button aria-pressed="${i===0}" data-tile="${i}"><canvas width="160" height="80"></canvas>${i?'Variation '+i:'No change'}</button>`).join('');
   (async()=>{await making;if(me!==round)return;for(let i=0;i<8;i++){const m=await make(options[i].z,160,80);if(me!==round)return;draw($('tiles').children[i].firstChild,m)}})();
 }
 $('more').onclick=vary;$('far').onchange=vary;
-$('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile,o=options[i];if(o.z.some((v,k)=>v!==z[k])){remember();set(o);want=at.slice();if(i)changed()}for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();keepSounding();setTimeout(()=>{if(!grabbed)renew()})};
+$('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile,o=options[i];if(o.z.some((v,k)=>v!==z[k])){remember();set(o);want=at.slice();if(i)changed()}for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();keepSounding();setTimeout(()=>{if(!move)renew()})};
 $('home').href=DATA.home||'index.html';
-begin(ROWS.findIndex(r=>r[0]===DATA.first));show();vary();
-window.explorer={sing,get local(){return local},components,placed,get sound(){return {live,t0,ctx,starting}},get state(){return {...now(),want}},guess,look,heard,notes,used,make,nearest,search,song,nameOf,ALL,ROWS,startFrom,blendWith};
+begin(ROWS.findIndex(r=>r[0]===DATA.first));
+// The keys are tuned to the song when they are opened.
+const keyboard=Keyboard({song:()=>z,root:()=>root,tune:()=>{root=z;for(const p of past)p.root=p.z},notes,heard,audio:()=>{wake();return ctx},turn});
+
+// ---- saving
+// The 3 s and the echo after them. claude.ai saves no WAV files, so the file is
+// in a zip there.
+const title=()=>mixed?.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:origin?origin+' changed':name;
+async function wavFile(){
+  while(making)await making;
+  let n=WIN;const loud=wave.reduce((m,v)=>Math.max(m,Math.abs(v)),0);while(n>0&&Math.abs(tail[n-1])<loud/1000)n--;
+  const x=new Float32Array(WIN+n);x.set(wave);x.set(tail.subarray(0,n),WIN);
+  return {file:title().replace(/[\\/:*?"<>|]/g,'')+' synthetic.wav',data:Save.wav(x,RATE,`Synthetic song from the Dream sound explorer, not a recording. Made from: ${title()}`)};
+}
+let website=null,saving=false,said=0; // website: claude.ai's way to save a file
+const SAVE=$('save').innerHTML;
+async function save(){
+  const {file,data}=await wavFile();
+  if(website){await website.save({filename:file.replace(/wav$/,'zip'),data:Save.zip(file,data)});return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'audio/wav'}));a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+$('save').onclick=async()=>{
+  if(saving)return;saving=true; // claude.ai asks first
+  try{await save()}catch(e){if(e?.code!=='declined'){$('save').textContent='Not saved';clearTimeout(said);said=setTimeout(()=>{$('save').innerHTML=SAVE},2500)}}
+  saving=false;
+};
+if(window.claude?.use)claude.use('downloads').then(d=>{website=d;$('save').hidden=!d;$('save').title='Saves a zip file with the WAV in it'},()=>{});else $('save').hidden=false;
+show();vary();
+window.explorer={keyboard,get move(){return move},get past(){return past},wavFile,turn,sing,get local(){return local},components,placed,get sound(){return {live,t0,ctx,starting}},get state(){return {...now(),want}},guess,look,heard,notes,used,make,nearest,search,song,nameOf,ALL,ROWS,startFrom,blendWith};
 }
 </script>
 </body>

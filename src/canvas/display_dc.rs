@@ -41,7 +41,7 @@ impl DcTarget {
         );
         Self {
             file_id: file.id,
-            removes_offset: !(in_app || file.is_recording || file.is_live_listen),
+            removes_offset: !(in_app || file.unsaved || file.is_live_listen),
         }
     }
 }

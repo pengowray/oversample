@@ -1,6 +1,6 @@
 use crate::canvas::spectrogram_renderer::FlowAlgo;
 use crate::canvas::tile_cache::TILE_COLS;
-use crate::canvas::{spectral_store, tile_cache};
+use crate::canvas::{spectral_store, tile_cache, tile_work};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -46,10 +46,88 @@ fn visible_tile_order(first_tile: usize, last_tile: usize, center_tile: usize) -
     order
 }
 
+/// The part of a file with `total_cols` baseline columns that a view of
+/// `display_w` pixels shows, as a start and an end in baseline columns.
+/// `scroll_col` is negative when the view starts before the recording (with
+/// the playhead in the middle or at the right). `None` when the view shows no
+/// part of the file.
+pub fn visible_columns(
+    scroll_col: f64,
+    display_w: f64,
+    zoom: f64,
+    total_cols: usize,
+) -> Option<(f64, f64)> {
+    let total = total_cols as f64;
+    let start = scroll_col.max(0.0).min((total - 1.0).max(0.0));
+    let end = (scroll_col + display_w / zoom).min(total);
+    (end > start).then_some((start, end))
+}
+
+/// The tiles in view of one level of a file.
+struct TilesInView {
+    lod: u8,
+    first: usize,
+    last: usize,
+    /// How many tiles the file has at this level.
+    count: usize,
+}
+
+impl TilesInView {
+    /// The tiles that are not in the cache, out of those in view and the next
+    /// one in direction `dir`. That next one is first in the list.
+    fn missing(&self, file_idx: usize, dir: i8) -> Vec<usize> {
+        newest_first(self.first, self.last, dir)
+            .into_iter()
+            .filter(|&t| t < self.count && tile_cache::get_tile(file_idx, self.lod, t).is_none())
+            .collect()
+    }
+}
+
+/// The tiles `first..=last` and the next one in direction `dir`, starting
+/// with that next one.
+fn newest_first(first: usize, last: usize, dir: i8) -> Vec<usize> {
+    if dir < 0 {
+        (first.saturating_sub(1)..=last).collect()
+    } else {
+        (first..=last + 1).rev().collect()
+    }
+}
+
+/// Tells `tile_work` whether the scrolling main view lacks tiles. When it has
+/// lacked them for a while (`tile_work::behind`), drops the requests for
+/// tiles outside the view and asks for the missing baseline tiles. `own` are
+/// the tiles of the view's own level. `baseline` is `None` when that level is
+/// the baseline. Runs before the view's own tiles are asked for, because
+/// those can fill the limit of tile tasks.
+fn catch_up(state: AppState, file_idx: usize, own: TilesInView, baseline: Option<TilesInView>) {
+    let Some(dir) = tile_work::scroll_direction() else {
+        return;
+    };
+    let own_missing = !own.missing(file_idx, dir).is_empty();
+    let baseline_missing = match &baseline {
+        Some(b) if own_missing => b.missing(file_idx, dir),
+        _ => Vec::new(),
+    };
+    let picture_missing = own_missing && (baseline.is_none() || !baseline_missing.is_empty());
+    tile_work::note_lacking(own_missing, picture_missing);
+    if !tile_work::behind() {
+        return;
+    }
+    // An MP4 export of the same file asks for tiles outside the view.
+    if state.export.progress().get_untracked().is_none() {
+        tile_cache::cancel_outside_view(file_idx, SCROLL_LOOKAHEAD_TILES);
+    }
+    for t in baseline_missing {
+        // Not from the spectral store: that waits until playback stops.
+        tile_cache::schedule_tile_lod(state, file_idx, tile_cache::LOD_BASELINE, t);
+    }
+}
+
 /// Schedule missing normal/reassignment tiles for the visible viewport.
 ///
 /// Called from the render Effect after blitting, to ensure tiles are being
-/// computed for the current viewport.
+/// computed for the current viewport. `main_view` is true for the view that
+/// `tile_work::note_view` describes, not for a timeline's rows or an export.
 pub fn schedule_normal_tiles(
     state: AppState,
     file_idx: usize,
@@ -60,18 +138,16 @@ pub fn schedule_normal_tiles(
     time_res: f64,
     is_playing: bool,
     line_on: bool,
+    main_view: bool,
     disposed: &Arc<AtomicBool>,
 ) {
     let ideal_lod = tile_cache::select_lod(zoom);
     let ratio = tile_cache::lod_ratio(ideal_lod);
 
-    // Clamp vis_start to valid range (must match renderer's clamping)
-    let vis_start = scroll_col.max(0.0).min((total_cols as f64 - 1.0).max(0.0));
-    let vis_end = (vis_start + display_w / zoom).min(total_cols as f64);
-
-    if vis_end <= vis_start {
+    let Some((vis_start, vis_end)) = visible_columns(scroll_col, display_w, zoom, total_cols)
+    else {
         return;
-    }
+    };
 
     // Tile range at ideal LOD
     let vis_start_lod = vis_start * ratio;
@@ -118,6 +194,34 @@ pub fn schedule_normal_tiles(
 
     let is_loading = state.library.loading().with_untracked(|v| !v.is_empty());
     let use_line = line_on && ideal_lod > 1;
+
+    // Not at the levels coarser than the baseline: one of their tiles is the
+    // work of 4 or 16 baseline tiles, so it takes longer than
+    // `BEHIND_AFTER_MS` on a fast computer too, and it stays in view for many
+    // seconds. Not while the mic is open: a browser's mic hands over its sound
+    // on this thread every 11 to 21 ms at 384 to 192 kHz.
+    if main_view
+        && ideal_lod >= tile_cache::LOD_BASELINE
+        && !is_loading
+        && !state.sound_in_untracked()
+    {
+        let baseline = (ideal_lod > tile_cache::LOD_BASELINE).then(|| TilesInView {
+            lod: tile_cache::LOD_BASELINE,
+            first: (vis_start / TILE_COLS as f64).floor() as usize,
+            last: ((vis_end - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize,
+            count: total_cols.div_ceil(TILE_COLS),
+        });
+        let own = TilesInView {
+            lod: ideal_lod,
+            first: first_tile,
+            last: last_tile,
+            count: tile_count,
+        };
+        catch_up(state, file_idx, own, baseline);
+    } else if main_view {
+        // Otherwise what the view lacked before would go on counting.
+        tile_work::note_lacking(false, false);
+    }
 
     let tile_order = visible_tile_order(first_tile, last_tile, viewport_center_tile);
     let mut any_missing = false;
@@ -192,7 +296,7 @@ pub fn schedule_normal_tiles(
     // 16 baseline tiles' worth of columns, and a tile being computed keeps
     // the turn until it is done, so the tiles in view would wait for them.
     let scroll_dir = if ideal_lod >= tile_cache::LOD_BASELINE {
-        crate::canvas::tile_work::scroll_direction()
+        tile_work::scroll_direction()
     } else {
         None
     };
@@ -257,11 +361,10 @@ pub fn schedule_flow_tiles(
     let ideal_lod = tile_cache::select_lod(zoom);
     let ratio = tile_cache::lod_ratio(ideal_lod);
 
-    let vis_start = scroll_col.max(0.0).min((total_cols as f64 - 1.0).max(0.0));
-    let vis_end = (vis_start + display_w / zoom).min(total_cols as f64);
-    if vis_end <= vis_start {
+    let Some((vis_start, vis_end)) = visible_columns(scroll_col, display_w, zoom, total_cols)
+    else {
         return;
-    }
+    };
 
     // Convert to ideal-LOD tile space
     let vis_start_lod = vis_start * ratio;
@@ -315,11 +418,10 @@ pub fn schedule_resonator_tiles(
     let ideal_lod = tile_cache::select_lod(zoom);
     let ratio = tile_cache::lod_ratio(ideal_lod);
 
-    let vis_start = scroll_col.max(0.0).min((total_cols as f64 - 1.0).max(0.0));
-    let vis_end = (vis_start + display_w / zoom).min(total_cols as f64);
-    if vis_end <= vis_start {
+    let Some((vis_start, vis_end)) = visible_columns(scroll_col, display_w, zoom, total_cols)
+    else {
         return;
-    }
+    };
 
     let vis_start_lod = vis_start * ratio;
     let vis_end_lod = vis_end * ratio;
@@ -594,4 +696,36 @@ pub fn setup_cache_clearing_effects(state: AppState) {
         }
         cb.forget();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_that_starts_before_the_recording_shows_only_its_first_part() {
+        assert_eq!(
+            visible_columns(500.0, 1000.0, 1.0, 9000),
+            Some((500.0, 1500.0))
+        );
+        // 600 of the 1000 pixels are before 0 s.
+        assert_eq!(
+            visible_columns(-600.0, 1000.0, 1.0, 9000),
+            Some((0.0, 400.0))
+        );
+        assert_eq!(visible_columns(-600.0, 1000.0, 2.0, 9000), None);
+        // A view that ends after the recording.
+        assert_eq!(
+            visible_columns(8500.0, 1000.0, 1.0, 9000),
+            Some((8500.0, 9000.0))
+        );
+        assert_eq!(visible_columns(0.0, 1000.0, 1.0, 0), None);
+    }
+
+    #[test]
+    fn the_next_tile_comes_first() {
+        assert_eq!(newest_first(3, 5, 1), [6, 5, 4, 3]);
+        assert_eq!(newest_first(3, 5, -1), [2, 3, 4, 5]);
+        assert_eq!(newest_first(0, 2, -1), [0, 1, 2]);
+    }
 }

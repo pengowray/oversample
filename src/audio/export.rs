@@ -1957,7 +1957,7 @@ mod tests {
             species_range: None,
             xc_hashes: None,
             is_demo: false,
-            is_recording: false,
+            unsaved: false,
             is_live_listen: false,
             settings: crate::state::FileSettings::default(),
             add_order: 0,

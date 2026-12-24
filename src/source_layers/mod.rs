@@ -278,6 +278,7 @@ pub fn file_target(state: AppState) -> Option<Target> {
         || state.display.xform_enabled().get()
         || state.display.decimate_effective().get() > 0
         || state.sound_in()
+        || crate::off::sound_is_partial(state)
     {
         return None;
     }
@@ -285,9 +286,6 @@ pub fn file_target(state: AppState) -> Option<Target> {
     let view = state.viewmode.channel_view().get();
     state.library.files().with(|files| {
         let f = files.get(index)?;
-        if f.is_recording || f.is_live_listen {
-            return None;
-        }
         Some(Target {
             file_id: f.id,
             view: f.audio.source.shown_view(view),

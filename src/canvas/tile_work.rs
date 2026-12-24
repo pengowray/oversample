@@ -9,7 +9,7 @@
 //! its columns and waits there while another tile is being computed. When a
 //! tile is done, the waiting tile that is visible and nearest the middle of
 //! the view goes next, then the tiles ahead of the scroll or playback, then
-//! the ones behind (see [`note_view`]).
+//! the ones behind (see [`note_view`] and [`rank`]).
 //!
 //! Between columns the task calls [`Turn::pause`]. Each slice of work has a
 //! time limit, shared by all tiles. While the view is moving or audio is
@@ -17,8 +17,21 @@
 //! frame, and stops at most [`FRAME_WORK_END_MS`] after the frame began.
 //! Otherwise slices are [`SLICE_IDLE_MS`] long, with a yield to the
 //! browser's event loop between them, so input is handled within that time.
+//!
+//! A slow device can't make the tiles of a scrolling view in that time: most
+//! tiles were done only after they had left the view, which then showed the
+//! blurred preview picture while audio played. So these rules apply when the
+//! main view scrolls and has lacked tiles of its own level for
+//! [`BEHIND_AFTER_MS`] ([`behind`], `tile_scheduler::catch_up`):
+//! - The newest tiles go first ([`rank`]).
+//! - Requests for tiles outside the view are dropped, except the next two to
+//!   come into view.
+//! - A view at a level finer than the baseline first gets baseline tiles,
+//!   which cover more time for the same work.
+//! - When baseline tiles have been missing for as long too, slices are
+//!   [`SLICE_BEHIND_MS`] long. This lowers the frame rate.
 
-use crate::canvas::tile_cache::{lod_ratio, TileKey, TILE_COLS};
+use crate::canvas::tile_cache::{lod_ratio, TileKey, LOD_BASELINE, TILE_COLS};
 use futures_channel::oneshot;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -28,7 +41,8 @@ use wasm_bindgen_futures::JsFuture;
 
 /// Milliseconds of tile work after each drawn frame while the view is
 /// moving or audio is playing. The rest of the frame (16.7 ms at 60 Hz) is
-/// left for input and drawing.
+/// left for input and drawing. [`SLICE_BEHIND_MS`] replaces this limit and
+/// [`FRAME_WORK_END_MS`] on a device that is too slow for them.
 pub(crate) const SLICE_MOVING_MS: f64 = 7.0;
 /// Milliseconds of tile work between yields to the event loop while the
 /// view is still.
@@ -37,6 +51,18 @@ pub(crate) const SLICE_IDLE_MS: f64 = 12.0;
 /// began (ms), so the work, the frame's own drawing and the browser's fit in
 /// one 16.7 ms frame at 60 Hz.
 const FRAME_WORK_END_MS: f64 = 13.0;
+/// Milliseconds of tile work after each drawn frame when parts of the
+/// scrolling view have had neither a tile of its level nor a baseline tile
+/// for [`BEHIND_AFTER_MS`]. Measured in 1:1 playback of a 192 kHz file with
+/// the processor of a desktop slowed 4 times: with the rules for a view that
+/// is behind, 97% of the view had tiles, at 45 frames a second. Without them,
+/// 14%, at 58.
+const SLICE_BEHIND_MS: f64 = 24.0;
+/// How long the scrolling view lacks tiles before it counts as behind (ms).
+/// A tile counts as lacking from when it is the next one to come into view.
+/// At the baseline level, in 1:1 playback of a 192 kHz file, that is 680 ms
+/// before it comes into view.
+const BEHIND_AFTER_MS: f64 = 500.0;
 /// The view counts as moving for this long after its scroll position or
 /// zoom last changed.
 const MOVING_FOR_MS: f64 = 400.0;
@@ -56,6 +82,32 @@ struct ViewFocus {
     dir: f64,
 }
 
+/// Since when the main view has lacked tiles in its present scroll (ms).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Lacking {
+    /// A tile of the view's own level.
+    own: Option<f64>,
+    /// A tile of the view's own level, and a baseline tile too.
+    picture: Option<f64>,
+}
+
+impl Lacking {
+    /// This record after a draw at `now` that lacks a tile of the view's own
+    /// level (`own`), or also a baseline tile (`picture`).
+    fn updated(self, own: bool, picture: bool, now: f64) -> Self {
+        Self {
+            own: own.then(|| self.own.unwrap_or(now)),
+            picture: picture.then(|| self.picture.unwrap_or(now)),
+        }
+    }
+}
+
+/// True when something has been missing since `since` for
+/// [`BEHIND_AFTER_MS`] or longer.
+fn late(since: Option<f64>, now: f64) -> bool {
+    since.is_some_and(|t| now - t >= BEHIND_AFTER_MS)
+}
+
 struct Waiter {
     key: TileKey,
     wake: oneshot::Sender<()>,
@@ -70,6 +122,9 @@ thread_local! {
     static LAST_PAN_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static PAN_DIR: Cell<i8> = const { Cell::new(0) };
     static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// Read only while the view scrolls. [`note_view`] clears it when a new
+    /// scroll begins.
+    static LACKING: Cell<Lacking> = const { Cell::new(Lacking { own: None, picture: None }) };
     /// True while a tile task holds the turn.
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static WAITERS: RefCell<Vec<Waiter>> = const { RefCell::new(Vec::new()) };
@@ -115,6 +170,11 @@ pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64, 
                 let same_zoom = p.lod == lod
                     && ((p.end - p.start) - width).abs() <= 1e-9 * width.abs().max(1.0);
                 if same_zoom && shift.abs() > 1e-9 {
+                    if scroll_direction().is_none() {
+                        // A new scroll. A view that was still while its tiles
+                        // were made has not shown that the device is slow.
+                        LACKING.with(|l| l.set(Lacking::default()));
+                    }
                     LAST_PAN_MS.with(|t| t.set(now_ms()));
                     PAN_DIR.with(|d| d.set(if shift > 0.0 { 1 } else { -1 }));
                 } else if !same_zoom {
@@ -167,10 +227,56 @@ pub(crate) fn tile_in_view(key: &TileKey) -> bool {
     if key.file_idx != f.file_idx {
         return true;
     }
+    is_near(key, &f, None, 0)
+}
+
+/// Records whether the main view lacks a tile of its own level (`own`), and
+/// whether it lacks a baseline tile as well (`picture`). The view here
+/// includes the next tile to come into view. Called when the main view is
+/// drawn, after [`note_view`].
+pub(crate) fn note_lacking(own: bool, picture: bool) {
+    let now = now_ms();
+    LACKING.with(|l| l.set(l.get().updated(own, picture, now)));
+}
+
+/// True when the main view scrolls and has lacked tiles of its own level for
+/// [`BEHIND_AFTER_MS`]. At high zoom that is so on every computer: the tiles
+/// pass faster than they can be made.
+pub(crate) fn behind() -> bool {
+    scroll_direction().is_some() && late(LACKING.with(|l| l.get()).own, now_ms())
+}
+
+/// [`behind`], and baseline tiles have been missing for as long.
+fn picture_behind() -> bool {
+    scroll_direction().is_some() && late(LACKING.with(|l| l.get()).picture, now_ms())
+}
+
+/// The time range of tile `key` in baseline columns.
+fn tile_range(key: &TileKey) -> (f64, f64) {
     let ratio = lod_ratio(key.lod);
-    let t0 = (key.tile_idx * TILE_COLS) as f64 / ratio;
-    let t1 = ((key.tile_idx + 1) * TILE_COLS) as f64 / ratio;
-    t1 > f.start && t0 < f.end
+    (
+        (key.tile_idx * TILE_COLS) as f64 / ratio,
+        ((key.tile_idx + 1) * TILE_COLS) as f64 / ratio,
+    )
+}
+
+/// True when tile `key` is in the view that was last drawn, or is one of the
+/// next `ahead` tiles of its level to come into view.
+pub(crate) fn near_view(key: &TileKey, ahead: usize) -> bool {
+    FOCUS
+        .with(|f| f.get())
+        .is_none_or(|f| is_near(key, &f, scroll_direction(), ahead))
+}
+
+fn is_near(key: &TileKey, f: &ViewFocus, scroll: Option<i8>, ahead: usize) -> bool {
+    let (t0, t1) = tile_range(key);
+    let more = (t1 - t0) * ahead as f64;
+    let (before, after) = match scroll {
+        Some(d) if d > 0 => (0.0, more),
+        Some(_) => (more, 0.0),
+        None => (0.0, 0.0),
+    };
+    t1 > f.start - before && t0 < f.end + after
 }
 
 /// True while the view is moving or audio is playing.
@@ -184,15 +290,35 @@ fn priority(key: &TileKey, active: bool) -> f64 {
     if !active {
         return f64::NEG_INFINITY;
     }
-    let Some(f) = FOCUS.with(|f| f.get()) else {
-        return 0.0;
-    };
+    match FOCUS.with(|f| f.get()) {
+        Some(f) => rank(key, &f, scroll_direction().filter(|_| behind())),
+        None => 0.0,
+    }
+}
+
+/// [`priority`] of an active request for a view at `f`. `behind` is the
+/// scroll direction of a view that is [`behind`], else `None`.
+fn rank(key: &TileKey, f: &ViewFocus, behind: Option<i8>) -> f64 {
     if key.file_idx != f.file_idx {
         return 3e12;
     }
-    let ratio = lod_ratio(key.lod);
-    let t0 = (key.tile_idx * TILE_COLS) as f64 / ratio;
-    let t1 = ((key.tile_idx + 1) * TILE_COLS) as f64 / ratio;
+    let (t0, t1) = tile_range(key);
+    if let Some(dir) = behind.filter(|_| is_near(key, f, behind, 1)) {
+        // Columns from the end of the tile to the edge where tiles come into
+        // view, negative when it ends past the edge. The tiles there stay in
+        // view longest. In order from the middle, a slow device finished
+        // tiles just before they left the view.
+        let from_new_edge = if dir > 0 { f.end - t1 } else { t0 - f.start };
+        if key.lod == f.lod {
+            return from_new_edge;
+        }
+        if key.lod == LOD_BASELINE && key.lod < f.lod {
+            // A baseline tile covers more time for the same work, so baseline
+            // tiles go before the view's own level: the one at the edge
+            // first.
+            return -1e12 + from_new_edge.abs();
+        }
+    }
     if t1 > f.start && t0 < f.end {
         // Visible: tiles at the level drawn first, then fallback levels,
         // each nearest the middle first.
@@ -271,24 +397,33 @@ impl Turn {
         let end = if moving() {
             after_frame().await;
             let now = now_ms();
-            // A frame that took long to draw (new tiles, other work) leaves
-            // less time before the next one, so the slice ends no later than
-            // `FRAME_WORK_END_MS` after the frame began. At least one column
-            // is computed per frame whatever the frame took.
-            let frame_start = FRAME_START_MS.with(|f| f.get());
-            if now - frame_start < FRAME_WORK_END_MS {
-                (now + SLICE_MOVING_MS).min(frame_start + FRAME_WORK_END_MS)
-            } else if now - frame_start < 2.0 * FRAME_WORK_END_MS {
-                now
-            } else {
-                // No frame was drawn (a hidden page): no frame to keep to.
-                now + SLICE_MOVING_MS
-            }
+            moving_slice_end(now, FRAME_START_MS.with(|f| f.get()), picture_behind())
         } else {
             yield_task().await;
             now_ms() + SLICE_IDLE_MS
         };
         SLICE_END_MS.with(|s| s.set(end));
+    }
+}
+
+/// When a slice of tile work that begins at `now` ends, while the view moves
+/// (ms). `frame_start` is when the frame drawn last began, and
+/// `picture_behind` what [`picture_behind`] returns.
+fn moving_slice_end(now: f64, frame_start: f64, picture_behind: bool) -> f64 {
+    if picture_behind {
+        return now + SLICE_BEHIND_MS;
+    }
+    // A frame that took long to draw (new tiles, other work) leaves less time
+    // before the next one, so the slice ends no later than
+    // `FRAME_WORK_END_MS` after the frame began. At least one column is
+    // computed per frame whatever the frame took.
+    if now - frame_start < FRAME_WORK_END_MS {
+        (now + SLICE_MOVING_MS).min(frame_start + FRAME_WORK_END_MS)
+    } else if now - frame_start < 2.0 * FRAME_WORK_END_MS {
+        now
+    } else {
+        // No frame was drawn (a hidden page): no frame to keep to.
+        now + SLICE_MOVING_MS
     }
 }
 
@@ -351,4 +486,132 @@ async fn yield_task() {
         });
     });
     let _ = JsFuture::from(promise).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view of file 0 that shows tiles 10 to 13 of the baseline level, at
+    /// level `lod`, and last moved later in time.
+    fn view(lod: u8) -> ViewFocus {
+        ViewFocus {
+            file_idx: 0,
+            lod,
+            start: 10.0 * TILE_COLS as f64,
+            end: 14.0 * TILE_COLS as f64,
+            dir: 1.0,
+        }
+    }
+
+    fn key(lod: u8, tile_idx: usize) -> TileKey {
+        TileKey {
+            file_idx: 0,
+            lod,
+            tile_idx,
+        }
+    }
+
+    /// The level and number of each tile, in the order they are made.
+    fn order(tiles: &[TileKey], f: &ViewFocus, behind: Option<i8>) -> Vec<(u8, usize)> {
+        let mut t = tiles.to_vec();
+        t.sort_by(|a, b| rank(a, f, behind).total_cmp(&rank(b, f, behind)));
+        t.iter().map(|k| (k.lod, k.tile_idx)).collect()
+    }
+
+    #[test]
+    fn a_view_that_keeps_up_is_filled_from_the_middle() {
+        let l = LOD_BASELINE;
+        // Tiles 8 and 15 are each one tile away from the view.
+        let tiles = [8, 10, 11, 12, 13, 15].map(|t| key(l, t));
+        let got = order(&tiles, &view(l), None);
+        // Then the tile ahead, then the one that was passed.
+        assert_eq!(got, [11, 12, 10, 13, 15, 8].map(|t| (l, t)));
+    }
+
+    #[test]
+    fn a_view_that_is_behind_gets_the_newest_tiles_first() {
+        let l = LOD_BASELINE;
+        let tiles: Vec<_> = (9..=15).map(|t| key(l, t)).collect();
+        let got = |dir| {
+            order(&tiles, &view(l), Some(dir))
+                .iter()
+                .map(|k| k.1)
+                .collect::<Vec<_>>()
+        };
+        // From the next tile to come into view.
+        assert_eq!(got(1)[..5], [14, 13, 12, 11, 10]);
+        assert_eq!(got(-1)[..5], [9, 10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn a_zoomed_in_view_that_is_behind_gets_baseline_tiles_first() {
+        let l = LOD_BASELINE;
+        // Level 3 has 4 tiles in the time of one baseline tile.
+        let tiles = [key(3, 55), key(3, 41), key(l, 10), key(l, 13), key(l, 14)];
+        assert_eq!(
+            order(&tiles, &view(3), Some(1)),
+            [(l, 13), (l, 14), (l, 10), (3, 55), (3, 41)]
+        );
+        // A request left from a zoomed-out view (level 1, 4 baseline tiles of
+        // work) does not go before the view's own tiles.
+        assert_eq!(
+            order(&[key(1, 3), key(3, 41), key(l, 10)], &view(3), Some(1)),
+            [(l, 10), (3, 41), (1, 3)]
+        );
+        // A view that keeps up gets the tiles of its own level first.
+        let got = order(&tiles, &view(3), None);
+        assert_eq!([got[0].0, got[1].0], [3, 3]);
+    }
+
+    #[test]
+    fn near_the_view_includes_only_the_side_it_moves_to() {
+        let l = LOD_BASELINE;
+        let near = |scroll| {
+            (0..30)
+                .filter(|&t| is_near(&key(l, t), &view(l), scroll, 2))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(near(None), [10, 11, 12, 13]);
+        assert_eq!(near(Some(1)), [10, 11, 12, 13, 14, 15]);
+        assert_eq!(near(Some(-1)), [8, 9, 10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn missing_tiles_are_late_after_half_a_second() {
+        let start = Lacking::default().updated(true, false, 1000.0);
+        let later = start.updated(true, false, 1400.0);
+        assert!(!late(later.own, 1499.0));
+        assert!(late(later.own, 1500.0));
+        // A draw with all its tiles starts the time again.
+        let full = later.updated(false, false, 1600.0);
+        assert_eq!(full, Lacking::default());
+        assert!(!late(full.updated(true, false, 1700.0).own, 2100.0));
+    }
+
+    #[test]
+    fn slices_stay_short_until_a_baseline_tile_is_late_too() {
+        // At high zoom the view always lacks tiles of its own level. The
+        // slices stay short unless the baseline tiles are late too.
+        let zoomed_in = Lacking::default().updated(true, false, 0.0);
+        let next_baseline_tile = zoomed_in.updated(true, true, 5000.0);
+        assert!(late(next_baseline_tile.own, 5100.0));
+        assert!(!late(next_baseline_tile.picture, 5100.0));
+        assert!(late(next_baseline_tile.picture, 5500.0));
+    }
+
+    #[test]
+    fn slices_are_short_unless_the_picture_is_behind() {
+        // From 4 ms into a frame, late in a frame, after a slow frame, and
+        // on a hidden page.
+        let length =
+            |after: f64, behind| moving_slice_end(1000.0 + after, 1000.0, behind) - 1000.0 - after;
+        assert_eq!(length(4.0, false), SLICE_MOVING_MS);
+        assert_eq!(length(10.0, false), FRAME_WORK_END_MS - 10.0);
+        assert_eq!(length(20.0, false), 0.0);
+        assert_eq!(length(100.0, false), SLICE_MOVING_MS);
+        for after in [4.0, 10.0, 20.0, 100.0] {
+            assert_eq!(length(after, true), SLICE_BEHIND_MS);
+        }
+    }
 }

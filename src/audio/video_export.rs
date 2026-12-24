@@ -1426,13 +1426,14 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
     use crate::canvas::tile_cache::{self, TILE_COLS};
     let lod = tile_cache::select_lod(zoom);
     let ratio = tile_cache::lod_ratio(lod);
-    let vis_start = scroll_col
-        .max(0.0)
-        .min((r.total_cols as f64 - 1.0).max(0.0));
-    let vis_end = (vis_start + r.canvas_w as f64 / zoom).min(r.total_cols as f64);
-    if vis_end <= vis_start {
+    let Some((vis_start, vis_end)) = crate::canvas::tile_scheduler::visible_columns(
+        scroll_col,
+        r.canvas_w as f64,
+        zoom,
+        r.total_cols,
+    ) else {
         return;
-    }
+    };
     let first = (vis_start * ratio / TILE_COLS as f64).floor() as usize;
     let last = ((vis_end * ratio - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
     let beside = r
@@ -1455,6 +1456,7 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
             zoom,
             r.canvas_w as f64,
             r.time_res,
+            false,
             false,
             false,
             &never_disposed,
