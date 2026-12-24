@@ -17,6 +17,7 @@ const FIRST_MARK = 32, MARKS = 26, VALUES = FIRST_MARK + MARKS;
 async function open(page: Page) {
   await page.setContent("<style>div{width:240px;height:160px}canvas{display:block;width:100%;height:100%}</style>");
   await page.addScriptTag({ path: "js/line-marks.js" });
+  await page.addScriptTag({ path: "js/line-particles.js" });
   await page.addScriptTag({ path: "js/line-drawing.js" });
   await page.evaluate(({ VALUES, FIRST_MARK }) => {
     // The script draws at most every 30 ms: each `frame` here is 33 ms after
@@ -168,10 +169,13 @@ test("live sound whose start is gone is drawn from what there is, and older ring
     live.play(40.2, 44, 0.05);
     const at44 = live.rest(44);
     const differ = unlike(at44, new Box("rings", 400).rest(44));
-    // One more frame makes only the lines of the newest ring.
+    // One more frame makes only the lines of the newest ring. Without strokes, so
+    // that there are no particles, which move and are made again for each frame.
+    const plain = new Box("rings", 400, undefined, undefined, () => [[], new Array(96).fill(0)]);
+    plain.rest(44);
     let paths = 0;
     window.Path2D = class extends Path2D { constructor(p?: Path2D | string) { super(p as Path2D); paths++; } };
-    live.frame(44.03);
+    plain.frame(44.03);
     return { coloured: coloured(at44) > 50, differ, few: paths > 0 && paths < 15 };
   });
   expect(out).toEqual({ coloured: true, differ: 0, few: true });
@@ -271,7 +275,7 @@ test("the earlier layers add strokes and textures to every style but Scope", asy
       return { style, strokes: unlike(none, strokes) > 100, textures: unlike(none, textures) > 100 };
     });
   }, STYLES);
-  expect(out).toEqual(STYLES.map((style) => ({ style, strokes: !["rings", "scope"].includes(style), textures: style !== "scope" })));
+  expect(out).toEqual(STYLES.map((style) => ({ style, strokes: style !== "scope", textures: style !== "scope" })));
 });
 
 test("Strokes has a key of its colours under the drawing where there is room", async ({ page }) => {
@@ -296,6 +300,46 @@ test("Strokes has a key of its colours under the drawing where there is room", a
     });
   });
   expect(out).toEqual([[true, true, true, true], [false, false, false, false]]);
+});
+
+test("a particle's shape follows the sound", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { roundness, beat, shapeOf, WINDOW, BEAT } = (window as any).oversampleLineParticles;
+    const RATE = 32_000, tone = (hz: number) => (i: number) => Math.sin((2 * Math.PI * hz * i) / RATE);
+    const noise = Array.from({ length: WINDOW }, (_, i) => frac(Math.sin(i * 12.9898) * 43758.5453) - 0.5);
+    function frac(x: number) { return x - Math.floor(x); }
+    const harmonics = (i: number) => [1, 2, 3, 4].reduce((a, n) => a + tone(300 * n)(i) / n, 0);
+    const none = { stack: 0, pulses: 0, noise: 0, start: 0 };
+    return {
+      round: [tone(110), tone(1000), tone(3500), harmonics].map((f) => roundness(f, RATE) > 0.9),
+      rough: roundness((i: number) => noise[i], RATE) < 0.5,
+      beats: [12, 30, 80].map((hz) => Math.abs(beat((i: number) => 0.5 + 0.4 * Math.sin(2 * Math.PI * hz * 0.002 * i)).hz / hz - 1) < 0.1),
+      steady: beat(() => 0.8).depth,
+      length: BEAT * 0.002,
+      shapes: [shapeOf(none, 0.95, false), shapeOf(none, 0.2, false), shapeOf(none, 0.95, true), shapeOf({ ...none, stack: 0.6 }, 0.95, false), shapeOf({ ...none, noise: 0.7, start: 0.1 }, 0.2, false)],
+    };
+  });
+  expect(out).toEqual({
+    round: [true, true, true, true], rough: true, beats: [true, true, true], steady: 0, length: 0.25,
+    shapes: ["clean", "plain", "start", "stack", "noise"],
+  });
+});
+
+test("clicks have particles at the ring and notes on the traces, gone after 1.4 s", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box } = window as any, nothing = new Array(96).fill(0);
+    // The sound of the page's own `at`: a hum at 220 Hz and a click every 0.35 s.
+    const click = [[0.05, 0.05, 0.05, 0.95, 1]], note = [[0.03, 0.157, 0.07, 0.157, 1], [0.07, 0.157, 0.11, 0.157, 1]];
+    const picture = (style: string, t: number, strokes: number[][]) => new Box(style, 0, undefined, undefined, (m: number) => [m === 21 ? strokes.flat() : [], nothing]).video(t) as Uint8ClampedArray;
+    // Of 240 x 160 px, the ring has the top half and the traces the bottom third.
+    const differ = (a: Uint8ClampedArray, b: Uint8ClampedArray, from: number, to: number) => { let n = 0; for (let i = from * 960; i < to * 960; i++) if (a[i] !== b[i]) n++; return n > 0; };
+    const both = (t: number, strokes: number[][]) => { const a = picture("rings-traces", t, strokes), b = picture("rings-traces", t, []); return [differ(a, b, 0, 80), differ(a, b, 110, 160)]; };
+    const rings = (t: number) => { const a = picture("rings", t, note), b = picture("rings", t, []); return differ(a, b, 0, 160); };
+    return { clicks: both(7.2, click), notes: both(7.2, note), alone: [7.2, 7.4, 8.6].map(rings) };
+  });
+  expect(out).toEqual({ clicks: [true, false], notes: [false, true], alone: [true, true, false] });
 });
 
 test("no shape flickers during a long steady note", async ({ page }) => {
