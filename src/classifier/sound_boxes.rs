@@ -5,7 +5,10 @@
 //! with the same top class and gives its times and frequency range. The
 //! model's steps of 1/3 s say when in the windows it heard the class
 //! (`Score::heard`): the box is of a sound there, not of a louder one of
-//! something else, and calls more than a second apart have a box each.
+//! something else, and calls more than a second apart have a box each. Its 7
+//! frequency bands say about where it heard the class (`Score::bands`): of the
+//! sounds at those times, the box is of one there, not of a louder one of
+//! something else in another band.
 //!
 //! Stretches are measured one at a time, with the page drawing in between, and
 //! kept per file and channels read for this session. A stretch longer than
@@ -22,6 +25,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields, DetectionMethod};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use oversample_ipc::classifier::V3_BANDS_HZ;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -52,6 +56,8 @@ struct Part {
     to_s: f64,
     /// When the class is heard in it. Empty: not known.
     heard: Vec<(f64, f64)>,
+    /// The model's frequency bands it is heard in (`Score::bands`).
+    bands: u8,
 }
 
 /// One box of a stretch: start and end in seconds, lowest and highest
@@ -147,6 +153,7 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
                     from_s,
                     to_s,
                     heard,
+                    bands: s.bands,
                 },
                 name: name.clone(),
                 best: s.best,
@@ -229,7 +236,7 @@ fn join_same(mut found: Vec<(&Stretch, Found)>) -> Vec<LabelledBox> {
 }
 
 /// The boxes in `part` of `channels`: of the most prominent sound, or of the
-/// sounds at the times the class is heard.
+/// sounds at the times and frequencies the class is heard.
 async fn measure_one(
     source: &dyn oversample_core::audio::source::AudioSource,
     channels: MeasuredChannels,
@@ -249,7 +256,11 @@ async fn measure_one(
         let heard: Vec<_> = (s.heard.iter())
             .map(|(a, b)| (a - s.from_s, b - s.from_s))
             .collect();
-        estimate_heard(&samples, rate, band, &heard)
+        let at_hz: Vec<_> = (V3_BANDS_HZ.iter().enumerate())
+            .filter(|(k, _)| s.bands >> k & 1 == 1)
+            .map(|(_, &hz)| hz)
+            .collect();
+        estimate_heard(&samples, rate, band, &heard, &at_hz)
     };
     (boxes.into_iter())
         .map(|b| {
@@ -376,6 +387,7 @@ mod tests {
                     live: false,
                     top: vec![Score {
                         heard: steps,
+                        bands: 0b110_0000,
                         ..Score::new(0, 0.9)
                     }],
                 })
@@ -399,6 +411,7 @@ mod tests {
             panic!("{:?}", s[0].part.heard);
         };
         assert!(from == 1.0 && (to - 5.0 / 3.0).abs() < 1e-9);
+        assert_eq!(s[0].part.bands, 0b110_0000);
     }
 
     #[test]

@@ -207,6 +207,76 @@ spectrogram, and measures a box's start and end from the sound: `estimate_heard`
 in `oversample-core/src/dsp/sound_box.rs` finds the most prominent sound at the
 marked steps, in place of the most prominent one in the window.
 
+## At which frequencies a species is heard
+
+The box of a quiet frog in a loud pond was often round the insects, because they
+are more prominent at the same times. `clamp_4` has 7 frequency bands, and the
+last layer can be run on each of them. `bands.py` cuts 76 sounds of insects,
+frogs, mammals and a few others out of recordings, with all other frequencies filtered out,
+and puts them in other recordings, so their frequencies and times are known
+(`bands.txt`, 988 windows; the model still names the sound in 363).
+
+- The bands are not equal. The highest one hears about 5 to 15 kHz. The second
+  is never the one that changes most, whatever the sound. The others hear 3 to
+  6.8 kHz, 1.9 to 4.2, 1.3 to 2.7, 0.5 to 2 and up to 0.9 kHz. These ranges
+  overlap, and are a little wider than where tones change each band most.
+- The band with the highest score for the class has some of its sound in all 363
+  windows, and its loudest frequency in 92%. Four ways to read it give the same
+  answer. The rest are sounds with two or more loud parts.
+- With a louder background at other frequencies, the box has the sound's loudest
+  frequency in 91% of windows when it is chosen by the bands, against 73%
+  without them. When the sound goes on through the whole window it is 95% against
+  60%. In quiet noise the boxes are the same ones.
+- A simpler rule was tried, without the bands: prefer the sound that is louder at
+  the marked steps than at the others. With a single call the box has the loudest
+  frequency in 85% of windows. When the sound goes on through the whole window it
+  is 76%.
+- Looking for the sound only in the bands cuts off sounds that reach over their
+  edges, so the bands only choose between the sounds found.
+- In 279 windows of recordings as they are, 73 boxes are other ones. The list in
+  `bands.txt` has them: tree crickets move from 7 to 15 kHz down to 3 kHz, and toads
+  from over 7 kHz to under 1. 6 of them (5 trains, a coyote) have no box now: theirs
+  were between 3 and 15 kHz, and nothing stands out where the bands heard them.
+
+So when the best class of a window scores 0.05 or more, the worker runs the last
+layer once more, on the bands averaged over the marked steps, and marks the bands
+within 4 of the best one (before the sigmoid; 0 to 6 give nearly the same). The
+box is round the most prominent sound with its loudest frequency in a marked
+band. 9% of the windows have no such sound. In a loud pond this is the usual case:
+the bullfrog's call and the insects over it are found as one sound that is loudest
+at 5 kHz. Then the box is round the part near the bands of a sound that reaches
+into them, or else round what stands out when only the bands are looked at. In
+those windows the box has the loudest frequency in 94%, against 82% when it is
+round the most prominent sound. For results without marked bands, the box is chosen
+as before.
+
+The second run adds about 15 ms to the 320 ms of a window (native, on a busy
+computer, `v3_timing` in `birdnet-worker/src/v3.rs`). It is not measured in the
+browser.
+
+Hardly measured: named sounds such as engines and trains. Only two vehicle sounds
+could be cut out. In the recordings as they are, 14 of their boxes are other
+ones or gone, and all of the others are narrower and lower.
+
+## Bird boxes on other animals
+
+Just-Bird, which finds the bird boxes, also marks crickets and frogs. Such a box has no
+bird's name ("Bird sp."). `bird_boxes.py` compares rules that hide it
+(`bird_boxes.txt`). The app hides one when BirdNET+ V3.0 names another animal in a
+window over it, and such an animal is the best match of each of the box's own
+windows (`is_other_animal` in `src/classifier/boxes.rs`).
+
+- In 179 recordings of animals, 241 of 404 boxes without a name are hidden. Some
+  of them are on real birds in the background.
+- In mixtures of a marked bird and an animal, 316 of 430 on the animal are hidden,
+  and 102 of 190 on the bird. That is 10% of all 980 boxes on birds there: those
+  with a bird's name stay. The mixtures have only animals that the model names on
+  their own, and half of the birds are ones it is not sure of, so other recordings
+  lose fewer. In a second set, with animals and birds taken as they came (94
+  pairs), it was 45 of 89 on the animal and 13 of 48 on the bird, 3% of all boxes
+  on birds.
+- The best bird of a hidden box is still in the list, as a low match.
+
 ## Limits
 
 - Axes 1, 3, 4 and 7 differ mostly between recordings (15 to 24% of their
@@ -365,6 +435,8 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `patterns.py DIR` | pieces of sound that one cell of a middle layer answers to |
 | `textures.py fit > textures.txt`, `textures.py draw OUT.png FILE:START:TITLE` | textures read from the 4th or 5th stage |
 | `times.py > times.txt` | when in a window a species is heard |
+| `bands.py clips DIR`, then `sounds`, `read`, `cases`, `real`, the test its notes name, `report DIR > bands.txt` | at which frequencies a species is heard, and the boxes that gives |
+| `bird_boxes.py run`, `sounds PROGRAM`, then `bird_boxes.py > bird_boxes.txt` | which boxes without a bird's name to hide |
 | `strokes.py fit > strokes.txt`, `strokes.py draw OUT.png FILE:START:TITLE` | a drawing read from the 2nd stage |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
 | `bundle.py`, `bundle.py layers` | the app's `v3-moments.bin` and `v3-layers.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |

@@ -1,0 +1,186 @@
+1. The frequencies of the 7 bands, highest first
+How much each band's 1,280 values change when a sound is added to quiet noise
+(50 frequencies from 200 Hz to 14 kHz). `most`: it is the band that changes most.
+`half`: it changes at least half as much as the band that changes most.
+
+  band   tones: most          half                noise 1/3 octave wide: most   half
+     1   6400 to 13958 Hz (10)    673 to 13958 Hz (26)     5382 to 13958 Hz (12)    4935 to 13958 Hz (13) 
+     2   none                     none                     none                     none                  
+     3   4150 to 5869 Hz (5)      673 to 12800 Hz (21)     3490 to 4935 Hz (5)      3200 to 5869 Hz (8)   
+     4   2263 to 3805 Hz (7)      218 to 13958 Hz (40)     2075 to 3200 Hz (6)      673 to 12800 Hz (18)  
+     5   1745 to 2075 Hz (3)      1600 to 2468 Hz (6)      1745 to 1903 Hz (2)      1600 to 2075 Hz (4)   
+     6   673 to 1600 Hz (11)      617 to 1745 Hz (13)      734 to 1600 Hz (10)      673 to 1745 Hz (12)   
+     7   200 to 617 Hz (14)       200 to 951 Hz (19)       200 to 673 Hz (15)       200 to 800 Hz (17)    
+
+Bands 1, 3, 4 change with many sounds outside their frequencies, by about half
+as much. The class scores do not follow that (below).
+
+2. 76 sounds of 53 recordings and 37 classes, in 988 windows of 3 s
+noise: in quiet noise. quieter: in another recording 12 dB under the sound. louder:
+in one that is loudest at other frequencies, the sound's level over it in dB. all
+through: as louder, with the sound again and again in the whole window.
+The model names the sound (best class, 0.25 or more) in:
+  noise             69 of 76
+  quieter 12        38 of 76
+  louder 0          63 of 152
+  louder -6         54 of 152
+  louder -12        44 of 152
+  louder -18        20 of 152
+  all through 0     35 of 76
+  all through -6    29 of 76
+  all through -12   11 of 76
+
+3. The class's best band, by four readings of the last layer over the steps it is heard in
+band: on each band's average. best cell: on each band and step, the best step. left out: how
+far the score falls without the band. share: the band's part of each value in the average.
+Share of windows in which the sound's loudest frequency is in the best band's range (the
+ranges of V3_BANDS_HZ), and in which the best band's range has some of the sound:
+
+                          n            band     best cell      left out         share
+  all                   363     0.92  1.00    0.92  1.00    0.92  1.00    0.91  1.00
+  Amphibia              188     0.94  1.00    0.94  1.00    0.94  1.00    0.94  1.00
+  Anthropogenic           3     0.67  1.00    0.67  1.00    0.67  1.00    0.67  1.00
+  Insecta               134     0.88  1.00    0.88  1.00    0.88  1.00    0.87  1.00
+  Mammalia               30     0.97  1.00    0.97  1.00    0.97  1.00    0.97  1.00
+  Reptilia                8     1.00  1.00    1.00  1.00    1.00  1.00    1.00  1.00
+  noise                  69     0.91  1.00    0.91  1.00    0.91  1.00    0.90  1.00
+  quieter 12             38     0.92  1.00    0.92  1.00    0.92  1.00    0.92  1.00
+  louder 0               63     0.92  1.00    0.92  1.00    0.92  1.00    0.92  1.00
+  louder -6              54     0.89  1.00    0.89  1.00    0.89  1.00    0.89  1.00
+  louder -12             44     0.93  1.00    0.93  1.00    0.93  1.00    0.93  1.00
+  louder -18             20     0.95  1.00    0.95  1.00    0.95  1.00    0.95  1.00
+  all through 0          35     0.91  1.00    0.91  1.00    0.91  1.00    0.91  1.00
+  all through -6         29     0.93  1.00    0.93  1.00    0.93  1.00    0.93  1.00
+  all through -12        11     0.91  1.00    0.91  1.00    0.91  1.00    0.91  1.00
+
+The best band's score over the second best, before the sigmoid (10, 50, 90%): 2.6 8.3 13.4
+
+4. Boxes, by how the sound is chosen of those that stand out at the times heard
+Overlap in frequency (shared range over both ranges together) / share of boxes with the
+sound's loudest frequency / overlap in time. `loudest in the class's bands`: the sound with
+its loudest frequency in the bands that score within 4 of the best one, or the most prominent
+one in the 9% of windows without such a sound. There, the app takes the part near the bands
+of a sound that reaches into them, or looks in the bands alone. The last row is the most that
+choosing can do.
+
+                                    noise             quieter 12        louder, all       all through, all  
+  most prominent (as it was)        0.92/1.00/0.90    0.74/0.87/0.80    0.50/0.73/0.61    0.41/0.60/0.87    
+  loudest in the class's bands      0.92/1.00/0.90    0.81/0.95/0.84    0.64/0.90/0.68    0.66/0.93/0.94    
+    or near them (THE APP)          0.92/1.00/0.90    0.81/0.97/0.84    0.65/0.91/0.69    0.67/0.95/0.94    
+    only the best band              0.92/1.00/0.90    0.81/0.95/0.84    0.63/0.88/0.68    0.66/0.93/0.94    
+    bands within 2                  0.92/1.00/0.90    0.81/0.95/0.84    0.64/0.90/0.68    0.66/0.93/0.94    
+    bands within 6                  0.92/1.00/0.90    0.81/0.95/0.84    0.65/0.90/0.68    0.65/0.92/0.94    
+    ranges 1/6 octave wider         0.92/1.00/0.90    0.81/0.95/0.84    0.64/0.91/0.68    0.65/0.91/0.94    
+    ranges 1/6 octave narrower      0.92/1.00/0.90    0.76/0.89/0.83    0.57/0.81/0.64    0.59/0.84/0.93    
+  looked for only in the bands      0.74/0.93/0.90    0.69/0.92/0.85    0.56/0.87/0.73    0.54/0.88/0.94    
+  louder when heard, most           0.92/1.00/0.90    0.83/0.97/0.85    0.61/0.81/0.67    0.41/0.61/0.86    
+  prominent x louder when heard     0.92/1.00/0.90    0.83/0.97/0.85    0.61/0.85/0.66    0.50/0.76/0.90    
+  in the bands, louder when heard   0.92/1.00/0.90    0.83/0.97/0.85    0.64/0.86/0.68    0.59/0.85/0.94    
+  the best of the sounds found      0.92/1.00/0.90    0.83/0.97/0.85    0.67/0.91/0.68    0.67/0.95/0.94    
+
+                                    louder 0          louder -6         louder -12        louder -18        all through 0     all through -6    all through -12   
+  most prominent (as it was)        0.56/0.75/0.70    0.56/0.78/0.62    0.41/0.66/0.53    0.36/0.70/0.52    0.51/0.63/0.92    0.38/0.66/0.87    0.21/0.36/0.75    
+  loudest in the class's bands      0.74/0.94/0.79    0.64/0.87/0.66    0.58/0.84/0.59    0.47/0.95/0.62    0.76/0.94/0.96    0.61/0.97/0.94    0.49/0.82/0.90    
+    or near them (THE APP)          0.75/0.95/0.79    0.67/0.89/0.68    0.58/0.84/0.59    0.47/0.95/0.63    0.76/0.94/0.96    0.62/0.97/0.94    0.52/0.91/0.90    
+    only the best band              0.72/0.92/0.78    0.64/0.87/0.66    0.58/0.84/0.59    0.45/0.90/0.61    0.76/0.94/0.96    0.61/0.97/0.94    0.49/0.82/0.90    
+    bands within 2                  0.74/0.94/0.79    0.64/0.87/0.66    0.58/0.84/0.59    0.47/0.95/0.62    0.76/0.94/0.96    0.61/0.97/0.94    0.49/0.82/0.90    
+    bands within 6                  0.74/0.94/0.79    0.65/0.89/0.66    0.58/0.84/0.59    0.47/0.95/0.62    0.74/0.91/0.96    0.61/0.97/0.94    0.49/0.82/0.90    
+    ranges 1/6 octave wider         0.75/0.95/0.79    0.65/0.89/0.66    0.56/0.84/0.58    0.43/0.95/0.60    0.76/0.94/0.96    0.57/0.90/0.93    0.49/0.82/0.90    
+    ranges 1/6 octave narrower      0.69/0.87/0.74    0.56/0.78/0.60    0.49/0.73/0.56    0.42/0.90/0.57    0.65/0.83/0.93    0.55/0.86/0.92    0.45/0.82/0.91    
+  looked for only in the bands      0.62/0.92/0.83    0.56/0.83/0.71    0.54/0.86/0.64    0.45/0.80/0.63    0.58/0.91/0.97    0.55/0.86/0.91    0.37/0.82/0.93    
+  louder when heard, most           0.72/0.89/0.78    0.61/0.80/0.64    0.54/0.80/0.58    0.36/0.60/0.59    0.50/0.69/0.88    0.32/0.55/0.87    0.34/0.55/0.78    
+  prominent x louder when heard     0.69/0.86/0.76    0.64/0.87/0.65    0.53/0.82/0.57    0.46/0.80/0.59    0.62/0.83/0.93    0.40/0.72/0.89    0.42/0.64/0.83    
+  in the bands, louder when heard   0.76/0.92/0.80    0.63/0.83/0.65    0.57/0.84/0.59    0.44/0.80/0.61    0.63/0.83/0.95    0.57/0.90/0.93    0.49/0.82/0.90    
+  the best of the sounds found      0.78/0.95/0.80    0.68/0.89/0.65    0.59/0.89/0.58    0.48/0.85/0.59    0.76/0.94/0.96    0.61/0.97/0.94    0.52/0.91/0.90    
+
+5. As it was, and in the app now, with a louder background (`louder` and `all through`)
+  Amphibia         145   0.43/0.66/0.67   0.63/0.94/0.75
+  Anthropogenic      1   0.95/1.00/0.63   0.95/1.00/0.63
+  Insecta           86   0.49/0.70/0.74   0.67/0.87/0.79
+  Mammalia          19   0.65/0.84/0.66   0.76/0.95/0.73
+  Reptilia           5   0.62/0.80/0.63   0.73/0.80/0.75
+  noise               69 windows: another box in   0%, overlap in frequency better by 0.1 in 0, worse in 0; mean change +0.00 (95% of resamplings of the sounds: +0.00 to +0.00)
+  quieter 12          38 windows: another box in  11%, overlap in frequency better by 0.1 in 4, worse in 0; mean change +0.07 (95% of resamplings of the sounds: +0.00 to +0.16)
+  louder, all        181 windows: another box in  32%, overlap in frequency better by 0.1 in 39, worse in 3; mean change +0.15 (95% of resamplings of the sounds: +0.10 to +0.21)
+  all through, all    75 windows: another box in  43%, overlap in frequency better by 0.1 in 30, worse in 0; mean change +0.26 (95% of resamplings of the sounds: +0.17 to +0.35)
+
+6. 279 windows of 3 s of 150 recordings as they are, with a class that is not a bird
+The box is another one in 73. Where the class's own frequencies are known from other
+recordings (the sounds above), the share of boxes whose middle is in them:
+  all                 93 windows: as it was 0.57, now 0.69
+  with another box    15 windows: as it was 0.07, now 0.80
+
+The boxes that are other ones (Hz):
+  Amphibia  American Bullfrog                  3391 to 15000     now 273 to 445
+  Amphibia  American Bullfrog                  3172 to 15000     now 250 to 3172
+  Amphibia  Banded Stream Frog                 250 to 15000      now 1766 to 2891
+  Amphibia  Cane Toad                          7047 to 10203     now 453 to 859
+  Amphibia  Cane Toad                          7266 to 10703     now 516 to 734
+  Amphibia  Cope's Gray Tree Frog              5609 to 10109     now 1109 to 2797
+  Amphibia  Guttural Toad                      9328 to 14984     now 797 to 1891
+  Amphibia  Guttural Toad                      9109 to 15000     now 516 to 2578
+  Amphibia  Marsh Frog                         13797 to 15000    now 1703 to 2359
+  Amphibia  Moltrecht's Green Tree Frog        10953 to 14203    now 1172 to 1453
+  Amphibia  North American Green Frog          6234 to 15000     now 250 to 516
+  Amphibia  Southern Brown Tree Frog           8891 to 15000     now 2297 to 2609
+  Amphibia  Southern Brown Tree Frog           10703 to 15000    now 2078 to 2984
+  Amphibia  Southern Brown Tree Frog           2516 to 14984     now 1984 to 2516
+  Amphibia  Southern Leopard Frog              13922 to 14484    now 1391 to 2047
+  Amphibia  Spring Peeper                      4203 to 15000     now 2703 to 3734
+  Amphibia  Spring Peeper                      4141 to 15000     now 2703 to 3453
+  Amphibia  Spring Peeper                      5922 to 15000     now 2734 to 3484
+  Amphibia  Western Narrow-mouthed Toad        609 to 6766       now 953 to 6766
+  Anthropog Fireworks                          250 to 3422       now 250 to 1797
+  Anthropog Motor vehicle                      359 to 9828       now 359 to 4016
+  Anthropog Motor vehicle                      10047 to 15000    now 422 to 547
+  Anthropog Siren                              2984 to 15000     now 1297 to 2016
+  Anthropog Train                              703 to 15000      now 359 to 578
+  Anthropog Train                              2672 to 7672      now 250 to 328
+  Anthropog Train                              8609 to 15000     now 609 to 984
+  Anthropog Train                              11422 to 11609    now none
+  Anthropog Train                              5672 to 14859     now 539 to 867
+  Anthropog Train                              5641 to 9609      now 1891 to 4200
+  Anthropog Train                              6547 to 8641      now none
+  Anthropog Train                              5016 to 14266     now none
+  Anthropog Train                              4984 to 14266     now none
+  Anthropog Train                              3422 to 10984     now none
+  Anthropog Train                              7391 to 14516     now none
+  Insecta   Ash Cicada                         1016 to 1672      now 11078 to 13828
+  Insecta   Ash Cicada                         922 to 1359       now 4266 to 5672
+  Insecta   Ash Cicada                         453 to 1859       now 3922 to 5766
+  Insecta   Black Prince                       250 to 15000      now 2984 to 5516
+  Insecta   Common True Katydid                1234 to 15000     now 1234 to 8391
+  Insecta   Common True Katydid                2422 to 15000     now 2422 to 13609
+  Insecta   Cryptotympana takasagona           250 to 2672       now 12984 to 14984
+  Insecta   Cryptotympana takasagona           250 to 2578       now 12766 to 14953
+  Insecta   Emma Field Cricket                 3672 to 15000     now 5016 to 6234
+  Insecta   Emma Field Cricket                 3641 to 14516     now 4734 to 5953
+  Insecta   Great Green Bush-cricket           422 to 14828      now 2484 to 14828
+  Insecta   Great Green Bush-cricket           328 to 13172      now 2484 to 13172
+  Insecta   Green Grocer                       6484 to 14953     now 5109 to 5641
+  Insecta   Grey Bush-cricket                  672 to 1047       now 12641 to 15000
+  Insecta   Italian Tree Cricket               6797 to 12328     now 2953 to 3391
+  Insecta   Italian Tree Cricket               8609 to 15000     now 2953 to 3391
+  Insecta   Italian Tree Cricket               8203 to 14703     now 2828 to 3391
+  Insecta   Italian Tree Cricket               6891 to 12359     now 2922 to 3391
+  Insecta   Large Conehead                     250 to 4047       now 11766 to 15000
+  Insecta   Large Tree-cricket                 4078 to 15000     now 3391 to 3797
+  Insecta   Northern Dog-day Cicada            3172 to 5266      now 6703 to 8547
+  Insecta   Pine Chafer                        2297 to 15000     now 2297 to 13609
+  Insecta   Pine Chafer                        922 to 14828      now 1484 to 13609
+  Insecta   Robinson's Annual Cicada           3859 to 9016      now 10266 to 15000
+  Insecta   Snowy Tree Cricket                 7766 to 14141     now 2547 to 2953
+  Insecta   Snowy Tree Cricket                 2203 to 14922     now 1672 to 2203
+  Insecta   Snowy Tree Cricket                 2141 to 15000     now 1703 to 8203
+  Insecta   Western Saddle Bush-cricket        250 to 1078       now 7859 to 15000
+  Mammalia  California Ground Squirrel         5547 to 8047      now 3484 to 5422
+  Mammalia  Coyote                             8484 to 13984     now none
+  Mammalia  Douglas's Squirrel                 3922 to 11078     now 3922 to 8391
+  Mammalia  Douglas's Squirrel                 3922 to 11078     now 3922 to 6766
+  Mammalia  Red Fox                            828 to 13516      now 828 to 4016
+  Mammalia  Red Fox                            797 to 13297      now 797 to 4016
+  Mammalia  Red Fox                            1109 to 8266      now 1109 to 4016
+  Mammalia  Southern Flying Squirrel           3672 to 5734      now 9141 to 11641
+  Mammalia  Straw-coloured Fruit Bat           2703 to 14266     now 2703 to 8391
+  Reptilia  Tokay Gecko                        8172 to 10797     now 797 to 2672
+  Reptilia  Tokay Gecko                        5016 to 10078     now 547 to 891

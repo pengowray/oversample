@@ -253,6 +253,9 @@ pub struct Span {
     /// cells, where another window's top match is a different one. Empty when
     /// it is not known for all of them.
     pub heard: Vec<(f64, f64)>,
+    /// The frequency bands any of them heard it in (`Score::bands`). 0 when
+    /// that is not known for all of them.
+    pub bands: u8,
 }
 
 /// One span per species window at or above the minimum, or, with `merge`, one
@@ -293,6 +296,10 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
             } else {
                 s.heard.clear();
             }
+            s.bands = match (s.bands, top.bands) {
+                (0, _) | (_, 0) => 0,
+                (a, b) => a | b,
+            };
         } else {
             known = !heard.is_empty();
             out.push(Span {
@@ -303,6 +310,7 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
                 windows: 1,
                 reach: (w.start_s, w.end_s),
                 heard,
+                bands: top.bands,
             });
         }
         last = Some(i);
@@ -570,6 +578,20 @@ mod tests {
         assert_eq!(thirds(&s[0].heard), [(7, 10), (13, 14)]);
         // Not known for one of them: not known for the stretch.
         assert!(spans(&heard_in(&[0b11, 0, 0b11]), 0.5, true)[0].heard.is_empty());
+    }
+
+    #[test]
+    fn a_stretch_has_the_bands_of_all_its_windows() {
+        let bands_of = |bands: &[u8]| {
+            let mut r = heard_in(&vec![0b11; bands.len()]);
+            for (w, &b) in r.windows.iter_mut().zip(bands) {
+                w.top[0].bands = b;
+            }
+            spans(&r, 0.5, true)[0].bands
+        };
+        assert_eq!(bands_of(&[0b10_0000, 0b110_0000]), 0b110_0000);
+        // Not known for one of them: not known for the stretch.
+        assert_eq!(bands_of(&[0b10, 0, 0b10]), 0);
     }
 
     #[test]

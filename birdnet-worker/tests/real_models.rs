@@ -17,7 +17,7 @@
 use birdnet_worker::session::{Attached, Session};
 use oversample_ipc::classifier::{
     FromWorker, Method, ModelPart, Score, ToWorker, EMBEDDING_LEN, PERCH_CLASSES,
-    PERCH_EMBEDDING_LEN, V3_CLASSES, V3_EMBEDDING_LEN, V3_STEPS, WindowFilter,
+    PERCH_EMBEDDING_LEN, V3_BANDS_HZ, V3_CLASSES, V3_EMBEDDING_LEN, V3_STEPS, WindowFilter,
 };
 use std::path::{Path, PathBuf};
 
@@ -1098,8 +1098,9 @@ fn birdnet_v3_moments_for_the_python_check() {
     }
 }
 
-/// A window's top class comes with the steps of 1/3 s that heard it: in a
-/// window of quiet noise with one cricket song in it, those at the song.
+/// A window's top class comes with the steps of 1/3 s and the frequency bands
+/// that heard it: in a window of quiet noise with one cricket song in it, those
+/// at the song.
 #[test]
 fn birdnet_v3_says_when_it_heard_a_sound() {
     let Some(model) = v3_model() else {
@@ -1143,11 +1144,62 @@ fn birdnet_v3_says_when_it_heard_a_sound() {
             top.confidence
         );
         assert!(!heard.is_empty());
+        // The song is between 4 and 6 kHz.
+        let at_hz: Vec<_> = (V3_BANDS_HZ.iter().enumerate())
+            .filter(|(b, _)| top.bands >> b & 1 == 1)
+            .map(|(_, hz)| *hz)
+            .collect();
+        assert_eq!(at_hz, [(3_000.0, 6_800.0)]);
         for k in heard {
             let (a, b) = (k as f64 / 3.0, (k + 1) as f64 / 3.0);
             assert!(b > start && a < start + 1.0, "step {k}");
         }
     }
+}
+
+/// A bullfrog's low calls, with louder insects between 4 and 15 kHz at the same
+/// time: the box is of the calls.
+#[test]
+fn birdnet_v3_bands_find_a_bullfrog_under_louder_insects() {
+    use oversample_core::dsp::sound_box::estimate_heard;
+    let Some(model) = v3_model() else {
+        eprintln!("BIRDNET_V3_MODEL not set; skipped");
+        return;
+    };
+    let mut s = Session::new();
+    load_part(&mut s, ModelPart::BirdNetV3, &model);
+    let (sound, rate) = load(
+        &sounds_dir()
+            .join("no-bat-sounds/sounds/XC1083971 - American Bullfrog - Aquarana catesbeiana.wav"),
+        9.0,
+    );
+    let out = analyse(&mut s, Method::BirdNetV3, &sound, rate);
+    let mut boxes = 0;
+    for (start, end, top) in &out.windows {
+        let best = top[0];
+        let at_hz: Vec<_> = (V3_BANDS_HZ.iter().enumerate())
+            .filter(|(b, _)| best.bands >> b & 1 == 1)
+            .map(|(_, hz)| *hz)
+            .collect();
+        let steps = (0..V3_STEPS).filter(|k| best.heard >> k & 1 == 1);
+        let heard: Vec<_> = steps
+            .map(|k| (k as f64 / 3.0, (k + 1) as f64 / 3.0))
+            .collect();
+        let samples = &sound[(start * f64::from(rate)) as usize..];
+        let samples = &samples[..samples.len().min(3 * rate as usize)];
+        let estimate =
+            |at_hz: &[_]| estimate_heard(samples, rate, (250.0, 15_000.0), &heard, at_hz);
+        let (before, now) = (estimate(&[]), estimate(&at_hz));
+        eprintln!(
+            "{start} to {end} s: class {}, {:.2}, {at_hz:?}\n  without the bands {before:?}\n  with them {now:?}",
+            best.class, best.confidence
+        );
+        if best.confidence >= 0.25 {
+            assert!(now.iter().all(|b| b.lo_hz < 1_000.0 && b.hi_hz < 4_000.0));
+            boxes += now.len();
+        }
+    }
+    assert!(boxes > 0);
 }
 
 /// BirdNET+ V3.0's `Live` request on the 3 s of a run's window gives the same

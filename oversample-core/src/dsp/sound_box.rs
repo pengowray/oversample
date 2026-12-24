@@ -26,7 +26,8 @@
 //!    within 20 dB of the peak. Regions that pulse together are grouped as
 //!    one sound (harmonics, broadband calls in pieces). The group with the most
 //!    excess, summed over the mel scale, is the sound; its box spans its
-//!    regions.
+//!    regions. When a model says at which frequencies it heard the sound, it
+//!    is one there ([`estimate_heard`]).
 //! 6. Time: the energy in those regions, frame by frame, against their
 //!    background. The box runs from the first to the last run of frames within
 //!    12 dB of the sound's loud frames.
@@ -107,13 +108,16 @@ const ALIKE_CORRELATION: f32 = 0.6;
 const ALIKE_BINS: usize = 8;
 /// Seconds that a time given to [`estimate_heard`] can be off by.
 const HEARD_OFF_S: f64 = 0.1;
+/// A sound that is loudest outside the ranges it is known to be in counts up to
+/// this many times their highest and lowest frequency.
+const NEAR_RANGES: f32 = 2.0;
 
 /// `samples`: mono audio of one stretch (up to about 30 s), starting at time 0.
 /// `band`: the frequencies the model listens to, such as (250.0, 15_000.0) Hz.
 /// Returns the box of the most prominent sound in the stretch, or `None` when
 /// nothing stands out from the stretch's own background.
 pub fn estimate(samples: &[f32], sample_rate: u32, band: (f32, f32)) -> Option<SoundBox> {
-    measure(samples, sample_rate, band, None)?.pop()
+    measure(samples, sample_rate, band, None, &[])?.pop()
 }
 
 /// The same for a sound that is known to be heard at `heard` (starts and ends
@@ -121,13 +125,34 @@ pub fn estimate(samples: &[f32], sample_rate: u32, band: (f32, f32)) -> Option<S
 /// those times, whatever else is louder at other times. A box for each time it
 /// comes, with more than [`APART_S`] between them, also at other times when it
 /// sounds alike. Without a sound at `heard`, none.
+///
+/// `at_hz`: the ranges in Hz that the sound is known to be in; empty when they
+/// are not known. Then the sound is the most prominent one with its loudest
+/// frequency there. Without one it is the most prominent one that reaches into
+/// them, without what is more than an octave outside: two sounds that touch,
+/// such as a frog's call under louder insects, are found as one. Without that
+/// either, it is looked for in those frequencies alone.
 pub fn estimate_heard(
     samples: &[f32],
     sample_rate: u32,
     band: (f32, f32),
     heard: &[(f64, f64)],
+    at_hz: &[(f32, f32)],
 ) -> Vec<SoundBox> {
-    measure(samples, sample_rate, band, Some(heard)).unwrap_or_default()
+    let found = measure(samples, sample_rate, band, Some(heard), at_hz).unwrap_or_default();
+    match outer(at_hz) {
+        Some((lo, hi)) if found.is_empty() => {
+            let (band_lo, band_hi) = (band.0.min(band.1), band.0.max(band.1));
+            let band = (lo.max(band_lo), hi.min(band_hi));
+            measure(samples, sample_rate, band, Some(heard), &[]).unwrap_or_default()
+        }
+        _ => found,
+    }
+}
+
+/// From the lowest to the highest frequency of `ranges`.
+fn outer(ranges: &[(f32, f32)]) -> Option<(f32, f32)> {
+    (ranges.iter().copied()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
 fn measure(
@@ -135,6 +160,7 @@ fn measure(
     sample_rate: u32,
     band: (f32, f32),
     heard: Option<&[(f64, f64)]>,
+    at_hz: &[(f32, f32)],
 ) -> Option<Vec<SoundBox>> {
     let spec = Spectrum::new(samples, sample_rate, band)?;
     let heard = heard.map(|h| spec.frames_at(h));
@@ -148,7 +174,8 @@ fn measure(
         .collect();
     let spread = levels.noise_spread();
 
-    let parts = pick_sound(&spec, &excess, &background, spread)?;
+    let sounds = find_sounds(&spec, &excess, &background, spread);
+    let parts = pick_sound(sounds, at_hz, |k| (spec.k0 + k) as f32 * spec.bin_hz)?;
     let k_lo = parts.iter().map(|r| r.0).min()?;
     let k_hi = parts.iter().map(|r| r.1).max()?;
     let times = spec.times(&parts, &background, spread, heard.as_deref());
@@ -648,7 +675,49 @@ fn opening(v: &[f32], win: &[(usize, usize)]) -> Vec<f32> {
     out
 }
 
-/// The frequency regions (bin ranges) of the most prominent sound.
+/// A sound that stands out.
+struct Sound {
+    /// Its frequency regions (bin ranges), without the hidden ones.
+    regions: Vec<(usize, usize)>,
+    /// Its loudest frequency, in Hz.
+    peak_hz: f32,
+    /// How prominent it is: excess above the noise, summed over the mel scale.
+    score: f32,
+}
+
+/// The frequency regions of the most prominent of `sounds`, or of the one that
+/// is in the ranges `at_hz` (see [`estimate_heard`]). `hz`: a bin's frequency.
+fn pick_sound(
+    mut sounds: Vec<Sound>,
+    at_hz: &[(f32, f32)],
+    hz: impl Fn(usize) -> f32,
+) -> Option<Vec<(usize, usize)>> {
+    let most = |sounds: Vec<Sound>| {
+        (sounds.into_iter())
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+            .map(|s| s.regions)
+    };
+    let Some((lowest, highest)) = outer(at_hz) else {
+        return most(sounds);
+    };
+    let is_there = |s: &Sound| at_hz.iter().any(|&(lo, hi)| (lo..=hi).contains(&s.peak_hz));
+    if sounds.iter().any(is_there) {
+        sounds.retain(is_there);
+        return most(sounds);
+    }
+    sounds.retain(|s| {
+        (s.regions.iter())
+            .any(|&(a, b)| at_hz.iter().any(|&(lo, hi)| hz(a) < hi && hz(b) > lo))
+    });
+    let near = |&k: &usize| {
+        (lowest / NEAR_RANGES..=highest * NEAR_RANGES).contains(&hz(k))
+    };
+    let parts = (most(sounds)?.into_iter())
+        .filter_map(|(a, b)| Some(((a..=b).find(near)?, (a..=b).rev().find(near)?)));
+    Some(parts.collect::<Vec<_>>()).filter(|p| !p.is_empty())
+}
+
+/// The sounds that stand out.
 ///
 /// Regions that rise and fall together are one sound: harmonics, or a
 /// broadband sound in pieces. Only regions that come and go are grouped this
@@ -656,14 +725,8 @@ fn opening(v: &[f32], win: &[(usize, usize)]) -> Vec<f32> {
 /// level does. A region next to a louder one that belongs with it is that
 /// sound's flank. Members whose peak is more than `EXTEND_DB` below the
 /// group's first (loudest) peak, and flanks, belong to the sound but are left
-/// out of its box, as for the bins of one region. The group with the highest
-/// score wins: excess above the noise, summed over the mel scale.
-fn pick_sound(
-    spec: &Spectrum,
-    excess: &[f32],
-    background: &[f32],
-    spread: f32,
-) -> Option<Vec<(usize, usize)>> {
+/// out of its box, as for the bins of one region.
+fn find_sounds(spec: &Spectrum, excess: &[f32], background: &[f32], spread: f32) -> Vec<Sound> {
     let regions = find_regions(excess, spread);
     let n = regions.len();
     let weights = spec.mel_widths();
@@ -729,10 +792,18 @@ fn pick_sound(
             .map(score)
             .sum::<f32>()
     };
-    let best = (0..n)
+    let loudest = |i: usize| {
+        let (lo, hi) = regions[i];
+        (lo..=hi).max_by(|&a, &b| excess[a].total_cmp(&excess[b]))
+    };
+    (0..n)
         .filter(|&i| group[i] == Some(i))
-        .max_by(|&a, &b| group_score(a).total_cmp(&group_score(b)))?;
-    Some(members(best).into_iter().map(|i| regions[i]).collect())
+        .map(|g| Sound {
+            regions: members(g).into_iter().map(|i| regions[i]).collect(),
+            peak_hz: (spec.k0 + loudest(g).unwrap_or(regions[g].0)) as f32 * spec.bin_hz,
+            score: group_score(g),
+        })
+        .collect()
 }
 
 /// How far an envelope's loud frames are above its quiet ones, in dB.
@@ -975,13 +1046,13 @@ mod tests {
         let (x, sr) = two_species();
         // As the steps of a model have them: a part of a sound, to 1/3 s. The
         // one at 6 s is at none of them, but is the same sound.
-        let b = estimate_heard(&x, sr, BAND, &[(2.0, 2.333), (9.0, 9.333)]);
+        let b = estimate_heard(&x, sr, BAND, &[(2.0, 2.333), (9.0, 9.333)], &[]);
         assert_eq!(b.len(), 3, "{b:?}");
         for (b, at) in b.iter().zip([2.0, 6.0, 9.0]) {
             assert!((b.start_s - at).abs() < 0.1 && (b.end_s - at - 0.5).abs() < 0.1, "{b:?}");
             assert!(b.lo_hz > 3_700.0 && b.hi_hz < 4_300.0, "{b:?}");
         }
-        let b = estimate_heard(&x, sr, BAND, &[(4.333, 4.667)]);
+        let b = estimate_heard(&x, sr, BAND, &[(4.333, 4.667)], &[]);
         assert_eq!(b.len(), 1, "{b:?}");
         assert!(b[0].lo_hz < 1_500.0 && b[0].hi_hz < 1_800.0, "{b:?}");
         assert!((b[0].start_s - 4.0).abs() < 0.1 && (b[0].end_s - 5.0).abs() < 0.1);
@@ -1003,7 +1074,7 @@ mod tests {
             gate(&mut s, sr, 0, len);
             add(&mut x, &s, (at * sr as f32) as usize);
         }
-        let b = estimate_heard(&x, sr, BAND, &[(1.0, 1.333)]);
+        let b = estimate_heard(&x, sr, BAND, &[(1.0, 1.333)], &[]);
         let starts: Vec<f64> = b.iter().map(|b| b.start_s.round()).collect();
         assert_eq!(starts, [1.0, 7.0], "{b:?}");
     }
@@ -1011,9 +1082,48 @@ mod tests {
     #[test]
     fn no_sound_at_the_known_times_gives_none() {
         let (x, sr) = two_species();
-        assert_eq!(estimate_heard(&x, sr, BAND, &[(7.0, 7.667)]), Vec::new());
-        assert_eq!(estimate_heard(&x, sr, BAND, &[]), Vec::new());
-        assert_eq!(estimate_heard(&[], sr, BAND, &[(0.0, 1.0)]), Vec::new());
+        assert_eq!(
+            estimate_heard(&x, sr, BAND, &[(7.0, 7.667)], &[]),
+            Vec::new()
+        );
+        assert_eq!(estimate_heard(&x, sr, BAND, &[], &[]), Vec::new());
+        assert_eq!(
+            estimate_heard(&[], sr, BAND, &[(0.0, 1.0)], &[]),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn the_sound_is_where_the_model_heard_it() {
+        // A quiet low call, at the same time as a louder and wider sound high
+        // up, which also sounds at other times.
+        let sr = 48_000;
+        let mut x = hiss(3 * sr as usize, 0.002, 23);
+        for (at, secs, lo, hi, amp, seed) in [
+            (1.0, 0.5, 700.0, 1_000.0, 0.02, 24),
+            (0.8, 1.0, 4_000.0, 9_000.0, 0.2, 25),
+            (2.2, 0.6, 4_000.0, 9_000.0, 0.2, 26),
+        ] {
+            let len = (secs * sr as f32) as usize;
+            let mut s = band_noise(len, sr, lo, hi, amp, seed);
+            gate(&mut s, sr, 0, len);
+            add(&mut x, &s, (at * sr as f32) as usize);
+        }
+        let heard = [(1.0, 1.333)];
+        let loud = estimate_heard(&x, sr, BAND, &heard, &[]);
+        assert!(loud.len() == 1 && loud[0].lo_hz > 3_500.0, "{loud:?}");
+        let b = estimate_heard(&x, sr, BAND, &heard, &[(0.0, 900.0), (500.0, 2_000.0)]);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!(b[0].lo_hz > 550.0 && b[0].hi_hz < 1_150.0, "{b:?}");
+        assert!((b[0].start_s - 1.0).abs() < 0.1 && (b[0].end_s - 1.5).abs() < 0.1);
+        // Nothing stands out where it was heard.
+        let none_there = estimate_heard(&x, sr, BAND, &heard, &[(1_800.0, 2_700.0)]);
+        assert_eq!(none_there, Vec::new());
+        // Every frequency: also as without.
+        assert_eq!(
+            estimate_heard(&x, sr, BAND, &heard, &[(0.0, 15_000.0)]),
+            loud
+        );
     }
 
     #[test]
@@ -1169,6 +1279,103 @@ mod tests {
         add(&mut x, &burst, sr as usize);
         let b = estimate(&x, sr, BAND).expect("a box");
         assert!(b.hi_hz < 5_500.0 && b.lo_hz > 1_500.0, "{b:?}");
+    }
+
+    #[test]
+    fn a_low_call_that_touches_a_louder_sound_has_its_own_box() {
+        // At the same times, so they are found as one sound, loudest at 5 kHz.
+        let sr = 48_000;
+        let mut x = hiss(6 * sr as usize, 0.002, 27);
+        for (lo, hi, amp, seed) in [(500.0, 2_000.0, 0.04, 28), (1_900.0, 9_000.0, 0.4, 29)] {
+            for at in [1.0, 4.0] {
+                let len = sr as usize / 2;
+                let mut s = band_noise(len, sr, lo, hi, amp, seed);
+                gate(&mut s, sr, 0, len);
+                add(&mut x, &s, (at * sr as f32) as usize);
+            }
+        }
+        let heard = [(1.0, 1.333), (4.0, 4.333)];
+        let all = estimate_heard(&x, sr, BAND, &heard, &[]);
+        assert!(all.iter().all(|b| b.lo_hz < 700.0 && b.hi_hz > 8_000.0), "{all:?}");
+        let b = estimate_heard(&x, sr, BAND, &heard, &[(0.0, 900.0)]);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert!(b.iter().all(|b| b.lo_hz < 700.0 && b.hi_hz < 1_900.0), "{b:?}");
+        assert!((b[0].start_s - 1.0).abs() < 0.1 && (b[0].end_s - 1.5).abs() < 0.1);
+    }
+
+    /// For `research/latent-decode/bands.py`: with `SOUND_BOX_CASES` set to a
+    /// folder with 3 s windows (`windows.f32`, 32 kHz) and `cases.txt`, a line
+    /// for each case with the window's number, the steps of 1/3 s it is heard
+    /// in (a bit for each), the band to look in and the ranges it is heard at
+    /// (all in Hz), writes `boxes.txt`: what [`estimate_heard`] gives, and each
+    /// sound it chooses from.
+    #[test]
+    #[ignore = "measurement"]
+    fn boxes_for_the_python_check() {
+        let Some(dir) = std::env::var_os("SOUND_BOX_CASES").map(std::path::PathBuf::from) else {
+            eprintln!("SOUND_BOX_CASES not set; skipped");
+            return;
+        };
+        let bytes = std::fs::read(dir.join("windows.f32")).unwrap();
+        let text = |b: &[SoundBox]| -> String {
+            let one = |b: &SoundBox| {
+                format!(
+                    "{:.3},{:.3},{:.0},{:.0}",
+                    b.start_s, b.end_s, b.lo_hz, b.hi_hz
+                )
+            };
+            b.iter().map(one).collect::<Vec<_>>().join(";")
+        };
+        let sr = 32_000;
+        let len = 4 * 3 * sr as usize;
+        let mut out = String::new();
+        for line in std::fs::read_to_string(dir.join("cases.txt"))
+            .unwrap()
+            .lines()
+        {
+            let f: Vec<f32> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            let (at_window, band) = (f[0] as usize, (f[2], f[3]));
+            let x: Vec<f32> = (bytes[at_window * len..(at_window + 1) * len].chunks_exact(4))
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let steps = (0..9).filter(|k| f[1] as u32 >> k & 1 == 1).map(f64::from);
+            let heard: Vec<(f64, f64)> = steps.map(|k| (k / 3.0, (k + 1.0) / 3.0)).collect();
+            let at_hz: Vec<(f32, f32)> = f[4..].chunks_exact(2).map(|r| (r[0], r[1])).collect();
+            let b = estimate_heard(&x, sr, band, &heard, &at_hz);
+            out += &format!("{at_window} chosen {}\n", text(&b));
+            // The same steps as `measure`, for all of the sounds.
+            let Some(spec) = Spectrum::new(&x, sr, band) else {
+                continue;
+            };
+            let is_heard = spec.frames_at(&heard);
+            let Some(levels) = spec.levels(Some(&is_heard)) else {
+                continue;
+            };
+            let background = opening(&levels.quiet, &spec.background_windows());
+            let over = levels.loud.iter().zip(&background);
+            let excess: Vec<f32> = over.map(|(l, b)| l - b).collect();
+            for s in find_sounds(&spec, &excess, &background, levels.noise_spread()) {
+                // Its mean level at the times heard, over that at the others.
+                let env = spec.envelope(&s.regions, &background);
+                let mean = |heard: bool| {
+                    let v: Vec<f32> = (env.iter().zip(&is_heard))
+                        .filter(|&(e, h)| e.is_finite() && *h == heard)
+                        .map(|(e, _)| *e)
+                        .collect();
+                    v.iter().sum::<f32>() / v.len().max(1) as f32
+                };
+                let at = [(s.peak_hz - 1.0, s.peak_hz + 1.0)];
+                let b = estimate_heard(&x, sr, band, &heard, &at);
+                let louder = mean(true) - mean(false);
+                out += &format!(
+                    "{at_window} sound {:.1} {:.2} {louder:.2} {}\n",
+                    s.peak_hz,
+                    s.score,
+                    text(&b)
+                );
+            }
+        }
+        std::fs::write(dir.join("boxes.txt"), out).unwrap();
     }
 
     /// Timing on a 30 s stretch at 384 kHz and at 48 kHz. Run in release:
