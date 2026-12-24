@@ -660,7 +660,7 @@
   // The style at t, without the parts that are off.
   function styleAt(v, t) {
     const st = readingAt(v, t); if (!st || !v.off.size) return st;
-    return { ...st, marks: shows(v, 'shapes') ? st.marks : [], split: shows(v, 'double') ? st.split : [0, 0], rain: shows(v, 'rain') ? st.rain : PLAIN.rain };
+    return { ...st, marks: shows(v, 'shapes') ? st.marks : [], split: shows(v, 'split') ? st.split : [0, 0], rain: shows(v, 'rain') ? st.rain : PLAIN.rain };
   }
   // Between the readings at the middles of the two nearest
   // moments. `null` when neither is there, nor one of the `late` moments

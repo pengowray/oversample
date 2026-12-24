@@ -1560,101 +1560,62 @@ pub struct Bookmark {
     pub time: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum ChromaColormap {
-    Warm,
-    #[default]
-    PitchClass,
-    Solid,
-    Octave,
-    Flow,
-}
+pub use oversample_core::canvas::note_picture::{
+    NoteColours as ChromaColormap, NoteLayout as ChromaLayout,
+};
 
-impl ChromaColormap {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::PitchClass => "Pitch Class",
-            Self::Warm => "Warm",
-            Self::Solid => "Solid",
-            Self::Octave => "Octave",
-            Self::Flow => "Flow",
-        }
-    }
-
-    pub const ALL: &'static [ChromaColormap] = &[
-        Self::PitchClass,
-        Self::Warm,
-        Self::Solid,
-        Self::Octave,
-        Self::Flow,
-    ];
-}
-
-/// Frequency range preset for the chromagram view.
-///
-/// Each preset defines which octaves to display. Octave numbering follows
-/// scientific pitch notation extended upward: octave 0 starts at C0 (16.35 Hz),
-/// octave 10 at C10 (~16.7 kHz), octave 13 at C13 (~134 kHz), etc.
+/// Which octaves the Chromagram shows. Octave 0 starts at C0 (16.35 Hz),
+/// octave 10 at C10 (16.7 kHz), octave 13 at C13 (134 kHz).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ChromaRange {
-    /// All octaves from C0 to the highest representable.
+    /// The notes of music, or in ultrasonic recordings the range of bats.
     #[default]
+    Auto,
+    /// From C0 to half the sample rate.
     Full,
-    /// C0–B10 (~16 Hz – 31.6 kHz) — human hearing range.
     Audible,
-    /// C0–B8 (~16 Hz – 8.4 kHz) — A0 to ~D8 musical range.
     Musical,
-    /// C10–B15 (~16.7 kHz – max) — ultrasound only.
     Ultrasound,
 }
 
 impl ChromaRange {
-    /// (min_octave, num_octaves) — which octave indices to include.
-    pub fn octave_params(self) -> (usize, usize) {
-        match self {
-            Self::Full => (0, 16),       // oct 0–15
-            Self::Audible => (0, 11),    // oct 0–10 (~16 Hz – 31.6 kHz)
-            Self::Musical => (0, 9),     // oct 0–8  (~16 Hz – 8.4 kHz)
-            Self::Ultrasound => (10, 6), // oct 10–15 (~16.7 kHz – max)
-        }
+    /// Files with a higher sample rate than this are ultrasonic recordings.
+    const MUSIC_MAX_RATE: u32 = 100_000;
+
+    /// The first octave and how many there are, all with notes below half the
+    /// sample rate.
+    pub fn octaves(self, sample_rate: u32) -> (usize, usize) {
+        let there = crate::dsp::notes::octaves_below_nyquist(sample_rate);
+        let (first, count) = match self {
+            Self::Auto if sample_rate > Self::MUSIC_MAX_RATE => (8, there),
+            // Up to 4 kHz, near the highest note of a piano.
+            Self::Auto => (1, 7),
+            Self::Full => (0, there),
+            Self::Audible => (0, 11),
+            Self::Musical => (0, 9),
+            Self::Ultrasound => (10, there),
+        };
+        let first = first.min(there - 1);
+        (first, count.min(there - first))
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Auto",
             Self::Full => "Full",
-            Self::Audible => "Audible (20\u{2013}20k)",
-            Self::Musical => "Musical (A0\u{2013}D8)",
-            Self::Ultrasound => "Ultrasound (18k+)",
+            Self::Audible => "Audible (20 Hz–20 kHz)",
+            Self::Musical => "Musical (C0\u{2013}B8)",
+            Self::Ultrasound => "Ultrasound (over 17 kHz)",
         }
     }
 
-    pub const ALL: &'static [ChromaRange] =
-        &[Self::Full, Self::Audible, Self::Musical, Self::Ultrasound];
-}
-
-/// Backend used to compute chromagram columns.
-///
-/// `Resonators` (default) uses a constant-Q resonator bank with one resonator
-/// per note — uniform pitch selectivity from sub-bass to ultrasound. `Fft`
-/// re-bins linear STFT magnitudes into notes, which is fast and shares cached
-/// STFT columns with the spectrogram but coarsens at low frequencies (one bin
-/// can span several semitones) and blurs at high ones.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum ChromaSource {
-    #[default]
-    Resonators,
-    Fft,
-}
-
-impl ChromaSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Resonators => "Resonators",
-            Self::Fft => "FFT",
-        }
-    }
-
-    pub const ALL: &'static [ChromaSource] = &[Self::Resonators, Self::Fft];
+    pub const ALL: &'static [ChromaRange] = &[
+        Self::Auto,
+        Self::Full,
+        Self::Audible,
+        Self::Musical,
+        Self::Ultrasound,
+    ];
 }
 
 /// "Smear" under FFT Size: how the Dual FFT draws the cells beside a click
@@ -2044,21 +2005,20 @@ pub struct FlowState {
 /// Chromagram view settings.
 #[derive(Clone, Debug, Store)]
 pub struct ChromaState {
-    /// Chromagram colormap mode.
+    pub layout: ChromaLayout,
     pub colormap: ChromaColormap,
-    /// Display gain boost in dB (0 = none, positive = amplify).
+    /// Added to the levels (dB).
     pub gain: f32,
-    /// Display gamma curve (1.0 = linear).
+    /// Display gamma curve (1.0 = linear in dB).
     pub gamma: f32,
-    /// Frequency range preset.
     pub range: ChromaRange,
-    /// Compute backend (resonator bank vs FFT re-binning).
-    pub source: ChromaSource,
-    /// Local-AGC strength: 0 = global normalisation, 1 = per-column smoothed
-    /// local max. Lifts quiet passages so relative note brightness stays visible.
+    /// How much of a quiet passage's difference from the loudest note is made
+    /// up for: 0 = none, 1 = all.
     pub adapt: f32,
-    /// Hard dB floor below the (adapt-adjusted) effective max; ratios below map
-    /// to black. -80 dB ≈ off; raise toward 0 to sharpen contrast.
+    /// How much darker notes are that can be overtones of a louder one (dB,
+    /// 0 or below).
+    pub overtones_db: f32,
+    /// A level this far below the loudest is black (dB, below 0).
     pub floor_db: f32,
 }
 
@@ -3884,13 +3844,14 @@ impl AppState {
             is_tauri: detect_tauri(),
             is_mobile_platform: detect_mobile_ua(),
             chroma: Store::new(ChromaState {
-                colormap: ChromaColormap::PitchClass,
+                layout: ChromaLayout::PianoRoll,
+                colormap: ChromaColormap::Name,
                 gain: 0.0,
                 gamma: 1.0,
-                range: ChromaRange::Full,
-                source: ChromaSource::Resonators,
-                adapt: 0.0,
-                floor_db: -80.0,
+                range: ChromaRange::Auto,
+                adapt: 0.5,
+                overtones_db: -12.0,
+                floor_db: -35.0,
             }),
             resonator: Store::new(ResonatorState {
                 bandwidth_hz: 20.0,

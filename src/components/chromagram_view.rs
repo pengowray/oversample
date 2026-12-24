@@ -1,15 +1,19 @@
-use crate::canvas::spectrogram_renderer;
-use crate::canvas::tile_cache::{self, TILE_COLS};
+use crate::canvas::note_keys;
+use crate::canvas::note_tiles::{self, Look};
 use crate::components::gutter::TimeGutter;
 use crate::components::playhead::Playhead;
-use crate::dsp::chromagram::{NUM_PITCH_CLASSES, PITCH_CLASS_NAMES};
+use crate::components::track_size::track_size;
 use crate::state::store_fields::*;
 use crate::state::{AppState, CanvasTool};
 use crate::viewport;
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
+use oversample_core::canvas::note_picture::NoteLook;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+
+/// Room for the name of the note beside the pointer (px).
+const NOTE_NAME_PX: f64 = 120.0;
 
 #[component]
 pub fn ChromagramView() -> impl IntoView {
@@ -18,18 +22,28 @@ pub fn ChromagramView() -> impl IntoView {
     let hand_drag_start = RwSignal::new((0.0f64, 0.0f64));
     let pinch_state: RwSignal<Option<crate::components::pinch::PinchState>> = RwSignal::new(None);
 
-    // Clear chromagram cache when file, range, source, or any of the
-    // pre-render baked controls change (gain / adapt / floor are all applied
-    // before quantising to u8, so each must invalidate the tile cache).
-    Effect::new(move || {
-        state.library.files().track(); // subscribe without cloning the Vec
-        let _idx = state.library.current_index().get();
-        let _range = state.chroma.range().get();
-        let _gain = state.chroma.gain().get();
-        let _adapt = state.chroma.adapt().get();
-        let _floor = state.chroma.floor_db().get();
-        let _source = state.chroma.source().get();
-        tile_cache::clear_chroma_cache();
+    let size = RwSignal::new((0.0f64, 0.0f64));
+    track_size(move || canvas_ref.get().map(|c| (*c).clone().into()), size);
+    // Where the pointer is in the view (px from its top left corner).
+    let pointer = RwSignal::new(None::<(f64, f64)>);
+    let sample_rate = Memo::new(move |_| {
+        let idx = state.library.current_index().get();
+        state
+            .library
+            .files()
+            .with(|files| Some(files.get(idx?)?.audio.sample_rate))
+    });
+    let notes = Memo::new(move |_| {
+        let (first_octave, octaves) = state.chroma.range().get().octaves(sample_rate.get()?);
+        Some(NoteLook {
+            layout: state.chroma.layout().get(),
+            colours: state.chroma.colormap().get(),
+            first_octave,
+            octaves,
+            floor_db: state.chroma.floor_db().get().min(-1.0),
+            gamma: state.chroma.gamma().get(),
+            overtones_db: state.chroma.overtones_db().get().min(0.0),
+        })
     });
 
     // Main render effect
@@ -37,43 +51,26 @@ pub fn ChromagramView() -> impl IntoView {
         let _tile_ready = state.viewmode.tile_ready_signal().get();
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
-        let chroma_colormap = state.chroma.colormap().get();
-        let _chroma_gain = state.chroma.gain().get(); // triggers re-render after cache clear
-        let _chroma_source = state.chroma.source().get(); // same — re-render after source-swap cache clear
-        let _chroma_adapt = state.chroma.adapt().get(); // same — re-render after AGC-change cache clear
-        let _chroma_floor = state.chroma.floor_db().get(); // same — re-render after floor-change cache clear
-        let chroma_gamma = state.chroma.gamma().get();
-        let chroma_range = state.chroma.range().get();
-        let (_min_octave, num_octaves) = chroma_range.octave_params();
-        let files = state.library.files().get();
+        let gain_db = state.chroma.gain().get();
+        let adapt = state.chroma.adapt().get();
         let idx = state.library.current_index().get();
         let is_playing = state.playback.is_playing().get();
         let canvas_tool = state.interaction.canvas_tool().get();
-        // Re-read canvas dimensions when sidebar layout changes
-        let _sidebar = state.panels.left_collapsed().get();
-        let _sidebar_width = state.panels.left_width().get();
-        let _rsidebar = state.panels.right_collapsed().get();
-        let _rsidebar_width = state.panels.right_width().get();
+        let (display_w, display_h) = size.get();
+        let notes = notes.get();
 
         let Some(canvas_el) = canvas_ref.get() else {
             return;
         };
         let canvas: &HtmlCanvasElement = canvas_el.as_ref();
-
-        let rect = canvas.get_bounding_client_rect();
-        let display_w = rect.width() as u32;
-        let display_h = rect.height() as u32;
-        if display_w == 0 || display_h == 0 {
+        if display_w < 1.0 || display_h < 1.0 {
             return;
         }
-        if canvas.width() != display_w || canvas.height() != display_h {
-            canvas.set_width(display_w);
-            canvas.set_height(display_h);
+        if f64::from(canvas.width()) != display_w || f64::from(canvas.height()) != display_h {
+            canvas.set_width(display_w as u32);
+            canvas.set_height(display_h as u32);
         }
-        state
-            .viewmode
-            .spectrogram_canvas_width()
-            .set(display_w as f64);
+        state.viewmode.spectrogram_canvas_width().set(display_w);
 
         let ctx = canvas
             .get_context("2d")
@@ -82,91 +79,43 @@ pub fn ChromagramView() -> impl IntoView {
             .dyn_into::<CanvasRenderingContext2d>()
             .unwrap();
 
-        let Some(file) = idx.and_then(|i| files.get(i)) else {
+        let time_res = state.library.files().with(|files| {
+            let file = files.get(idx?)?;
+            let time_res = file.spectrogram.time_resolution;
+            let scroll_col = viewport::whole_px_scroll(scroll, zoom / time_res) / time_res;
+            let look = Look {
+                notes: notes?,
+                gain_db,
+                adapt,
+            };
+            let ready = note_tiles::draw(state, &ctx, canvas, file, scroll_col, zoom, &look);
+            // For the browser tests.
+            let _ = canvas.set_attribute("data-ready", if ready { "true" } else { "false" });
+            Some(time_res)
+        });
+        let (Some(time_res), Some(notes)) = (time_res, notes) else {
             ctx.set_fill_style_str("#000");
-            ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
+            ctx.fill_rect(0.0, 0.0, display_w, display_h);
             return;
         };
-
-        let time_res = file.spectrogram.time_resolution;
-        let total_cols = if file.spectrogram.total_columns > 0 {
-            file.spectrogram.total_columns
-        } else {
-            file.spectrogram.columns.len()
-        };
-        let file_idx = idx.unwrap_or(0);
-        let scroll_col = crate::viewport::whole_px_scroll(scroll, zoom / time_res) / time_res;
-
-        // Blit chromagram tiles
-        spectrogram_renderer::blit_chromagram_tiles_viewport(
-            &ctx,
-            canvas,
-            file_idx,
-            total_cols,
-            scroll_col,
-            zoom,
-            chroma_colormap,
-            chroma_gamma,
-            num_octaves,
-        );
-
-        // Schedule missing chromagram tiles
-        if total_cols > 0 {
-            let visible_cols_f = display_w as f64 / zoom;
-            let src_start = scroll_col.max(0.0);
-            let src_end = (src_start + visible_cols_f).min(total_cols as f64);
-            let first_tile = (src_start / TILE_COLS as f64).floor() as usize;
-            let last_tile = ((src_end - 1.0).max(0.0) / TILE_COLS as f64).floor() as usize;
-            let n_tiles = total_cols.div_ceil(TILE_COLS);
-
-            for t in first_tile..=last_tile.min(n_tiles.saturating_sub(1)) {
-                if tile_cache::get_chroma_tile(file_idx, t).is_none() {
-                    tile_cache::schedule_chroma_tile(state, file_idx, t);
-                }
-            }
-        }
-
-        // Draw pitch class labels on left edge
-        let ch = display_h as f64;
-        let row_height = ch / (NUM_PITCH_CLASSES * num_octaves) as f64;
-        ctx.set_font("10px monospace");
-        ctx.set_text_baseline("middle");
-        for (pc, &label) in PITCH_CLASS_NAMES.iter().enumerate().take(NUM_PITCH_CLASSES) {
-            let band_bottom = ch - (pc * num_octaves) as f64 * row_height;
-            let band_top = band_bottom - num_octaves as f64 * row_height;
-            let band_center = (band_top + band_bottom) / 2.0;
-
-            // Semi-transparent background for label
-            ctx.set_fill_style_str("rgba(0, 0, 0, 0.6)");
-            ctx.fill_rect(0.0, band_top, 24.0, band_bottom - band_top);
-
-            // Label text
-            ctx.set_fill_style_str("#aaa");
-            let _ = ctx.fill_text(label, 2.0, band_center);
-
-            // Separator line between pitch classes
-            if pc > 0 {
-                ctx.set_stroke_style_str("rgba(80, 80, 80, 0.4)");
-                ctx.set_line_width(0.5);
-                ctx.begin_path();
-                ctx.move_to(0.0, band_bottom);
-                ctx.line_to(display_w as f64, band_bottom);
-                ctx.stroke();
-            }
-        }
+        note_keys::draw(&ctx, display_w, display_h, &notes);
 
         // Draw "play here" marker when not playing
         if !is_playing && canvas_tool == CanvasTool::Hand {
             crate::canvas::overlays::draw_play_mark(
                 &ctx,
                 &state,
-                display_w as f64,
-                display_h as f64,
+                display_w,
+                display_h,
                 scroll,
-                viewport::visible_time(display_w as f64, zoom, time_res),
+                viewport::visible_time(display_w, zoom, time_res),
             );
         }
     });
+
+    // The note at the pointer, marked over the picture.
+    let note_at_pointer =
+        Memo::new(move |_| note_keys::note_at(pointer.get()?.1, size.get().1, &notes.get()?));
 
     // Auto-scroll to follow playhead (with suspension support)
     Effect::new(move || {
@@ -228,6 +177,7 @@ pub fn ChromagramView() -> impl IntoView {
     };
 
     let on_mousemove = move |ev: MouseEvent| {
+        pointer.set(Some((f64::from(ev.offset_x()), f64::from(ev.offset_y()))));
         if !state.interaction.is_dragging().get_untracked() {
             return;
         }
@@ -282,10 +232,13 @@ pub fn ChromagramView() -> impl IntoView {
     };
 
     let on_mouseleave = move |_ev: MouseEvent| {
+        pointer.set(None);
         state.interaction.is_dragging().set(false);
     };
 
     let on_touchstart = move |ev: web_sys::TouchEvent| {
+        // A tap names the note under it until the next touch.
+        pointer.set(None);
         if state.status.viewport_zoomed().get_untracked() {
             return;
         }
@@ -470,11 +423,31 @@ pub fn ChromagramView() -> impl IntoView {
                 on:touchend=on_touchend
             />
             <Playhead/>
+            {move || note_at_pointer.get().map(|note| view! {
+                <div
+                    class="chroma-note"
+                    style:top=format!("{:.1}px", note.top)
+                    style:height=format!("{:.1}px", note.height)
+                >
+                    {note.text.map(|text| view! {
+                        <span
+                            class:left-of-pointer=move || {
+                                pointer.get().is_some_and(|p| p.0 > size.get().0 - NOTE_NAME_PX)
+                            }
+                            style:left=move || {
+                                format!("{}px", pointer.get().map_or(0.0, |p| p.0))
+                            }
+                        >
+                            {text}
+                        </span>
+                    })}
+                </div>
+            })}
             </div>
             </div>
             <div class="view-bottom-row">
                 <TimeGutter/>
-                // The chromagram's rows are pitch classes: time zoom only.
+                // The range of notes is chosen in the View menu: time zoom only.
                 <crate::components::zoom_corner::ZoomCorner khz=false/>
             </div>
         </div>

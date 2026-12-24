@@ -243,7 +243,9 @@ fn line_drawing_hidden() -> Field {
         (LinePart::NoteLines, "note_lines"),
         (LinePart::Particles, "particles"),
         (LinePart::RainDots, "rain_dots"),
-        (LinePart::DoubleImage, "double_image"),
+        (LinePart::SplitRings, "split_rings"),
+        // Its name in v0.5.603: read, not written.
+        (LinePart::SplitRings, "double_image"),
         (LinePart::Beats, "slow_beats"),
     ];
     field(
@@ -377,11 +379,21 @@ fn other_views() -> Vec<Field> {
             "view.chroma.colors",
             VIEW,
             &[
-                (ChromaColormap::PitchClass, "pitch_class"),
+                (ChromaColormap::Name, "pitch_class"),
                 (ChromaColormap::Warm, "warm"),
-                (ChromaColormap::Solid, "solid"),
                 (ChromaColormap::Octave, "octave"),
-                (ChromaColormap::Flow, "flow"),
+                // Colours that earlier versions also had.
+                (ChromaColormap::Name, "solid"),
+                (ChromaColormap::Name, "flow"),
+            ],
+        ),
+        choice(
+            "show.chroma.layout",
+            "view.chroma.layout",
+            VIEW,
+            &[
+                (ChromaLayout::PianoRoll, "piano_roll"),
+                (ChromaLayout::TwelveNotes, "twelve_notes"),
             ],
         ),
         choice(
@@ -389,19 +401,11 @@ fn other_views() -> Vec<Field> {
             "view.chroma.range",
             VIEW,
             &[
+                (ChromaRange::Auto, "auto"),
                 (ChromaRange::Full, "full"),
                 (ChromaRange::Audible, "audible"),
                 (ChromaRange::Musical, "musical"),
                 (ChromaRange::Ultrasound, "ultrasound"),
-            ],
-        ),
-        choice(
-            "show.chroma.source",
-            "view.chroma.source",
-            VIEW,
-            &[
-                (ChromaSource::Resonators, "resonators"),
-                (ChromaSource::Fft, "fft"),
             ],
         ),
         float32(
@@ -417,6 +421,12 @@ fn other_views() -> Vec<Field> {
             (0.2, 3.0),
         ),
         float32("show.chroma.adapt", "view.chroma.adapt", VIEW, (0.0, 1.0)),
+        float32(
+            "show.chroma.overtones_db",
+            "view.chroma.overtones_db",
+            VIEW,
+            (-20.0, 0.0),
+        ),
         float32(
             "show.chroma.floor_db",
             "view.chroma.floor_db",
