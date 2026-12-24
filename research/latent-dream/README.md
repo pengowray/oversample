@@ -279,7 +279,7 @@ page. Instead:
 
 ## Piano keys, MIDI and WAV files
 
-The Keyboard button of the slider page opens piano keys (`page/keys.js`). While a key
+The Piano button of the slider page opens piano keys (`page/keys.js`). While a key
 is held, it repeats the song, or only the song's low, middle or high note, moved to the
 pitch of the key. It always plays at least one whole note.
 
@@ -321,7 +321,11 @@ from the data of the slider page:
   Load.
 - `index.html` is the slider page. With `embed=1` in the address it has the app's colours
   and no title, and Load in place of Save WAV sends the sound to the app. The messages are
-  `ready`, `load` and `close`. Change `page/explore.html`, not this copy, then run
+  `loading` (the page shows how much of its data has arrived), `ready`, `load` and `close`.
+  The app selects an open file of the same name, so two different sounds never have the same
+  name: an unchanged song has the name that the app gives in `name=`, or the English and
+  scientific name of its label, or its name and "(latent place)". A changed song has a code
+  made from its settings. Change `page/explore.html`, not this copy, then run
   `build_app.py`.
 - `names.bin` lists which species have a song. The library has some species under another
   name than BirdNET+ V3.0. `app-names.tsv` has 3,936 such names, each with the rule that

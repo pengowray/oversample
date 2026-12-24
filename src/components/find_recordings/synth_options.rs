@@ -4,6 +4,8 @@
 //!
 //! The page tells the app what happened with `postMessage`; the app sends it nothing.
 //! Each message is `{app: "oversample-synth", type}`:
+//! - `loading`: the page is there and downloads its data (BirdNET dream). It shows how
+//!   much has arrived, or an error with Retry, so the app takes its own message off;
 //! - `ready`: the page can be used;
 //! - `load`, with `name` and `wav` (an ArrayBuffer): Load was pressed. The sound opens as
 //!   a file, and this dialog and the library close;
@@ -25,14 +27,16 @@ use super::preview::encode_component;
 use super::synth::{open_sound, DefaultSound, SynthLine};
 use super::text::*;
 
-/// How long the page may take to say that it is ready.
-const READY_WITHIN_MS: i32 = 20_000;
+/// How long the page may take to send its first message, `loading` or `ready`.
+const ANSWER_WITHIN_MS: i32 = 20_000;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Page {
+    /// Covered by "Loading options".
     Loading,
-    Ready,
-    /// It did not say `ready` in time.
+    /// It has sent `loading` or `ready`, and is seen.
+    Shown,
+    /// It sent nothing in time.
     Failed,
 }
 
@@ -82,7 +86,7 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
         let this = attempt.get();
         page.set(Page::Loading);
         spawn_local(async move {
-            sleep_ms(READY_WITHIN_MS).await;
+            sleep_ms(ANSWER_WITHIN_MS).await;
             if attempt.try_get_untracked() == Some(this)
                 && page.try_get_untracked() == Some(Page::Loading)
             {
@@ -104,7 +108,7 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
                 // Long enough for the browser to draw the message before the file is
                 // decoded, which holds the page.
                 sleep_ms(50).await;
-                let species = line.species_of(&wav);
+                let species = line.species_of(&name, &wav);
                 let species = species.as_ref().map(|(en, sci)| (*en, sci.as_str()));
                 let result =
                     open_sound(f.state, line.sound.site(), name.clone(), &wav, species).await;
@@ -113,7 +117,7 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
                     Err(reason) => {
                         log::error!("Synth options: {name}: {reason}");
                         error.try_set(Some(fill(
-                            OPTIONS_OPEN_FAILED,
+                            SYNTH_OPEN_FAILED,
                             &[("name", &name), ("reason", &reason)],
                         )));
                         opening.try_set(None);
@@ -144,8 +148,9 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
             return;
         }
         match get("type").as_string().as_deref() {
+            Some("loading") => page.set(Page::Shown),
             Some("ready") => {
-                page.set(Page::Ready);
+                page.set(Page::Shown);
                 // Keys go to the page from the start.
                 let _ = el.focus();
             }
@@ -159,7 +164,7 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
     });
     on_cleanup(move || messages.remove());
 
-    let title = StoredValue::new(line.title());
+    let title = StoredValue::new(fill(OPTIONS_LABEL, &[("synth", line.synth())]));
     let url = StoredValue::new(page_url(&line));
     view! {
         <Portal>
@@ -207,13 +212,13 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
                                 >{TRY_AGAIN}</button>
                             </div>
                         }.into_any()),
-                        (Page::Ready, Some(name)) => Some(view! {
+                        (Page::Shown, Some(name)) => Some(view! {
                             <div class="synth-options-note" role="status">
                                 <span class="find-spinner" aria-hidden="true"></span>
                                 {fill(OPTIONS_OPENING, &[("name", &name)])}
                             </div>
                         }.into_any()),
-                        (Page::Ready, None) => None,
+                        (Page::Shown, None) => None,
                     }}
                 </div>
             </Modal>

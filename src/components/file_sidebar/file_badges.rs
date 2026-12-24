@@ -52,6 +52,8 @@ pub struct FileBadgeData {
     /// The "Corrected ×10" badge, when the file's rate is corrected for
     /// time expansion (see [`corrected_rate_badge`]).
     pub corrected_rate: Option<CorrectedRateBadge>,
+    /// The file is a synthesizer's sound: a file row ends its facts with "Synth".
+    pub is_synth: bool,
     pub file_index: usize,
 }
 
@@ -117,7 +119,7 @@ fn format_sample_rate(sr: u32) -> String {
 /// Shared badge row component used by both file menu items and toolbar heading.
 ///
 /// Renders, in order: sample rate, bit depth, duration, "Corrected ×10"
-/// (heading only; a file row boxes the sample rate instead),
+/// (heading only; a file row boxes the sample rate instead), "Synth" (file row only),
 /// "Heterodyne recording", streaming `[~]`, sequence `#59`, track `[3]`, the
 /// download button and the CC icon. Facts get the `badge-fact` class and are
 /// plain text; controls get `badge-btn` and are drawn as boxes (style.css,
@@ -171,6 +173,7 @@ pub fn FileBadgeRow(
     let cc_tooltip = data.cc_tooltip.clone();
     let heterodyne_tooltip = data.heterodyne_tooltip.clone();
     let corrected_rate = data.corrected_rate.clone();
+    let in_synth_row = is_file_menu && data.is_synth;
     let file_index = data.file_index;
     let state = expect_context::<AppState>();
     // A badge that opens the Info panel at one of the notes under the Sample
@@ -226,7 +229,12 @@ pub fn FileBadgeRow(
         })}
 
         // 3. Duration
-        <span class="badge-fact badge-duration">{dur_label}</span>
+        <span class="badge-fact badge-duration" class:dot-after=in_synth_row>{dur_label}</span>
+
+        // A synthesizer's sound, in a file row.
+        {in_synth_row.then(|| view! {
+            <span class="file-badge badge-fact" title=crate::source_site::SYNTHETIC>"Synth"</span>
+        })}
 
         // 3a. "Corrected ×10" in the heading, after the rate, bit depth and
         // duration it applies to.

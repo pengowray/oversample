@@ -35,6 +35,10 @@ pub enum SourceSite {
     Other(String),
 }
 
+/// What a synthesizer's sound is, in the Info panel and in the tooltip of "Synth" in the
+/// Files list.
+pub const SYNTHETIC: &str = "Synthetic sound, not a recording";
+
 /// Each known site with its search key (as the search server sends it) and
 /// display name.
 static KNOWN: [(SourceSite, &str, &str); 12] = [

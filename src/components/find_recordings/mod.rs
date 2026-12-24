@@ -313,6 +313,7 @@ pub fn FindRecordings() -> impl IntoView {
         random_busy: RwSignal::new(None),
         random_gen: StoredValue::new(0),
         random_rec: RwSignal::new(None),
+        random_sp: RwSignal::new(None),
         where_countries: RwSignal::new(None),
         loading: RwSignal::new(None),
         load_status: RwSignal::new(None),

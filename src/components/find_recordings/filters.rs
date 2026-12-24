@@ -199,7 +199,7 @@ pub(super) fn source_text(chosen: &[String], listed: usize, synths: bool) -> Str
         chosen.len()
     };
     match (chosen, synths) {
-        ([], true) => ALL_SOURCES.to_string(),
+        ([], _) if synths || listed == 0 => ALL_SOURCES.to_string(),
         ([one], false) => search::source_label(one).to_string(),
         _ => sources_chosen(ticked + usize::from(synths), listed + 1),
     }
@@ -676,6 +676,8 @@ mod tests {
         let two = ["xc".to_string(), "inat".to_string()];
         assert_eq!(source_text(&[], 5, true), "All sources");
         assert_eq!(source_text(&[], 5, false), "5 of 6 sources");
+        // No recording matches the other filters, so Synths is the only entry.
+        assert_eq!(source_text(&[], 0, false), "All sources");
         assert_eq!(source_text(&two, 5, true), "3 of 6 sources");
         assert_eq!(source_text(&two, 5, false), "2 of 6 sources");
         assert_eq!(source_text(&xc, 5, true), "2 of 6 sources");

@@ -589,8 +589,10 @@ pub(super) struct Find {
     /// Number of the last press on a random button: an answer to an earlier one is
     /// dropped.
     pub random_gen: StoredValue<u64>,
-    /// The random recording listed above the table of the selected list.
+    /// The random recording, listed as the first row of the selected list.
     pub random_rec: RwSignal<Option<RecordingItem>>,
+    /// The random species, listed as the first row of the species list.
+    pub random_sp: RwSignal<Option<super::random::SpeciesPick>>,
 
     /// Id of the recording being loaded ("link" for the link row). While it is set,
     /// the other Load buttons are disabled.

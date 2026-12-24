@@ -411,6 +411,13 @@ pub(super) fn stop_icon() -> impl IntoView {
 }
 
 impl Find {
+    /// Stops the main player: a preview and a synthesizer's page share its speakers.
+    pub fn stop_main_player(self) {
+        if self.state.playback.is_playing().get_untracked() {
+            crate::audio::playback::stop(&self.state);
+        }
+    }
+
     /// Stops the preview and takes the recording out of the player bar.
     pub fn close_preview(self) {
         silence_preview();
@@ -489,6 +496,9 @@ impl Find {
                 &[("source", &source), ("retry", &retry_text(retry_after))],
             ),
             Failure::Synth(reason) => fill(SYNTH_FAILED, &[("name", &name), ("reason", &reason)]),
+            Failure::SynthOpen(reason) => {
+                fill(SYNTH_OPEN_FAILED, &[("name", &name), ("reason", &reason)])
+            }
             Failure::Other(reason) => fill(PREVIEW_FAILED, &[("name", &name), ("reason", &reason)]),
         }));
     }
@@ -664,9 +674,7 @@ impl Find {
             return;
         };
         // From a click or a key, so the browser lets the audio start.
-        if self.state.playback.is_playing().get_untracked() {
-            crate::audio::playback::stop(&self.state);
-        }
+        self.stop_main_player();
         match preview_download::play(mode, secs) {
             Ok(()) => self.set_preview_state(PreviewState::Playing),
             Err(reason) => self.fail_preview(&reason),
@@ -697,10 +705,7 @@ impl Find {
         {
             self.error.set(None);
         }
-        // The main player and the preview share the speakers.
-        if self.state.playback.is_playing().get_untracked() {
-            crate::audio::playback::stop(&self.state);
-        }
+        self.stop_main_player();
         silence_preview();
         self.preview_stage.set(None);
         self.preview_image.set(None);
@@ -743,10 +748,12 @@ impl Find {
     }
 
     /// For a press that starts a preview once the server has said of which recording
-    /// (Random recording): stops the present one, and readies both ways of playing in the
+    /// (Random recording): stops the present one and the main player, and readies both ways of playing in the
     /// press, so that the browser lets the audio start later. Returns what
     /// [`Self::start_prepared`] takes.
     pub fn prepare_preview(self, grp: Option<&str>) -> u64 {
+        // Before `prepare_audio`, which can close the audio context that it plays through.
+        self.stop_main_player();
         // Stopped, it stays in the player bar until the new one takes its place.
         self.stop_preview();
         // Safari lets an element play later when it was loaded in a press.
@@ -759,9 +766,13 @@ impl Find {
     }
 
     /// Starts the preview of `item`, unless another one was started or stopped since
-    /// [`Self::prepare_preview`].
+    /// [`Self::prepare_preview`], or a synthesizer's Options are open: they cover the
+    /// player bar, so the preview could not be stopped.
     pub fn start_prepared(self, prepared: u64, item: &RecordingItem, grp: Option<&str>) {
-        if SESSION.with(|s| s.borrow().gen) != prepared || !has_source(item) {
+        if SESSION.with(|s| s.borrow().gen) != prepared
+            || !has_source(item)
+            || self.synth_options.with_untracked(Option::is_some)
+        {
             return;
         }
         let url = preview_url(item, &crate::xc_client::proxy_base()).unwrap_or_default();

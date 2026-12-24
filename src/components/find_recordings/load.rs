@@ -55,6 +55,8 @@ pub(super) enum Failure {
     },
     /// A synthesizer could not make the sound, and why.
     Synth(String),
+    /// A synthesizer's sound was made but does not open, and why.
+    SynthOpen(String),
     /// Anything else, as a reason for the error bar's message.
     Other(String),
 }
@@ -128,6 +130,9 @@ impl Failure {
                 &[("source", source), ("retry", &retry_text(*retry_after))],
             ),
             Failure::Synth(reason) => fill(SYNTH_FAILED, &[("name", name), ("reason", reason)]),
+            Failure::SynthOpen(reason) => {
+                fill(SYNTH_OPEN_FAILED, &[("name", name), ("reason", reason)])
+            }
             Failure::Other(reason) => fill(LOAD_FAILED, &[("name", name), ("reason", reason)]),
         }
     }
@@ -202,8 +207,9 @@ async fn load_synth(
     let site = SourceSite::from_search_key(&item.source);
     let species = Some((item.en.as_str(), item.scientific()));
     let species = species.as_ref().map(|(en, sci)| (*en, sci.as_str()));
-    super::synth::open_sound(state, site, name, &sound.wav, species).await?;
-    Ok(())
+    super::synth::open_sound(state, site, name, &sound.wav, species)
+        .await
+        .map_err(Failure::SynthOpen)
 }
 
 /// Downloads `item` and adds it to the library as the current file. `fetched` is the
@@ -451,7 +457,8 @@ fn select_last_file(state: AppState) -> usize {
     count
 }
 
-/// A row's Load button. While its recording loads it shows how far the load is.
+/// A row's Load button. While its recording loads it shows how far the load is. On a
+/// synthesizer's line it is a secondary button, as Options beside it.
 pub(super) fn load_button(f: Find, item: RecordingItem) -> impl IntoView {
     let Find {
         loading,
@@ -466,6 +473,7 @@ pub(super) fn load_button(f: Find, item: RecordingItem) -> impl IntoView {
     view! {
         <button
             class="xc-btn xc-btn-small find-rec-load"
+            class:secondary=item.is_synth()
             class:busy=move || busy.get()
             disabled=move || loading.get().is_some()
             aria-busy=move || busy.get().then_some("true")

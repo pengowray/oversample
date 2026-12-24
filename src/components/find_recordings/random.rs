@@ -2,9 +2,11 @@
 //! species, Soundscapes and All recordings). The server chooses, under the same filters
 //! as the lists, and only a server whose facets say `supports_random` has the buttons.
 //!
-//! Random species opens the species as a press on its row does. Random recording lists
-//! its recording above the table under "Random pick" ([`Find::random_rec`]) and starts
-//! its preview. The pick stays until the next one, or until the list changes.
+//! Random species opens the species as a press on its row does, and lists it first in the
+//! species list ([`Find::random_sp`]). Random recording lists its recording as the first
+//! row of the table ([`Find::random_rec`]) and starts its preview. Both picks have "Random
+//! pick" over them, and stay until the next one or until the list changes
+//! ([`Find::watch_random`]).
 
 use std::future::Future;
 
@@ -12,7 +14,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::components::icons::Icon;
-use crate::search_client::{self as search, RandomPick, SearchError};
+use crate::search_client::{self as search, Filter, RandomPick, SearchError, SpeciesHit};
+use crate::web_util::sleep_ms;
 
 use super::admin;
 use super::model::{Find, Selected};
@@ -23,6 +26,33 @@ use super::text::*;
 pub(super) enum Random {
     Species,
     Recording,
+}
+
+/// Which list a random button was pressed for. Equal while the same recordings are
+/// listed: a species' count and names are not compared, because another answer of the
+/// server can have others.
+#[derive(Clone, Debug)]
+pub(super) struct Listed {
+    selected: Selected,
+    filter: Filter,
+}
+
+impl PartialEq for Listed {
+    fn eq(&self, other: &Self) -> bool {
+        let same = match (&self.selected, &other.selected) {
+            (Selected::Species(a), Selected::Species(b)) => a.key == b.key,
+            (a, b) => a == b,
+        };
+        same && self.filter == other.filter
+    }
+}
+
+/// The species that Random species chose.
+#[derive(Clone)]
+pub(super) struct SpeciesPick {
+    pub hit: SpeciesHit,
+    /// The search text and the list for which it stays in the species list.
+    at: (String, Listed),
 }
 
 /// Most requests for one press. More than one goes out only when the server gives the
@@ -46,13 +76,61 @@ async fn ask_for_new<T, F: Future<Output = Result<RandomPick<T>, SearchError>>>(
 }
 
 impl Find {
-    /// The pick goes when another list is selected or a filter changes.
+    fn listed(self) -> Listed {
+        Listed {
+            selected: self.selected.get(),
+            filter: self.filter.get(),
+        }
+    }
+
+    /// The picks go, and a running request ends, when another list is selected or a filter
+    /// changes. Random species' pick and request also end when the search text changes.
     pub(super) fn watch_random(self) {
+        let listed = Memo::new(move |_| self.listed());
         Effect::new(move |_| {
-            self.selected.track();
-            self.filter.track();
+            listed.track();
             self.random_rec.set(None);
+            self.cancel_random();
         });
+        Effect::new(move |_| {
+            self.query.track();
+            if self.random_busy.get_untracked() == Some(Random::Species) {
+                self.cancel_random();
+            }
+        });
+        Effect::new(move |_| {
+            let now = (self.query.get(), listed.get());
+            let gone = self
+                .random_sp
+                .with_untracked(|p| p.as_ref().is_some_and(|p| p.at != now));
+            if gone {
+                self.random_sp.set(None);
+            }
+        });
+        // The species list scrolls to a new pick, at its top. On a phone the list is hidden
+        // then and can't scroll until the user goes back to it.
+        let list_hidden = Memo::new(move |_| self.show_detail.get());
+        Effect::new(move |_| {
+            list_hidden.track();
+            if self.random_sp.with(Option::is_none) {
+                return;
+            }
+            spawn_local(async move {
+                sleep_ms(0).await;
+                if let Some(el) = self.species_el.try_get_untracked().flatten() {
+                    el.set_scroll_top(0);
+                }
+            });
+        });
+    }
+
+    /// Ends the running request, if there is one: its answer is dropped, and the buttons
+    /// take a press again.
+    fn cancel_random(self) {
+        if self.random_busy.with_untracked(Option::is_some) {
+            self.random_busy.set(None);
+            self.random_gen.update_value(|g| *g += 1);
+        }
     }
 
     /// Marks the button as busy and gives the request's number, or None while the same
@@ -81,17 +159,11 @@ impl Find {
         let Some(my) = self.start_random(Random::Species) else {
             return;
         };
-        let at_press = move || {
-            (
-                self.query.get_untracked(),
-                self.selected.get_untracked(),
-                self.filter.get_untracked(),
-            )
-        };
+        let at_press = move || (self.query.get_untracked(), untrack(|| self.listed()));
         let before = at_press();
         spawn_local(async move {
-            let shown = before.1.species_key();
-            let filter = &before.2;
+            let shown = before.1.selected.species_key();
+            let filter = &before.1.filter;
             let result = ask_for_new(
                 || search::random_species(filter),
                 |hit| Some(&hit.key) == shown.as_ref(),
@@ -108,6 +180,14 @@ impl Find {
                     if !before.0.is_empty() {
                         self.query.set(String::new());
                     }
+                    let listed = Listed {
+                        selected: Selected::Species(hit.clone()),
+                        filter: filter.clone(),
+                    };
+                    self.random_sp.set(Some(SpeciesPick {
+                        hit: hit.clone(),
+                        at: (String::new(), listed),
+                    }));
                     if shown.as_ref() == Some(&hit.key) {
                         self.show_detail.set(true);
                     } else {
@@ -124,7 +204,7 @@ impl Find {
         let Some(my) = self.start_random(Random::Recording) else {
             return;
         };
-        let at_press = move || (self.selected.get_untracked(), self.filter.get_untracked());
+        let at_press = move || untrack(|| self.listed());
         let before = at_press();
         let last = self
             .random_rec
@@ -132,9 +212,9 @@ impl Find {
         let grp = self.listed_group();
         let prepared = self.prepare_preview(grp.as_deref());
         spawn_local(async move {
-            let species = before.0.species_key();
+            let species = before.selected.species_key();
             let result = ask_for_new(
-                || search::random_recording(species.as_deref(), &before.1),
+                || search::random_recording(species.as_deref(), &before.filter),
                 |r| Some(&r.id) == last.as_ref() || admin::hidden_now(&r.id),
             )
             .await;
@@ -236,6 +316,25 @@ mod tests {
         };
         let n = *asked.borrow();
         (item, n)
+    }
+
+    #[test]
+    fn a_species_with_another_count_is_the_same_list() {
+        let list = |key: &str, n: u64, min_smp| Listed {
+            selected: Selected::Species(
+                serde_json::from_value(serde_json::json!({
+                    "key": key, "gen": "Myotis", "sp": "myotis", "grp": "bats", "n": n,
+                }))
+                .unwrap(),
+            ),
+            filter: Filter {
+                min_smp,
+                ..Filter::default()
+            },
+        };
+        assert_eq!(list("t:1", 5, None), list("t:1", 6, None));
+        assert_ne!(list("t:1", 5, None), list("t:2", 5, None));
+        assert_ne!(list("t:1", 5, None), list("t:1", 5, Some(96_000)));
     }
 
     #[test]

@@ -1511,24 +1511,50 @@ test.describe("Find recordings", () => {
     await expect(box).toHaveValue("");
     expect(asked[0].searchParams.get("min_smp")).toBe("96000");
     expect(asked[0].searchParams.has("q")).toBe(false);
-    // It is on the first page of the list, so its row is marked, and stays so after the
-    // list without the search text has come.
+    // It is the first row of the list, under a label. It is on the first page too, so that
+    // row is marked as well, and stays so after the list without the search text has come.
     await expect(page.locator(".find-fixed-row")).toHaveCount(2);
-    await expect(page.locator(".find-species-row.selected")).toContainText("Test Bat 3");
+    const first = page.locator(".find-species .find-random-species");
+    await expect(first).toContainText("Random pick");
+    await expect(first.locator(".find-species-row.selected")).toContainText("Test Bat 3");
+    const selected = page.locator(".find-species-row.selected");
+    await expect(selected).toHaveCount(2);
+    await expect(selected.nth(1)).toContainText("Test Bat 3");
+    expect(await first.evaluate((el) => el.parentElement!.firstElementChild === el)).toBe(true);
     await expect
       .poll(() => seen.recordings.at(-1)?.searchParams.get("species"))
       .toBe("b:Genus3 sp3");
 
-    // Not on a page that is loaded.
+    // Not on a page that is loaded: the list scrolls to the pick at its top.
+    const pane = page.locator(".find-species");
+    await pane.evaluate((el) => (el.scrollTop = 600));
     await randomSpecies(page).click();
     await expect(heading).toContainText("Test Bat 120");
-    await expect(page.locator(".find-species-row.selected")).toHaveCount(0);
+    await expect(selected).toHaveCount(1);
+    await expect(first.locator(".find-species-row.selected")).toContainText("Test Bat 120");
+    await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBe(0);
     await expect(page.locator(".find-rec-row")).toHaveCount(50);
 
     // The same species again: the server is asked once more.
     await randomSpecies(page).click();
     await expect(heading).toContainText("Test Bat 7");
     expect(asked.length).toBe(4);
+    await expect(first).toContainText("Test Bat 7");
+
+    // It goes with the search text, a filter and another list, and does not come back.
+    await box.fill("t");
+    await expect(first).toHaveCount(0);
+    await box.fill("");
+    await expect(page.locator(".find-fixed-row")).toHaveCount(2);
+    await expect(first).toHaveCount(0);
+    await randomSpecies(page).click();
+    await expect(first).toHaveCount(1);
+    await page.locator("select.find-rate-select").selectOption("");
+    await expect(first).toHaveCount(0);
+    await randomSpecies(page).click();
+    await expect(first).toHaveCount(1);
+    await page.locator(".find-fixed-row", { hasText: "Soundscapes" }).click();
+    await expect(first).toHaveCount(0);
   });
 
   test("Random species: an answer after another choice is dropped, none and errors are said", async ({
@@ -1562,7 +1588,7 @@ test.describe("Find recordings", () => {
     await expect(error).toContainText("Could not choose a random species: The server is busy.");
   });
 
-  test("Random recording lists its pick above the table and plays it", async ({ page }) => {
+  test("Random recording lists its pick as the table's first row and plays it", async ({ page }) => {
     await stubSearch(page, { modern: true });
     const item = (i: number, smp: number) => ({
       ...recording(i),
@@ -1601,6 +1627,10 @@ test.describe("Find recordings", () => {
     await expect(pick.locator(".find-rec-row")).toContainText("Pond 900");
     await expect(pick.locator(".find-rec-species")).toHaveText("Daubenton's Bat");
     await expect(rows).toHaveCount(51);
+    // Under the column headings.
+    expect(
+      await pick.evaluate((el) => el.previousElementSibling!.classList.contains("find-rec-head")),
+    ).toBe(true);
     const bar = page.locator(".find-player");
     await expect(bar).toHaveAttribute("data-engine", "stream");
     await expect(bar).toHaveAttribute("data-state", "playing");
@@ -1629,6 +1659,96 @@ test.describe("Find recordings", () => {
     await expect(page.locator(".find-detail-head h3")).toHaveText("Soundscapes");
     await expect(pick).toHaveCount(0);
     await expect(randomRecording(page)).toBeVisible();
+  });
+
+  test("Random recording: another list ends the request, and its button works at once", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    await stubRandom(page, []);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const asked: (string | null)[] = [];
+    await page.route("**/search/random/recording**", async (route) => {
+      const n = asked.push(new URL(route.request().url()).searchParams.get("species"));
+      if (n === 1) await held;
+      const item = {
+        ...recording(900 + n),
+        id: `inat:${900 + n}/0`,
+        source: "inat",
+        smp: 44100,
+        audio_via: "direct",
+        audio_url: "https://sounds.example/a.wav",
+      };
+      return json(route, { item, total: 120 });
+    });
+    await page.route("https://sounds.example/**", (route) => serveAudio(route, silentWav(20)));
+    await openDialog(page);
+    const heading = page.locator(".find-detail-head h3");
+    const pick = page.locator(".find-random-pick");
+    await page.locator(".find-species-row", { hasText: "Test Bat 5" }).first().click();
+    await expect(heading).toContainText("Test Bat 5");
+    await randomRecording(page).click();
+    await expect(randomRecording(page)).toHaveAttribute("aria-busy", "true");
+    await page.locator(".find-species-row", { hasText: "Test Bat 6" }).first().click();
+    await expect(heading).toContainText("Test Bat 6");
+    await expect(randomRecording(page)).not.toHaveAttribute("aria-busy", "true");
+    await randomRecording(page).click();
+    await expect(pick).toContainText("Pond 902");
+    expect(asked).toEqual(["b:Genus5 sp5", "b:Genus6 sp6"]);
+    release();
+    await page.waitForTimeout(300);
+    await expect(pick).toContainText("Pond 902");
+  });
+
+  test("Random recording: the pick shows while the list has no rows yet", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    await stubRandom(page, [], [{ item: { ...recording(900), audio_via: "" }, total: 120 }]);
+    await openDialog(page);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/search/recordings**", async (route) => {
+      await held;
+      return route.fallback();
+    });
+    await page.locator(".find-species-row", { hasText: "Test Bat 5" }).first().click();
+    await randomRecording(page).click();
+    const pick = page.locator(".find-random-pick");
+    await expect(pick).toContainText("Pond 900");
+    await expect(page.locator(".find-rec-head")).toHaveCount(0);
+    release();
+    await expect(page.locator(".find-rec-row")).toHaveCount(51);
+    await expect(pick).toContainText("Pond 900");
+    expect(
+      await pick.evaluate((el) => el.previousElementSibling!.classList.contains("find-rec-head")),
+    ).toBe(true);
+  });
+
+  test("Random recording stops the main player at the press", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    await stubRandom(page, []);
+    await page.route("**/search/random/recording**", (route) =>
+      json(route, { error: "The server is busy." }, 500),
+    );
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: "bursts.wav",
+      mimeType: "audio/wav",
+      buffer: burstWav(30, 256000, 40000),
+    });
+    await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
+    const isPlaying = () => page.evaluate(() => (window as any).__oversample_test().isPlaying);
+    await page.locator(".play-main-btn").click();
+    await expect.poll(isPlaying).toBe(true);
+    await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click();
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    expect(await isPlaying()).toBe(true);
+    await randomRecording(page).click();
+    await expect(page.locator(".find-modal .xc-error")).toContainText(
+      "Could not choose a random recording: The server is busy.",
+    );
+    expect(await isPlaying()).toBe(false);
   });
 
   test("Random recording: a list with none has no button", async ({ page }) => {
@@ -1660,6 +1780,12 @@ test.describe("Find recordings", () => {
       await randomSpecies(page).tap();
       await expect(heading).toContainText("Test Bat 4");
       await expect(page.locator(".find-species")).toBeHidden();
+
+      // Back in the list, the pick is at its top.
+      await page.locator(".find-back").tap();
+      const pick = page.locator(".find-random-species");
+      await expect(pick).toContainText("Test Bat 4");
+      await expect(pick).toBeInViewport();
     });
   });
 });

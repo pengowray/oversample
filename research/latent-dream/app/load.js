@@ -2,6 +2,8 @@
 // file, not from the data files of the public page. Makes DATA and SPECIES as those files
 // have them, then starts the page (explore() in explore.html).
 {
+  // The app shows the page from now on, with the percentage below or an error and Retry.
+  if (EMBED) tell({ type: 'loading' });
   const wait = document.getElementById('wait');
   let over = false; // after an error, files that still arrive do not change the text
   const failed = text => {

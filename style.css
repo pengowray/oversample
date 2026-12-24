@@ -7195,20 +7195,22 @@ a.open-link-btn {
    ("192kHz · 24 bit · 0.9s"). The dot ends the fact before it, so when a row
    wraps between two facts, the dot stays at the end of the upper line and no
    line starts with one. Every sample rate and bit depth has a fact after it,
-   since the duration is always shown. There is no dot before the sequence
+   since the duration is always shown. The duration has one only before "Synth"
+   (a file row of a synthesizer's sound). There is no dot before the sequence
    and track labels ("#59 [3]"), which have their own marks: a dot there made
    a 192 kHz row wrap at the default sidebar width. The second content line
    gives the dot empty alternative text, so screen readers skip it; a browser
    without that syntax uses the first line. 6px matches the heading's gap
    between badges, so the dot is centred; file rows use less (.file-item-info). */
 .badge-sample-rate::after,
-.badge-bit-depth::after {
+.badge-bit-depth::after,
+.badge-duration.dot-after::after {
     content: "\00B7";
     content: "\00B7" / "";
     margin-left: 6px;
     opacity: 0.6;
 }
-.file-item-info :is(.badge-sample-rate, .badge-bit-depth)::after {
+.file-item-info :is(.badge-sample-rate, .badge-bit-depth, .badge-duration)::after {
     margin-left: 3px;
 }
 
@@ -10334,11 +10336,13 @@ button.find-fav-toggle:hover {
     margin: -2px 0;
 }
 
-/* The recording that Random recording chose, above the table: a row like the others,
-   with "Random pick" over it. */
-.find-random-pick {
+/* What the random buttons chose, with "Random pick" over it: the first row of the
+   recordings table (.find-random-pick) and of the species list (.find-random-species),
+   a row like the others. The tint is a blue-green, because the purple greys mark the
+   row under the pointer and the selected one. */
+.find-random-pick, .find-random-species {
     border-bottom: 1px solid #333;
-    background: #232338;
+    background: #1a2e3a;
 }
 
 .find-random-head {
@@ -10347,8 +10351,17 @@ button.find-fav-toggle:hover {
     font-size: 11px;
 }
 
-.find-random-pick .find-rec-row {
+.find-random-pick .find-rec-row, .find-random-species .find-species-row {
     border-bottom: none;
+}
+
+/* The row under it is selected, in its own colour from edge to edge. */
+.find-random-species .find-random-head {
+    padding-bottom: 5px;
+}
+
+.find-random-pick .find-rec-row:hover {
+    background: #1e3442;
 }
 
 .find-detail-head h3 {
@@ -10891,17 +10904,17 @@ button.find-fav-toggle:hover {
     font-variant-numeric: tabular-nums;
 }
 
-/* Load is the row's main action: the app's primary button colours
+/* Load is a recording's main action: the app's primary button colours
    (.add-files-btn.primary-btn, also the map's "Use this location"). The fill is
    dark enough that a column of them does not crowd the table; preview, sort
-   headings and stars stay grey. */
-.find-rec-load {
+   headings, stars and Load on a synthesizer's line (.secondary) stay grey. */
+.find-rec-load:not(.secondary) {
     background: #2b3a6a;
     border-color: #3d4f8a;
     color: #e6ecff;
 }
 
-.find-rec-load:hover:not(:disabled) {
+.find-rec-load:not(.secondary):hover:not(:disabled) {
     background: #354a85;
     border-color: #4a5fa0;
     color: #fff;

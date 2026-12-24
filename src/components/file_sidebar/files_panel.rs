@@ -360,6 +360,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             cc_tooltip: cc_info.map(|(_, t)| t),
                             heterodyne_tooltip: file_badges::heterodyne_tooltip(f),
                             corrected_rate: file_badges::corrected_rate_badge(f),
+                            is_synth: f.site().is_some_and(|s| s.is_synth()),
                             file_index: i,
                         };
 

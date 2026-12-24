@@ -7,7 +7,7 @@
 // The file: 3 s and the echo after them, 32 kHz, mono, 16 bit, the peak at -1 dB, with a
 // comment that says what it is. It has the same bytes as the file that the page
 // (index.html) sends for a song that was not changed.
-importScripts('synth.js?v=7d331fa9', 'noise.js?v=99b4610a', 'save.js?v=b699c7ff', 'songs.js?v=2aaf43c3');
+importScripts('synth.js?v=7d331fa9', 'noise.js?v=99b4610a', 'save.js?v=26c32dc3', 'songs.js?v=2aaf43c3');
 onmessage = async ({ data: { row } }) => {
   try {
     const { n, labels, z, v3 } = await Songs.songs();

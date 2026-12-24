@@ -52,6 +52,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             .unwrap_or_default()
     });
     let hidden_rows_on = move || show_hidden.get() && species_hidden.with(|h| !h.is_empty());
+    let has_rows = Memo::new(move |_| recs.total.get() > 0 || hidden_rows_on());
 
     // "All recordings" lists rows, or is loading them; false while it shows
     // "No recordings match the filters above".
@@ -377,7 +378,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         }
     };
 
-    // Random recording's pick, above the table.
+    // Random recording's pick, the first row of the table.
     let random_pick = move |show_species: bool| {
         move || {
             find.random_rec.get().map(|item| {
@@ -403,9 +404,8 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         )
     };
 
-    let recordings_table = move |show_species: bool| {
+    let listed_rows = move |show_species: bool| {
         view! {
-            {rec_head(show_species, false)}
             <For
                 each=move || {
                     let e = recs.epoch.get();
@@ -428,6 +428,16 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 <p class="find-empty">{fill(TRUNCATED, &[("km", &km.get().to_string())])}</p>
             })}
             {recs_end}
+        }
+    };
+
+    // The headings and the rows, while `has_rows`. The random pick between them stays when
+    // the list has none, as while a new page loads.
+    let recordings_table = move |show_species: bool, has_rows: Memo<bool>| {
+        view! {
+            {move || has_rows.get().then(|| rec_head(show_species, false))}
+            {random_pick(show_species)}
+            {move || has_rows.get().then(|| listed_rows(show_species))}
         }
     };
 
@@ -631,9 +641,8 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     {no_rate_note}
                     {show_hidden_box}
                 </div>
-                {random_pick(false)}
                 {empty_text(NO_SOUNDSCAPES)}
-                {move || (recs.total.get() > 0 || hidden_rows_on()).then(|| recordings_table(false))}
+                {recordings_table(false, has_rows)}
                 {loading_line}
             }
             .into_any(),
@@ -650,11 +659,10 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     <p class="find-detail-sub">{count_line}</p>
                     {no_rate_note}
                 </div>
-                {random_pick(true)}
                 {move || (recs_loaded.get() && recs.total.get() == 0).then(filtered_empty)}
                 // No column headings under "No recordings match", as in a
                 // species' list.
-                {move || all_has_rows.get().then(|| recordings_table(true))}
+                {recordings_table(true, all_has_rows)}
                 {loading_line}
             }
             .into_any(),
@@ -680,7 +688,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                             </p>
                         })
                     }}
-                    {move || (recs.total.get() > 0).then(|| recordings_table(true))}
+                    {recordings_table(true, has_rows)}
                     {loading_line}
                 }
                 .into_any()
@@ -718,9 +726,8 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                         {show_hidden_box}
                     </div>
                     {synth_lines(find, hit)}
-                    {random_pick(false)}
                     {empty_text(NO_RECORDINGS_SPECIES)}
-                    {move || (recs.total.get() > 0 || hidden_rows_on()).then(|| recordings_table(false))}
+                    {recordings_table(false, has_rows)}
                     {loading_line}
                 }
                 .into_any()

@@ -59,10 +59,11 @@ pub(super) const MORE_FAILED: &str = "Couldn't load more: {reason}";
 pub(super) const TRY_AGAIN: &str = "Try again";
 // The random buttons (`random.rs`).
 pub(super) const RANDOM_SPECIES: &str = "Random species";
-pub(super) const RANDOM_SPECIES_TIP: &str = "Open a random species that matches the filters";
+pub(super) const RANDOM_SPECIES_TIP: &str =
+    "Clear the search and open a random species that matches the filters";
 pub(super) const RANDOM_RECORDING: &str = "Random recording";
 pub(super) const RANDOM_RECORDING_TIP: &str = "Play a random recording from this list";
-/// Over the row of the random recording, above the table.
+/// Over the first row of the recordings, or of the species list, after a random button.
 pub(super) const RANDOM_PICK: &str = "Random pick";
 pub(super) const RANDOM_NO_SPECIES: &str = "No species with recordings match the filters above.";
 pub(super) const RANDOM_SPECIES_FAILED: &str = "Could not choose a random species: {reason}";
@@ -145,21 +146,22 @@ pub(super) const SYNTH_FAILED: &str = "Could not make the sound: {name} ({reason
 /// A synthesizer's line under a species' heading, its tooltip, and its Options dialog.
 pub(super) const SYNTH_NAME: &str = "Synth: {synth}";
 pub(super) const SYNTH_LINES_LABEL: &str = "Synths";
-pub(super) const BATSUNE_NOTE: &str = "Physical model of the bat\u{2019}s voice";
-pub(super) const DREAM_NOTE: &str = "Made from what BirdNET listens for \u{00B7} {match}";
-pub(super) const DREAM_MATCH: &str = "{percent}% match";
+pub(super) const BATSUNE_NOTE: &str = "Physics-based model of the bat\u{2019}s voice";
+pub(super) const DREAM_NOTE: &str = "Made to be recognised by BirdNET \u{00B7} {confidence}";
+pub(super) const DREAM_CONFIDENCE: &str = "{percent}% confidence";
 /// Below 50%.
-pub(super) const DREAM_WEAK_MATCH: &str = "weak match ({percent}%)";
-pub(super) const DREAM_MATCH_TIP: &str =
-    "BirdNET+ V3.0\u{2019}s confidence that this sound is the species: {percent}%";
-/// "Type" in the Info panel of a synthesizer's sound.
-pub(super) const SYNTHETIC: &str = "Synthetic sound, not a recording";
+pub(super) const DREAM_LOW_CONFIDENCE: &str = "low confidence ({percent}%)";
+pub(super) const DREAM_TIP: &str =
+    "BirdNET+ V3.0\u{2019}s confidence that it hears this species: {percent}%";
 pub(super) const OPTIONS: &str = "Options";
+/// The Options button for screen readers, and the title of the dialog. It names no species:
+/// the user can choose another one in the page.
 pub(super) const OPTIONS_LABEL: &str = "{synth} options";
 pub(super) const OPTIONS_LOADING: &str = "Loading options\u{2026}";
 pub(super) const OPTIONS_FAILED: &str = "Could not load the options.";
 pub(super) const OPTIONS_OPENING: &str = "Opening {name}\u{2026}";
-pub(super) const OPTIONS_OPEN_FAILED: &str = "Could not open {name} ({reason})";
+/// A sound that was made, but does not open as a file: from the page, or a line's Load.
+pub(super) const SYNTH_OPEN_FAILED: &str = "Could not open {name} ({reason})";
 
 pub(super) const AMOUNT_OF: &str = "({received} of {total})";
 pub(super) const AMOUNT_SO_FAR: &str = "({received} so far)";
@@ -250,7 +252,7 @@ pub(super) const RESTORE_FAILED: &str = "Could not put back on list: {reason}";
 /// name of the three for screen readers.
 pub(super) const VOTE_UP: &str = "Move up in search";
 pub(super) const VOTE_DOWN: &str = "Move down in search";
-pub(super) const VOTE_TIP: &str = "Admin vote. Used in the order of adjusted grades.";
+pub(super) const VOTE_TIP: &str = "Admin vote. Moves the recording in the \u{201C}Adjusted grades\u{201D} order the next time the list loads.";
 pub(super) const VOTE_LABEL: &str = "Admin vote";
 pub(super) const VOTE_FAILED: &str = "Could not save the vote: {reason}";
 /// The {reason} of the errors above.
@@ -926,10 +928,10 @@ pub(super) fn row_name(item: &RecordingItem) -> String {
     }
 }
 
-/// "Batsune: Common Pipistrelle": a synthesizer's sound of a species, in the player
-/// bar and as the title of the Options dialog.
+/// "Batsune, Common Pipistrelle": a synthesizer's sound of a species, in the player bar
+/// and in messages.
 pub(super) fn synth_title(synth: &str, species: &str) -> String {
-    format!("{synth}: {species}")
+    format!("{synth}, {species}")
 }
 
 /// A result row's second line: the recordist and the licence label, the

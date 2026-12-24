@@ -42,11 +42,14 @@
     x.set(tail.subarray(0, n), wave.length);
     return x;
   }
-  // The comment in the app's files. Of an unchanged song: `latin` is the scientific name
-  // and `sure` the score of BirdNET+ V3.0 in percent, both left out if there is none.
-  const about = (name, latin, sure) => 'Synthetic sound from Oversample, not a recording. A song that a computer made for ' + name + (latin && latin !== name ? ` (${latin})` : '') + '.' + (sure === undefined ? '' : ` BirdNET+ V3.0 is ${sure ? sure + '%' : 'less than 1%'} sure that it hears this species.`);
-  const changed = from => `Synthetic sound from Oversample, not a recording. Made by changing or mixing songs that a computer made: ${from}.`;
+  // The comments in the app's files. about: the unchanged song of a species; `latin` is the
+  // scientific name and `sure` the score of BirdNET+ V3.0 in percent, both left out if there
+  // is none. other: a song made for no species. changed: a changed or blended song.
+  const START = 'Synthetic sound from Oversample, not a recording. ';
+  const about = (name, latin, sure) => START + 'Made by a computer search to be recognised by BirdNET as ' + name + (latin && latin !== name ? ` (${latin})` : '') + '.' + (sure === undefined ? '' : ` BirdNET+ V3.0 is ${sure ? sure + '%' : 'less than 1%'} sure that it hears this species.`);
+  const other = name => `${START}Made by a computer, for no species: ${name}.`;
+  const changed = from => `${START}Made by changing or mixing songs that a computer made: ${from}.`;
   // FNV-1a, 32 bit, of bytes.
   const hash = b => { let h = 0x811c9dc5; for (const v of b) h = Math.imul(h ^ v, 0x01000193); return h >>> 0; };
-  root.Save = { wav, zip, whole, about, changed, hash };
+  root.Save = { wav, zip, whole, about, other, changed, hash };
 })(typeof module === 'object' ? module.exports : globalThis);

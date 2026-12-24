@@ -89,7 +89,7 @@ const server = http.createServer((q, a) => {
 
 async function states(browser) {
   const p = await open(browser, 1440, 900), first = await p.state();
-  ok('starts with a species and its scores', first.about.includes('How sure each model is that it hears ' + first.name), first.about.split('\n').join(' | '));
+  ok('starts with a species and its scores', first.about.includes('Model scores for ' + first.name), first.about.split('\n').join(' | '));
   await p.pick('#start', 'australian magpie');
   const magpie = await p.state();
   ok('a species plays when it is picked', magpie.name === 'Australian Magpie' && magpie.live);
@@ -595,6 +595,8 @@ async function layout(browser) {
     await go('local', '[data-local="0"]');
     await go('voices', '[data-knob="0"]');
     ok(`no slider moves on the screen at ${w} px`, Object.values(moved).every(v => v < 2), JSON.stringify(moved));
+    const keeps = await p.evaluate(() => { const y = () => document.querySelector('#keep').getBoundingClientRect().top, a = y(), n = document.querySelector('#others').textContent; document.querySelector('#keep').click(); const b = y(), m = document.querySelector('#others').textContent; document.querySelector('#keep').click(); return [b - a, n, m]; });
+    ok(`fewer songs to pick from do not move the sliders at ${w} px`, !keeps[0] && keeps[1] !== keeps[2], keeps.join(' '));
     // Scores that do not fit their fixed height, over many species.
     const cut = await p.evaluate(() => {
       const box = document.querySelector('#sure');
@@ -602,13 +604,13 @@ async function layout(browser) {
       for (let i = 0; i < explorer.ROWS.length; i += 23) { explorer.startFrom(i); n++; over += box.scrollHeight > box.clientHeight + 1 || [...box.children].some(e => e.scrollHeight > e.clientHeight + 2); names += [...box.querySelectorAll('small')].some(e => e.scrollWidth > e.clientWidth); }
       return [over, names, n];
     });
-    ok(`the scores fit at ${w} px`, !cut[0], `${cut[1]} of ${cut[2]} have a best match that is cut off`);
+    ok(`the scores fit at ${w} px`, !cut[0] && !cut[1], `${cut[0]} of ${cut[2]} are too high, ${cut[1]} have a top answer that is cut off`);
     // The piano keys: the button stays where it is, the list can be read, and the text
     // about MIDI does not change the height.
     await p.evaluate(() => scrollTo(0, 0));
     const top = q => p.evaluate(q => Math.round(document.querySelector(q).getBoundingClientRect().top), q), button = await top('#keys');
     await p.click('#keys');
-    ok(`the Keyboard button stays where it is at ${w} px`, button === await top('#keys'), `${button} ${await top('#keys')}`);
+    ok(`the Piano button stays where it is at ${w} px`, button === await top('#keys'), `${button} ${await top('#keys')}`);
     const deck = await p.evaluate(() => {
       const d = document.querySelector('#dock'), x = document.querySelector('#shut').getBoundingClientRect(), high = [d.offsetHeight], text = document.querySelector('#midi').firstElementChild, was = text.textContent;
       for (const t of ['', 'MIDI: A device with a long name, and another one with a long name']) { text.textContent = t; high.push(d.offsetHeight); }

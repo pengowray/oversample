@@ -74,7 +74,7 @@ async function worker(browser) {
   ok('20 songs are 32 kHz, 16 bit, mono, 3 to 6 s', all.every(w => w.good && w.rate === 32000 && w.bits === 16 && w.seconds >= 3 && w.seconds <= 6), `${Math.min(...long).toFixed(2)} to ${Math.max(...long).toFixed(2)} s`);
   ok('their peak is -1 dB', all.every(w => Math.abs(w.peak + 1.01) < 0.02), `${Math.min(...all.map(w => w.peak)).toFixed(2)} to ${Math.max(...all.map(w => w.peak)).toFixed(2)} dB`);
   ok('the echo dies away before the file ends', all.every(w => w.seconds === 3 || w.seconds === 6 || w.samples.slice(-320).every(v => Math.abs(v) < 330)), `${long.filter(v => v > 3).length} are longer than 3 s`);
-  ok('they say what they are', all.every(w => /^Synthetic sound from Oversample, not a recording\. A song that a computer made for .+\. BirdNET\+ V3\.0 is (\d+%|less than 1%) sure/.test(w.comment)), all[0].comment);
+  ok('they say what they are', all.every(w => /^Synthetic sound from Oversample, not a recording\. Made by a computer search to be recognised by BirdNET as .+\. BirdNET\+ V3\.0 is (\d+%|less than 1%) sure/.test(w.comment)), all[0].comment);
   const warm = ms.slice(1).sort((a, b) => a - b);
   console.log(`     worker: first ${ms[0].toFixed(0)} ms, then ${warm[0].toFixed(0)} to ${warm[18].toFixed(0)} ms, median ${warm[9].toFixed(0)} ms`);
   ok('a wrong row gives an error', (await run(60000)).error === 'no song in row 60000');
@@ -135,11 +135,11 @@ async function embed(browser) {
   const p = await open(browser, 'species=Turdus%20merula&row=99999');
   ok('the species of the address is chosen by its name', await p.name() === 'Common Blackbird', await p.name());
   const first = await p.log();
-  ok('ready is sent once', first.length === 1 && first[0].app === 'oversample-synth' && first[0].origin === base(), JSON.stringify(first));
+  ok('loading, then ready are sent once', first.map(m => m.type).join() === 'loading,ready' && first.every(m => m.app === 'oversample-synth' && m.origin === base()), JSON.stringify(first));
   const plain = asked.filter(u => /dream\/|labels/.test(u) && !/\?.*v=/.test(u));
   ok('every file has a version in its address', !plain.length, plain.join());
   let m = await p.load(), w = wavOf(m.wav);
-  ok('Load sends an unchanged song', m.type === 'load' && m.name === 'Common Blackbird BirdNET dream.wav' && w.good && w.comment.includes('that a computer made for Common Blackbird (Turdus merula). BirdNET+ V3.0 is'), `${m.name}, ${w.seconds.toFixed(2)} s; ${w.comment}`);
+  ok('Load sends an unchanged song', m.type === 'load' && m.name === 'Common Blackbird (Turdus merula) BirdNET dream.wav' && w.good && w.comment.includes('Made by a computer search to be recognised by BirdNET as Common Blackbird (Turdus merula). BirdNET+ V3.0 is'), `${m.name}, ${w.seconds.toFixed(2)} s; ${w.comment}`);
   ok('Load can be pressed again', (await p.load()).name === m.name);
   await drag(p, '[data-knob="7"]', 0.9);
   m = await p.load(); w = wavOf(m.wav);
@@ -157,7 +157,7 @@ async function embed(browser) {
   ok('a blend has both names', /^Blue Jay with Snowy Owl BirdNET dream [0-9a-z]{5}\.wav$/.test(m.name) && w.comment.includes('Blue Jay with 50% Snowy Owl'), `${m.name}; ${w.comment}`);
   await p.inside.click('#unblend');
   await p.waitForTimeout(300);
-  ok('without the blend it is the unchanged song', (await p.load()).name === 'Blue Jay BirdNET dream.wav');
+  ok('without the blend it is the unchanged song', (await p.load()).name === 'Blue Jay (Cyanocitta cristata) BirdNET dream.wav');
   await p.inside.click('[data-tile="4"]');
   await p.waitForTimeout(300);
   m = await p.load();
@@ -167,7 +167,7 @@ async function embed(browser) {
   ok('a slider of the latent space picks another song', !m.name.startsWith('Blue Jay'), `${m.name}; ${wavOf(m.wav).comment}`);
   await p.pick('#start', 'far from every recording');
   m = await p.load();
-  ok('a latent place says so', wavOf(m.wav).comment.includes('a place in BirdNET’s latent space'), `${m.name}; ${wavOf(m.wav).comment}`);
+  ok('a latent place says so', / \(latent place\) BirdNET dream\.wav$/.test(m.name) && wavOf(m.wav).comment.includes('Made by a computer, for no species: ' + await p.name() + '.'), `${m.name}; ${wavOf(m.wav).comment}`);
   await p.inside.click('#dice');
   await p.waitForTimeout(300);
   ok('Random picks a species', !!await p.name(), await p.name());
@@ -197,11 +197,21 @@ async function embed(browser) {
     await q.context().close();
   }
 
-  const e = await open(browser, 'species=Fringilla%20coelebs&name=Common%20Chaffinch');
+  const e = await open(browser, 'species=Fringilla%20coelebs&name=Chaffinch%20(Fringilla%20coelebs)');
   const own = (await e.load()).name;
   await e.pick('#start', 'blue jay');
-  ok("the app's name for the species is in the file name", own === 'Common Chaffinch BirdNET dream.wav' && (await e.load()).name === 'Blue Jay BirdNET dream.wav', own);
+  ok("the app's name for the species is in the file name", own === 'Chaffinch (Fringilla coelebs) BirdNET dream.wav' && (await e.load()).name === 'Blue Jay (Cyanocitta cristata) BirdNET dream.wav', own);
   await e.context().close();
+
+  // The library's English name for one species can be the label's for another, and a label
+  // and a latent place can have one name.
+  const t = await open(browser, 'species=Anaxyrus%20debilis&name=Green%20Toad%20(Anaxyrus%20debilis)'), names = [(await t.load()).name];
+  for (const i of await t.inside.evaluate(() => ['Green Toad', 'Music'].flatMap(n => Array.from({ length: explorer.ALL }, (_, i) => i).filter(i => explorer.nameOf(i) === n)))) {
+    await t.inside.evaluate(i => explorer.startFrom(i), i);
+    names.push((await t.load()).name);
+  }
+  ok('songs with the same name have different file names', names.length === 4 && new Set(names).size === 4, names.join('; '));
+  await t.context().close();
 
   // While the files arrive, and without one of them.
   const c = await browser.newContext({ viewport: { width: 375, height: 740 } }), q = await c.newPage();
@@ -231,7 +241,7 @@ async function embed(browser) {
   gone = null;
   await r.frames()[1].click('#wait button');
   await frameOf(r);
-  ok('a missing file gives an error with Retry, which works', said.startsWith('Couldn’t load the sounds (HTTP 404 for page.bin).') && closed === 'close', `${said.split('\n')[0]} ${closed}`);
+  ok('a missing file gives an error with Retry, which works', said.startsWith('Couldn’t load the sounds (HTTP 404 for page.bin).') && closed === 'loading,close', `${said.split('\n')[0]} ${closed}`);
   await c2.close();
   await c.close();
 }
