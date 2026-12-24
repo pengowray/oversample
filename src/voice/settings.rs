@@ -44,6 +44,22 @@ pub enum VoicePreset {
     Bird,
 }
 
+/// People and animals: no preset is compared with one of the other group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceGroup {
+    People,
+    Animals,
+}
+
+impl VoiceGroup {
+    pub fn presets(self) -> &'static [VoicePreset] {
+        match self {
+            Self::People => &VoicePreset::PEOPLE,
+            Self::Animals => &VoicePreset::ANIMALS,
+        }
+    }
+}
+
 impl VoicePreset {
     pub const PEOPLE: [Self; 3] = [Self::DeepAdult, Self::AdultSpeech, Self::Child];
     pub const ANIMALS: [Self; 4] = [
@@ -52,6 +68,15 @@ impl VoicePreset {
         Self::SmallMammal,
         Self::Bird,
     ];
+
+    pub fn group(self) -> VoiceGroup {
+        match self {
+            Self::DeepAdult | Self::AdultSpeech | Self::Child => VoiceGroup::People,
+            Self::LargeMammal | Self::MediumMammal | Self::SmallMammal | Self::Bird => {
+                VoiceGroup::Animals
+            }
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {

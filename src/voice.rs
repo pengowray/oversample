@@ -23,8 +23,9 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
+pub mod fit;
 mod settings;
-pub use settings::{VoicePreset, VoiceSettings, FORMANTS_HZ, PAUSE_S};
+pub use settings::{VoiceGroup, VoicePreset, VoiceSettings, FORMANTS_HZ, PAUSE_S};
 
 /// Seconds with enough decimals for the length, as the Stereo image tab
 /// writes them.

@@ -3,14 +3,14 @@
 
 use super::voice_settings::{khz_text, pitch_text, secs_text, VoiceSettingRows};
 use crate::dsp::voice::{
-    PausesBy, SpeechOfPart, VoiceCycles, VoiceOfPart, VoiceSummary, MIN_CYCLES,
+    PausesBy, SpeechOfPart, VoiceCycles, VoiceOfPart, VoiceSummary, VoiceTrials, MIN_CYCLES,
     MIN_SYLLABLES_FOR_RATE,
 };
 use crate::measure::{follow, Wanted};
 use crate::region::{self, tabs};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
-use crate::voice::{SpeechFile, VoiceResult, VoiceSettings};
+use crate::voice::{fit, SpeechFile, VoiceResult, VoiceSettings};
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -670,6 +670,40 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         }
     });
 
+    // The part with each preset of the group, for the one to suggest. After
+    // the tab's own numbers, and only until there is enough to choose from.
+    let tried = RwSignal::new(None::<region::Part>);
+    let trials = follow::<VoiceTrials>(state, move || {
+        let group = state.voice.settings().get().preset()?.group();
+        let part = part.get().filter(|p| !p.kind.is_moment())?;
+        let has_voice = voice.shown.with(|v| {
+            v.as_ref()
+                .is_some_and(|v| v.complete && v.part == part && fit::has_voice(&v.out.track))
+        });
+        let again = tried.with(|t| t.as_ref() == Some(&part));
+        Some(Wanted {
+            part,
+            settings: fit::trials(group).filter(|_| has_voice && !again)?,
+            join: (),
+        })
+    });
+    Effect::new(move |_| {
+        trials.shown.with(|t| {
+            if let Some(t) = t.as_ref().filter(|t| t.complete || fit::enough(&t.out)) {
+                tried.set(Some(t.part.clone()));
+            }
+        });
+    });
+    let suggested = Memo::new(move |_| {
+        let now = state.voice.settings().get().preset()?;
+        let part = part.get()?;
+        trials.shown.with(|t| {
+            let t = t.as_ref().filter(|t| t.part == part)?;
+            let known = t.complete || fit::enough(&t.out);
+            known.then(|| fit::better(now.group(), now, &t.out))?
+        })
+    });
+
     let file_rate = Memo::new(move |_| {
         let index = state.library.current_index().get()?;
         state
@@ -931,7 +965,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     no_settings=true
                 />
                 <div class="voice-setting">
-                    <VoiceSettingRows />
+                    <VoiceSettingRows suggested=suggested />
                     {move || rate_note().map(|note| view! { <div class="voice-hint">{note}</div> })}
                 </div>
                 <div class="part-result" class:old=move || voice.is_old()>
