@@ -15470,7 +15470,7 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     gap: 6px;
 }
-@container (max-width: 445px) {
+@container (max-width: 525px) {
     .pip-styles {
         display: none;
     }
@@ -15486,6 +15486,62 @@ body.hfr-nudge-on .hfr-switch {
         padding: 0 18px 0 5px;
         text-overflow: ellipsis;
     }
+}
+/* The Show menu of Line drawing: a switch for each part of the drawing. */
+.line-parts {
+    flex: none;
+}
+.line-parts-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+}
+.line-parts-count {
+    color: #6da;
+}
+/* The styles are in the menu here (`NARROW` in drawing_parts.rs). */
+@container (max-width: 235px) {
+    .pip-toggle.pip-style-list {
+        display: none;
+    }
+}
+@container (max-width: 180px) {
+    .line-parts-count {
+        display: none;
+    }
+}
+.line-parts-menu {
+    width: min(300px, calc(100vw - 16px));
+}
+.line-part .overlay-row-switch {
+    justify-content: flex-start;
+}
+.line-part .overlay-row-text {
+    flex: 1;
+}
+.line-part-mark {
+    flex: none;
+    width: 26px;
+    height: 16px;
+}
+.line-part:not(.on) .line-part-mark {
+    opacity: 0.4;
+}
+.line-parts-all,
+.line-parts-styles .layer-panel-opt:not(.sel) {
+    color: #ccc;
+}
+.line-part-colour {
+    margin-right: 8px;
+    white-space: nowrap;
+}
+.line-part-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
 }
 /* Clear of the corner's grip. */
 .pip-box.grip-top.grip-left .pip-head {

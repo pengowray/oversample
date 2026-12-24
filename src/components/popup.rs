@@ -130,6 +130,30 @@ fn placement_beside(
     }
 }
 
+/// Placement beside a picture-in-picture box that is from `left` to `right`, on
+/// the side with more room: the panel then leaves the box's picture in view.
+/// `None` when it is wider than that room.
+fn placement_beside_box(
+    (left, right): (f64, f64),
+    anchor_top: f64,
+    (p_w, p_h): (f64, f64),
+    (v_w, v_h): (f64, f64),
+    margin: f64,
+    edge_pad: f64,
+) -> Option<Placement> {
+    if v_w - right >= left {
+        let p = placement_beside(right, anchor_top, p_h, (v_w, v_h), margin, edge_pad);
+        return (p.max_width >= p_w).then_some(p);
+    }
+    let room = left - margin - edge_pad;
+    let p = placement_beside(0.0, anchor_top, p_h, (v_w, v_h), 0.0, edge_pad);
+    (room >= p_w).then_some(Placement {
+        left: left - margin - p_w,
+        max_width: room,
+        ..p
+    })
+}
+
 /// The observer of an open panel's size, with the callback it calls, kept
 /// until the panel closes.
 type PanelObserver =
@@ -216,8 +240,26 @@ pub fn PopupPanel(
             .closest(".app.sideways .bottom-toolbar")
             .ok()
             .flatten();
-        let resolved = match column {
-            Some(column) => placement_beside(
+        // A picture-in-picture box with too little room over it for the panel.
+        let beside_box = anchor_el
+            .closest(".pip-box")
+            .ok()
+            .flatten()
+            .filter(|_| a.top() < p.height() + 8.0)
+            .and_then(|b| {
+                let b = b.get_bounding_client_rect();
+                placement_beside_box(
+                    (b.left(), b.right()),
+                    a.top(),
+                    (p.width(), p.height()),
+                    (v_w, v_h),
+                    4.0,
+                    4.0,
+                )
+            });
+        let resolved = match (column, beside_box) {
+            (None, Some(placement)) => placement,
+            (Some(column), _) => placement_beside(
                 column.get_bounding_client_rect().right(),
                 a.top(),
                 p.height(),
@@ -225,7 +267,7 @@ pub fn PopupPanel(
                 4.0,
                 4.0,
             ),
-            None => compute_placement(
+            (None, None) => compute_placement(
                 (a.left(), a.top(), a.right(), a.bottom()),
                 (p.width(), p.height()),
                 (v_w, v_h),
@@ -325,6 +367,20 @@ pub fn PopupPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_beside_a_box_is_on_the_side_with_more_room() {
+        let beside = |at, panel, view| {
+            placement_beside_box(at, 30.0, panel, view, 4.0, 4.0).map(|p| (p.left, p.top))
+        };
+        let view = (1440.0, 900.0);
+        assert_eq!(beside((300.0, 640.0), (300.0, 380.0), view), Some((644.0, 30.0)));
+        assert_eq!(beside((900.0, 1240.0), (300.0, 380.0), view), Some((596.0, 30.0)));
+        // On a sideways phone it has the height of the screen.
+        assert_eq!(beside((600.0, 800.0), (300.0, 388.0), (812.0, 375.0)), Some((296.0, 4.0)));
+        // As wide as a phone's screen: no room.
+        assert_eq!(beside((4.0, 371.0), (300.0, 380.0), (375.0, 812.0)), None);
+    }
 
     #[test]
     fn a_panel_beside_a_column_has_the_whole_height() {
