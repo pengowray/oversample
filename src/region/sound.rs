@@ -111,13 +111,9 @@ impl Sound {
         ((s.max(0.0) * self.rate()).round() as u64).min(self.total)
     }
 
-    /// The sound is still the one of its file or live session: a recording's
-    /// entry gets another one when it is saved. Not tracked.
+    /// See [`SoundId::is_open`].
     pub fn is_open(&self, state: AppState) -> bool {
-        match (&self.source, self.key.file) {
-            (Some(source), Some(file)) => state.file_has_source(file, source),
-            _ => self.key.session == state.mic.processing_gen().get_untracked(),
-        }
+        self.id().is_open(state)
     }
 
     /// Read samples `from..to` of each of `views`. `None` when they cannot be

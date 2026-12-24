@@ -571,6 +571,21 @@ pub(crate) async fn next_other_slice() -> f64 {
     other_slice_ms(since_frame, frame, BUSY.with(|b| b.get()))
 }
 
+/// Milliseconds of work on a whole recording between two yields.
+const SCAN_MS: f64 = 12.0;
+
+/// Waits until a scan of a whole recording can go on, and returns how long
+/// its next slice may last (ms). It takes all the time that is left: slices
+/// of a few ms in each frame would make minutes of what takes seconds.
+pub(crate) async fn next_scan_slice() -> f64 {
+    if moving() {
+        crate::web_util::yield_now().await;
+    } else {
+        yield_task().await;
+    }
+    SCAN_MS
+}
+
 /// How long a slice of other work may last that begins `since_frame` ms after
 /// the frame began, while the view moves. `frame` is the time from one frame
 /// to the next, since the slice before.

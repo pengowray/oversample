@@ -9,14 +9,18 @@
 //! ([`Urgency::raise`]). Two tasks can need the same piece: the one that has
 //! begun it goes on, as urgent as the more urgent of the two and for as long
 //! as one of them needs it, so nothing is measured twice.
+//!
+//! The scans of a whole recording take turns in the same way, but not with
+//! the pieces ([`Line`]).
 
+use super::clock::{next_other_slice, next_scan_slice, now_ms};
 use super::Ended;
-use crate::canvas::tile_work::{next_other_slice, now_ms};
 use futures_channel::oneshot;
 use oversample_core::measure::Pace;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::thread::LocalKey;
 
 /// Which of the waiting pieces goes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,12 +39,43 @@ pub enum Priority {
 
 /// The priority of one task's piece. The task and whoever may raise it have
 /// clones of the same one.
-#[derive(Clone, Debug)]
-pub(super) struct Urgency(Rc<Cell<Priority>>);
+#[derive(Clone)]
+pub(super) struct Urgency(Rc<dyn AnyUrgency>);
+
+trait AnyUrgency {
+    fn now(&self) -> Priority;
+    fn set(&self, _: Priority) {}
+}
+
+impl AnyUrgency for Cell<Priority> {
+    fn now(&self) -> Priority {
+        self.get()
+    }
+
+    fn set(&self, priority: Priority) {
+        Cell::set(self, priority);
+    }
+}
+
+impl<F: Fn() -> Priority> AnyUrgency for F {
+    fn now(&self) -> Priority {
+        self()
+    }
+}
 
 impl Urgency {
     pub fn new(priority: Priority) -> Self {
         Self(Rc::new(Cell::new(priority)))
+    }
+
+    /// Asked for each time the turn is passed on. For a scan that is more
+    /// urgent while its recording is the one on screen.
+    pub fn worked_out(priority: impl Fn() -> Priority + 'static) -> Self {
+        Self(Rc::new(priority))
+    }
+
+    fn get(&self) -> Priority {
+        self.0.now()
     }
 
     /// For the task's next piece.
@@ -50,18 +85,18 @@ impl Urgency {
 
     /// At least as urgent as `priority`.
     pub fn raise(&self, priority: Priority) {
-        self.0.set(self.0.get().min(priority));
+        self.0.set(self.get().min(priority));
     }
 
     fn is(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        std::ptr::addr_eq(Rc::as_ptr(&self.0), Rc::as_ptr(&other.0))
     }
 
     /// Something else may be wanted now. If the task waits for its turn, it
     /// looks whether its piece is still needed, and stops waiting if not.
     pub fn look_again(&self) {
-        let wake = WAITERS.with(|w| {
-            let mut w = w.borrow_mut();
+        let wake = PIECES.with(|line| {
+            let mut w = line.waiters.borrow_mut();
             w.iter_mut().find(|x| x.urgency.is(self))?.wake.take()
         });
         if let Some(wake) = wake {
@@ -113,20 +148,49 @@ struct Waiter {
     wake: Option<oneshot::Sender<Woken>>,
 }
 
+/// Tasks that take turns with each other.
+pub(super) struct Line {
+    busy: Cell<bool>,
+    waiters: RefCell<Vec<Waiter>>,
+    /// How many have asked for a turn.
+    asked: Cell<u64>,
+    /// Work a few milliseconds in each frame, and leave the rest unused.
+    /// False: take all the time that the screen leaves.
+    spares: bool,
+}
+
+impl Line {
+    const fn new(spares: bool) -> Self {
+        Self {
+            spares,
+            busy: Cell::new(false),
+            waiters: RefCell::new(Vec::new()),
+            asked: Cell::new(0),
+        }
+    }
+}
+
 thread_local! {
-    static BUSY: Cell<bool> = const { Cell::new(false) };
-    static WAITERS: RefCell<Vec<Waiter>> = const { RefCell::new(Vec::new()) };
-    static ORDER: Cell<u64> = const { Cell::new(0) };
+    /// The pieces of measures.
+    pub(super) static PIECES: Line = const { Line::new(true) };
+    /// Scans of every recording that is opened. They do not take turns with
+    /// the pieces: those leave most of a frame unused, and a scan that waited
+    /// for them would only end later.
+    pub(super) static OPENED: Line = const { Line::new(false) };
+    /// Scans that a tab or a button asks for. They do not wait for those in
+    /// [`OPENED`], which can take a minute for a long recording.
+    pub(super) static ASKED: Line = const { Line::new(false) };
 }
 
 /// The most urgent of `own` and the tasks that wait for `piece`.
 fn most_urgent(waiters: &[Waiter], own: &Urgency, piece: &PieceKey) -> Priority {
     let for_piece = waiters.iter().filter(|x| x.piece == *piece);
-    for_piece.fold(own.0.get(), |p, x| p.min(x.urgency.0.get()))
+    for_piece.fold(own.get(), |p, x| p.min(x.urgency.get()))
 }
 
 /// One task's piece, from the wait for the turn to its end.
 pub(super) struct Task<'a> {
+    line: &'static LocalKey<Line>,
     piece: PieceKey,
     urgency: &'a Urgency,
     wanted: &'a dyn Fn() -> bool,
@@ -146,7 +210,7 @@ impl Drop for Turn<'_> {
             slices.piece.take();
         }
         if self.task.held.replace(false) {
-            pass_on();
+            pass_on(self.task.line);
         }
     }
 }
@@ -158,6 +222,7 @@ pub(super) async fn take_turn<'a>(
     piece: PieceKey,
 ) -> Result<Turn<'a>, Ended> {
     let task = Task {
+        line: slices.line,
         piece: piece.clone(),
         urgency: &slices.urgency,
         wanted: slices.wanted,
@@ -170,9 +235,9 @@ pub(super) async fn take_turn<'a>(
 }
 
 async fn turn(task: Task<'_>) -> Option<Turn<'_>> {
-    let order = ORDER.with(|o| {
-        o.set(o.get() + 1);
-        o.get()
+    let order = task.line.with(|line| {
+        line.asked.set(line.asked.get() + 1);
+        line.asked.get()
     });
     if !wait(&task, order, task.wanted).await {
         return None;
@@ -182,15 +247,17 @@ async fn turn(task: Task<'_>) -> Option<Turn<'_>> {
     (turn.task.wanted)().then_some(turn)
 }
 
-/// A task's place among [`WAITERS`]. Dropping it leaves the place.
+/// A task's place in its line. Dropping it leaves the place.
 struct Place<'a> {
+    line: &'static LocalKey<Line>,
     urgency: &'a Urgency,
     woken: Option<oneshot::Receiver<Woken>>,
 }
 
 impl Place<'_> {
     fn leave(&self) {
-        WAITERS.with(|w| w.borrow_mut().retain(|x| !x.urgency.is(self.urgency)));
+        let others = |x: &Waiter| !x.urgency.is(self.urgency);
+        (self.line).with(|line| line.waiters.borrow_mut().retain(others));
     }
 }
 
@@ -200,7 +267,7 @@ impl Drop for Place<'_> {
         // Handed the turn, but gone before it could take it.
         let woken = self.woken.as_mut().and_then(|w| w.try_recv().ok());
         if let Some(Some(Woken::Turn)) = woken {
-            pass_on();
+            pass_on(self.line);
         }
     }
 }
@@ -209,6 +276,7 @@ impl Drop for Place<'_> {
 /// more, and the task does not have the turn.
 async fn wait(task: &Task<'_>, order: u64, wanted: &dyn Fn() -> bool) -> bool {
     let mut place = Place {
+        line: task.line,
         urgency: task.urgency,
         woken: None,
     };
@@ -216,13 +284,13 @@ async fn wait(task: &Task<'_>, order: u64, wanted: &dyn Fn() -> bool) -> bool {
         if !wanted() {
             return false;
         }
-        if !BUSY.with(|b| b.replace(true)) {
+        if !task.line.with(|line| line.busy.replace(true)) {
             return true;
         }
         place.leave();
         let (wake, woken) = oneshot::channel();
-        WAITERS.with(|w| {
-            w.borrow_mut().push(Waiter {
+        task.line.with(|line| {
+            line.waiters.borrow_mut().push(Waiter {
                 urgency: task.urgency.clone(),
                 piece: task.piece.clone(),
                 order,
@@ -231,7 +299,7 @@ async fn wait(task: &Task<'_>, order: u64, wanted: &dyn Fn() -> bool) -> bool {
         });
         let got = place.woken.insert(woken).await;
         place.woken = None;
-        // The one before leaves `BUSY` set and hands the turn over.
+        // The one before leaves the line busy and hands the turn over.
         if let Ok(Woken::Turn) = got {
             return true;
         }
@@ -241,12 +309,21 @@ async fn wait(task: &Task<'_>, order: u64, wanted: &dyn Fn() -> bool) -> bool {
 impl Task<'_> {
     /// The task needs its piece, or another one waits for it.
     fn needed(&self) -> bool {
-        (self.wanted)()
-            || WAITERS.with(|w| {
-                w.borrow()
-                    .iter()
-                    .any(|x| x.piece == self.piece && !x.urgency.is(self.urgency))
-            })
+        if (self.wanted)() {
+            return true;
+        }
+        let others: Vec<_> = self.line.with(|line| {
+            (line.waiters.borrow_mut().iter_mut())
+                .filter(|x| x.piece == self.piece && !x.urgency.is(self.urgency))
+                .map(|x| x.wake.take())
+                .collect()
+        });
+        let any = !others.is_empty();
+        // Those that do not need it any more either are gone the next time.
+        for wake in others.into_iter().flatten() {
+            let _ = wake.send(Woken::Look);
+        }
+        any
     }
 
     /// If something more urgent waits, let it go first, and wait for the turn
@@ -256,17 +333,16 @@ impl Task<'_> {
         if !self.held.get() {
             return true;
         }
-        let must = WAITERS.with(|w| {
-            let w = w.borrow();
+        let must = self.line.with(|line| {
+            let w = line.waiters.borrow();
             let own = most_urgent(&w, self.urgency, &self.piece);
-            w.iter()
-                .any(|x| x.wake.is_some() && x.urgency.0.get() < own)
+            w.iter().any(|x| x.wake.is_some() && x.urgency.get() < own)
         });
         if !must {
             return true;
         }
         self.held.set(false);
-        pass_on();
+        pass_on(self.line);
         let back = wait(self, 0, &|| self.needed()).await;
         self.held.set(back);
         back
@@ -274,10 +350,10 @@ impl Task<'_> {
 }
 
 /// Hand the turn to the most urgent piece that waits.
-fn pass_on() {
+fn pass_on(line: &'static LocalKey<Line>) {
     loop {
-        let wake = WAITERS.with(|w| {
-            let mut w = w.borrow_mut();
+        let wake = line.with(|line| {
+            let mut w = line.waiters.borrow_mut();
             let best = (0..w.len())
                 .filter(|&i| w[i].wake.is_some())
                 .min_by_key(|&i| (most_urgent(&w, &w[i].urgency, &w[i].piece), w[i].order))?;
@@ -285,7 +361,7 @@ fn pass_on() {
         });
         match wake {
             None => {
-                BUSY.with(|b| b.set(false));
+                line.with(|line| line.busy.set(false));
                 return;
             }
             Some(wake) => {
@@ -299,24 +375,37 @@ fn pass_on() {
 
 /// The time slices one task measures in.
 pub(super) struct Slices<'a> {
+    line: &'static LocalKey<Line>,
     wanted: &'a dyn Fn() -> bool,
     urgency: Urgency,
     /// The piece this task has the turn for.
     piece: RefCell<Option<PieceKey>>,
     held: Cell<bool>,
     began_ms: Cell<f64>,
+    /// How long the slice may last.
+    slice_ms: Cell<f64>,
     end_ms: Cell<f64>,
     worked_ms: Cell<f64>,
 }
 
 impl<'a> Slices<'a> {
     pub fn new(urgency: Urgency, wanted: &'a dyn Fn() -> bool) -> Self {
+        Self::in_line(&PIECES, urgency, wanted)
+    }
+
+    pub fn in_line(
+        line: &'static LocalKey<Line>,
+        urgency: Urgency,
+        wanted: &'a dyn Fn() -> bool,
+    ) -> Self {
         Self {
+            line,
             wanted,
             urgency,
             piece: RefCell::new(None),
             held: Cell::new(false),
             began_ms: Cell::new(0.0),
+            slice_ms: Cell::new(0.0),
             end_ms: Cell::new(f64::NEG_INFINITY),
             worked_ms: Cell::new(0.0),
         }
@@ -332,6 +421,20 @@ impl<'a> Slices<'a> {
     pub fn end(&self) {
         self.count(now_ms());
         self.end_ms.set(f64::NEG_INFINITY);
+    }
+
+    /// Waits for the next slice now, also when this one has time left.
+    /// `None` as for [`Pace::rest`].
+    pub async fn pause(&self) -> Option<()> {
+        self.end();
+        self.rest().await
+    }
+
+    /// The file has been read, which is not work. The slice begins here.
+    pub fn go_on(&self) {
+        let now = now_ms();
+        self.began_ms.set(now);
+        self.end_ms.set(now + self.slice_ms.get());
     }
 
     fn count(&self, now: f64) {
@@ -352,6 +455,7 @@ impl Pace for Slices<'_> {
         self.count(now);
         let piece = self.piece.borrow().clone();
         let task = piece.map(|piece| Task {
+            line: self.line,
             piece,
             urgency: &self.urgency,
             wanted: self.wanted,
@@ -363,10 +467,12 @@ impl Pace for Slices<'_> {
                 return None;
             }
         }
-        let ms = next_other_slice().await;
-        let now = now_ms();
-        self.began_ms.set(now);
-        self.end_ms.set(now + ms);
+        let ms = match self.line.with(|line| line.spares) {
+            true => next_other_slice().await,
+            false => next_scan_slice().await,
+        };
+        self.slice_ms.set(ms);
+        self.go_on();
         task.map_or_else(self.wanted, |t| t.needed()).then_some(())
     }
 }
@@ -395,6 +501,7 @@ mod tests {
         // The same piece for "tab: x" and "strip: x".
         let key = PieceKey::new(name.rsplit(": ").next().unwrap());
         let task = || Task {
+            line: &PIECES,
             piece: key.clone(),
             urgency: &urgency,
             wanted: &*wanted,
@@ -436,8 +543,8 @@ mod tests {
     fn finish(mut tasks: Vec<Running>, log: &Log) -> Vec<&'static str> {
         poll(&mut tasks, 50);
         assert!(tasks.is_empty(), "a piece never ended");
-        assert!(!BUSY.with(|b| b.get()));
-        assert!(WAITERS.with(|w| w.borrow().is_empty()));
+        assert!(!PIECES.with(|line| line.busy.get()));
+        assert!(PIECES.with(|line| line.waiters.borrow().is_empty()));
         log.borrow().clone()
     }
 

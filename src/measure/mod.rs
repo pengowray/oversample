@@ -8,20 +8,27 @@
 //! - A strip under the spectrogram calls [`ahead`], which measures what is in
 //!   view and the seconds after it.
 //! - [`get`] is for a single answer, such as the next pulse.
+//! - [`scan`] is for a calculation that reads a recording from start to end
+//!   (`oversample_core::measure::Scan`), and [`scan_opened`] for one that
+//!   every recording gets when it is opened. [`look`] gives what there is of
+//!   its result, and [`going`] how far it is.
 //!
 //! One piece is measured at a time ([`queue`]), between the frames the main
 //! view draws. Pieces are kept in one [`store`] for all measures.
 //! [`forget_file`] drops those of a file that was closed, or whose sound
-//! changed. Pieces of another sound, rate, channel choice or setting have
+//! changed, with the results of its scans. Pieces of another sound, rate, channel choice or setting have
 //! another key, so an old result is never shown for new sound.
 
+mod clock;
 mod follow;
 mod queue;
+mod scan;
 mod store;
 mod strip;
 
 pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
-use queue::Priority;
+pub use queue::Priority;
+pub use scan::{going, look, scan, scan_opened, Ask, Going, Looked};
 pub use store::{forget_file, size};
 pub use strip::{ahead, Strip, StripWanted};
 

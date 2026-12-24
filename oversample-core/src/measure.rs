@@ -11,6 +11,12 @@
 //! A new kind of result is one implementation of [`Measure`] and a test with
 //! [`testing::run`] and [`testing::run_in_one`] that the pieces give what the
 //! whole gives.
+//!
+//! A [`Scan`] is for a calculation that can't be cut into such pieces: it
+//! reads its sound from start to end and carries what it knows from one block
+//! to the next, such as the noise floor so far or a sum that has to come out
+//! the same to the last bit. The app does the same things for it, and keeps
+//! its result as a whole.
 
 use crate::audio::source::ChannelView;
 use std::future::Future;
@@ -235,6 +241,98 @@ pub trait Measure: 'static {
     ) -> Self::Out;
 }
 
+/// A calculation that reads its sound in order, a block at a time. Use a
+/// [`Measure`] where the sound can be cut into pieces that do not depend on
+/// each other: a part of the sound then needs little new work.
+pub trait Scan: Sized + 'static {
+    /// Name in logs and tests. Each scan has another one.
+    const NAME: &'static str;
+
+    /// Keep the result until the file is closed. For small results that need
+    /// the whole file read again. When false, the result can be dropped to
+    /// make room for others.
+    const STAYS: bool;
+
+    /// What the result depends on besides the sound. For a scan of a part of
+    /// the sound, also that part.
+    type Settings: Clone + PartialEq + 'static;
+
+    type Out: 'static;
+
+    /// What to read next. Called first, and again after each reading has
+    /// ended. Work that needs a whole reading goes here. `None` only when
+    /// [`Pace::rest`] gave `None`.
+    fn next(&mut self, pace: &impl Pace) -> impl Future<Output = Option<Next>>;
+
+    /// The next block of the reading. The result must not depend on how the
+    /// sound is divided into blocks. `None` only when [`Pace::rest`] gave
+    /// `None`.
+    fn block(&mut self, block: &Block<'_>, pace: &impl Pace) -> impl Future<Output = Option<()>>;
+
+    /// The result for what was read so far, for a scan that is shown while it
+    /// reads. Asked for before the first block, and then every half second.
+    fn so_far(&mut self) -> Option<Self::Out> {
+        None
+    }
+
+    /// The result, after [`Next::Done`].
+    fn finish(self) -> Self::Out;
+
+    /// Memory that a result takes, in bytes.
+    fn bytes(out: &Self::Out) -> usize;
+}
+
+/// What a [`Scan`] does next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Next {
+    Read(Reading),
+    /// Nothing: the result is there.
+    Done,
+}
+
+/// One reading of a sound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    pub views: Vec<ChannelView>,
+    /// The samples to read, first and one after the last, in order.
+    pub spans: Vec<(u64, u64)>,
+    /// How much of the scan's work is done before and after this reading, 0
+    /// to 1.
+    pub share: (f64, f64),
+}
+
+impl Reading {
+    /// The whole of a sound with `total` samples, as all of the work.
+    pub fn whole(views: Vec<ChannelView>, total: u64) -> Self {
+        Self {
+            views,
+            spans: vec![(0, total)],
+            share: (0.0, 1.0),
+        }
+    }
+}
+
+/// The samples of one block of a [`Reading`].
+#[derive(Clone, Copy, Debug)]
+pub struct Block<'a> {
+    /// The first sample.
+    pub at: u64,
+    pub len: usize,
+    /// One buffer for each view. `None`: the block could not be read. A
+    /// buffer can be shorter than `len`, when a file ends before its header
+    /// says.
+    pub views: Option<&'a [Vec<f32>]>,
+}
+
+impl<'a> Block<'a> {
+    /// The samples of view `i`, and how many after them could not be read.
+    pub fn view(&self, i: usize) -> (&'a [f32], u64) {
+        let samples = self.views.map_or(&[][..], |v| &v[i][..]);
+        let samples = &samples[..samples.len().min(self.len)];
+        (samples, (self.len - samples.len()) as u64)
+    }
+}
+
 /// Run `f` to its end now. For calculations that never have to wait, such as
 /// those with [`NoPause`].
 pub fn finish<T>(f: impl Future<Output = T>) -> T {
@@ -287,6 +385,40 @@ pub mod testing {
             to,
         };
         run_spans::<M>(settings, how, views, rate, (start, end), &[span])
+    }
+
+    /// The result of `scan` on a sound with the channels that `view` gives,
+    /// read in blocks of `len` samples. Samples in one of `missing` can't be
+    /// read: a block with any of them is lost, so give whole blocks.
+    pub fn scan_in_blocks<S: Scan>(
+        mut scan: S,
+        view: impl Fn(ChannelView) -> Vec<f32>,
+        len: usize,
+        missing: &[(u64, u64)],
+    ) -> S::Out {
+        while let Next::Read(reading) = finish(scan.next(&NoPause)).expect("a scan without a stop")
+        {
+            let views: Vec<Vec<f32>> = reading.views.iter().map(|v| view(*v)).collect();
+            for (start, end) in reading.spans {
+                let mut at = start;
+                while at < end {
+                    let to = (at + len as u64).min(end);
+                    let read: Vec<Vec<f32>> = views
+                        .iter()
+                        .map(|v| v[at as usize..to as usize].to_vec())
+                        .collect();
+                    let lost = missing.iter().any(|m| m.0 < to && at < m.1);
+                    let block = Block {
+                        at,
+                        len: (to - at) as usize,
+                        views: (!lost).then_some(&read),
+                    };
+                    finish(scan.block(&block, &NoPause)).expect("a scan without a stop");
+                    at = to;
+                }
+            }
+        }
+        scan.finish()
     }
 
     fn run_spans<M: Measure>(
@@ -400,6 +532,23 @@ mod tests {
         assert!(CUT.plan(10, 10, 100).is_empty());
         assert!(CUT.plan(100, 200, 100).is_empty());
         assert_eq!(spans(CUT, 40, 500, 60), [[30, 40, 60, 60]]);
+    }
+
+    #[test]
+    fn a_block_says_what_is_missing() {
+        let views = [vec![1.0, 2.0, 3.0], vec![4.0]];
+        let block = Block {
+            at: 10,
+            len: 2,
+            views: Some(&views),
+        };
+        assert_eq!(block.view(0), (&[1.0, 2.0][..], 0));
+        assert_eq!(block.view(1), (&[4.0][..], 1));
+        let lost = Block {
+            views: None,
+            ..block
+        };
+        assert_eq!(lost.view(1), (&[][..], 2));
     }
 
     #[test]
