@@ -56,8 +56,8 @@ pub(crate) fn gutter_nyquist(state: AppState) -> f64 {
 }
 
 /// The top of the recording's whole frequency range as the kHz strip shows
-/// it (Nyquist, or the resampled Nyquist under XForm's Resam), tracked. 0
-/// with no file.
+/// it (Nyquist, or beside a spectrogram the resampled Nyquist under XForm's
+/// Resam), tracked. 0 with no file.
 pub(crate) fn strip_whole_top(state: AppState) -> f64 {
     let files = state.library.files().get();
     // On a timeline the strip covers the range of the file with the
@@ -70,7 +70,13 @@ pub(crate) fn strip_whole_top(state: AppState) -> f64 {
                 .and_then(|tl| tl.primary_segment().map(|s| s.file_index))
         })
         .or_else(|| state.library.current_index().get());
-    let decim = state.display.decimate_effective().get();
+    // The Wave view has no picture of the frequencies, and the band is set on
+    // the recording's.
+    let decim = if state.viewmode.main_view().get().is_spectrogram() {
+        state.display.decimate_effective().get()
+    } else {
+        0
+    };
     idx.and_then(|i| files.get(i))
         .map(|f| {
             let rate = f.audio.sample_rate;
