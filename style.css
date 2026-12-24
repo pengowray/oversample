@@ -720,11 +720,43 @@ details.da-row > summary:focus-visible {
 }
 
 /* PSD panel */
-.psd-controls-row {
+/* One line for each setting. The names have one width, so the controls are in
+   line. It fits the narrowest sidebar (220 px). */
+.psd-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px 4px;
+    font-size: 11px;
+    color: #999;
+}
+
+.psd-control {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 2px 0;
+}
+
+.psd-control > :first-child {
+    flex: 0 0 48px;
+    white-space: nowrap;
+}
+
+.psd-control .psd-btn {
+    min-height: 24px;
+    padding: 0 6px;
+    font-size: 11px;
+}
+
+.psd-scale {
+    margin-left: auto;
+}
+
+@media (pointer: coarse) {
+    .psd-control .psd-btn,
+    .psd-control .psd-nfft-select {
+        min-height: 34px;
+    }
 }
 
 .psd-nfft-select {
@@ -732,24 +764,9 @@ details.da-row > summary:focus-visible {
     color: #ccc;
     border: 1px solid #444;
     border-radius: 3px;
-    padding: 2px 4px;
+    height: 24px;
+    padding: 2px 2px;
     font-size: 11px;
-}
-
-.psd-filter-toggles {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 4px 12px;
-    font-size: 11px;
-}
-
-.psd-controls-sep {
-    width: 1px;
-    height: 14px;
-    background: #333;
-    margin: 0 2px;
 }
 
 .psd-btn-group {
@@ -864,7 +881,11 @@ details.da-row > summary:focus-visible {
 .psd-meta-text {
     font-size: 10px;
     color: #888;
-    padding: 2px 0;
+    padding: 2px 12px 6px;
+}
+
+.psd-keep {
+    padding: 0 12px;
 }
 
 /* Stereo image tab. The canvas is as wide as the sidebar and a little taller
@@ -970,8 +991,9 @@ details.da-row > summary:focus-visible {
     border-bottom: 1.5px solid #ccc;
     transform: rotate(45deg);
 }
-/* Over the sidebar, which on phones lies over the page. */
-.layer-panel.voice-of-menu {
+/* Over the sidebar, which on phones lies over the page. `menu-button-panel`:
+   every menu of components/menu_button.rs. */
+.layer-panel:is(.voice-of-menu, .menu-button-panel) {
     z-index: 1100;
 }
 .voice-of-menu [role="group"] + .layer-panel-title {

@@ -144,7 +144,8 @@ pub fn MenuButton(
             }
         });
     });
-    let panel_class: &'static str = Box::leak(format!("layer-panel {menu_class}").into_boxed_str());
+    let panel_class: &'static str =
+        Box::leak(format!("layer-panel menu-button-panel {menu_class}").into_boxed_str());
     let children = StoredValue::new(children);
     let menu_key = on_key.clone();
     view! {

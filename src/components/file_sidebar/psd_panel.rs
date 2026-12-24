@@ -144,12 +144,11 @@ pub(crate) fn PsdPanel() -> impl IntoView {
 
     view! {
         <div class="sidebar-panel" on:mouseleave=on_panel_leave>
-            // Controls
-            <div class="setting-group">
-                <div class="setting-group-title">"Power spectral density (PSD)"</div>
-                <div class="psd-controls-row">
-                    <label class="setting-label">"NFFT:"</label>
+            <div class="psd-controls">
+                <div class="psd-control">
+                    <label for="psd-fft-size">"FFT size"</label>
                     <select
+                        id="psd-fft-size"
                         class="psd-nfft-select"
                         on:change=move |ev: web_sys::Event| {
                             let target = ev.target().unwrap();
@@ -166,8 +165,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                             }
                         }).collect::<Vec<_>>()}
                     </select>
-                    // Log / Linear radio buttons
-                    <div class="psd-btn-group" style="margin-left:auto">
+                    <div class="psd-btn-group psd-scale" role="group" aria-label="Frequency scale">
                         <button
                             class=move || if !log_scale.get() { "psd-btn psd-btn-active" } else { "psd-btn" }
                             on:click=move |_| log_scale.set(false)
@@ -180,106 +178,106 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                         >"Log"</button>
                     </div>
                 </div>
-            </div>
-
-            // Filter toggle buttons + Freq range
-            <div class="psd-filter-toggles">
-                <div class="psd-btn-group">
-                    <button
-                        class=move || {
-                            if eq_off().is_some() { "psd-btn psd-btn-disabled" }
-                            else if state.psd.apply_eq().get() { "psd-btn psd-btn-active" }
-                            else { "psd-btn" }
-                        }
-                        aria-disabled=move || off::aria(eq_off())
-                        on:click=move |ev| {
-                            if !off::refused(state, &ev, eq_off) {
-                                state.psd.apply_eq().update(|v| *v = !*v);
+                <div class="psd-control">
+                    <span>"Peaks in"</span>
+                    <div class="psd-btn-group" role="group" aria-label="Peaks in">
+                        <button
+                            class=move || if freq_range_mode.get() == PsdFreqRangeMode::Auto { "psd-btn psd-btn-active" } else { "psd-btn" }
+                            on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::Auto)
+                            title="Look for peaks in the part's frequency range if it has one, else in the HFR band"
+                        >"Auto"</button>
+                        <button
+                            class=move || if freq_range_mode.get() == PsdFreqRangeMode::All { "psd-btn psd-btn-active" } else { "psd-btn" }
+                            on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::All)
+                            title="Look for peaks at all frequencies"
+                        >"All"</button>
+                        <button
+                            class=move || {
+                                let chosen = freq_range_mode.get() == PsdFreqRangeMode::Part;
+                                match (chosen, no_part_band().is_some()) {
+                                    (true, false) => "psd-btn psd-btn-active",
+                                    (true, true) => "psd-btn psd-btn-active psd-btn-dimmed",
+                                    (false, true) => "psd-btn psd-btn-disabled",
+                                    (false, false) => "psd-btn",
+                                }
                             }
-                        }
-                        title=move || off::title(state, "Measure after the EQ", eq_off())
-                    >"EQ"</button>
-                    <button
-                        class=move || {
-                            if notch_off().is_some() { "psd-btn psd-btn-disabled" }
-                            else if state.psd.apply_notch().get() { "psd-btn psd-btn-active" }
-                            else { "psd-btn" }
-                        }
-                        aria-disabled=move || off::aria(notch_off())
-                        on:click=move |ev| {
-                            if !off::refused(state, &ev, notch_off) {
-                                state.psd.apply_notch().update(|v| *v = !*v);
+                            aria-disabled=move || off::aria(part_off())
+                            on:click=move |ev| {
+                                if !off::refused(state, &ev, part_off) {
+                                    freq_range_mode.set(PsdFreqRangeMode::Part);
+                                }
                             }
-                        }
-                        title=move || off::title(state, "Measure after the notch filter", notch_off())
-                    >"Notch"</button>
-                    <button
-                        class=move || {
-                            if nr_off().is_some() { "psd-btn psd-btn-disabled" }
-                            else if state.psd.apply_nr().get() { "psd-btn psd-btn-active" }
-                            else { "psd-btn" }
-                        }
-                        aria-disabled=move || off::aria(nr_off())
-                        on:click=move |ev| {
-                            if !off::refused(state, &ev, nr_off) {
-                                state.psd.apply_nr().update(|v| *v = !*v);
+                            title=move || off::title(
+                                state,
+                                "Look for peaks in the frequency range of the selection, annotation, pulse or call",
+                                no_part_band(),
+                            )
+                        >"Part"</button>
+                        <button
+                            class=move || {
+                                let mode = freq_range_mode.get();
+                                let has_ff = off::psd_band(state).is_none();
+                                if mode == PsdFreqRangeMode::BandFF && has_ff { "psd-btn psd-btn-active" }
+                                else if mode == PsdFreqRangeMode::BandFF { "psd-btn psd-btn-active psd-btn-dimmed" }
+                                else if !has_ff { "psd-btn psd-btn-disabled" }
+                                else { "psd-btn" }
                             }
-                        }
-                        title=move || off::title(state, "Measure after the noise reduction", nr_off())
-                    >"NR"</button>
+                            aria-disabled=move || off::aria(band_off())
+                            on:click=move |ev| {
+                                if !off::refused(state, &ev, band_off) {
+                                    freq_range_mode.set(PsdFreqRangeMode::BandFF);
+                                }
+                            }
+                            title=move || off::title(state, "Look for peaks in the HFR band", off::psd_band(state))
+                        >"Band"</button>
+                    </div>
                 </div>
-                <span class="psd-controls-sep"></span>
-                <label class="setting-label" style="font-size:10px;color:#888">"Peaks in"</label>
-                <div class="psd-btn-group">
-                    <button
-                        class=move || if freq_range_mode.get() == PsdFreqRangeMode::Auto { "psd-btn psd-btn-active" } else { "psd-btn" }
-                        on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::Auto)
-                        title="Look for peaks in the part's frequency range if it has one, else in the HFR band"
-                    >"Auto"</button>
-                    <button
-                        class=move || if freq_range_mode.get() == PsdFreqRangeMode::All { "psd-btn psd-btn-active" } else { "psd-btn" }
-                        on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::All)
-                        title="Look for peaks at all frequencies"
-                    >"All"</button>
-                    <button
-                        class=move || {
-                            let chosen = freq_range_mode.get() == PsdFreqRangeMode::Part;
-                            match (chosen, no_part_band().is_some()) {
-                                (true, false) => "psd-btn psd-btn-active",
-                                (true, true) => "psd-btn psd-btn-active psd-btn-dimmed",
-                                (false, true) => "psd-btn psd-btn-disabled",
-                                (false, false) => "psd-btn",
+                <div class="psd-control">
+                    <span>"Filters"</span>
+                    <div class="psd-btn-group" role="group" aria-label="Filters">
+                        <button
+                            class=move || {
+                                if eq_off().is_some() { "psd-btn psd-btn-disabled" }
+                                else if state.psd.apply_eq().get() { "psd-btn psd-btn-active" }
+                                else { "psd-btn" }
                             }
-                        }
-                        aria-disabled=move || off::aria(part_off())
-                        on:click=move |ev| {
-                            if !off::refused(state, &ev, part_off) {
-                                freq_range_mode.set(PsdFreqRangeMode::Part);
+                            aria-disabled=move || off::aria(eq_off())
+                            on:click=move |ev| {
+                                if !off::refused(state, &ev, eq_off) {
+                                    state.psd.apply_eq().update(|v| *v = !*v);
+                                }
                             }
-                        }
-                        title=move || off::title(
-                            state,
-                            "Look for peaks in the frequency range of the selection, annotation, pulse or call",
-                            no_part_band(),
-                        )
-                    >"Part"</button>
-                    <button
-                        class=move || {
-                            let mode = freq_range_mode.get();
-                            let has_ff = off::psd_band(state).is_none();
-                            if mode == PsdFreqRangeMode::BandFF && has_ff { "psd-btn psd-btn-active" }
-                            else if mode == PsdFreqRangeMode::BandFF { "psd-btn psd-btn-active psd-btn-dimmed" }
-                            else if !has_ff { "psd-btn psd-btn-disabled" }
-                            else { "psd-btn" }
-                        }
-                        aria-disabled=move || off::aria(band_off())
-                        on:click=move |ev| {
-                            if !off::refused(state, &ev, band_off) {
-                                freq_range_mode.set(PsdFreqRangeMode::BandFF);
+                            title=move || off::title(state, "Measure after the EQ", eq_off())
+                        >"EQ"</button>
+                        <button
+                            class=move || {
+                                if notch_off().is_some() { "psd-btn psd-btn-disabled" }
+                                else if state.psd.apply_notch().get() { "psd-btn psd-btn-active" }
+                                else { "psd-btn" }
                             }
-                        }
-                        title=move || off::title(state, "Look for peaks in the HFR band", off::psd_band(state))
-                    >"Band"</button>
+                            aria-disabled=move || off::aria(notch_off())
+                            on:click=move |ev| {
+                                if !off::refused(state, &ev, notch_off) {
+                                    state.psd.apply_notch().update(|v| *v = !*v);
+                                }
+                            }
+                            title=move || off::title(state, "Measure after the notch filter", notch_off())
+                        >"Notch"</button>
+                        <button
+                            class=move || {
+                                if nr_off().is_some() { "psd-btn psd-btn-disabled" }
+                                else if state.psd.apply_nr().get() { "psd-btn psd-btn-active" }
+                                else { "psd-btn" }
+                            }
+                            aria-disabled=move || off::aria(nr_off())
+                            on:click=move |ev| {
+                                if !off::refused(state, &ev, nr_off) {
+                                    state.psd.apply_nr().update(|v| *v = !*v);
+                                }
+                            }
+                            title=move || off::title(state, "Measure after the noise reduction", nr_off())
+                        >"NR"</button>
+                    </div>
                 </div>
             </div>
 
@@ -295,16 +293,18 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                                 m.out.frame_count, m.out.freq_resolution,
                             ))
                         })}</div>
-                        <OffButton
-                            class="analysis-full-btn"
-                            title=keep_title
-                            off=keep_off
-                            on_press=Callback::new(move |_| {
-                                if let Some(m) = spectrum.get_untracked() {
-                                    measured::keep_shown(state, &m);
-                                }
-                            })
-                        >"Keep peaks as annotations"</OffButton>
+                        <div class="psd-keep">
+                            <OffButton
+                                class="analysis-full-btn"
+                                title=keep_title
+                                off=keep_off
+                                on_press=Callback::new(move |_| {
+                                    if let Some(m) = spectrum.get_untracked() {
+                                        measured::keep_shown(state, &m);
+                                    }
+                                })
+                            >"Keep peaks as annotations"</OffButton>
+                        </div>
                     </div>
                 </div>
             </Show>
