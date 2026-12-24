@@ -17,7 +17,7 @@ use crate::dsp::bit_analysis::{BitAnalysis, BitCaution};
 use crate::dsp::effective_nyquist::{EffectiveNyquistResult, EffectiveNyquistVerdict};
 use crate::dsp::firmware_test::{Unfit, MIN_SAMPLES};
 use crate::dsp::float_grid::{FloatGridResult, FloatGridVerdict, LowGainChannel};
-use crate::dsp::lsb_autocorr::LsbAutocorrResult;
+use crate::dsp::lsb_autocorr::{LsbAutocorrResult, LsbVerdict};
 use crate::dsp::pipistrelle::{self, PipistrelleResult, PipistrelleVerdict};
 use crate::dsp::wsnr::WsnrResult;
 use crate::types::AudioFormat;
@@ -405,6 +405,7 @@ pub fn build(input: &ReportInput) -> DataReport {
         groups,
         bit_charts: input
             .bit
+            .filter(|_| !is_lossy(input))
             .and_then(|bit| bit_charts::bit_charts(bit, input.bit_view)),
         device,
     }
@@ -581,9 +582,17 @@ fn unfit_text(why: Unfit, test: &FirmwareTest, skipped: usize, input: &ReportInp
                 n => format!("{} were", count(n as u64)),
             }
         ),
-        Unfit::EmptyLowBits => "The lowest bits of every sample are 0 in this file, so every \
-             setting of the test would fit."
-            .to_string(),
+        // Without this check, 34 of 35 demo recordings with empty low bits
+        // match, and nearly all of the 35 are from other recorders.
+        Unfit::EmptyLowBits => {
+            let empty = match input.lsb.map(|l| &l.verdict) {
+                Some(LsbVerdict::ZeroPaddedNBit { padding_bits, .. }) if *padding_bits > 1 => {
+                    format!("The lowest {padding_bits} bits of every analysed sample are 0")
+                }
+                _ => "The lowest bit of every analysed sample is 0".to_string(),
+            };
+            format!("{empty}, so the test can match even if the file is not from an AudioMoth.")
+        }
         Unfit::TooQuiet => format!(
             "The sound is too quiet. The test tried {} spread over the analysed audio, and the \
              level (RMS) of each was under {}.",
@@ -604,10 +613,16 @@ fn firmware_row(label: &str, answer: Result<(&str, Tone), String>) -> Row {
     }
 }
 
+/// The file does not store sample values: the samples are the decoder's. A
+/// W4V file is lossy too, though it is decoded to 16-bit samples.
+fn is_lossy(input: &ReportInput) -> bool {
+    bit_depth_certainty::is_lossy_compressed(input.format, input.bits_per_sample)
+}
+
 /// Lossy compression changes the exact sample values that the firmware tests
 /// need. `None` for a lossless file.
 fn lossy_reason(input: &ReportInput) -> Option<String> {
-    bit_depth_certainty::is_lossy_compressed(input.format, input.bits_per_sample).then(|| {
+    is_lossy(input).then(|| {
         format!(
             "The test needs the exact sample values that the recorder wrote. {} is a lossy \
              format, which does not keep them.",
@@ -616,8 +631,9 @@ fn lossy_reason(input: &ReportInput) -> Option<String> {
     })
 }
 
-/// Devices without the firmware, some of whose recordings match its test.
-const OTHER_MATCHES: &str = "Other devices that can match";
+/// The number that says that recorders without the firmware match its test
+/// too, with examples.
+const OTHER_MATCHES: &str = "Other recorders";
 
 /// A tick only when the file names a device with this firmware: files from
 /// other recorders match these tests too.
@@ -683,7 +699,14 @@ fn pipistrelle_row(
                 ),
             );
         if p.verdict != PipistrelleVerdict::NoMatch {
-            row = row.number(OTHER_MATCHES, "AudioMoth, Pettersson D1000X");
+            row = row.number(
+                OTHER_MATCHES,
+                format!(
+                    "Many 16-bit files at {} match too, for example from AudioMoth and \
+                     Pettersson D1000X.",
+                    rate_text(pipistrelle::NATIVE_SAMPLE_RATE)
+                ),
+            );
         }
         if let Some(cut) = p.best_db_cut {
             row = row.number(
@@ -752,7 +775,8 @@ fn audiomoth_row(a: &AudioMothResult, device: Option<&KnownDevice>, input: &Repo
         if a.verdict != AudioMothVerdict::NoMatch {
             row = row.number(
                 OTHER_MATCHES,
-                "Song Meter Mini Bat (firmware 2 or later), Song Meter Mini Bat 2",
+                "Some files match too, for example from Song Meter Mini Bat (firmware 2 or \
+                 later) and Song Meter Mini Bat 2.",
             );
         }
     }
@@ -964,8 +988,7 @@ fn bits_group(
         rows.push(row);
     }
 
-    let lossy = input.bits_per_sample == 0;
-    if !lossy && bit.total_samples > 0 {
+    if !is_lossy(input) && bit.total_samples > 0 {
         if !input.is_float && bit.headroom_bits > 0 {
             rows.push(
                 Row::new(
@@ -1037,16 +1060,19 @@ fn sample_values_group(input: &ReportInput, bit: &BitAnalysis) -> Option<Group> 
             .tone(Tone::Warning)
             .note("Uneven. The signal may be shifted away from zero.");
     }
-    if input.bits_per_sample == 0 {
+    let lossy = is_lossy(input);
+    if lossy {
         sign = sign.data("The decoded samples. A lossy file does not store sample values.");
     }
     let mut rows = vec![sign];
     // The odd bits, whose cells in the charts are amber too.
-    rows.extend(
-        bit_caution_lines(bit)
-            .into_iter()
-            .map(|line| Row::new("", line).tone(Tone::Warning)),
-    );
+    if !lossy {
+        rows.extend(
+            bit_caution_lines(bit)
+                .into_iter()
+                .map(|line| Row::new("", line).tone(Tone::Warning)),
+        );
+    }
     Some(Group {
         key: GroupKey::SampleValues,
         title: "Sample values",
@@ -2632,18 +2658,21 @@ mod tests {
              the level (RMS) of each was under \u{2212}64.3 dBFS."
         );
         assert!(quiet[1].contains("under \u{2212}60.8 dBFS"), "{}", quiet[1]);
-        let padded: Vec<f32> = loud
-            .iter()
-            .map(|s| (s * 2_048.0).round() / 2_048.0)
-            .collect();
-        assert_eq!(
-            reasons(&WAV_384, &padded),
-            [
-                "",
-                "The lowest bits of every sample are 0 in this file, so every setting of the \
-                 test would fit."
-            ]
-        );
+        for (steps, empty) in [
+            (2_048.0, "The lowest 4 bits of every analysed sample are 0"),
+            (16_384.0, "The lowest bit of every analysed sample is 0"),
+        ] {
+            let padded: Vec<f32> = loud.iter().map(|s| (s * steps).round() / steps).collect();
+            assert_eq!(
+                reasons(&WAV_384, &padded),
+                [
+                    "".to_string(),
+                    format!(
+                        "{empty}, so the test can match even if the file is not from an AudioMoth."
+                    )
+                ]
+            );
+        }
         assert_eq!(
             reasons(
                 &File {
@@ -2805,8 +2834,45 @@ mod tests {
             },
             &samples,
         ));
-        assert!(flipped.contains("\n      All 20,000 samples, flipped below zero\n"));
+        assert!(flipped.contains("\n      All 20,000 samples, below zero flipped\n"));
         assert!(!flipped.contains("Above zero: "));
+    }
+
+    #[test]
+    fn a_w4v_file_is_reported_as_lossy_in_every_group() {
+        // W4V is decoded to 16-bit samples, unlike MP3, but the file does not
+        // store them. Quiet, so the top bits are unused; one odd low bit.
+        let mut samples: Vec<f32> = noise(40_000, 0.05)
+            .iter()
+            .map(|s| (s * 16_384.0).round() / 16_384.0)
+            .collect();
+        samples[20_000] = 101.0 / 32_768.0;
+        let wav = report(&WAV_384, &samples);
+        let odd = |r: &DataReport| group(r, GroupKey::SampleValues).rows.len() > 1;
+        assert!(wav.bit_charts.is_some() && odd(&wav));
+        assert!(to_text(&wav).contains("Unused top bits: "));
+        for (format, bits) in [(AudioFormat::W4v, 16), (AudioFormat::Mp3, 0)] {
+            let report = report(
+                &File {
+                    format,
+                    bits,
+                    ..WAV_384
+                },
+                &samples,
+            );
+            assert!(report.bit_charts.is_none() && !odd(&report));
+            let sign = &group(&report, GroupKey::SampleValues).rows[0];
+            assert_eq!(
+                sign.data,
+                "The decoded samples. A lossy file does not store sample values."
+            );
+            assert!(sign.value.ends_with(" exactly zero"));
+            assert!(!to_text(&report).contains("Unused top bits"));
+            for row in &group(&report, GroupKey::RecorderTests).rows {
+                assert_eq!(row.value, "Not applicable");
+                assert!(row.reason.contains("is a lossy format"), "{}", row.reason);
+            }
+        }
     }
 
     #[test]

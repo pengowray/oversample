@@ -51,6 +51,11 @@ pub struct BitAnalysis {
     pub positive_counts: Vec<usize>,
     /// Per-bit counts for samples below zero only.
     pub negative_counts: Vec<usize>,
+    /// Per-bit counts of the same samples without their minus sign: -5 is
+    /// counted as 5. The size of the lowest value a sample can have needs one
+    /// more bit than the others, which is counted at the sign bit's index.
+    /// Only for integer files: a float already stores its sign separately.
+    pub negative_size_counts: Vec<usize>,
     pub positive_total: usize,
     pub negative_total: usize,
     /// Samples that are exactly zero. For a lossy file this and the two
@@ -109,6 +114,7 @@ pub fn analyze_bits(
         warnings,
         positive_counts: Vec::new(),
         negative_counts: Vec::new(),
+        negative_size_counts: Vec::new(),
         positive_total: 0,
         negative_total: 0,
         zero_total: 0,
@@ -142,6 +148,7 @@ pub fn analyze_bits(
     let mut last = vec![None::<usize>; n_bits];
     let mut pos_counts = vec![0usize; n_bits];
     let mut neg_counts = vec![0usize; n_bits];
+    let mut neg_size_counts = vec![0usize; if is_float { 0 } else { n_bits }];
     let mut pos_total = 0usize;
     let mut neg_total = 0usize;
     let mut zero_total = 0usize;
@@ -175,6 +182,7 @@ pub fn analyze_bits(
             &mut last,
             &mut pos_counts,
             &mut neg_counts,
+            &mut neg_size_counts,
             &mut pos_total,
             &mut neg_total,
             &mut zero_total,
@@ -280,6 +288,7 @@ pub fn analyze_bits(
         warnings,
         positive_counts: pos_counts,
         negative_counts: neg_counts,
+        negative_size_counts: neg_size_counts,
         positive_total: pos_total,
         negative_total: neg_total,
         zero_total,
@@ -298,6 +307,7 @@ fn analyze_int_bits(
     last: &mut [Option<usize>],
     pos_counts: &mut [usize],
     neg_counts: &mut [usize],
+    neg_size_counts: &mut [usize],
     pos_total: &mut usize,
     neg_total: &mut usize,
     zero_total: &mut usize,
@@ -324,6 +334,12 @@ fn analyze_int_bits(
             *neg_total += 1;
         } else {
             *pos_total += 1;
+        }
+        if is_negative {
+            let size = int_val.unsigned_abs();
+            for (b, count) in neg_size_counts.iter_mut().enumerate() {
+                *count += (size >> (n_bits - 1 - b)) as usize & 1;
+            }
         }
         for b in 0..n_bits {
             let bit_pos = mask_bits as usize - 1 - b;

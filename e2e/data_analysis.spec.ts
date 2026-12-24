@@ -135,7 +135,7 @@ test("the bit charts have three views, and the choice stays after a reload", asy
   // Flipped: 0% whatever the sign.
   const buttons = await page.locator(".bit-view-choice").boundingBox();
   await choice(page, "Flipped").click();
-  await expect(headers(page).first()).toHaveText("All 96,000 samples, flipped below zero");
+  await expect(headers(page).first()).toHaveText("All 96,000 samples, below zero flipped");
   await expect(cell(chart(page, 0), "14").locator(".bit-value")).toHaveText("0%");
   await expect(cell(chart(page, 0), "14")).toHaveClass("bit-cell unused");
   await expect(cell(chart(page, 0), "S").locator(".bit-value")).toHaveText(share);

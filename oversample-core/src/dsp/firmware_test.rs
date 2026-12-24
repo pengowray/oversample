@@ -20,7 +20,9 @@ pub enum Unfit {
     SampleRate,
     /// Fewer than [`MIN_SAMPLES`] samples.
     TooShort,
-    /// The lowest bits of every sample are 0, so every setting would fit.
+    /// The lowest bits of every sample are 0, so AudioMoth's test can match
+    /// whichever recorder made the file: every setting whose gain is no more
+    /// than the samples' common factor fits.
     EmptyLowBits,
     /// Every piece is quieter than the test needs.
     TooQuiet,

@@ -867,6 +867,7 @@ mod tests {
             warnings: vec![],
             positive_counts: vec![],
             negative_counts: vec![],
+            negative_size_counts: vec![],
             positive_total: 0,
             negative_total: 0,
             zero_total: 0,
