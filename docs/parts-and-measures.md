@@ -93,8 +93,9 @@ on which part was asked for, except through `PieceSound::alone`.
 One piece is measured at a time, in slices after the tiles of the main view:
 8 ms while the view is still, up to 5 ms after each frame while it moves or
 sound plays, less when tiles are missing. A device that draws few frames gives
-it at least 15% of the time. Between two slices a piece lets one
-with a higher `Priority` go first:
+it at least 15% of the time. While even the coarsest tiles in view are missing,
+it gets one slice in 10 frames. Between two slices a piece lets one with a
+higher `Priority` go first:
 
 1. `Asked`: the user pressed something and waits for the answer
 2. `TabLast`: the only piece still missing in the part the open tab shows
@@ -104,9 +105,10 @@ with a higher `Priority` go first:
 
 A piece can become more urgent while it waits or is half done
 (`queue::Urgency`): when it comes into view, or when another panel needs the
-same piece, which then waits for it instead of measuring it again. When the
-part or the view changes, a waiting piece that is not needed any more ends at
-once, so that the new part does not wait for the old one's turn.
+same piece. That panel then waits for it instead of measuring it again, and
+the piece is finished even if the panel that began it does not need it any
+more. When the part or the view has changed, a waiting piece that is not needed
+any more ends, so that the new part does not wait for the old one's turn.
 
 `tile_work::set_playing` and `note_other_view_moved` tell the queue that the
 main view moves, for all main views. While the page is hidden there are no
@@ -116,7 +118,8 @@ frames, and slices are 30 ms.
 until the part has not changed for 120 ms (300 ms at most), measures from the
 part's start, and shows what it has every 500 ms. When the part moves on
 during a measurement, as "In view" does while the recording plays, that
-measurement is finished and shown first. After a minute of work on
+measurement is finished and shown first, unless the view has jumped to another
+place. After a minute of work on
 one part it pauses, and the bar offers "Measure the rest". The play position
 and the microphone's sound are measured as one piece, at once, and not kept.
 Between two blocks of the microphone the part stays the same but the browser

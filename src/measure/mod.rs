@@ -29,7 +29,7 @@ use crate::pip::focus::SoundId;
 use crate::region::Sound;
 use crate::state::AppState;
 use oversample_core::measure::{Edges, Measure, PieceSound, Pieces, Span};
-use queue::{Begun, Slices, Urgency};
+use queue::{PieceKey, Slices, Urgency};
 use std::sync::Arc;
 
 /// Why a piece was not measured.
@@ -74,13 +74,11 @@ async fn piece<M: Measure>(
         span,
         alone,
     };
-    queue::raise_begun(&which, slices);
-    let _turn = queue::take_turn(slices).await?;
+    let _turn = queue::take_turn(slices, PieceKey::new(which)).await?;
     // Measured by another panel while this one waited.
     if let Some(p) = store::get::<M>(&id, settings, span, alone) {
         return Ok(p);
     }
-    let _begun = Begun::new(which, slices);
     let made = unkept::<M>(state, sound, settings, (span, alone), slices).await?;
     let made = Arc::new(made);
     if sound.is_open(state) {

@@ -452,11 +452,11 @@ const OTHER_LEAST_MS: f64 = 1.5;
 /// While the page is hidden. A slice then begins only every
 /// [`FRAME_WAIT_MAX_MS`].
 const OTHER_HIDDEN_MS: f64 = 30.0;
-/// The least share of the time on a device that draws few frames a second.
+/// The least share of a frame's time on a device that draws few a second.
 /// A few ms after each frame would be next to nothing there, and the pitch
 /// strip would fall behind the play position.
 const OTHER_SHARE: f64 = 0.15;
-/// Slices further apart than this are of a device that draws few frames.
+/// Frames further apart than this are of a device that draws few.
 const SLOW_FRAME_MS: f64 = 25.0;
 /// Slices further apart than this are of different work.
 const OTHER_WORK_MS: f64 = 300.0;
@@ -471,11 +471,10 @@ pub(crate) async fn next_other_slice() -> f64 {
         yield_task().await;
         return OTHER_IDLE_MS;
     }
-    for _ in 0..OTHER_BEHIND_FRAMES {
+    let mut frames = 0;
+    while frames < OTHER_BEHIND_FRAMES && (frames == 0 || picture_behind()) {
         after_frame().await;
-        if !picture_behind() {
-            break;
-        }
+        frames += 1;
     }
     if web_sys::window()
         .and_then(|w| w.document())
@@ -486,15 +485,16 @@ pub(crate) async fn next_other_slice() -> f64 {
     let now = now_ms();
     let since_last = now - LAST_OTHER_MS.with(|t| t.replace(now));
     let since_frame = now - FRAME_START_MS.with(|f| f.get());
-    other_slice_ms(since_frame, since_last, BUSY.with(|b| b.get()))
+    let frame = since_last / f64::from(frames);
+    other_slice_ms(since_frame, frame, BUSY.with(|b| b.get()))
 }
 
 /// How long a slice of other work may last that begins `since_frame` ms after
-/// the frame began and `since_last` ms after the slice before it began, while
-/// the view moves.
-fn other_slice_ms(since_frame: f64, since_last: f64, beside_tiles: bool) -> f64 {
-    let slow = (SLOW_FRAME_MS..OTHER_WORK_MS).contains(&since_last);
-    let share = if slow { OTHER_SHARE * since_last } else { 0.0 };
+/// the frame began, while the view moves. `frame` is the time from one frame
+/// to the next, since the slice before.
+fn other_slice_ms(since_frame: f64, frame: f64, beside_tiles: bool) -> f64 {
+    let slow = (SLOW_FRAME_MS..OTHER_WORK_MS).contains(&frame);
+    let share = if slow { OTHER_SHARE * frame } else { 0.0 };
     let after_frame = if beside_tiles {
         OTHER_LEAST_MS
     } else {

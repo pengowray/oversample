@@ -93,7 +93,10 @@ pub fn ahead<M: Measure>(
     });
     let for_cleanup = StoredValue::new_local(runner.clone());
     on_cleanup(move || {
-        for_cleanup.try_with_value(|r| r.gone.set(true));
+        for_cleanup.try_with_value(|r| {
+            r.gone.set(true);
+            r.urgency.look_again();
+        });
     });
     Effect::new(move |_| {
         let want = wanted();

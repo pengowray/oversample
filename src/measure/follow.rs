@@ -125,6 +125,8 @@ struct Runner<M: Measure> {
     /// `RegionState::go_on` when this part was first wanted.
     go_on_before: Cell<u32>,
     running: Cell<bool>,
+    /// [`look_once_settled`] is waiting.
+    will_look: Cell<bool>,
     /// The panel is closed.
     gone: Cell<bool>,
     urgency: Urgency,
@@ -151,6 +153,7 @@ pub fn follow<M: Measure>(
         shown_ms: Cell::new(0.0),
         go_on_before: Cell::new(state.region.go_on().get_untracked()),
         running: Cell::new(false),
+        will_look: Cell::new(false),
         gone: Cell::new(false),
         urgency: Urgency::new(Priority::Tab),
     });
@@ -162,7 +165,10 @@ pub fn follow<M: Measure>(
     };
     let for_cleanup = StoredValue::new_local(runner.clone());
     on_cleanup(move || {
-        for_cleanup.try_with_value(|r| r.gone.set(true));
+        for_cleanup.try_with_value(|r| {
+            r.gone.set(true);
+            r.urgency.look_again();
+        });
     });
     Effect::new(move |_| {
         let want = wanted();
@@ -174,6 +180,9 @@ pub fn follow<M: Measure>(
             return;
         }
         runner.change(want);
+        if !runner.will_look.replace(true) {
+            leptos::task::spawn_local(look_once_settled(runner.clone()));
+        }
         if !runner.running.replace(true) {
             leptos::task::spawn_local(run(runner.clone()));
         }
@@ -267,9 +276,14 @@ impl<M: Measure> Runner<M> {
             return false;
         };
         // A view that follows playback moves about once in 1/32 of its length.
-        let playing = || self.state.playback.is_playing().get_untracked();
-        let moving = now_ms() - self.changed_ms.get() < SETTLE_MS
-            || (n.part.kind == Kind::InView && playing());
+        // One that does not overlap the view from before was jumped to.
+        let follows_playback = || {
+            n.part.kind == Kind::InView
+                && n.part.start < w.part.end
+                && w.part.start < n.part.end
+                && self.state.playback.is_playing().get_untracked()
+        };
+        let moving = now_ms() - self.changed_ms.get() < SETTLE_MS || follows_playback();
         moving
             && n.part.kind == w.part.kind
             && n.part.sound == w.part.sound
@@ -341,6 +355,20 @@ impl<M: Measure> Runner<M> {
         }
         false
     }
+}
+
+/// Once the part has stopped changing, a piece that waits for its turn may
+/// not be needed any more ([`Runner::still_moves`]).
+async fn look_once_settled<M: Measure>(r: Rc<Runner<M>>) {
+    loop {
+        let left = r.changed_ms.get() + SETTLE_MS - now_ms();
+        if left < 0.0 || r.gone.get() {
+            break;
+        }
+        sleep_ms(left.ceil() as i32 + 1).await;
+    }
+    r.will_look.set(false);
+    r.urgency.look_again();
 }
 
 /// Measures what is wanted until nothing new is.
