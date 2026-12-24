@@ -5266,35 +5266,39 @@ impl AppState {
 
     /// Push a bat book BandFF override. Enables HFR if not already on.
     pub fn push_bat_book_ff(&self, lo: f64, hi: f64) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        let peak_mode = self.in_peak_mode();
-        self.viewmode.focus_stack().update(|s| {
-            s.push_override(FocusSource::BatBook, FocusRange::new(lo, hi));
-            if !s.hfr_enabled() {
-                s.set_hfr_enabled(true);
-            }
+        self.push_ff_layer(crate::focus_stack::FocusSource::BatBook, lo, hi);
+    }
+
+    fn push_ff_layer(&self, source: crate::focus_stack::FocusSource, lo: f64, hi: f64) {
+        use crate::focus_stack::{AppMode, FocusRange};
+        let stack = self.viewmode.focus_stack();
+        let mode = self.playback.mode().get_untracked();
+        let (was_on, for_band, own_mode, own_pass) = stack.with_untracked(|s| {
+            (
+                s.hfr_enabled(),
+                matches!(s.app_mode(mode), Some(AppMode::ForBand(_))),
+                s.saved_playback_mode(),
+                s.saved_bandpass_mode(),
+            )
         });
-        // Ensure playback mode is not Normal when HFR is on. The mode of a
-        // peak is chosen again in `sync_focus_outputs`.
-        if self.playback.mode().get_untracked() == PlaybackMode::Normal && !peak_mode {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_playback_mode();
-            self.playback
-                .mode()
-                .set(saved.unwrap_or(PlaybackMode::PitchShift));
+        stack.update(|s| {
+            s.push_override(source, FocusRange::new(lo, hi));
+            s.set_hfr_enabled(true);
+        });
+        if !was_on {
+            self.swap_gains();
+        }
+        // Ensure playback mode is not Normal when HFR is on. A mode chosen
+        // because of a peak is chosen again in `sync_focus_outputs`.
+        if mode == PlaybackMode::Normal && !for_band {
+            let start = own_mode.unwrap_or(PlaybackMode::PitchShift);
+            stack.update(|s| s.set_app_mode(own_mode.is_none().then_some(AppMode::Start(start))));
+            self.playback.mode().set(start);
         }
         if self.filter.bandpass_mode().get_untracked() == BandpassMode::Off {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_bandpass_mode();
             self.filter
                 .bandpass_mode()
-                .set(saved.unwrap_or(BandpassMode::Auto));
+                .set(own_pass.unwrap_or(BandpassMode::Auto));
         }
         self.sync_focus_outputs();
     }
@@ -5317,48 +5321,21 @@ impl AppState {
     }
 
     /// Turns HFR off when it was on only for the band of a species or an
-    /// annotation. The two gains are not swapped, because
-    /// [`Self::push_bat_book_ff`] and [`Self::push_annotation_ff`] turn HFR on
-    /// without that. The caller writes the outputs.
-    pub(crate) fn turn_off_layers_hfr(&self) {
-        self.viewmode
-            .focus_stack()
-            .update(|s| s.set_hfr_enabled(false));
+    /// annotation. The caller writes the outputs.
+    fn turn_off_layers_hfr(&self) {
+        let stack = self.viewmode.focus_stack();
+        if !stack.with_untracked(|s| s.hfr_enabled()) {
+            return;
+        }
+        stack.update(|s| s.set_hfr_enabled(false));
+        self.swap_gains();
         self.playback.mode().set(PlaybackMode::Normal);
         self.filter.bandpass_mode().set(BandpassMode::Off);
     }
 
     /// Push an annotation BandFF override. Only for annotations with freq bounds.
     pub fn push_annotation_ff(&self, lo: f64, hi: f64) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        let peak_mode = self.in_peak_mode();
-        self.viewmode.focus_stack().update(|s| {
-            s.push_override(FocusSource::Annotation, FocusRange::new(lo, hi));
-            if !s.hfr_enabled() {
-                s.set_hfr_enabled(true);
-            }
-        });
-        if self.playback.mode().get_untracked() == PlaybackMode::Normal && !peak_mode {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_playback_mode();
-            self.playback
-                .mode()
-                .set(saved.unwrap_or(PlaybackMode::PitchShift));
-        }
-        if self.filter.bandpass_mode().get_untracked() == BandpassMode::Off {
-            let saved = self
-                .viewmode
-                .focus_stack()
-                .get_untracked()
-                .saved_bandpass_mode();
-            self.filter
-                .bandpass_mode()
-                .set(saved.unwrap_or(BandpassMode::Auto));
-        }
-        self.sync_focus_outputs();
+        self.push_ff_layer(crate::focus_stack::FocusSource::Annotation, lo, hi);
     }
 
     /// Pop the annotation BandFF override.
@@ -5442,7 +5419,6 @@ impl AppState {
         }
     }
 
-    /// Toggle HFR on/off. Saves/restores playback mode, bandpass, and gain.
     /// Set the playback gain mode, keeping `gain.auto` and the mode the Gain
     /// switch turns back on in step.
     pub fn set_gain_mode(&self, mode: GainMode) {
@@ -5496,22 +5472,19 @@ impl AppState {
         }
     }
 
-    /// Whether HFR is on in a mode that was chosen because of a peak
-    /// (`crate::listen::sync_with_band`).
-    pub(crate) fn in_peak_mode(&self) -> bool {
-        let mode = self.playback.mode().get_untracked();
-        self.viewmode
-            .focus_stack()
-            .with_untracked(|s| s.in_peak_mode(mode))
-    }
-
-    pub fn toggle_hfr(&self) {
-        // Swap gain_db between HFR-on and HFR-off so we don't blast eardrums
+    /// Swap gain_db between HFR-on and HFR-off so we don't blast eardrums.
+    /// Every way of turning HFR on or off calls this: files and scenes read the
+    /// two gains by whether HFR is on.
+    fn swap_gains(&self) {
         let current_gain = self.gain.db().get_untracked();
         let stashed_gain = self.gain.db_stash().get_untracked();
         self.gain.db().set(stashed_gain);
         self.gain.db_stash().set(current_gain);
+    }
 
+    /// Toggle HFR on/off. Saves/restores playback mode, bandpass, and gain.
+    pub fn toggle_hfr(&self) {
+        self.swap_gains();
         let stack = self.viewmode.focus_stack().get_untracked();
         if stack.hfr_enabled() {
             // Turning off: save current mode
@@ -5530,15 +5503,10 @@ impl AppState {
                 self.playback.mode().set(mode);
             }
             let pass = stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto);
-            self.viewmode.focus_stack().update(|s| {
-                s.set_hfr_enabled(true);
-                if s.peak_mode().is_some() {
-                    // `sync_focus_outputs` below chooses both again for the
-                    // band.
-                    s.set_peak_mode(Some(mode));
-                    s.set_peak_pass((pass == BandpassMode::Off).then_some(pass));
-                }
-            });
+            // At a peak `sync_focus_outputs` below chooses both for the band.
+            self.viewmode
+                .focus_stack()
+                .update(|s| s.turn_hfr_on(now, mode, pass));
             self.filter.bandpass_mode().set(pass);
         }
         self.sync_focus_outputs();

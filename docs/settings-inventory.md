@@ -341,9 +341,10 @@ selection turns HFR off for that play and on again when it stops
 
 Choosing a peak in the Power spectrum tab turns HFR on in a mode that the app chooses, for example
 1:1 for a band below 20 kHz. Until the user chooses a mode, the app chooses it again when another
-HFR band comes into force, also after a file switch (`listen::sync_peak_mode`), and turning HFR off
-does not store it (`FocusStack::peak_mode`). A scene that opens ends this, and closing the scene
-puts it back (`src/scenes/apply.rs`).
+HFR band comes into force, also after a file switch (`listen::sync_with_band`). `HfrChoices` in the
+focus stack says which mode and PASS are the user's own and which the app chose; turning HFR off
+stores a mode only when the app did not choose it. In a scene none counts as chosen by the app, and
+closing the scene puts the record back (`src/scenes/apply.rs`).
 
 - Way A: a scene stores `hear.mode` only; `direct` means HFR off and any other mode means HFR on.
   This loses HFR on with 1:1, which a file at 48 kHz or less uses for the band-pass alone
@@ -410,8 +411,9 @@ scene become the file's own, and its linked files' own, as soon as the user open
 
 ### 4.5 Gain held in two fields
 
-`gain.db` is the gain for the current HFR state and `gain.db_stash` the gain for the other one;
-`toggle_hfr` swaps them (`src/state.rs:5156` to `:5160`). `FileSettings` stores them the other way
+`gain.db` is the gain for the current HFR state and `gain.db_stash` the gain for the other one.
+Every way of turning HFR on or off swaps them (`swap_gains` in `src/state.rs`), also a species or an
+annotation that turns it on for its band. `FileSettings` stores them the other way
 round, fixed as HFR off and HFR on (`src/state.rs:92` to `:103`). A scene's `hear.gain.db` has to be
 written after HFR is set, into whichever field is active then. While listening, the same slider
 sets `gain.live_db` instead (`src/components/hearing_bar.rs:200`).

@@ -125,6 +125,41 @@ pub struct FocusLayer {
     pub adopted: bool,
 }
 
+/// Who chose the playback mode and the PASS that HFR has.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HfrChoices {
+    /// The user's own, for the next time HFR is turned on. None: none chosen
+    /// yet.
+    pub own_mode: Option<PlaybackMode>,
+    pub own_pass: Option<BandpassMode>,
+    /// The mode in force, when the app chose it. Another mode in force was
+    /// chosen since, by the user, a scene or a Play button. Kept while HFR is
+    /// off, so that a band around a peak comes back in a mode for that band.
+    pub app_mode: Option<AppMode>,
+    /// The PASS in force, when the user's own is Off and the app chooses it by
+    /// the band: Auto around a peak, else Off. Another PASS in force was chosen
+    /// since. None while HFR is off.
+    pub app_pass: Option<BandpassMode>,
+}
+
+/// A playback mode that the app chose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AppMode {
+    /// HFR started in it, because the user had none of their own.
+    Start(PlaybackMode),
+    /// Chosen for the band, since a peak was chosen, and chosen again when the
+    /// band changes (`crate::listen`).
+    ForBand(PlaybackMode),
+}
+
+impl AppMode {
+    pub fn mode(self) -> PlaybackMode {
+        match self {
+            Self::Start(mode) | Self::ForBand(mode) => mode,
+        }
+    }
+}
+
 /// What was in force before the band was set around a peak, so that pressing
 /// the peak's button again can put it back (`crate::listen`).
 #[derive(Clone, Debug)]
@@ -132,10 +167,9 @@ pub struct BeforePeak {
     pub user_range: FocusRange,
     pub overrides: Vec<FocusLayer>,
     pub hfr_on: bool,
-    /// The playback mode, and `FocusStack::peak_mode`. Used only when HFR was
-    /// on.
+    /// The playback mode, and who had chosen it. Used only when HFR was on.
     pub mode: PlaybackMode,
-    pub peak_mode: Option<PlaybackMode>,
+    pub choices: HfrChoices,
     pub active_focus: Option<ActiveFocus>,
 }
 
@@ -177,19 +211,10 @@ pub struct FocusStack {
     overrides: Vec<FocusLayer>,
     /// Whether HFR is enabled (orthogonal to the layer stack).
     hfr_enabled: bool,
-    /// Saved playback mode for HFR restore.
-    hfr_saved_playback_mode: Option<PlaybackMode>,
-    /// Saved bandpass mode for HFR restore.
-    hfr_saved_bandpass_mode: Option<BandpassMode>,
+    /// The user's own mode and PASS for HFR, and those the app chose.
+    choices: HfrChoices,
     /// Set only while the band is one set around a peak.
     before_peak: Option<BeforePeak>,
-    /// The mode in force, when choosing a peak turned HFR on and the user has
-    /// not chosen a mode since. `hfr_saved_playback_mode` is still the user's.
-    peak_mode: Option<PlaybackMode>,
-    /// The PASS in force, when the user's own is Off and the app chooses it by
-    /// the band: Auto around a peak, else Off. None when the user has chosen a
-    /// PASS since, and while HFR is off.
-    peak_pass: Option<BandpassMode>,
 }
 
 impl Default for FocusStack {
@@ -204,11 +229,8 @@ impl FocusStack {
             user_range: FocusRange::inactive(),
             overrides: Vec::new(),
             hfr_enabled: false,
-            hfr_saved_playback_mode: None,
-            hfr_saved_bandpass_mode: None,
+            choices: HfrChoices::default(),
             before_peak: None,
-            peak_mode: None,
-            peak_pass: None,
         }
     }
 
@@ -287,38 +309,24 @@ impl FocusStack {
         out
     }
 
+    /// The user's own mode for HFR.
     pub fn saved_playback_mode(&self) -> Option<PlaybackMode> {
-        self.hfr_saved_playback_mode
+        self.choices.own_mode
     }
 
+    /// The user's own PASS for HFR.
     pub fn saved_bandpass_mode(&self) -> Option<BandpassMode> {
-        self.hfr_saved_bandpass_mode
+        self.choices.own_pass
     }
 
-    /// The mode the app chose because of a peak, unless the user has chosen
-    /// another since. Kept while HFR is off.
-    pub fn peak_mode(&self) -> Option<PlaybackMode> {
-        self.peak_mode
+    pub fn choices(&self) -> HfrChoices {
+        self.choices
     }
 
-    /// Whether HFR is on in a mode that the app chose because of a peak.
-    /// `mode` is the one in force.
-    pub fn in_peak_mode(&self, mode: PlaybackMode) -> bool {
-        self.hfr_enabled && self.peak_mode == Some(mode)
-    }
-
-    /// Whether the app itself chose `mode`, the one HFR is on in, and not
-    /// because of a peak. The user has not chosen any then. The app starts HFR
-    /// in 1:1 or PS: any other mode is from a scene, or from the button that
-    /// plays a second selected mode.
-    pub fn is_start_mode(&self, mode: PlaybackMode) -> bool {
-        self.hfr_saved_playback_mode.is_none()
-            && matches!(mode, PlaybackMode::Normal | PlaybackMode::PitchShift)
-    }
-
-    /// See the field of the same name.
-    pub fn peak_pass(&self) -> Option<BandpassMode> {
-        self.peak_pass
+    /// The app's choice, when HFR is on in a mode that the app chose. `mode` is
+    /// the one in force.
+    pub fn app_mode(&self, mode: PlaybackMode) -> Option<AppMode> {
+        (self.choices.app_mode).filter(|a| self.hfr_enabled && a.mode() == mode)
     }
 
     // ── Mutations ────────────────────────────────────────────────────────
@@ -375,6 +383,15 @@ impl FocusStack {
         }
         let (user_range, layers) = self.selections_without_peak()?;
         Some(layers.last().map_or(user_range, |l| l.range)).filter(FocusRange::is_active)
+    }
+
+    /// The mode from before the peak, and the app's choice of it. None when it
+    /// is out of date: the user's own mode has changed since, in this file or
+    /// in another.
+    pub fn mode_without_peak(&self) -> Option<(PlaybackMode, Option<AppMode>)> {
+        let before = self.before_peak.as_ref()?;
+        (before.choices.own_mode == self.choices.own_mode)
+            .then_some((before.mode, before.choices.app_mode))
     }
 
     fn write_user_range(&mut self, range: FocusRange) {
@@ -443,39 +460,67 @@ impl FocusStack {
     pub fn set_hfr_enabled(&mut self, enabled: bool) {
         self.hfr_enabled = enabled;
         if !enabled {
-            self.peak_pass = None;
+            self.choices.app_pass = None;
         }
     }
 
     /// The user's own mode for HFR.
     pub fn set_saved_playback_mode(&mut self, mode: Option<PlaybackMode>) {
-        self.hfr_saved_playback_mode = mode;
-        self.peak_mode = None;
+        self.choices.own_mode = mode;
+        self.choices.app_mode = None;
     }
 
     /// The user's own PASS for HFR. Opening a file writes the file's here, so
     /// this says nothing about the PASS in force.
     pub fn set_saved_bandpass_mode(&mut self, mode: Option<BandpassMode>) {
-        self.hfr_saved_bandpass_mode = mode;
+        self.choices.own_pass = mode;
     }
 
-    /// See the field of the same name. Leaves the user's own mode as it is.
-    pub fn set_peak_mode(&mut self, mode: Option<PlaybackMode>) {
-        self.peak_mode = mode;
+    /// The app chose the mode in force, or with None it did not. Leaves the
+    /// user's own mode as it is.
+    pub fn set_app_mode(&mut self, mode: Option<AppMode>) {
+        self.choices.app_mode = mode;
     }
 
-    /// See the field of the same name. Leaves the user's own PASS as it is.
-    pub fn set_peak_pass(&mut self, pass: Option<BandpassMode>) {
-        self.peak_pass = pass;
+    /// The same for PASS.
+    pub fn set_app_pass(&mut self, pass: Option<BandpassMode>) {
+        self.choices.app_pass = pass;
+    }
+
+    /// From here the mode goes with the band, because a peak was chosen while
+    /// `mode` and `pass` were in force. A mode that the user chose stays while
+    /// HFR is on. With the app's, a PASS that is Off goes with the band too: at
+    /// 1:1 the band is heard only through PASS.
+    pub fn choose_for_band(&mut self, mode: PlaybackMode, pass: BandpassMode) {
+        if self.hfr_enabled && self.app_mode(mode).is_none() {
+            return;
+        }
+        self.choices.app_mode = Some(AppMode::ForBand(mode));
+        if self.hfr_enabled && pass == BandpassMode::Off {
+            self.choices.app_pass = Some(pass);
+        }
+    }
+
+    /// HFR is turned on in `mode` and `pass`. `before` is the mode from before.
+    pub fn turn_hfr_on(&mut self, before: PlaybackMode, mode: PlaybackMode, pass: BandpassMode) {
+        self.hfr_enabled = true;
+        let has_own = self.choices.own_mode.is_some();
+        self.choices.app_mode = match self.choices.app_mode {
+            Some(AppMode::ForBand(_)) => Some(AppMode::ForBand(mode)),
+            _ if !has_own && before == PlaybackMode::Normal => Some(AppMode::Start(mode)),
+            _ => None,
+        };
+        let by_band = pass == BandpassMode::Off && self.choices.app_mode.is_some();
+        self.choices.app_pass = by_band.then_some(pass);
     }
 
     /// HFR is turned off while `mode` and `pass` are in force. They are kept
     /// for the next time, unless the app chose them.
     pub fn turn_hfr_off(&mut self, mode: PlaybackMode, pass: BandpassMode) {
-        if !self.in_peak_mode(mode) && !self.is_start_mode(mode) {
+        if self.app_mode(mode).is_none() {
             self.set_saved_playback_mode(Some(mode));
         }
-        let own = if self.peak_pass == Some(pass) {
+        let own = if self.choices.app_pass == Some(pass) {
             BandpassMode::Off
         } else {
             pass
@@ -487,9 +532,11 @@ impl FocusStack {
 
 #[cfg(test)]
 mod tests {
-    use super::{BeforePeak, FocusLayer, FocusRange, FocusSource, FocusStack};
+    use super::{
+        AppMode::*, BeforePeak, FocusLayer, FocusRange, FocusSource, FocusStack, HfrChoices,
+    };
     use crate::state::BandpassMode;
-    use crate::state::PlaybackMode::*;
+    use crate::state::PlaybackMode::{self, *};
 
     fn marked(lo: f64, hi: f64, mark: f64) -> FocusRange {
         FocusRange::new(lo, hi).with_mark(Some(mark))
@@ -520,7 +567,7 @@ mod tests {
             overrides,
             hfr_on: true,
             mode: PitchShift,
-            peak_mode: None,
+            choices: HfrChoices::default(),
             active_focus: None,
         }
     }
@@ -562,63 +609,126 @@ mod tests {
         assert!(s.before_peak().is_some());
     }
 
+    fn users_own(s: &FocusStack) -> (Option<PlaybackMode>, Option<BandpassMode>) {
+        (s.saved_playback_mode(), s.saved_bandpass_mode())
+    }
+
     #[test]
     fn the_mode_and_pass_of_a_peak_are_not_kept_for_next_time() {
         let mut s = at_peak(7_000.0, 8_000.0, 7_500.0);
         s.set_saved_playback_mode(Some(TimeExpansion));
         s.set_saved_bandpass_mode(Some(BandpassMode::Off));
-        let user_s_own = |s: &FocusStack| (s.saved_playback_mode(), s.saved_bandpass_mode());
+        s.choose_for_band(Normal, BandpassMode::Off);
+        s.turn_hfr_on(Normal, TimeExpansion, BandpassMode::Off);
+        assert_eq!(s.app_mode(TimeExpansion), Some(ForBand(TimeExpansion)));
+        assert_eq!(s.choices().app_pass, Some(BandpassMode::Off));
 
-        s.set_hfr_enabled(true);
-        s.set_peak_mode(Some(Normal));
-        s.set_peak_pass(Some(BandpassMode::Auto));
+        // `listen::sync_with_band` chooses these for the band.
+        s.set_app_mode(Some(ForBand(Normal)));
+        s.set_app_pass(Some(BandpassMode::Auto));
         // Another file has another PASS of its own.
         s.set_saved_bandpass_mode(Some(BandpassMode::On));
         s.turn_hfr_off(Normal, BandpassMode::Auto);
         assert_eq!(
-            user_s_own(&s),
+            users_own(&s),
             (Some(TimeExpansion), Some(BandpassMode::Off))
         );
-        assert!(!s.hfr_enabled() && !s.in_peak_mode(Normal));
-        assert_eq!(s.peak_pass(), None);
-        // HFR comes on again with the same band: the mode can be chosen again.
-        assert_eq!(s.peak_mode(), Some(Normal));
+        assert_eq!(s.app_mode(Normal), None, "HFR is off");
+        assert_eq!(s.choices().app_pass, None);
+        // HFR comes on again with the same band: the mode goes with it again.
+        s.turn_hfr_on(Normal, TimeExpansion, BandpassMode::Off);
+        assert_eq!(s.app_mode(TimeExpansion), Some(ForBand(TimeExpansion)));
 
-        // Without a peak, both are kept.
-        s.set_hfr_enabled(true);
+        // Modes that the app did not choose are kept.
         s.turn_hfr_off(Heterodyne, BandpassMode::Auto);
-        assert_eq!(user_s_own(&s), (Some(Heterodyne), Some(BandpassMode::Auto)));
-        assert_eq!(s.peak_mode(), None);
+        assert_eq!(users_own(&s), (Some(Heterodyne), Some(BandpassMode::Auto)));
+        s.turn_hfr_on(Normal, Heterodyne, BandpassMode::Auto);
+        assert_eq!(s.app_mode(Heterodyne), None);
     }
 
     #[test]
     fn a_mode_the_user_chooses_replaces_the_one_of_a_peak() {
         let mut s = at_peak(7_000.0, 8_000.0, 7_500.0);
         s.set_hfr_enabled(true);
-        s.set_peak_mode(Some(Normal));
-        assert!(s.in_peak_mode(Normal));
+        s.set_app_mode(Some(ForBand(Normal)));
+        assert!(s.app_mode(Normal).is_some());
         // By a way that does not tell the stack: only the mode differs.
-        assert!(!s.in_peak_mode(PitchShift));
+        assert!(s.app_mode(PitchShift).is_none());
         // By the mode buttons, also the same mode.
         s.set_saved_playback_mode(Some(Normal));
-        assert!(!s.in_peak_mode(Normal));
+        assert!(s.app_mode(Normal).is_none());
     }
 
     #[test]
-    fn a_mode_that_hfr_starts_in_is_not_kept_as_the_users() {
+    fn the_mode_hfr_starts_in_is_not_kept_as_the_users_but_any_other_is() {
+        let on = |s: &mut FocusStack| s.turn_hfr_on(Normal, PitchShift, BandpassMode::Auto);
         let mut s = FocusStack::new();
-        s.set_hfr_enabled(true);
-        assert!(s.is_start_mode(PitchShift) && s.is_start_mode(Normal));
+        on(&mut s);
+        assert_eq!(s.app_mode(PitchShift), Some(Start(PitchShift)));
         s.turn_hfr_off(PitchShift, BandpassMode::Auto);
         assert_eq!(s.saved_playback_mode(), None);
-        // Of a scene, for example.
-        s.set_hfr_enabled(true);
-        assert!(!s.is_start_mode(Heterodyne));
-        // With a mode button, also the same mode.
-        s.set_saved_playback_mode(Some(PitchShift));
-        assert!(!s.is_start_mode(PitchShift));
+
+        // 1:1 from its Play button, which turns HFR off while it plays.
+        on(&mut s);
+        s.turn_hfr_off(Normal, BandpassMode::Auto);
+        assert_eq!(s.saved_playback_mode(), Some(Normal));
+
+        // A scene that is in the mode HFR starts in.
+        let mut s = FocusStack::new();
+        on(&mut s);
+        s.set_app_mode(None);
         s.turn_hfr_off(PitchShift, BandpassMode::Auto);
         assert_eq!(s.saved_playback_mode(), Some(PitchShift));
+    }
+
+    #[test]
+    fn at_a_peak_the_app_takes_over_only_what_it_chose_itself() {
+        let choices = |s: &FocusStack| (s.choices().app_mode, s.choices().app_pass);
+        // HFR on in its start mode, then the user turns PASS off.
+        let mut s = FocusStack::new();
+        s.turn_hfr_on(Normal, PitchShift, BandpassMode::Auto);
+        assert_eq!(choices(&s), (Some(Start(PitchShift)), None));
+        s.choose_for_band(PitchShift, BandpassMode::Off);
+        assert_eq!(
+            choices(&s),
+            (Some(ForBand(PitchShift)), Some(BandpassMode::Off))
+        );
+        s.turn_hfr_off(PitchShift, BandpassMode::Off);
+        assert_eq!(users_own(&s), (None, Some(BandpassMode::Off)));
+
+        // HFR on in a mode of the user's.
+        let mut s = FocusStack::new();
+        s.set_saved_playback_mode(Some(TimeExpansion));
+        s.turn_hfr_on(Normal, TimeExpansion, BandpassMode::Off);
+        s.choose_for_band(TimeExpansion, BandpassMode::Off);
+        assert_eq!(choices(&s), (None, None));
+    }
+
+    #[test]
+    fn the_mode_from_before_a_peak_is_out_of_date_once_the_user_chooses_another() {
+        let mut s = FocusStack::new();
+        s.turn_hfr_on(Normal, PitchShift, BandpassMode::Auto);
+        let start = Some(Start(PitchShift));
+        let before = BeforePeak {
+            choices: s.choices(),
+            ..before(FocusRange::new(20_000.0, 80_000.0), Vec::new())
+        };
+        s.set_peak_range(marked(5_500.0, 6_500.0, 6_000.0), before.clone());
+        s.set_app_mode(Some(ForBand(Normal)));
+        assert_eq!(s.mode_without_peak(), Some((PitchShift, start)));
+
+        // In another file the user chooses HET, and then a low peak with HFR
+        // off. Back in this file, 1:1 is the app's choice again.
+        s.set_focus_selections(FocusRange::inactive(), Vec::new());
+        s.set_saved_playback_mode(Some(Heterodyne));
+        s.turn_hfr_off(Heterodyne, BandpassMode::Auto);
+        s.choose_for_band(Normal, BandpassMode::Off);
+        s.turn_hfr_on(Normal, Heterodyne, BandpassMode::Auto);
+        s.set_app_mode(Some(ForBand(Normal)));
+        s.set_before_peak(Some(before));
+        assert!(s.app_mode(Normal).is_some());
+        assert_eq!(s.mode_without_peak(), None);
+        assert_eq!(s.saved_playback_mode(), Some(Heterodyne));
     }
 
     #[test]
