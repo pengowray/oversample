@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Set the app's version in src-tauri/tauri.conf.json, the only file that has it.
+# scripts/push-main.sh runs this. Run it yourself only for a new minor or major
+# version.
 #   scripts/bump-version.sh          0.5.595 becomes 0.5.596
 #   scripts/bump-version.sh 0.6.0    set this version
 set -euo pipefail
