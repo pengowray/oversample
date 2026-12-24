@@ -108,17 +108,18 @@ pub enum LinePart {
     /// The lines of the moments before.
     Older,
     /// The shapes of the uncommon sounds.
-    Uncommon,
+    Shapes,
     /// Harmonics, pulses, noise and starts, from the model's 4th stage.
     Textures,
     /// The strokes over the traces, from its 2nd stage.
-    Strokes,
+    NoteLines,
     Particles,
-    /// The dots of rain.
-    Drops,
-    /// The second figure beside the first.
-    Separate,
-    /// The rings swell with 2 to 8 sounds a second.
+    /// A dot for each sudden sound, in the region of rain.
+    RainDots,
+    /// The second figure, further from the first the larger the share of the
+    /// region of calls.
+    DoubleImage,
+    /// The rings swell with an even beat of 2 to 8 sounds a second.
     Beats,
 }
 
@@ -129,12 +130,12 @@ impl LinePart {
         Self::Level,
         Self::Click,
         Self::Older,
-        Self::Uncommon,
+        Self::Shapes,
         Self::Textures,
-        Self::Strokes,
+        Self::NoteLines,
         Self::Particles,
-        Self::Drops,
-        Self::Separate,
+        Self::RainDots,
+        Self::DoubleImage,
         Self::Beats,
     ];
 
@@ -147,12 +148,12 @@ impl LinePart {
             Self::Level => "level",
             Self::Click => "click",
             Self::Older => "older",
-            Self::Uncommon => "uncommon",
+            Self::Shapes => "shapes",
             Self::Textures => "textures",
-            Self::Strokes => "strokes",
+            Self::NoteLines => "notes",
             Self::Particles => "particles",
-            Self::Drops => "drops",
-            Self::Separate => "separate",
+            Self::RainDots => "rain",
+            Self::DoubleImage => "double",
             Self::Beats => "beats",
         }
     }
@@ -162,10 +163,10 @@ impl LinePart {
         use LineStyle::*;
         match self {
             Self::Rising | Self::Falling | Self::Level | Self::Click => style == Strokes,
-            Self::Older | Self::Uncommon | Self::Drops => style != Strokes,
+            Self::Older | Self::Shapes | Self::RainDots => style != Strokes,
             Self::Textures | Self::Particles => style != Scope,
-            Self::Strokes => matches!(style, RingsTraces | Traces),
-            Self::Separate => matches!(style, RingsTraces | Rings | Scope),
+            Self::NoteLines => matches!(style, RingsTraces | Traces),
+            Self::DoubleImage => matches!(style, RingsTraces | Rings | Scope),
             Self::Beats => matches!(style, RingsTraces | Rings),
         }
     }

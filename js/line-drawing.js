@@ -572,8 +572,11 @@
       let c = 0; for (let i = l; i < BEAT_N; i++) c += e[i] * e[i - l];
       c /= own * (1 - l / BEAT_N); least = Math.min(least, c); if (l >= 12) again = Math.max(again, c - least);
     }
-    const size = Math.sqrt(own / BEAT_N);
-    return smooth(clamp((again - 0.7) / 0.5)) * clamp((size - 0.03) / 0.09) * clamp(here / (1.5 * size), -1, 1);
+    // Beats faster than 9 a second: how fast the loudness turns. The autocorrelation
+    // comes up again at two of them, too.
+    let turn = 0; for (let i = 1; i < BEAT_N; i++) turn += (e[i] - e[i - 1]) ** 2;
+    const size = Math.sqrt(own / BEAT_N), hz = Math.sqrt(turn / own) / (TAU * STEP);
+    return smooth(clamp((again - 0.7) / 0.5)) * smooth(clamp((9.5 - hz) / 1.2)) * clamp((size - 0.03) / 0.09) * clamp(here / (1.5 * size), -1, 1);
   }
 
   // ---- the model's earlier layers -----------------------------------------
@@ -657,7 +660,7 @@
   // The style at t, without the parts that are off.
   function styleAt(v, t) {
     const st = readingAt(v, t); if (!st || !v.off.size) return st;
-    return { ...st, marks: shows(v, 'uncommon') ? st.marks : [], split: shows(v, 'separate') ? st.split : [0, 0], rain: shows(v, 'drops') ? st.rain : PLAIN.rain };
+    return { ...st, marks: shows(v, 'shapes') ? st.marks : [], split: shows(v, 'double') ? st.split : [0, 0], rain: shows(v, 'rain') ? st.rain : PLAIN.rain };
   }
   // Between the readings at the middles of the two nearest
   // moments. `null` when neither is there, nor one of the `late` moments
@@ -1047,7 +1050,7 @@
     // Over them the strokes, on the tops of the lines: each at its time and
     // frequency, as high as the lines are there and as far to the side.
     S.use(t);
-    const light = (styleAt(v, t) || PLAIN).light, list = shows(v, 'strokes') ? strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click) : [];
+    const light = (styleAt(v, t) || PLAIN).light, list = shows(v, 'notes') ? strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click) : [];
     for (const s of list) { s.high = 0.9 * lerp(0.35, 1, now(S, s.mid).loud) * s.level ** 1.6; s.aside = plain ? 0 : moved(v, s.mid, t)[0] * across * 0.07 * smooth(clamp((t - s.mid) * RATE)); }
     S.use(t);
     drawStrokes(g, list, (at, p, s) => {

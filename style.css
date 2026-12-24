@@ -15500,31 +15500,14 @@ body.hfr-nudge-on .hfr-switch {
 .line-parts-count {
     color: #6da;
 }
-.line-parts-icon {
-    display: none;
-}
-.line-parts-icon svg {
-    display: block;
-    width: 14px;
-    height: 14px;
-}
+/* The styles are in the menu here (`NARROW` in drawing_parts.rs). */
 @container (max-width: 235px) {
-    .line-parts-word,
-    .line-parts .menu-button-caret {
+    .pip-toggle.pip-style-list {
         display: none;
     }
-    .line-parts-icon {
-        display: block;
-    }
-    .line-parts-button {
-        gap: 3px;
-        padding: 0 4px;
-    }
 }
-/* One of several boxes in a phone's strip: the space of the box's name is for
-   the style's. */
 @container (max-width: 180px) {
-    .pip-name:has(.pip-name-short) {
+    .line-parts-count {
         display: none;
     }
 }
@@ -15545,13 +15528,9 @@ body.hfr-nudge-on .hfr-switch {
 .line-part:not(.on) .line-part-mark {
     opacity: 0.4;
 }
-.line-parts-all {
+.line-parts-all,
+.line-parts-styles .layer-panel-opt:not(.sel) {
     color: #ccc;
-}
-.line-parts-all:disabled {
-    background: none;
-    color: #666;
-    cursor: default;
 }
 .line-part-colour {
     margin-right: 8px;

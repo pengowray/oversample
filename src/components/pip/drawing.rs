@@ -357,10 +357,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         (Status::Ready, Said::Waiting) => "Analysing the sound\u{2026}".to_string(),
     };
     let style = state.viewmode.pip_drawing_style();
-    let choose = move |s: LineStyle| {
-        style.set(s);
-        settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
-    };
+    let choose = move |s: LineStyle| choose_style(state, s);
     let styles = LineStyle::ALL.map(|s| {
         view! {
             <button
@@ -372,7 +369,8 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             >{s.label()}</button>
         }
     });
-    // The same choice in a box too narrow for the buttons (style.css).
+    // The same choice in a box too narrow for the buttons, and in the Show menu
+    // of one too narrow for this list (style.css).
     let tools = view! {
         <div class="pip-styles" role="group" aria-label=STYLE_NAME>{styles.collect_view()}</div>
         <select
@@ -409,7 +407,12 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     }
 }
 
-const STYLE_NAME: &str = "Line drawing style";
+pub(super) const STYLE_NAME: &str = "Line drawing style";
+
+pub(super) fn choose_style(state: AppState, s: LineStyle) {
+    state.viewmode.pip_drawing_style().set(s);
+    settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
+}
 
 /// The open recording has only a part of its sound until it is saved.
 fn is_partial(state: AppState, focus: &Focus) -> bool {

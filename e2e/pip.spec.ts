@@ -545,12 +545,16 @@ const drawn = (page: Page) =>
     });
 
 /** Picks a style of the Line drawing box, which has a list where five buttons
- * don't fit. */
+ * don't fit, and in a narrow box has the styles in its Show menu. */
 async function pickStyle(page: Page, style: string) {
   const drawing = box(page, "drawing");
   const list = drawing.locator(".pip-style-list");
   if (await list.isVisible()) {
     await list.selectOption(style);
+  } else if (!(await drawing.locator(".pip-styles").isVisible())) {
+    await drawing.locator(".line-parts-button").click();
+    await page.locator(".line-parts-menu").getByRole("menuitemradio", { name: style, exact: true }).click();
+    await page.keyboard.press("Escape");
   } else {
     await drawing.getByRole("button", { name: style, exact: true }).click();
   }
@@ -599,13 +603,13 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   expect(wide.width).toBeGreaterThan(at.width + 100);
   await page.screenshot({ path: "test-results/pip-drawing-wide.png" });
 
-  // In a phone's strip it is 160 px wide or so: a list, and no name.
+  // In a phone's strip it is 160 px wide or so: the styles are in the Show menu.
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
-  await expect(list).toBeVisible();
-  await expect(list).toHaveValue("traces");
-  await expect(drawing.locator(".pip-name")).toBeHidden();
-  expect((await list.boundingBox())!.width).toBeGreaterThan(80);
+  await expect(list).toBeHidden();
+  await expect(drawing.locator(".pip-name-short")).toBeVisible();
+  await expect(drawing.locator(".pip-name-more")).toBeHidden();
+  await expect(drawing.getByRole("button", { name: "Show" })).toBeVisible();
   await inside();
   await pickStyle(page, "Scope");
   await drawing.scrollIntoViewIfNeeded();
@@ -651,14 +655,30 @@ test("the Show menu turns parts of the line drawing on and off", async ({ page }
   await menu.getByRole("menuitem", { name: "Show all" }).click();
   await expect(show).toHaveText("Show");
   await expect(part("particles")).toHaveAttribute("aria-checked", "true");
-
-  // A press on the box's title bar closes it, and so does Escape.
-  await drawing.locator(".pip-name").click();
-  await expect(menu).toHaveCount(0);
-  await show.click();
-  await expect(menu).toBeVisible();
+  // The focus is still in the menu, so Escape closes it and nothing else.
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
+  await expect(show).toBeFocused();
+  // A press on the box's title bar closes it too.
+  await show.click();
+  await expect(menu).toBeVisible();
+  await drawing.locator(".pip-name").click();
+  await expect(menu).toHaveCount(0);
+
+  // With no room over the box the menu is beside it, not over the drawing.
+  const name = (await drawing.locator(".pip-name").boundingBox())!;
+  await page.mouse.move(name.x + 5, name.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(name.x + 5, 230, { steps: 5 });
+  await page.mouse.up();
+  await show.click();
+  await expect(menu).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "test-results/pip-drawing-parts-beside.png" });
+  const [m, b] = [(await menu.boundingBox())!, (await drawing.boundingBox())!];
+  expect(m.x + m.width <= b.x || m.x >= b.x + b.width).toBe(true);
+  expect(m.y + m.height).toBeLessThanOrEqual(720);
+  await page.keyboard.press("Escape");
 
   // On a phone the strip has the button too, and the menu fits the screen.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -666,6 +686,7 @@ test("the Show menu turns parts of the line drawing on and off", async ({ page }
   await drawing.scrollIntoViewIfNeeded();
   await show.click();
   await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitemradio")).toHaveCount(0);
   await page.waitForTimeout(150);
   const at = (await menu.boundingBox())!;
   expect(at.x).toBeGreaterThanOrEqual(0);

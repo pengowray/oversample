@@ -2,14 +2,19 @@
 //! drawing, with the part's mark in the drawing and what it shows. It is also
 //! the key of the drawing's colours.
 
-use crate::components::icons::Icon;
 use crate::components::menu_button::MenuButton;
 use crate::components::popup::{Align, Side};
-use crate::pip::{LinePart, LinePartsOff};
+use crate::components::track_size::track_size;
+use crate::pip::{LinePart, LinePartsOff, LineStyle};
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+/// The width of a box, px, up to which its title bar has no list of styles: the
+/// same as in style.css (`.pip-style-list`).
+const NARROW: f64 = 235.0;
 
 // As STROKES in js/line-drawing.js.
 const RISING: &str = "#ffb347";
@@ -26,12 +31,12 @@ fn name(part: LinePart) -> &'static str {
         LinePart::Level => "Level",
         LinePart::Click => "Clicks",
         LinePart::Older => "Older lines",
-        LinePart::Uncommon => "Uncommon sounds",
+        LinePart::Shapes => "Shapes",
         LinePart::Textures => "Textures",
-        LinePart::Strokes => "Strokes",
+        LinePart::NoteLines => "Note lines",
         LinePart::Particles => "Particles",
-        LinePart::Drops => "Drops",
-        LinePart::Separate => "Separate calls",
+        LinePart::RainDots => "Rain dots",
+        LinePart::DoubleImage => "Double image",
         LinePart::Beats => "Slow beats",
     }
 }
@@ -42,13 +47,13 @@ fn note(part: LinePart) -> Option<&'static str> {
         LinePart::Rising | LinePart::Falling | LinePart::Level | LinePart::Click => return None,
         // Its note is the colours (`COLOURS`).
         LinePart::Particles => return None,
-        LinePart::Older => "The sound just before",
-        LinePart::Uncommon => "A shape for each, such as rustling",
+        LinePart::Older => "Fading lines from the moments before",
+        LinePart::Shapes => "For sounds such as rustling or music",
         LinePart::Textures => "Harmonics, pulses and noise",
-        LinePart::Strokes => "Rising, falling and level notes",
-        LinePart::Drops => "A dot for each raindrop",
-        LinePart::Separate => "The rings are drawn twice",
-        LinePart::Beats => "Rings swell 2 to 8 times a second",
+        LinePart::NoteLines => "On the traces: rising, falling and level",
+        LinePart::RainDots => "For sudden sounds in rain-like sound",
+        LinePart::DoubleImage => "Two copies, further apart for calls",
+        LinePart::Beats => "Rings swell when sounds repeat evenly",
     })
 }
 
@@ -75,7 +80,7 @@ fn mark(part: LinePart) -> Mark {
             ("M2.5 11A11 11 0 0 1 23.5 11", LINE, 1.3, 0.6),
             ("M3 6A14 14 0 0 1 23 6", LINE, 1.1, 0.35),
         ],
-        LinePart::Uncommon => &[
+        LinePart::Shapes => &[
             ("M2 13H24", LINE, 1.2, 0.5),
             (
                 "M4 10L7 3L9.5 10M12 10L15 5L17 10M19 10L21 7L22.5 10",
@@ -89,7 +94,7 @@ fn mark(part: LinePart) -> Mark {
             ("M2 8H24", LINE, 1.0, 0.7),
             ("M3 13H6M9 13H12M15 13H18M21 13H24", LINE, 2.0, 1.0),
         ],
-        LinePart::Strokes => &[
+        LinePart::NoteLines => &[
             ("M2 14H24M4 10H22", LINE, 1.0, 0.5),
             ("M5 12C10 12 11 4 21 3", LEVEL, 2.2, 1.0),
         ],
@@ -108,12 +113,12 @@ fn mark(part: LinePart) -> Mark {
             ),
             ("M19 8V14M21.5 9V13", CLICK, 1.4, 1.0),
         ],
-        LinePart::Drops => &[
+        LinePart::RainDots => &[
             ("M2 13H24", LINE, 1.2, 0.6),
             ("M5 8h.01M19 9h.01", "#63b4dc", 3.0, 1.0),
             ("M12 4h.01", "#63b4dc", 4.5, 1.0),
         ],
-        LinePart::Separate => &[
+        LinePart::DoubleImage => &[
             ("M4 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0", LINE, 1.5, 1.0),
             ("M10 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0", LINE, 1.5, 0.65),
         ],
@@ -149,6 +154,8 @@ fn colours() -> impl IntoView {
                 <span class="line-part-dot" style:background=colour></span>
                 {word}
             </span>
+            // For screen readers: the margin is not a space.
+            " "
         }
     })
 }
@@ -195,16 +202,41 @@ pub(super) fn PartsMenu() -> impl IntoView {
     let label = move || {
         let off = move || Some(count.get()).filter(|(on, of)| on < of);
         view! {
-            // In place of the word in a narrow box (style.css).
-            <span class="line-parts-icon"><Icon kind=Icon::Sliders /></span>
-            <span class="line-parts-word">"Show"</span>
+            <span>"Show"</span>
             {move || off().map(|(on, of)| view! {
                 <span class="line-parts-count">{format!("{on}/{of}")}</span>
             })}
         }
     };
+    // A narrow box has no room for the styles in its title bar: they are here.
+    let root = NodeRef::<leptos::html::Div>::new();
+    let size = RwSignal::new((f64::MAX, 0.0));
+    track_size(
+        move || root.get()?.closest(".pip-box").ok()??.dyn_into().ok(),
+        size,
+    );
+    let narrow = Memo::new(move |_| size.get().0 <= NARROW);
+    let styles = move || {
+        let rows = LineStyle::ALL.map(|s| {
+            view! {
+                <button
+                    class="layer-panel-opt"
+                    class:sel=move || style.get() == s
+                    role="menuitemradio"
+                    aria-checked=move || (style.get() == s).to_string()
+                    on:click=move |_| super::drawing::choose_style(state, s)
+                >{s.label()}</button>
+            }
+        });
+        view! {
+            <div class="line-parts-styles" role="group" aria-label=super::drawing::STYLE_NAME>
+                {rows.collect_view()}
+            </div>
+            <div class="layer-panel-divider"></div>
+        }
+    };
     view! {
-        <div class="line-parts" on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()>
+        <div class="line-parts" node_ref=root on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()>
             <MenuButton
                 class="pip-toggle line-parts-button"
                 menu_class="line-parts-menu"
@@ -213,15 +245,19 @@ pub(super) fn PartsMenu() -> impl IntoView {
                 // where it is when the count comes.
                 side=Side::Above
                 align=Align::End
-                title="Parts of the line drawing to show"
+                title="What the line drawing shows"
                 label=ToChildren::to_children(label)
             >
+                {move || narrow.get().then(styles)}
                 {move || LinePart::of(style.get()).map(row).collect_view()}
-                // Always there, so that the menu keeps its size.
+                // Always there, so that the menu keeps its size. Not natively disabled:
+                // the focus would go with the press that turns the last part on, and
+                // Escape would then not close the menu but stop the microphone.
                 <button
                     class="layer-panel-opt line-parts-all"
                     role="menuitem"
-                    disabled=all_on
+                    class:disabled=all_on
+                    aria-disabled=move || all_on().to_string()
                     on:click=move |_| {
                         let shown = LinePart::of(style.get_untracked());
                         set(shown.fold(off.get_untracked(), |off, p| off.with(p, false)));

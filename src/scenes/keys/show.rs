@@ -238,12 +238,12 @@ fn line_drawing_hidden() -> Field {
         (LinePart::Level, "level"),
         (LinePart::Click, "clicks"),
         (LinePart::Older, "older_lines"),
-        (LinePart::Uncommon, "uncommon_sounds"),
+        (LinePart::Shapes, "shapes"),
         (LinePart::Textures, "textures"),
-        (LinePart::Strokes, "strokes"),
+        (LinePart::NoteLines, "note_lines"),
         (LinePart::Particles, "particles"),
-        (LinePart::Drops, "drops"),
-        (LinePart::Separate, "separate_calls"),
+        (LinePart::RainDots, "rain_dots"),
+        (LinePart::DoubleImage, "double_image"),
         (LinePart::Beats, "slow_beats"),
     ];
     field(

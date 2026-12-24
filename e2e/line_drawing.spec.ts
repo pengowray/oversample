@@ -282,11 +282,11 @@ test("each part of a drawing can be turned off", async ({ page }) => {
   await open(page);
   // As `LinePart::is_in` in src/pip/mod.rs.
   const parts = {
-    "rings-traces": ["older", "uncommon", "textures", "strokes", "particles", "drops", "separate"],
-    rings: ["older", "uncommon", "textures", "particles", "drops", "separate"],
-    traces: ["older", "uncommon", "textures", "strokes", "particles", "drops"],
+    "rings-traces": ["older", "shapes", "textures", "notes", "particles", "rain", "double"],
+    rings: ["older", "shapes", "textures", "particles", "rain", "double"],
+    traces: ["older", "shapes", "textures", "notes", "particles", "rain"],
     strokes: ["up", "down", "level", "click", "textures", "particles"],
-    scope: ["older", "uncommon", "drops", "separate"],
+    scope: ["older", "shapes", "rain", "double"],
   };
   const out = await page.evaluate((parts) => {
     const { Box, lit, unlike } = window as any;
@@ -330,9 +330,9 @@ test("the rings swell with 2 to 8 sounds a second", async ({ page }) => {
       }
       return n;
     };
-    return { slow: [2, 4, 7].map((hz) => swells(beats(hz)) > 12), others: [swells(beats(0.7)), swells(beats(30)), swells((i) => 0.3 * Math.sin((2 * Math.PI * 3000 * i) / 32_000))] };
+    return { slow: [2, 4, 7].map((hz) => swells(beats(hz)) > 12), others: [swells(beats(0.7)), swells(beats(10.5)), swells(beats(12)), swells(beats(30)), swells((i) => 0.3 * Math.sin((2 * Math.PI * 3000 * i) / 32_000))] };
   });
-  expect(out).toEqual({ slow: [true, true, true], others: [0, 0, 0] });
+  expect(out).toEqual({ slow: [true, true, true], others: [0, 0, 0, 0, 0] });
 });
 
 test("a particle's shape follows the sound", async ({ page }) => {

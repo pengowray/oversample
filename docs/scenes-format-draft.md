@@ -414,8 +414,8 @@ Example: the spectrogram with the waveform below it and two boxes over it.
   box draws.
 - `line_drawing_hidden` is a list of the parts that the box's Show menu has
   turned off, in all styles: `rising`, `falling`, `level`, `clicks`,
-  `older_lines`, `uncommon_sounds`, `textures`, `strokes`, `particles`,
-  `drops`, `separate_calls`, `slow_beats`. The default is an empty list.
+  `older_lines`, `shapes`, `textures`, `note_lines`, `particles`,
+  `rain_dots`, `double_image`, `slow_beats`. The default is an empty list.
 - The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
   V3.0 (section 7).
 
