@@ -17,6 +17,8 @@
 //!   chosen of the file
 //! - `seedBoxes(json)`: made-up bird box windows for the current file (see
 //!   [`seed_boxes`]); `boxes()`: the boxes the spectrogram draws, as JSON
+//! - `soundBoxes()`: the boxes of its insects, frogs, mammals and named
+//!   sounds, as JSON
 //! - `annotations()`: the current file's region annotations, labels and
 //!   tags, as JSON
 //!
@@ -205,6 +207,8 @@ fn seed(state: AppState, json: &str) -> String {
                     Some(Score {
                         class: s[0].as_u64()? as u16,
                         confidence: s[1].as_f64()? as f32,
+                        // The steps it is heard in, for BirdNET+ V3.0.
+                        heard: s[2].as_u64().unwrap_or(0) as u16,
                     })
                 })
                 .collect();
@@ -324,6 +328,15 @@ fn drawn_json(state: AppState) -> String {
             .collect(),
     )
     .to_string()
+}
+
+/// The boxes of the current file's insects, frogs, mammals and named sounds
+/// (`sound_boxes`) as JSON: `[[label, start s, end s, low Hz, high Hz], ...]`.
+fn sound_boxes_json(state: AppState) -> String {
+    let rows: Vec<serde_json::Value> = (sound_boxes::boxes(state).iter())
+        .map(|b| serde_json::json!([b.label, b.t0, b.t1, b.f0, b.f1]))
+        .collect();
+    serde_json::Value::from(rows).to_string()
 }
 
 /// The current file's region annotations as JSON: `[[label, [tag, ...]], ...]`.
@@ -450,6 +463,13 @@ pub fn install(state: AppState) {
     set(
         "annotations",
         Closure::<dyn Fn() -> String>::new(move || annotations_json(state)).into_js_value(),
+    );
+    set(
+        "soundBoxes",
+        Closure::<dyn Fn() -> String>::new(move || {
+            untrack(|| sound_boxes_json(state))
+        })
+        .into_js_value(),
     );
     set(
         "cancel",

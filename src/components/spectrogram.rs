@@ -75,13 +75,15 @@ fn strip_row(
     file: u64,
     method: crate::classifier::Method,
     colours: bool,
-    keep: &dyn Fn(&crate::classifier::ClassifierRun, u16, f64) -> bool,
+    keep: &dyn Fn(&crate::classifier::ClassifierRun, u16) -> bool,
 ) -> Option<(
     Vec<spectrogram_renderer::StripSpan>,
     Vec<spectrogram_renderer::SpeciesWindow>,
     Option<(f64, f64)>,
 )> {
-    use crate::classifier::summary::{confidence_text, low_match, window_kind, WindowKind};
+    use crate::classifier::summary::{
+        confidence_text, heard_times, low_match, merge_times, window_kind, WindowKind,
+    };
     let min = crate::classifier::min_confidence(state, method);
     let selected = state.call_detection.selected_window().get();
     let key = crate::classifier::run_key(state, file, method);
@@ -97,6 +99,8 @@ fn strip_row(
         let mut spans: Vec<spectrogram_renderer::StripSpan> = Vec::new();
         let mut windows = Vec::new();
         let mut last: Option<(usize, u16, bool)> = None;
+        // The best confidence of the stretch being made.
+        let mut best = 0.0f32;
         for (i, w) in run.windows.iter().enumerate() {
             let kind = window_kind(run, i, min);
             let is_low = kind == WindowKind::Below;
@@ -106,7 +110,7 @@ fn strip_row(
                 w.top.first().copied()
             };
             let (start_s, end_s) = cells[i];
-            let Some(top) = top.filter(|t| keep(run, t.class, start_s)) else {
+            let Some(top) = top.filter(|t| keep(run, t.class)) else {
                 continue;
             };
             let colour = (colours && kind == WindowKind::Species)
@@ -119,8 +123,7 @@ fn strip_row(
                     slot,
                 });
             }
-            // A low window never joins one at the minimum or above: the label
-            // has the first window's confidence.
+            // A low window never joins one at the minimum or above.
             let joins = last.is_some_and(|(j, c, l)| j + 1 == i && c == top.class && l == is_low);
             match spans.last_mut() {
                 Some(s) if joins => {
@@ -128,8 +131,14 @@ fn strip_row(
                         s.inner_bounds.push(start_s);
                     }
                     s.end_s = end_s;
+                    s.heard.extend(heard_times(w, &top));
+                    if top.confidence > best {
+                        best = top.confidence;
+                        s.confidence = confidence_text(best, min);
+                    }
                 }
                 _ => {
+                    best = top.confidence;
                     let label = run.label(&top);
                     let name = label.map_or("Unknown", |l| l.common.as_str());
                     spans.push(spectrogram_renderer::StripSpan {
@@ -141,6 +150,7 @@ fn strip_row(
                         colour,
                         noise: label.is_some_and(|l| !l.is_species || l.is_sound),
                         inner_bounds: Vec::new(),
+                        heard: heard_times(w, &top),
                         unlikely: label.is_some_and(|l| {
                             crate::classifier::location::unlikely_here(state, file, method, l)
                         }),
@@ -148,6 +158,19 @@ fn strip_row(
                 }
             }
             last = Some((i, top.class, is_low));
+        }
+        // Windows overlap, so a stretch can hear its class where the row has
+        // another one. A low one gives way, so that a species' name is over
+        // its box; not where a click in the row picks a window.
+        if !colours {
+            spectrogram_renderer::low_gives_way(&mut spans);
+        }
+        for s in &mut spans {
+            s.heard = merge_times(std::mem::take(&mut s.heard))
+                .into_iter()
+                .map(|(a, b)| (a.max(s.start_s), b.min(s.end_s)))
+                .filter(|(a, b)| a < b)
+                .collect();
         }
         // The audio the selected window heard: its whole window, so it can
         // be found in the sound.
@@ -176,7 +199,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
         let mut rows = Vec::new();
         let mut windows = Vec::new();
         if let Some((spans, w, _)) =
-            strip_row(state, file, Method::Bats, true, &|_, _, _| true)
+            strip_row(state, file, Method::Bats, true, &|_, _| true)
         {
             if !spans.is_empty() {
                 rows.push(spans);
@@ -184,12 +207,12 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
             }
         }
         let boxes = crate::classifier::boxes::found_for(state, file);
-        // Left out: birds while their boxes name them, and stretches with a
-        // box of their own (`sound_boxes`), whose label names them.
-        let boxed = crate::classifier::sound_boxes::boxed(state, file);
-        let not_birds = |run: &crate::classifier::ClassifierRun, class: u16, t: f64| {
-            (!boxes || !crate::classifier::boxes::bird_test(&run.labels)(class))
-                && !boxed.iter().any(|&(c, s, e)| c == class && s <= t && t < e)
+        // Left out: birds while their boxes name them. The other animals and
+        // sounds stay, also those with a box of their own (`sound_boxes`): with
+        // only the low windows of a species here, the row does not agree with
+        // the list.
+        let not_birds = |run: &crate::classifier::ClassifierRun, class: u16| {
+            !boxes || !crate::classifier::boxes::bird_test(&run.labels)(class)
         };
         if let Some((spans, _, _)) =
             strip_row(state, file, Method::BirdNetV3, false, &not_birds)
@@ -206,7 +229,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
         });
     }
     let method = method.classifier()?;
-    let (spans, windows, selected) = strip_row(state, file, method, true, &|_, _, _| true)?;
+    let (spans, windows, selected) = strip_row(state, file, method, true, &|_, _| true)?;
     Some(SpeciesStrip {
         rows: vec![spans],
         selected,

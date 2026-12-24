@@ -1,0 +1,18 @@
+
+s4: 398183 cells to fit, 118651 to test
+  made      nothing     tone    stack   pulses    noise   (read as, share)   right by loudness: -2 to 6, 6 to 14, 14 to 22 dB
+  nothing      0.99     0.00     0.00     0.00     0.00                    
+  tone         0.00     0.98     0.01     0.00     0.00                       0.97 0.99 1.00
+  stack        0.02     0.01     0.97     0.00     0.00                       0.94 0.98 0.99
+  pulses       0.00     0.00     0.00     0.97     0.03                       0.96 0.98 0.97
+  noise        0.01     0.00     0.00     0.01     0.98                       0.95 0.99 0.99
+  starts: 0.98 found, 0.01 of the other cells also read as one, ranked right 0.998
+
+s5: 398183 cells to fit, 118651 to test
+  made      nothing     tone    stack   pulses    noise   (read as, share)   right by loudness: -2 to 6, 6 to 14, 14 to 22 dB
+  nothing      0.99     0.00     0.00     0.00     0.00                    
+  tone         0.00     0.99     0.00     0.00     0.00                       0.99 1.00 1.00
+  stack        0.01     0.00     0.98     0.00     0.00                       0.96 1.00 1.00
+  pulses       0.00     0.00     0.00     0.98     0.02                       0.96 0.99 0.98
+  noise        0.00     0.00     0.00     0.01     0.99                       0.97 0.99 1.00
+  starts: 0.98 found, 0.01 of the other cells also read as one, ranked right 0.998

@@ -169,7 +169,7 @@ mod tests {
                     live: false,
                     top: t
                         .iter()
-                        .map(|&(class, confidence)| Score { class, confidence })
+                        .map(|&(class, confidence)| Score::new(class, confidence))
                         .collect(),
                 })
                 .collect(),

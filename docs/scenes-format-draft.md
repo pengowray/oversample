@@ -401,7 +401,8 @@ Example: the spectrogram with the waveform below it and two boxes over it.
   the Bat book's typical call. The box draws no typical call when the Bat book
   has none for the species. The app has no setting that hides the typical
   call.
-- `line_drawing_style` is `rings`, `traces` or `scope`: what the Line drawing
+- `line_drawing_style` is `rings_and_traces`, `rings`, `traces`, `strokes` or
+  `scope`: what the Line drawing
   box draws.
 - The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
   V3.0 (section 7).

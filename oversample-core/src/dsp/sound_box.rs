@@ -95,14 +95,50 @@ const TIME_RANGE_DB: f32 = 12.0;
 const MIN_RUN_FRAMES: usize = 2;
 /// Seconds added before the start and after the end.
 const PAD_S: f64 = 0.02;
+/// Parts of a sound with more seconds than this between them are sounds of
+/// their own ([`estimate_heard`]).
+const APART_S: f64 = 1.0;
+/// A part of a sound at none of the known times is the same sound, such as the
+/// next call, when its spectrum correlates this well with that of the parts
+/// at them.
+const ALIKE_CORRELATION: f32 = 0.6;
+/// With fewer bins than this the spectrum says too little: a sound in so
+/// narrow a band is the same one.
+const ALIKE_BINS: usize = 8;
+/// Seconds that a time given to [`estimate_heard`] can be off by.
+const HEARD_OFF_S: f64 = 0.1;
 
 /// `samples`: mono audio of one stretch (up to about 30 s), starting at time 0.
 /// `band`: the frequencies the model listens to, such as (250.0, 15_000.0) Hz.
 /// Returns the box of the most prominent sound in the stretch, or `None` when
 /// nothing stands out from the stretch's own background.
 pub fn estimate(samples: &[f32], sample_rate: u32, band: (f32, f32)) -> Option<SoundBox> {
+    measure(samples, sample_rate, band, None)?.pop()
+}
+
+/// The same for a sound that is known to be heard at `heard` (starts and ends
+/// in seconds), as when a model named it there: the most prominent sound at
+/// those times, whatever else is louder at other times. A box for each time it
+/// comes, with more than [`APART_S`] between them, also at other times when it
+/// sounds alike. Without a sound at `heard`, none.
+pub fn estimate_heard(
+    samples: &[f32],
+    sample_rate: u32,
+    band: (f32, f32),
+    heard: &[(f64, f64)],
+) -> Vec<SoundBox> {
+    measure(samples, sample_rate, band, Some(heard)).unwrap_or_default()
+}
+
+fn measure(
+    samples: &[f32],
+    sample_rate: u32,
+    band: (f32, f32),
+    heard: Option<&[(f64, f64)]>,
+) -> Option<Vec<SoundBox>> {
     let spec = Spectrum::new(samples, sample_rate, band)?;
-    let levels = spec.levels();
+    let heard = heard.map(|h| spec.frames_at(h));
+    let levels = spec.levels(heard.as_deref())?;
     let background = opening(&levels.quiet, &spec.background_windows());
     let excess: Vec<f32> = levels
         .loud
@@ -115,7 +151,7 @@ pub fn estimate(samples: &[f32], sample_rate: u32, band: (f32, f32)) -> Option<S
     let parts = pick_sound(&spec, &excess, &background, spread)?;
     let k_lo = parts.iter().map(|r| r.0).min()?;
     let k_hi = parts.iter().map(|r| r.1).max()?;
-    let (t_first, t_last) = spec.time_extent(&parts, &background, spread)?;
+    let times = spec.times(&parts, &background, spread, heard.as_deref());
 
     let bin_hz = spec.bin_hz;
     let hop_s = spec.hop as f64 / spec.rate as f64;
@@ -123,23 +159,27 @@ pub fn estimate(samples: &[f32], sample_rate: u32, band: (f32, f32)) -> Option<S
     let duration = samples.len() as f64 / sample_rate as f64;
     let band_lo = band.0.min(band.1);
     let band_hi = band.0.max(band.1).min(sample_rate as f32 / 2.0);
-    // Frame t's window covers [t*hop, t*hop + fft); the 3-frame smoothing adds
-    // one hop each side.
-    let mut start_s = t_first as f64 * hop_s + half_fft_s - hop_s - PAD_S;
-    let mut end_s = t_last as f64 * hop_s + half_fft_s + hop_s + PAD_S;
-    // A sound that reaches the first or last frame runs to the stretch's edge.
-    if t_first == 0 {
-        start_s = 0.0;
-    }
-    if t_last + 1 == spec.n_frames {
-        end_s = duration;
-    }
-    Some(SoundBox {
-        start_s: start_s.clamp(0.0, duration),
-        end_s: end_s.clamp(0.0, duration),
-        lo_hz: (((spec.k0 + k_lo) as f32 - 0.5) * bin_hz).max(band_lo),
-        hi_hz: (((spec.k0 + k_hi) as f32 + 0.5) * bin_hz).min(band_hi),
-    })
+    let boxes = times.into_iter().map(|(t_first, t_last)| {
+        // Frame t's window covers [t*hop, t*hop + fft); the 3-frame smoothing
+        // adds one hop each side.
+        let mut start_s = t_first as f64 * hop_s + half_fft_s - hop_s - PAD_S;
+        let mut end_s = t_last as f64 * hop_s + half_fft_s + hop_s + PAD_S;
+        // A sound that reaches the first or last frame runs to the stretch's
+        // edge.
+        if t_first == 0 {
+            start_s = 0.0;
+        }
+        if t_last + 1 == spec.n_frames {
+            end_s = duration;
+        }
+        SoundBox {
+            start_s: start_s.clamp(0.0, duration),
+            end_s: end_s.clamp(0.0, duration),
+            lo_hz: (((spec.k0 + k_lo) as f32 - 0.5) * bin_hz).max(band_lo),
+            hi_hz: (((spec.k0 + k_hi) as f32 + 0.5) * bin_hz).min(band_hi),
+        }
+    });
+    Some(boxes.collect())
 }
 
 /// Each bin's levels over time, in dB.
@@ -299,13 +339,32 @@ impl Spectrum {
         })
     }
 
+    /// For each frame, whether its middle is in one of `times` (seconds).
+    fn frames_at(&self, times: &[(f64, f64)]) -> Vec<bool> {
+        let middle = |t: usize| (t * self.hop + self.fft_size / 2) as f64 / f64::from(self.rate);
+        (0..self.n_frames)
+            .map(|t| {
+                let m = middle(t);
+                (times.iter()).any(|&(a, b)| a - HEARD_OFF_S <= m && m <= b + HEARD_OFF_S)
+            })
+            .collect()
+    }
+
     /// Each bin's quiet, middle and loud level over the live frames, in dB.
-    fn levels(&self) -> Levels {
+    /// With `heard` the loud one is of those frames only: `None` for fewer
+    /// than 4.
+    fn levels(&self, heard: Option<&[bool]>) -> Option<Levels> {
         let live: Vec<usize> = (0..self.n_frames).filter(|&t| self.live[t]).collect();
         let n = live.len();
         let quiet_rank = ((n as f32 * QUIET_PERCENTILE) as usize).min(n - 1);
-        let loud_rank = loud_rank(n);
+        let all_loud_rank = loud_rank(n);
         let middle_rank = n / 2;
+        let heard: Option<Vec<usize>> =
+            heard.map(|h| live.iter().copied().filter(|&t| h[t]).collect());
+        if heard.as_ref().is_some_and(|h| h.len() < 4) {
+            return None;
+        }
+        let mut heard_col = vec![0f32; heard.as_ref().map_or(0, Vec::len)];
         let mut col = vec![0f32; n];
         let mut quiet = vec![0f32; self.n_bins];
         let mut middle = vec![0f32; self.n_bins];
@@ -314,16 +373,24 @@ impl Spectrum {
             for (c, &t) in col.iter_mut().zip(&live) {
                 *c = self.power[t * self.n_bins + k];
             }
-            let [q, m, l] = select_ranks(&mut col, [quiet_rank, middle_rank, loud_rank]);
+            let [q, m, mut l] =
+                select_ranks(&mut col, [quiet_rank, middle_rank, all_loud_rank]);
+            if let Some(heard) = &heard {
+                for (c, &t) in heard_col.iter_mut().zip(heard) {
+                    *c = self.power[t * self.n_bins + k];
+                }
+                let rank = loud_rank(heard.len());
+                [l] = select_ranks(&mut heard_col, [rank]);
+            }
             quiet[k] = db(q);
             middle[k] = db(m);
             loud[k] = db(l);
         }
-        Levels {
+        Some(Levels {
             quiet,
             middle,
             loud,
-        }
+        })
     }
 
     /// For each bin `j`, the windows of the background's peak removal that
@@ -374,34 +441,88 @@ impl Spectrum {
             .collect()
     }
 
-    /// First and last frame of the sound in the bins of `parts`.
-    fn time_extent(
+    /// The mean level of each bin of `parts` over the background, in dB, in
+    /// the frames `of`.
+    fn mean_excess(
+        &self,
+        parts: &[(usize, usize)],
+        background: &[f32],
+        of: impl Iterator<Item = usize>,
+    ) -> Vec<f32> {
+        let bins = || parts.iter().flat_map(|&(lo, hi)| lo..=hi);
+        let mut sum = vec![0f32; bins().count()];
+        let mut n = 0;
+        for t in of {
+            let row = &self.power[t * self.n_bins..(t + 1) * self.n_bins];
+            for (s, k) in sum.iter_mut().zip(bins()) {
+                *s += row[k];
+            }
+            n += 1;
+        }
+        (sum.iter().zip(bins()))
+            .map(|(s, k)| db(s / n.max(1) as f32) - background[k])
+            .collect()
+    }
+
+    /// First and last frame of the sound in the bins of `parts`. With `heard`,
+    /// the frames it is known to be in, first and last of each of its parts,
+    /// [`APART_S`] between them: those that have some of the frames, and those
+    /// that sound alike.
+    fn times(
         &self,
         parts: &[(usize, usize)],
         background: &[f32],
         spread: f32,
-    ) -> Option<(usize, usize)> {
+        heard: Option<&[bool]>,
+    ) -> Vec<(usize, usize)> {
         let x = self.envelope(parts, background);
-        let mut sorted: Vec<f32> = x.iter().copied().filter(|v| v.is_finite()).collect();
+        let is_heard = |t: usize| heard.is_none_or(|h| h[t]);
+        let mut sorted: Vec<f32> = (x.iter().enumerate())
+            .filter(|&(t, v)| v.is_finite() && is_heard(t))
+            .map(|(_, &v)| v)
+            .collect();
+        if sorted.is_empty() {
+            return Vec::new();
+        }
         let rank = loud_rank(sorted.len());
         let (_, x_loud, _) = sorted.select_nth_unstable_by(rank, f32::total_cmp);
         let threshold = (*x_loud - TIME_RANGE_DB).max(spread);
 
-        let mut first = None;
-        let mut last = None;
+        // Without `heard`, all of it is one part.
+        let apart = heard.map_or(usize::MAX, |_| {
+            (APART_S * f64::from(self.rate) / self.hop as f64) as usize
+        });
+        let mut found: Vec<(usize, usize)> = Vec::new();
         let mut run = 0usize;
         for (t, &v) in x.iter().enumerate() {
-            if v >= threshold {
-                run += 1;
-                if run >= MIN_RUN_FRAMES {
-                    first.get_or_insert(t + 1 - run);
-                    last = Some(t);
-                }
-            } else {
+            if v < threshold {
                 run = 0;
+                continue;
+            }
+            run += 1;
+            if run < MIN_RUN_FRAMES {
+                continue;
+            }
+            let start = t + 1 - run;
+            match found.last_mut() {
+                Some(part) if start - part.1.min(start) <= apart => part.1 = t,
+                _ => found.push((start, t)),
             }
         }
-        Some((first?, last?))
+        let has_heard = |&(first, last): &(usize, usize)| (first..=last).any(is_heard);
+        let own: Vec<(usize, usize)> = found.iter().copied().filter(has_heard).collect();
+        if own.is_empty() || own.len() == found.len() {
+            return own;
+        }
+        let loud = |(first, last): (usize, usize)| (first..=last).filter(|&t| x[t] >= threshold);
+        let of_own = self.mean_excess(parts, background, own.iter().copied().flat_map(loud));
+        found.retain(|part| {
+            has_heard(part)
+                || of_own.len() < ALIKE_BINS
+                || correlation(&self.mean_excess(parts, background, loud(*part)), &of_own)
+                    >= ALIKE_CORRELATION
+        });
+        found
     }
 }
 
@@ -829,6 +950,70 @@ mod tests {
             "{b:?}"
         );
         assert!(b.lo_hz >= 2_900.0 && b.hi_hz <= 3_500.0, "{b:?}");
+    }
+
+    /// A quiet 4 kHz sound at 2, 6 and 9 s, and a loud 1.5 kHz one at 4 s.
+    fn two_species() -> (Vec<f32>, u32) {
+        let sr = 48_000;
+        let mut x = hiss(12 * sr as usize, 0.002, 21);
+        for (at, secs, hz, amp) in [
+            (2.0, 0.5, 4_000.0, 0.03),
+            (4.0, 1.0, 1_500.0, 0.3),
+            (6.0, 0.5, 4_000.0, 0.03),
+            (9.0, 0.5, 4_000.0, 0.03),
+        ] {
+            let len = (secs * sr as f32) as usize;
+            let mut s = tone(len, sr, hz, amp);
+            gate(&mut s, sr, 0, len);
+            add(&mut x, &s, (at * sr as f32) as usize);
+        }
+        (x, sr)
+    }
+
+    #[test]
+    fn a_sound_heard_at_known_times_has_a_box_for_each_of_them() {
+        let (x, sr) = two_species();
+        // As the steps of a model have them: a part of a sound, to 1/3 s. The
+        // one at 6 s is at none of them, but is the same sound.
+        let b = estimate_heard(&x, sr, BAND, &[(2.0, 2.333), (9.0, 9.333)]);
+        assert_eq!(b.len(), 3, "{b:?}");
+        for (b, at) in b.iter().zip([2.0, 6.0, 9.0]) {
+            assert!((b.start_s - at).abs() < 0.1 && (b.end_s - at - 0.5).abs() < 0.1, "{b:?}");
+            assert!(b.lo_hz > 3_700.0 && b.hi_hz < 4_300.0, "{b:?}");
+        }
+        let b = estimate_heard(&x, sr, BAND, &[(4.333, 4.667)]);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!(b[0].lo_hz < 1_500.0 && b[0].hi_hz < 1_800.0, "{b:?}");
+        assert!((b[0].start_s - 4.0).abs() < 0.1 && (b[0].end_s - 5.0).abs() < 0.1);
+        // The most prominent sound of all is the loud one.
+        assert!(estimate(&x, sr, BAND).expect("a box").hi_hz < 1_800.0);
+    }
+
+    #[test]
+    fn another_sound_in_the_same_band_has_no_box() {
+        // Stacks of harmonics of two species, in the same band.
+        let sr = 48_000;
+        let mut x = hiss(9 * sr as usize, 0.002, 22);
+        let len = sr as usize / 2;
+        for (at, base) in [(1.0, 700.0), (4.0, 1_000.0), (7.0, 700.0)] {
+            let mut s = vec![0f32; len];
+            for k in 1..=5 {
+                add(&mut s, &tone(len, sr, base * k as f32, 0.05), 0);
+            }
+            gate(&mut s, sr, 0, len);
+            add(&mut x, &s, (at * sr as f32) as usize);
+        }
+        let b = estimate_heard(&x, sr, BAND, &[(1.0, 1.333)]);
+        let starts: Vec<f64> = b.iter().map(|b| b.start_s.round()).collect();
+        assert_eq!(starts, [1.0, 7.0], "{b:?}");
+    }
+
+    #[test]
+    fn no_sound_at_the_known_times_gives_none() {
+        let (x, sr) = two_species();
+        assert_eq!(estimate_heard(&x, sr, BAND, &[(7.0, 7.667)]), Vec::new());
+        assert_eq!(estimate_heard(&x, sr, BAND, &[]), Vec::new());
+        assert_eq!(estimate_heard(&[], sr, BAND, &[(0.0, 1.0)]), Vec::new());
     }
 
     #[test]

@@ -173,10 +173,39 @@ recordings that were left out.
 - **The last layer says when a species is heard.** With one recording in the
   first half of the 3 s and another in the second half, the class scores of the
   0.33 s steps put each species in the right half in 99% of 1,200 cases,
-  insects, frogs and mammals included. The app gives those one time for the
-  whole 3 s.
+  insects, frogs and mammals included. "When a species is heard" below has the
+  rule the app uses.
+- **The 4th stage has textures.** `textures.py` reads from each of its cells
+  whether a plain tone, a stack of harmonics, pulses or noise is in it, and
+  whether a sound starts there. On made sounds each kind is right in 97 to 99%
+  of cells, and 98% of the starts are found (`textures.txt`). The 5th stage reads
+  the same sounds about as well, but a click there is spread over twice the time. On real
+  recordings, checked by looking at 12 spectrograms: speech reads as stacks and
+  noise, crickets as pulses, and steady background noise as nothing. Running
+  water reads as pulses.
 
-None of this is in the app.
+`python bundle.py layers` writes both readings to `v3-layers.bin` (4.5 KB), and
+`oversample-ipc/src/layers.rs` uses them in the app. `python bundle.py check`
+compares the app's readings with the scripts'.
+
+## When a species is heard
+
+`times.py` puts a sound of 0.4 to 1.5 s, of which the model is sure, at a random
+time into 3 s of something else, and scores its class in each of the 9 steps
+(`times.txt`, 994 windows):
+
+- The step with the highest score is in the sound in 99% of windows.
+- Steps with a score within 2 of the highest (before the sigmoid) are in the
+  sound in 91% of cases. With the whole window as the answer it is 34%.
+- Those steps cover 46% of the sound, so they say where a species is heard, not
+  where its sound starts and ends.
+- The first and last step of a window are right in 66% and 46% of cases, so
+  they are marked only when one of them has the highest score.
+
+So the app keeps the 3 s windows, marks the steps in the row above the
+spectrogram, and measures a box's start and end from the sound: `estimate_heard`
+in `oversample-core/src/dsp/sound_box.rs` finds the most prominent sound at the
+marked steps, in place of the most prominent one in the window.
 
 ## Limits
 
@@ -201,8 +230,9 @@ while a file plays or is paused, or the microphone is on:
 - `bundle.py` writes `v3-moments.bin` (121 KB): place offsets plus mean, 12 axes,
   10 centres, the traits and movement of `inside.py`, and the 26 directions of
   `more.py`. Run it again after any of these scripts.
-- `birdnet-worker/src/v3.rs` takes `clamp_4` as a third output and reduces the
-  7 bands of each step (`run_steps`).
+- `birdnet-worker/src/v3.rs` runs the last layer as a model of its own. The rest
+  gives the embedding, `clamp_4`, whose 7 bands of each step it reduces
+  (`run_steps`), and the two earlier layers `add_550` and `add_1260`.
 - `oversample-ipc/src/moments.rs` turns a reading into a place, and that into
   58 values: the regions' shares, two traits for each region, the place on the
   two directions of movement, and the 26 uncommon sounds.
@@ -226,6 +256,22 @@ while a file plays or is paused, or the microphone is on:
   (`python bundle.py regions`). "Faint outdoor noise" is never named beside an
   uncommon sound. Both are named in 1.6% of the seconds in the
   recordings used here, and an uncommon sound in 40%.
+
+### The five styles
+
+| Style | What it draws |
+|---|---|
+| Rings + Traces (first) | Rings with the shape of the region and the uncommon sounds, and Traces with the frequencies over time. Rings are above Traces, or to the left in a wide box |
+| Rings | One closed line for each moment, the newest inside |
+| Traces | A line across the frequencies for each moment, the newest in front |
+| Strokes | The last 3 s with time across and frequency up: the 2nd stage's lines (rising orange, falling blue, level white) and clicks (pink). Textures of the 4th stage are drawn at the sound's own partials, pulses and noise |
+| Scope | The sound against itself a moment earlier |
+
+The earlier layers also add to Rings and Traces: a stack of harmonics gives a
+thin line beside the line for each of the sound's partials over the lowest (as
+far from it as the partial is higher, and as strong), pulses break it, noise roughens it, and the start of a
+sound is a short line across it. In Traces each is at its own frequency, and the
+2nd stage's strokes lie over the tops of the lines. Scope uses none of them.
 
 ### What the details of each shape follow
 
@@ -317,9 +363,11 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `sheet.py DIR PART` | spectrograms of the moments furthest out on each |
 | `layers.py expose`, then `layers.py blur`, `known`, `real`, `when` (`layers.txt`) | what each layer holds |
 | `patterns.py DIR` | pieces of sound that one cell of a middle layer answers to |
+| `textures.py fit > textures.txt`, `textures.py draw OUT.png FILE:START:TITLE` | textures read from the 4th or 5th stage |
+| `times.py > times.txt` | when in a window a species is heard |
 | `strokes.py fit > strokes.txt`, `strokes.py draw OUT.png FILE:START:TITLE` | a drawing read from the 2nd stage |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
-| `bundle.py` | the app's `v3-moments.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |
+| `bundle.py`, `bundle.py layers` | the app's `v3-moments.bin` and `v3-layers.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |
 | `tracks.py look`, `tracks.py build prototype` | picks and writes the prototype's clips and `tracks.js` |
 
 The recordings are not in this repository. Some (Sonniss, commercial music) may
