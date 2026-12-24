@@ -20,7 +20,14 @@ fn google_client_from_dot_env() {
     let dot_env = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
         .join("..")
         .join(".env");
-    println!("cargo:rerun-if-changed={}", dot_env.display());
+    // A worktree has no `.env`. Cargo runs this script, and compiles the
+    // desktop app again, on every build if a path given here does not exist.
+    // After making a new `.env`, run `touch src-tauri/build.rs`.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/plugin_commands.rs");
+    if dot_env.exists() {
+        println!("cargo:rerun-if-changed={}", dot_env.display());
+    }
     for name in GOOGLE_CLIENT_VARS {
         println!("cargo:rerun-if-env-changed={name}");
     }
