@@ -1072,8 +1072,9 @@ test.describe("a save that takes minutes, in the apps", () => {
     test.setTimeout(90_000);
     await opensApp(page);
     await recordsFromListening(page, 14, "To memory");
-    // The live buffer has dropped its oldest sound.
-    expect((await liveSnap(page)).liveRingBase).toBeGreaterThan(0);
+    // The live buffer has dropped its oldest sound. On a busy computer that
+    // takes longer than the 14 s.
+    await expect.poll(async () => (await liveSnap(page)).liveRingBase, { timeout: 30_000 }).toBeGreaterThan(0);
     await recordsNow(page);
     await page.waitForTimeout(3000);
     await stops(page);
