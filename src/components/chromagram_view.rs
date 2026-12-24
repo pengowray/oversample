@@ -12,6 +12,9 @@ use oversample_core::canvas::note_picture::NoteLook;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
+/// Room for the name of the note beside the pointer (px).
+const NOTE_NAME_PX: f64 = 120.0;
+
 #[component]
 pub fn ChromagramView() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -20,12 +23,9 @@ pub fn ChromagramView() -> impl IntoView {
     let pinch_state: RwSignal<Option<crate::components::pinch::PinchState>> = RwSignal::new(None);
 
     let size = RwSignal::new((0.0f64, 0.0f64));
-    track_size(
-        move || canvas_ref.get().map(|c| (*c).clone().into()),
-        size,
-    );
-    // The height of the pointer in the view (px from the top).
-    let pointer_y = RwSignal::new(None::<f64>);
+    track_size(move || canvas_ref.get().map(|c| (*c).clone().into()), size);
+    // Where the pointer is in the view (px from its top left corner).
+    let pointer = RwSignal::new(None::<(f64, f64)>);
     let sample_rate = Memo::new(move |_| {
         let idx = state.library.current_index().get();
         state
@@ -42,6 +42,7 @@ pub fn ChromagramView() -> impl IntoView {
             octaves,
             floor_db: state.chroma.floor_db().get().min(-1.0),
             gamma: state.chroma.gamma().get(),
+            overtones_db: state.chroma.overtones_db().get().min(0.0),
         })
     });
 
@@ -113,9 +114,8 @@ pub fn ChromagramView() -> impl IntoView {
     });
 
     // The note at the pointer, marked over the picture.
-    let note_at_pointer = Memo::new(move |_| {
-        note_keys::note_at(pointer_y.get()?, size.get().1, &notes.get()?)
-    });
+    let note_at_pointer =
+        Memo::new(move |_| note_keys::note_at(pointer.get()?.1, size.get().1, &notes.get()?));
 
     // Auto-scroll to follow playhead (with suspension support)
     Effect::new(move || {
@@ -177,7 +177,7 @@ pub fn ChromagramView() -> impl IntoView {
     };
 
     let on_mousemove = move |ev: MouseEvent| {
-        pointer_y.set(Some(f64::from(ev.offset_y())));
+        pointer.set(Some((f64::from(ev.offset_x()), f64::from(ev.offset_y()))));
         if !state.interaction.is_dragging().get_untracked() {
             return;
         }
@@ -232,13 +232,13 @@ pub fn ChromagramView() -> impl IntoView {
     };
 
     let on_mouseleave = move |_ev: MouseEvent| {
-        pointer_y.set(None);
+        pointer.set(None);
         state.interaction.is_dragging().set(false);
     };
 
     let on_touchstart = move |ev: web_sys::TouchEvent| {
         // A tap names the note under it until the next touch.
-        pointer_y.set(None);
+        pointer.set(None);
         if state.status.viewport_zoomed().get_untracked() {
             return;
         }
@@ -429,10 +429,18 @@ pub fn ChromagramView() -> impl IntoView {
                     style:top=format!("{:.1}px", note.top)
                     style:height=format!("{:.1}px", note.height)
                 >
-                    <span style:left=move || {
-                        let layout = state.chroma.layout().get();
-                        format!("{}px", note_keys::keys_width(layout) + 5.0)
-                    }>{note.text}</span>
+                    {note.text.map(|text| view! {
+                        <span
+                            class:left-of-pointer=move || {
+                                pointer.get().is_some_and(|p| p.0 > size.get().0 - NOTE_NAME_PX)
+                            }
+                            style:left=move || {
+                                format!("{}px", pointer.get().map_or(0.0, |p| p.0))
+                            }
+                        >
+                            {text}
+                        </span>
+                    })}
                 </div>
             })}
             </div>

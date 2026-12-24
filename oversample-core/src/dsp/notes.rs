@@ -10,10 +10,6 @@
 //! the Dual FFT spectrogram ([`crate::dsp::two_size`]). [`sharpen`] then
 //! makes each peak narrower and lowers what does not stand out from the
 //! pitches around it, such as drums and noise.
-//!
-//! Overtones are not lowered. In a test with string chords over a bass, a
-//! rule that did so also darkened a third of the real notes, because they were
-//! at the pitches of the bass's overtones.
 
 use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
 use std::ops::Range;
@@ -55,6 +51,12 @@ const SHORT_CYCLES: f64 = 12.0;
 /// The longest time of the long window. A bass note needs more to be separated
 /// from its neighbours, but its start would then be smeared too far.
 const LONG_MAX_SECS: f64 = 0.36;
+/// The shortest time of the short window at the pitches of music. Notes that
+/// sound together beat, and with a shorter window a held melody note was cut
+/// into pieces a few hundredths of a second long.
+const SHORT_MIN_SECS: f64 = 0.05;
+/// The octaves of music end below C8 (4186 Hz), a piano's highest note.
+pub const MUSIC_OCTAVES: usize = 8;
 /// A window covers at least this many columns, so that no short sound falls
 /// between two columns.
 const MIN_COLUMNS: f64 = 1.5;
@@ -134,8 +136,13 @@ impl NotePlan {
                     halvings += 1;
                 }
                 let own_rate = rate / 2f64.powi(halvings);
+                let least_short = if index < MUSIC_OCTAVES {
+                    least.max(SHORT_MIN_SECS)
+                } else {
+                    least
+                };
                 let long = (LONG_CYCLES / low).min(LONG_MAX_SECS).max(least);
-                let short = (SHORT_CYCLES / low).min(LONG_MAX_SECS).max(least);
+                let short = (SHORT_CYCLES / low).min(LONG_MAX_SECS).max(least_short);
                 let columns = short * rate / hop as f64 / MEASURED_PER_WINDOW;
                 let mut stride = 1;
                 while stride < MAX_STRIDE && (stride * 2) as f64 <= columns {

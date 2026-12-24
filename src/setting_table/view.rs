@@ -465,6 +465,13 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(chroma.adapt, 0.5_f32, 0.0),
         ),
         Entry::new(
+            "view.chroma.overtones_db",
+            "Chromagram: Overtones",
+            Stage::Picture,
+            plain!(chroma.overtones_db, -12.0_f32, -6.0),
+        )
+        .unit(Unit::Db),
+        Entry::new(
             "view.chroma.floor_db",
             "Chromagram: Floor",
             Stage::Picture,

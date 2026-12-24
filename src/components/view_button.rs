@@ -965,7 +965,7 @@ pub fn MainViewButton() -> impl IntoView {
                     }).collect_view()}
 
                     <hr />
-                    <div class="dsp-custom-section">
+                    <div class="dsp-custom-section chroma-controls">
                         <div class="dsp-custom-title">"Chromagram Controls"</div>
                         <div class="dsp-custom-slider-row">
                             <span class="dsp-slider-label">"Gain"</span>
@@ -1028,6 +1028,26 @@ pub fn MainViewButton() -> impl IntoView {
                             <span class="dsp-custom-value">{move || {
                                 let pct = (state.chroma.adapt().get() * 100.0).round() as i32;
                                 if pct == 0 { "off".to_string() } else { format!("{}%", pct) }
+                            }}</span>
+                        </div>
+                        <div class="dsp-custom-slider-row">
+                            <span class="dsp-slider-label">"Overtones"</span>
+                            <input
+                                type="range"
+                                class="setting-range"
+                                min="-20" max="0" step="1"
+                                prop:value=move || state.chroma.overtones_db().get().round().to_string()
+                                on:input=move |ev: web_sys::Event| {
+                                    let target = ev.target().unwrap();
+                                    let input: web_sys::HtmlInputElement = target.unchecked_into();
+                                    if let Ok(v) = input.value().parse::<f32>() {
+                                        state.chroma.overtones_db().set(v.clamp(-20.0, 0.0));
+                                    }
+                                }
+                                on:dblclick=move |_| state.chroma.overtones_db().set(-12.0)
+                            />
+                            <span class="dsp-custom-value">{move || {
+                                format!("{} dB", state.chroma.overtones_db().get().round() as i32)
                             }}</span>
                         </div>
                         <div class="dsp-custom-slider-row">

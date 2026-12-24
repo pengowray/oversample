@@ -1603,7 +1603,7 @@ impl ChromaRange {
             Self::Full => "Full",
             Self::Audible => "Audible (20\u{2013}20k)",
             Self::Musical => "Musical (C0\u{2013}B8)",
-            Self::Ultrasound => "Ultrasound (17k+)",
+            Self::Ultrasound => "Ultrasound (over 17 kHz)",
         }
     }
 
@@ -2013,6 +2013,9 @@ pub struct ChromaState {
     /// How much of a quiet passage's difference from the loudest note is made
     /// up for: 0 = none, 1 = all.
     pub adapt: f32,
+    /// How much darker notes are that can be overtones of a louder one (dB,
+    /// 0 or below).
+    pub overtones_db: f32,
     /// A level this far below the loudest is black (dB, below 0).
     pub floor_db: f32,
 }
@@ -3840,6 +3843,7 @@ impl AppState {
                 gamma: 1.0,
                 range: ChromaRange::Auto,
                 adapt: 0.5,
+                overtones_db: -12.0,
                 floor_db: -35.0,
             }),
             resonator: Store::new(ResonatorState {

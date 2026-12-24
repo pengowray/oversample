@@ -11,7 +11,6 @@ use wasm_bindgen::Clamped;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
-use crate::viewport;
 
 // Re-export from split modules so callers don't need to change imports
 pub use crate::canvas::flow::{

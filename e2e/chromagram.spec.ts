@@ -131,7 +131,8 @@ test("the note at the pointer is named", async ({ page }) => {
   await page.getByRole("button", { name: "12 notes" }).click();
   await page.keyboard.press("Escape");
   await page.mouse.move(box.x + 210, box.y + box.height * (1 - 9.5 / 12));
-  await expect(page.locator(".chroma-note")).toHaveText("A");
+  // Its name is on the key.
+  await expect(page.locator(".chroma-note")).toHaveText("");
   await page.mouse.move(box.x + 210, box.y - 30);
   await expect(page.locator(".chroma-note")).toHaveCount(0);
 });

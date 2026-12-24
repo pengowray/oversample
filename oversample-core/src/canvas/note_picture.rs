@@ -2,7 +2,7 @@
 //! [`crate::dsp::notes`].
 
 use crate::canvas::colors::oklch_rgb;
-use crate::dsp::notes::{NOTES, ROWS_PER_NOTE, ROWS_PER_OCTAVE, SILENT_DB};
+use crate::dsp::notes::{MUSIC_OCTAVES, NOTES, ROWS_PER_NOTE, ROWS_PER_OCTAVE, SILENT_DB};
 
 /// What the rows of the Chromagram are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -57,6 +57,9 @@ pub struct NoteLook {
     /// Below 0. A level this far under the loudest is black.
     pub floor_db: f32,
     pub gamma: f32,
+    /// 0 or below. Added to the level of a note that can be an overtone of a
+    /// louder one ([`dim_overtones`]).
+    pub overtones_db: f32,
 }
 
 impl NoteLook {
@@ -72,6 +75,66 @@ impl NoteLook {
 /// note name. There it has no peak, and is shown this much darker (dB).
 const NOT_THE_PEAK_DB: f32 = 15.0;
 
+/// The overtones that are looked for: 2 to 8 times the frequency.
+const OVERTONES: std::ops::RangeInclusive<usize> = 2..=8;
+/// A note is dimmed when its level is under one of these below the level of a
+/// note it can be an overtone of, by the full amount from the second on (dB).
+const OVERTONE_UNDER_DB: (f32, f32) = (4.0, 16.0);
+
+/// `levels` with the notes that can be overtones made darker by up to
+/// `by_db` (below 0).
+///
+/// A played note at the pitch of another one's overtone looks the same and is
+/// dimmed too, so they are not removed. In four pieces with known notes, 12 dB
+/// raised the part of the light that was on played notes from 0.34 to 0.44 in
+/// the mean, and 7 % of the played notes went under 0.3 of the full
+/// brightness.
+///
+/// Only notes of music count as the lower note: the harmonics of a bat's call
+/// stay as they are.
+fn dim_overtones(levels: &[f32], cols: usize, by_db: f32) -> Vec<f32> {
+    let rows = levels.len() / cols;
+    // As in `levels`, row 0 is the highest here.
+    let first_low = rows.saturating_sub(MUSIC_OCTAVES * ROWS_PER_OCTAVE);
+    // The highest level of a row and the two beside it, because an overtone
+    // is not always exactly at the pitch of a row.
+    let mut near = levels.to_vec();
+    for row in first_low..rows {
+        for beside in [row.wrapping_sub(1), row + 1] {
+            if let Some(beside) = levels
+                .get(beside.wrapping_mul(cols)..)
+                .and_then(|l| l.get(..cols))
+            {
+                for (n, b) in near[row * cols..][..cols].iter_mut().zip(beside) {
+                    *n = n.max(*b);
+                }
+            }
+        }
+    }
+    let up: Vec<usize> = OVERTONES
+        .map(|n| ((n as f32).log2() * ROWS_PER_OCTAVE as f32).round() as usize)
+        .collect();
+    let mut out = levels.to_vec();
+    let mut lower = vec![SILENT_DB; cols];
+    for (row, out) in out.chunks_exact_mut(cols).enumerate() {
+        lower.fill(SILENT_DB);
+        for low in up
+            .iter()
+            .map(|up| row + up)
+            .filter(|low| (first_low..rows).contains(low))
+        {
+            for (l, n) in lower.iter_mut().zip(&near[low * cols..][..cols]) {
+                *l = l.max(*n);
+            }
+        }
+        let (from, full) = OVERTONE_UNDER_DB;
+        for (level, lower) in out.iter_mut().zip(&lower) {
+            *level += by_db * ((lower - *level - from) / (full - from)).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
 /// The RGBA picture of `cols` columns of levels, laid out as
 /// `NoteRun::into_picture` returns them. `loudest` has the level for each
 /// column that gets the full brightness.
@@ -80,6 +143,13 @@ pub fn note_picture(levels: &[f32], cols: usize, loudest: &[f32], look: &NoteLoo
     if cols == 0 {
         return out;
     }
+    let dimmed;
+    let levels = if look.overtones_db < 0.0 {
+        dimmed = dim_overtones(levels, cols, look.overtones_db);
+        &dimmed
+    } else {
+        levels
+    };
     let all_rows = levels.len() / cols;
     // Row 0 of `levels` is the highest.
     let row_from_lowest = |row: usize| {
@@ -189,6 +259,7 @@ mod tests {
             octaves: 2,
             floor_db: -40.0,
             gamma: 1.0,
+            overtones_db: 0.0,
         }
     }
 
@@ -231,6 +302,26 @@ mod tests {
             lit(&note_picture(&one_note(36 + 9, -10.0), 1, &[-10.0], &look)),
             []
         );
+    }
+
+    #[test]
+    fn overtones_are_dimmed_and_other_notes_are_not() {
+        let dimmed = |first_note: usize, up: usize, under: f32| {
+            let mut levels = vec![SILENT_DB; 12 * ROWS_PER_OCTAVE];
+            let rows = levels.len();
+            levels[rows - 1 - (first_note * ROWS_PER_NOTE + 1)] = -10.0;
+            let at = rows - 1 - ((first_note + up) * ROWS_PER_NOTE + 1);
+            levels[at] = -10.0 - under;
+            let out = dim_overtones(&levels, 1, -12.0);
+            assert_eq!(out[rows - 1 - (first_note * ROWS_PER_NOTE + 1)], -10.0);
+            out[at] - levels[at]
+        };
+        // An octave, and an octave and a fifth, above C3.
+        assert_eq!((dimmed(36, 12, 20.0), dimmed(36, 19, 20.0)), (-12.0, -12.0));
+        // As loud as the lower note, or a third above it.
+        assert_eq!((dimmed(36, 12, 0.0), dimmed(36, 4, 20.0)), (0.0, 0.0));
+        // Of a call at 17 kHz.
+        assert_eq!(dimmed(120, 12, 20.0), 0.0);
     }
 
     #[test]

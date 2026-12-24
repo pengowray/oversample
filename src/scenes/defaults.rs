@@ -69,6 +69,7 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.chroma.gain_db", 0.0_f32);
     d.is("view.chroma.contrast", 1.0_f32);
     d.is("view.chroma.adapt", 0.0_f32);
+    d.is("view.chroma.overtones_db", 0.0_f32);
     d.is("view.chroma.floor_db", -80.0_f32);
     d.is("view.resonators.bandwidth_hz", 20.0_f32);
     d.is("view.resonators.bandwidth_auto", true);

@@ -4010,7 +4010,7 @@ a.open-link-btn {
 }
 
 /* The Chromagram's note at the pointer: a light band over its row, with its
-   name beside the keys. */
+   name beside the pointer. */
 .chroma-note {
     position: absolute;
     left: 0;
@@ -4022,7 +4022,7 @@ a.open-link-btn {
 .chroma-note > span {
     position: absolute;
     top: 50%;
-    transform: translateY(-50%);
+    transform: translate(16px, -50%);
     padding: 1px 6px;
     border-radius: 3px;
     background: rgba(0, 0, 0, 0.8);
@@ -4030,6 +4030,15 @@ a.open-link-btn {
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+}
+
+.chroma-note > span.left-of-pointer {
+    transform: translate(calc(-100% - 16px), -50%);
+}
+
+/* The sliders start under each other. */
+.chroma-controls .dsp-slider-label {
+    flex: 0 0 68px;
 }
 
 /* The 3D spectrogram (src/view_3d.rs) covers the spectrogram's own canvas,

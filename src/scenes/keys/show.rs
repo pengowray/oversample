@@ -383,6 +383,12 @@ fn other_views() -> Vec<Field> {
         ),
         float32("show.chroma.adapt", "view.chroma.adapt", VIEW, (0.0, 1.0)),
         float32(
+            "show.chroma.overtones_db",
+            "view.chroma.overtones_db",
+            VIEW,
+            (-20.0, 0.0),
+        ),
+        float32(
             "show.chroma.floor_db",
             "view.chroma.floor_db",
             VIEW,

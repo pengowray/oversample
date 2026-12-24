@@ -31,8 +31,8 @@ pub struct NoteAt {
     /// Of the row, from the top of the view (px).
     pub top: f64,
     pub height: f64,
-    /// "A4 440 Hz", or only the name where a row has all octaves.
-    pub text: String,
+    /// "A4 440 Hz". `None` where the name is on the key.
+    pub text: Option<String>,
 }
 
 /// The note at `y` px from the top of a view `height` px high.
@@ -45,7 +45,7 @@ pub fn note_at(y: f64, height: f64, look: &NoteLook) -> Option<NoteAt> {
     let row = ((height - y) / each).ceil() as usize - 1;
     let name = NOTE_NAMES[row % NOTES];
     let text = match look.layout {
-        NoteLayout::TwelveNotes => name.to_string(),
+        NoteLayout::TwelveNotes => None,
         NoteLayout::PianoRoll => {
             let note = look.first_octave * NOTES + row;
             let hz = note_hz(note as f64).round() as i64;
@@ -54,7 +54,7 @@ pub fn note_at(y: f64, height: f64, look: &NoteLook) -> Option<NoteAt> {
             } else {
                 format_units::khz(hz, 2)
             };
-            format!("{name}{} {hz}", note / NOTES)
+            Some(format!("{name}{} {hz}", note / NOTES))
         }
     };
     Some(NoteAt {
@@ -155,19 +155,20 @@ mod tests {
             octaves: 7,
             floor_db: -35.0,
             gamma: 1.0,
+            overtones_db: 0.0,
         }
     }
 
     #[test]
     fn heights_have_the_names_of_their_notes() {
         let roll = look(NoteLayout::PianoRoll);
-        let text = |y| note_at(y, 840.0, &roll).map(|n| n.text);
+        let text = |y| note_at(y, 840.0, &roll).and_then(|n| n.text);
         // 10 px for each of 84 notes, from C1 at the bottom.
         assert_eq!(text(839.0).as_deref(), Some("C1 33\u{a0}Hz"));
         assert_eq!(text(840.0 - 10.0 * 45.5).as_deref(), Some("A4 440\u{a0}Hz"));
         assert_eq!(text(0.0).as_deref(), Some("B7 3.95\u{a0}kHz"));
         assert_eq!((text(840.0), text(-1.0)), (None, None));
         let twelve = note_at(839.0, 840.0, &look(NoteLayout::TwelveNotes)).unwrap();
-        assert_eq!((twelve.text.as_str(), twelve.height), ("C", 70.0));
+        assert_eq!((twelve.text, twelve.height), (None, 70.0));
     }
 }
