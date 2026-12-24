@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only OR MIT OR Apache-2.0
-use oversample_core::erased_sort::SortErased;
 use crate::canvas::colors::{
     coherence_rgb, db_to_greyscale, flow_rgb_scheme, greyscale_to_cividis, greyscale_to_inferno,
     greyscale_to_magma, greyscale_to_plasma, greyscale_to_turbo, greyscale_to_viridis,
@@ -7,6 +6,7 @@ use crate::canvas::colors::{
 };
 use crate::state::FlowColorScheme;
 use crate::types::{PreviewImage, SpectrogramData};
+use oversample_core::erased_sort::SortErased;
 use wasm_bindgen::Clamped;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
@@ -18,13 +18,12 @@ pub use crate::canvas::flow::{
     composite_flow, compute_flow_data, pre_render_flow_columns, FlowAlgo, FlowData,
 };
 pub use crate::canvas::overlays::{
-    draw_annotations, draw_band_ff_overlay, draw_band_mark,
-    draw_bird_boxes, draw_calls, draw_labelled_boxes, draw_filter_overlay,
-    draw_freq_markers, draw_harmonic_shadows, draw_het_comb_overlay, draw_het_overlay,
-    draw_notch_bands, draw_selection,
-    draw_species_strip, draw_tile_debug_overlay, low_gives_way, draw_time_marker_lines, draw_time_markers,
-    pixel_to_time_freq, species_colour, DebugTileKind, FreqMarkerState, FreqShiftMode,
-    LabelledBox, SpeciesWindow, StripSpan, TimeMarkerStyle, NOT_SPECIES_COLOUR, SPECIES_STRIP_H,
+    draw_annotations, draw_band_ff_overlay, draw_band_mark, draw_bird_boxes, draw_calls,
+    draw_filter_overlay, draw_freq_markers, draw_harmonic_shadows, draw_het_comb_overlay,
+    draw_het_overlay, draw_labelled_boxes, draw_notch_bands, draw_selection, draw_species_strip,
+    draw_tile_debug_overlay, draw_time_marker_lines, draw_time_markers, low_gives_way,
+    pixel_to_time_freq, species_colour, DebugTileKind, FreqMarkerState, FreqShiftMode, LabelledBox,
+    SpeciesWindow, StripSpan, TimeMarkerStyle, NOT_SPECIES_COLOUR, SPECIES_STRIP_H,
 };
 
 // PreRendered and SpectDisplaySettings are defined in oversample-core::types.
@@ -548,8 +547,10 @@ pub fn blit_preview_as_background(
 
 // ── Tile-based rendering ─────────────────────────────────────────────────────
 
+use crate::canvas::tile_blit::{compute_tile_blit_coords, ViewportGeometry};
 use crate::canvas::tile_cache::{self, TileKey, TILE_COLS};
 use oversample_core::canvas::row_average::{average_rows, rows_to_average};
+use oversample_core::dsp::column_pool::{columns_to_join, mean_columns, pool_db_columns};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -557,6 +558,9 @@ use std::collections::HashMap;
 /// Entry in the tile canvas cache with LRU stamp for proper eviction.
 struct TileCanvasEntry {
     canvas: HtmlCanvasElement,
+    /// `canvas` with its columns fitted to the pixels of the last zoom that
+    /// had fewer pixels than columns ([`fit_columns`]).
+    fitted: Option<HtmlCanvasElement>,
     fingerprint: u64,
     stamp: u64,
 }
@@ -587,6 +591,18 @@ impl TileCanvasLru {
         Some(entry.canvas.clone())
     }
 
+    /// The fitted picture of `key`'s canvas, if it is `width` px wide.
+    fn fitted(&self, key: &TileKey, width: u32) -> Option<HtmlCanvasElement> {
+        let fitted = self.entries.get(key)?.fitted.as_ref()?;
+        (fitted.width() == width).then(|| fitted.clone())
+    }
+
+    fn set_fitted(&mut self, key: &TileKey, fitted: HtmlCanvasElement) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.fitted = Some(fitted);
+        }
+    }
+
     fn insert(&mut self, key: TileKey, canvas: HtmlCanvasElement, fingerprint: u64) {
         self.next_stamp += 1;
         let stamp = self.next_stamp;
@@ -594,6 +610,7 @@ impl TileCanvasLru {
             key,
             TileCanvasEntry {
                 canvas,
+                fitted: None,
                 fingerprint,
                 stamp,
             },
@@ -755,6 +772,53 @@ fn get_tmp_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingC
     })
 }
 
+/// A new canvas with nothing on it.
+fn new_canvas(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+    let canvas = web_sys::window()?
+        .document()?
+        .create_element("canvas")
+        .ok()?
+        .dyn_into::<HtmlCanvasElement>()
+        .ok()?;
+    canvas.set_width(w);
+    canvas.set_height(h);
+    let ctx = canvas
+        .get_context("2d")
+        .ok()??
+        .dyn_into::<CanvasRenderingContext2d>()
+        .ok()?;
+    Some((canvas, ctx))
+}
+
+/// `picture` with its columns mixed into `width` columns, which are fewer. The
+/// rows stay as they are.
+///
+/// Drawn straight to the view without smoothing, a picture with more columns
+/// than pixels loses some of them, and a short call can be in just those.
+fn fit_columns(picture: &HtmlCanvasElement, width: u32) -> Option<HtmlCanvasElement> {
+    let height = picture.height();
+    let mut from = picture.clone();
+    loop {
+        // Smoothing mixes 2 columns, so each step at most halves their number.
+        let columns = from.width();
+        let to = width.max(columns.div_ceil(2));
+        let (canvas, ctx) = new_canvas(to, height)?;
+        ctx.set_image_smoothing_enabled(true);
+        ctx.draw_image_with_html_canvas_element_and_dw_and_dh(
+            &from,
+            0.0,
+            0.0,
+            f64::from(to),
+            f64::from(height),
+        )
+        .ok()?;
+        if to <= width {
+            return Some(canvas);
+        }
+        from = canvas;
+    }
+}
+
 /// Apply a colormap LUT to greyscale RGBA pixels in-place.
 fn apply_colormap_to_tile(pixels: &mut [u8], colormap: Colormap) {
     if colormap == Colormap::Greyscale {
@@ -834,7 +898,8 @@ fn tile_row_gains(
 /// Convert tile dB data (and optional flow shifts) to RGBA pixels.
 /// Dispatches on `TileRenderMode` to apply either colormap or flow-specific coloring.
 /// With `average` above 1, each row of a spectrogram is the mean of that many
-/// rows (`row_average`).
+/// rows (`row_average`). With `join` above 1, each of its columns is made from
+/// that many (`column_pool`).
 fn tile_to_rgba(
     rendered: &PreRendered,
     kind: TileKind,
@@ -842,10 +907,17 @@ fn tile_to_rgba(
     render_mode: &TileRenderMode,
     freq_adjustments: Option<&[f32]>,
     average: usize,
+    join: usize,
 ) -> Vec<u8> {
     let mut db_data = Cow::Borrowed(&rendered.db_data[..]);
+    let mut smear_data = Cow::Borrowed(&rendered.smear[..]);
+    let mut w = rendered.width as usize;
+    if join > 1 && matches!(render_mode, TileRenderMode::Spectrogram(_)) {
+        db_data = Cow::Owned(pool_db_columns(&db_data, w, join));
+        smear_data = Cow::Owned(mean_columns(&smear_data, w, join));
+        w = w.div_ceil(join);
+    }
     let total = db_data.len();
-    let w = rendered.width as usize;
     let mut row_gain = tile_row_gains(rendered, kind, settings, freq_adjustments);
     if average > 1 && matches!(render_mode, TileRenderMode::Spectrogram(_)) {
         db_data = Cow::Owned(average_rows(&db_data, w, &row_gain, average));
@@ -881,8 +953,8 @@ fn tile_to_rgba(
             // on the maps that run through red and pink, or grey on Turbo,
             // which has every hue. Cells drawn in grey (outside the HFR band)
             // get rose.
-            let smear = (settings.smear_tint && rendered.smear.len() == total)
-                .then_some(&rendered.smear[..]);
+            let smear =
+                (settings.smear_tint && smear_data.len() == total).then_some(&smear_data[..]);
             // Each tint goes from dark to light with the cell's level, and
             // starts above black so that a quiet smeared cell still shows.
             let tint_lut = |from: [u32; 3], to: [u32; 3]| -> [[u8; 4]; 256] {
@@ -1002,15 +1074,13 @@ thread_local! {
     static HEIGHT_PICTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// While this is kept, [`blit_tiles_viewport`] smooths every tile that has
-/// more columns than the pixels it is drawn on.
+/// While this is kept, [`blit_tiles_viewport`] also smooths across the rows of
+/// a tile that has more columns than the pixels it is drawn on.
 pub struct HeightPicture(bool);
 
 /// Call it before drawing the picture that a 3D surface takes its heights
-/// from. A tile has up to 2 columns for each pixel. Unsmoothed, every second
-/// column is left out, and which ones changes as the picture scrolls, so a
-/// short call's height would change from frame to frame. A tile with fewer
-/// columns than pixels loses no column, so its cells keep their sharp edges.
+/// from. A tile with fewer columns than pixels keeps the sharp edges of its
+/// cells.
 pub fn height_picture() -> HeightPicture {
     HeightPicture(HEIGHT_PICTURE.replace(true))
 }
@@ -1054,9 +1124,7 @@ pub fn blit_tiles_viewport(
     tile_source: TileSource,
     cell_edges: bool,
 ) -> bool {
-    use crate::canvas::tile_blit::{
-        compute_tile_blit_coords, for_each_visible_tile, ViewportGeometry,
-    };
+    use crate::canvas::tile_blit::for_each_visible_tile;
 
     let cw = viewport_width;
     let ch = viewport_height;
@@ -1192,14 +1260,28 @@ pub fn blit_tiles_viewport(
         };
 
         let average = rows_to_average(coords.src_h / coords.dst_h);
+        // The same for all tiles of a level, so that neighbours look alike.
+        let has_levels = !tile.rendered.db_data.is_empty();
+        let join = if has_levels && matches!(render_mode, TileRenderMode::Spectrogram(_)) {
+            columns_to_join(tile_cache::lod_ratio(tile_lod) / vg.zoom).min(TILE_COLS)
+        } else {
+            1
+        };
         // The full tile is drawn again when it replaces a quick one.
         let fingerprint = fingerprint
-            ^ (average as u64 * 2 + tile.quick as u64).wrapping_mul(0x9e3779b97f4a7c15);
+            ^ ((join * 4096 + average) as u64 * 2 + tile.quick as u64)
+                .wrapping_mul(0x9e3779b97f4a7c15);
         let cache_key = TileKey {
             file_idx: tile.file_idx,
             lod: tile_lod,
             tile_idx,
         };
+        let (width, height) = (
+            tile.rendered.width.div_ceil(join as u32),
+            tile.rendered.height,
+        );
+        let columns = f64::from(width);
+        let coords = coords.with_columns(f64::from(tile.rendered.width), columns);
 
         // Check if we have a cached canvas for this tile with matching settings.
         let cached = TILE_CANVAS_CACHE.with(|c| c.borrow_mut().get(&cache_key, fingerprint));
@@ -1208,7 +1290,7 @@ pub fn blit_tiles_viewport(
             c
         } else {
             // Render tile to a new offscreen canvas and cache it.
-            let pixels = if !tile.rendered.db_data.is_empty() {
+            let pixels = if has_levels {
                 tile_to_rgba(
                     &tile.rendered,
                     kind,
@@ -1216,6 +1298,7 @@ pub fn blit_tiles_viewport(
                     &render_mode,
                     freq_adjustments,
                     average,
+                    join,
                 )
             } else {
                 let mut px = tile.rendered.pixels.clone();
@@ -1229,8 +1312,8 @@ pub fn blit_tiles_viewport(
                         } => {
                             apply_hfr_colormap_to_tile(
                                 &mut px,
-                                tile.rendered.width,
-                                tile.rendered.height,
+                                width,
+                                height,
                                 *cm,
                                 *band_ff_lo_frac,
                                 *band_ff_hi_frac,
@@ -1242,69 +1325,21 @@ pub fn blit_tiles_viewport(
             };
 
             let clamped = Clamped(&pixels[..]);
-            let Ok(img) = ImageData::new_with_u8_clamped_array_and_sh(
-                clamped,
-                tile.rendered.width,
-                tile.rendered.height,
-            ) else {
+            let Ok(img) = ImageData::new_with_u8_clamped_array_and_sh(clamped, width, height)
+            else {
                 return;
             };
 
-            let Some((tmp, tmp_ctx)) = get_tmp_canvas(tile.rendered.width, tile.rendered.height)
-            else {
+            let Some((tmp, tmp_ctx)) = get_tmp_canvas(width, height) else {
                 return;
             };
             let _ = tmp_ctx.put_image_data(&img, 0.0, 0.0);
 
             // Create a dedicated offscreen canvas for this tile's cache
-            let doc = match web_sys::window().and_then(|w| w.document()) {
-                Some(d) => d,
-                None => {
-                    // Enable smoothing for fallback tiles and for coarse overview LODs
-                    // (which downscale significantly and would otherwise look glittery)
-                    ctx.set_image_smoothing_enabled(
-                        smooth_tile(tile_lod, vg.ideal_lod, coords.src_w > coords.dst_w),
-                    );
-                    let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-                        &tmp,
-                        coords.src_x, coords.src_y, coords.src_w, coords.src_h,
-                        coords.dst_x, coords.dst_y, coords.dst_w, coords.dst_h,
-                    );
-                    return;
-                }
-            };
-            let tc = doc
-                .create_element("canvas")
-                .ok()
-                .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok());
-            let Some(tc) = tc else {
-                ctx.set_image_smoothing_enabled(
-                    smooth_tile(tile_lod, vg.ideal_lod, coords.src_w > coords.dst_w),
-                );
-                let _ = ctx
-                    .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-                        &tmp,
-                        coords.src_x,
-                        coords.src_y,
-                        coords.src_w,
-                        coords.src_h,
-                        coords.dst_x,
-                        coords.dst_y,
-                        coords.dst_w,
-                        coords.dst_h,
-                    );
+            let Some((tc, tc_ctx)) = new_canvas(width, height) else {
                 return;
             };
-            tc.set_width(tile.rendered.width);
-            tc.set_height(tile.rendered.height);
-            if let Some(tc_ctx) = tc
-                .get_context("2d")
-                .ok()
-                .flatten()
-                .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
-            {
-                let _ = tc_ctx.draw_image_with_html_canvas_element(&tmp, 0.0, 0.0);
-            }
+            let _ = tc_ctx.draw_image_with_html_canvas_element(&tmp, 0.0, 0.0);
 
             TILE_CANVAS_CACHE.with(|c| {
                 c.borrow_mut().insert(cache_key, tc.clone(), fingerprint);
@@ -1315,10 +1350,30 @@ pub fn blit_tiles_viewport(
 
         // Enable smoothing for fallback tiles and for coarse overview LODs
         // (which downscale significantly and would otherwise look glittery)
-        let smooth = smooth_tile(tile_lod, vg.ideal_lod, coords.src_w > coords.dst_w);
+        let more_columns_than_px = coords.src_w > coords.dst_w;
+        let smooth = smooth_tile(tile_lod, vg.ideal_lod, more_columns_than_px);
+
+        // Several columns fall on a pixel: they are mixed first, once for as
+        // long as the zoom stays, and then each pixel shows one column.
+        let fitted = more_columns_than_px
+            .then(|| {
+                let px = coords.tile_px(columns);
+                let kept = TILE_CANVAS_CACHE.with(|c| c.borrow().fitted(&cache_key, px as u32));
+                let fitted = kept.or_else(|| {
+                    let made = fit_columns(&tile_canvas, px as u32)?;
+                    TILE_CANVAS_CACHE.with(|c| c.borrow_mut().set_fitted(&cache_key, made.clone()));
+                    Some(made)
+                })?;
+                Some((fitted, coords.with_columns(columns, px)))
+            })
+            .flatten();
+        let (picture, coords) = fitted
+            .as_ref()
+            .map_or((&tile_canvas, coords), |(f, c)| (f, *c));
+
         ctx.set_image_smoothing_enabled(smooth);
         let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-            &tile_canvas,
+            picture,
             coords.src_x,
             coords.src_y,
             coords.src_w,
@@ -1329,7 +1384,7 @@ pub fn blit_tiles_viewport(
             coords.dst_h,
         );
         // Smoothed cells have no edges to show.
-        if cell_edges && !smooth {
+        if cell_edges && !smooth && !more_columns_than_px {
             crate::canvas::cell_edges::draw(ctx, &tile_canvas, &coords);
         }
     };
@@ -1462,14 +1517,11 @@ pub fn blit_chromagram_tiles_viewport(
         return false;
     }
 
-    let visible_cols = cw / zoom;
-    let vis_start = scroll_col;
-    let vis_end = scroll_col + visible_cols;
-    let src_start = vis_start.max(0.0);
-    let src_end = vis_end.min(total_cols as f64);
-    if src_end <= src_start {
+    // Chromagram tiles have the baseline's columns at every zoom.
+    let Some(vg) = ViewportGeometry::new(cw, ch, total_cols, scroll_col, zoom, 0.0, 1.0) else {
         return false;
-    }
+    };
+    let (src_start, src_end) = (vg.data_start, vg.data_end);
 
     let first_tile = (src_start / TILE_COLS as f64).floor() as usize;
     let last_tile = ((src_end - 1.0).max(0.0) / TILE_COLS as f64).floor() as usize;
@@ -1557,25 +1609,24 @@ pub fn blit_chromagram_tiles_viewport(
             }
             let _ = tmp_ctx.put_image_data(&img, 0.0, 0.0);
 
-            let tile_src_x = (src_start - tile_col_start as f64).max(0.0);
-            let tile_src_end = (src_end - tile_col_start as f64).min(tw);
-            let tile_src_w = (tile_src_end - tile_src_x).max(0.0);
-            if tile_src_w <= 0.0 {
-                return;
-            }
-
             // No frequency cropping for chromagram — show full height
-            let dst_x_raw = ((tile_col_start as f64 + tile_src_x) - vis_start) * zoom;
-            let dst_x_end_raw =
-                ((tile_col_start as f64 + tile_src_x + tile_src_w) - vis_start) * zoom;
-            let dst_x = dst_x_raw.floor();
-            let dst_w = (dst_x_end_raw.ceil() - dst_x).max(1.0);
+            let Some(c) = compute_tile_blit_coords(
+                &vg,
+                tw,
+                th,
+                tile_cache::LOD_BASELINE,
+                tile_idx,
+                src_start.max(tile_col_start as f64),
+                src_end.min((tile_col_start + TILE_COLS) as f64),
+            ) else {
+                return;
+            };
 
             // Enable smoothing for upscaling (chromagram has few rows)
             ctx.set_image_smoothing_enabled(true);
             let _ = ctx
                 .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-                    &tmp, tile_src_x, 0.0, tile_src_w, th, dst_x, 0.0, dst_w, ch,
+                    &tmp, c.src_x, c.src_y, c.src_w, c.src_h, c.dst_x, c.dst_y, c.dst_w, c.dst_h,
                 );
         });
 

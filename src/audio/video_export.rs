@@ -1019,11 +1019,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 let t = frame_idx as f64 / fps;
                 let spect_t = t * playback_speed; // position in original timeline
                 let scroll = scroll_at(render.start_time + spect_t, visible_time, render.duration);
-                let scroll = if three.is_some() {
-                    crate::view_3d::whole_px_scroll(scroll, zoom / render.time_res)
-                } else {
-                    scroll
-                };
+                let scroll = crate::viewport::whole_px_scroll(scroll, zoom / render.time_res);
                 let scroll_col = scroll / render.time_res;
                 let playhead_x =
                     ((render.start_time + spect_t - scroll) / visible_time) * vid_w as f64;
