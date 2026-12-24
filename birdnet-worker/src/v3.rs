@@ -13,13 +13,16 @@
 //!   (tract makes float64 zeros there, and the last Sigmoid fails on them).
 //!
 //! [`split_head`] then takes the last layer out, to run it on the window's 9
-//! steps too: they say when in the window each class is heard.
+//! steps too: they say when in the window each class is heard. A second run of
+//! it, on the 7 frequency bands, says where the best class is heard.
 //!
 //! The scores come out of the model's own sigmoid, so they are confidences
 //! already: [`top_confidences`] ranks them without another one.
 
 use crate::engine::top_confidences;
-use oversample_ipc::classifier::{Score, V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES};
+use oversample_ipc::classifier::{
+    Score, V3_BANDS_HZ, V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES,
+};
 use oversample_ipc::layers::{self, Layers};
 use std::collections::{HashMap, HashSet};
 use tract_onnx::pb::{ModelProto, TensorProto};
@@ -52,6 +55,14 @@ const HEARD_WITHIN: f32 = 2.0;
 /// The first and last step hear one side of their sound only, and are right
 /// about half as often: they count when they are this much nearer.
 const EDGE_NEARER: f32 = 2.0;
+
+const BANDS: usize = V3_BANDS_HZ.len();
+/// The best class of a window is heard in the frequency bands that score at
+/// most this much under its best band, before the sigmoid, over the steps it
+/// is heard in (`research/latent-decode/bands.txt`).
+const BAND_WITHIN: f32 = 4.0;
+/// Not looked at under this confidence, the app's lowest minimum for a match.
+const BANDS_FROM: f32 = 0.05;
 
 /// What [`patch_proto`] changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -179,15 +190,16 @@ fn split_head(proto: &mut ModelProto) -> TractResult<ModelProto> {
     })
 }
 
+/// The model's score for a class that has confidence `c`.
+fn before_sigmoid(c: f32) -> f32 {
+    let c = c.clamp(1e-30, 1.0 - 1e-7);
+    (c / (1.0 - c)).ln()
+}
+
 /// In which steps a class is heard, as in [`Score::heard`]: `steps` has its
 /// confidence in each, `None` in one without sound.
 fn heard_in(steps: [Option<f32>; V3_STEPS]) -> u16 {
-    // Before the sigmoid.
-    let score = |c: f32| {
-        let c = c.clamp(1e-30, 1.0 - 1e-7);
-        (c / (1.0 - c)).ln()
-    };
-    let steps = steps.map(|c| c.map(score));
+    let steps = steps.map(|c| c.map(before_sigmoid));
     let best = steps.iter().flatten().fold(f32::MIN, |a, &b| a.max(b));
     let mut heard = 0;
     for (k, s) in steps.iter().enumerate() {
@@ -198,6 +210,16 @@ fn heard_in(steps: [Option<f32>; V3_STEPS]) -> u16 {
         }
     }
     heard
+}
+
+/// In which bands a class is heard, as in [`Score::bands`], from its confidence
+/// in each.
+fn bands_in(bands: [f32; BANDS]) -> u8 {
+    let bands = bands.map(before_sigmoid);
+    let best = bands.iter().fold(f32::MIN, |a, &b| a.max(b));
+    (bands.iter().enumerate())
+        .filter(|(_, &s)| s >= best - BAND_WITHIN)
+        .fold(0, |bits, (b, _)| bits | 1 << b)
 }
 
 /// True when every sample is exactly zero (digital silence). The pruned model
@@ -300,10 +322,9 @@ impl Model {
 
     pub fn run(&self, window: &[f32]) -> TractResult<ModelOut> {
         let (embedding, grids) = self.run_grids(window)?;
-        let steps = steps_of(grids[0].shape(), &values(&grids[0])?)?;
-        let rows = [&embedding[..], &steps[..]].concat();
-        let rows = Tensor::from_shape(&[ROWS, V3_EMBEDDING_LEN], &rows)?;
-        let all = values(&self.head.run(tvec!(rows.into()))?[0])?;
+        let grid = values(&grids[0])?;
+        let steps = steps_of(grids[0].shape(), &grid)?;
+        let all = self.run_head([&embedding[..], &steps[..]].concat())?;
         let classes = all.len() / ROWS;
         let quiet = steps_without_sound(window);
         let mut top = top_confidences(&all[..classes]);
@@ -311,11 +332,27 @@ impl Model {
             let in_step = |k: usize| all[(1 + k) * classes + usize::from(score.class)];
             score.heard = heard_in(std::array::from_fn(|k| (!quiet[k]).then(|| in_step(k))));
         }
+        if let Some(best) = top
+            .first_mut()
+            .filter(|s| s.heard != 0 && s.confidence >= BANDS_FROM)
+        {
+            let bands = self.run_head(bands_of(grids[0].shape(), &grid, best.heard)?)?;
+            let in_band = |b: usize| bands[b * classes + usize::from(best.class)];
+            best.bands = bands_in(std::array::from_fn(in_band));
+        }
         Ok(ModelOut {
             embedding,
             confidences: all[..classes].to_vec(),
             top,
         })
+    }
+
+    /// The confidences of each class for `rows`, one after another: up to
+    /// [`ROWS`] of [`V3_EMBEDDING_LEN`] values, as many as the plan takes.
+    fn run_head(&self, mut rows: Vec<f32>) -> TractResult<Vec<f32>> {
+        rows.resize(ROWS * V3_EMBEDDING_LEN, 0.0);
+        let rows = Tensor::from_shape(&[ROWS, V3_EMBEDDING_LEN], &rows)?;
+        values(&self.head.run(tvec!(rows.into()))?[0])
     }
 
     /// The window's embedding, the reading of each 1/3 s of it (the
@@ -347,24 +384,51 @@ impl Model {
     }
 }
 
-/// The grid (`shape`: 1 x values x bands x steps) averaged over its frequency
-/// bands the way the model averages the whole grid: per step, all its values.
+/// Cells of the grid averaged the way the model averages all of them.
+fn mean_of(cells: impl Iterator<Item = f32> + Clone) -> f32 {
+    let top = cells.clone().fold(GRID_MIN, f32::max);
+    let (sum, n) = cells
+        .map(|x| (x / top).clamp(GRID_MIN, 1.0).powf(GRID_POWER))
+        .fold((0.0, 0), |(sum, n), x| (sum + x, n + 1));
+    top * (sum / n.max(1) as f32).powf(1.0 / GRID_POWER)
+}
+
+/// The number of frequency bands in a grid of `shape`: 1 x values x bands x
+/// steps.
+fn bands_in_grid(shape: &[usize]) -> TractResult<usize> {
+    match shape {
+        &[1, V3_EMBEDDING_LEN, bands, V3_STEPS] => Ok(bands),
+        _ => Err(TractError::msg(format!("{GRID} has the shape {shape:?}"))),
+    }
+}
+
+/// The grid averaged over its frequency bands: per step, all its values.
 fn steps_of(shape: &[usize], grid: &[f32]) -> TractResult<Vec<f32>> {
-    let &[1, V3_EMBEDDING_LEN, bands, V3_STEPS] = shape else {
-        return Err(TractError::msg(format!("{GRID} has the shape {shape:?}")));
-    };
+    let bands = bands_in_grid(shape)?;
     let mut steps = vec![0.0; V3_STEPS * V3_EMBEDDING_LEN];
     for (v, value) in grid.chunks_exact(bands * V3_STEPS).enumerate() {
         for step in 0..V3_STEPS {
-            let column = || (0..bands).map(|b| value[b * V3_STEPS + step]);
-            let top = column().fold(GRID_MIN, f32::max);
-            let sum: f32 = column()
-                .map(|x| (x / top).clamp(GRID_MIN, 1.0).powf(GRID_POWER))
-                .sum();
-            steps[step * V3_EMBEDDING_LEN + v] = top * (sum / bands as f32).powf(1.0 / GRID_POWER);
+            let column = (0..bands).map(|b| value[b * V3_STEPS + step]);
+            steps[step * V3_EMBEDDING_LEN + v] = mean_of(column);
         }
     }
     Ok(steps)
+}
+
+/// The grid averaged over the steps in `heard` (as [`Score::heard`]): per
+/// band, all its values.
+fn bands_of(shape: &[usize], grid: &[f32], heard: u16) -> TractResult<Vec<f32>> {
+    if bands_in_grid(shape)? != BANDS {
+        return Err(TractError::msg(format!("{GRID} has the shape {shape:?}")));
+    }
+    let mut bands = vec![0.0; BANDS * V3_EMBEDDING_LEN];
+    for (v, value) in grid.chunks_exact(BANDS * V3_STEPS).enumerate() {
+        for (b, row) in value.chunks_exact(V3_STEPS).enumerate() {
+            let cells = (row.iter().enumerate()).filter(|(k, _)| heard >> k & 1 == 1);
+            bands[b * V3_EMBEDDING_LEN + v] = mean_of(cells.map(|(_, &x)| x));
+        }
+    }
+    Ok(bands)
 }
 
 #[cfg(test)]
@@ -418,6 +482,30 @@ mod tests {
     }
 
     #[test]
+    fn bands_average_the_steps_that_heard_it() {
+        // Value 0 is 1 in band 2 of steps 3 and 5, and 9 in step 4.
+        let mut grid = vec![0.0; V3_EMBEDDING_LEN * BANDS * V3_STEPS];
+        for (step, x) in [(3, 1.0), (4, 9.0), (5, 1.0)] {
+            grid[2 * V3_STEPS + step] = x;
+        }
+        let shape = [1, V3_EMBEDDING_LEN, BANDS, V3_STEPS];
+        let bands = bands_of(&shape, &grid, 0b10_1000).unwrap();
+        assert_eq!(bands.len(), BANDS * V3_EMBEDDING_LEN);
+        assert!((bands[2 * V3_EMBEDDING_LEN] - 1.0).abs() < 1e-5);
+        assert!(bands[3 * V3_EMBEDDING_LEN] <= GRID_MIN * 1.01);
+        assert!(bands_of(&[1, V3_EMBEDDING_LEN, 2, V3_STEPS], &grid, 1).is_err());
+    }
+
+    #[test]
+    fn a_class_is_heard_in_the_bands_near_its_best_one() {
+        let at = |scores: [f32; BANDS]| scores.map(|z| 1.0 / (1.0 + (-z).exp()));
+        // A frog, as measured, and a class that no band says anything about.
+        let frog = at([-6.6, -6.6, -6.6, -6.6, -6.6, 2.8, -0.7]);
+        assert_eq!(bands_in(frog), 0b110_0000);
+        assert_eq!(bands_in(at([-5.0; BANDS])), 0b111_1111);
+    }
+
+    #[test]
     fn a_class_is_heard_near_its_best_step_and_seldom_at_the_ends() {
         let at = |scores: [f32; V3_STEPS]| scores.map(|z| Some(1.0 / (1.0 + (-z).exp())));
         assert_eq!(
@@ -434,6 +522,48 @@ mod tests {
         quiet[4] = None;
         assert_eq!(heard_in(quiet), 0b111101111);
         assert_eq!(heard_in([None; V3_STEPS]), 0);
+    }
+
+    /// How long the parts of a window take, with `BIRDNET_V3_MODEL` set:
+    /// `cargo test -p birdnet-worker --release --lib v3_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement"]
+    fn v3_timing() {
+        let Some(path) = std::env::var_os("BIRDNET_V3_MODEL") else {
+            eprintln!("BIRDNET_V3_MODEL not set; skipped");
+            return;
+        };
+        let model = Model::load(&std::fs::read(path).unwrap()).unwrap();
+        let window: Vec<f32> = (0..V3_WINDOW_SAMPLES)
+            .map(|i| ((i * i) as f32 * 1e-4).sin() * 0.05)
+            .collect();
+        let mut took = [const { Vec::new() }; 4];
+        for _ in 0..15 {
+            let t = std::time::Instant::now();
+            let (embedding, grids) = model.run_grids(&window).unwrap();
+            took[0].push(t.elapsed());
+            let t = std::time::Instant::now();
+            let grid = values(&grids[0]).unwrap();
+            let steps = steps_of(grids[0].shape(), &grid).unwrap();
+            model.run_head([embedding, steps].concat()).unwrap();
+            took[1].push(t.elapsed());
+            let t = std::time::Instant::now();
+            let bands = bands_of(grids[0].shape(), &grid, 0b1_1000).unwrap();
+            took[2].push(t.elapsed());
+            let t = std::time::Instant::now();
+            model.run_head(bands).unwrap();
+            took[3].push(t.elapsed());
+        }
+        let names = [
+            "the model without its last layer",
+            "the steps and the last layer on them",
+            "the bands' averages",
+            "the last layer on the bands",
+        ];
+        for (name, mut t) in names.into_iter().zip(took) {
+            t.sort();
+            println!("{name}: median {:.1?}, least {:.1?}", t[t.len() / 2], t[0]);
+        }
     }
 
     #[test]

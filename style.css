@@ -913,8 +913,7 @@ details.da-row > summary:focus-visible {
     color: #999;
 }
 
-.stereo-corr-head,
-.stereo-corr-scale {
+.stereo-corr-head {
     display: flex;
     justify-content: space-between;
 }
@@ -929,31 +928,45 @@ details.da-row > summary:focus-visible {
     font-style: italic;
 }
 
+/* An upright line with +1 at the top. The labels are 16px high, so the line
+   ends 8px inside the box, at the middle of the first and the last label. */
+.stereo-corr-scale {
+    display: flex;
+    gap: 10px;
+    height: 60px;
+    margin-top: 6px;
+}
+
 .stereo-corr-track {
     position: relative;
-    height: 6px;
-    margin: 5px 0 3px;
+    flex: none;
+    width: 6px;
+    margin: 8px 0 8px 4px;
     background: #2a2a2a;
     border-radius: 3px;
 }
 
-.stereo-corr-zero {
-    position: absolute;
-    left: 50%;
-    top: -2px;
-    bottom: -2px;
-    width: 1px;
-    background: #555;
-}
-
 .stereo-corr-marker {
     position: absolute;
-    top: -3px;
-    width: 4px;
-    height: 12px;
-    margin-left: -2px;
+    left: -4px;
+    width: 14px;
+    height: 4px;
+    margin-top: -2px;
     border-radius: 2px;
     background: #2fb4e9;
+}
+
+.stereo-corr-labels {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    line-height: 16px;
+}
+
+.stereo-corr-labels span {
+    display: inline-block;
+    width: 22px;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Voice tab. */
@@ -14352,21 +14365,21 @@ body.hfr-nudge-on .hfr-switch {
 .map-key.cd-swatch-pc {
     border: 1px solid #888;
 }
-/* Rows of animal calls: an outline in the animal boxes' lime
-   (ANIMAL_STROKE in canvas/box_class.rs), as each box is drawn. */
-.map-key.cd-swatch-box {
-    background: transparent;
-    border: 1.5px solid rgb(180, 240, 60);
-}
-/* Matches below the minimum confidence: a grey outline. */
-.map-key.cd-swatch-low {
-    background: transparent;
-    border: 1.5px solid #888;
-}
-/* Rows of noise: dashed grey, as noise boxes are drawn (NOISE_STROKE). */
+/* A box as the spectrogram draws it, wider than high: a square looks like a
+   checkbox. Animals' boxes are lime (ANIMAL_STROKE in canvas/box_class.rs). */
+.map-key.cd-swatch-box,
 .map-key.cd-swatch-noise {
-    background: transparent;
+    width: 16px;
+    border: 1.5px solid rgb(180, 240, 60);
+    border-radius: 0;
+}
+/* Noise boxes are dashed grey (NOISE_STROKE). */
+.map-key.cd-swatch-noise {
     border: 1.5px dashed rgb(190, 190, 190);
+}
+.cd-group-row .cd-swatch {
+    display: inline-block;
+    margin-left: 6px;
 }
 /* The combined scan's group headings in its list (Birds, Bats, Noise):
    the section heading's small capitals, inside the table so the columns

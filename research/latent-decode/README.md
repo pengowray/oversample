@@ -207,6 +207,85 @@ spectrogram, and measures a box's start and end from the sound: `estimate_heard`
 in `oversample-core/src/dsp/sound_box.rs` finds the most prominent sound at the
 marked steps, in place of the most prominent one in the window.
 
+## At which frequencies a species is heard
+
+The box of a quiet frog in a loud pond was often round the insects, because they
+are more prominent at the same times. `clamp_4` has 7 frequency bands, and the
+last layer can be run on each of them. `bands.py` cuts 76 sounds of insects,
+frogs, mammals and a few others out of recordings, with all other frequencies filtered out,
+and puts them in other recordings, so their frequencies and times are known
+(`bands.txt`, 988 windows; the model still names the sound in 363).
+
+- The bands are not equal. The highest one hears about 5 to 15 kHz. The second
+  is never the one that changes most, whatever the sound. The others hear 3 to
+  6.8 kHz, 1.9 to 4.2, 1.3 to 2.7, 0.5 to 2 and up to 0.9 kHz. These ranges
+  overlap, and are a little wider than where tones change each band most.
+- The band with the highest score for the class has some of its sound in all 363
+  windows, and its loudest frequency in 92%. Four ways to read it give the same
+  answer. The rest are sounds with two or more loud parts.
+- With a louder background at other frequencies, the box has the sound's loudest
+  frequency in 91% of windows when it is chosen by the bands, against 73%
+  without them. When the sound goes on through the whole window it is 96% against
+  60%. In quiet noise the boxes are the same ones.
+- A simpler rule was tried, without the bands: prefer the sound that is louder at
+  the marked steps than at the others. With a single call the box has the loudest
+  frequency in 85% of windows. When the sound goes on through the whole window it
+  is 76%.
+- Looking for the sound only in the bands cuts off sounds that reach over their
+  edges, so that is done only where nothing else is found there.
+- In 279 windows of recordings as they are, 82 boxes are other ones. The list in
+  `bands.txt` has them: tree crickets move from 7 to 15 kHz down to 3 kHz, and toads
+  from over 7 kHz to under 1. 7 of them (6 trains, a coyote) have no box now: theirs
+  were between 3 and 15 kHz, and nothing stands out where the bands heard them.
+- In 93 of those windows the range of the species is known from another recording.
+  The middle of the box is in that range in 72%, against 57% without the bands.
+
+So when the best class of a window scores 0.05 or more, the worker runs the last
+layer once more, on the bands averaged over the marked steps, and marks the bands
+within 4 of the best one (before the sigmoid; 0 to 6 give nearly the same). The
+box is round the sound that is loudest in a marked band and stands out most there.
+9% of the windows have no such sound. In a loud pond this is the usual case: the
+bullfrog's call and the insects over it are found as one sound that is loudest at
+5 kHz. Then the box is round the part near the bands of a sound that reaches into
+them, or else round what stands out when only the bands are looked at. In those
+windows the box has the loudest frequency in 94%, against 82% when it is round
+the most prominent sound. For results without marked bands, the box is chosen as
+before.
+
+A louder sound beside a band can leave a thin edge of its own in the band. An edge
+is loudest where it touches the louder sound, so it is not taken for the call
+(`is_edge` in `oversample-core/src/dsp/sound_box.rs`). Two other rules for this were
+tried: taking the sound that stands out most in the bands, wherever it is loudest,
+and the same with those that are loudest elsewhere counted for less. Both made
+narrow boxes of crickets in the real recordings too wide.
+
+The second run adds about 15 ms to the 320 ms of a window (native, on a busy
+computer, `v3_timing` in `birdnet-worker/src/v3.rs`). It is not measured in the
+browser.
+
+Hardly measured: named sounds such as engines and trains. Only two vehicle sounds
+could be cut out. In the recordings as they are, 16 of their boxes are other
+ones or gone, and all of the others are lower.
+
+## Bird boxes on other animals
+
+Just-Bird, which finds the bird boxes, also marks crickets and frogs. Such a box has no
+bird's name ("Bird sp."). `bird_boxes.py` compares rules that hide it
+(`bird_boxes.txt`). The app hides one when BirdNET+ V3.0 names another animal in a
+window over it, and such an animal is the best match of each of the box's own
+windows (`is_other_animal` in `src/classifier/boxes.rs`).
+
+- In 179 recordings of animals, 241 of 404 boxes without a name are hidden. Some
+  of them are on real birds in the background.
+- In mixtures of a marked bird and an animal, 316 of 430 on the animal are hidden,
+  and 102 of 190 on the bird. That is 10% of all 980 boxes on birds there: those
+  with a bird's name stay. The mixtures have only animals that the model names on
+  their own, and half of the birds are ones it is not sure of, so other recordings
+  lose fewer. In a second set, with animals and birds taken as they came (94
+  pairs), it was 45 of 89 on the animal and 13 of 48 on the bird, 3% of all boxes
+  on birds.
+- The best bird of a hidden box is still in the list, as a low match.
+
 ## Limits
 
 - Axes 1, 3, 4 and 7 differ mostly between recordings (15 to 24% of their
@@ -316,6 +395,32 @@ click, `water` and `squeaks` for each sudden sound in a frequency band,
 `low-whistle` and `rising` for each syllable; `night-insects` has a ring for
 each band that goes on.
 
+### Particles
+
+Small shapes that come off the 2nd stage's strokes (`born` in
+`js/line-drawing.js`; the shapes are in `js/line-particles.js`). A particle
+starts at a peak of the spectrum on a stroke, at most 3 for each 10 ms, moves
+with the line it came from, and fades half a second after its frequency stops
+sounding. In Rings + Traces a particle is in one of the two: clicks, sudden
+starts and pulses around the rings, where the angle is the time, and tones,
+harmonics, noise and the rest on the traces, along the frequencies. In Strokes
+they are faint and stay close to the newest strokes. Scope has none. A small box
+(under 290 px on its shorter side) has only the loudest one of each 10 ms, and 3
+for a click, at a size where their shapes can still be seen.
+
+| Of the particle | From the sound |
+|---|---|
+| shape | the texture that the 4th stage has most of at that time and frequency: rings in each other for harmonics, bars for pulses, specks for noise, a star for a sudden start. Without one: a ring where the wave repeats, else a dot |
+| parts of the shape | number of harmonics (2 or 3 rings), speed of the pulses (2 to 5 bars), width of the noise, how sudden the start is |
+| colour, way it goes | the stroke. Rising: ahead of its ring, or to the right on the traces. Falling: behind its ring, or to the left. Level: along the ring. Click: straight out |
+| size | loudness, and larger for lower sounds |
+| speed | how suddenly the sound comes up at that frequency |
+| distance from the stroke | how far the peak is from the stroke's own frequency, so noise is a wider cloud |
+| shiver | the regular beat in the loudness, 9 to 100 a second, shown 6 times slower |
+
+`particles/` has the measurements behind this, and `render.cjs`, which draws
+the box from what the app gave it for a recording.
+
 ### Traits and movement (`inside.txt`)
 
 A trait is one of the two directions that a region's moments spread along most,
@@ -365,6 +470,8 @@ Python with torch and onnxruntime, `OMP_NUM_THREADS=1`. Data goes to
 | `patterns.py DIR` | pieces of sound that one cell of a middle layer answers to |
 | `textures.py fit > textures.txt`, `textures.py draw OUT.png FILE:START:TITLE` | textures read from the 4th or 5th stage |
 | `times.py > times.txt` | when in a window a species is heard |
+| `bands.py clips DIR`, then `sounds`, `read`, `cases`, `real`, the test its notes name, `report DIR > bands.txt` | at which frequencies a species is heard, and the boxes that gives |
+| `bird_boxes.py run`, `sounds PROGRAM`, then `bird_boxes.py > bird_boxes.txt` | which boxes without a bird's name to hide |
 | `strokes.py fit > strokes.txt`, `strokes.py draw OUT.png FILE:START:TITLE` | a drawing read from the 2nd stage |
 | `alter.py > alter.txt` | moves when one thing about a clip changes |
 | `bundle.py`, `bundle.py layers` | the app's `v3-moments.bin` and `v3-layers.bin`; `bundle.py check DIR` compares the worker's readings with these scripts |

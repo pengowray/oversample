@@ -222,6 +222,8 @@ fn seed(state: AppState, json: &str) -> String {
                         confidence: s[1].as_f64()? as f32,
                         // The steps it is heard in, for BirdNET+ V3.0.
                         heard: s[2].as_u64().unwrap_or(0) as u16,
+                        // The frequency bands it is heard in, likewise.
+                        bands: s[3].as_u64().unwrap_or(0) as u8,
                     })
                 })
                 .collect();
