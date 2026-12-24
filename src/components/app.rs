@@ -531,7 +531,10 @@ pub fn App() -> impl IntoView {
     // We re-run when any input to the clamp changes: focus_stack itself,
     // current_file_index (file's Nyquist), mic_sample_rate (mic's Nyquist),
     // and whether the mic is heard or recording (which selects between them).
+    // Also when a drag of the band ends: `listen::sync_with_band` waits for
+    // that.
     Effect::new(move |_| {
+        let _ = state.band_ff_in_drag();
         let _ = state.viewmode.focus_stack().get();
         let _ = state.library.current_index().get();
         let _ = state.mic.sample_rate().get();

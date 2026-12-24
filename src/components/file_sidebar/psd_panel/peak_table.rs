@@ -1,9 +1,11 @@
 //! The table of the power spectrum's peaks. A row's button, or a double-click
-//! on the row, sets the HFR band around its peak.
+//! on the row, sets the HFR band around its peak. The button of the peak the
+//! band is around puts back what was there before.
 
-use super::{band_of, db_text, peak_colour, DoublePress, Spectrum};
+use super::{band_of, db_text, nearest_bin, peak_colour, DoublePress, Spectrum};
+use crate::canvas::overlays::BAND_RGB;
 use crate::components::icons::Icon;
-use crate::dsp::psd::PsdPeak;
+use crate::dsp::psd::{PsdPeak, PsdResult};
 use crate::focus_stack::FocusRange;
 use crate::format_units::khz_band;
 use crate::listen;
@@ -47,29 +49,62 @@ struct Row {
     /// The HFR band around it.
     band: FocusRange,
     nyquist: f64,
+    /// The peak's colour in the chart.
+    colour: String,
+    /// The HFR band in force is the one around this peak.
+    chosen: bool,
+}
+
+/// The rows: the peaks of `psd`, and below them the marked frequency of
+/// `band`, the HFR band in force, when it is at none of the peaks. That is so
+/// after a double-click on a small bump of the curve, and when another part of
+/// the sound is shown. Its button is then the only one that puts back what was
+/// there before.
+fn rows_of(psd: &PsdResult, band: Option<FocusRange>) -> Vec<Row> {
+    let nyquist = f64::from(psd.sample_rate) / 2.0;
+    let mark = band.and_then(|b| b.mark);
+    let chosen = mark.and_then(|m| listen::nearest_peak(&psd.peaks, m, psd.freq_resolution));
+    let mut rows: Vec<Row> = (psd.peaks.iter().enumerate())
+        .map(|(i, p)| Row {
+            peak: p.clone(),
+            band: band_of(psd, p),
+            nyquist,
+            colour: peak_colour(i).to_string(),
+            chosen: chosen == Some(i),
+        })
+        .collect();
+    if let (Some(band), Some(mark), None) = (band, mark, chosen) {
+        let bin = nearest_bin(psd, mark);
+        let Some(&power_db) = psd.power_db.get(bin) else {
+            return rows;
+        };
+        rows.push(Row {
+            // The spectrum need not have a peak there, so no bandwidths.
+            peak: PsdPeak {
+                freq_hz: mark,
+                power_db,
+                bin_index: bin,
+                bw_6db: None,
+                bw_10db: None,
+            },
+            band,
+            nyquist,
+            colour: format!("rgb({BAND_RGB})"),
+            chosen: true,
+        });
+    }
+    rows
 }
 
 #[component]
 pub(super) fn PeakTable(spectrum: Spectrum) -> impl IntoView {
     let state = expect_context::<AppState>();
     let rows = Memo::new(move |_| {
-        spectrum.with(|m| {
-            m.as_ref().map_or(Vec::new(), |m| {
-                (m.out.peaks.iter())
-                    .map(|p| Row {
-                        peak: p.clone(),
-                        band: band_of(&m.out, p),
-                        nyquist: f64::from(m.out.sample_rate) / 2.0,
-                    })
-                    .collect::<Vec<_>>()
-            })
-        })
-    });
-    let chosen = Memo::new(move |_| {
-        spectrum.with(|m| {
-            let m = m.as_ref()?;
-            listen::chosen_peak(state, &m.out.peaks, m.out.freq_resolution)
-        })
+        let mark = state.filter.band_ff_mark().get();
+        let band = state
+            .band_ff_range()
+            .map(|(lo, hi)| FocusRange::new(lo, hi).with_mark(mark));
+        spectrum.with(|m| m.as_ref().map_or(Vec::new(), |m| rows_of(&m.out, band)))
     });
 
     view! {
@@ -87,20 +122,14 @@ pub(super) fn PeakTable(spectrum: Spectrum) -> impl IntoView {
                 <For
                     each=move || 0..rows.with(Vec::len)
                     key=|i| *i
-                    children=move |i| peak_row(state, i, rows, chosen)
+                    children=move |i| peak_row(state, i, rows)
                 />
             </tbody>
         </table>
     }
 }
 
-fn peak_row(
-    state: AppState,
-    i: usize,
-    rows: Memo<Vec<Row>>,
-    chosen: Memo<Option<usize>>,
-) -> impl IntoView {
-    let colour = peak_colour(i);
+fn peak_row(state: AppState, i: usize, rows: Memo<Vec<Row>>) -> impl IntoView {
     let now = move || rows.with_untracked(|r| r.get(i).cloned());
     // A row that is about to go has no peak for a moment.
     let text = move |f: fn(&PsdPeak) -> String| {
@@ -110,16 +139,17 @@ fn peak_row(
         let ends = Memo::new(move |_| rows.with(|r| r.get(i).and_then(|r| f(&r.peak))));
         move || range_view(ends.get())
     };
-    let is_chosen = move || chosen.get() == Some(i);
+    let chosen = Memo::new(move |_| rows.with(|r| r.get(i).is_some_and(|r| r.chosen)));
+    let is_chosen = move || chosen.get();
 
     // The lines on the spectrogram while the pointer is on a cell.
     let hovered = RwSignal::new(None::<fn(&PsdPeak) -> Vec<HoverLine>>);
     Effect::new(move |was: Option<bool>| {
         let lines = hovered.get().and_then(|f| {
             rows.with(|r| {
-                let peak = &r.get(i)?.peak;
+                let Row { peak, colour, .. } = r.get(i)?;
                 let khz = format!("{:.1}k", peak.freq_hz / 1000.0);
-                let mut lines = vec![(peak.freq_hz, khz, colour.to_string())];
+                let mut lines = vec![(peak.freq_hz, khz, colour.clone())];
                 lines.extend(f(peak));
                 Some(lines)
             })
@@ -129,6 +159,13 @@ fn peak_row(
             state.psd.hover_freqs().set(lines.unwrap_or_default());
         }
         shown
+    });
+    // The marked frequency's row goes when its button is pressed, with the
+    // pointer still on it.
+    on_cleanup(move || {
+        if hovered.try_get_untracked().flatten().is_some() {
+            state.psd.hover_freqs().set(Vec::new());
+        }
     });
     let show =
         move |f: fn(&PsdPeak) -> Vec<HoverLine>| move |_: web_sys::MouseEvent| hovered.set(Some(f));
@@ -150,7 +187,7 @@ fn peak_row(
         if double_on_button.is_second(&ev) || ev.detail() > 1 {
             return;
         }
-        if chosen.get_untracked() == Some(i) {
+        if chosen.get_untracked() {
             listen::leave_peak(state);
         } else if let Some(r) = now() {
             listen::around_peak(state, r.band);
@@ -184,7 +221,10 @@ fn peak_row(
             <td class="psd-peak-idx" on:mouseenter=show(|_| Vec::new())>
                 <button
                     class="psd-listen-btn"
-                    style=format!("--peak:{colour}")
+                    style=move || {
+                        let colour = rows.with(|r| r.get(i).map(|r| r.colour.clone()));
+                        format!("--peak:{}", colour.unwrap_or_default())
+                    }
                     aria-pressed=move || if is_chosen() { "true" } else { "false" }
                     aria-label=move || format!("HFR band around {}\u{a0}kHz", text(khz_text)())
                     title=title
@@ -203,4 +243,57 @@ fn peak_row(
 
 fn khz_text(p: &PsdPeak) -> String {
     format!("{:.1}", p.freq_hz / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 192 kHz, 187.5 Hz bins, with peaks at 45 kHz and 60 kHz.
+    fn spectrum() -> PsdResult {
+        let res = 187.5;
+        let power_db: Vec<f64> = (0..=512)
+            .map(|bin| {
+                let hz = f64::from(bin) * res;
+                [(45_000.0, -20.0), (60_000.0, -30.0)]
+                    .iter()
+                    .map(|(top, level)| level - (hz - top).abs() / 100.0)
+                    .fold(-90.0, f64::max)
+            })
+            .collect();
+        let peaks = [240, 320]
+            .iter()
+            .filter_map(|&bin| crate::dsp::psd::peak_at(&power_db, bin, res))
+            .collect();
+        PsdResult {
+            power_db,
+            freq_resolution: res,
+            sample_rate: 192_000,
+            nfft: 1024,
+            peaks,
+            frame_count: 1,
+            peak_freq_range: None,
+        }
+    }
+
+    fn chosen(band: Option<FocusRange>) -> Vec<(f64, bool)> {
+        let rows = rows_of(&spectrum(), band);
+        rows.iter().map(|r| (r.peak.freq_hz, r.chosen)).collect()
+    }
+
+    #[test]
+    fn a_marked_frequency_that_is_no_peak_has_a_row_below_the_others() {
+        let at = |hz: f64| Some(FocusRange::new(hz - 500.0, hz + 500.0).with_mark(Some(hz)));
+        let both = [(45_000.0, false), (60_000.0, false)];
+        assert_eq!(chosen(None), both);
+        assert_eq!(chosen(Some(FocusRange::new(20_000.0, 80_000.0))), both);
+        assert_eq!(chosen(at(60_000.0)), [(45_000.0, false), (60_000.0, true)]);
+        assert_eq!(
+            chosen(at(47_062.5)),
+            [(45_000.0, false), (60_000.0, false), (47_062.5, true)]
+        );
+        let rows = rows_of(&spectrum(), at(47_062.5));
+        assert!((rows[2].peak.power_db + 40.625).abs() < 1e-9);
+        assert_eq!(Some(rows[2].band), at(47_062.5));
+    }
 }

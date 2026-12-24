@@ -2,7 +2,7 @@
 //! marked peak, the readout under the pointer, and the double-click that sets
 //! the HFR band around a peak.
 
-use super::{hex_to_rgba, peak_colour, Spectrum};
+use super::{hex_to_rgba, nearest_bin, peak_colour, Spectrum};
 use crate::canvas::overlays::BAND_RGB;
 use crate::components::track_size::track_size;
 use crate::dsp::psd::{self, PsdPeak, PsdResult};
@@ -86,11 +86,6 @@ impl Axes {
         let part = (db - self.db_min) / (self.db_max - self.db_min);
         MARGIN_TOP + (1.0 - part.clamp(0.0, 1.0)) * self.plot_h()
     }
-}
-
-fn nearest_bin(psd: &PsdResult, hz: f64) -> usize {
-    let bin = (hz / psd.freq_resolution).round() as usize;
-    bin.min(psd.power_db.len().saturating_sub(1))
 }
 
 /// The peak that a double-click at `x` means: the nearest listed one within

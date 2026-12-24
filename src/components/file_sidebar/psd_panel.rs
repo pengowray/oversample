@@ -36,6 +36,11 @@ fn db_text(db: f64) -> String {
     format!("{db:.1}").replace('-', "\u{2212}")
 }
 
+fn nearest_bin(psd: &PsdResult, hz: f64) -> usize {
+    let bin = (hz / psd.freq_resolution).round() as usize;
+    bin.min(psd.power_db.len().saturating_sub(1))
+}
+
 /// The HFR band that hearing `peak` of this spectrum needs.
 fn band_of(psd: &PsdResult, peak: &PsdPeak) -> FocusRange {
     listen::band_around(

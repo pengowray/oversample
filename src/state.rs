@@ -5254,12 +5254,14 @@ impl AppState {
     /// marked peak stays marked while it is inside the band.
     pub fn move_band_ff_edges(&self, lo: f64, hi: f64) {
         self.viewmode.focus_stack().update(|s| s.move_edges(lo, hi));
-        self.write_focus_outputs();
-        // While the peak is still marked, the mode does not change under the
-        // user's hand.
-        if self.filter.band_ff_mark().get_untracked().is_none() {
-            crate::listen::sync_peak_mode(*self);
-        }
+        self.sync_focus_outputs();
+    }
+
+    /// Whether the HFR band is being dragged, in the main view or on the
+    /// frequency strip. Tracked.
+    pub fn band_ff_in_drag(&self) -> bool {
+        let handle = self.interaction.spec_drag_handle().get();
+        self.filter.band_ff_dragging().get() || handle.is_some_and(SpectrogramHandle::is_band_ff)
     }
 
     /// Push a bat book BandFF override. Enables HFR if not already on.
@@ -5307,15 +5309,23 @@ impl AppState {
         if let Some(range) = restore {
             if !range.is_active() {
                 // No active focus to restore — turn off HFR
-                self.viewmode
-                    .focus_stack()
-                    .update(|s| s.set_hfr_enabled(false));
-                self.playback.mode().set(PlaybackMode::Normal);
-                self.filter.bandpass_mode().set(BandpassMode::Off);
+                self.turn_off_layers_hfr();
             }
         }
         // If adopted (restore is None): user range is correct, HFR stays as-is
         self.sync_focus_outputs();
+    }
+
+    /// Turns HFR off when it was on only for the band of a species or an
+    /// annotation. The two gains are not swapped, because
+    /// [`Self::push_bat_book_ff`] and [`Self::push_annotation_ff`] turn HFR on
+    /// without that. The caller writes the outputs.
+    pub(crate) fn turn_off_layers_hfr(&self) {
+        self.viewmode
+            .focus_stack()
+            .update(|s| s.set_hfr_enabled(false));
+        self.playback.mode().set(PlaybackMode::Normal);
+        self.filter.bandpass_mode().set(BandpassMode::Off);
     }
 
     /// Push an annotation BandFF override. Only for annotations with freq bounds.
@@ -5366,11 +5376,7 @@ impl AppState {
                     .get_untracked()
                     .has_override(FocusSource::BatBook)
             {
-                self.viewmode
-                    .focus_stack()
-                    .update(|s| s.set_hfr_enabled(false));
-                self.playback.mode().set(PlaybackMode::Normal);
-                self.filter.bandpass_mode().set(BandpassMode::Off);
+                self.turn_off_layers_hfr();
             }
         }
         self.sync_focus_outputs();
@@ -5491,7 +5497,7 @@ impl AppState {
     }
 
     /// Whether HFR is on in a mode that was chosen because of a peak
-    /// (`crate::listen::sync_peak_mode`).
+    /// (`crate::listen::sync_with_band`).
     pub(crate) fn in_peak_mode(&self) -> bool {
         let mode = self.playback.mode().get_untracked();
         self.viewmode
@@ -5523,17 +5529,14 @@ impl AppState {
             if stack.saved_playback_mode().is_some() || mode != now {
                 self.playback.mode().set(mode);
             }
-            let mut pass = stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto);
+            let pass = stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto);
             self.viewmode.focus_stack().update(|s| {
                 s.set_hfr_enabled(true);
                 if s.peak_mode().is_some() {
-                    // `sync_focus_outputs` below chooses it again for the band.
+                    // `sync_focus_outputs` below chooses both again for the
+                    // band.
                     s.set_peak_mode(Some(mode));
-                    if s.effective_range().mark.is_some() && pass == BandpassMode::Off {
-                        // At 1:1 the band is heard only through PASS.
-                        pass = BandpassMode::Auto;
-                        s.set_peak_pass();
-                    }
+                    s.set_peak_pass((pass == BandpassMode::Off).then_some(pass));
                 }
             });
             self.filter.bandpass_mode().set(pass);
@@ -5554,14 +5557,9 @@ impl AppState {
     /// output is clamped to the active Nyquist (mic SR/2 when listening or
     /// recording, file SR/2 otherwise) so the band can never exceed what the
     /// source can resolve. The unclamped user intent stays in the focus stack
-    /// and re-applies when the source changes back. A playback mode that was
-    /// chosen because of a peak is chosen again for the band.
+    /// and re-applies when the source changes back. A playback mode and PASS
+    /// that were chosen because of a peak are chosen again for the band.
     pub fn sync_focus_outputs(&self) {
-        self.write_focus_outputs();
-        crate::listen::sync_peak_mode(*self);
-    }
-
-    fn write_focus_outputs(&self) {
         let stack = self.viewmode.focus_stack().get_untracked();
         let eff = stack.effective_range();
         let hfr = stack.hfr_enabled();
@@ -5581,6 +5579,7 @@ impl AppState {
         if self.viewmode.hfr_enabled().get_untracked() != hfr {
             self.viewmode.hfr_enabled().set(hfr);
         }
+        crate::listen::sync_with_band(*self);
     }
 
     /// The app's "Lowest bat frequency" setting (Settings > Bats): where bat
