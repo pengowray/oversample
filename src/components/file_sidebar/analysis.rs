@@ -1,312 +1,56 @@
-use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
-use crate::dsp::bit_analysis::{self, BitAnalysis};
-use crate::dsp::lsb_autocorr::{self, LsbAutocorrResult, LsbVerdict};
-use crate::dsp::pipistrelle::{self, PipistrelleResult};
-use crate::dsp::wsnr;
+//! The Data analysis tab: how the part of the file chosen in the bar above it
+//! (`crate::region`) uses its bits, its levels, highest sound and wSNR, and
+//! what the file's first samples say about the recorder and the bit depth.
+//!
+//! The tests are in `oversample-core` (`dsp/data_tests.rs`), and
+//! `data_report::build` turns their results into rows: each answer first, and
+//! under it how the test works, which samples it used and its numbers.
+
+use crate::dsp::data_tests::{FileTests, Quality, Stored, Tally, MOST_SAMPLES_AT_ONCE};
+use crate::measure::{follow, Shown, Wanted};
 use crate::off::{self, Off};
+use crate::region::{self, tabs, Part};
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, RightSidebarTab};
 use leptos::prelude::*;
 use oversample_core::bit_charts::{BitCharts, BitUse, BitView};
 use oversample_core::data_report::{
-    self, DataReport, DeviceClaim, Group, GroupKey, LevelStats, LowGainInput, ReportInput, Row,
-    Scope, Tone, WholeLevels,
+    self, DataReport, DeviceClaim, Group, GroupKey, LowGainInput, PartInput, ReportInput, Row,
+    Scope, Tone,
 };
 use oversample_core::device_hint::{self, ClaimSource};
-use oversample_core::dsp::audiomoth::{self, AudioMothResult};
-use oversample_core::dsp::effective_nyquist::{self, EffectiveNyquistResult};
-use oversample_core::dsp::float_grid::{self, FloatGridResult};
 use oversample_core::erased_sort::SortErased;
+use oversample_core::measure::Measure;
+use std::collections::HashSet;
 use std::sync::Arc;
-use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::spawn_local;
 
-/// The Data analysis tab. It runs the tests in `oversample-core` on the
-/// current file and shows `data_report::build`'s rows: each answer first,
-/// and under it how the test works, which samples it used and its numbers.
-/// What `last_computed` is for the open recording. Tracks only
-/// `off::sound_is_partial`.
-fn computed_key(state: AppState) -> Option<(u64, u32, usize)> {
-    let partial = crate::off::sound_is_partial(state);
-    let idx = state.library.current_index().get_untracked()?;
-    state.library.files().with_untracked(|files| {
-        let audio = &files.get(idx)?.audio;
-        let sound = std::sync::Arc::as_ptr(&audio.source) as *const () as usize;
-        Some((
-            files[idx].id,
-            audio.sample_rate,
-            if partial { 0 } else { sound },
-        ))
-    })
+/// The rows whose detail is open. The report is drawn again while more of the
+/// part is measured, and they stay open.
+type Opened = StoredValue<HashSet<String>>;
+
+/// A result of the open file, not of one that was open before.
+fn of_file<M: Measure>(
+    shown: RwSignal<Option<Arc<Shown<M>>>, LocalStorage>,
+    file: &LoadedFile,
+) -> Option<Arc<Shown<M>>> {
+    let sound = |s: &Shown<M>| s.part.sound.key;
+    shown
+        .get()
+        .filter(|s| sound(s).file == Some(file.id) && sound(s).rate == file.audio.sample_rate)
 }
 
 #[component]
 pub(crate) fn AnalysisPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
 
-    // Async analysis results — None means "not yet computed" or "computing"
-    let analysis: RwSignal<Option<BitAnalysis>> = RwSignal::new(None);
-    let wsnr_result: RwSignal<Option<wsnr::WsnrResult>> = RwSignal::new(None);
-    let lsb_result: RwSignal<Option<LsbAutocorrResult>> = RwSignal::new(None);
-    let pipistrelle_result: RwSignal<Option<PipistrelleResult>> = RwSignal::new(None);
-    let nyquist_result: RwSignal<Option<EffectiveNyquistResult>> = RwSignal::new(None);
-    let audiomoth_result: RwSignal<Option<AudioMothResult>> = RwSignal::new(None);
-    // One result per channel. Empty until computed, and for files that aren't 32-bit float.
-    let float_grid_results: RwSignal<Vec<FloatGridResult>> = RwSignal::new(Vec::new());
-    let levels: RwSignal<Option<LevelStats>> = RwSignal::new(None);
-    // Which samples the results above were computed from.
-    let scope: RwSignal<Option<Scope>> = RwSignal::new(None);
     // How the bit charts show samples below zero.
     let bit_view: RwSignal<BitView> = RwSignal::new(
         settings::get_raw(keys::BIT_CHARTS)
             .and_then(|key| BitView::from_key(&key))
             .unwrap_or_default(),
     );
-    let is_computing = RwSignal::new(false);
-    // The run that is going is "Analyse whole file".
-    let full_running = RwSignal::new(false);
-    // The file (by id) and the sample rate the results are for. The rate
-    // changes when the user corrects the file's time expansion, and results
-    // such as wSNR depend on it.
-    // The last number is the address of the file's sound, which is replaced when
-    // a recording is finished. It is 0 until then, while the sound is only a part
-    // of the recording.
-    let last_computed: RwSignal<Option<(u64, u32, usize)>> = RwSignal::new(None);
-    let compute_gen = RwSignal::new(0u32);
-
-    let clear_results = move || {
-        analysis.set(None);
-        wsnr_result.set(None);
-        lsb_result.set(None);
-        pipistrelle_result.set(None);
-        nyquist_result.set(None);
-        audiomoth_result.set(None);
-        float_grid_results.set(Vec::new());
-        levels.set(None);
-        scope.set(None);
-    };
-
-    // Run every test on the first 30 s, or on the whole file.
-    let run_analysis = move |full_file: bool| {
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        let file = idx.and_then(|i| files.get(i).cloned());
-        let Some(file) = file else {
-            return;
-        };
-
-        // A new file or rate: the old results are not for it. "Analyse
-        // whole file" keeps the first 30 s results on screen until the whole
-        // file's replace them, so the report does not empty and fill again.
-        if !full_file {
-            clear_results();
-        }
-        last_computed.set(untrack(|| computed_key(state)));
-        compute_gen.update(|g| *g += 1);
-        let generation = compute_gen.get_untracked();
-
-        let sample_rate = file.audio.sample_rate;
-        let bits_per_sample = file.audio.metadata.bits_per_sample;
-        let is_float = file.audio.metadata.is_float;
-        let total = file.audio.source.total_samples() as usize;
-        // ZC files have no continuous waveform (the audio placeholder is
-        // silent), so no test applies. The view shows ZC statistics instead.
-        let Some(first_part) = planned_scope(&file) else {
-            is_computing.set(false);
-            full_running.set(false);
-            return;
-        };
-        is_computing.set(true);
-        full_running.set(full_file);
-
-        let len = if full_file { total } else { first_part.samples };
-
-        // Channel 1 on its own, not a mix. Averaging two channels makes
-        // sample values that neither channel holds, which changes every
-        // bit-level result.
-        let channels = file.audio.channels;
-        let view = if channels > 1 {
-            ChannelView::Channel(0)
-        } else {
-            ChannelView::MonoMix
-        };
-        let scope_of = move |samples: usize| Scope {
-            analysed_secs: samples as f64 / sample_rate as f64,
-            total_secs: total as f64 / sample_rate as f64,
-            samples,
-            channels,
-        };
-        if !full_file {
-            scope.set(Some(first_part));
-        }
-        // The float step test is run on each channel.
-        let float_grid = is_float && bits_per_sample == 32;
-        let views: Vec<ChannelView> = if float_grid && channels > 1 {
-            (0..channels).map(ChannelView::Channel).collect()
-        } else {
-            vec![view]
-        };
-        // The whole-file reading's figures for channel 1, when it has
-        // finished and the whole file is analysed.
-        let whole = (len == total)
-            .then(|| untrack(|| crate::level_pass::levels(file.id, sample_rate)))
-            .flatten()
-            .filter(|l| l.whole_file())
-            .and_then(|l| l.channels.first().cloned());
-        let source = file.audio.source.clone();
-
-        spawn_local(async move {
-            // Between tests: let the browser draw, and stop if another run
-            // has started or the panel is gone.
-            let live = move || compute_gen.try_get_untracked() == Some(generation);
-            // A streamed file's samples are loaded a piece at a time. If a
-            // piece can't be loaded, the tests use the part before it.
-            let Some(mut read) = crate::audio::piece_read::read_views_in_pieces(
-                source.as_ref(),
-                &views,
-                0,
-                len,
-                live,
-            )
-            .await
-            else {
-                return;
-            };
-            let other_channels = read.split_off(1);
-            let samples: Arc<Vec<f32>> = Arc::new(read.pop().unwrap_or_default());
-            let duration_secs = samples.len() as f64 / sample_rate as f64;
-            let analysed = scope_of(samples.len());
-            let level_stats = match whole {
-                Some(whole) if samples.len() == len => Some(whole),
-                _ => LevelStats::measure(&samples),
-            };
-            let float_grid_channels: Vec<&[f32]> = if float_grid {
-                std::iter::once(samples.as_slice())
-                    .chain(other_channels.iter().map(Vec::as_slice))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            // Each test, after letting the browser draw. Stops if another
-            // run has started or the panel is gone.
-            macro_rules! step {
-                ($value:expr) => {{
-                    yield_to_browser().await;
-                    if !live() {
-                        return;
-                    }
-                    let value = $value;
-                    if !live() {
-                        return;
-                    }
-                    value
-                }};
-            }
-            let bit = step!(bit_analysis::analyze_bits(
-                &samples,
-                bits_per_sample,
-                is_float,
-                duration_secs
-            ));
-            let wsnr = step!(wsnr::analyze_wsnr(&samples, sample_rate));
-            let lsb = step!(lsb_autocorr::analyze_lsb_autocorr(
-                &samples,
-                bits_per_sample,
-                is_float
-            ));
-            let pip = step!(pipistrelle::detect(
-                &samples,
-                sample_rate,
-                bits_per_sample,
-                is_float
-            ));
-            let nyq = step!(effective_nyquist::detect(
-                &samples,
-                sample_rate,
-                bits_per_sample,
-                is_float
-            ));
-            let lsb_is_zero_padded = matches!(lsb.verdict, LsbVerdict::ZeroPaddedNBit { .. });
-            let am = step!(audiomoth::detect(
-                &samples,
-                sample_rate,
-                bits_per_sample,
-                is_float,
-                lsb_is_zero_padded,
-            ));
-            let mut grid_results = Vec::with_capacity(float_grid_channels.len());
-            for channel_samples in &float_grid_channels {
-                grid_results.push(step!(float_grid::detect(
-                    channel_samples,
-                    bits_per_sample,
-                    is_float,
-                )));
-            }
-
-            // Every result at once, so each group appears once, in its
-            // place. The Recorder group at the top uses every test, and
-            // other groups appear between groups already shown when their
-            // test ends, so results shown as each test ended moved the
-            // groups under them several times in the first seconds.
-            scope.set(Some(analysed));
-            levels.set(level_stats);
-            analysis.set(Some(bit));
-            wsnr_result.set(Some(wsnr));
-            lsb_result.set(Some(lsb));
-            pipistrelle_result.set(Some(pip));
-            nyquist_result.set(Some(nyq));
-            audiomoth_result.set(Some(am));
-            float_grid_results.set(grid_results);
-            is_computing.set(false);
-            full_running.set(false);
-        });
-    };
-
-    // Only compute expensive analysis when the Analysis tab is active
-    Effect::new(move || {
-        let tab = state.panels.right_tab().get();
-        state.library.files().track(); // subscribe without cloning the Vec
-        state.library.current_index().track();
-
-        if tab != RightSidebarTab::Analysis {
-            return;
-        }
-
-        // Already computed for this file at this rate
-        let key = computed_key(state);
-        if key.is_some() && key == last_computed.get_untracked() {
-            return;
-        }
-        if key.is_none() {
-            clear_results();
-            last_computed.set(None);
-            is_computing.set(false);
-            full_running.set(false);
-            return;
-        }
-        run_analysis(false);
-        // Measured from when the file opened; this starts it again if the
-        // sample rate has changed since.
-        if let Some((id, ..)) = key {
-            crate::level_pass::ensure(state, id);
-        }
-    });
-
-    // The Low-gain ADC rows read the whole file. Start that scan once the
-    // other tests have finished, and again if it stopped part-way.
-    Effect::new(move || {
-        if is_computing.get() || scope.get().is_none() || crate::off::sound_is_partial(state) {
-            return;
-        }
-        let Some(key) = last_computed.get() else {
-            return;
-        };
-        if crate::low_gain_scan::status(key.0, key.1) == crate::low_gain_scan::Status::NotStarted {
-            untrack(|| crate::low_gain_scan::ensure(state, key.0));
-        }
-    });
+    let opened = Opened::default();
 
     let current_file = move || {
         let idx = state.library.current_index().get();
@@ -315,52 +59,98 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             .files()
             .with(|files| idx.and_then(|i| files.get(i).cloned()))
     };
+    // ZC files have no samples to test (the audio placeholder is silent). The
+    // view shows ZC statistics instead.
+    let stored = Memo::new(move |_| {
+        let meta = &current_file()?.audio.metadata;
+        meta.zc_data.is_none().then_some(Stored {
+            bits: meta.bits_per_sample,
+            is_float: meta.is_float,
+        })
+    });
+    let part = Memo::new(move |_| {
+        stored.get()?;
+        region::shown_part(state, tabs::needs(RightSidebarTab::Analysis)?)
+    });
 
-    // The report for the results so far. Rows appear as each test finishes.
+    let file_tests = follow::<FileTests>(state, move || {
+        let sound = part.get()?.sound;
+        Some(Wanted {
+            part: Part::whole(sound).first(MOST_SAMPLES_AT_ONCE),
+            settings: stored.get()?,
+            join: (),
+        })
+    });
+    let tally = follow::<Tally>(state, move || {
+        Some(Wanted {
+            part: part.get()?,
+            settings: stored.get()?,
+            join: (),
+        })
+    })
+    .in_part_bar(state);
+    let quality = follow::<Quality>(state, move || {
+        Some(Wanted {
+            part: part.get()?.first(MOST_SAMPLES_AT_ONCE),
+            settings: (),
+            join: (),
+        })
+    });
+    let is_old = move || file_tests.is_old() || tally.is_old() || quality.is_old();
+
+    // The Low-gain ADC rows read the whole file. Start that scan once the
+    // other tests have results, and again if it stopped part-way.
+    Effect::new(move || {
+        let Some(file) = current_file() else { return };
+        let ready =
+            of_file(file_tests.shown, &file).is_some() && of_file(quality.shown, &file).is_some();
+        if !ready || off::sound_is_partial(state) {
+            return;
+        }
+        let status = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
+        if status == crate::low_gain_scan::Status::NotStarted {
+            untrack(|| crate::low_gain_scan::ensure(state, file.id));
+        }
+    });
+
+    // Nothing until every test has a result, so the groups appear once, each
+    // in its place.
     let report = Memo::new(move |_| -> Option<DataReport> {
         let file = current_file()?;
-        let scope = scope.get()?;
-        let bit = analysis.get();
-        let lsb = lsb_result.get();
-        let pip = pipistrelle_result.get();
-        let am = audiomoth_result.get();
-        let nyq = nyquist_result.get();
-        let grid = float_grid_results.get();
+        let of_part = of_file(tally.shown, &file)?;
+        let of_quality = of_file(quality.shown, &file)?;
+        let of_start = of_file(file_tests.shown, &file)?;
+        let tests = of_start.out.as_ref()?;
+        let rate = f64::from(file.audio.sample_rate);
         let low_gain = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
-        let wsnr = wsnr_result.get();
-        let levels = levels.get();
-        // The tests use channel 1 (or the mono mix of a mono file); so does
-        // the Level group's whole-file reading. `channels[0]` is that one.
-        let whole = crate::level_pass::levels(file.id, file.audio.sample_rate);
-        let whole_levels = match whole.as_deref() {
-            Some(w) if w.whole_file() => match w.channels.first() {
-                Some(lv) => WholeLevels::Done(lv),
-                None => WholeLevels::None,
-            },
-            Some(w) if !w.done => WholeLevels::Reading {
-                levels: w.channels.first(),
-                secs: w.frames_read as f64 / file.audio.sample_rate as f64,
-            },
-            Some(_) => WholeLevels::Stopped,
-            None => WholeLevels::Reading {
-                levels: None,
-                secs: 0.0,
-            },
-        };
+        let part = &of_part.part;
+        let wsnr_part = &of_quality.part;
+        // The part it was cut from has the same start.
+        let wsnr_is_short = wsnr_part.start == part.start && wsnr_part.end < part.end;
         Some(data_report::build(&ReportInput {
             sample_rate: file.audio.sample_rate,
             bits_per_sample: file.audio.metadata.bits_per_sample,
             is_float: file.audio.metadata.is_float,
             format: file.audio.metadata.format,
-            scope,
+            about: about(&of_part),
+            scope: Scope {
+                analysed_secs: tests.samples as f64 / rate,
+                total_secs: of_start.part.sound.total as f64 / rate,
+                samples: tests.samples as usize,
+                channels: file.audio.channels,
+            },
             claim: device_claim(&file),
-            levels: levels.as_ref(),
-            bit: bit.as_ref(),
-            lsb: lsb.as_ref(),
-            pip: pip.as_ref(),
-            am: am.as_ref(),
-            nyq: nyq.as_ref(),
-            float_grid: &grid,
+            part: Some(PartInput {
+                whole_file: part.is_whole(),
+                bits: &of_part.out.bits,
+                levels: of_part.out.levels.as_ref(),
+                highest: &of_part.out.highest,
+            }),
+            bit: Some(&tests.bits),
+            lsb: Some(&tests.low_bits),
+            pip: Some(&tests.pipistrelle),
+            am: Some(&tests.audiomoth),
+            float_grid: &tests.float_steps,
             low_gain: match &low_gain {
                 crate::low_gain_scan::Status::Measuring => LowGainInput::Measuring,
                 crate::low_gain_scan::Status::Checking(percent) => LowGainInput::Checking(*percent),
@@ -369,8 +159,8 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 // and again if it stopped, so the Bit depth note can say
                 // that the whole file will be checked as soon as the float
                 // step results arrive, which changes the group's rows
-                // anyway. Without this, the note would appear later, when
-                // the tests end, and move Bit depth's rows down a line.
+                // anyway. Without this, the note would appear later, and
+                // move Bit depth's rows down a line.
                 crate::low_gain_scan::Status::NotStarted
                     if crate::low_gain_scan::applies(&file) =>
                 {
@@ -378,8 +168,8 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 }
                 crate::low_gain_scan::Status::NotStarted => LowGainInput::None,
             },
-            whole_levels,
-            wsnr: wsnr.as_ref(),
+            wsnr: of_quality.out.as_deref(),
+            wsnr_secs: wsnr_is_short.then(|| wsnr_part.len_secs()),
             // Other sites' "Quality" (iNaturalist's "Research grade") rates
             // the identification, not the sound, so only Xeno-canto's is used.
             xc_rating: file.site_metadata.as_ref().and_then(|m| m.xc_rating()),
@@ -415,43 +205,10 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 };
                 if f.audio.metadata.zc_data.is_some() {
                     return view! {
-                        <div class="da-scope"><span></span>{copy}</div>
+                        <div class="da-scope">{copy}</div>
                         {render_zc_file_info(&f)}
                     }.into_any();
                 }
-                // The line and the buttons under it keep their size in
-                // every state, so nothing under them moves: the line is the
-                // part the results shown are from (or will be, before the
-                // first results), and "Running the tests…" is under the
-                // report, where the results appear.
-                let first_part = planned_scope(&f);
-                let scope_text = scope.get().or(first_part).map(|s| s.line()).unwrap_or_default();
-                let whole_analysed = scope.get().is_some_and(|s| s.whole_file());
-                let computing = is_computing.get();
-                // Shown while only part of a longer file is analysed, after
-                // Copy report so that removing it once the whole file is
-                // analysed moves nothing. Disabled while tests run rather
-                // than added when they end, so nothing under it moves.
-                let full_btn = first_part
-                    .filter(|s| !s.whole_file() && !whole_analysed)
-                    .map(|_| {
-                        let running_full = full_running.get();
-                        // Both labels fill the same cell, so the button is
-                        // as wide as the longer one whichever is shown.
-                        let (idle, busy) = if running_full {
-                            ("da-btn-label da-btn-label-off", "da-btn-label")
-                        } else {
-                            ("da-btn-label", "da-btn-label da-btn-label-off")
-                        };
-                        view! {
-                            <button class="analysis-full-btn" on:click=move |_| run_analysis(true)
-                                disabled=computing
-                                title=computing.then_some("Running the tests\u{2026}")>
-                                <span class=idle>"Analyse whole file"</span>
-                                <span class=busy>"Analysing\u{2026}"</span>
-                            </button>
-                        }
-                    });
                 let sum = FileSummary::of(&f);
                 let structure_notes: Vec<_> = f.audio.metadata.wav.as_ref()
                     .map(|w| w.notes.iter().map(super::metadata_panel::wav_note_view).collect())
@@ -463,10 +220,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                     </div>
                 });
                 view! {
-                    <div class="da-scope">
-                        <div class="da-scope-text">{scope_text}</div>
-                        <div class="da-scope-buttons">{copy}{full_btn}</div>
-                    </div>
+                    <div class="da-scope">{copy}</div>
                     <div class="setting-group">
                         <div class="setting-group-title">"File"</div>
                         <div class="analysis-stats">
@@ -480,39 +234,36 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                     {structure_group}
                 }.into_any()
             }}
-            {move || {
-                let Some(r) = report.get() else { return ().into_any() };
-                r.groups
-                    .iter()
-                    .map(|g| group_view(state, g, r.bit_charts.as_ref(), bit_view))
-                    .collect_view()
-                    .into_any()
-            }}
-            // Under the last group, where the results will appear. The
-            // "Analyse whole file" button says when that run is going.
-            {move || (is_computing.get() && !full_running.get()).then(|| view! {
+            <div class="part-result" class:old=is_old>
+                {move || report.get().map(|r| {
+                    r.groups
+                        .iter()
+                        .map(|g| group_view(state, g, r.bit_charts.as_ref(), bit_view, opened))
+                        .collect_view()
+                })}
+            </div>
+            // Where the results will appear.
+            {move || (tally.has_part() && report.with(Option::is_none)).then(|| view! {
                 <div class="da-status">"Running the tests\u{2026}"</div>
             })}
         </div>
     }
 }
 
-/// The part of the file the tests read at first: the first 30 s, or the
-/// whole file when it is shorter. `None` for a file with no samples to test
-/// (an empty file, or a zero-crossing file).
-fn planned_scope(file: &LoadedFile) -> Option<Scope> {
-    let total = file.audio.source.total_samples() as usize;
-    if total == 0 || file.audio.metadata.zc_data.is_some() {
-        return None;
+/// "Whole file, 2m10s, channel 1 of 2": what the report's text is about.
+fn about(shown: &Shown<Tally>) -> String {
+    let part = &shown.part;
+    let mut text = format!("{}, {}", part.kind.label(), region::text::times(part));
+    if part.sound.channels > 1 {
+        if let crate::audio::source::ChannelView::Channel(i) = part.sound.key.view {
+            text.push_str(&format!(", channel {} of {}", i + 1, part.sound.channels));
+        }
     }
-    let sample_rate = file.audio.sample_rate as f64;
-    let samples = total.min((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate) as usize);
-    Some(Scope {
-        analysed_secs: samples as f64 / sample_rate,
-        total_secs: total as f64 / sample_rate,
-        samples,
-        channels: file.audio.channels,
-    })
+    if !shown.complete {
+        let so_far = region::text::so_far(part, region::Work::Measuring(shown.out.samples));
+        text.push_str(&so_far.map_or(String::new(), |t| format!(". {t}")));
+    }
+    text
 }
 
 fn stat_tile(value: String, label: &'static str) -> impl IntoView {
@@ -574,12 +325,21 @@ fn group_view(
     group: &Group,
     charts: Option<&BitCharts>,
     bit_view: RwSignal<BitView>,
+    opened: Opened,
 ) -> impl IntoView {
     let rows: Vec<_> = group
         .rows
         .iter()
         .enumerate()
-        .map(|(i, row)| row_view(row, i == 0 && group.key == GroupKey::Bits))
+        .map(|(i, row)| {
+            let name = if row.label.is_empty() {
+                i.to_string()
+            } else {
+                row.label.clone()
+            };
+            let headline = i == 0 && group.key == GroupKey::Bits;
+            row_view(row, headline, opened, format!("{} {name}", group.title))
+        })
         .collect();
     let charts = charts
         .filter(|_| group.key == GroupKey::SampleValues)
@@ -600,7 +360,7 @@ fn group_view(
 
 /// One result. A row with an explanation is a `<details>`: pressing the
 /// answer opens how it was measured, in place.
-fn row_view(row: &Row, headline: bool) -> AnyView {
+fn row_view(row: &Row, headline: bool, opened: Opened, name: String) -> AnyView {
     let tone = match row.tone {
         Tone::Plain => "",
         Tone::Confirmed => " da-confirmed",
@@ -674,8 +434,19 @@ fn row_view(row: &Row, headline: bool) -> AnyView {
             .collect();
         view! { <table class="da-numbers"><tbody>{rows}</tbody></table> }
     });
+    let open = opened.with_value(|o| o.contains(&name));
+    let on_toggle = move |ev: web_sys::Event| {
+        let is_open = event_target::<web_sys::Element>(&ev).has_attribute("open");
+        opened.try_update_value(|o| {
+            if is_open {
+                o.insert(name.clone());
+            } else {
+                o.remove(&name);
+            }
+        });
+    };
     view! {
-        <details class=class>
+        <details class=class open=open on:toggle=on_toggle>
             <summary>{answer}</summary>
             <div class="da-detail">{reason}{how}{data}{numbers}{link}</div>
         </details>
@@ -1063,16 +834,4 @@ fn render_zc_file_info(f: &crate::state::LoadedFile) -> impl IntoView {
             } else { view! { <span></span> }.into_any() }}
         </div>
     }.into_any()
-}
-
-/// Yield once to the browser event loop via a zero-duration setTimeout.
-async fn yield_to_browser() {
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        let win = web_sys::window().unwrap();
-        let cb = Closure::once_into_js(move || {
-            let _ = resolve.call0(&JsValue::NULL);
-        });
-        let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }

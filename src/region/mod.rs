@@ -136,6 +136,14 @@ impl Part {
         self.start == 0 && self.end >= self.sound.total
     }
 
+    /// The first `samples` samples of it, or all.
+    pub fn first(&self, samples: u64) -> Self {
+        Self {
+            end: self.end.min(self.start + samples),
+            ..self.clone()
+        }
+    }
+
     /// As a selection in the main view.
     pub fn selection(&self) -> Selection {
         let (time_start, time_end) = self.secs();
@@ -162,7 +170,7 @@ impl Part {
         Self::new(kind, sound, (item.start_s, item.end_s), item.band)
     }
 
-    fn whole(sound: Sound) -> Self {
+    pub fn whole(sound: Sound) -> Self {
         Self {
             kind: Kind::WholeFile,
             start: 0,

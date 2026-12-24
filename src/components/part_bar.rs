@@ -210,6 +210,7 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
         };
         match needs.channels {
             Channels::Any => stereo.into_iter().chain(mono).collect(),
+            Channels::One => (0..n).map(ChannelView::Channel).collect(),
             Channels::LeftAndRight => stereo,
             Channels::Detectors => Vec::new(),
         }

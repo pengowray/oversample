@@ -21,9 +21,7 @@ use crate::annotations::{now_iso8601, Annotation, AnnotationId, AnnotationKind, 
 use crate::format_time::format_time_range;
 use crate::measure::{self, Shown};
 use crate::region::Sound;
-use crate::state::store_fields::*;
 use crate::state::AppState;
-use leptos::prelude::*;
 use oversample_core::annotation_tags::AUTO;
 use oversample_core::measure::Measure;
 use serde::{de::DeserializeOwned, Serialize};

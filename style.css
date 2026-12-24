@@ -404,21 +404,7 @@ body.sidebar-resizing {
 .da-scope {
     padding: 8px 12px 2px;
 }
-.da-scope-text {
-    font-size: 10px;
-    color: #999;
-}
-/* The buttons are on their own line in every state (Analyse whole file is
-   disabled while tests run, not added when they end, and is last, so
-   removing it once the whole file is analysed moves nothing), so the report
-   under them never moves. */
-.da-scope-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    margin-top: 6px;
-}
-/* "Running the tests…", under the last group while the first tests run. */
+/* "Running the tests…", before there are results. */
 .da-status {
     padding: 3px 12px;
     font-size: 11px;

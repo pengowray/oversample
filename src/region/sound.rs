@@ -2,6 +2,7 @@
 //! microphone gives.
 
 use crate::audio::mic_backend::{live_ring_base, live_stereo_tail, with_live_samples};
+use crate::audio::piece_read::{read_views_in_pieces, PIECE_FRAMES};
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source::read_views_ready;
 use crate::pip::focus::{SoundId, SoundKey};
@@ -130,7 +131,12 @@ impl Sound {
     ) -> Option<Vec<Vec<f32>>> {
         let len = to.saturating_sub(from) as usize;
         if let Some(source) = &self.source {
-            return read_views_ready(&**source, views, from, len).await.views;
+            if len <= PIECE_FRAMES {
+                return read_views_ready(&**source, views, from, len).await.views;
+            }
+            let live = || self.is_open(state);
+            let read = read_views_in_pieces(&**source, views, from, len, live).await?;
+            return (!read[0].is_empty()).then_some(read);
         }
         let start = from.checked_sub(live_ring_base())? as usize;
         if views.len() == 2 {

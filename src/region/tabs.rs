@@ -26,6 +26,9 @@ pub enum Auto {
 pub enum Channels {
     /// Any one channel, or channels averaged. The bar has a menu for them.
     Any,
+    /// One channel as it is in the file. A mean of two has sample values that
+    /// neither of them has.
+    One,
     /// The left and the right one. For a recording with more than 2
     /// channels, what a stereo choice of the Ch menu plays left and right:
     /// the bar has a menu for those.
@@ -119,7 +122,7 @@ static VOICE: Needs = Needs {
 static DATA_ANALYSIS: Needs = Needs {
     kinds: LONGER_SPANS,
     auto: Auto::WholeFile,
-    channels: Channels::Any,
+    channels: Channels::One,
     microphone: false,
     moment_s: 0.0,
     moment_samples: 0,
@@ -162,6 +165,11 @@ pub fn needs(tab: RightSidebarTab) -> Option<&'static Needs> {
     }
 }
 
+/// A choice of one channel of the file.
+fn is_one(view: &ChannelView) -> bool {
+    matches!(view, ChannelView::Channel(_))
+}
+
 /// A choice that is heard in stereo.
 pub fn in_stereo(view: &ChannelView) -> bool {
     use ChannelView::{Pair, Stereo, StereoMix};
@@ -184,6 +192,10 @@ impl Needs {
         let same = || state.viewmode.channel_view().get();
         match self.channels {
             Channels::Any => own().unwrap_or_else(same),
+            Channels::One => own()
+                .filter(is_one)
+                .or_else(|| Some(same()).filter(is_one))
+                .unwrap_or(ChannelView::Channel(0)),
             Channels::Detectors => same(),
             Channels::LeftAndRight => own()
                 .filter(in_stereo)

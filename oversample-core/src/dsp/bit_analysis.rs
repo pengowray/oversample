@@ -256,7 +256,7 @@ impl BitTally {
     fn add_noise_floor(&mut self, samples: &[f32]) {
         const WINDOW: usize = 512;
         const GAP_THRESHOLD: f64 = 1e-4; // -80 dBFS
-        // Fewer samples than a window only when there are no others.
+                                         // Fewer samples than a window only when there are no others.
         let len = if self.total == 0 {
             WINDOW.min(samples.len())
         } else {
@@ -389,7 +389,9 @@ impl BitTally {
         let n_bits = self.bits_per_sample as usize;
         let max_val = (1u32 << (n_bits - 1)) as f64;
         for (idx, &s) in (self.total..).zip(samples) {
-            let int_val = (s as f64 * max_val).round() as i32;
+            // +1.0 has no value in an integer file. A mix of channels can
+            // reach it.
+            let int_val = (s as f64 * max_val).round().clamp(-max_val, max_val - 1.0) as i32;
             let bits = int_val as u32;
             if let Some(seen) = &mut self.seen {
                 seen.mark((int_val + max_val as i32) as usize);
@@ -764,6 +766,14 @@ mod tests {
             sum.add(&run(b));
             assert_eq!(all_of(&sum.analysis(4.0)), all_of(&whole), "{bits} bits");
             assert_eq!(whole.value_coverage.is_some(), matches!(bits, 16 | 24));
+        }
+    }
+
+    #[test]
+    fn full_scale_is_the_highest_value_of_an_integer_file() {
+        for bits in [16, 24] {
+            let a = analyze_bits(&[1.0, 0.5, -1.0], bits, false, 1.0);
+            assert_eq!((a.positive_total, a.negative_total), (2, 1), "{bits} bits");
         }
     }
 

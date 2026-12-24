@@ -4,7 +4,6 @@
 //! The panel and "Copy report" both render this one structure, so they
 //! cannot disagree. Wording lives here, not in the panel.
 
-use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
 use crate::bit_charts::{self, samples_text, share_text, BitCharts, BitView};
 use crate::bit_depth_certainty::{
     self, pieces_text, BitDepthCertainty, BitDepthKind, CertaintyLevel, FactKind, AUDIOMOTH_HOW,
@@ -151,7 +150,8 @@ pub struct DataReport {
     pub device: Option<&'static KnownDevice>,
 }
 
-/// Which samples were analysed.
+/// The samples that the tests about the file read: those of the Recorder,
+/// Firmware signature and Bit depth groups. They are its first ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scope {
     pub analysed_secs: f64,
@@ -165,33 +165,28 @@ impl Scope {
         self.analysed_secs >= self.total_secs - 1e-6
     }
 
-    /// The whole file was analysed with "Analyse whole file": it is longer
-    /// than the part the tests read at first. The group notes that said
-    /// "Whole file" before still say it, so the rows under them stay put.
-    pub fn whole_on_request(&self) -> bool {
-        self.whole_file() && self.total_secs > DEFAULT_ANALYSIS_WINDOW_SECS + 1e-6
-    }
-
-    pub fn line(&self) -> String {
-        let mut line = if self.whole_file() {
-            format!(
-                "Analysed: the whole file, {} ({} samples)",
-                secs_text(self.total_secs),
-                count(self.samples as u64)
-            )
+    /// "Whole file", "First 30.0 s of 6 min 9 s"
+    fn note(&self) -> String {
+        if self.whole_file() {
+            "Whole file".to_string()
         } else {
             format!(
-                "Analysed: the first {} of {} ({} samples)",
+                "First {} of {}",
                 secs_text(self.analysed_secs),
-                secs_text(self.total_secs),
-                count(self.samples as u64)
+                secs_text(self.total_secs)
             )
-        };
-        if self.channels > 1 {
-            line.push_str(&format!(", channel 1 of {}", self.channels));
         }
-        line
     }
+}
+
+/// What was measured in the part of the file that the user has chosen: the
+/// Sample values, Level and Frequency range groups.
+#[derive(Clone, Copy)]
+pub struct PartInput<'a> {
+    pub whole_file: bool,
+    pub bits: &'a BitAnalysis,
+    pub levels: Option<&'a LevelStats>,
+    pub highest: &'a EffectiveNyquistResult,
 }
 
 /// Peak, average and offset of the analysed samples.
@@ -211,22 +206,25 @@ pub struct ReportInput<'a> {
     pub bits_per_sample: u16,
     pub is_float: bool,
     pub format: AudioFormat,
+    /// Which part of the file the report is for, and the channel. The first
+    /// line of the copied text.
+    pub about: String,
     pub scope: Scope,
     pub claim: Option<DeviceClaim>,
-    pub levels: Option<&'a LevelStats>,
+    pub part: Option<PartInput<'a>>,
+    /// The bits of the samples in `scope`.
     pub bit: Option<&'a BitAnalysis>,
     pub lsb: Option<&'a LsbAutocorrResult>,
     pub pip: Option<&'a PipistrelleResult>,
     pub am: Option<&'a AudioMothResult>,
-    pub nyq: Option<&'a EffectiveNyquistResult>,
     pub float_grid: &'a [FloatGridResult],
     /// Where each channel was on a dual-ADC recorder's low-gain ADC, from a
     /// scan of the whole file (not only the analysed samples).
     pub low_gain: LowGainInput<'a>,
-    /// The analysed channel's levels from the reading of the whole file that
-    /// starts when the file is opened.
-    pub whole_levels: WholeLevels<'a>,
     pub wsnr: Option<&'a WsnrResult>,
+    /// The seconds of the part that wSNR was measured on, when that is not
+    /// all of it.
+    pub wsnr_secs: Option<f64>,
     /// Xeno-canto's A to E quality rating, for Xeno-canto files.
     pub xc_rating: Option<char>,
     /// How the bit charts show samples below zero.
@@ -248,27 +246,6 @@ pub enum LowGainInput<'a> {
     Checking(u32),
     /// Per channel.
     Done(&'a [LowGainChannel]),
-}
-
-/// The analysed channel's levels over the whole file, measured while the
-/// file is read from start to end. The Level group shows them in place of
-/// the analysed part's once they cover more of the file.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WholeLevels<'a> {
-    /// No reading.
-    None,
-    /// The reading ended without reading every sample (a part could not be
-    /// read, or the file's length was only estimated). The group keeps the
-    /// analysed part's figures.
-    Stopped,
-    /// The reading is running: the figures for the first `secs` seconds of
-    /// the file, when there are any yet.
-    Reading {
-        levels: Option<&'a LevelStats>,
-        secs: f64,
-    },
-    /// Every sample was read.
-    Done(&'a LevelStats),
 }
 
 /// Which samples the float step results in the Bit depth group came from.
@@ -361,19 +338,16 @@ pub fn build(input: &ReportInput) -> DataReport {
     // to 7 when the scan ends, and the Low-gain ADC rows are at its end. Any
     // group under it would move down while being read.
     let mut groups = vec![recorder_group(input, device, bdc.as_ref(), &float_grid)];
-    if let Some(group) = input.bit.and_then(|bit| sample_values_group(input, bit)) {
-        groups.push(group);
-    }
-    if let Some(levels) = input.levels {
-        groups.push(level_group(input, levels, bdc.as_ref()));
-    }
-    if let Some(nyq) = input.nyq {
-        if let Some(group) = frequency_group(input, nyq) {
-            groups.push(group);
-        }
+    if let Some(part) = &input.part {
+        groups.extend(sample_values_group(input, part.bits));
+        groups.extend(part.levels.map(|lv| level_group(input, lv, bdc.as_ref())));
+        groups.extend(frequency_group(input, part.highest));
     }
     if let Some(wsnr) = input.wsnr {
-        groups.push(quality_group(wsnr, input.xc_rating));
+        let mut group = quality_group(wsnr, input.xc_rating);
+        let first = |secs| format!("First {} of this part", secs_text(secs));
+        group.note = input.wsnr_secs.map(first);
+        groups.push(group);
     }
     let mut tests = Vec::new();
     if let Some(p) = input.pip {
@@ -387,7 +361,7 @@ pub fn build(input: &ReportInput) -> DataReport {
             key: GroupKey::RecorderTests,
             title: "Firmware signature",
             rows: tests,
-            note: None,
+            note: file_note(input),
         });
     }
     if let (Some(bdc), Some(bit)) = (bdc.as_ref(), input.bit) {
@@ -401,13 +375,20 @@ pub fn build(input: &ReportInput) -> DataReport {
         ));
     }
     DataReport {
-        scope: input.scope.line(),
+        scope: input.about.clone(),
         groups,
         bit_charts: input
-            .bit
-            .and_then(|bit| bit_charts::bit_charts(bit, input.bit_view)),
+            .part
+            .and_then(|part| bit_charts::bit_charts(part.bits, input.bit_view)),
         device,
     }
+}
+
+/// The note under the heading of a group that is about the file, when the
+/// other groups are about another part or more of it.
+fn file_note(input: &ReportInput) -> Option<String> {
+    let of_a_part = input.part.is_some_and(|p| !p.whole_file);
+    (of_a_part || !input.scope.whole_file()).then(|| input.scope.note())
 }
 
 // ── Recorder ────────────────────────────────────────────────────────────
@@ -526,7 +507,10 @@ fn recorder_group(
         key: GroupKey::Recorder,
         title: "Recorder",
         rows,
-        note: None,
+        note: input
+            .part
+            .filter(|p| !p.whole_file)
+            .map(|_| "Whole file".to_string()),
     }
 }
 
@@ -889,14 +873,7 @@ fn bits_group(
             Some(checking_note(input.scope.analysed_secs, percent))
         }
         FloatScope::WholeFile => Some("Whole file".to_string()),
-        // A long float file's note said "Whole file" or "Checking the rest"
-        // before "Analyse whole file".
-        FloatScope::Analysed
-            if input.scope.whole_on_request() && input.low_gain != LowGainInput::None =>
-        {
-            Some("Whole file".to_string())
-        }
-        FloatScope::Analysed => None,
+        FloatScope::Analysed => file_note(input),
     };
     head = head.how(how);
     // The verdict and the float step results can change when the whole-file
@@ -1081,70 +1058,15 @@ fn bit_caution_lines(a: &BitAnalysis) -> Vec<String> {
 
 // ── Level ───────────────────────────────────────────────────────────────
 
-/// The levels the Level group shows, and the note under the group's heading
-/// that says which part of the file they cover. `None` for the note when the
-/// analysed part is the whole file, or is all there is.
-fn level_figures<'a>(
-    input: &ReportInput<'a>,
-    analysed: &'a LevelStats,
-) -> (&'a LevelStats, Option<String>) {
-    let first = |secs: f64| so_far_text(secs, input.scope.total_secs);
-    let whole_analysed = input.scope.whole_file();
-    match input.whole_levels {
-        // Also when the whole file was analysed: the reading is the one
-        // that reads every part of a streamed file.
-        WholeLevels::Done(whole) => (
-            whole,
-            (!whole_analysed || input.scope.whole_on_request()).then(|| "Whole file".to_string()),
-        ),
-        _ if whole_analysed => (
-            analysed,
-            input
-                .scope
-                .whole_on_request()
-                .then(|| "Whole file".to_string()),
-        ),
-        WholeLevels::Reading {
-            levels: Some(part),
-            secs,
-        } if secs > input.scope.analysed_secs => (part, Some(first(secs))),
-        WholeLevels::Reading { .. } => (analysed, Some(first(input.scope.analysed_secs))),
-        // Still a note, so the group keeps the height it had while reading.
-        WholeLevels::Stopped => (
-            analysed,
-            Some(format!(
-                "First {} of {}",
-                secs_text(input.scope.analysed_secs),
-                secs_text(input.scope.total_secs)
-            )),
-        ),
-        WholeLevels::None => (analysed, None),
-    }
-}
-
-/// "1 min 57 s of 6 min 9 s so far": the figures cover the file from its
-/// start to `secs`, and a reading of the whole file is still going. "so far"
-/// says so without a trailing "…" that looks cut off. The longest real case,
-/// "72 min 30 s of 125 min 10 s so far", fits one line of the 220 px sidebar.
-fn so_far_text(secs: f64, total_secs: f64) -> String {
-    format!("{} of {} so far", secs_text(secs), secs_text(total_secs))
-}
-
-fn level_group(
-    input: &ReportInput,
-    analysed: &LevelStats,
-    bdc: Option<&BitDepthCertainty>,
-) -> Group {
+fn level_group(input: &ReportInput, lv: &LevelStats, bdc: Option<&BitDepthCertainty>) -> Group {
     let mut rows = Vec::new();
-    let (lv, scope_note) = level_figures(input, analysed);
     let peak_db = db(lv.peak);
     let raw_peak = lv.raw_peak() as f64;
     // Above full scale (32-bit float files): amber, at the same point where
     // `dbfs_text` starts showing a plus sign, so colour and sign agree. The
-    // words say it too, since the count of such samples only covers the
-    // analysed part and may not be shown. They go on the value line, not in
-    // a note, so the row keeps its height when the whole-file peak arrives
-    // and nothing below it moves.
+    // words say it too. They go on the value line, not in a note, so the row
+    // keeps its height when more of the part is measured and nothing below it
+    // moves.
     let above = db(raw_peak) >= 0.05;
     let mut peak = Row::new(
         "Peak",
@@ -1225,8 +1147,8 @@ fn level_group(
     };
     // Under -90 dBFS an offset is smaller than one step of a 16-bit file.
     // A large offset says so on the value line, in amber, like Peak above
-    // full scale: a note under it would appear or go as the whole-file
-    // figures arrive, and move every group below. "Large: −88.8 dBFS, below
+    // full scale: a note under it would appear or go as more of
+    // the part is measured, and move every group below. "Large: −88.8 dBFS, below
     // zero" fits one line of the 219 px panel. The comparison with the
     // average level is in the numbers, for every offset, so an opened row
     // keeps its height too.
@@ -1262,14 +1184,14 @@ fn level_group(
     Group {
         key: GroupKey::Level,
         title: "Level",
-        note: scope_note,
+        note: None,
         rows,
     }
 }
 
 /// How many samples are at full scale. From the same figures as the Peak row,
 /// so the two agree. Shown with no such samples too, so that the rows under it
-/// stay in place when the reading of the whole file finds some.
+/// stay in place when more of the part is measured.
 fn full_scale_row(input: &ReportInput, lv: &LevelStats) -> Row {
     let n = match lv.at_full_scale {
         0 => "No samples".to_string(),
@@ -1800,27 +1722,25 @@ mod tests {
     }
 
     #[test]
-    fn scope_line_names_the_part_and_the_channel() {
-        let whole = Scope {
-            analysed_secs: 10.8,
-            total_secs: 10.8,
-            samples: 5_398_784,
-            channels: 1,
+    fn groups_about_the_file_say_so_beside_a_part() {
+        let samples = noise(96_000, 0.5);
+        let notes = |whole_file: bool, analysed: f64, total: f64| {
+            let r = report_of(&WAV_384, &samples, whole_file, (analysed, total));
+            [
+                GroupKey::Recorder,
+                GroupKey::Level,
+                GroupKey::RecorderTests,
+                GroupKey::Bits,
+            ]
+            .map(|key| group(&r, key).note.clone())
         };
-        assert_eq!(
-            whole.line(),
-            "Analysed: the whole file, 10.8\u{a0}s (5,398,784 samples)"
-        );
-        let part = Scope {
-            analysed_secs: 30.0,
-            total_secs: 130.0,
-            samples: 11_520_000,
-            channels: 2,
-        };
-        assert_eq!(
-            part.line(),
-            "Analysed: the first 30.0\u{a0}s of 2\u{a0}min 10\u{a0}s (11,520,000 samples), channel 1 of 2"
-        );
+        let whole = || Some("Whole file".to_string());
+        let first = || Some("First 30.0\u{a0}s of 6\u{a0}min 9\u{a0}s".to_string());
+        // The bar over the report says "Whole file", and all groups are.
+        assert_eq!(notes(true, 10.0, 10.0), [None, None, None, None]);
+        assert_eq!(notes(false, 10.0, 10.0), [whole(), None, whole(), whole()]);
+        assert_eq!(notes(true, 30.0, 369.0), [None, None, first(), first()]);
+        assert_eq!(notes(false, 30.0, 369.0), [whole(), None, first(), first()]);
     }
 
     #[test]
@@ -1872,6 +1792,7 @@ mod tests {
             bits_per_sample: 32,
             is_float: true,
             format: AudioFormat::Wav,
+            about: String::new(),
             scope: Scope {
                 analysed_secs: 120.0,
                 total_secs: 120.0,
@@ -1879,15 +1800,14 @@ mod tests {
                 channels: 3,
             },
             claim: None,
-            levels: None,
+            part: None,
             bit: None,
             lsb: None,
             pip: None,
             am: None,
-            nyq: None,
             float_grid: &grid,
             low_gain: LowGainInput::Done(&low_gain),
-            whole_levels: WholeLevels::None,
+            wsnr_secs: None,
             wsnr: None,
             xc_rating: None,
             bit_view: BitView::Separate,
@@ -2012,6 +1932,7 @@ mod tests {
             bits_per_sample: 32,
             is_float: true,
             format: AudioFormat::Wav,
+            about: String::new(),
             scope: Scope {
                 analysed_secs: 30.0,
                 total_secs: 369.0,
@@ -2019,15 +1940,14 @@ mod tests {
                 channels: 2,
             },
             claim: None,
-            levels: None,
+            part: None,
             bit: Some(&bit),
             lsb: Some(&lsb),
             pip: None,
             am: None,
-            nyq: None,
             float_grid: &grid,
             low_gain: LowGainInput::Measuring,
-            whole_levels: WholeLevels::None,
+            wsnr_secs: None,
             wsnr: None,
             xc_rating: None,
             bit_view: BitView::Separate,
@@ -2107,7 +2027,13 @@ mod tests {
         // Only the Bit depth group changes while the scan runs and when it
         // ends, so no other group moves.
         let levels = LevelStats::measure(&[0.5, -0.25, 0.1, -0.1]).unwrap();
-        input.levels = Some(&levels);
+        let highest = crate::dsp::effective_nyquist::detect(&samples, 192_000, 32, true);
+        input.part = Some(PartInput {
+            whole_file: true,
+            bits: &bit,
+            levels: Some(&levels),
+            highest: &highest,
+        });
         let others = |input: &ReportInput| {
             let mut groups = build(input).groups;
             assert_eq!(groups.last().unwrap().key, GroupKey::Bits);
@@ -2133,8 +2059,8 @@ mod tests {
         input.scope.analysed_secs = 369.0;
         let rows = bits(&input);
         assert!(rows[0].value.contains("one fixed step"));
-        // Analysed whole with "Analyse whole file": the note it had before.
-        assert_eq!(group(&input).note.as_deref(), Some("Whole file"));
+        // The bar over the report says that it is about the whole file.
+        assert_eq!(group(&input).note, None);
         input.low_gain = LowGainInput::Checking(40);
         // Its results are from every sample, so they are never lighter.
         assert!(bits(&input).iter().all(|r| !r.provisional));
@@ -2148,61 +2074,24 @@ mod tests {
     fn a_large_offset_is_marked_on_its_value_line() {
         let tone: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.1).sin() * 0.1).collect();
         let shifted: Vec<f32> = tone.iter().map(|x| x - 0.2).collect();
-        let centred = LevelStats::measure(&tone).unwrap();
-        let large = LevelStats::measure(&shifted).unwrap();
-        let mut input = ReportInput {
-            sample_rate: 48_000,
-            bits_per_sample: 16,
-            is_float: false,
-            format: AudioFormat::Wav,
-            scope: Scope {
-                analysed_secs: 30.0,
-                total_secs: 369.0,
-                samples: 1_440_000,
-                channels: 1,
-            },
-            claim: None,
-            levels: Some(&centred),
-            bit: None,
-            lsb: None,
-            pip: None,
-            am: None,
-            nyq: None,
-            float_grid: &[],
-            low_gain: LowGainInput::None,
-            whole_levels: WholeLevels::Reading {
-                levels: None,
-                secs: 0.0,
-            },
-            wsnr: None,
-            xc_rating: None,
-            bit_view: BitView::Separate,
+        let offset = |samples: &[f32]| {
+            let r = report(&WAV_384, samples);
+            let rows = &group(&r, GroupKey::Level).rows;
+            rows.iter().find(|r| r.label == "Offset").unwrap().clone()
         };
-        let offset = |input: &ReportInput| {
-            build(input)
-                .groups
-                .into_iter()
-                .find(|g| g.key == GroupKey::Level)
-                .unwrap()
-                .rows
-                .into_iter()
-                .find(|r| r.label == "Offset")
-                .unwrap()
-        };
-        let row = offset(&input);
+        let row = offset(&tone);
         assert_eq!(row.tone, Tone::Plain);
         assert!(!row.value.starts_with("Large"));
         assert_eq!(row.note, None);
         let numbers = row.numbers.len();
 
-        // The whole-file reading finds a large offset: the value line says
-        // so, and the row gets no second line.
-        input.whole_levels = WholeLevels::Done(&large);
-        let row = offset(&input);
+        // The value line says so, and the row gets no second line.
+        let row = offset(&shifted);
         assert_eq!(row.value, "Large: \u{2212}14.0 dBFS, below zero");
         assert_eq!(row.tone, Tone::Warning);
         assert_eq!(row.note, None);
-        // Same numbers as before, so an opened row keeps its height.
+        // The same numbers, so an opened row keeps its height when more of
+        // the part is measured.
         assert_eq!(row.numbers.len(), numbers);
         assert!(row.numbers.contains(&(
             "Offset as % of average level (RMS)".to_string(),
@@ -2211,176 +2100,39 @@ mod tests {
     }
 
     #[test]
-    fn level_group_follows_the_whole_file_reading() {
+    fn the_clipping_row_counts_the_samples_of_the_peak_row() {
+        let level = |samples: &[f32]| {
+            let r = report(&WAV_384, samples);
+            group(&r, GroupKey::Level).rows.clone()
+        };
+        let clip = |rows: &[Row]| {
+            assert_eq!((rows[1].label.as_str(), &rows[1].note), ("Clipping", &None));
+            (rows[1].value.clone(), rows[1].tone)
+        };
         let quiet: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.1).sin() * 0.01).collect();
-        let loud: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
-        let analysed = LevelStats::measure(&quiet).unwrap();
-        let part = LevelStats::measure(&loud).unwrap();
-        let mut input = ReportInput {
-            sample_rate: 48_000,
-            bits_per_sample: 16,
-            is_float: false,
-            format: AudioFormat::Wav,
-            scope: Scope {
-                analysed_secs: 30.0,
-                total_secs: 369.0,
-                samples: 1_440_000,
-                channels: 2,
-            },
-            claim: None,
-            levels: Some(&analysed),
-            bit: None,
-            lsb: None,
-            pip: None,
-            am: None,
-            nyq: None,
-            float_grid: &[],
-            low_gain: LowGainInput::None,
-            whole_levels: WholeLevels::Reading {
-                levels: None,
-                secs: 0.0,
-            },
-            wsnr: None,
-            xc_rating: None,
-            bit_view: BitView::Separate,
-        };
-        // The Peak row's value, and the note under the group's heading.
-        let peak = |input: &ReportInput| {
-            let group = build(input)
-                .groups
-                .into_iter()
-                .find(|g| g.key == GroupKey::Level)
-                .unwrap();
-            let row = group.rows.into_iter().next().unwrap();
-            assert_eq!(row.note, None);
-            (row.value, group.note)
-        };
-        let quiet_peak = dbfs_text(db(analysed.raw_peak() as f64));
-        let loud_peak = dbfs_text(db(part.raw_peak() as f64));
-
-        // Before the reading has passed the analysed part.
         assert_eq!(
-            peak(&input),
-            (
-                quiet_peak.clone(),
-                Some("30.0\u{a0}s of 6\u{a0}min 9\u{a0}s so far".to_string())
-            )
+            clip(&level(&quiet)),
+            ("No samples at full scale".to_string(), Tone::Plain)
         );
-        input.whole_levels = WholeLevels::Reading {
-            levels: Some(&part),
-            secs: 20.0,
-        };
-        assert_eq!(peak(&input).0, quiet_peak);
-        // Past it: the part read so far.
-        input.whole_levels = WholeLevels::Reading {
-            levels: Some(&part),
-            secs: 130.0,
-        };
-        assert_eq!(
-            peak(&input),
-            (
-                loud_peak.clone(),
-                Some("2\u{a0}min 10\u{a0}s of 6\u{a0}min 9\u{a0}s so far".to_string())
-            )
-        );
-        input.whole_levels = WholeLevels::Done(&part);
-        assert_eq!(
-            peak(&input),
-            (loud_peak.clone(), Some("Whole file".to_string()))
-        );
-        // A reading that could not read every sample: back to the analysed
-        // part, still with a note.
-        input.whole_levels = WholeLevels::Stopped;
-        assert_eq!(
-            peak(&input),
-            (
-                quiet_peak.clone(),
-                Some("First 30.0\u{a0}s of 6\u{a0}min 9\u{a0}s".to_string())
-            )
-        );
-        input.whole_levels = WholeLevels::Done(&part);
-        // The clipping row is there in every state and counts the same samples
-        // as the Peak row, so it neither moves the rows below nor disagrees.
         let clipped: Vec<f32> = (0..96_000)
             .map(|i| ((i as f32 * 0.05).sin() * 2.0).clamp(-1.0, 1.0))
             .collect();
-        let clipped = LevelStats::measure(&clipped).unwrap();
-        let rows = |input: &ReportInput| {
-            build(input)
-                .groups
-                .into_iter()
-                .find(|g| g.key == GroupKey::Level)
-                .unwrap()
-                .rows
-        };
-        let clip = |input: &ReportInput| {
-            let row = rows(input).remove(1);
-            assert_eq!((row.label.as_str(), &row.note), ("Clipping", &None));
-            (row.value, row.tone)
-        };
-        let none = ("No samples at full scale".to_string(), Tone::Plain);
-        assert_eq!(clip(&input), none);
-        input.whole_levels = WholeLevels::Reading {
-            levels: None,
-            secs: 0.0,
-        };
-        assert_eq!(clip(&input), none);
-        input.whole_levels = WholeLevels::Done(&clipped);
+        let stats = LevelStats::measure(&clipped).unwrap();
         // Also the samples just inside full scale.
-        assert!(clipped.at_full_scale > clipped.at_min + clipped.at_max);
-        let n = count(clipped.at_full_scale as u64);
+        assert!(stats.at_full_scale > stats.at_min + stats.at_max);
+        let rows = level(&clipped);
+        let n = count(stats.at_full_scale as u64);
         assert_eq!(
-            clip(&input),
+            clip(&rows),
             (format!("{n} samples at full scale"), Tone::Warning)
         );
-        let numbers = &rows(&input)[0].numbers;
-        assert!(numbers.contains(&(
-            "Lowest sample".to_string(),
-            format!(
-                "\u{2212}1.0000 of full scale, in {} samples",
-                count(clipped.at_min as u64)
-            )
-        )));
-        assert!(numbers.contains(&(
-            "Highest sample".to_string(),
-            format!(
-                "+1.0000 of full scale, in {} samples",
-                count(clipped.at_max as u64)
-            )
-        )));
-        input.whole_levels = WholeLevels::Done(&part);
-
-        // A reading that missed samples: the analysed part, no note.
-        input.whole_levels = WholeLevels::None;
-        assert_eq!(peak(&input), (quiet_peak.clone(), None));
-        // A long file analysed whole with "Analyse whole file": the
-        // reading's figures when it is done, and the analysed part's before.
-        // The note still says "Whole file", as it did before the press, so
-        // the rows under it do not move up.
-        input.scope.analysed_secs = 369.0;
-        let whole = Some("Whole file".to_string());
-        input.whole_levels = WholeLevels::Done(&part);
-        assert_eq!(peak(&input), (loud_peak.clone(), whole.clone()));
-        input.whole_levels = WholeLevels::Reading {
-            levels: Some(&part),
-            secs: 130.0,
-        };
-        assert_eq!(peak(&input), (quiet_peak.clone(), whole));
-        // A file no longer than the first part has no note: the line at the
-        // top says "the whole file".
-        input.scope = Scope {
-            analysed_secs: 20.0,
-            total_secs: 20.0,
-            samples: 3_840_000,
-            channels: 1,
-        };
-        input.whole_levels = WholeLevels::Done(&part);
-        assert_eq!(peak(&input).1, None);
-        input.whole_levels = WholeLevels::Reading {
-            levels: Some(&part),
-            secs: 10.0,
-        };
-        assert_eq!(peak(&input), (quiet_peak, None));
+        for (label, sign, n) in [
+            ("Lowest sample", '\u{2212}', stats.at_min),
+            ("Highest sample", '+', stats.at_max),
+        ] {
+            let text = format!("{sign}1.0000 of full scale, in {} samples", count(n as u64));
+            assert!(rows[0].numbers.contains(&(label.to_string(), text)));
+        }
     }
 
     #[test]
@@ -2391,6 +2143,7 @@ mod tests {
         let levels = LevelStats::measure(&loud).unwrap();
         let w = wsnr::analyze_wsnr(&loud, 48_000);
         assert!(w.is_clipped);
+        let highest = crate::dsp::effective_nyquist::detect(&loud, 48_000, 32, true);
         let mut bit = bit_analysis::analyze_bits(&loud, 32, true, 2.0);
         bit.bit_cautions[12] = vec![BitCaution::VeryLowUsage];
         let lsb = lsb_autocorr::analyze_lsb_autocorr(&loud, 32, true);
@@ -2399,6 +2152,7 @@ mod tests {
             bits_per_sample: 32,
             is_float: true,
             format: AudioFormat::Wav,
+            about: String::new(),
             scope: Scope {
                 analysed_secs: 2.0,
                 total_secs: 2.0,
@@ -2406,15 +2160,19 @@ mod tests {
                 channels: 1,
             },
             claim: None,
-            levels: Some(&levels),
+            part: Some(PartInput {
+                whole_file: true,
+                bits: &bit,
+                levels: Some(&levels),
+                highest: &highest,
+            }),
             bit: Some(&bit),
             lsb: Some(&lsb),
             pip: None,
             am: None,
-            nyq: None,
             float_grid: &[],
             low_gain: LowGainInput::None,
-            whole_levels: WholeLevels::None,
+            wsnr_secs: None,
             wsnr: Some(&w),
             xc_rating: None,
             bit_view: BitView::Separate,
@@ -2427,6 +2185,7 @@ mod tests {
                 GroupKey::Recorder,
                 GroupKey::SampleValues,
                 GroupKey::Level,
+                GroupKey::Frequency,
                 GroupKey::Quality,
                 GroupKey::Bits
             ]
@@ -2445,7 +2204,7 @@ mod tests {
         assert_eq!(level[1].label, "At or above full scale");
         assert!(level[1].value.ends_with(" samples"));
         // The Quality group no longer repeats the count.
-        assert!(report.groups[3]
+        assert!(group(&report, GroupKey::Quality)
             .rows
             .iter()
             .all(|r| !r.value.contains("clipped")));
@@ -2455,7 +2214,10 @@ mod tests {
         let levels = LevelStats::measure(&cut).unwrap();
         input.is_float = false;
         input.bits_per_sample = 16;
-        input.levels = Some(&levels);
+        input.part = input.part.map(|p| PartInput {
+            levels: Some(&levels),
+            ..p
+        });
         let report = build(&input);
         let level = &report
             .groups
@@ -2489,7 +2251,20 @@ mod tests {
     };
 
     fn report(file: &File, samples: &[f32]) -> DataReport {
-        use crate::dsp::{bit_analysis, lsb_autocorr};
+        let secs = samples.len() as f64 / file.rate as f64;
+        report_of(file, samples, true, (secs, secs))
+    }
+
+    /// `whole_file`: the user has chosen the whole file. `analysed` and
+    /// `total`: the seconds that the tests about the file read, and that the
+    /// file has.
+    fn report_of(
+        file: &File,
+        samples: &[f32],
+        whole_file: bool,
+        (analysed, total): (f64, f64),
+    ) -> DataReport {
+        use crate::dsp::{bit_analysis, effective_nyquist, lsb_autocorr};
         let secs = samples.len() as f64 / file.rate as f64;
         let bit = bit_analysis::analyze_bits(samples, file.bits, file.is_float, secs);
         let lsb = lsb_autocorr::analyze_lsb_autocorr(samples, file.bits, file.is_float);
@@ -2501,9 +2276,10 @@ mod tests {
             bits_per_sample: file.bits,
             is_float: file.is_float,
             format: file.format,
+            about: String::new(),
             scope: Scope {
-                analysed_secs: secs,
-                total_secs: secs,
+                analysed_secs: analysed,
+                total_secs: total,
                 samples: samples.len(),
                 channels: 1,
             },
@@ -2511,15 +2287,19 @@ mod tests {
                 text: text.to_string(),
                 source: "Xeno-canto".to_string(),
             }),
-            levels: LevelStats::measure(samples).as_ref(),
+            part: Some(PartInput {
+                whole_file,
+                bits: &bit,
+                levels: LevelStats::measure(samples).as_ref(),
+                highest: &effective_nyquist::detect(samples, file.rate, file.bits, file.is_float),
+            }),
             bit: Some(&bit),
             lsb: Some(&lsb),
             pip: Some(&pip),
             am: Some(&am),
-            nyq: None,
             float_grid: &[],
             low_gain: LowGainInput::None,
-            whole_levels: WholeLevels::None,
+            wsnr_secs: None,
             wsnr: None,
             xc_rating: None,
             bit_view: file.view,

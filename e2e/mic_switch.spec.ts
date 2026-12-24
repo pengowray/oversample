@@ -932,12 +932,13 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
     await records(page, "To file");
     await stops(page);
-    const analysed = page.locator(".data-analysis .da-scope");
-    await expect(analysed).toContainText("Analysed:");
-    await page.waitForTimeout(500);
+    await expect(page.locator(".part-bar")).toContainText("This recording is still being saved.");
+    const results = page.locator(".data-analysis .da-row");
+    await expect(results).toHaveCount(0);
     await saveEnds(page);
     // The saved file has 1 s at 48 kHz.
-    await expect(analysed).toContainText("48,000 samples", { timeout: 10_000 });
+    await expect(page.locator(".data-analysis .analysis-stats")).toContainText("48,000", { timeout: 10_000 });
+    await expect(results.filter({ hasText: "Peak" })).toHaveCount(1, { timeout: 10_000 });
   });
 
   test("a \"To memory\" recording can be played before the app has fetched it", async ({ page }) => {

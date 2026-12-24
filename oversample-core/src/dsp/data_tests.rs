@@ -5,7 +5,7 @@
 //!   all its samples.
 //! - [`Quality`]: wSNR of a part, which needs the part's samples together.
 //! - [`FileTests`]: what tells the recorder and the true bit depth. These are
-//!   about the file, so the app runs them on its first seconds.
+//!   about the file, so the app runs them on its first samples.
 
 use super::audiomoth::{self, AudioMothResult};
 use super::bit_analysis::{BitAnalysis, BitTally};
@@ -28,12 +28,10 @@ pub struct Stored {
     pub is_float: bool,
 }
 
-/// Seconds at the start of the file that [`FileTests`] are for.
-pub const FILE_TEST_SECS: f64 = 30.0;
-
-/// Most samples that [`Quality`] takes at once: 30 s at 500 kHz, or 5 minutes
-/// at 48 kHz. The filters need four buffers of this size.
-pub const MOST_QUALITY_SAMPLES: u64 = 15_000_000;
+/// Most samples that [`Quality`] and [`FileTests`] take, since they need them
+/// in one buffer: 30 s at 500 kHz, or 5 minutes at 48 kHz. The filters of
+/// [`Quality`] need four more buffers of this size.
+pub const MOST_SAMPLES_AT_ONCE: u64 = 15_000_000;
 
 // ── Counts and levels ───────────────────────────────────────────────────
 
@@ -145,7 +143,7 @@ impl Measure for Tally {
 // ── wSNR ────────────────────────────────────────────────────────────────
 
 /// Weighted signal-to-noise ratio of a part of at most
-/// [`MOST_QUALITY_SAMPLES`].
+/// [`MOST_SAMPLES_AT_ONCE`].
 pub struct Quality;
 
 /// One piece for the whole sound, so a part is measured at once.
