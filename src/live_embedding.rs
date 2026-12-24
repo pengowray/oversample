@@ -80,6 +80,8 @@ pub struct LiveModel {
     /// The label file, which must be downloaded too; `None` when the labels
     /// are served with the app (BirdNET+ V3.0's).
     pub labels: Option<&'static ModelFile>,
+    /// What to download: `parts` and `labels`.
+    pub choice: catalog::ModelChoice,
     /// Length of a reading, in seconds (the model's window).
     pub window_s: f64,
     pub embedding_len: usize,
@@ -120,6 +122,7 @@ pub const BIRDNET: LiveModel = LiveModel {
     name: "BirdNET",
     parts: &[&catalog::BACKBONE],
     labels: Some(&catalog::BIRDNET_LABELS),
+    choice: catalog::ModelChoice::BirdNet,
     window_s: 3.0,
     embedding_len: EMBEDDING_LEN,
     map: &BIRDNET_MAP,
@@ -190,6 +193,7 @@ pub const PERCH: LiveModel = LiveModel {
     name: "Perch 2.0",
     parts: &[&catalog::PERCH_EMBEDDING, &catalog::PERCH_CLASSIFIER],
     labels: Some(&catalog::PERCH_LABELS),
+    choice: catalog::ModelChoice::Perch,
     window_s: 5.0,
     embedding_len: PERCH_EMBEDDING_LEN,
     map: &PERCH_MAP,
@@ -262,6 +266,7 @@ pub const BIRDNET_V3: LiveModel = LiveModel {
     name: "BirdNET+ V3.0",
     parts: &[&catalog::BIRDNET_V3],
     labels: None,
+    choice: catalog::ModelChoice::BirdNetV3,
     window_s: 3.0,
     embedding_len: V3_EMBEDDING_LEN,
     map: &BIRDNET_V3_MAP,
@@ -861,7 +866,8 @@ fn wanted(state: AppState) -> Method {
 /// of it, else one that scored a part, when that does not take away a reading
 /// on screen. Of several, the one shown, then the one picked. A reading stays
 /// on screen after playback stops, and so does its model until the next
-/// reading.
+/// reading. A model that scored a part is left out when it is no longer on
+/// this device and BirdNET V2.4 is, which can read the rest.
 fn with_results(state: AppState) -> Option<Method> {
     if not_of_a_file(state) {
         return None;
@@ -893,6 +899,7 @@ fn with_results(state: AppState) -> Option<Method> {
             Some(false)
                 if best.is_none()
                     && (method == shown || nothing_drawn())
+                    && (!missing(state, method) || missing(state, Method::BirdNet))
                     && !analysing(state, key) =>
             {
                 best = Some(method);
@@ -901,6 +908,19 @@ fn with_results(state: AppState) -> Option<Method> {
         }
     }
     best
+}
+
+/// True when a file of `method`'s model is not on this device. False until the
+/// files have been looked for, and while one downloads.
+fn missing(state: AppState, method: Method) -> bool {
+    use classifier::DownloadStatus::{Failed, NotDownloaded};
+    state.classifier.downloads().with_untracked(|d| {
+        model_for(method)
+            .choice
+            .files()
+            .iter()
+            .any(|f| matches!(d.get(f.id), Some(NotDownloaded | Failed(_))))
+    })
 }
 
 /// The current file with the channels read of it, and its sample rate.
@@ -1073,13 +1093,20 @@ struct ModelData {
     on_device: bool,
 }
 
+/// True when all of `model`'s files are stored on this device.
+async fn is_stored(model: &LiveModel) -> bool {
+    for f in model.parts.iter().copied().chain(model.labels) {
+        if !classifier::store::is_downloaded(f).await {
+            return false;
+        }
+    }
+    true
+}
+
 /// Read what `model`'s readings are shown with. Not the model: its files may
 /// even be gone, when a file's results are from before they were removed.
 async fn load_data(state: AppState, model: &LiveModel) -> Result<ModelData, LiveStatus> {
-    let mut on_device = true;
-    for f in model.parts.iter().copied().chain(model.labels) {
-        on_device &= classifier::store::is_downloaded(f).await;
-    }
+    let on_device = is_stored(model).await;
     let labels = classifier::cached_method_labels(model.method);
     if !on_device && labels.is_none() {
         return Err(LiveStatus::NeedsDownload);
@@ -1198,6 +1225,12 @@ fn set_status(state: AppState, status: LiveStatus) {
 /// Analyse loads the model does not count: this worker needs as long.
 const ANALYSE_FIRST_MS: f64 = 5_000.0;
 
+/// True when the files of the model shown are on this device: they were when
+/// its names were read, and have not been deleted since.
+fn on_device(state: AppState) -> bool {
+    ON_DEVICE.with(|d| d.get()) && !missing(state, active().method)
+}
+
 /// A window is wanted that has no stored reading, and the worker is not there
 /// to read it: start it with the model, unless it is on its way, or say why
 /// not.
@@ -1209,7 +1242,7 @@ fn need_model(state: AppState, gen: u32, now: f64) {
         set_status(state, LiveStatus::Failed(e));
         return;
     }
-    if !ON_DEVICE.with(|d| d.get()) {
+    if !on_device(state) {
         set_status(state, LiveStatus::NeedsDownload);
         return;
     }
@@ -1245,6 +1278,8 @@ fn need_model(state: AppState, gen: u32, now: f64) {
     }
     spawn_local(async move {
         let started = start_worker_with_model(state, gen).await;
+        // Its files can have been deleted since its names were read.
+        let deleted = started.is_err() && !is_stored(active()).await;
         if generation() != gen {
             return;
         }
@@ -1255,6 +1290,12 @@ fn need_model(state: AppState, gen: u32, now: f64) {
                 if state.classifier.live().get_untracked() == LiveStatus::Loading {
                     set_status(state, READY);
                 }
+            }
+            Err(_) if deleted => {
+                LINK.with(|l| *l.borrow_mut() = None);
+                ON_DEVICE.with(|d| d.set(false));
+                classifier::refresh_downloads(state);
+                set_status(state, LiveStatus::NeedsDownload);
             }
             Err(e) => {
                 LINK.with(|l| *l.borrow_mut() = None);
@@ -1762,7 +1803,7 @@ async fn preview_tick(state: AppState, gen: u32, now: f64) {
     if !live_view_on() {
         // The map box or the explorer waits for playback: the model is
         // loaded meanwhile when the play position has no stored reading.
-        if !place_is_stored(state) {
+        if !worker_ready() && !place_is_stored(state) {
             need_model(state, gen, now);
         }
         return;
@@ -2772,7 +2813,7 @@ pub async fn ready_for_video(
             if let Some(e) = BROKEN.with(|b| b.borrow().clone()) {
                 return Err(format!("{name} stopped ({e})"));
             }
-            if !ON_DEVICE.with(|d| d.get()) {
+            if !on_device(state) {
                 return Err(format!("{name} is not downloaded"));
             }
             need_model(state, generation(), now_ms());
@@ -3114,6 +3155,13 @@ mod tests {
             assert_eq!(m.embedding_len, m.method.embedding_len());
             assert_eq!(m.window_s, m.method.window_secs());
             assert!(m.parts.iter().all(|f| f.part().is_some()));
+            let ids = |files: Vec<&'static ModelFile>| {
+                let mut ids: Vec<_> = files.iter().map(|f| f.id).collect();
+                ids.sort_unstable();
+                ids
+            };
+            let files = m.parts.iter().copied().chain(m.labels).collect();
+            assert_eq!(ids(m.choice.files()), ids(files));
             assert!(m.pc_smooth >= 1);
             assert_eq!(model_for(m.method).method, m.method);
         }

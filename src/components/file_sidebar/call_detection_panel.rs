@@ -23,6 +23,7 @@ mod live_view;
 mod model_line;
 mod parts;
 mod rows;
+pub(crate) use classifier_section::mb;
 pub(crate) use rows::{low_tag, save_strips};
 mod settings;
 mod species_map;

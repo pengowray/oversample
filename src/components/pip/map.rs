@@ -3,11 +3,13 @@
 //! file's results or runs the model, and draws the map, as it does for the
 //! Call detection tab. While that tab shows its own live view, both show the
 //! model picked there. Without it the box shows a model that has results for
-//! the file, and BirdNET V2.4 when none has.
+//! the file, and BirdNET V2.4 when none has, or when the one with results for a
+//! part is not on this device any more.
 
 use super::{Frame, PipFrame};
-use crate::classifier::{self, DownloadStatus, ModelChoice};
-use crate::components::file_sidebar::low_tag;
+use crate::classifier::{self, DownloadStatus, Method, MethodFacts};
+use crate::components::file_sidebar::{low_tag, mb};
+use crate::format_units::khz;
 use crate::live_embedding::{self, Grade, LiveStatus, MAP_BOX};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -70,19 +72,27 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
         let text = match state.classifier.live().get() {
             LiveStatus::NeedsDownload if downloading() => format!("Downloading {name}\u{2026}"),
             LiveStatus::NeedsDownload => {
+                let model = live_embedding::shown_model();
+                let about = match model.method {
+                    Method::BirdNet => "This map uses BirdNET, an AI model for bird sounds. BirdNET does not detect bats.".to_string(),
+                    // The Line drawing box says the same of BirdNET+ V3.0.
+                    m => format!(
+                        "Needs an AI model. It uses sound up to {}; most bat calls are higher.",
+                        khz(m.info().band.1 as i64, 1),
+                    ),
+                };
+                let size: u64 = model.choice.files().iter().map(|f| f.size).sum();
                 return Some(
                     view! {
-                        <span>
-                            "This map uses BirdNET, an AI model for bird sounds. BirdNET does not detect bats."
-                        </span>
+                        <span>{about}</span>
                         <button
                             class="psd-btn"
                             title="One-time download"
-                            on:click=move |_| classifier::download(state, ModelChoice::BirdNet)
-                        >"Download BirdNET (67 MB)"</button>
+                            on:click=move |_| classifier::download(state, model.choice)
+                        >{format!("Download {name} ({})", mb(size))}</button>
                     }
                     .into_any(),
-                )
+                );
             }
             LiveStatus::Failed(e) => format!("{name} stopped: {e}"),
             // A map on screen stays until the next model's takes its place.
@@ -96,6 +106,12 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
     // The reading's top class, grey and marked "low" below the minimum
     // confidence.
     let facts = move || {
+        if matches!(
+            state.classifier.live().get(),
+            LiveStatus::NeedsDownload | LiveStatus::Failed(_)
+        ) {
+            return None;
+        }
         let r = readout2.get()?;
         let min = classifier::min_confidence(state, r.method);
         let best = r.top.first().map(|top| (top.common.as_str(), top.score));

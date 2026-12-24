@@ -416,6 +416,67 @@ test("the latent space box alone shows the model that has results", async ({ pag
   expect(page.workers().filter((w) => w.url().includes("birdnet-worker"))).toHaveLength(1);
 });
 
+test("the latent space box alone loads its model once while paused", async ({ page }) => {
+  test.setTimeout(60_000);
+  let workers = 0;
+  page.on("worker", (w) => {
+    if (w.url().includes("birdnet-worker")) workers++;
+  });
+  await open(page, [...V3, ...V2]);
+  await toggleBox(page);
+  await expect(box(page)).toContainText("Loading BirdNET");
+  await expect(box(page)).toContainText("Press Play, or listen with the microphone", { timeout: 20_000 });
+  await watch(page, "box", '.pip-box[data-pip="map"] .pip-empty');
+  await page.waitForTimeout(3000);
+  expect(await seen(page, "box")).toEqual(["Press Play, or listen with the microphone"]);
+  expect(workers).toBe(1);
+});
+
+test("the latent space box offers the model that its map needs", async ({ page }) => {
+  test.setTimeout(120_000);
+  const asked = await open(page, V3, { secs: 40 });
+  await analyseRange(page, "birdnet-v3", 0, 2);
+  const forget = () =>
+    page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry("oversample-models", { recursive: true });
+      const hook = (window as unknown as { __oversample_classifier: Hook & { unload: () => void } }).__oversample_classifier;
+      hook.unload();
+      hook.refresh();
+    });
+  // The box is open when the model is deleted: it has not been loaded for it.
+  await toggleBox(page);
+  await expect(boxFacts(page)).toHaveCount(1);
+  await page.waitForTimeout(500);
+  await forget();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Space");
+  // The stored window first, then a part without results.
+  await expect(boxFacts(page)).toHaveText("Best match: Emerald-chinned Hummingbird, 0.90");
+  await expect(box(page).getByRole("button", { name: "Download BirdNET+ V3.0 (72 MB)" })).toBeVisible({ timeout: 20_000 });
+  await expect(box(page)).toContainText(
+    "Needs an AI model. It uses sound up to 15 kHz; most bat calls are higher.",
+  );
+  await expect(box(page)).not.toContainText("Best match");
+  await expect(box(page).locator(".pip-map-host")).toBeHidden();
+  await page.screenshot({ path: "test-results/pip-map-download.png" });
+  expect(count(asked, "live")).toBe(0);
+  // BirdNET V2.4 on this device can read all of the file.
+  await page.evaluate(async (files) => {
+    const root = await navigator.storage.getDirectory();
+    const models = await root.getDirectoryHandle("oversample-models", { create: true });
+    for (const { name, bytes, text } of files) {
+      const w = await (await models.getFileHandle(name, { create: true })).createWritable();
+      if (text) await w.write(text.padEnd(bytes, "\n"));
+      await w.truncate(bytes);
+      await w.close();
+    }
+    (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.refresh();
+  }, V2);
+  await expect(boxFacts(page)).toHaveText(/^Best match: Species \d/, { timeout: 20_000 });
+  await expect(box(page).locator(".pip-map-host")).toBeVisible();
+});
+
 test("the latent space box changes to another model's map without going empty", async ({ page }) => {
   test.setTimeout(150_000);
   // Long enough to still play when the Analyse ends.

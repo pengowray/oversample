@@ -15678,6 +15678,10 @@ svg.pip-pulse-mark-3d {
     position: absolute;
     inset: 0;
 }
+/* The text is in place of the map. */
+.pip-map:has(> .pip-empty) .pip-map-host {
+    visibility: hidden;
+}
 /* The text is in place of the drawing. */
 .pip-drawing:has(> .pip-empty) .pip-drawing-host {
     visibility: hidden;
