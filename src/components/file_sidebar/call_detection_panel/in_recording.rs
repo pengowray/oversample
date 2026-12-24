@@ -421,7 +421,7 @@ pub(super) fn in_recording_section(
                         <th></th>
                         {flag_header(method)}
                         <th class="detection-col-num">{move || if overlapping() { "Time" } else { "Windows" }}</th>
-                        <th class="detection-col-num" title="Highest confidence">"Confidence"</th>
+                        <th class="detection-col-num" title="Highest confidence">"Conf."</th>
                         <th class="cd-col-pin" title="Shown above the spectrogram">
                             <span class="cd-pin-head" aria-label="Shown above the spectrogram"><Icon kind=Icon::Pin /></span>
                         </th>

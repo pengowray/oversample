@@ -131,20 +131,19 @@ fn found(state: AppState, file: Option<u64>) -> Option<Found> {
             .filter(|f| boxes::applies_to(f))
             .map(|f| f.audio.sample_rate)
     })?;
-    let min = cd.box_min_confidence().get();
-    let gap = boxes::phrase_gap(cd.box_calls().get());
     let channels = crate::channel_choice::measured(state, file);
-    state.classifier.boxes().with(|m| {
-        let run = m.get(&channels).filter(|b| b.source_rate == rate)?;
-        let merged = run.merged(min, gap);
-        let best = merged
-            .iter()
-            .max_by(|a, b| a.max_conf.total_cmp(&b.max_conf));
-        Some(Found {
-            count: merged.len(),
-            best: best.map_or(0.0, |b| b.max_conf as f32),
-            best_box: best.map(|b| (b.t0, b.t1, b.f0)),
-        })
+    let has = (state.classifier.boxes())
+        .with(|m| m.get(&channels).is_some_and(|b| b.source_rate == rate));
+    if !has {
+        return None;
+    }
+    // Those on the spectrogram: a box on another animal's sound is left out.
+    let drawn = boxes::drawn(state);
+    let best = (drawn.iter()).max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+    Some(Found {
+        count: drawn.len(),
+        best: best.map_or(0.0, |b| b.confidence),
+        best_box: best.map(|b| (b.t0, b.t1, b.f0)),
     })
 }
 

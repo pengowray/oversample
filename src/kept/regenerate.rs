@@ -697,7 +697,7 @@ async fn regenerate_combined(
         if let (Some(b), Some((box_min, per))) = (&box_run, plan.bird_boxes) {
             let merged = b.merged(box_min, boxes::phrase_gap(per == BoxPer::Call));
             let samples = b.samples.unwrap_or((duration * boxes::RATE).round() as u64);
-            bird_boxes = boxes::name_boxes(&merged, Some(&run), samples);
+            bird_boxes = boxes::name_boxes(&merged, Some((&run, *min)), samples).drawn;
             settings.bird_boxes = Some(BoxSettings {
                 model_urls: vec![classifier::catalog::JUST_BIRD.url.to_string()],
                 min_confidence: Some(box_min),
@@ -723,7 +723,7 @@ async fn regenerate_combined(
         };
         let merged = b.merged(box_min, boxes::phrase_gap(per == BoxPer::Call));
         let samples = b.samples.unwrap_or((duration * boxes::RATE).round() as u64);
-        bird_boxes = boxes::name_boxes(&merged, None, samples);
+        bird_boxes = boxes::name_boxes(&merged, None, samples).drawn;
         settings.bird_boxes = Some(BoxSettings {
             model_urls: vec![classifier::catalog::JUST_BIRD.url.to_string()],
             min_confidence: Some(box_min),

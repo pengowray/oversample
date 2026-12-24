@@ -12,7 +12,7 @@ use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_M
 use super::in_recording::LOW_ROWS;
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, section_head, settings_button};
-use super::rows::{low_before, low_for, low_swatch};
+use super::rows::{low_before, low_for, no_swatch, species_swatch};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
@@ -51,17 +51,15 @@ impl Group {
             Group::Noise => "Noise",
         }
     }
-}
 
-/// How a row's swatch is drawn: as its boxes are on the spectrogram.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Swatch {
-    Animal,
-    /// A species colour slot (`overlays::SPECIES_COLOURS`).
-    Species(usize),
-    Noise,
-    /// A low match ([`Row::below`]).
-    Low,
+    /// The class of the marker beside its heading: a box as the spectrogram
+    /// draws the group's.
+    fn box_marker(self) -> &'static str {
+        match self {
+            Group::Noise => "map-key cd-swatch cd-swatch-noise",
+            _ => "map-key cd-swatch cd-swatch-box",
+        }
+    }
 }
 
 /// What a press on a row shows.
@@ -92,7 +90,9 @@ struct Row {
     /// names a box ([`boxes::NAME_FROM`]). The row is grey and marked "low",
     /// and not counted in the heading.
     below: Option<f32>,
-    swatch: Swatch,
+    /// Its colour on the spectrogram, for a bat species that has one
+    /// (`overlays::SPECIES_COLOURS`).
+    colour: Option<usize>,
     show: Option<Show>,
     title: String,
 }
@@ -107,7 +107,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
 
     // Birds: the bird boxes, one row per name. Before BirdNET+ V3.0 has
     // scored the file, the boxes without a name are not called birds.
-    let drawn = boxes::drawn(state);
+    let boxes::NamedBoxes { drawn, left_out } = boxes::named_boxes(state);
     let mut birds: Vec<Row> = Vec::new();
     for b in drawn.iter() {
         let name = b.label().to_string();
@@ -139,7 +139,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 n: 1,
                 best: score,
                 below: None,
-                swatch: Swatch::Animal,
+                colour: None,
                 show: Some(Show::Box(b.t0, b.t1, b.f0)),
                 title: String::new(),
             }),
@@ -154,7 +154,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
         };
     }
     out.extend(birds);
-    out.extend(low_birds(&drawn));
+    out.extend(low_birds(&drawn, &left_out));
 
     // The call detector: bat calls, and noise by kind (only from 96 kHz).
     if state.detected_on() == Some(file) && combined::detector_runs(state, file) {
@@ -187,16 +187,16 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     n,
                     best: None,
                     below: None,
-                    swatch: Swatch::Noise,
+                    colour: None,
                     show: Some(Show::Time(t0, t1)),
                 });
             }
             for (kind, n, t0, t1) in kinds {
                 let animal = call_class(kind) == BoxClass::Animal;
-                let (group, swatch, found) = if animal {
-                    (Group::Bats, Swatch::Animal, count(n, "call", "calls"))
+                let (group, found) = if animal {
+                    (Group::Bats, count(n, "call", "calls"))
                 } else {
-                    (Group::Noise, Swatch::Noise, count(n, "detection", "detections"))
+                    (Group::Noise, count(n, "detection", "detections"))
                 };
                 let name = kind_label(kind).to_string();
                 out.push(Row {
@@ -213,7 +213,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     n,
                     best: None,
                     below: None,
-                    swatch,
+                    colour: None,
                     show: Some(Show::Time(t0, t1)),
                 });
             }
@@ -249,7 +249,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 n,
                 best: None,
                 below: None,
-                swatch: Swatch::Noise,
+                colour: None,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
         }
@@ -276,7 +276,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 n,
                 best: None,
                 below: None,
-                swatch: Swatch::Noise,
+                colour: None,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
         }
@@ -304,7 +304,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 n,
                 best: None,
                 below: None,
-                swatch: Swatch::Noise,
+                colour: None,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
         }
@@ -323,7 +323,6 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
             let order = classifier::kept_order::colour_order(key, run, min);
             let is_bird = boxes::bird_test(&run.labels);
             let by = method.info().name;
-            let window = summary::step_text(run.window_secs);
             for (row, sp) in s.species.iter().chain(&s.low).enumerate() {
                 let Some(label) = run.labels.get(sp.class as usize) else {
                     continue;
@@ -333,16 +332,18 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     continue;
                 }
                 let low = row >= s.species.len();
-                let (group, swatch) = if label.is_sound {
-                    (Group::Noise, Swatch::Noise)
+                let group = if label.is_sound {
+                    Group::Noise
                 } else if method == Method::Bats {
-                    let slot = order.iter().position(|&c| c == sp.class);
-                    (Group::Bats, slot.map_or(Swatch::Animal, Swatch::Species))
+                    Group::Bats
                 } else if bird {
-                    (Group::Birds, Swatch::Animal)
+                    Group::Birds
                 } else {
-                    (Group::OtherAnimals, Swatch::Animal)
+                    Group::OtherAnimals
                 };
+                let colour = (group == Group::Bats && !low)
+                    .then(|| order.iter().position(|&c| c == sp.class))
+                    .flatten();
                 let found = count(sp.windows, "window", "windows");
                 let name = classifier::strips::display_name(label);
                 let w = &run.windows[sp.best_window];
@@ -354,21 +355,9 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     (Some(a), Some(b)) => (a.0, b.1),
                     _ => (w.start_s, w.end_s),
                 };
-                let at = if low {
-                    format!("below confidence {min:.2}")
-                } else {
-                    format!("at confidence {min:.2} or above")
-                };
-                let place = if heard.is_empty() {
-                    "the window"
-                } else {
-                    "where it is heard in the window"
-                };
                 out.push(Row {
                     group,
-                    title: format!(
-                        "Go to {place} with the highest confidence. Found counts the {window} {by} windows where this species is the top match {at}."
-                    ),
+                    title: "Go to the match with the highest confidence".to_string(),
                     name,
                     species: !label.is_sound,
                     found,
@@ -376,7 +365,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     n: sp.windows,
                     best: Some(sp.best),
                     below: low.then_some(min),
-                    swatch: if low { Swatch::Low } else { swatch },
+                    colour,
                     show: Some(Show::Time(from, to)),
                 });
             }
@@ -384,9 +373,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 let found = count(s.not_species_windows, "window", "windows");
                 out.push(Row {
                     group: Group::Noise,
-                    title: format!(
-                        "The {window} {by} windows where the top match is noise or another sound that is not a species, at confidence {min:.2} or above"
-                    ),
+                    title: format!("{by} windows where the top match is not a species"),
                     name: "Noise and other sounds".to_string(),
                     species: false,
                     found,
@@ -394,7 +381,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     n: s.not_species_windows,
                     best: None,
                     below: None,
-                    swatch: Swatch::Noise,
+                    colour: None,
                     show: None,
                 });
             }
@@ -418,20 +405,27 @@ fn in_order(a: &Row, b: &Row) -> std::cmp::Ordering {
 /// The best match of the boxes that no bird scored high enough to name
 /// ([`boxes::NAME_FROM`]), one row per bird that no other box is named after.
 /// Only boxes BirdNET+ V3.0 has scored: until then a box may be something else
-/// than a bird ([`Group::NotNamed`]).
-fn low_birds(drawn: &[boxes::DrawnBox]) -> Vec<Row> {
+/// than a bird ([`Group::NotNamed`]). The birds of `left_out` are listed too:
+/// one may be calling at the same time as the other animal.
+fn low_birds(drawn: &[boxes::DrawnBox], left_out: &[boxes::DrawnBox]) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
-    for b in drawn.iter().filter(|b| b.name.is_none() && b.scored) {
+    let unnamed = drawn.iter().filter(|b| b.name.is_none() && b.scored);
+    let boxes = unnamed.map(|b| (b, 1)).chain(left_out.iter().map(|b| (b, 0)));
+    for (b, n) in boxes {
         let Some((name, score)) = b.species.first() else {
             continue;
         };
         if drawn.iter().any(|o| o.name.as_ref() == Some(name)) {
             continue;
         }
-        let show = Some(Show::Box(b.t0, b.t1, b.f0));
+        let show = Some(if n == 0 {
+            Show::Time(b.t0, b.t1)
+        } else {
+            Show::Box(b.t0, b.t1, b.f0)
+        });
         match out.iter_mut().find(|r| r.name == *name) {
             Some(r) => {
-                r.n += 1;
+                r.n += n;
                 if Some(*score) > r.best {
                     r.best = Some(*score);
                     r.show = show;
@@ -443,17 +437,23 @@ fn low_birds(drawn: &[boxes::DrawnBox]) -> Vec<Row> {
                 species: true,
                 found: String::new(),
                 low: 0,
-                n: 1,
+                n,
                 best: Some(*score),
                 below: Some(boxes::NAME_FROM),
-                swatch: Swatch::Low,
+                colour: None,
                 show,
-                title: "Go to the box with this bird's highest confidence".to_string(),
+                title: String::new(),
             }),
         }
     }
     for r in &mut out {
-        r.found = count(r.n, "box", "boxes");
+        (r.found, r.title) = if r.n == 0 {
+            let title = "No box, because BirdNET+ V3.0 names another animal here. Go to this bird's highest confidence";
+            ("no box".to_string(), title.to_string())
+        } else {
+            let title = "Go to this bird's highest confidence";
+            (count(r.n, "box", "boxes"), title.to_string())
+        };
     }
     out
 }
@@ -650,17 +650,15 @@ fn min_confidences(state: AppState, file: u64) -> String {
     }
 }
 
-fn swatch_view(s: Swatch) -> impl IntoView {
-    use crate::canvas::spectrogram_renderer::species_colour;
-    match s {
-        Swatch::Animal => view! { <span class="map-key cd-swatch cd-swatch-box"></span> }.into_any(),
-        Swatch::Noise => view! { <span class="map-key cd-swatch cd-swatch-noise"></span> }.into_any(),
-        Swatch::Low => low_swatch().into_any(),
-        Swatch::Species(slot) => view! {
-            <span class="map-key cd-swatch" style=format!("background:{}", species_colour(slot).0)></span>
-        }
-        .into_any(),
-    }
+/// What the numbers under "Found" count, with the length of each model's windows.
+fn found_help(state: AppState, file: u64) -> String {
+    let windows: Vec<String> = (combined::methods(state, file).into_iter())
+        .map(|m| format!("{} for {}", summary::step_text(m.window_secs()), m.info().name))
+        .collect();
+    format!(
+        "Boxes, calls, or windows where the species is the top match. A window is {}.",
+        windows.join(" and ")
+    )
 }
 
 fn show(state: AppState, s: Show) {
@@ -903,6 +901,8 @@ pub(super) fn CombinedSection() -> impl IntoView {
         let short = few(&rows);
         let more = short.len() < all;
         let rows = if show_all.get() { rows } else { short };
+        // The bats' names start at one place, with and without a colour.
+        let coloured = rows.iter().any(|r| r.colour.is_some());
         let mut body = Vec::new();
         let mut last = None;
         for r in rows {
@@ -910,7 +910,9 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 last = Some(r.group);
                 body.push(
                     view! {
-                        <tr class="cd-group-row"><th colspan="3">{r.group.title()}</th></tr>
+                        <tr class="cd-group-row">
+                            <th colspan="3">{r.group.title()}<span class=r.group.box_marker()></span></th>
+                        </tr>
                     }
                     .into_any(),
                 );
@@ -923,7 +925,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     on:click=move |_| if let Some(s) = target { show(state, s) }
                 >
                     <td class="detection-col-kind">
-                        <span class="cd-name-line">{swatch_view(r.swatch)}<span>{r.name.clone()}</span></span>
+                        <span class="cd-name-line">
+                            {(coloured && r.group == Group::Bats).then(|| match r.colour {
+                                Some(slot) => species_swatch(Some(slot)).into_any(),
+                                None => no_swatch().into_any(),
+                            })}
+                            <span>{r.name.clone()}</span>
+                        </span>
                     </td>
                     <td class="detection-col-num">
                         {r.found.clone()}
@@ -943,13 +951,14 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 </tr>
             }.into_any());
         }
+        let help = current_file.get().map(|f| found_help(state, f)).unwrap_or_default();
         view! {
             <table class="detection-table cd-list">
                 <thead>
                     <tr>
                         <th></th>
-                        <th class="detection-col-num">"Found"</th>
-                        <th class="detection-col-num" title="Highest confidence">"Confidence"</th>
+                        <th class="detection-col-num" title=help>"Found"</th>
+                        <th class="detection-col-num" title="Highest confidence">"Conf."</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -1038,7 +1047,7 @@ mod tests {
             n,
             best: Some(best),
             below,
-            swatch: Swatch::Low,
+            colour: None,
             show: None,
             title: String::new(),
         }
@@ -1091,11 +1100,36 @@ mod tests {
                 ..drawn(10.0, None, &[("Raven", 0.3)])
             },
         ];
-        let rows = low_birds(&all);
+        let rows = low_birds(&all, &[]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "Wren");
         assert_eq!(rows[0].found, "2 boxes");
         assert_eq!(rows[0].best, Some(0.2));
         assert!(matches!(rows[0].show, Some(Show::Box(t0, ..)) if t0 == 6.0));
+    }
+
+    #[test]
+    fn the_bird_of_a_box_that_is_left_out_is_listed_without_a_box() {
+        let all = [
+            drawn(0.0, Some("Robin"), &[("Robin", 0.6)]),
+            drawn(4.0, None, &[("Wren", 0.1)]),
+        ];
+        let left_out = [
+            drawn(2.0, None, &[("Robin", 0.3)]),
+            drawn(6.0, None, &[("Wren", 0.2)]),
+            drawn(8.0, None, &[("Dunnock", 0.3)]),
+            drawn(9.0, None, &[]),
+        ];
+        let rows = low_birds(&all, &left_out);
+        let found: Vec<_> = (rows.iter())
+            .map(|r| (r.name.as_str(), r.found.as_str(), r.best, r.show))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Wren", "1 box", Some(0.2), Some(Show::Time(6.0, 7.0))),
+                ("Dunnock", "no box", Some(0.3), Some(Show::Time(8.0, 9.0))),
+            ]
+        );
     }
 }
