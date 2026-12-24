@@ -1022,9 +1022,12 @@ details.da-row > summary:focus-visible {
     gap: 6px;
     height: 24px;
 }
-.voice-suggested {
-    height: 24px;
+.voice-of-label-row > .setting-label {
     min-width: 0;
+}
+.voice-suggested {
+    flex: none;
+    height: 24px;
     padding: 0 8px;
     background: #2b2b2b;
     border: none;
