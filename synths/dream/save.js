@@ -70,5 +70,5 @@
   }
   // FNV-1a, 32 bit, of bytes.
   const hash = b => { let h = 0x811c9dc5; for (const v of b) h = Math.imul(h ^ v, 0x01000193); return h >>> 0; };
-  root.Save = { zip, song, hash };
+  root.Save = { zip, song, hash, BUILD };
 })(typeof module === 'object' ? module.exports : globalThis);

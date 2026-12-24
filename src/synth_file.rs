@@ -44,6 +44,11 @@ pub fn is_synth(guano: &GuanoMetadata) -> bool {
     field(guano, NAME).is_some()
 }
 
+/// The settings that the sound was made from, as JSON.
+pub fn settings(guano: &GuanoMetadata) -> Option<&str> {
+    field(guano, SETTINGS)
+}
+
 /// The rows for a sound of `site`, a synthesizer. Nothing here is a place, a date or a
 /// person: the sound is not a recording.
 pub fn rows(site: SourceSite, imitates: Option<&str>) -> SiteMetadata {
@@ -66,17 +71,22 @@ pub fn site_metadata(guano: Option<&GuanoMetadata>) -> Option<SiteMetadata> {
 
 /// The scientific name of the species that a synthetic sound imitates: "Turdus merula" of
 /// "Common Blackbird (Turdus merula)", or the whole text when it has no brackets. For the
-/// bat book only.
+/// bat book, and for the synthesizer's own page.
 pub fn imitated_species(meta: &SiteMetadata) -> Option<&str> {
+    imitated_names(meta).map(|(_, scientific)| scientific)
+}
+
+/// The English name, which can be empty, and the scientific name of that species.
+pub fn imitated_names(meta: &SiteMetadata) -> Option<(&str, &str)> {
     if !meta.site.is_synth() {
         return None;
     }
     let (_, text) = meta.fields.iter().find(|(k, _)| k == IMITATES_LABEL)?;
-    let name = text
+    let names = text
         .strip_suffix(')')
         .and_then(|t| t.rsplit_once(" ("))
-        .map_or(text.as_str(), |(_, latin)| latin);
-    (!name.is_empty()).then_some(name)
+        .unwrap_or(("", text));
+    (!names.1.is_empty()).then_some(names)
 }
 
 #[cfg(test)]

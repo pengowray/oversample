@@ -145,26 +145,17 @@ pub(super) const STATUS_OPENING: &str = "Opening recording: {name}\u{2026}";
 pub(super) const STATUS_LINK: &str = "Loading {kind}\u{2026}";
 pub(super) const SYNTH_FAILED: &str = "Could not make the sound: {name} ({reason})";
 
-/// A synthesizer's line under a species' heading, its tooltip, and its Options dialog.
+/// A synthesizer's line under a species' heading, and its tooltip.
 /// The button that makes the sound and plays it.
 pub(super) const SYNTH_PLAY: &str = "Play synth";
 pub(super) const SYNTH_STOP: &str = "Stop";
 pub(super) const SYNTH_RETRY: &str = "Retry";
 pub(super) const BATSUNE_NOTE: &str = "Physics-based model of the bat\u{2019}s voice";
-pub(super) const DREAM_CONFIDENCE: &str = "{percent}% confidence";
-/// Below 50%.
-pub(super) const DREAM_LOW_CONFIDENCE: &str = "low confidence ({percent}%)";
+/// BirdNET+ V3.0's confidence, in the owner's words: the line's name has "BirdNET" in it.
+pub(super) const DREAM_MATCH: &str = "{percent}% match";
 pub(super) const DREAM_TIP: &str =
     "BirdNET+ V3.0\u{2019}s confidence that it hears this species: {percent}%";
 pub(super) const OPTIONS: &str = "Options";
-/// The Options button for screen readers, and the title of the dialog. It names no species:
-/// the user can choose another one in the page.
-pub(super) const OPTIONS_LABEL: &str = "{synth} options";
-pub(super) const OPTIONS_LOADING: &str = "Loading options\u{2026}";
-pub(super) const OPTIONS_FAILED: &str = "Could not load the options.";
-pub(super) const OPTIONS_OPENING: &str = "Opening {name}\u{2026}";
-/// A sound that was made, but does not open as a file: from the page, or a line's Load.
-pub(super) const SYNTH_OPEN_FAILED: &str = "Could not open {name} ({reason})";
 
 pub(super) const AMOUNT_OF: &str = "({received} of {total})";
 pub(super) const AMOUNT_SO_FAR: &str = "({received} so far)";

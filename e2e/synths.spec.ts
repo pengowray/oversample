@@ -218,7 +218,7 @@ test("species have the synthesizers that can make them", async ({ page }) => {
   await openSpecies(page, "Common Blackbird");
   const dream = line(page, "BirdNET dream");
   await expect(dream.locator(".find-synth-note")).toHaveText(
-    /^(\d+% confidence|low confidence \(\d+%\))$/,
+    /^\d+% match$/,
   );
   await expect(dream.locator(".find-synth-note")).toHaveAttribute(
     "title",
@@ -245,7 +245,7 @@ test("a species with a weak dream still has its line, in grey", async ({ page })
   bin.writeUInt8(38, 14);
   await page.route("**/names.bin?**", (route) => route.fulfill({ body: bin }));
   await openSpecies(page, "Common Blackbird");
-  await expect(line(page, "BirdNET dream")).toContainText("low confidence (38%)");
+  await expect(line(page, "BirdNET dream")).toContainText("38% match");
   await expect(line(page, "BirdNET dream")).toHaveClass(/weak/);
 });
 
@@ -721,4 +721,175 @@ test("options: a file that does not open is an error in the dialog", async ({ pa
   );
   await expect(page.locator(".find-modal")).toBeVisible();
   await expect(page.locator(".file-item")).toHaveCount(0);
+});
+
+/** The settings in a WAV file's metadata. */
+const settingsOf = (wav: Buffer) => JSON.parse(guanoOf(wav)["Oversample|Synth|Settings"]);
+
+/** The file that the page in Options sends to the app with its next Load. */
+async function loadedFile(page: Page, press: () => Promise<void>): Promise<Buffer> {
+  await page.evaluate(() => {
+    (window as any).__wav = new Promise<string>((done) =>
+      addEventListener("message", (e) => {
+        if (e.data?.type !== "load") return;
+        const bytes = new Uint8Array(e.data.wav);
+        let text = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        done(text);
+      }),
+    );
+  });
+  await press();
+  return Buffer.from(await page.evaluate(() => (window as any).__wav), "latin1");
+}
+
+/** The file with `change` made to its settings, as another program or version would write it. */
+function withSettings(wav: Buffer, change: (settings: any) => void): Buffer {
+  const at = wav.lastIndexOf("guan");
+  const settings = settingsOf(wav);
+  change(settings);
+  const text = wav
+    .toString("utf8", at + 8, at + 8 + wav.readUInt32LE(at + 4))
+    .replace(/(\nOversample\|Synth\|Settings:).*/, (_, key) => key + JSON.stringify(settings));
+  const guano = Buffer.from(text);
+  const out = Buffer.concat([
+    wav.subarray(0, at + 8),
+    guano,
+    Buffer.alloc(guano.length & 1),
+  ]);
+  out.writeUInt32LE(guano.length, at + 4);
+  out.writeUInt32LE(out.length - 8, 4);
+  return out;
+}
+
+async function openFromDisk(page: Page, name: string, buffer: Buffer) {
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".find-modal")).toHaveCount(0);
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name,
+    mimeType: "audio/wav",
+    buffer,
+  });
+  await expect(files(page, name)).toBeVisible({ timeout: 30_000 });
+  await files(page, name).click();
+}
+
+async function pressOpenIn(page: Page, synth: string) {
+  const button = page.getByRole("button", { name: `Open in ${synth}` });
+  if (!(await page.locator(".right-sidebar").isVisible())) {
+    await page.locator(".toolbar").getByRole("button", { name: "Info", exact: true }).click();
+  }
+  await button.click();
+}
+
+/** Opens the synthesizer from the Info panel of the current file. */
+async function openFromInfo(page: Page, synth: string): Promise<FrameLocator> {
+  await pressOpenIn(page, synth);
+  await expect(page.locator(".synth-options-note")).toHaveCount(0, { timeout: 30_000 });
+  return page.frameLocator(".synth-options iframe");
+}
+
+test("a changed Batsune file opens Batsune with its settings", async ({ page }) => {
+  await openSpecies(page, "Common Pipistrelle");
+  const options = await openOptions(page, "Batsune");
+  await options.locator("#phrase").selectOption({ index: 1 });
+  await options.locator("#rate").selectOption("384000");
+  const phrase = await options.locator("#phrase").inputValue();
+  const wav = await loadedFile(page, () => options.locator("#download").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  const saved = settingsOf(wav);
+  expect(saved.sequence).toBe(phrase);
+
+  // The page's own saved choices are others by now.
+  const again = await openFromInfo(page, "Batsune");
+  await expect(again.locator("#species")).toHaveValue(saved.species.id);
+  await expect(again.locator("#phrase")).toHaveValue(phrase);
+  await expect(again.locator("#rate")).toHaveValue("384000");
+  await expect(page.locator(".synth-options-changed")).toHaveCount(0);
+  // Unchanged settings are the same sound, which is open already.
+  await again.locator("#download").click();
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator(".file-item")).toHaveCount(1);
+});
+
+test("a file's settings do not replace the ones Batsune has saved", async ({ page }) => {
+  await openSpecies(page, "Common Pipistrelle");
+  const options = await openOptions(page, "Batsune");
+  const wav = await loadedFile(page, () => options.locator("#download").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await openLibrary(page);
+  await openSpecies(page, "Common Pipistrelle");
+  const stored = () => page.evaluate(() => localStorage.getItem("bat-voice-synth.v1"));
+  const before = await stored();
+  const other = withSettings(wav, (s) => {
+    s.listener.distance = 7;
+    s.species.calls["Search call"].pressureKpa *= 1.1;
+    s.synth_build = "older";
+  });
+  await openFromDisk(page, "other.wav", other);
+  const again = await openFromInfo(page, "Batsune");
+  await expect(page.locator(".synth-options-changed")).toHaveText(
+    /^Batsune has changed since this file was made\. The sound may differ\./,
+  );
+  const now = await loadedFile(page, () => again.locator("#download").click());
+  expect(settingsOf(now).listener.distance).toBe(7);
+  expect(settingsOf(now).species).toEqual(settingsOf(other).species);
+  expect(await stored()).toBe(before);
+});
+
+test("a changed BirdNET dream file opens the page with its settings", async ({ page }) => {
+  await openSpecies(page, "Common Blackbird");
+  const options = await openOptions(page, "BirdNET dream");
+  const plain = await loadedFile(page, () => options.locator("#save").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+
+  // The unchanged song: the same file, under the library's name of the species.
+  let again = await openFromInfo(page, "BirdNET dream");
+  await expect(again.locator("#start")).toHaveValue(/blackbird/i);
+  await again.locator("#save").click();
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator(".file-item")).toHaveCount(1);
+
+  const changed = withSettings(plain, (s) => {
+    s.settings[74] += 0.5;
+    s.changed_from = "Blue Jay with 50% Snowy Owl";
+    delete s.song;
+  });
+  await openLibrary(page);
+  await openFromDisk(page, "changed.wav", changed);
+  again = await openFromInfo(page, "BirdNET dream");
+  await expect(again.locator("#start")).toHaveValue("Blue Jay");
+  await expect(again.locator("#sure")).toContainText("Changed from Blue Jay with 50% Snowy Owl");
+  await expect(again.locator("#reset")).toBeVisible();
+  const now = await loadedFile(page, () => again.locator("#save").click());
+  expect(settingsOf(now).settings).toEqual(settingsOf(changed).settings);
+  expect(settingsOf(now).changed_from).toBe("Blue Jay with 50% Snowy Owl");
+});
+
+test("text of a file is not markup in the page, and bad settings are refused", async ({ page }) => {
+  await openSpecies(page, "Common Blackbird");
+  const options = await openOptions(page, "BirdNET dream");
+  const plain = await loadedFile(page, () => options.locator("#save").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await openLibrary(page);
+  const hostile = withSettings(plain, (s) => {
+    s.settings[74] += 0.5;
+    s.changed_from = '<img src=x onerror="parent.hacked=1">';
+  });
+  await openFromDisk(page, "hostile.wav", hostile);
+  const again = await openFromInfo(page, "BirdNET dream");
+  await expect(again.locator("#sure")).toContainText("Changed from an unknown song");
+  await expect(again.locator("#sure img")).toHaveCount(0);
+  await again.locator("body").press("Escape");
+  await expect(page.locator(".synth-options")).toHaveCount(0);
+
+  await openLibrary(page);
+  await openFromDisk(page, "short.wav", withSettings(plain, (s) => s.settings.pop()));
+  await pressOpenIn(page, "BirdNET dream");
+  await expect(page.locator(".synth-options-note")).toHaveText(
+    "Could not use the settings in this file (not the settings of a BirdNET dream).",
+    { timeout: 30_000 },
+  );
 });

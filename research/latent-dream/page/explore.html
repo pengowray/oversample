@@ -592,11 +592,29 @@ $('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+
 $('home').href=DATA.home||'index.html';$('home').hidden=DATA.home==='';
 // The address can name the first song: its row, or the scientific name of its species.
 // `name`: the app's English name for that species, if it has one.
-const asked=new URLSearchParams(location.search),latin=plain(asked.get('species')||''),hit=/^\d+$/.test(asked.get('row')||'')&&+asked.get('row')<M?+asked.get('row'):latin?ROWS.findIndex(r=>plain(r[1]||r[0])===latin||r[2].split(', ').some(n=>plain(n)===latin)):-1;
+const asked=new URLSearchParams(location.search),latin=plain(asked.get('species')||'');
+let hit=/^\d+$/.test(asked.get('row')||'')&&+asked.get('row')<M?+asked.get('row'):latin?ROWS.findIndex(r=>plain(r[1]||r[0])===latin||r[2].split(', ').some(n=>plain(n)===latin)):-1;
 // The way back to that song, and to the song that the present one was made from.
-if(hit>=0){const t='Back to '+(asked.get('name')||nameOf(hit));$('first').textContent=t;$('first').title=t+', the species chosen in the library'}
+if(hit>=0){const t='Back to '+(asked.get('name')||nameOf(hit));$('first').textContent=t;$('first').title=t+(asked.get('from')==='file'?', the species of the file':', the species chosen in the library')}
 $('first').onclick=()=>{startFrom(hit);$('play').focus()};$('reset').onclick=()=>{startFrom(row);$('play').focus()};
 begin(hit<0?ROWS.findIndex(r=>r[0]===DATA.first):hit);
+// The settings in the metadata of a WAV file (save.js), which the app sends when the address has
+// from=file. Returns whether another version of the synthesizer made the file.
+function openFile({synth,synth_build,song:i,latent_place,changed_from,settings:saved}){
+  if(synth!=='birdnet-dream'||!Array.isArray(saved)||saved.length!==z.length||!saved.every(Number.isFinite))throw new Error('not the settings of a BirdNET dream');
+  const place=PLACES.findIndex(p=>p.name===latent_place),k=Number.isInteger(i)&&i>=0&&i<M?i:place<0?-1:M+place;
+  if(k>=0&&song(k).z.every((v,n)=>Math.abs(v-saved[n])<1e-6))begin(k);
+  else{
+    // The songs that it was made from ("Blue Jay with 50% Snowy Owl"). A name that this version
+    // does not have is not shown: the file can be from anyone.
+    const names=String(changed_from??'').split(/ with \d+% /),from=names.map(n=>{for(let j=0;j<ALL;j++)if(nameOf(j)===n)return j;return null});
+    const named=names.every((n,j)=>from[j]!==null||/^Unnamed song [\d,]+$/.test(n)),known=from.filter(j=>j!==null).map(j=>measuredSong(song(j).z,song(j).p));
+    if(hit===i)hit=-1; // the row has another song in this version
+    set({z:saved,at:guess(saved,known),measured:false,known,name:named?names[0]:'Unknown song',row:from[0],chosen:null,origin:named?changed_from:'an unknown song',mixed:null,root:saved});want=at.slice();
+  }
+  show();vary();
+  return synth_build!==(Save.BUILD||undefined);
+}
 // The keys are tuned to the song when they are opened.
 const keyboard=Keyboard({song:()=>z,root:()=>root,tune:()=>{root=z;for(const p of past)p.root=p.z},notes,heard,audio:()=>{wake();return ctx},turn,embed:EMBED});
 
@@ -633,6 +651,11 @@ $('save').onclick=async()=>{
 if(window.claude?.use)claude.use('downloads').then(d=>{website=d;$('save').hidden=!d;$('save').title='Saves a zip file with the WAV in it'},()=>{});else $('save').hidden=false;
 show();vary();
 window.explorer={keyboard,get move(){return move},get past(){return past},wavFile,turn,sing,get local(){return local},components,placed,get sound(){return {live,t0,ctx,starting}},get state(){return {...now(),want}},guess,look,heard,notes,used,make,nearest,search,song,nameOf,ALL,ROWS,startFrom,blendWith};
+if(EMBED&&asked.get('from')==='file')addEventListener('message',function listener({source,data}){
+  if(source!==parent||data?.app!=='oversample-synth'||data.type!=='open')return;
+  removeEventListener('message',listener);
+  try{tell({type:'opened',changed:openFile(JSON.parse(data.settings))})}catch(e){tell({type:'refused',reason:e.message})}
+});
 if(EMBED)tell({type:'ready'});
 }
 if(!document.documentElement.classList.contains('waiting'))explore();

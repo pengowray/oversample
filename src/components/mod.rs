@@ -74,6 +74,7 @@ pub mod spectrogram_events;
 pub mod spectrogram_timeline;
 pub mod surface_3d;
 pub mod switch_button;
+pub mod synth_options;
 pub mod tool_button;
 pub mod timeline_rows;
 pub mod toolbar;

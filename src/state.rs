@@ -3116,6 +3116,9 @@ pub struct DialogsState {
     pub find_recordings_open: bool,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
+    /// A synthesizer's Options with a file's settings; `None` when they are closed.
+    /// Set by `components::synth_options::open_page`.
+    pub synth_page: Option<crate::components::synth_options::SynthPage>,
     /// The HFR tutorial step on screen; `None` when the tutorial is closed.
     pub hfr_tour_step: Option<crate::components::hfr_tour::TourStep>,
     /// The "play without HFR" card above the Play button is showing.
@@ -3827,6 +3830,7 @@ impl AppState {
                 wiki_browser_open: false,
                 find_recordings_open: false,
                 surface_3d: None,
+                synth_page: None,
                 hfr_tour_step: None,
                 hfr_nudge: false,
                 hfr_nudge_shown: false,
