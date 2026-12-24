@@ -289,8 +289,10 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                         <PeakTable spectrum/>
                         <div class="psd-meta-text">{move || spectrum.with(|m| {
                             m.as_ref().map(|m| format!(
-                                "{} frames, {:.1} Hz/bin",
-                                m.out.frame_count, m.out.freq_resolution,
+                                "{} {}, {:.1} Hz/bin",
+                                m.out.frame_count,
+                                if m.out.frame_count == 1 { "frame" } else { "frames" },
+                                m.out.freq_resolution,
                             ))
                         })}</div>
                         <div class="psd-keep">

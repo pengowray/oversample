@@ -110,7 +110,8 @@ pub fn facts(part: &Part, uses_band: bool) -> String {
     if let Some((lo, hi)) = part.band.filter(|_| uses_band) {
         all.push(khz_range(lo as i64, hi as i64, 1));
     }
-    all.join(" \u{b7} ")
+    // A line may end with the dot, not begin with it.
+    all.join("\u{a0}\u{b7} ")
 }
 
 /// What is measured so far of a part that is not done: "First 42.0s of

@@ -162,7 +162,7 @@ test("stereo image: a selection is measured while paused", async ({ page }) => {
   // Inside the right-only section, 2 s to 4 s, around the 12 kHz tone.
   await select(page, 2.4, 3.6, 9, 16);
   await expect(page.locator(".part-name")).toHaveText(/^Selection\s*auto$/);
-  await expect(page.locator(".part-facts")).toHaveText(/1\.\d\ds · \d+.*kHz$/);
+  await expect(page.locator(".part-facts")).toHaveText(/1\.\d\ds\s· \d+.*kHz$/);
   await expect.poll(() => filledDirections(page)).toEqual([45]);
 });
 
