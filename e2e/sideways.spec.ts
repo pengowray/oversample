@@ -288,10 +288,18 @@ test("sideways, the picture-in-picture boxes are over the spectrogram", async ({
     const close = await box(page.locator(`.pip-box[data-pip="${key}"] .pip-close`));
     expect(close.x + close.width).toBeLessThanOrEqual(r.x + r.width);
   }
-  const styles = page.getByRole("combobox", { name: "Line drawing style" });
-  await expect(styles).toBeVisible();
-  await styles.selectOption("Traces");
-  await expect(styles).toHaveValue("traces");
+  // This box is too narrow for a list of styles: they are in its Show menu, which
+  // is beside the box.
+  const drawing = page.locator('.pip-box[data-pip="drawing"]');
+  await drawing.getByRole("button", { name: "Show" }).tap();
+  const menu = page.locator(".line-parts-menu");
+  const traces = menu.getByRole("menuitemradio", { name: "Traces", exact: true });
+  await traces.tap();
+  await expect(traces).toHaveAttribute("aria-checked", "true");
+  const [m, d] = [await box(menu), await box(drawing)];
+  expect(m.x + m.width <= d.x || m.x >= d.x + d.width).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
   // The picture has at least half of the box.
   const picture = page.locator('.pip-box[data-pip="pulse"] .pip-picture');
   expect((await box(picture)).height).toBeGreaterThan(60);

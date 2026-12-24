@@ -3,6 +3,7 @@
 //! resize by), and their rows in the Overlays menu.
 
 mod drawing;
+mod drawing_parts;
 mod formants;
 mod map;
 mod pulse;

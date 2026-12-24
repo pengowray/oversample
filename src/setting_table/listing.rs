@@ -104,6 +104,7 @@ pub fn listings() -> Vec<Listing> {
             pip_formants => In(&["view.pip.formants"]),
             pip_drawing => In(&["view.pip.drawing"]),
             pip_drawing_style => In(&["view.pip.drawing_style"]),
+            pip_drawing_off => In(&["view.pip.drawing_off"]),
             pip_call_on_pulse => In(&["view.pip.call_on_pulse"]),
             pip_places => LeftOut("where the picture-in-picture boxes are: fits the window they were placed in, not a recording"),
             pip_pulse_mark => CACHE,

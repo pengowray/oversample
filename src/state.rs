@@ -3294,6 +3294,8 @@ pub struct ViewModeState {
     pub pip_drawing: bool,
     /// Which of the drawings the Line drawing box has.
     pub pip_drawing_style: crate::pip::LineStyle,
+    /// The parts of the drawings that are turned off.
+    pub pip_drawing_off: crate::pip::LinePartsOff,
     /// The pulse box draws the Bat book's typical call on top of the pulse,
     /// not beside it.
     pub pip_call_on_pulse: bool,
@@ -4150,6 +4152,9 @@ impl AppState {
                 )
                 .map(|v| crate::pip::LineStyle::from_key(&v))
                 .unwrap_or_default(),
+                pip_drawing_off: crate::settings::get_raw(crate::settings::keys::PIP_DRAWING_OFF)
+                    .map(|v| crate::pip::LinePartsOff::from_text(&v))
+                    .unwrap_or_default(),
                 pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
                 pip_places: crate::pip::place::PipPlaces::load(),
                 pip_pulse_mark: None,

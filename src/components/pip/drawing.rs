@@ -7,13 +7,14 @@
 //! to the script, and one draws that moment in each of the browser's frames.
 //! A video export draws its own moments with [`ForVideo`].
 
+use super::drawing_parts::PartsMenu;
 use super::{every, now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status, Stopped};
 use crate::classifier::{self, DownloadStatus, ModelChoice};
 use crate::format_time::format_time_display;
 use crate::live_embedding::ULTRASONIC_RATE;
 use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
-use crate::pip::LineStyle;
+use crate::pip::{LinePartsOff, LineStyle};
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -225,6 +226,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let next = moment_shown(state, shown.borrow().as_ref(), step);
                 if let (Some(m), Some(el)) = (&next, host.try_get_untracked().flatten()) {
                     let style = state.viewmode.pip_drawing_style().get_untracked();
+                    let off = state.viewmode.pip_drawing_off().get_untracked();
                     call_js(
                         "oversampleLineDrawing",
                         "frame",
@@ -232,6 +234,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                             &JsValue::from(el),
                             &JsValue::from_f64(m.at_s),
                             &JsValue::from_str(style.key()),
+                            &JsValue::from_str(&off.text()),
                         ],
                     );
                 }
@@ -354,10 +357,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         (Status::Ready, Said::Waiting) => "Analysing the sound\u{2026}".to_string(),
     };
     let style = state.viewmode.pip_drawing_style();
-    let choose = move |s: LineStyle| {
-        style.set(s);
-        settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
-    };
+    let choose = move |s: LineStyle| choose_style(state, s);
     let styles = LineStyle::ALL.map(|s| {
         view! {
             <button
@@ -369,7 +369,8 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             >{s.label()}</button>
         }
     });
-    // The same choice in a box too narrow for the buttons (style.css).
+    // The same choice in a box too narrow for the buttons, and in the Show menu
+    // of one too narrow for this list (style.css).
     let tools = view! {
         <div class="pip-styles" role="group" aria-label=STYLE_NAME>{styles.collect_view()}</div>
         <select
@@ -391,6 +392,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 })
                 .collect_view()}
         </select>
+        <PartsMenu/>
     };
     view! {
         <PipFrame frame=frame tools=tools.into_any()>
@@ -405,7 +407,12 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     }
 }
 
-const STYLE_NAME: &str = "Line drawing style";
+pub(super) const STYLE_NAME: &str = "Line drawing style";
+
+pub(super) fn choose_style(state: AppState, s: LineStyle) {
+    state.viewmode.pip_drawing_style().set(s);
+    settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
+}
 
 /// The open recording has only a part of its sound until it is saved.
 fn is_partial(state: AppState, focus: &Focus) -> bool {
@@ -718,6 +725,7 @@ impl Sent {
 pub(super) struct ForVideo {
     el: HtmlElement,
     style: LineStyle,
+    off: LinePartsOff,
     sent: Sent,
     at_s: f64,
     /// The text under the picture.
@@ -751,6 +759,7 @@ impl ForVideo {
         Self {
             el,
             style: state.viewmode.pip_drawing_style().get_untracked(),
+            off: state.viewmode.pip_drawing_off().get_untracked(),
             sent: Sent::default(),
             at_s: 0.0,
             facts: None,
@@ -819,6 +828,7 @@ impl ForVideo {
                 &JsValue::from_f64(self.at_s),
                 &JsValue::from_str(self.style.key()),
                 &JsValue::from_f64(scale),
+                &JsValue::from_str(&self.off.text()),
             ],
         )?
         .dyn_into()
