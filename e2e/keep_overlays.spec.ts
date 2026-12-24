@@ -1537,6 +1537,9 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await set.locator(".kept-set-regenerate").click();
   await expect(set.locator(".kept-set-progress")).toBeVisible();
   await openTab(page, "Call detection");
+  // Windows are scored once, so each run of the tab's here needs a finer step.
+  await page.locator(".cd-gear").first().click();
+  await page.getByRole("button", { name: "Step 1 s", exact: true }).click();
   await page.locator(".cd-again-btn").click();
   await expect.poll(async () => (await status(page)).run).toContain("Running");
   await memory(page, "with both running");
@@ -1561,9 +1564,12 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
 
   // The tab's own run stopped partway.
   await openTab(page, "Call detection");
+  const halfSecond = page.getByRole("button", { name: "Step 0.5 s", exact: true });
+  if (!(await halfSecond.isVisible())) await page.locator(".cd-gear").first().click();
+  await halfSecond.click();
   await page.locator(".cd-again-btn").click();
   const busy = page.locator(".detection-busy-row");
-  await expect(busy).toContainText(/Analysing/, { timeout: 120_000 });
+  await expect(busy).toContainText(/Refining/, { timeout: 120_000 });
   await busy.getByRole("button", { name: "Stop" }).click();
   await expect(busy).toHaveCount(0);
   expect((await status(page)).run).toBe("Idle");
