@@ -290,6 +290,7 @@ test.describe("Bat book on a desktop", () => {
 
     // Enter in the box picks the first match.
     await switchValue(page).click();
+    await expect(page.locator(".bb-search")).toBeFocused();
     await page.keyboard.type("serotine");
     await page.keyboard.press("Enter");
     await expect(switchValue(page)).toContainText("Serotine");

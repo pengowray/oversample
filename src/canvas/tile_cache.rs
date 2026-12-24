@@ -632,6 +632,28 @@ pub fn cancel_far_in_flight(file_idx: usize, lod: u8, center_tile: usize, keep_r
     });
 }
 
+/// Drops the requests for tiles of file `file_idx` that are neither in the
+/// main view nor among the next `ahead` tiles of their level to come into
+/// view (`tile_work::near_view`).
+pub fn cancel_outside_view(file_idx: usize, ahead: usize) {
+    let dropped = IN_FLIGHT.with(|s| {
+        let mut s = s.borrow_mut();
+        let before = s.len();
+        s.retain(|k, _| k.file_idx != file_idx || tile_work::near_view(k, ahead));
+        s.len() < before
+    });
+    if dropped {
+        // Some may be the background preload's, which has moved on from them.
+        // It starts from the middle of the view again and passes over the
+        // tiles that are made.
+        BG_PRELOAD.with(|bg| {
+            if let Some(s) = bg.borrow_mut().as_mut() {
+                s.next_distance = 0;
+            }
+        });
+    }
+}
+
 /// Cancel in-flight entries far from ALL given centers.
 pub fn cancel_far_in_flight_multi(file_idx: usize, lod: u8, centers: &[(usize, usize)]) {
     IN_FLIGHT.with(|s| {
@@ -2851,8 +2873,14 @@ fn run_preload_batch(state: AppState, generation: u32) {
 
         // Tiles are computed one at a time (`tile_work`), so a few waiting
         // are enough, and the rest of the task limit stays free for the
-        // tiles in view.
-        let mut room = PRELOAD_MAX_IN_FLIGHT.saturating_sub(magnitude_in_flight());
+        // tiles in view. While the view is behind, the preload asks for
+        // nothing, because its requests would be dropped
+        // (`cancel_outside_view`).
+        let mut room = if tile_work::behind() {
+            0
+        } else {
+            PRELOAD_MAX_IN_FLIGHT.saturating_sub(magnitude_in_flight())
+        };
         let mut tiles_to_schedule = Vec::new();
 
         // `next_distance` moves past a distance only once each of its tiles

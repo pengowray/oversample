@@ -820,6 +820,10 @@ fn install_stream_gain(window: &web_sys::Window) {
 /// - `__oversample_tile_peak_hz(secs)`: the frequency (Hz) of the loudest bin
 ///   of the main view's computed spectrogram column at `secs`, or null when
 ///   that tile is not computed.
+/// - `__oversample_view_tiles(n)`: the zoom level of the main view's tiles as
+///   `lod`, and `points`: for `n` places across the view, the level of the
+///   tile that is drawn there (`lod`, or a coarser one while that is not
+///   computed), or null when no tile is.
 /// - `__oversample_overview_image()`: the current file's whole-file
 ///   Spectrogram overview image as `{ width, height, pixels }` (RGBA rows,
 ///   top row the highest frequency), or null while it is not built.
@@ -931,6 +935,38 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         .unwrap_or(JsValue::NULL)
     }) as Box<dyn Fn(f64) -> JsValue>);
     put("__oversample_tile_peak_hz", cb.as_ref());
+    cb.forget();
+
+    let cb = Closure::wrap(Box::new(move |n: f64| -> JsValue {
+        use crate::canvas::tile_cache::{get_tile, lod_ratio, select_lod, TILE_COLS};
+        let Some(idx) = state.library.current_index().get_untracked() else {
+            return JsValue::NULL;
+        };
+        let Some(time_res) = state
+            .library
+            .files()
+            .with_untracked(|files| files.get(idx).map(|f| f.spectrogram.time_resolution))
+        else {
+            return JsValue::NULL;
+        };
+        let zoom = state.view.zoom_level().get_untracked();
+        let lod = select_lod(zoom);
+        let first = state.view.scroll_offset().get_untracked() / time_res;
+        let cols = state.viewmode.spectrogram_canvas_width().get_untracked() / zoom;
+        let points = js_sys::Array::new();
+        let n = n.max(1.0) as usize;
+        for i in 0..n {
+            let col = (first + cols * (i as f64 + 0.5) / n as f64).max(0.0);
+            let has = |l: u8| get_tile(idx, l, (col * lod_ratio(l)) as usize / TILE_COLS).is_some();
+            let level = std::iter::once(lod).chain((0..lod).rev()).find(|&l| has(l));
+            points.push(&level.map_or(JsValue::NULL, |l| JsValue::from_f64(f64::from(l))));
+        }
+        let out = js_sys::Object::new();
+        set(&out, "lod", JsValue::from_f64(f64::from(lod)));
+        set(&out, "points", points.into());
+        out.into()
+    }) as Box<dyn Fn(f64) -> JsValue>);
+    put("__oversample_view_tiles", cb.as_ref());
     cb.forget();
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {

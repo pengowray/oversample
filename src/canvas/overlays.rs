@@ -2656,8 +2656,11 @@ pub fn draw_tile_debug_overlay(
     let ideal_lod = tile_cache::select_lod(zoom);
     let ratio = tile_cache::lod_ratio(ideal_lod);
 
-    let vis_start = scroll_col.max(0.0).min((total_cols as f64 - 1.0).max(0.0));
-    let vis_end = (vis_start + cw / zoom).min(total_cols as f64);
+    let Some((vis_start, vis_end)) =
+        crate::canvas::tile_scheduler::visible_columns(scroll_col, cw, zoom, total_cols)
+    else {
+        return;
+    };
 
     let vis_start_lod = vis_start * ratio;
     let vis_end_lod = vis_end * ratio;
