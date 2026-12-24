@@ -1025,8 +1025,10 @@ fn recording_off(state: &AppState) -> Stopping {
     let times = origin
         .zip(state.live_entry_untracked())
         .map(|(origin, entry)| crate::live_times::StoppedTimes::new(entry, gen, origin));
-    let web = mic_backend::stopped_web_sound();
     let marks = crate::live_state::start_save(state, length);
+    // Before the browser's live buffer is emptied.
+    crate::audio::live_recording::give_received_sound(state);
+    let web = mic_backend::stopped_web_sound();
     crate::live_state::recording_off(state);
     state.mic.samples_recorded().set(0);
     Stopping {
